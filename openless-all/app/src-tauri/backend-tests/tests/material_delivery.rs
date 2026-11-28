@@ -156,7 +156,7 @@ use openless_core::{
     EngineResult, HistoryInsertStatus, InMemoryCredentialStore, InsertOutcome, InsertWriteResult,
     OpenLessBackend, SessionId, TextInserter, TextInsertionSession, TokioTaskSpawner,
 };
-use openless_core::ports::BoxFuture;
+use futures_util::future::BoxFuture;
 use openless_core::testing::{FixtureDictationEngine, RecordingHostActions};
 
 const ENRICHED: &str = "speech before\n/owned/copy.png speech after";
