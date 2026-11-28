@@ -14,7 +14,7 @@
     },
     {
       "name": "ime_function_background",
-      "value": "#BDC1C5"
+      "value": "#D1D9E3"
     },
     {
       "name": "ime_foreground",
@@ -26,7 +26,7 @@
     },
     {
       "name": "ime_accent",
-      "value": "#0A59F7"
+      "value": "#2B5EED"
     },
     {
       "name": "ime_key_shadow",
