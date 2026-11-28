@@ -63,6 +63,7 @@ jobs:
           set -euo pipefail
           cargo clippy --locked -p openless-linux-egui --all-targets -- -D warnings 2>&1 | tee "$VALIDATION_SCRATCH/reports/clippy.log"
       - name: Exercise successful and abandoned real X11 INCR transfers
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends xvfb xauth xclip

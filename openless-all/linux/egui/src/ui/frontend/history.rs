@@ -1267,8 +1267,9 @@ fn text_card_with_action(
             ButtonKind::Ghost,
         )
         .clicked()
+            && openless_linux_egui::fcitx5_copy_to_clipboard(&text).is_ok()
         {
-            if openless_linux_egui::fcitx5_copy_to_clipboard(&text).is_ok() { ui.ctx().data_mut(|data| data.insert_temp(id, now)); }
+            ui.ctx().data_mut(|data| data.insert_temp(id, now));
         }
     }
     if let Some(label) = toggle {
