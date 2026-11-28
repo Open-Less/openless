@@ -48,6 +48,20 @@ class InputPanelState {
 
 export const imeStorage: LocalStorage = new LocalStorage(new InputPanelState());
 
+/**
+ * Authority for one restricted (clipboard-sourced) edit. It pins the security
+ * mode epoch, the input connection, the session generation and the edit queue
+ * epoch captured when the user asked; every await and the final write must
+ * still match it, otherwise the edit is dropped (never retried or undone).
+ * Ordinary local typing carries no grant and keeps working in BASIC.
+ */
+interface RestrictedEditGrant {
+  modeEpoch: number;
+  generation: number;
+  queueEpoch: number;
+  client: inputMethodEngine.InputClient;
+}
+
 // Only the system-provided client may edit the target app. Never retain a
 // queued operation across inputStop/inputStart or inspect another app's text.
 class InputSession {
@@ -116,6 +130,25 @@ class InputSession {
 
   private fullAccess(): boolean {
     return ImeSecurityPolicy.isFullAccess(this.securityMode);
+  }
+
+  /** Captures the authority for a restricted edit; null in BASIC/unknown or without a connection. */
+  private restrictedGrant(): RestrictedEditGrant | null {
+    const client = this.client;
+    if (!client || !this.fullAccess()) return null;
+    return {
+      modeEpoch: this.modeEpoch,
+      generation: this.generation,
+      queueEpoch: this.queueEpoch,
+      client: client,
+    };
+  }
+
+  /** The grant is still valid only on the same mode epoch, target, session and queue. */
+  private grantValid(grant: RestrictedEditGrant): boolean {
+    return this.fullAccess() && grant.modeEpoch === this.modeEpoch &&
+      grant.generation === this.generation && grant.queueEpoch === this.queueEpoch &&
+      grant.client === this.client;
   }
 
   /** User-triggered restricted action: returns false and explains why. */
@@ -296,22 +329,29 @@ class InputSession {
     imeStorage.setOrCreate('status', '等待输入框');
   }
 
-  private perform(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<boolean>): void {
+  private perform(kind: string,
+    operation: (client: inputMethodEngine.InputClient) => Promise<boolean>,
+    grant?: RestrictedEditGrant): void {
     const client = this.client;
     const generation = this.generation;
     const epoch = this.queueEpoch;
     if (!client) return;
+    if (grant && !this.grantValid(grant)) return;
     const task = this.queue.then(async (): Promise<void> => {
       if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+      // A restricted edit must not run once its authority is gone.
+      if (grant && !this.grantValid(grant)) return;
       try {
         const ok = await operation(client);
         console.info('[OpenLess IME] ' + kind + ' result=' + ok);
-        if (this.client === client && this.generation === generation && epoch === this.queueEpoch) {
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          (!grant || this.grantValid(grant))) {
           if (!ok && imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
           imeStorage.setOrCreate('status', ok ? '可输入' : '输入未成功，请重新选择输入框');
         }
       } catch (error) {
-        if (this.client === client && this.generation === generation && epoch === this.queueEpoch) {
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          (!grant || this.grantValid(grant))) {
           if (imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
           imeStorage.setOrCreate('status', '输入未成功，请重新选择输入框');
         }
@@ -343,12 +383,15 @@ class InputSession {
     this.observedText = text.length <= 4096 ? text : undefined;
   }
 
-  private async writeText(client: inputMethodEngine.InputClient, text: string): Promise<boolean> {
+  private async writeText(client: inputMethodEngine.InputClient, text: string,
+    grant?: RestrictedEditGrant): Promise<boolean> {
+    if (grant && !this.grantValid(grant)) return false;
     if (this.compatibilityEditor &&
       imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
       // Advancing Rime means the commit was dispatched, not that the host
       // acknowledged it. A missing bridge reply must not lock composition.
       // Dispatch once and never replay a late or failed operation.
+      if (grant && !this.grantValid(grant)) return false;
       this.observeDispatched(client, client.insertText(text), 'write');
       console.info('[OpenLess IME] compatibility write dispatched without acknowledgement');
       return true;
@@ -368,8 +411,14 @@ class InputSession {
     try {
       // Send once. The bridge may apply the edit without returning its IPC
       // acknowledgement. Exact text notifications can independently confirm it.
-      const sent = Promise.resolve().then(() => client.insertText(text)).then((ok: boolean) => {
-        if (ok) return true;
+      const sent = Promise.resolve().then(() => {
+        // Final microtask recheck: revocation between capture and dispatch must
+        // prevent the clipboard payload from reaching the editor at all.
+        if (grant && !this.grantValid(grant)) return null;
+        return client.insertText(text);
+      }).then((dispatch: boolean | null) => {
+        if (dispatch === null) return false;
+        if (dispatch) return true;
         return observed;
       }).catch(() => observed);
       const ok = await Promise.race([sent, observed, deadline]);
@@ -428,6 +477,27 @@ class InputSession {
       return true;
     }
     return client.sendKeyFunction(action);
+  }
+
+  /**
+   * Clipboard payloads are opaque literal data, never pinyin keys. Chinese
+   * input first settles its existing typed composition, while the clipboard
+   * payload stays outside Rime and needs the original grant at dispatch.
+   */
+  private insertRestrictedClipboard(text: string, grant: RestrictedEditGrant): void {
+    if (!text || !this.grantValid(grant)) return;
+    this.playKeySound();
+    if (imeStorage.get<boolean>('chinese')) {
+      // Preserve the normal Chinese order: confirm the current typed
+      // composition, write that commit, then insert the clipboard payload as a
+      // literal. Single ASCII letters also stay literal (never a pinyin key).
+      // The bridge confirm ignores its argument, so the payload never enters
+      // the engine and cannot be revived by a later ordinary space.
+      this.rimeOperation('literal', text, false, grant);
+      return;
+    }
+    this.perform('clipboard insert',
+      (client: inputMethodEngine.InputClient) => this.writeText(client, text, grant), grant);
   }
 
   insert(text: string): void {
@@ -625,19 +695,23 @@ class InputSession {
   pasteClipboard(): void {
     if (!this.requireFullAccess('剪贴板')) return;
     if (!this.client || imeStorage.get<boolean>('pendingCommit')) return;
-    const generation = this.generation;
+    const grant = this.restrictedGrant();
+    if (!grant) return;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (!this.fullAccess() || generation !== this.generation) return;
+      // The read itself is part of the restricted action: no queueing across a
+      // mode change, field change or queue reset may revive it later.
+      if (!this.grantValid(grant)) return;
       const text = data.getPrimaryText();
       if (text) {
         if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
           this.clipboard?.add(text);
           this.saveClipboard();
         }
-        this.insert(text);
+        this.insertRestrictedClipboard(text, grant);
       } else imeStorage.setOrCreate('status', '剪贴板中没有文字');
     }).catch(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
+      // A late rejection must not rewrite status after revocation either.
+      if (this.grantValid(grant)) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
     });
   }
 
@@ -658,14 +732,17 @@ class InputSession {
     if (!imeStorage.get<boolean>('clipboardAutoRead') || !this.client || !this.clipboard || !imeStorage.get<boolean>('editorVerified') ||
       imeStorage.get<boolean>('password')) return;
     const generation = this.generation;
+    const modeEpoch = this.modeEpoch;
     const read = ++this.clipboardRead;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (!this.fullAccess() || generation !== this.generation || read !== this.clipboardRead) return;
+      if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
+        read !== this.clipboardRead) return;
       const text = data.getPrimaryText();
       if (text) { this.clipboard?.add(text); this.saveClipboard(); }
       imeStorage.setOrCreate('clipboardStatus', text ? '已读取系统剪贴板，复制新文字后自动更新' : '系统剪贴板中没有文字');
     }).catch((error: BusinessError) => {
-      if (!this.fullAccess() || generation !== this.generation || read !== this.clipboardRead) return;
+      if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
+        read !== this.clipboardRead) return;
       imeStorage.setOrCreate('clipboardStatus', error.code === 201 ?
         '请先授权读取剪贴板，再返回输入框' : '暂时无法读取系统剪贴板，请刷新重试');
       console.warn('[OpenLess IME] clipboard read failed code=' + error.code);
@@ -697,18 +774,22 @@ class InputSession {
     if (!this.requireFullAccess('剪贴板')) return;
     const text = this.clipboard?.get(id);
     if (!text || !this.client || imeStorage.get<boolean>('pendingCommit')) return;
-    this.clipboard?.add(text); this.saveClipboard(); this.insert(text);
+    const grant = this.restrictedGrant();
+    if (!grant) return;
+    this.clipboard?.add(text); this.saveClipboard();
+    this.insertRestrictedClipboard(text, grant);
   }
 
   copyClipboardItem(id: string): void {
     if (!this.requireFullAccess('剪贴板')) return;
     const text = this.clipboard?.get(id);
     if (!text) return;
-    const generation = this.generation;
+    const grant = this.restrictedGrant();
+    if (!grant) return;
     pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text)).then(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('status', '已复制到系统剪贴板');
+      if (this.grantValid(grant)) imeStorage.setOrCreate('status', '已复制到系统剪贴板');
     }).catch(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('status', '复制失败，请重试');
+      if (this.grantValid(grant)) imeStorage.setOrCreate('status', '复制失败，请重试');
     });
   }
 
@@ -726,13 +807,31 @@ class InputSession {
     });
   }
 
-  private rimeOperation(operation: string, argument: string, feedback: boolean = false): void {
+  /**
+   * Presents an issued-but-unwritten typed commit for explicit recovery.
+   * The payload is never kept: only the user's original composition is shown,
+   * and its ack/clear waits for a deliberate user action.
+   */
+  private preserveRevokedTypedCommit(state: RimeState, client: inputMethodEngine.InputClient,
+    generation: number, epoch: number): void {
+    if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+    this.publish(state);
+    // The panel's recovery bar keys on commitNeedsConfirmation.
+    imeStorage.setOrCreate('commitNeedsConfirmation', true);
+    imeStorage.setOrCreate('status', '原输入待确认；剪贴板粘贴已取消');
+  }
+
+  private rimeOperation(operation: string, argument: string, feedback: boolean = false,
+    grant?: RestrictedEditGrant): void {
     const generation = this.generation;
     const epoch = this.queueEpoch;
     const client = this.client;
     if (!client) return;
+    if (grant && !this.grantValid(grant)) return;
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+      // The grant only gates new writes; the queue itself is never cleared.
+      if (grant && !this.grantValid(grant)) return;
       if (operation === 'backspace' && (!this.rimeSession || !this.encoding)) {
         const ok = await this.deleteText(client);
         console.info('[OpenLess IME] backspace ' + (this.compatibilityEditor ? 'dispatched=' : 'result=') + ok);
@@ -740,27 +839,54 @@ class InputSession {
       }
       if (operation === 'space' && !this.encoding) { await this.writeText(client, ' '); return; }
       if (!this.rimeSession) throw new Error('中文引擎未就绪');
-      const delimiter = operation === 'literal' && argument === "'" && this.encoding.length > 0;
+      const delimiter = !grant && operation === 'literal' && argument === "'" && this.encoding.length > 0;
       const key = delimiter ? '39' : operation === 'backspace' ? '65288' : operation === 'space' ? '32' : argument;
       let state = await rimeRequest(operation === 'backspace' || operation === 'space' ? 'key' : delimiter ? 'key' : operation === 'literal' ? 'confirm' : operation, this.rimeSession, key);
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
       if (state.commit) {
         this.publish(state);
-        if (!await this.writeText(client, state.commit)) throw new Error('文字写入未确认，请重试或取消待提交');
-        if (generation !== this.generation || epoch !== this.queueEpoch) return;
+        const wrote = await this.writeText(client, state.commit, grant);
+        // A revoked grant only prevents a not-yet-dispatched write. Once the
+        // host write was issued, its result is authoritative: a late true must
+        // still settle the commit (ack is bookkeeping, not a new edit).
+        if (!wrote) {
+          if (grant && !this.grantValid(grant)) {
+            this.preserveRevokedTypedCommit(state, client, generation, epoch);
+            return;
+          }
+          throw new Error('文字写入未确认，请重试或取消待提交');
+        }
+        if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
         state = await rimeRequest('ack', this.rimeSession);
-        if (generation !== this.generation || epoch !== this.queueEpoch) return;
+        if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
         this.publish(state);
+        if (grant && !this.grantValid(grant)) return;
       }
-      if (operation === 'literal' && !delimiter && argument && !await this.writeText(client, argument)) {
-        throw new Error('标点写入失败，请重新选择输入框');
+      if (operation === 'literal' && !delimiter && argument) {
+        const payloadWritten = await this.writeText(client, argument, grant);
+        if (!payloadWritten) {
+          // Revoked before the payload was dispatched: drop it silently and
+          // never replay it later. Genuine failures keep the existing error.
+          if (grant && !this.grantValid(grant)) return;
+          throw new Error('标点写入失败，请重新选择输入框');
+        }
       }
-      if (generation === this.generation && client === this.client && epoch === this.queueEpoch) {
+      if ((!grant || this.grantValid(grant)) && generation === this.generation && client === this.client &&
+        epoch === this.queueEpoch) {
         this.publish(state);
         if (feedback) this.symbolMessage((delimiter ? '已加入拼音「' : this.compatibilityEditor ? '已发送「' : '已输入「') + argument + '」');
       }
     }).catch((error: Error) => {
       console.error('[OpenLess IME] operation=' + operation + ' failed code=' + (error as BusinessError).code);
+      if (grant && !this.grantValid(grant)) {
+        // Keep the original typed commit recoverable; never retry the payload.
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          imeStorage.get<boolean>('pendingCommit')) {
+          imeStorage.setOrCreate('commitNeedsConfirmation', true);
+          imeStorage.setOrCreate('status', '原输入待确认；剪贴板粘贴已取消');
+        }
+        return;
+      }
       if (generation === this.generation && epoch === this.queueEpoch) {
         if (imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
         imeStorage.setOrCreate('status', error.message);
