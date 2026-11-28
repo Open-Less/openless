@@ -8865,7 +8865,40 @@ impl OpenLessBackend {
         &self,
         options: DictationStartOptions,
     ) -> Result<SessionId, BackendError> {
-        let reservation = self.reserve_dictation_session(&options, None)?;
+        self.start_dictation_with_reservation_observer(options, |_| Ok(()))
+            .await
+    }
+
+    /// Bind a host's already-authorized request to the actual Core session before
+    /// context/credential awaits or any recording engine can run. The observer is
+    /// synchronous bookkeeping only: it must not call platform/UI services or
+    /// wait for another task. It does not itself grant platform permission.
+    ///
+    /// Unlike inspecting a first-poll snapshot, this boundary also works when all
+    /// preparation futures are immediately ready. Rejection/panic cancels only
+    /// this reservation, never a successor, and no engine start is issued.
+    pub async fn start_dictation_with_reservation_observer(
+        &self,
+        options: DictationStartOptions,
+        on_reserved: impl FnOnce(SessionId) -> Result<(), BackendError> + Send,
+    ) -> Result<SessionId, BackendError> {
+        let mut reservation = self.reserve_dictation_session(&options, None)?;
+        let session_id = reservation.session_id;
+        let admission =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_reserved(session_id)))
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        BackendErrorCode::Platform,
+                        "host reservation observer failed",
+                    ))
+                });
+        if let Err(error) = admission {
+            self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
+            // Core owns cleanup/lease retirement. If another path already
+            // cancelled this identity, the session-bound request cannot touch it.
+            let _ = self.cancel_dictation(Some(session_id)).await;
+            return Err(error);
+        }
         self.start_reserved_dictation(reservation, options).await
     }
 
@@ -11056,6 +11089,7 @@ fn ensure_active_session(state: &MutableState, session_id: SessionId) -> Result<
 mod tests {
     include!("recording_overlap_tests.rs");
     include!("sync_dictation_fence_tests.rs");
+    include!("dictation_reservation_tests.rs");
     use std::sync::{Arc, Mutex};
 
     use futures_util::future::BoxFuture;
