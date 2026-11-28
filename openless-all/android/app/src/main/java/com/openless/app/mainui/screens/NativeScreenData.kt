@@ -12,6 +12,8 @@ data class NativeVocabulary(val id: String, val phrase: String, val note: String
 data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean)
 data class NativeActivityDay(val date: String, val count: Long, val chars: Long, val durationMs: Long)
 data class NativeChannel(val id: String, val name: String, val provider: String, val enabled: Boolean)
+enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE }
+data class NativeChannelCommand(val command:String,val args:JSONObject)
 data class NativeSettings(val theme: String, val retentionDays: Int, val debugAudio: Boolean)
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
@@ -61,6 +63,23 @@ object NativeScreenData {
     }
     fun channels(value: Any): NativeListPage<NativeChannel> = bounded(value) { o ->
         NativeChannel(o.getString("id"), o.getString("name"), o.getString("providerType"), o.getBoolean("enabled"))
+    }
+    fun channelCommand(kind:String,channel:NativeChannel,action:NativeChannelAction,name:String?=null):NativeChannelCommand {
+        require(kind in setOf("asr","llm")){"Unsupported channel kind"}
+        require(channel.id.isNotBlank()){ "Missing channel identity" }
+        check(channel.provider!="chatgpt_siwc"){"Login-bound channel actions are not connected"}
+        val args=JSONObject().put("kind",kind).put("id",channel.id)
+        return when(action){
+            NativeChannelAction.PREFER->{
+                check(channel.enabled){"Enable a channel before selecting it"}
+                // Core reorders this known ID first and appends ALL other current
+                // IDs. Never replace the list from a bounded/stale screen preview.
+                NativeChannelCommand("reorder_channels",JSONObject().put("kind",kind).put("ids",JSONArray().put(channel.id)))
+            }
+            NativeChannelAction.TOGGLE_ENABLED->NativeChannelCommand("set_channel_enabled",args.put("enabled",!channel.enabled))
+            NativeChannelAction.RENAME->{val value=name?.trim().orEmpty();require(value.isNotEmpty());NativeChannelCommand("rename_channel",args.put("name",value))}
+            NativeChannelAction.DELETE->NativeChannelCommand("delete_channel",args)
+        }
     }
     fun settings(value: Any): NativeSettings {
         val o = value as? JSONObject ?: error("Invalid preferences")

@@ -305,6 +305,43 @@ class NativeMainScreen(
             unavailable("风格编辑、启用和导入尚未接入；本页只读。", "Style editing, activation and import are not connected; this page is read-only.")
         }
     }
+    private fun channelActions(kind:String,row:NativeChannel) {
+        if(disposed||hasModal||mutationBusy)return
+        if(row.provider=="chatgpt_siwc") {
+            showDialog(AlertDialog.Builder(activity).setTitle(row.name)
+                .setMessage(t("登录绑定渠道的授权清理尚未迁移，本页不会修改该渠道。", "Authorization cleanup for login-bound channels is not connected. This screen will not change this channel."))
+                .setPositiveButton(t("关闭", "Close"),null).create());return
+        }
+        val actions=mutableListOf<NativeChannelAction>()
+        val labels=mutableListOf<String>()
+        if(row.enabled){actions+=NativeChannelAction.PREFER;labels+=t("设为首选渠道", "Use as preferred channel")}
+        actions+=NativeChannelAction.TOGGLE_ENABLED;labels+=if(row.enabled)t("停用渠道", "Disable channel") else t("启用渠道", "Enable channel")
+        actions+=NativeChannelAction.RENAME;labels+=t("修改名称", "Rename")
+        actions+=NativeChannelAction.DELETE;labels+=t("删除渠道及其凭据", "Delete channel and credentials")
+        val choose=AlertDialog.Builder(activity).setTitle(row.name).setItems(labels.toTypedArray()){_,index ->
+            if(disposed)return@setItems
+            val action=actions[index]
+            if(action==NativeChannelAction.RENAME){renameChannel(kind,row);return@setItems}
+            val request=NativeScreenData.channelCommand(kind,row,action)
+            confirmMutation(if(action==NativeChannelAction.DELETE)t("删除该渠道及保存的凭据？", "Delete this channel and its saved credentials?")
+                else if(action==NativeChannelAction.PREFER)t("设为首选？其他渠道和凭据将保留。", "Use as preferred? Other channels and credentials are retained.")
+                else if(row.enabled)t("停用该渠道？", "Disable this channel?") else t("启用该渠道？", "Enable this channel?"),request.command,request.args)
+        }.setNegativeButton(t("取消", "Cancel"),null).create()
+        showDialog(choose)
+    }
+    private fun renameChannel(kind:String,row:NativeChannel) {
+        val body=MainUiViews.column(activity,20)
+        val name=EditText(activity).apply{setText(row.name);hint=t("渠道名称", "Channel name")};body.addView(name)
+        val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)
+        val owner=AlertDialog.Builder(activity).setTitle(t("修改渠道名称", "Rename channel")).setView(body)
+            .setNegativeButton(t("取消", "Cancel"),null).setPositiveButton(t("保存", "Save"),null).create()
+        showDialog(owner)
+        owner.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            if(name.text.toString().trim().isEmpty()){name.error=t("请输入名称", "Enter a name");return@setOnClickListener}
+            val request=NativeScreenData.channelCommand(kind,row,NativeChannelAction.RENAME,name.text.toString())
+            mutate(owner,status,request.command,request.args,NativeScreenData::completedMutation)
+        }
+    }
     private fun editRetention(snapshot:NativeSettingsSnapshot) {
         if(disposed||hasModal||mutationBusy)return
         val body=MainUiViews.column(activity,20)
@@ -346,7 +383,11 @@ class NativeMainScreen(
                 val channels = page.items
                 line(if (kind == "asr") t("已添加转写渠道", "Added transcription channels") else t("已添加润色渠道", "Added polishing channels"), true)
                 if (channels.isEmpty()) line(t("没有已添加渠道", "No added channels"))
-                channels.forEach { card(it.name, it.provider + " · " + if (it.enabled) t("已启用", "Enabled") else t("已停用", "Disabled")) }
+                val preferred=channels.firstOrNull{it.enabled}?.id
+                channels.forEach { row ->
+                    val state=if(!row.enabled)t("已停用", "Disabled") else if(row.id==preferred)t("首选", "Preferred") else t("已启用", "Enabled")
+                    card(row.name,row.provider+" · "+state){channelActions(kind,row)}
+                }
             }
         }
         unavailable("渠道凭据编辑与测试、语音、本地模型、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, local models, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
