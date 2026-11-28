@@ -983,7 +983,7 @@ struct InputMethodPanel {
   @Builder
   layoutTool(index: number) {
     if (index === 0) { this.menuTile($r('app.media.ime_split'), '拇指模式', () => { this.selectLayout('split'); }) }
-    else if (index === 1) { this.menuTile($r('app.media.ime_standard'), '普通模式', () => { this.selectLayout('standard'); }) }
+    else if (index === 1) { this.menuTile($r('app.media.ime_standard'), '自动适配', () => { this.selectLayout('standard'); }) }
     else if (index === 2) { this.menuTile($r('app.media.ime_floating'), '悬浮模式', () => { this.selectLayout('floating'); }) }
     else if (index === 3) { this.menuTile($r('app.media.ime_onehand'), '单手模式', () => { this.selectLayout('onehand'); }) }
     else { this.menuTile($r('app.media.ime_microphone'), '悬浮语音', () => { this.floatingVoice(); }, this.fullAccess) }

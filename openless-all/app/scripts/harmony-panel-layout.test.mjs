@@ -124,7 +124,15 @@ async function host(saved = {}) {
   });
   const layout = exports.panelLayout;
   await layout.attach(panel, {});
-  return { layout, panel, screen, state, values, makePanel };
+  return {
+    layout,
+    panel,
+    screen,
+    state,
+    values,
+    makePanel,
+    resolveTypingLayout: exports.resolveTypingLayout,
+  };
 }
 
 const h = await host();
@@ -481,6 +489,97 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   assert.ok(compact.panel.height <= compact.screen.height);
 }
 
+{
+  const tablet = await host();
+  const resolve = tablet.resolveTypingLayout;
+  for (const [width, height, expected] of [
+    [711, 1137, 'standard'],
+    [1137, 711, 'split'],
+    [900, 600, 'split'],
+    [899, 600, 'standard'],
+    [1000, 599, 'standard'],
+    [800, 360, 'standard'],
+    [1024, 1024, 'standard'],
+    [0, 0, 'standard'],
+    [Infinity, 700, 'standard'],
+    [1000, NaN, 'standard'],
+  ])
+    assert.equal(resolve('standard', width, height), expected, `${width}x${height}`);
+  for (const mode of ['split', 'floating', 'onehand', 'voice']) {
+    assert.equal(resolve(mode, 1137, 711), mode, 'explicit modes are not overridden');
+    assert.equal(resolve(mode, 711, 1137), mode);
+  }
+  const portraitHeight = tablet.panel.height;
+  const savedMode = tablet.values.get('mode');
+  tablet.screen.width = 2560;
+  tablet.screen.height = 1600;
+  await tablet.layout.refresh();
+  assert.equal(
+    tablet.state.get('keyboardLayout'),
+    'split',
+    'wide landscape tablet uses separated halves',
+  );
+  adaptiveGeometry(tablet);
+  assert.equal(
+    tablet.panel.height,
+    portraitHeight,
+    'automatic split does not alter typing row height',
+  );
+  assert.equal(
+    tablet.values.get('mode'),
+    savedMode,
+    'automatic split is not persisted as a manual choice',
+  );
+  const resized = tablet.panel.resizes;
+  await Promise.all([tablet.layout.refresh(), tablet.layout.refresh()]);
+  assert.equal(tablet.panel.resizes, resized, 'automatic split geometry is cached');
+  tablet.screen.width = 1600;
+  tablet.screen.height = 2560;
+  await tablet.layout.refresh();
+  assert.equal(tablet.state.get('keyboardLayout'), 'standard', 'portrait returns to full keyboard');
+  adaptiveGeometry(tablet);
+  tablet.layout.select('split');
+  await tablet.layout.queue;
+  assert.equal(
+    tablet.state.get('keyboardLayout'),
+    'split',
+    'explicit split preference remains supported',
+  );
+  assert.equal(tablet.values.get('mode'), 'split');
+  tablet.layout.select('standard');
+  await tablet.layout.queue;
+  assert.equal(tablet.state.get('keyboardLayout'), 'standard');
+  assert.equal(tablet.values.get('mode'), 'standard');
+  tablet.screen.width = 2560;
+  tablet.screen.height = 1600;
+  await tablet.layout.refresh();
+  assert.equal(tablet.state.get('keyboardLayout'), 'split');
+  assert.equal(tablet.values.get('mode'), 'standard');
+  tablet.layout.select('voice');
+  await tablet.layout.queue;
+  tablet.layout.select('standard');
+  await tablet.layout.queue;
+  assert.equal(
+    tablet.state.get('keyboardLayout'),
+    'split',
+    'floating voice returns to adaptive landscape keyboard',
+  );
+  assert.equal(tablet.panel.flag, 0);
+  adaptiveGeometry(tablet);
+  tablet.layout.select('onehand');
+  await tablet.layout.queue;
+  assert.equal(
+    tablet.state.get('keyboardLayout'),
+    'onehand',
+    'manual one-hand overrides automatic split',
+  );
+  adaptiveGeometry(tablet);
+  tablet.layout.select('floating');
+  await tablet.layout.queue;
+  assert.equal(tablet.state.get('keyboardLayout'), 'floating');
+  adaptiveGeometry(tablet);
+}
+
 console.log(
-  'Harmony panel layout: modes, persistence, resize, drag bounds, landscape, native failure, voice roundtrip and closure-owner guards passed',
+  'Harmony panel layout: persistence, geometry, phone/tablet orientation, automatic split, voice roundtrip and owner guards passed',
 );

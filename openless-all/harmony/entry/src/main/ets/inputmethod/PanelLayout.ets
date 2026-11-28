@@ -3,6 +3,15 @@ import { display } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { imeStorage } from './InputSession';
 
+// Only the default layout adapts automatically. Do not treat a portrait
+// tablet's large width, or an ordinary phone rotated sideways, as a reason
+// to split. Inputs are vp in the display's current orientation.
+export function resolveTypingLayout(requested: string, widthVp: number, heightVp: number): string {
+  if (requested === 'standard' && Number.isFinite(widthVp) && Number.isFinite(heightVp) &&
+    widthVp > heightVp && heightVp >= 600 && widthVp >= 900) return 'split';
+  return requested;
+}
+
 // These are IME panel modes, not application overlay windows.
 class PanelLayout {
   private panel?: inputMethodEngine.Panel;
@@ -74,7 +83,8 @@ class PanelLayout {
       imeStorage.setOrCreate('keyboardLayout', 'voice');
       return;
     }
-    const floating = this.mode === 'floating';
+    const layout = resolveTypingLayout(this.mode, screen.width / density, screen.height / density);
+    const floating = layout === 'floating';
     const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale;
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
@@ -92,8 +102,8 @@ class PanelLayout {
     const showNumberRow = false;
     const rows = 4;
     this.width = floating ? Math.round(Math.min(screen.width * 0.9, 400 * this.scale * density)) : screen.width;
-    const split = this.mode === 'split';
-    const gap = this.mode === 'standard' ? 7 : 5;
+    const split = layout === 'split';
+    const gap = layout === 'standard' ? 7 : 5;
     const columns = split ? 12 : 10;
     const gaps = split ? 10 : 9;
     // Fill the panel width, but keep a compact row height. On a wide tablet
@@ -114,12 +124,14 @@ class PanelLayout {
       Math.round(this.y * (screen.height - this.height)));
     if (this.panel !== panel) return;
     this.geometry = geometry;
-    imeStorage.setOrCreate('keyboardLayout', this.mode);
+    // Publish the effective UI layout, but save() retains the requested mode.
+    // Rotating back to portrait therefore restores the full keyboard.
+    imeStorage.setOrCreate('keyboardLayout', layout);
     imeStorage.setOrCreate('keyHeight', keyHeight);
     imeStorage.setOrCreate('keyWidth', keyWidth);
     imeStorage.setOrCreate('keyboardWidth', keyboardWidth);
     imeStorage.setOrCreate('showNumberRow', showNumberRow);
-    console.info('[OpenLess IME] layout=' + this.mode + ' width=' + this.width + ' height=' + this.height);
+    console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + this.width + ' height=' + this.height);
   }
 
   refresh(): Promise<void> {
