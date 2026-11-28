@@ -111,6 +111,7 @@ int main() {
         assert(second.committed.empty());
         assert(plugin.cancelDictationTarget("dictation"));
         assert(!plugin.commitDictationTarget("dictation", "late write"));
+        assert(!plugin.captureDictationTarget("dictation")); // A late capture cannot revive a cancelled ticket.
         // Material segments share an actual captured surrounding-text range,
         // not merely the same InputContext/window. Reselection must stop before
         // an image/path could replace unrelated text in this very same editor.

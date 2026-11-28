@@ -89,10 +89,13 @@ pub(crate) fn delivery_plan(id: SessionId, text: &str) -> Vec<DeliveryPart> {
     openless_core::dictation_references::delivery_plan(text, &data.collector.references)
 }
 pub fn supported() -> bool { crate::clipboard::supported() }
-pub fn feedback(id: SessionId) -> (u32, Option<String>) {
+#[derive(Default)]
+pub struct Feedback { pub count: u32, pub notice: Option<String>, pub notice_id: Option<String>, pub expires_at_ms: Option<u64> }
+pub fn feedback(id: SessionId) -> Feedback {
     let session = sessions().lock().unwrap().get(&id).cloned();
-    let Some(session) = session else { return (0, None); };
+    let Some(session) = session else { return Feedback::default(); };
     let feedback = session.feedback.lock().unwrap();
-    let notice = session.notice_clock.lock().unwrap().project(feedback.1.as_deref());
-    (feedback.0, notice)
+    let mut clock = session.notice_clock.lock().unwrap();
+    let notice = clock.project(feedback.1.as_deref());
+    Feedback { count: feedback.0, notice_id: notice.as_ref().and_then(|_| clock.id().map(str::to_owned)), expires_at_ms: notice.as_ref().and_then(|_| clock.expires_at_ms()), notice }
 }

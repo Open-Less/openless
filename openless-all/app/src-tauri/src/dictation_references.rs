@@ -43,6 +43,10 @@ struct Session {
     feedback: Mutex<(u32, Option<String>)>,
     data: Mutex<Collection>,
 }
+fn authorized(session: &Session) -> bool {
+    session.backend.upgrade().is_some_and(|backend| backend.get_preferences().dictation_references_enabled)
+        && sessions().lock().values().any(|current| std::ptr::eq(current.as_ref(), session))
+}
 struct Collection {
     dir: PathBuf,
     started: Instant,
@@ -92,8 +96,9 @@ impl RecordingLease {
     pub(crate) fn stop(self) -> Option<StoppedCollection> {
         let session = session(self.id)?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let snapshot = if session.backend.upgrade().is_some_and(|backend| backend.get_preferences().dictation_references_enabled) {
+        let snapshot = if authorized(&session) {
             freeze_clipboard(&session, crate::insertion::clipboard_sequence, clipboard_content)
+                .filter(|_| authorized(&session))
         } else { session.collecting.store(false, Ordering::Release); None };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let snapshot = { session.collecting.store(false, Ordering::Release); None };
@@ -105,9 +110,9 @@ impl StoppedCollection {
         // Only persist the frozen value here. Recorder teardown and a new
         // recording may already have changed the global clipboard.
         if let Some(snapshot) = self.snapshot {
+            if !authorized(&self.session) { return; }
             let mut data = self.session.data.lock();
-            apply_content(&mut data, snapshot.revision, snapshot.elapsed_ms, snapshot.content);
-            *self.session.feedback.lock() = (data.collector.references.len() as u32, data.notice.clone());
+            admit_content(&self.session, &mut data, snapshot.revision, snapshot.elapsed_ms, snapshot.content, true);
         }
     }
 }
@@ -184,6 +189,11 @@ pub(crate) fn project(payload: &mut crate::types::CapsulePayload) {
         payload.reference_notice = s.notice_clock.lock().project(feedback.1.as_deref());
     }
 }
+pub(crate) fn notice_meta(id: &str) -> Option<(String, u64)> {
+    let session = session(SessionId::from_uuid(uuid::Uuid::parse_str(id).ok()?))?;
+    let clock = session.notice_clock.lock();
+    Some((clock.id()?.to_owned(), clock.expires_at_ms()?))
+}
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Status { supported: bool }
@@ -247,7 +257,7 @@ fn poll(session: &Session) {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn poll_revision(session: &Session, revision: u64, stopped: bool) {
     let mut s = session.data.lock();
-    if (!stopped && !session.collecting.load(Ordering::Acquire)) || s.filter.revision_seen(revision) { return; }
+    if !authorized(session) || (!stopped && !session.collecting.load(Ordering::Acquire)) || s.filter.revision_seen(revision) { return; }
     if crate::insertion::clipboard_sequence() != Some(revision) { return; }
     let own = writes().lock();
     if own.depth > 0 { return; }
@@ -258,10 +268,15 @@ fn poll_revision(session: &Session, revision: u64, stopped: bool) {
     let own = writes().lock();
     if own.depth > 0 || crate::insertion::clipboard_sequence() != Some(revision) { return; }
     drop(own);
-    if !stopped && !session.collecting.load(Ordering::Acquire) { return; }
+    if !authorized(session) || !stopped && !session.collecting.load(Ordering::Acquire) { return; }
     let elapsed_ms = s.started.elapsed().as_millis() as u64;
-    apply_content(&mut s, revision, elapsed_ms, content);
-    *session.feedback.lock() = (s.collector.references.len() as u32, s.notice.clone());
+    admit_content(session, &mut s, revision, elapsed_ms, content, stopped);
+}
+fn admit_content(session: &Session, data: &mut Collection, revision: u64, elapsed_ms: u64, content: Result<Option<Content>, &'static str>, stopped: bool) -> bool {
+    if !authorized(session) || !stopped && !session.collecting.load(Ordering::Acquire) { return false; }
+    apply_content(data, revision, elapsed_ms, content);
+    *session.feedback.lock() = (data.collector.references.len() as u32, data.notice.clone());
+    true
 }
 fn apply_content(s: &mut Collection, revision: u64, elapsed_ms: u64, content: Result<Option<Content>, &'static str>) {
     match content {
@@ -295,11 +310,20 @@ fn collect_at(s: &mut Collection, revision: u64, elapsed_ms: u64, content: Conte
 mod tests {
     use super::*;
     fn collection(dir: PathBuf) -> Collection { Collection { dir, started: Instant::now(), collector: Collector::default(), filter: ClipboardFilter::new(10), notice: None } }
+    fn authorized_backend(root: &std::path::Path) -> (Arc<openless_core::OpenLessBackend>, Arc<openless_core::PreferencesStore>) {
+        let repositories = openless_core::BackendRepositories::open(root).unwrap();
+        let preferences = repositories.preferences.clone();
+        let mut value = preferences.get(); value.dictation_references_enabled = true; preferences.set(value).unwrap();
+        let backend = Arc::new(openless_core::OpenLessBackend::new_with_repositories(openless_core::BackendConfig { data_dir: root.into(), ..Default::default() }, openless_core::BackendDependencies::unsupported(), repositories).unwrap());
+        (backend, preferences)
+    }
     #[test]
     fn references_stop_freezes_last_copy_before_recorder_teardown_and_next_session() {
         let root = std::env::temp_dir().join(format!("references-stop-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::new(root.clone()).unwrap();
-        let old = Arc::new(Session { backend: Default::default(), notice_clock: Mutex::new(NoticeTimer::default()), collecting: AtomicBool::new(true), feedback: Mutex::new((0, None)), data: Mutex::new(collection(store.begin("old", 0).unwrap())) });
+        let (backend, _preferences) = authorized_backend(&root.join("backend"));
+        let old = Arc::new(Session { backend: Arc::downgrade(&backend), notice_clock: Mutex::new(NoticeTimer::default()), collecting: AtomicBool::new(true), feedback: Mutex::new((0, None)), data: Mutex::new(collection(store.begin("old", 0).unwrap())) });
+        let id = SessionId::new(); sessions().lock().insert(id, old.clone());
         let revision = std::sync::atomic::AtomicU64::new(12345671);
         let snapshot = freeze_clipboard(&old, || Some(revision.load(Ordering::Acquire)), || Ok(Some(Content::Text("last pre-stop copy\nkept in full".into()))));
         assert!(!old.collecting.load(Ordering::Acquire));
@@ -314,6 +338,29 @@ mod tests {
         assert_eq!(old_data.collector.references[0].inline.as_deref(), Some("last pre-stop copy\nkept in full"));
         assert_eq!(new.collector.references.len(), 1);
         assert_eq!(new.collector.references[0].inline.as_deref(), Some("new recording only"));
+        sessions().lock().remove(&id);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn references_revocation_after_read_or_before_flush_never_commits_new_material() {
+        let root = std::env::temp_dir().join(format!("references-revoke-flush-{}", uuid::Uuid::new_v4()));
+        let store = ReferenceStore::new(root.clone()).unwrap();
+        let (backend, preferences) = authorized_backend(&root.join("backend"));
+        let session = Arc::new(Session { backend: Arc::downgrade(&backend), notice_clock: Mutex::new(NoticeTimer::default()), collecting: AtomicBool::new(true), feedback: Mutex::new((0, None)), data: Mutex::new(collection(store.begin("recording", 0).unwrap())) });
+        let id = SessionId::new(); sessions().lock().insert(id, session.clone());
+        collect(&mut session.data.lock(), 11, Content::Text("already collected".into()));
+        let existing = session.data.lock().collector.references[0].path.clone();
+        let snapshot = freeze_clipboard(&session, || Some(12), || Ok(Some(Content::Text("read before revocation".into()))));
+        assert!(snapshot.is_some());
+        let mut value = preferences.get(); value.dictation_references_enabled = false; preferences.set(value).unwrap();
+        assert!(!admit_content(&session, &mut session.data.lock(), 13, 100, Ok(Some(Content::Text("native read returned after revocation".into()))), false));
+        StoppedCollection { session: session.clone(), snapshot }.finish();
+        assert_eq!(session.data.lock().collector.references.len(), 1);
+        assert!(existing.exists());
+        assert!(!authorized(&session));
+        assert!(!session.data.lock().dir.join("reference-2.txt").exists());
+        sessions().lock().remove(&id);
+        drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

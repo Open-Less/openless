@@ -126,3 +126,23 @@ fn physical_navigation_cannot_masquerade_as_a_one_unit_image_advance() {
     assert_eq!(board.sent, ["speech before", "image:/owned/copy.png"]);
     assert_eq!(board.value, "/owned/copy.png speech after");
 }
+#[test]
+fn missing_monitor_uses_path_only_and_unknown_text_recovers_only_following_segments() {
+    let mut board = Board::default();
+    let cursor = board.cursor.clone();
+    let target = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || None);
+    material_delivery::deliver(&mut board, &parts(), false, target);
+    assert_eq!(board.sent, ["speech before", "/owned/copy.png speech after"]);
+    let cursor = Arc::new(Mutex::new((5, 0)));
+    let read = cursor.clone();
+    let mut target = TargetContinuity::new(Some((5, 0)), || true, || Some(*read.lock().unwrap()), || None);
+    assert!(!target.after(&DeliveryPart::Image("/owned/x.png".into())));
+    *cursor.lock().unwrap() = (6, 0);
+    assert!(!target.after(&DeliveryPart::Image("/owned/x.png".into())));
+    let mut unknown = Board { unknown: Some(1), ..Default::default() };
+    let gate = Gate(unknown.target.clone());
+    material_delivery::deliver(&mut unknown, &parts(), false, gate);
+    assert_eq!(unknown.sent, ["speech before"]);
+    assert_eq!(unknown.value, "/owned/copy.png speech after");
+    assert!(!unknown.value.contains("speech before"));
+}

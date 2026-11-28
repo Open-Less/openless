@@ -10,6 +10,7 @@ pub(crate) struct Receipt { pub revision: u64, pub token: String }
 enum Request {
     Read(mpsc::Sender<Option<Snapshot>>),
     Write(String, mpsc::Sender<Option<Receipt>>),
+    WriteIfOwned(String, Receipt, mpsc::Sender<Option<Receipt>>),
     Image(std::path::PathBuf, mpsc::Sender<Option<Receipt>>),
     Owns(Receipt, mpsc::Sender<bool>),
 }
@@ -36,6 +37,7 @@ fn service() -> Option<&'static Service> {
                     match rx.recv_timeout(std::time::Duration::from_millis(30)) {
                         Ok(Request::Read(reply)) => { let _ = reply.send(native.read()); }
                         Ok(Request::Write(text, reply)) => { let _ = reply.send(native.write(text)); }
+                        Ok(Request::WriteIfOwned(text, expected, reply)) => { let _ = reply.send(native.write_if_owned(text, &expected)); }
                         Ok(Request::Image(path, reply)) => { let _ = reply.send(native.image(&path)); }
                         Ok(Request::Owns(receipt, reply)) => { let _ = reply.send(native.owns(&receipt)); }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -91,6 +93,13 @@ pub(crate) fn write_image(path: &std::path::Path) -> Option<Receipt> {
     service.tx.send(Request::Image(path.into(), tx)).ok()?;
     rx.recv_timeout(std::time::Duration::from_millis(1000)).ok().flatten()
 }
+pub(crate) fn write_text_if_owned(text: &str, expected: &Receipt) -> Option<Receipt> {
+    let (tx, rx) = mpsc::channel();
+    let service = service()?;
+    if !service.live.load(Ordering::Acquire) { return None; }
+    service.tx.send(Request::WriteIfOwned(text.into(), expected.clone(), tx)).ok()?;
+    rx.recv_timeout(std::time::Duration::from_millis(1000)).ok().flatten()
+}
 pub(crate) fn owns(receipt: &Receipt) -> bool {
     let (tx, rx) = mpsc::channel();
     service().is_some_and(|service| service.live.load(Ordering::Acquire)
@@ -123,6 +132,14 @@ mod native {
         pub fn pump(&mut self) -> bool { match self { Self::Wayland(c) => c.pump(), #[cfg(feature = "x11-overlay")] Self::X11(c) => c.pump() } }
         pub fn read(&mut self) -> Option<Snapshot> { match self { Self::Wayland(c) => c.read(), #[cfg(feature = "x11-overlay")] Self::X11(c) => c.read() } }
         pub fn write(&mut self, text: String) -> Option<Receipt> { match self { Self::Wayland(c) => c.write(text), #[cfg(feature = "x11-overlay")] Self::X11(c) => c.write(text) } }
+        pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Option<Receipt> {
+            match self {
+                // wlr data-control has no conditional set_selection authority.
+                // Preserve an external copy rather than simulate compare-and-set.
+                Self::Wayland(_) => { let _ = (text, expected); None },
+                #[cfg(feature = "x11-overlay")] Self::X11(c) => c.write_if_owned(text, expected),
+            }
+        }
         pub fn owns(&mut self, receipt: &Receipt) -> bool { match self { Self::Wayland(c) => c.owns(receipt), #[cfg(feature = "x11-overlay")] Self::X11(c) => c.owns(receipt) } }
         pub fn image(&mut self, path: &std::path::Path) -> Option<Receipt> {
             use std::io::Read;

@@ -10,12 +10,14 @@ pub(crate) trait MaterialClipboard: ClipboardDelivery {
 pub(crate) trait MaterialTarget {
     fn before(&mut self) -> bool;
     fn after(&mut self, part: &DeliveryPart) -> bool;
+    fn can_paste_image(&mut self) -> bool { true }
 }
 pub(crate) struct TargetContinuity<I, P, E> { expected: Option<(u64, u64)>, identity: I, position: P, activity: E, epoch: Option<u64> }
 impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<u64>> TargetContinuity<I, P, E> {
     pub(crate) fn new(expected: Option<(u64, u64)>, identity: I, position: P, mut activity: E) -> Self { let epoch = activity(); Self { expected, identity, position, activity, epoch } }
 }
 impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<u64>> MaterialTarget for TargetContinuity<I, P, E> {
+    fn can_paste_image(&mut self) -> bool { self.epoch.is_some() && (self.activity)() == self.epoch }
     fn before(&mut self) -> bool { (self.activity)() == self.epoch && (self.identity)() && self.expected.is_some() && (self.position)() == self.expected }
     fn after(&mut self, part: &DeliveryPart) -> bool {
         if (self.activity)() != self.epoch || !(self.identity)() { return false; }
@@ -26,7 +28,7 @@ impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<
             // Rich text exposes one object-replacement unit; a recipient that
             // ignores images leaves the original range untouched. Anything else
             // is unproven continuity and stops before another segment is sent.
-            DeliveryPart::Image(_) => observed == Some(before) || self.epoch.is_some() && before.0.checked_add(1).is_some_and(|end| observed == Some((end, 0))),
+            DeliveryPart::Image(_) => self.epoch.is_some() && (observed == Some(before) || before.0.checked_add(1).is_some_and(|end| observed == Some((end, 0)))),
         };
         if valid { self.expected = observed; }
         valid
@@ -55,6 +57,7 @@ pub(crate) fn deliver(
             return if dispatched { InsertStatus::PasteSent } else if copied { InsertStatus::CopiedFallback } else { InsertStatus::NotRequested };
         }
         let before = clipboard.sequence();
+        if matches!(part, DeliveryPart::Image(_)) && !target.can_paste_image() { continue; }
         let written = match part { DeliveryPart::Text(text) => clipboard.set_text(text), DeliveryPart::Image(path) => clipboard.set_image(path) };
         if let Err(error) = written {
             log::warn!("[references] clipboard material write: {error}");
@@ -72,7 +75,7 @@ pub(crate) fn deliver(
             Ok(()) => dispatched = true,
             Err(DispatchError::OutcomeUnknown) => {
                 clipboard.wait_for_consumption();
-                recover(clipboard, parts, index + usize::from(matches!(part, DeliveryPart::Image(_))), receipt);
+                recover(clipboard, parts, index + 1, receipt);
                 return InsertStatus::PasteSent;
             }
             Err(DispatchError::NotSent) if matches!(part, DeliveryPart::Image(_)) => {

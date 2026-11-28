@@ -1209,7 +1209,7 @@ pub fn dictation_capsule(
             let _ = ui.allocate_rect(rect, egui::Sense::hover());
             let transcript_visible = paint_capsule_transcript(ui, available, rect, state);
             let material = if state.reference_count > 0 { fmt_l10n(lang, "capsule.materials", &[&state.reference_count]) } else { String::new() };
-            let notice = state.reference_notice.as_deref().map(|notice| tr_l10n(lang, if notice == "tooLarge" { "capsule.material_too_large" } else { "capsule.material_capture_failed" }));
+            let notice = crate::popup::reference_notice_for_paint(ui.ctx(), state).map(|notice| tr_l10n(lang, if notice == "tooLarge" { "capsule.material_too_large" } else { "capsule.material_capture_failed" }));
             let reference_label = match (material.is_empty(), notice) { (false, Some(notice)) => format!("{material} · {notice}"), (true, Some(notice)) => notice.into(), _ => material };
             if state.translation_active || !reference_label.is_empty() {
                 let badge_anchor = if transcript_visible && !siri {
@@ -2990,6 +2990,8 @@ mod tests {
                 audio_level: Some(0.6),
                 reference_count: 0,
                 reference_notice: None,
+                reference_notice_id: None,
+                reference_notice_expires_at_ms: None,
                 transcript: String::new(),
                 transcript_font_size: 14,
                 translation_active: false,
@@ -3019,6 +3021,8 @@ mod tests {
             audio_level: Some(0.6),
             reference_count: 0,
             reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             transcript: String::new(),
             transcript_font_size: 14,
             translation_active: false,
@@ -3177,6 +3181,8 @@ mod tests {
             audio_level: Some(0.4),
             reference_count: 0,
             reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             transcript: String::new(),
             transcript_font_size: 14,
             translation_active: false,
@@ -3235,6 +3241,8 @@ mod tests {
             text: inserted_message(Lang::ZhCn, 12),
             reference_count: 0,
             reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             transcript: String::new(),
             transcript_font_size: 14,
             audio_level: None,
@@ -3268,6 +3276,8 @@ mod tests {
             transcript_font_size: 14,
             reference_count: 0,
             reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             audio_level: None,
             translation_active: false,
             style: "siri".to_string(),

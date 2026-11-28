@@ -1688,10 +1688,11 @@ mod linux_app {
         }
 
         fn sync_reference_feedback(&mut self, session_id: openless_core::SessionId) {
-            let (count, notice) = openless_linux_egui::dictation_references::feedback(session_id);
+            let feedback = openless_linux_egui::dictation_references::feedback(session_id);
             self.send_popup(PopupKind::Capsule, HostToPopup::References {
                 version: POPUP_PROTOCOL_VERSION, session_id: session_id.to_string(),
-                sequence: self.last_event_sequence.saturating_mul(2).saturating_add(1), count, notice,
+                sequence: self.last_event_sequence.saturating_mul(2).saturating_add(1), count: feedback.count, notice: feedback.notice,
+                notice_id: feedback.notice_id, expires_at_ms: feedback.expires_at_ms,
             });
         }
 

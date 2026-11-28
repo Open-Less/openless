@@ -526,6 +526,7 @@ impl DefaultCapsule {
         }
 
         let state = &frame.state;
+        let reference_notice = crate::reference_notice_for_paint(ui.ctx(), state);
         let phase = state.phase.as_str();
         let recording = phase == "recording";
         let warming = recording && state.warming;
@@ -594,7 +595,7 @@ impl DefaultCapsule {
             time(if layer_visible { 0.0 } else { 0.12 }),
             LINEAR,
         );
-        let badge_visible = ((state.translation_active || state.reference_count > 0 || state.reference_notice.is_some()) && matches!(phase, "recording" | "transcribing" | "polishing")
+        let badge_visible = ((state.translation_active || state.reference_count > 0 || reference_notice.is_some()) && matches!(phase, "recording" | "transcribing" | "polishing")
             || state.qa
                 && matches!(
                     state.phase.as_str(),
@@ -744,7 +745,7 @@ impl DefaultCapsule {
         }
         let badge_bottom = body_top
             - STACK_GAP
-            - if rail_visible && (state.translation_active || state.qa || state.reference_count > 0 || state.reference_notice.is_some()) {
+            - if rail_visible && (state.translation_active || state.qa || state.reference_count > 0 || reference_notice.is_some()) {
                 RAIL_HEIGHT + 8.0
             } else {
                 0.0
@@ -935,7 +936,7 @@ fn badge(
     opacity: f32,
     pixels_per_point: f32,
 ) -> Vec<Shape> {
-    let material = frame.labels.reference_label(frame.state.reference_count, frame.state.reference_notice.as_deref());
+    let material = frame.labels.reference_label(frame.state.reference_count, crate::reference_notice_for_paint(painter.ctx(), &frame.state));
     let max_width = (painter.clip_rect().width() - 32.0).max(160.0);
     if frame.state.qa || frame.state.phase != "recording" || !frame.state.translation_active {
         let context = if frame.state.qa { frame.labels.asking.as_str() } else if frame.state.translation_active { frame.labels.translating.as_str() } else { "" };

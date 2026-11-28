@@ -70,7 +70,7 @@ pub fn dictation_capsule(
                 egui::vec2(PILL_WIDTH, PILL_HEIGHT),
             );
             let _ = ui.allocate_rect(rect, egui::Sense::hover());
-            let materials = labels.reference_label(state.reference_count, state.reference_notice.as_deref());
+            let materials = labels.reference_label(state.reference_count, crate::reference_notice_for_paint(ui.ctx(), state));
             if state.translation_active || state.qa || !materials.is_empty() {
                 let context = if state.qa { labels.asking.as_str() } else if state.translation_active { labels.translating.as_str() } else { "" };
                 let label = if materials.is_empty() { context.into() } else if context.is_empty() { materials } else { format!("{materials} · {context}") };

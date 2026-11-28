@@ -33,6 +33,10 @@ pub struct CapsulePopupState {
     pub reference_count: u32,
     #[serde(default)]
     pub reference_notice: Option<String>,
+    #[serde(default)]
+    pub reference_notice_id: Option<String>,
+    #[serde(default)]
+    pub reference_notice_expires_at_ms: Option<u64>,
     pub phase: String,
     pub text: String,
     pub audio_level: Option<f32>,
@@ -60,6 +64,28 @@ pub struct CapsulePopupState {
     pub style_pack_id: Option<String>,
     #[serde(default)]
     pub style_pack_name: Option<String>,
+}
+
+#[cfg(feature = "ui")]
+pub fn reference_notice_for_paint<'a>(ctx: &egui::Context, state: &'a CapsulePopupState) -> Option<&'a str> {
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    reference_notice_for_paint_at(ctx, state, wall, std::time::Instant::now())
+}
+#[cfg(feature = "ui")]
+fn reference_notice_for_paint_at<'a>(ctx: &egui::Context, state: &'a CapsulePopupState, wall_ms: u64, now: std::time::Instant) -> Option<&'a str> {
+    let notice = state.reference_notice.as_deref()?;
+    let id = state.reference_notice_id.as_deref()?;
+    let expires = state.reference_notice_expires_at_ms?;
+    let key = egui::Id::new(("openless-material-notice-deadline", id));
+    let deadline = ctx.data_mut(|data| data.get_temp::<std::time::Instant>(key).unwrap_or_else(|| {
+        // Calibrate once from the source deadline, then use a local monotonic
+        // deadline. Repaint, repeated frames and clock changes cannot restart it.
+        let deadline = now + std::time::Duration::from_millis(expires.saturating_sub(wall_ms).min(3000));
+        data.insert_temp(key, deadline); deadline
+    }));
+    let remaining = deadline.checked_duration_since(now).filter(|duration| !duration.is_zero())?;
+    ctx.request_repaint_after(remaining);
+    Some(notice)
 }
 
 /// Copy shared with the WebView capsule (`src/i18n/*.ts`, `capsule.*`).
@@ -269,6 +295,17 @@ impl CapsuleLabels {
 #[cfg(test)]
 mod material_feedback_tests {
     use super::*;
+    #[cfg(feature = "ui")]
+    #[test]
+    fn cached_native_notice_expires_without_a_new_host_frame_or_model_event() {
+        let context = egui::Context::default();
+        let state = CapsulePopupState { reference_notice: Some("captureFailed".into()), reference_notice_id: Some("recording-A-notice-1".into()), reference_notice_expires_at_ms: Some(4000), ..Default::default() };
+        let now = std::time::Instant::now();
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 1000, now), Some("captureFailed"));
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 3000, now + std::time::Duration::from_secs(2)), Some("captureFailed"));
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 4000, now + std::time::Duration::from_secs(3)), None);
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 900, now + std::time::Duration::from_secs(4)), None, "a repeated cached frame and wall-clock rollback must not restart expiry");
+    }
     #[test]
     fn native_material_feedback_roundtrips_and_has_all_eight_locales() {
         let state = CapsulePopupState { reference_count: 3, reference_notice: Some("tooLarge".into()), phase: "recording".into(), ..Default::default() };

@@ -33,6 +33,8 @@
  */
 
 #include <algorithm>
+#include <deque>
+#include <unordered_set>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -404,7 +406,7 @@ public:
     }
 
     bool captureDictationTarget(const std::string &ticket) {
-        if (ticket.empty() || !savedIc_) return false;
+        if (ticket.empty() || !savedIc_ || retiredDictationTickets_.count(ticket) || dictationTargets_.size() >= 256) return false;
         // A session keeps its own native target even when later key events
         // update savedIc_. Destruction invalidates the ticket instead of
         // redirecting the remaining transcript to a different application.
@@ -421,6 +423,10 @@ public:
     }
 
     bool cancelDictationTarget(const std::string &ticket) {
+        if (retiredDictationTickets_.insert(ticket).second) {
+            retiredDictationOrder_.push_back(ticket);
+            while (retiredDictationOrder_.size() > 1024) { retiredDictationTickets_.erase(retiredDictationOrder_.front()); retiredDictationOrder_.pop_front(); }
+        }
         dictationInitial_.erase(ticket);
         materialTargets_.erase(ticket);
         return dictationTargets_.erase(ticket) > 0;
@@ -976,6 +982,7 @@ private:
     struct MaterialState { MaterialPosition expected; MaterialPosition before; int pending = 0; };
     static MaterialPosition materialPosition(InputContext *context) {
         const auto &s = context->surroundingText();
+        if (s.text().size() > 256 * 1024) return {}; // Bounded local continuity proof; otherwise recover through clipboard.
         return {s.text(), s.cursor(), s.anchor(), s.isValid()};
     }
     static bool sameMaterialPosition(const MaterialPosition &a, const MaterialPosition &b) {
@@ -1172,6 +1179,8 @@ private:
     std::unordered_map<std::string, InputContext *> dictationTargets_;
     std::unordered_map<std::string, MaterialPosition> dictationInitial_;
     std::unordered_map<std::string, MaterialState> materialTargets_;
+    std::unordered_set<std::string> retiredDictationTickets_;
+    std::deque<std::string> retiredDictationOrder_;
     std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>>
         eventHandlers_;
 };

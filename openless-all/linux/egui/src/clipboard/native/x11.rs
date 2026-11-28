@@ -163,6 +163,15 @@ impl Clipboard {
         let owner = self.connection.get_selection_owner(self.selection).ok().and_then(|cookie| cookie.reply().ok()).map(|reply| reply.owner);
         self.pump() && owner == Some(self.window) && self.revision == receipt.revision
     }
+    pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Option<Receipt> {
+        // Keep the comparison and set-selection requests within one bounded
+        // X server authority interval. No source transfer waits happen here.
+        self.connection.grab_server().ok()?.check().ok()?;
+        let result = if self.owns(expected) { self.write(text) } else { None };
+        let _ = self.connection.ungrab_server();
+        let _ = self.connection.flush();
+        result
+    }
 }
 
 #[cfg(test)]
@@ -204,6 +213,9 @@ mod tests {
         let user_again = user_copy("UTF8_STRING", text.as_bytes());
         let second = wait_external(&mut board);
         assert!(!board.owns(&own), "external B replaced the app offer before native dispatch");
+        assert!(board.write_if_owned("must not overwrite external B".into(), &own).is_none());
+        let preserved = wait_external(&mut board);
+        assert!(matches!(preserved.content, Some(ClipboardContent::Text(ref body)) if body == &text));
         assert_ne!(second.revision, first.revision);
         assert!(matches!(second.content, Some(ClipboardContent::Text(ref body)) if body == &text));
         drop(user_again);

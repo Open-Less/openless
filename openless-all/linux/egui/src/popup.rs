@@ -121,6 +121,10 @@ pub enum HostToPopup {
         sequence: u64,
         count: u32,
         notice: Option<String>,
+        #[serde(default)]
+        notice_id: Option<String>,
+        #[serde(default)]
+        expires_at_ms: Option<u64>,
     },
     Hide {
         version: u16,
@@ -600,9 +604,40 @@ where
     Ok(message)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn reference_notice_for_paint<'a>(ctx: &egui::Context, state: &'a CapsulePopupState) -> Option<&'a str> {
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    reference_notice_for_paint_at(ctx, state, wall, std::time::Instant::now())
+}
+#[cfg(target_os = "linux")]
+fn reference_notice_for_paint_at<'a>(ctx: &egui::Context, state: &'a CapsulePopupState, wall_ms: u64, now: std::time::Instant) -> Option<&'a str> {
+    let notice = state.reference_notice.as_deref()?;
+    let id = state.reference_notice_id.as_deref()?;
+    let expires = state.reference_notice_expires_at_ms?;
+    let key = egui::Id::new(("openless-material-notice-deadline", id));
+    let deadline = ctx.data_mut(|data| data.get_temp::<std::time::Instant>(key).unwrap_or_else(|| {
+        let deadline = now + std::time::Duration::from_millis(expires.saturating_sub(wall_ms).min(3000));
+        data.insert_temp(key, deadline); deadline
+    }));
+    let remaining = deadline.checked_duration_since(now).filter(|duration| !duration.is_zero())?;
+    ctx.request_repaint_after(remaining);
+    Some(notice)
+}
+
 #[cfg(test)]
 mod reference_feedback_tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cached_linux_notice_expires_without_host_or_provider_events() {
+        let context = egui::Context::default();
+        let state = CapsulePopupState { reference_notice: Some("captureFailed".into()), reference_notice_id: Some("A-notice-1".into()), reference_notice_expires_at_ms: Some(4000), ..Default::default() };
+        let now = std::time::Instant::now();
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 1000, now), Some("captureFailed"));
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 3000, now + std::time::Duration::from_secs(2)), Some("captureFailed"));
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 4000, now + std::time::Duration::from_secs(3)), None);
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 900, now + std::time::Duration::from_secs(4)), None);
+    }
     #[test]
     fn reference_feedback_reaches_native_popup_and_rejects_retired_sessions() {
         let mut state = PopupState::default();
@@ -610,7 +645,7 @@ mod reference_feedback_tests {
             phase: "Recording".into(), text: String::new(), transcript: String::new(), transcript_font_size: 14,
             audio_level: Some(0.3), translation_active: false, style: "siri".into(), suggestions: Vec::new() };
         assert_eq!(state.apply(capsule("first", 1)), ApplyOutcome::Applied);
-        let message = HostToPopup::References { version: POPUP_PROTOCOL_VERSION, session_id: "first".into(), sequence: 2, count: 4, notice: Some("captureFailed".into()) };
+        let message = HostToPopup::References { version: POPUP_PROTOCOL_VERSION, session_id: "first".into(), sequence: 2, count: 4, notice: Some("captureFailed".into()), notice_id: Some("first-notice".into()), expires_at_ms: Some(4000) };
         let message: HostToPopup = serde_json::from_slice(&serde_json::to_vec(&message).unwrap()).unwrap();
         assert_eq!(state.apply(message), ApplyOutcome::Applied);
         assert_eq!(state.capsule.reference_count, 4);
@@ -618,7 +653,7 @@ mod reference_feedback_tests {
         assert_eq!(state.apply(capsule("second", 3)), ApplyOutcome::Applied);
         assert_eq!(state.capsule.reference_count, 0);
         assert_eq!(state.capsule.reference_notice, None);
-        assert_eq!(state.apply(HostToPopup::References { version: POPUP_PROTOCOL_VERSION, session_id: "first".into(), sequence: 4, count: 99, notice: None }), ApplyOutcome::Stale);
+        assert_eq!(state.apply(HostToPopup::References { version: POPUP_PROTOCOL_VERSION, session_id: "first".into(), sequence: 4, count: 99, notice: None, notice_id: None, expires_at_ms: None }), ApplyOutcome::Stale);
         assert_eq!(state.capsule.reference_count, 0);
     }
 }
@@ -653,6 +688,8 @@ fn default_transcript_font_size() -> u8 {
 pub struct CapsulePopupState {
     pub reference_count: u32,
     pub reference_notice: Option<String>,
+    pub reference_notice_id: Option<String>,
+    pub reference_notice_expires_at_ms: Option<u64>,
     pub phase: String,
     pub text: String,
     pub audio_level: Option<f32>,
@@ -671,6 +708,8 @@ impl Default for CapsulePopupState {
         Self {
             reference_count: 0,
             reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             phase: String::new(),
             text: String::new(),
             audio_level: None,
@@ -800,6 +839,8 @@ impl PopupState {
                 self.capsule = CapsulePopupState {
                     reference_count: if new_session { 0 } else { self.capsule.reference_count },
                     reference_notice: if new_session { None } else { self.capsule.reference_notice.clone() },
+                    reference_notice_id: if new_session { None } else { self.capsule.reference_notice_id.clone() },
+                    reference_notice_expires_at_ms: if new_session { None } else { self.capsule.reference_notice_expires_at_ms },
                     phase,
                     text,
                     transcript,
@@ -811,9 +852,11 @@ impl PopupState {
                 };
                 self.visible = true;
             }
-            HostToPopup::References { count, notice, .. } => {
+            HostToPopup::References { count, notice, notice_id, expires_at_ms, .. } => {
                 self.capsule.reference_count = count;
                 self.capsule.reference_notice = notice;
+                self.capsule.reference_notice_id = notice_id;
+                self.capsule.reference_notice_expires_at_ms = expires_at_ms;
             }
             HostToPopup::Hide { .. } => self.visible = false,
             HostToPopup::Shutdown { .. } => {

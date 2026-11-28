@@ -25,11 +25,17 @@ pub fn observed_input_epoch() -> Option<u64> {
     (INPUT_MONITORS.load(std::sync::atomic::Ordering::Acquire) > 0 && !INPUT_MONITOR_PAUSED.load(std::sync::atomic::Ordering::Acquire)).then(|| INPUT_ACTIVITY.load(std::sync::atomic::Ordering::Acquire))
 }
 #[derive(Default)]
-pub struct NoticeTimer { notice: Option<String>, since: Option<std::time::Instant> }
+pub struct NoticeTimer { notice: Option<String>, since: Option<std::time::Instant>, id: Option<String>, expires_at_ms: Option<u64> }
 impl NoticeTimer {
     pub fn project(&mut self, notice: Option<&str>) -> Option<String> { self.at(notice, std::time::Instant::now()) }
+    pub fn id(&self) -> Option<&str> { self.id.as_deref() }
+    pub fn expires_at_ms(&self) -> Option<u64> { self.expires_at_ms }
     fn at(&mut self, notice: Option<&str>, now: std::time::Instant) -> Option<String> {
-        if self.notice.as_deref() != notice { self.notice = notice.map(str::to_owned); self.since = notice.map(|_| now); }
+        if self.notice.as_deref() != notice {
+            self.notice = notice.map(str::to_owned); self.since = notice.map(|_| now);
+            self.id = notice.map(|_| uuid::Uuid::new_v4().to_string());
+            self.expires_at_ms = notice.map(|_| (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64).saturating_add(3000));
+        }
         self.since.filter(|since| now.saturating_duration_since(*since).as_millis() < 3000).and(self.notice.clone())
     }
 }

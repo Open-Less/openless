@@ -45,4 +45,12 @@ const guardDrop = host.slice(host.indexOf('impl Drop for SelfWrite'), host.index
 assert.doesNotMatch(guardDrop, /revisions\.push|clipboard_sequence\(/);
 assert.match(adapters, /references\.finish\(\)/);
 assert.match(adapters, /selection_insertion_target_is_captured\(&insertion_target\)/);
+const linux = read('../linux/egui/src/fcitx5.rs');
+const linuxCapture = linux.slice(linux.indexOf('fn capture_target_for_session('), linux.indexOf('fn enrich_dictation_text('));
+assert.match(linuxCapture, /send_bool_message_with_timeout\("CaptureDictationTarget"/);
+assert.match(linuxCapture, /bound: Some\(target\)/);
+assert.match(linux, /if !pre_captured \{/);
+assert.match(linux, /fn claim_release\(&self\)/);
+assert.match(linux, /if !self\.target\.captured\.load/);
+assert.match(linux, /bound\.id != session_id/);
 console.log('dictation references backend contracts passed');
