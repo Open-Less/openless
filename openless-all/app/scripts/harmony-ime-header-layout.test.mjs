@@ -253,7 +253,7 @@ assert.ok(
 );
 assert.ok(
   spaceKey.includes(
-    "TapGesture().onAction(() => { if (this.voicePhase === 'idle') inputSession.space(); })",
+    "if (this.keyHold.tapAllowed(keyId) && this.voicePhase === 'idle') inputSession.space();",
   ),
   'BASIC 空格轻点必须仍可输入空格',
 );

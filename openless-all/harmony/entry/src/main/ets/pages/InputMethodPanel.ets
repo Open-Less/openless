@@ -2,6 +2,7 @@ import { inputMethod } from '@kit.IMEKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
+import { KeyHoldGesture } from '../inputmethod/KeyHoldGesture';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
 
 const BACKGROUND: Resource = $r('app.color.ime_panel_background');
@@ -46,10 +47,10 @@ export function glyphFunctionSize(keyHeight: number): number {
 @Entry(imeStorage)
 @Component
 struct InputMethodPanel {
-  @LocalStorageLink('connected') connected: boolean = false;
+  @LocalStorageLink('connected') @Watch('onKeyHoldContextChanged') connected: boolean = false;
   @LocalStorageLink('status') status: string = '等待输入框';
   @LocalStorageLink('enterLabel') enterLabel: string = '换行';
-  @LocalStorageLink('chinese') chinese: boolean = true;
+  @LocalStorageLink('chinese') @Watch('onKeyHoldContextChanged') chinese: boolean = true;
   @LocalStorageLink('preedit') @Watch('resetCandidateScroll') preedit: string = '';
   @LocalStorageLink('candidates') candidates: string[] = [];
   @LocalStorageLink('candidatesLoading') candidatesLoading: boolean = false;
@@ -67,7 +68,7 @@ struct InputMethodPanel {
   @LocalStorageLink('rimeReady') rimeReady: boolean = false;
   @LocalStorageLink('page') page: number = 0;
   @LocalStorageLink('hasNext') hasNext: boolean = false;
-  @LocalStorageLink('password') password: boolean = false;
+  @LocalStorageLink('password') @Watch('onKeyHoldContextChanged') password: boolean = false;
   @LocalStorageLink('editorVerified') editorVerified: boolean = false;
   @LocalStorageLink('voicePhase') voicePhase: string = 'idle';
   @LocalStorageLink('voiceHolding') voiceHolding: boolean = false;
@@ -76,18 +77,18 @@ struct InputMethodPanel {
   @LocalStorageLink('pendingCommit') pendingCommit: boolean = false;
   @LocalStorageLink('writeInFlight') writeInFlight: boolean = false;
   @LocalStorageLink('commitNeedsConfirmation') commitNeedsConfirmation: boolean = false;
-  @LocalStorageLink('keyboardLayout') keyboardLayout: string = 'standard';
-  @LocalStorageLink('keyHeight') keyHeight: number = 52;
-  @LocalStorageLink('keyWidth') keyWidth: number = 52;
-  @LocalStorageLink('keyboardWidth') keyboardWidth: number = 574;
-  @LocalStorageLink('showNumberRow') showNumberRow: boolean = true;
+  @LocalStorageLink('keyboardLayout') @Watch('onKeyHoldContextChanged') keyboardLayout: string = 'standard';
+  @LocalStorageLink('keyHeight') @Watch('onKeyHoldContextChanged') keyHeight: number = 52;
+  @LocalStorageLink('keyWidth') @Watch('onKeyHoldContextChanged') keyWidth: number = 52;
+  @LocalStorageLink('keyboardWidth') @Watch('onKeyHoldContextChanged') keyboardWidth: number = 574;
+  @LocalStorageLink('showNumberRow') @Watch('onKeyHoldContextChanged') showNumberRow: boolean = true;
   // IME Kit security mode is supplied by the extension; it never grants system permissions.
   @LocalStorageLink('securityMode') securityMode: number = -1;
-  @LocalStorageLink('fullAccess') fullAccess: boolean = false;
+  @LocalStorageLink('fullAccess') @Watch('onKeyHoldContextChanged') fullAccess: boolean = false;
   @LocalStorageLink('securityStatus') securityStatus: string = '安全模式确认中';
   @State uppercase: boolean = false;
   @State capsLock: boolean = false;
-  @State layer: number = 0;
+  @State @Watch('onKeyHoldContextChanged') layer: number = 0;
   @State utility: number = 0;
   @State toolTab: number = 0;
   @State toolPosition: number = 0;
@@ -98,6 +99,8 @@ struct InputMethodPanel {
   @State previewSymbol: string = '';
   @State previewArmed: boolean = false;
   private symbolGesture: SymbolGesture = new SymbolGesture();
+  // 空格语音/退格连删的按住边界；纯策略，无计时器。
+  private keyHold: KeyHoldGesture = new KeyHoldGesture();
   private toolSwiper: SwiperController = new SwiperController();
   private candidateScroller: Scroller = new Scroller();
   private expandedScroller: Scroller = new Scroller();
@@ -161,6 +164,117 @@ struct InputMethodPanel {
   private swipeDistance(): number { return Math.max(22, Math.min(30, this.keyHeight * 0.48)); }
 
   private keyGap(): number { return this.keyboardLayout === 'standard' ? 7 : 5; }
+
+  private keyHoldContext(): string {
+    // keyContext() 含 inputSession.bindingVersion()/generation/layer/语言/layout/utility/symbolPage，
+    // 可挡住 A→B 连接切换但 connected 仍为 true 时旧触摸的迟到动作。
+    // 几何字段单独纳入：分屏/floating/悬浮/大字设置可能只改尺寸、layout 名不变，
+    // 旧 press 复制旧 bounds 会造成迟到重复/错误释放。
+    return this.keyContext() + ':' + this.connected + ':' + this.fullAccess + ':' + this.password +
+      ':' + this.keyHeight + ':' + this.keyWidth + ':' + this.keyboardWidth + ':' +
+      (this.showNumberRow ? '1' : '0');
+  }
+
+  private syncKeyHoldContext(): void {
+    if (this.keyHold.setContext(this.keyHoldContext())) inputSession.cancelVoiceHold();
+  }
+
+  private invalidateKeyHold(): void {
+    if (this.keyHold.invalidate()) inputSession.cancelVoiceHold();
+  }
+
+  private onKeyHoldContextChanged(): void {
+    this.invalidateKeyHold();
+  }
+
+  /** onAreaChange 的 Length 在 vp 上是 number；非数值/资源一律视为未知几何（fail-safe）。 */
+  private areaSize(value: Length): number {
+    if (typeof value === 'number') return value > 0 ? value : 0;
+    if (typeof value === 'string') {
+      const parsed = Number.parseFloat(value);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+    return 0;
+  }
+
+  private applyHoldResult(keyId: string, result: string): void {
+    if (result === 'release') inputSession.releaseVoiceHold();
+    else if (result === 'cancel') inputSession.cancelVoiceHold();
+  }
+
+  /**
+   * 无障碍单击的显式分发路径（onAccessibilityActionIntercept，API20+；兼容基线 23）。
+   * 由可信无障碍操作触发，不读取会拦截迟到旧回调的 keyHold 失效状态；按当前 enabled 条件
+   * 分发一次并 INTERCEPT 默认行为，避免默认 click 再补一次；不重置全局状态去复活旧键。
+   * 官方文档：https://developer.huawei.com/consumer/cn/doc/doccenter-references/api/ts-universal-accessibility-event
+   */
+  private handleKeyAccessibilityAction(keyId: string, action: AccessibilityAction): AccessibilityActionInterceptResult {
+    if (action !== AccessibilityAction.ACCESSIBILITY_CLICK) {
+      return AccessibilityActionInterceptResult.ACTION_CONTINUE;
+    }
+    const editable = this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady);
+    if (!editable) return AccessibilityActionInterceptResult.ACTION_CONTINUE;
+    if (keyId === 'backspace:letters' || keyId === 'backspace:numpad') {
+      inputSession.backspace();
+      return AccessibilityActionInterceptResult.ACTION_INTERCEPT;
+    }
+    if (keyId === 'space:main' || keyId === 'space:left' || keyId === 'space:right') {
+      if (this.voicePhase === 'idle') {
+        inputSession.space();
+        return AccessibilityActionInterceptResult.ACTION_INTERCEPT;
+      }
+    }
+    return AccessibilityActionInterceptResult.ACTION_CONTINUE;
+  }
+
+  /** 仅观察触摸流，不 stopPropagation / 不消费事件，保证原有 tap 与无障碍点击不变。 */
+  private handleKeyTouch(keyId: string, event: TouchEvent): void {
+    this.syncKeyHoldContext();
+    if (event.type === TouchType.Down) {
+      // 任意第二指按下：统一 invalidate 全部键（split 右键新 Down 也必须取消左键 owned hold），
+      // 并拒绝本事件的新 begin；两键的 late Up/tap 都由 keyHold 失效状态封住。
+      if (event.touches.length > 1) {
+        this.invalidateKeyHold();
+        return;
+      }
+      if (event.changedTouches.length > 0) {
+        const touch = event.changedTouches[0];
+        this.keyHold.begin(keyId, touch.id, touch.x, touch.y);
+      } else if (event.touches.length > 0) {
+        const touch = event.touches[0];
+        this.keyHold.begin(keyId, touch.id, touch.x, touch.y);
+      }
+      return;
+    }
+    const pointerId = this.keyHold.pointerId(keyId);
+    if (pointerId < 0) return;
+    if (event.type === TouchType.Move) {
+      for (let index = 0; index < event.changedTouches.length; index++) {
+        const touch = event.changedTouches[index];
+        if (touch.id === pointerId) {
+          if (this.keyHold.move(keyId, touch.id, touch.x, touch.y)) {
+            // 出界即取消（InputSession 同步清 voiceHolding，UI 不会继续显示“松开输入”）；
+            // 之后 Up/GestureEnd 由 policy 幂等返回 none，无需额外视觉状态。
+            this.applyHoldResult(keyId, this.keyHold.cancelHeld(keyId));
+          }
+          return;
+        }
+      }
+      return;
+    }
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      const cancelled = event.type === TouchType.Cancel;
+      for (let index = 0; index < event.changedTouches.length; index++) {
+        const touch = event.changedTouches[index];
+        if (touch.id === pointerId) {
+          this.applyHoldResult(keyId, this.keyHold.finishTouch(keyId, touch.id, cancelled));
+          return;
+        }
+      }
+      // TouchCancel 可能不带本触点：按 fail-safe 取消本键 hold。
+      if (cancelled) this.applyHoldResult(keyId, this.keyHold.finishTouch(keyId, pointerId, true));
+    }
+  }
 
   private finishSymbol(id: string, mode: string): void {
     const symbol = this.symbolGesture.finish(id, this.keyContext(), mode, this.liveSwipeEnabled());
@@ -240,6 +354,7 @@ struct InputMethodPanel {
   }
 
   private language(): void {
+    this.invalidateKeyHold();
     inputSession.toggleLanguage();
     this.uppercase = false;
     this.capsLock = false;
@@ -271,6 +386,7 @@ struct InputMethodPanel {
   }
 
   private inputMode(chinese: boolean): void {
+    this.invalidateKeyHold();
     if (this.chinese !== chinese) this.language();
     this.layer = 0; this.utility = 0; this.expanded = false;
   }
@@ -599,8 +715,20 @@ struct InputMethodPanel {
         Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(glyphFunctionSize(this.keyHeight))
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字')
-          .onClick(() => { inputSession.backspace(); })
-          .gesture(LongPressGesture({ repeat: true }).onAction(() => { inputSession.backspace(); }))
+          .onAreaChange((_oldValue: Area, newValue: Area) => {
+            this.keyHold.setBounds('backspace:letters', this.areaSize(newValue.width), this.areaSize(newValue.height));
+          })
+          .onTouch((event: TouchEvent) => { this.handleKeyTouch('backspace:letters', event); })
+          .onAccessibilityActionIntercept((action: AccessibilityAction) =>
+            this.handleKeyAccessibilityAction('backspace:letters', action))
+          .onClick(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.tapAllowed('backspace:letters')) inputSession.backspace();
+          })
+          .gesture(LongPressGesture({ repeat: true }).onAction(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.repeatAllowed('backspace:letters')) inputSession.backspace();
+          }))
       }
     }.width('100%').height(this.keyHeight).justifyContent(FlexAlign.Center)
   }
@@ -620,7 +748,7 @@ struct InputMethodPanel {
   }
 
   @Builder
-  spaceKey(weight: number) {
+  spaceKey(weight: number, keyId: string) {
     Button({ type: ButtonType.Normal }) {
       if (this.keyboardLayout === 'split') {
         Column({ space: 0 }) {
@@ -636,12 +764,37 @@ struct InputMethodPanel {
     }.height(this.keyHeight).layoutWeight(weight).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
       .accessibilityText(this.fullAccess && !this.password ? '空格，长按语音输入' : '空格')
       .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady))
+      .onAreaChange((_oldValue: Area, newValue: Area) => {
+        this.keyHold.setBounds(keyId, this.areaSize(newValue.width), this.areaSize(newValue.height));
+      })
+      .onTouch((event: TouchEvent) => { this.handleKeyTouch(keyId, event); })
+      .onAccessibilityActionIntercept((action: AccessibilityAction) =>
+        this.handleKeyAccessibilityAction(keyId, action))
       .gesture(GestureGroup(GestureMode.Exclusive,
         LongPressGesture({ duration: 450, repeat: false })
-          .onAction(() => { if (this.fullAccess && !this.password && this.voicePhase === 'idle') inputSession.startVoice(true); })
-          .onActionEnd(() => { inputSession.releaseVoiceHold(); })
-          .onActionCancel(() => { inputSession.cancelVoiceHold(); }),
-        TapGesture().onAction(() => { if (this.voicePhase === 'idle') inputSession.space(); })
+          .onAction(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.isCancelled(keyId)) return;
+            // 只有真正认领到本键 hold owner 才允许启动；认领失败则仅标记长按以拦补发 tap。
+            if (!this.keyHold.claimHoldVoice(keyId)) {
+              this.keyHold.markLongPress(keyId);
+              return;
+            }
+            if (this.fullAccess && !this.password && this.voicePhase === 'idle') inputSession.startVoice(true);
+            else this.keyHold.cancelHeld(keyId); // BASIC/密码/非空闲：释放 claim，不启动语音
+          })
+          .onActionEnd(() => {
+            this.syncKeyHoldContext();
+            this.applyHoldResult(keyId, this.keyHold.finishGesture(keyId));
+          })
+          .onActionCancel(() => {
+            this.syncKeyHoldContext();
+            this.applyHoldResult(keyId, this.keyHold.cancelGesture(keyId));
+          }),
+        TapGesture().onAction(() => {
+          this.syncKeyHoldContext();
+          if (this.keyHold.tapAllowed(keyId) && this.voicePhase === 'idle') inputSession.space();
+        })
       ))
   }
 
@@ -658,10 +811,10 @@ struct InputMethodPanel {
       else { this.bottomKey('123', 0.9, () => { this.layer = this.layer === 1 ? 0 : 1; }) }
       this.punctuation(true)
       if (this.keyboardLayout === 'split') {
-        this.spaceKey(1.2)
+        this.spaceKey(1.2, 'space:left')
         Blank().layoutWeight(2)
-        this.spaceKey(1.2)
-      } else { this.spaceKey(3) }
+        this.spaceKey(1.2, 'space:right')
+      } else { this.spaceKey(3, 'space:main') }
       this.punctuation(false)
       if (this.keyboardLayout === 'split') {
         this.bottomKey('☺', 0.8, () => { this.utility = this.utility === 2 ? 0 : 2; })
@@ -721,6 +874,7 @@ struct InputMethodPanel {
   }
 
   private selectLayout(mode: string): void {
+    this.invalidateKeyHold();
     this.layer = 0; this.expanded = false; this.utility = 0; panelLayout.select(mode);
   }
 
@@ -835,8 +989,20 @@ struct InputMethodPanel {
         Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(glyphFunctionSize(this.keyHeight))
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字')
-          .onClick(() => { inputSession.backspace(); })
-          .gesture(LongPressGesture({ repeat: true }).onAction(() => { inputSession.backspace(); }))
+          .onAreaChange((_oldValue: Area, newValue: Area) => {
+            this.keyHold.setBounds('backspace:numpad', this.areaSize(newValue.width), this.areaSize(newValue.height));
+          })
+          .onTouch((event: TouchEvent) => { this.handleKeyTouch('backspace:numpad', event); })
+          .onAccessibilityActionIntercept((action: AccessibilityAction) =>
+            this.handleKeyAccessibilityAction('backspace:numpad', action))
+          .onClick(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.tapAllowed('backspace:numpad')) inputSession.backspace();
+          })
+          .gesture(LongPressGesture({ repeat: true }).onAction(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.repeatAllowed('backspace:numpad')) inputSession.backspace();
+          }))
         Button('.', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, true))
           .fontColor(INK).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { this.insert('.'); })
@@ -1049,6 +1215,10 @@ struct InputMethodPanel {
     }
     .width('100%').height('100%').justifyContent(FlexAlign.Center)
     .backgroundColor(BACKGROUND).borderRadius(16).clip(true)
+  }
+
+  aboutToDisappear(): void {
+    this.invalidateKeyHold();
   }
 
   build() {
