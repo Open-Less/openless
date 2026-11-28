@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 鸿蒙输入法：固定 64vp 头部 + 键字形按行高 clamp 的 Node 契约测试。
+ * 鸿蒙输入法：固定 44vp 头部 + 键字形按行高 clamp 的 Node 契约测试。
  *
  * 设计：不从测试里复制一份公式，而是从真实 Panel 源文件抽取
  * `// @harmony-header-geometry` 标记块（纯函数，无 ArkUI 依赖），在 Node 中执行；
@@ -34,15 +34,15 @@ const block = source
   .replace(/: number/g, '')
   .replace(/: boolean/g, '');
 const geometry = new Function(
-  `${block}\nreturn { headerPartition, modeControlWidth, glyphPrimarySize, glyphSecondarySize, glyphFunctionSize };`,
+  `${block}\nreturn { headerPartition, modeControlWidth, rawPreeditWidth, glyphPrimarySize, glyphSecondarySize, glyphFunctionSize };`,
 )();
 
-// 固定头部分区：有/无编码都是64 = 状态20 + 导航/候选44，不随内容变化。
+// 所有状态共用44vp，编码/状态内联，不预留额外空槽。
 const partition = geometry.headerPartition();
 assert.equal(partition.length, 3);
 const [header, hint, body] = partition;
-assert.equal(header, 64, '头部固定64vp，编码/状态不挤占主体');
-assert.equal(hint, 20, '编码/状态槽固定20vp');
+assert.equal(header, 44, '所有状态共用固定44vp头部');
+assert.equal(hint, 0, '无额外预留编码/提示空槽');
 assert.equal(body, 44, '导航与候选主体固定44vp');
 assert.equal(hint + body, header, '头部总高不得双加/漏加');
 assert.deepEqual(geometry.headerPartition(), partition, 'headerPartition 必须是纯函数（幂等）');
@@ -50,6 +50,16 @@ for (let width = 160; width <= 1200; width++) {
   const sides = width >= 360 ? 200 : width >= 300 ? 88 : 68;
   assert.ok(geometry.modeControlWidth(width) + sides <= width, `navigation overflow at ${width}vp`);
   assert.ok(geometry.modeControlWidth(width) >= 90, 'three mode labels retain usable width');
+  for (const composing of [false, true])
+    for (const expanded of [false, true]) {
+      const raw = composing && width >= 240 ? geometry.rawPreeditWidth(width) : 0;
+      const expand = 44; // Expanded and collapsed states both retain this control.
+      const gaps = (2 + Number(raw > 0)) * 4;
+      assert.ok(
+        width - 44 - raw - expand - gaps >= 64,
+        `inline encoding/controls leave candidate scrolling space at ${width}vp`,
+      );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -123,23 +133,19 @@ assert.ok(geometry.glyphPrimarySize(26, 36, false) < 26 - 1e-9, '特大字号在
 assert.ok(geometry.glyphPrimarySize(20, 80, false) === 20, '高行高下不应无故放大用户字号');
 
 // ---------------------------------------------------------------------------
-// 3) 头部 builder 结构：固定64 + 单份编码状态槽 + 主体44（不双加）
+// 3) 所有头部 builder 固定44，编码与状态内联，不渲染额外空槽。
 // ---------------------------------------------------------------------------
 assert.ok(
   source.includes('.height(HEADER_HEIGHT).width(this.keyboardWidth)'),
   '头部容器必须用 HEADER_HEIGHT 常量',
 );
-assert.ok(
-  source.includes('.height(HEADER_HINT_HEIGHT)'),
-  'hint slot 必须用 HEADER_HINT_HEIGHT 常量',
+assert.ok(!source.includes('.height(HEADER_HINT_HEIGHT)'), '不得渲染额外空hint槽');
+assert.equal(
+  (source.match(/this\.headerHint\(\)/g) || []).length,
+  1,
+  '提示只在同高度notice中渲染一次',
 );
-
-// hint 只渲染一次，且始终占位（无内容时用空串），避免出现第二份 hint/status。
-assert.equal((source.match(/this\.headerHint\(\)/g) || []).length, 1, 'headerHint() 只能渲染一次');
-assert.ok(
-  source.includes("Text(this.headerHintVisible() ? this.headerHint() : '')"),
-  'hint slot 必须无条件占位',
-);
+assert.ok(source.includes('Text(this.headerHint())'), '状态必须保持可见，不因移除空槽丢失');
 assert.ok(!source.includes("}.height(14).width('100%')"), '不得保留旧的“条件渲染 14vp Row”写法');
 
 // candidate/tool 主体统一使用44vp预算，不再硬编码旧内部高度。
@@ -162,6 +168,7 @@ for (const builder of [
   'toolTabs',
   'shortcutEditorHeader',
   'pendingBar',
+  'headerNotice',
 ]) {
   const body = builderBody(builder);
   assert.ok(body.includes('.height(HEADER_BODY_HEIGHT)'), `${builder} 必须使用统一44vp主体预算`);
@@ -173,7 +180,11 @@ const headerEnd = source.indexOf('.height(HEADER_HEIGHT).width(this.keyboardWidt
 const headerStart = source.lastIndexOf('Column({ space: 0 }) {', headerEnd);
 assert.ok(headerStart > 0 && headerEnd > headerStart, '头部 Column 结构缺失');
 const headerRegion = source.slice(headerStart, headerEnd);
-assert.ok(headerRegion.includes('headerHintVisible()'), '头部区域应包含固定 hint slot');
+assert.ok(headerRegion.includes('headerHintVisible()'), '提示在固定头区内替换内容');
+assert.ok(
+  headerRegion.indexOf('this.commitNeedsConfirmation') < headerRegion.indexOf('this.utility >= 3'),
+  '未确认提交恢复必须优先于工具页，不能被关闭提示动作掩盖',
+);
 assert.ok(!headerRegion.includes('expanded'), '候选展开不得改变头部高度');
 assert.ok(
   source.includes('}.width(this.keyboardWidth).layoutWeight(1)'),
@@ -343,8 +354,13 @@ for (const normalStatus of [
   );
 }
 assert.ok(
-  builderBody('headerHintVisible').includes('!this.fullAccess'),
-  'BASIC 必须让安全提示进入固定 header slot',
+  builderBody('keyboardToolbar').includes("this.fullAccess ? '语音润色' : '基础模式'"),
+  'BASIC状态在导航内联可见',
+);
+assert.ok(builderBody('keyboardToolbar').includes("Text('基础')"), '窄窗同样显示BASIC状态');
+assert.ok(
+  builderBody('keyboardToolbar').includes("this.securityStatus + '，语音不可用'"),
+  'BASIC无障碍解释仍保留',
 );
 
 // 基础本地键盘不得因 BASIC 被 gray-out（仅网络/麦克风/系统剪贴板/声音入口受限）。
@@ -363,13 +379,20 @@ assert.ok(
 
 // Execute the real display methods: quiet idle, visible encoding, and fail-closed
 // security/error status. These assertions do not claim to render ArkUI pixels.
+let editorBinding = 1;
 function displayMethod(name) {
   const method = builderBody(name);
-  return new Function(method.slice(method.indexOf('{') + 1, method.lastIndexOf('}')));
+  const body = method.slice(method.indexOf('{') + 1, method.lastIndexOf('}'));
+  return new Function('inputSession', `return function () { ${body} };`)({
+    bindingVersion: () => editorBinding,
+  });
 }
 const hintVisible = displayMethod('headerHintVisible');
 const hintText = displayMethod('headerHint');
 const idle = {
+  dismissedHeaderNotice: '',
+  headerNoticeIdentity: displayMethod('headerNoticeIdentity'),
+  securityMode: 1,
   previewId: '',
   symbolFeedback: '',
   preedit: '',
@@ -386,9 +409,15 @@ const idle = {
 };
 assert.equal(hintVisible.call(idle), false, 'idle must not show a permanent tutorial');
 assert.equal(hintText.call(idle), '');
-assert.equal(hintVisible.call({ ...idle, preedit: 'ni hao' }), true);
+assert.equal(
+  hintVisible.call({ ...idle, preedit: 'ni hao' }),
+  false,
+  '编码内联候选行，不额外切提示',
+);
 assert.equal(hintText.call({ ...idle, preedit: 'ni hao' }), 'ni hao');
-assert.equal(hintVisible.call({ ...idle, fullAccess: false }), true);
+assert.equal(hintVisible.call({ ...idle, fullAccess: false }), false, 'BASIC不阻挡本地模式导航');
+assert.equal(hintVisible.call({ ...idle, status: '写入失败' }), true);
+assert.equal(hintText.call({ ...idle, preedit: 'ni', status: '写入失败' }), '写入失败');
 assert.equal(hintText.call({ ...idle, fullAccess: false }), '基本安全模式');
 assert.equal(hintText.call({ ...idle, fullAccess: false, status: '写入失败' }), '写入失败');
 assert.equal(hintText.call({ ...idle, fullAccess: false, preedit: 'ni' }), 'ni');
@@ -457,7 +486,7 @@ for (const [key, value] of [
   assert.equal(preeditActionsEnabled.call({ ...composing, [key]: value }), false, key);
 }
 assert.ok(builderBody('candidateBar').includes('inputSession.clearPreedit(this.preedit)'));
-assert.ok(builderBody('candidateBar').includes('inputSession.commitRawPreedit(this.preedit)'));
+assert.ok(builderBody('rawPreeditButton').includes('inputSession.commitRawPreedit(this.preedit)'));
 assert.ok(
   source.includes('(this.preedit.length > 0 || this.candidates.length > 0)'),
   'encoding actions remain reachable even when no candidate is available',
@@ -527,7 +556,7 @@ assert.ok(
 
 assert.ok(builderBody('keyboardToolbar').includes("$r('app.media.openless_icon')"));
 assert.ok(
-  builderBody('keyboardToolbar').includes("Text('语音润色')"),
+  builderBody('keyboardToolbar').includes("Text(this.fullAccess ? '语音润色' : '基础模式')"),
   'voice polish entry does not pretend to read the selected style',
 );
 assert.ok(
@@ -541,6 +570,38 @@ assert.ok(
 assert.ok(
   !builderBody('keyboardToolbar').includes('inputSession.settings()'),
   'brand entry does not bypass BASIC startAbility restriction',
+);
+
+const loading = { ...idle, rimeReady: false };
+assert.equal(hintVisible.call(loading), true);
+loading.dismissedHeaderNotice = loading.headerNoticeIdentity();
+assert.equal(
+  hintVisible.call(loading),
+  false,
+  'not-ready notice can really be dismissed to expose EN',
+);
+assert.equal(loading.status, '可输入', 'dismissal does not change backend status');
+editorBinding++;
+assert.equal(hintVisible.call(loading), true, 'a new editor cannot inherit dismissed notice');
+loading.dismissedHeaderNotice = loading.headerNoticeIdentity();
+loading.status = '中文引擎加载失败';
+displayMethod('onHeaderNoticeChanged').call(loading);
+assert.equal(hintVisible.call(loading), true, 'new status must be shown again');
+const notice = builderBody('headerNotice');
+assert.ok(notice.includes('this.dismissedHeaderNotice = this.headerNoticeIdentity()'));
+assert.ok(
+  !notice.includes('this.status =') && !notice.includes('this.symbolFeedback ='),
+  'closing notice must not rewrite authoritative state',
+);
+const candidates = builderBody('candidateBar');
+assert.ok(
+  candidates.includes('this.preedit && this.keyboardWidth < 240'),
+  'compact raw encoding stays reachable by scrolling',
+);
+assert.ok(candidates.includes('this.preedit && this.keyboardWidth >= 240'));
+assert.ok(
+  !candidates.includes('candidateExpandVisible'),
+  'expansion remains reachable in compact mode',
 );
 
 console.log('harmony-ime-header-layout: OK');

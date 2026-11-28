@@ -16,11 +16,11 @@ const KEY_SHADOW: Resource = $r('app.color.ime_key_shadow');
 // ---------------------------------------------------------------------------
 // 头部固定分区与字形尺寸（纯函数，无 ArkUI 依赖；app/scripts/harmony-ime-header-layout.test.mjs
 // 直接抽取本标记块在 Node 中执行，确保测试验证的是真实 policy 而非复制品）。
-// 头部分区：固定 64vp = 编码/状态 20vp + 导航/候选 44vp；有无编码都不挤压按键区。
+// 所有状态共用44vp头区；编码/提示内联，不额外预留空白，不改变按键起点。
 // ---------------------------------------------------------------------------
 // @harmony-header-geometry begin
-const HEADER_HEIGHT: number = 64;
-const HEADER_HINT_HEIGHT: number = 20;
+const HEADER_HEIGHT: number = 44;
+const HEADER_HINT_HEIGHT: number = 0;
 const HEADER_BODY_HEIGHT: number = HEADER_HEIGHT - HEADER_HINT_HEIGHT;
 
 export function headerPartition(): number[] {
@@ -32,6 +32,10 @@ export function modeControlWidth(keyboardWidth: number): number {
   // uses 112vp (104vp capsule + 8vp gap); narrow windows keep it in Tools.
   const sideButtons = keyboardWidth >= 360 ? 200 : keyboardWidth >= 300 ? 88 : 68;
   return Math.max(0, Math.min(144, keyboardWidth - sideButtons));
+}
+
+export function rawPreeditWidth(keyboardWidth: number): number {
+  return keyboardWidth >= 360 ? 88 : 44;
 }
 
 /** 主标签字号：下限 12，上限 min(用户字号(+符号 2), 行高*0.46)。 */
@@ -55,7 +59,7 @@ export function glyphFunctionSize(keyHeight: number): number {
 @Component
 struct InputMethodPanel {
   @LocalStorageLink('connected') @Watch('onKeyHoldContextChanged') connected: boolean = false;
-  @LocalStorageLink('status') status: string = '等待输入框';
+  @LocalStorageLink('status') @Watch('onHeaderNoticeChanged') status: string = '等待输入框';
   @LocalStorageLink('enterLabel') enterLabel: string = '换行';
   @LocalStorageLink('chinese') @Watch('onKeyHoldContextChanged') chinese: boolean = true;
   @LocalStorageLink('preedit') @Watch('resetCandidateScroll') preedit: string = '';
@@ -93,6 +97,7 @@ struct InputMethodPanel {
   @LocalStorageLink('securityMode') securityMode: number = -1;
   @LocalStorageLink('fullAccess') @Watch('onKeyHoldContextChanged') fullAccess: boolean = false;
   @LocalStorageLink('securityStatus') securityStatus: string = '安全模式确认中';
+  @State dismissedHeaderNotice: string = '';
   @State uppercase: boolean = false;
   @State capsLock: boolean = false;
   @State @Watch('onKeyHoldContextChanged') layer: number = 0;
@@ -447,19 +452,23 @@ struct InputMethodPanel {
       if (this.keyboardWidth >= 360) {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 4 }) {
-            Text('语音润色').fontSize(13).fontColor(INK)
+            Text(this.fullAccess ? '语音润色' : '基础模式').fontSize(13).fontColor(INK)
             Image($r('app.media.ime_chevron_down')).width(12).height(12)
           }.justifyContent(FlexAlign.Center)
         }.width(104).height(34).padding(0).borderRadius(999).backgroundColor(KEY)
-          .pressMotion().focusable(false).accessibilityText('选择语音输入的润色模式')
-          .onClick(() => { this.utility = 6; this.expanded = false; })
+          .pressMotion().focusable(false).accessibilityText(this.fullAccess ? '选择语音输入的润色模式' : this.securityStatus)
+          .onClick(() => {
+            if (this.fullAccess) { this.utility = 6; this.expanded = false; }
+            else this.openTools(0);
+          })
         Blank().width(8)
       }
       Row({ space: 2 }) {
         ForEach([0, 1, 2], (mode: number) => {
           Button({ type: ButtonType.Normal }) {
             if (mode === 0) {
-              Image($r('app.media.ime_microphone')).width(20).height(20)
+              if (this.fullAccess) { Image($r('app.media.ime_microphone')).width(20).height(20) }
+              else { Text('基础').fontSize(10).fontColor(MUTED) }
             } else {
               Text(mode === 1 ? 'EN' : '拼').fontSize(15)
                 .fontWeight(this.typingModeSelected(mode) ? FontWeight.Bold : FontWeight.Medium)
@@ -468,7 +477,7 @@ struct InputMethodPanel {
           }.height(HEADER_BODY_HEIGHT - 6).layoutWeight(1).padding(0).borderRadius(999)
             .backgroundColor(this.typingModeSelected(mode) ? FUNCTION_KEY : Color.Transparent)
             .pressMotion().focusable(false)
-            .accessibilityText(mode === 0 ? '语音输入页面' : mode === 1 ? '英文输入' : '拼音输入')
+            .accessibilityText(mode === 0 ? (this.fullAccess ? '语音输入页面' : this.securityStatus + '，语音不可用') : mode === 1 ? '英文输入' : '拼音输入')
             .accessibilitySelected(this.typingModeSelected(mode))
             .enabled(mode === 0 ?
               (this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle') :
@@ -746,6 +755,21 @@ struct InputMethodPanel {
   }
 
   @Builder
+  rawPreeditButton() {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 1 }) {
+        Text(this.preedit).fontSize(13).fontColor(ACCENT).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('原文').fontSize(9).fontColor(MUTED)
+      }.width('100%').justifyContent(FlexAlign.Center)
+    }.width(rawPreeditWidth(this.keyboardWidth)).height(HEADER_BODY_HEIGHT)
+      .padding({ left: 3, right: 3 }).borderRadius(6).backgroundColor(KEY)
+      .pressMotion().focusable(false).enabled(this.preeditActionsEnabled())
+      .accessibilityText('原样提交当前拼音编码：' + this.preedit)
+      .onClick(() => { inputSession.commitRawPreedit(this.preedit); this.expanded = false; })
+  }
+
+  @Builder
   candidateBar() {
     Row({ space: 4 }) {
       if (this.preedit) {
@@ -761,8 +785,10 @@ struct InputMethodPanel {
           .backgroundColor(Color.Transparent).pressMotion().focusable(false)
           .accessibilityText('输入法工具').onClick(() => { this.openTools(0); })
       }
+      if (this.preedit && this.keyboardWidth >= 240) { this.rawPreeditButton() }
       Scroll(this.candidateScroller) {
         Row({ space: 2 }) {
+          if (this.preedit && this.keyboardWidth < 240) { this.rawPreeditButton() }
           ForEach(this.candidates, (candidate: string, index: number) => {
             Button(candidate, { type: ButtonType.Normal }).height(HEADER_BODY_HEIGHT).fontSize(21)
               .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)
@@ -775,13 +801,6 @@ struct InputMethodPanel {
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(HEADER_BODY_HEIGHT)
         .align(Alignment.Start).onReachEnd(() => { inputSession.loadMoreCandidates(); })
         .onScrollStop(() => { if (this.candidateScroller.isAtEnd()) inputSession.loadMoreCandidates(); })
-      if (this.preedit) {
-        Button('原文', { type: ButtonType.Normal }).width(44).height(HEADER_BODY_HEIGHT)
-          .fontSize(13).fontColor(MUTED).padding(0).borderRadius(10)
-          .backgroundColor(Color.Transparent).pressMotion().focusable(false)
-          .enabled(this.preeditActionsEnabled()).accessibilityText('原样提交当前拼音编码')
-          .onClick(() => { inputSession.commitRawPreedit(this.preedit); this.expanded = false; })
-      }
       Button({ type: ButtonType.Normal }) {
         Image(this.expanded ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down')).width(25).height(25)
       }.width(44).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(12)
@@ -1271,16 +1290,25 @@ struct InputMethodPanel {
     }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(12)
   }
 
+  private onHeaderNoticeChanged(): void { this.dismissedHeaderNotice = ''; }
+
+  private headerNoticeIdentity(): string {
+    return inputSession.bindingVersion().toString() + ':' + this.status + ':' + this.symbolFeedback +
+      ':' + this.rimeReady + ':' + this.securityMode + ':' + this.preedit;
+  }
+
   private headerHintVisible(): boolean {
-    return this.previewId !== '' || this.symbolFeedback !== '' || this.preedit !== '' || this.pendingCommit ||
-      !this.fullAccess ||
-      (this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') ||
+    if (this.previewId !== '') return true;
+    if (this.dismissedHeaderNotice === this.headerNoticeIdentity()) return false;
+    return this.symbolFeedback !== '' ||
+      (this.voicePhase === 'idle' && this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') ||
       (this.connected && this.chinese && !this.rimeReady);
   }
 
   private headerHint(): string {
     if (this.previewId) return (this.previewArmed ? '松开输入「' : '松开取消「') + this.previewSymbol + '」';
     if (this.symbolFeedback) return this.symbolFeedback;
+    if (this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') return this.status;
     if (this.preedit) return this.preedit;
     // 安全模式提示只在正常状态出现：不覆盖 pinyin preedit/preview/符号反馈，也不掩盖错误 status。
     if (!this.fullAccess && (this.status === '可输入' || this.status === 'Rime 拼音' || this.status === '等待输入框')) {
@@ -1290,6 +1318,25 @@ struct InputMethodPanel {
     // Idle chrome stays quiet; symbol hints are already shown on the keys.
     if (this.status === '可输入' || this.status === 'Rime 拼音') return '';
     return this.status;
+  }
+
+  @Builder
+  headerNotice() {
+    Row({ space: 4 }) {
+      Button({ type: ButtonType.Normal }) {
+        Image($r('app.media.ime_tools')).width(22).height(22)
+      }.width(44).height(HEADER_BODY_HEIGHT).padding(0).backgroundColor(Color.Transparent)
+        .pressMotion().focusable(false).accessibilityText('输入法工具')
+        .onClick(() => { this.openTools(0); })
+      Text(this.headerHint()).fontSize(12).fontColor(MUTED).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      if (!this.previewId) {
+        Button('×', { type: ButtonType.Normal }).width(44).height(HEADER_BODY_HEIGHT)
+          .fontSize(22).fontColor(MUTED).padding(0).backgroundColor(Color.Transparent)
+          .pressMotion().focusable(false).accessibilityText('关闭提示，返回键盘工具栏')
+          .onClick(() => { this.dismissedHeaderNotice = this.headerNoticeIdentity(); })
+      }
+    }.height(HEADER_BODY_HEIGHT).width('100%')
   }
 
   /** Capsule shown in the floating voice layout: mic, level, live text, back to keyboard. */
@@ -1344,16 +1391,12 @@ struct InputMethodPanel {
       if (this.keyboardLayout === 'floating') { this.floatingHandle() }
       Column({ space: 6 }) {
       Column({ space: 0 }) {
-        // Fixed encoding/status slot + 44vp navigation/candidates; neither composition
-        // nor candidate expansion changes the typing body's geometry.
-        Row() {
-          Text(this.headerHintVisible() ? this.headerHint() : '')
-            .fontSize(12).fontColor(MUTED).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        }.height(HEADER_HINT_HEIGHT).width('100%').padding({ left: 8, right: 8 })
-        if (this.utility >= 3 && this.utility !== 9) { this.shortcutEditorHeader() }
+        // One fixed header: navigation, inline composition/candidates, recovery,
+        // and transient notices replace each other without moving key rows.
+        if (this.commitNeedsConfirmation) { this.pendingBar() }
+        else if (this.utility >= 3 && this.utility !== 9) { this.shortcutEditorHeader() }
         else if (this.utility === 1) { this.toolTabs() }
-        else if (this.commitNeedsConfirmation) { this.pendingBar() }
+        else if (this.headerHintVisible()) { this.headerNotice() }
         else if (this.utility === 9) { this.keyboardToolbar() }
         else if ((this.preedit.length > 0 || this.candidates.length > 0) && this.voicePhase === 'idle') { this.candidateBar() }
         else { this.keyboardToolbar() }
