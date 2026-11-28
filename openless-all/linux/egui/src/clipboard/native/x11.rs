@@ -140,7 +140,7 @@ impl Clipboard {
         let revision = self.revision;
         if owner == self.window || owner == 0 { return Some(Snapshot { revision, own: owner == self.window, content: None }); }
         let available = self.receive(self.targets)?;
-        let atoms = available.chunks_exact(4).map(|a| u32::from_ne_bytes(a.try_into().unwrap())).collect::<Vec<_>>();
+        let atoms = available.as_chunks::<4>().0.iter().map(|a| u32::from_ne_bytes(*a)).collect::<Vec<_>>();
         if atoms.contains(&self.own) { return Some(Snapshot { revision, own: true, content: None }); }
         let mut selected = None;
         for mime in ["text/uri-list", "image/png", "image/jpeg", "image/tiff", "UTF8_STRING", "text/plain;charset=utf-8", "text/plain"] {

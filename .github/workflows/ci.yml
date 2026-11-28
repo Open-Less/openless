@@ -42,7 +42,7 @@ on:
       platform:
         description: Platforms to check (macos runs only macOS gates)
         type: choice
-        options: [all, macos, windows, linux, core-browser]
+        options: [all, macos, windows, linux, core-browser, linux-clipboard]
         default: all
       macos_runner:
         description: macOS runner (Intel fallback when hosted ARM capacity is unavailable)
@@ -66,7 +66,7 @@ jobs:
   # 跳过对应 job：判定脚本对任何未知情况（没有基线、git 失败、空 diff）都返回
   # true。push / tag / 手动运行不带基线，因此始终全量验证。
   changes:
-    if: github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser')
+    if: github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser' && inputs.platform != 'linux-clipboard')
     name: Changed areas
     runs-on: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:desktop-only') && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -334,7 +334,7 @@ jobs:
   ui-motion:
     name: UI motion (Chromium + WebKit)
     needs: [changes, ui-motion-browsers]
-    if: (github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser')) && always() && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:desktop-only'))
+    if: (github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser' && inputs.platform != 'linux-clipboard')) && always() && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:desktop-only'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -355,6 +355,10 @@ jobs:
   core-browser-validation:
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'core-browser' && inputs.live_acceptance == 'off'
     uses: ./.github/workflows/core-browser-validation.yml
+
+  linux-clipboard-validation:
+    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'linux-clipboard' && inputs.live_acceptance == 'off'
+    uses: ./.github/workflows/linux-clipboard-validation.yml
     permissions:
       contents: read
 

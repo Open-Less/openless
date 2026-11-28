@@ -114,18 +114,18 @@ mod native {
     #[cfg(feature = "x11-overlay")]
     mod x11;
     pub(super) enum Clipboard {
-        Wayland(wayland::Clipboard),
+        Wayland(Box<wayland::Clipboard>),
         #[cfg(feature = "x11-overlay")]
-        X11(x11::Clipboard),
+        X11(Box<x11::Clipboard>),
     }
     impl Clipboard {
         pub fn connect() -> Option<Self> {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                 // Never pretend XWayland observes the compositor clipboard.
-                return wayland::Clipboard::connect().map(Self::Wayland);
+                return wayland::Clipboard::connect().map(Box::new).map(Self::Wayland);
             }
             #[cfg(feature = "x11-overlay")]
-            { x11::Clipboard::connect().map(Self::X11) }
+            { x11::Clipboard::connect().map(Box::new).map(Self::X11) }
             #[cfg(not(feature = "x11-overlay"))]
             { None }
         }

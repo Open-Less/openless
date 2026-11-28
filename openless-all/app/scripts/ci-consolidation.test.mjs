@@ -30,7 +30,7 @@ for (const [id, area] of [
 }
 assert.equal(
   ci.jobs['ui-motion'].if,
-  `(github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser')) && always() && !(${desktopOnly})`,
+  `(github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser' && inputs.platform != 'linux-clipboard')) && always() && !(${desktopOnly})`,
 );
 assert.equal(
   ci.jobs['windows-checks']['runs-on'],
@@ -153,7 +153,7 @@ assert.equal(
   linux.if,
   "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:validate-linux')) || (github.event_name == 'workflow_dispatch' && inputs.platform == 'linux')",
 );
-assert.deepEqual(ci.on.workflow_dispatch.inputs.platform.options, ['all', 'macos', 'windows', 'linux', 'core-browser']);
+assert.deepEqual(ci.on.workflow_dispatch.inputs.platform.options, ['all', 'macos', 'windows', 'linux', 'core-browser', 'linux-clipboard']);
 const focused = ci.jobs['core-browser-validation'];
 assert.equal(focused.uses, './.github/workflows/core-browser-validation.yml');
 assert.equal(focused.needs, undefined, 'focused validation must not depend on the full changes graph');
@@ -168,6 +168,22 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
 }
 assert.match(ci.jobs.changes.if, /inputs\.platform != 'core-browser'/);
 assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'core-browser'/);
+const clipboardValidation = ci.jobs['linux-clipboard-validation'];
+assert.equal(clipboardValidation.uses, './.github/workflows/linux-clipboard-validation.yml');
+assert.equal(clipboardValidation.needs, undefined);
+for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
+  for (const platform of ci.on.workflow_dispatch.inputs.platform.options) {
+    for (const acceptance of ['off', 'style']) {
+      const expression = clipboardValidation.if
+        .replaceAll('github.event_name', JSON.stringify(event))
+        .replaceAll('inputs.platform', JSON.stringify(platform))
+        .replaceAll('inputs.live_acceptance', JSON.stringify(acceptance));
+      assert.equal(vm.runInNewContext(expression), event === 'workflow_dispatch' && platform === 'linux-clipboard' && acceptance === 'off');
+    }
+  }
+}
+assert.match(ci.jobs.changes.if, /inputs\.platform != 'linux-clipboard'/);
+assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'linux-clipboard'/);
 const focusedWorkflow = workflow('core-browser-validation.yml');
 assert.deepEqual(Object.keys(focusedWorkflow.on), ['workflow_call']);
 assert.deepEqual(Object.keys(focusedWorkflow.jobs), ['core-tests', 'core', 'linux', 'browsers']);
@@ -191,14 +207,19 @@ for (const result of ['success', 'failure', 'skipped', 'cancelled', '']) {
     env: { ...process.env, CORE_RESULT: result },
   }).status === 0, result === 'success', `strict aggregate result: ${result}`);
 }
-const linuxRegression = focusedWorkflow.jobs.linux.steps.map((s) => s.run ?? '').join('\n');
+assert.equal(focusedWorkflow.jobs.linux.uses, clipboardValidation.uses);
+const clipboardWorkflow = workflow('linux-clipboard-validation.yml');
+assert.deepEqual(Object.keys(clipboardWorkflow.on), ['workflow_call']);
+assert.deepEqual(Object.keys(clipboardWorkflow.jobs), ['linux']);
+const clipboardJob = clipboardWorkflow.jobs.linux;
+const linuxRegression = clipboardJob.steps.map((s) => s.run ?? '').join('\n');
 assert.match(linuxRegression, /cargo clippy --locked -p openless-linux-egui --all-targets -- -D warnings/);
 assert.match(linuxRegression, /xvfb-run -a cargo test --locked -p openless-linux-egui --lib references_x11_ -- --ignored --test-threads=1/);
 const focusedBrowsers = focusedWorkflow.jobs.browsers;
 assert.deepEqual(focusedBrowsers.strategy.matrix.browser, ['chromium', 'webkit']);
 const browserCommand = focusedBrowsers.steps.find((s) => s.name === 'Run only Ask and history learning specs').run;
 assert.match(browserCommand, /npm run test:ui-motion -- e2e\/ask-window\.spec\.ts e2e\/history-learning\.spec\.ts --project=/);
-for (const job of [coreTests, focusedWorkflow.jobs.linux, focusedBrowsers]) {
+for (const job of [coreTests, clipboardJob, focusedBrowsers]) {
   assert.ok(job.steps.at(-1).name.startsWith('Clean owned'));
   assert.match(job.steps.at(-1).if, /always\(\)/);
   assert.match(job.steps.at(-1).run, /test ! -L/);
