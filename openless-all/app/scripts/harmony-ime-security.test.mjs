@@ -100,6 +100,7 @@ function createSessionHarness() {
     voiceCancel: 0,
     soundPlay: 0,
     soundCreate: 0,
+    soundDispose: 0,
     boardOn: 0,
     boardOff: 0,
     boardGet: 0,
@@ -139,6 +140,7 @@ function createSessionHarness() {
     },
   };
   const cloudQueue = [];
+  const dictionaryQueue = [];
   let cloudReply = Promise.resolve(['云候选']);
   class Voice {
     async start() {
@@ -157,9 +159,15 @@ function createSessionHarness() {
   class KeySound {
     constructor() {
       calls.soundCreate++;
+      KeySound.last = this;
     }
-    play() {
+    play(_context, allowed) {
+      this.allowed = allowed;
       calls.soundPlay++;
+    }
+    async dispose() {
+      this.disposed = (this.disposed || 0) + 1;
+      calls.soundDispose++;
     }
   }
   class ClipboardHistory {
@@ -210,9 +218,9 @@ function createSessionHarness() {
       calls.cloud++;
       return cloudReply;
     },
-    refreshPublicDictionary: async () => {
+    refreshPublicDictionary: () => {
       calls.dictionary++;
-      return { pending: false, revision: 'test', checked: 1 };
+      return new Promise((resolve) => dictionaryQueue.push(resolve));
     },
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
@@ -272,6 +280,9 @@ function createSessionHarness() {
     settingsStore,
     timers,
     pump,
+    resolveDictionary: (index, info) => dictionaryQueue[index](info),
+    pendingDictionaries: () => dictionaryQueue.length,
+    lastSound: () => KeySound.last,
     cloudReply: (promise) => {
       cloudReply = promise;
     },
@@ -364,6 +375,54 @@ function createSessionHarness() {
   h.session.detach();
 }
 
+/* ------------------------- Q1: late dictionary results are epoch-checked */
+
+{
+  const h = createSessionHarness();
+  await h.pump();
+  h.setupFull();
+  h.session.checkPublicDictionary(false);
+  assert.equal(h.calls.dictionary, 1, 'FULL requests the dictionary check');
+  assert.equal(h.state.get('dictionaryStatus'), '公共词库：正在检查');
+
+  // FULL -> BASIC while the check is in flight: the late result must not claim
+  // anything and must not overwrite the restricted status.
+  h.session.setSecurityMode(0);
+  const basicStatus = h.state.get('dictionaryStatus');
+  assert.match(String(basicStatus), /基础模式/);
+  h.resolveDictionary(0, { pending: false, revision: 'old', checked: 1 });
+  await h.pump();
+  assert.equal(
+    h.state.get('dictionaryStatus'),
+    basicStatus,
+    'late FULL result is ignored in BASIC',
+  );
+
+  // FULL -> BASIC -> FULL: the old result belongs to a previous epoch even
+  // though the current mode is FULL again.
+  h.session.setSecurityMode(1);
+  h.session.checkPublicDictionary(false);
+  h.session.setSecurityMode(0);
+  h.session.setSecurityMode(1);
+  const settledStatus = h.state.get('dictionaryStatus');
+  h.resolveDictionary(1, { pending: true, revision: 'stale', checked: 2 });
+  await h.pump();
+  assert.equal(
+    h.state.get('dictionaryStatus'),
+    settledStatus,
+    'stale result after FULL->BASIC->FULL is ignored',
+  );
+  h.session.checkPublicDictionary(false);
+  h.resolveDictionary(2, { pending: false, revision: 'new', checked: 3 });
+  await h.pump();
+  assert.equal(
+    h.state.get('dictionaryStatus'),
+    '公共词库：已检查',
+    'the current epoch result is applied',
+  );
+  h.session.detach();
+}
+
 /* --------------------------------------- FULL keeps user prefs and defaults */
 
 {
@@ -430,6 +489,200 @@ function createSessionHarness() {
   );
   assert.equal(h.state.get('voiceText'), '', 'stale voice text is discarded');
   h.session.detach();
+}
+
+/* ------------------- Q2: KeySound revocation while loading / playing */
+
+function createKeySoundHarness() {
+  const created = [];
+  const plays = [];
+  const releases = [];
+  let createPromise = null;
+  let pendingLoad = null;
+  const context = {
+    resourceManager: {
+      getRawFd: async () => ({ fd: 1, offset: 0, length: 8 }),
+      closeRawFd: async () => {},
+    },
+  };
+  const newPool = () => {
+    const pool = {
+      onLoad: null,
+      async load() {
+        const pending = pendingLoad;
+        pendingLoad = null;
+        const id = pending ? await pending : 7;
+        if (pool.onLoad) pool.onLoad();
+        return id;
+      },
+      play(id) {
+        plays.push(id);
+        return Promise.resolve();
+      },
+      async release() {
+        releases.push(pool);
+      },
+      on(type, callback) {
+        if (type === 'loadComplete') pool.onLoad = callback;
+      },
+    };
+    created.push(pool);
+    return pool;
+  };
+  const exports = loadModule(ets('KeySound.ets'), {
+    setTimeout,
+    clearTimeout,
+    media: {
+      createSoundPool: () => {
+        if (createPromise) {
+          const pending = createPromise;
+          createPromise = null;
+          return pending;
+        }
+        return Promise.resolve(newPool());
+      },
+    },
+    audio: { StreamUsage: { STREAM_USAGE_MUSIC: 0 }, AudioSamplingRate: {} },
+  });
+  const pump = async () => {
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  };
+  return {
+    KeySound: exports.KeySound,
+    created,
+    plays,
+    releases,
+    context,
+    pump,
+    deferCreate: () => {
+      let resolve;
+      createPromise = new Promise((r) => (resolve = r));
+      return resolve;
+    },
+    deferLoad: () => {
+      let resolve;
+      pendingLoad = new Promise((r) => (resolve = r));
+      return resolve;
+    },
+  };
+}
+
+{
+  // FULL: one normal load/play.
+  const h = createKeySoundHarness();
+  const sound = new h.KeySound();
+  sound.play(h.context, () => true);
+  await h.pump();
+  assert.equal(h.created.length, 1);
+  assert.deepEqual(h.plays, [7], 'FULL plays the loaded click once');
+}
+
+{
+  // Revocation while the SoundPool is still being created: release, never play.
+  const h = createKeySoundHarness();
+  const sound = new h.KeySound();
+  const resolveCreate = h.deferCreate();
+  sound.play(h.context, () => true);
+  await h.pump();
+  await sound.dispose();
+  const latePool = {
+    onLoad: null,
+    on(_type, callback) {
+      this.onLoad = callback;
+    },
+    async load() {
+      return 7;
+    },
+    play(id) {
+      h.plays.push(id);
+      return Promise.resolve();
+    },
+    async release() {
+      h.releases.push(this);
+    },
+  };
+  resolveCreate(latePool);
+  await h.pump();
+  assert.equal(h.plays.length, 0, 'a pool created after revocation is never played');
+  assert.equal(h.releases.length, 1, 'the late pool is released');
+}
+
+{
+  // Revocation while the sample is loading: release, never play.
+  const h = createKeySoundHarness();
+  const sound = new h.KeySound();
+  const resolveLoad = h.deferLoad();
+  sound.play(h.context, () => true);
+  await h.pump();
+  assert.equal(h.created.length, 1);
+  await sound.dispose();
+  resolveLoad(9);
+  await h.pump();
+  assert.equal(h.plays.length, 0, 'a sample loaded after revocation is never played');
+  assert.equal(h.releases.length, 1, 'its pool is released');
+}
+
+{
+  // Direct dispose releases the live pool and blocks new playback; a revoked
+  // play callback (allowed=false) never plays again.
+  const h = createKeySoundHarness();
+  const sound = new h.KeySound();
+  let allowed = true;
+  sound.play(h.context, () => allowed);
+  await h.pump();
+  assert.deepEqual(h.plays, [7]);
+  await sound.dispose();
+  assert.equal(h.releases.length, 1, 'dispose releases the live pool');
+  allowed = false;
+  sound.play(h.context, () => allowed);
+  await h.pump();
+  assert.deepEqual(h.plays, [7], 'a revoked play() does not play again');
+}
+
+{
+  // An old deferred load cannot affect a newer run: the new pool plays, the old
+  // pool is released, and no late play leaks out.
+  const h = createKeySoundHarness();
+  const sound = new h.KeySound();
+  const resolveLoad = h.deferLoad();
+  sound.play(h.context, () => true);
+  await h.pump();
+  const oldPool = h.created[0];
+  await sound.dispose();
+  sound.play(h.context, () => true);
+  await h.pump();
+  assert.equal(h.created.length, 2, 'a fresh play after dispose creates a new pool');
+  assert.deepEqual(h.plays, [7], 'only the new run plays');
+  assert.equal(oldPool === h.created[1], false);
+  resolveLoad(9);
+  await h.pump();
+  assert.deepEqual(h.plays, [7], 'late old load never plays');
+  assert.equal(h.releases.includes(oldPool), true, 'old pool is released');
+  assert.equal(h.releases.includes(h.created[1]), false, 'new pool is untouched');
+}
+
+/* --------------------- Q2 wiring: revocation disposes the live KeySound */
+
+{
+  const h = createSessionHarness();
+  await h.pump();
+  h.setupFull();
+  h.state.setOrCreate('keySound', true);
+  h.session.toggleKeyOption('keySound'); // disable then enable so play runs
+  h.session.toggleKeyOption('keySound');
+  assert.equal(h.calls.soundPlay, 1, 'FULL key sound plays');
+  const sound = h.lastSound();
+  assert.equal(sound.allowed(), true);
+  h.session.setSecurityMode(0);
+  assert.equal(h.calls.soundDispose, 1, 'FULL -> BASIC disposes the live key sound');
+  assert.equal(sound.allowed(), false, 'the revoked guard reports BASIC');
+  h.session.setSecurityMode(1);
+  h.state.setOrCreate('keySound', false);
+  h.session.toggleKeyOption('keySound');
+  assert.equal(h.calls.soundCreate, 2, 'a new run creates a new KeySound after dispose');
+  assert.equal(h.calls.soundPlay, 2, 'the new FULL run plays again');
+  h.session.detach();
+  assert.equal(h.calls.soundDispose, 2, 'detach pairs with the live sound');
 }
 
 /* --------------------------------------------- Ability registration pairing */
@@ -551,5 +804,5 @@ function createAbilityHarness() {
 }
 
 console.log(
-  'Harmony IME security mode: policy, BASIC/UNKNOWN gating, FULL prefs, stale callbacks and Ability pairing passed',
+  'Harmony IME security mode: policy, BASIC/UNKNOWN gating, FULL prefs, stale callbacks, async dictionary/sound revocation and Ability pairing passed',
 );

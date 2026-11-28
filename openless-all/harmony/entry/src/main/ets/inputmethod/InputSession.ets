@@ -60,6 +60,9 @@ class InputSession {
   // Security mode from IME Kit (BASIC=0 / FULL=1 / UNKNOWN=-1). Every
   // restricted capability reads this single fail-closed source.
   private securityMode: number = IME_SECURITY_UNKNOWN;
+  // Bumped on every mode change; async results capture it so a result started
+  // under one mode cannot land after a later switch (FULL -> BASIC -> FULL).
+  private modeEpoch: number = 0;
   private rimeSession: string = '';
   private encoding: string = '';
   private candidateRevision: number = 0;
@@ -96,6 +99,7 @@ class InputSession {
   setSecurityMode(mode: number): void {
     const normalized = ImeSecurityPolicy.normalize(mode);
     const wasFullAccess = this.fullAccess();
+    this.modeEpoch++;
     this.securityMode = normalized;
     imeStorage.setOrCreate('securityMode', normalized);
     imeStorage.setOrCreate('fullAccess', ImeSecurityPolicy.isFullAccess(normalized));
@@ -121,6 +125,12 @@ class InputSession {
     return false;
   }
 
+  private releaseKeySound(): void {
+    const sound = this.sound;
+    this.sound = undefined;
+    if (sound) sound.dispose().catch(() => {});
+  }
+
   private stopClipboardWatch(): void {
     this.clipboardRead++;
     try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
@@ -134,6 +144,7 @@ class InputSession {
     this.cloudChoices = [];
     imeStorage.setOrCreate('candidates', this.localCandidates);
     this.stopClipboardWatch();
+    this.releaseKeySound();
     // Cancelling releases recorder/ASR resources; it must never start capture.
     this.cancelVoice();
     imeStorage.setOrCreate('clipboardStatus', '基础模式：系统剪贴板不可用');
@@ -259,6 +270,7 @@ class InputSession {
   }
 
   detach(): void {
+    this.releaseKeySound();
     this.clipboardRead++;
     try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
     this.clipboardBoard = undefined;
@@ -545,11 +557,21 @@ class InputSession {
     if (!force && (!this.cloudSettings || !imeStorage.get<boolean>('dictionaryAuto'))) return;
     const context = this.context;
     if (!context) return;
+    const generation = this.generation;
+    const modeEpoch = this.modeEpoch;
     imeStorage.setOrCreate('dictionaryStatus', '公共词库：正在检查');
     refreshPublicDictionary(context.filesDir, context.cacheDir, force).then((info: PublicDictionaryInfo | undefined) => {
+      // A result started before a mode flip (or target change) must not claim
+      // success afterwards; the fullAccess check alone would miss FULL->BASIC->FULL.
+      if (!this.fullAccess() || this.modeEpoch !== modeEpoch || this.generation !== generation ||
+        this.context !== context) return;
       imeStorage.setOrCreate('dictionaryStatus', !info ? '公共词库：离线可用，稍后重试' : info.pending ?
         '公共词库：已更新，下次启动生效' : '公共词库：已检查');
-    }).catch(() => { imeStorage.setOrCreate('dictionaryStatus', '公共词库：离线可用，稍后重试'); });
+    }).catch(() => {
+      if (!this.fullAccess() || this.modeEpoch !== modeEpoch || this.generation !== generation ||
+        this.context !== context) return;
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：离线可用，稍后重试');
+    });
   }
 
   togglePublicDictionaryUpdates(): void {
@@ -597,7 +619,7 @@ class InputSession {
     if (!this.fullAccess()) return;
     if (!imeStorage.get<boolean>('keySound') || !this.context) return;
     if (!this.sound) this.sound = new KeySound();
-    this.sound.play(this.context);
+    this.sound.play(this.context, () => this.fullAccess());
   }
 
   pasteClipboard(): void {
