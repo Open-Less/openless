@@ -56,6 +56,7 @@ class UiFixtureGateway : NativeUiGateway {
     val mutationArguments = mutableListOf<JSONObject>()
     var duringMutation: (() -> Unit)? = null
     var failCapabilities = false
+    var voiceSupported = false
     var failMutation = false
     var failNextHistory = false
     private val queue = NativeCommandQueue(Executor { work.addLast(it) }, Executor { main.post(it) }) { command, raw ->
@@ -88,7 +89,7 @@ class UiFixtureGateway : NativeUiGateway {
         JSONObject().put("ok", true).put("value", value).toString()
     }
     private fun capabilities() = JSONObject().put("contractVersion", "2.0.0")
-        .put("platform", JSONObject().put("supportsInAppDictation", false).put("supportsOverlay", false))
+        .put("platform", JSONObject().put("supportsInAppDictation", voiceSupported).put("supportsOverlay", false))
         .put("supportedCommands", JSONArray(listOf("get_history_count", "get_activity_stats", "get_history", "list_vocab",
             "list_style_packs", "get_settings", "list_channels", "add_vocab", "update_vocab", "remove_vocab", "set_vocab_enabled")))
         .put("portStatus", JSONObject().put("readyForDistribution", false))

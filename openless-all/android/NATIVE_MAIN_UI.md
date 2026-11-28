@@ -37,9 +37,16 @@ being migrated. Keeping their classes/JNI names is not proof they work.
 - Original-v2 credential writes and channel metadata transactions use the existing
   Kotlin vault, verified private persistence and the Core write gate. Legacy,
   authorization/restore and activation effects remain explicitly unavailable.
-- Real AudioRecord/DSP/archive and cloud/Omni/arm64 Sherpa adapters are compiled;
-  they are not yet wired into an enabled recording command. Local model assets,
-  catalog, licenses and roots are preserved rather than replaced by cloud-only ASR.
+- Real AudioRecord/DSP/archive and cloud/Omni/arm64 Sherpa adapters are wired into
+  the process-owned main-app recording command. The overview has a native recording
+  card with explicit permission/user-action/promotion stages, session-bound stop
+  and cancel, real finite level and nonempty result/copy controls. Permission
+  success never automatically replays Start. Local model assets, catalog, licenses
+  and roots are preserved rather than replaced by cloud-only ASR.
+- Main recording capability is separate from distribution readiness and from the
+  still-unported IME/overlay producer commands. Production startup does not start
+  capture. Local injected-controller/Views tests do not certify a phone's actual
+  microphone, provider credentials, recognition, background limits or OEM behavior.
 - A process-local capture-admission registry is bound through Core's explicit
   reservation observer before engine startup. The native microphone service uses
   actual platform promotion receipts and identity-bound teardown events, not a

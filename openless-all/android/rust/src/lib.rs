@@ -80,6 +80,7 @@ fn capabilities() -> openless_core::PlatformCapabilities {
     // Report the implemented slice, not the legacy app's complete capabilities.
     let mut caps = openless_core::PlatformCapabilities::default();
     caps.platform = "android".into();
+    caps.supports_in_app_dictation = true;
     caps
 }
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
@@ -209,6 +210,7 @@ const SUPPORTED: &[&str] = &[
     "startup",
     "get_backend_snapshot",
     "get_native_capabilities",
+    "capture_start",
     "get_host_port_status",
     "get_settings",
     "get_settings_snapshot",
@@ -880,10 +882,11 @@ mod tests {
         assert_eq!(out["error"], "native operation failed unexpectedly");
     }
     #[test]
-    fn implemented_capabilities_do_not_pretend_voice_or_overlay_ready() {
+    fn main_capture_capability_does_not_pretend_overlay_or_distribution_ready() {
         let caps = capabilities();
         assert!(!caps.supports_overlay);
-        assert!(!caps.supports_in_app_dictation);
+        assert!(caps.supports_in_app_dictation);
+        assert_eq!(host_metadata()["readyForDistribution"], false);
         assert!(!caps.supports_local_asr);
     }
     fn preferences_fixture(label: &str) -> Arc<Host> {

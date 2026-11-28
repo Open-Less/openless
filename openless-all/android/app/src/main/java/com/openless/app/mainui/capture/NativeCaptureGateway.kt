@@ -19,6 +19,28 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
     private var nextRegistration = 0L
     private var eventSubscription: NativeCoreEvents.Subscription? = null
     private var closed = false
+    sealed class Promotion {
+        data class Confirmed(val lease: CaptureServiceLease) : Promotion()
+        data class Rejected(val request: CapturePromotionRequest, val failure: CapturePromotionFailure) : Promotion()
+        data class Uncertain(val lease: CaptureServiceLease) : Promotion()
+    }
+    private val promotionObservers = LinkedHashMap<Long, Pair<CapturePromotionRequest, (Promotion) -> Unit>>()
+    fun observePromotion(request: CapturePromotionRequest, observer: (Promotion) -> Unit): AutoCloseable {
+        main(); require(request.isWellFormed())
+        check(promotionObservers.size < MAX_REPLAY_LEASES && nextRegistration < Long.MAX_VALUE)
+        val id=++nextRegistration;promotionObservers[id]=request to observer
+        return AutoCloseable { check(Looper.myLooper()==Looper.getMainLooper());promotionObservers.remove(id) }
+    }
+    private fun promotionEvent(request: CapturePromotionRequest, event: Promotion) {
+        promotionObservers.values.filter { it.first==request }.map { it.second }.forEach { it(event) }
+    }
+    fun permissionSnapshot(): Pair<Long, Boolean> {
+        main();val reply=control("permission_snapshot",JSONObject()) as? JSONObject ?: error("Invalid permission snapshot")
+        val epoch=long(reply,"epoch",false);val granted=reply.opt("granted") as? Boolean ?: error("Invalid permission state")
+        return epoch to granted
+    }
+    fun abandon(request: CapturePromotionRequest) { main();control("abandon",requestJson(request)) }
+
 
     private fun main() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Capture registry bridge requires the main queue" }
@@ -68,13 +90,23 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
         main(); if (!valid(lease)) return false
         // Transport failures remain exceptions. They must never be converted to
         // false: the native registry may have accepted the receipt before error.
-        return bool("promoted", leaseJson(lease))
+        return try {
+            val accepted=bool("promoted", leaseJson(lease))
+            promotionEvent(lease.request, if(accepted) Promotion.Confirmed(lease) else Promotion.Rejected(lease.request,CapturePromotionFailure.ADMISSION_REJECTED))
+            accepted
+        } catch(error: RuntimeException) {
+            promotionEvent(lease.request,Promotion.Uncertain(lease));throw error
+        }
     }
     override fun launchFailed(request: CapturePromotionRequest, failure: CapturePromotionFailure) {
-        main(); if (request.isWellFormed()) control("abandon", JSONObject().put("admissionId", request.admissionId))
+        main(); if (request.isWellFormed()) {
+            try { abandon(request) } finally { promotionEvent(request,Promotion.Rejected(request,failure)) }
+        }
     }
     override fun promotionFailed(lease: CaptureServiceLease, failure: CapturePromotionFailure) {
-        main(); if (valid(lease)) control("abandon", JSONObject().put("admissionId", lease.request.admissionId))
+        main(); if (valid(lease)) {
+            try { abandon(lease.request) } finally { promotionEvent(lease.request,Promotion.Rejected(lease.request,failure)) }
+        }
     }
     override fun revokeService(lease: CaptureServiceLease) {
         main(); if (valid(lease)) control("revoke_service", leaseJson(lease))
@@ -228,7 +260,7 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
         if (closed) return
         closed = true
         eventSubscription?.close(); eventSubscription = null
-        registrations.clear(); replay.clear()
+        registrations.clear(); replay.clear();promotionObservers.clear()
         // Registry/service ownership is not cancelled by unsubscribing the UI bridge.
     }
     companion object {

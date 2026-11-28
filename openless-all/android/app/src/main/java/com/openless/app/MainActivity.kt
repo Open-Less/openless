@@ -1,6 +1,8 @@
 package com.openless.app
 
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,10 +12,14 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.openless.app.mainui.components.*
+import com.openless.app.mainui.capture.MainRecordingPort
+import com.openless.app.mainui.capture.MainRecordingOwner
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeCoreEvents
 import com.openless.app.mainui.core.NativeUiGateway
@@ -31,6 +37,18 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val gateway: NativeUiGateway by lazy {
         (application as? NativeUiGatewayOwner)?.nativeUiGateway
             ?: error("Application does not provide the native UI gateway")
+    }
+    private val recording: MainRecordingPort? by lazy { (application as? MainRecordingOwner)?.mainRecording }
+    private val recordingVisibilityToken = Any()
+    private var resumed = false
+    private var microphoneRequestPending = false
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        microphoneRequestPending = false
+        val allowed = granted && microphoneGranted()
+        screen?.bindRecordingPermission(allowed, false, if (allowed)
+            t("已允许麦克风。请再次点按开始录音。", "Microphone allowed. Tap Start recording again.")
+            else t("未允许麦克风。可在系统应用设置中开启，再返回手动开始。", "Microphone was not allowed. Enable it in Android app settings, then return and start manually."))
+        // Permission success is preparation only, never a replay of startFromUserGesture.
     }
     private val copy = MainUiCopy()
     private val main = Handler(Looper.getMainLooper())
@@ -55,7 +73,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
-        if (active && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && capabilities != null) showRoute(false)
+        if (active && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null) showRoute(false)
     }
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private fun routeKey() = destination.name + ":" + section.name
@@ -130,8 +148,20 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         subscription = NativeCoreEvents.observe(this)
         beginStartup()
     }
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        screen?.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        updateRecordingVisibility()
+    }
+    override fun onPause() {
+        resumed = false
+        recording?.setVisible(recordingVisibilityToken, false)
+        super.onPause()
+    }
     override fun onStop() {
         active = false
+        recording?.setVisible(recordingVisibilityToken, false)
         main.removeCallbacks(refresh)
         subscription?.close(); subscription = null
         startupScope?.close(); startupScope = null
@@ -143,6 +173,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onDestroy() {
         main.removeCallbacks(refresh)
+        recording?.setVisible(recordingVisibilityToken, false)
         startupScope?.close()
         subscription?.close()
         screen?.dispose()
@@ -184,6 +215,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         startupScope?.close()
         val scope = gateway.openScope().also { startupScope = it }
         capabilities = null
+        updateRecordingVisibility()
         showStatus(t("正在连接原生数据服务…", "Connecting native data service…"))
         gateway.initialize(applicationContext, scope) { startup ->
             if (!active || epoch != current) return@initialize
@@ -232,6 +264,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         screen?.dispose(); screen = null
         body.removeAllViews()
         val next = NativeMainScreen(this, gateway, destination, section, caps, uncertainMutation = uncertainMutation,
+            recordingPort = recording, microphoneGranted = microphoneGranted(), onRecordingStart = { requestRecordingStart() },
             navigate = { navigate(it) }, modalChanged = { visible -> modalVisible = visible; updateDock() })
         uncertainMutation = false
         screen = next
@@ -251,6 +284,44 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         updateDock()
         val position = if (resetScroll) 0 else scrollPositions[routeKey()] ?: 0
         next.restoreScroll(position)
+        next.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        updateRecordingVisibility()
+    }
+    private fun microphoneGranted(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun requestRecordingStart() {
+        val port = recording ?: return
+        if (!active || !resumed || destination != MainDestination.OVERVIEW || capabilities?.voice != true ||
+            microphoneRequestPending || noticeDialog != null) return
+        if (microphoneGranted()) {
+            port.startFromUserGesture()
+            return
+        }
+        if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            modalVisible = true
+            noticeDialog = android.app.AlertDialog.Builder(this)
+                .setTitle(t("麦克风权限", "Microphone permission"))
+                .setMessage(t("仅在你点按录音时采集声音。授权后不会自动录音，需要再次点按开始。", "Audio is captured only when you start recording. Allowing permission does not automatically start capture; tap Start again."))
+                .setNegativeButton(t("暂不", "Not now"), null)
+                .setPositiveButton(t("继续授权", "Continue")) { _, _ -> launchMicrophonePermission() }
+                .create().also { dialog ->
+                    dialog.setOnDismissListener { noticeDialog = null; modalVisible = false; updateDock() }
+                    dialog.show()
+                }
+            updateDock()
+        } else launchMicrophonePermission()
+    }
+    private fun launchMicrophonePermission() {
+        if (microphoneRequestPending) return
+        microphoneRequestPending = true
+        screen?.bindRecordingPermission(false, true)
+        try { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
+        catch (_: RuntimeException) {
+            microphoneRequestPending = false
+            screen?.bindRecordingPermission(false, false, t("无法打开授权界面，请在系统应用设置中检查麦克风权限。", "Could not open permission request. Check microphone permission in Android app settings."))
+        }
+    }
+    private fun updateRecordingVisibility() {
+        recording?.setVisible(recordingVisibilityToken, active && resumed && destination == MainDestination.OVERVIEW && capabilities?.voice == true && screen != null)
     }
     private fun updateDock() {
         if (!::dock.isInitialized) return

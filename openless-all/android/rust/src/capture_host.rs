@@ -66,6 +66,7 @@ struct Entry {
     recorder_entered: bool,
     terminal: bool,
     end_requested: bool,
+    cancel_requested: bool,
     replay: Vec<Value>,
 }
 #[derive(Default)]
@@ -224,6 +225,10 @@ impl CaptureHost {
             .as_str()
             .ok_or_else(|| invalid("missing capture operation"))?
         {
+            "permission_snapshot" => {
+                let s = self.lock()?;
+                Ok(json!({"epoch":s.permission_epoch,"granted":s.permission}))
+            }
             "set_permission" => {
                 let epoch = number(args, "epoch", false)?;
                 let granted = boolean(args, "granted")?;
@@ -285,6 +290,7 @@ impl CaptureHost {
                     recorder_entered: false,
                     terminal: false,
                     end_requested: false,
+                    cancel_requested: false,
                     replay: Vec::new(),
                 };
                 let request = Self::tuple(id, &e);
@@ -411,12 +417,15 @@ impl CaptureHost {
                         .ok_or_else(|| denied("unknown capture end request"))?;
                     if !Self::matches(id, e, args, true)
                         || e.session != Some(sid)
-                        || e.terminal
-                        || e.end_requested
+                        || (cancel && e.cancel_requested)
+                        || (!cancel && (e.terminal || e.end_requested))
                     {
                         return Ok(json!(false));
                     }
                     e.end_requested = true;
+                    if cancel {
+                        e.cancel_requested = true;
+                    }
                 }
                 self.enqueue_end(sid, cancel)?;
                 Ok(json!(true))

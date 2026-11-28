@@ -9,6 +9,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.openless.app.mainui.components.*
+import com.openless.app.mainui.capture.MainRecordingPort
+import com.openless.app.mainui.capture.MainRecordingCard
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
@@ -24,6 +26,9 @@ class NativeMainScreen(
     private val section: StyleSection,
     private val capabilities: NativeMainCapabilities,
     private val uncertainMutation: Boolean = false,
+    private val recordingPort: MainRecordingPort? = null,
+    private val microphoneGranted: Boolean = false,
+    private val onRecordingStart: () -> Unit = {},
     private val navigate: (MainDestination) -> Unit,
     private val modalChanged: (Boolean) -> Unit
 ) {
@@ -39,8 +44,13 @@ class NativeMainScreen(
     private var viewEpoch = 0L
     private var pendingReads = 0
     private var restoreY: Int? = null
+    private var recordingCard: MainRecordingCard? = null
     val hasModal: Boolean get() = dialog != null
     val isBusy: Boolean get() = mutationBusy
+    val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
+    fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
+        recordingCard?.bindPermission(granted, pending, message)
+    }
     private fun t(zh: String, en: String) = copy.text(zh, en)
 
     init {
@@ -75,6 +85,7 @@ class NativeMainScreen(
     fun dispose() {
         disposed = true
         scope.close()
+        recordingCard?.close(); recordingCard = null
         dialog?.setOnDismissListener(null)
         dialog?.dismiss(); dialog = null
         modalChanged(false)
@@ -120,6 +131,7 @@ class NativeMainScreen(
         viewEpoch++
         mutationUncertain = false
         pendingReads = 0
+        recordingCard?.close(); recordingCard = null
         content.removeAllViews()
         content.addView(MainUiViews.heading(activity, title(), theme), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(20) })
         if (uncertainMutation) line(t("离开前的保存可能已经执行。本页已重新读取数据，请核对后再操作，不会自动重试。", "A save from the previous screen may already have completed. Data has been reloaded; check before acting. It will not be retried automatically."))
@@ -144,9 +156,10 @@ class NativeMainScreen(
     }
     private fun overview() {
         line(t("原生主界面 · 数据预览阶段", "Native main UI · data preview"), true)
-        card(t("语音输入", "Voice input"), if (capabilities.voice)
-            t("录音界面尚未接入，本页不启动麦克风。", "Recorder controls are not connected; this screen does not start the microphone.")
-            else t("录音端口迁移中；不代表已准备好录音。", "Recording port migration is in progress; recording is not ready."))
+        recordingCard = MainRecordingCard(activity, recordingPort, capabilities.voice, microphoneGranted,
+            onStartGesture = onRecordingStart, theme = theme).also { card ->
+            content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
+        }
         if (!capabilities.readyForDistribution) line(t("当前原生版本尚不能作为用户安装替换包。", "This native build is not ready to replace an installed user application."))
         load("get_history_count", decode = NativeScreenData::retainedCount) { count ->
             card(t("当前保留记录", "Retained records"), count.toString()) { navigate(MainDestination.HISTORY) }
@@ -161,7 +174,7 @@ class NativeMainScreen(
             }
         }
         card(t("输入法与悬浮窗", "Keyboard and overlay"),
-            t("原有组件保留；原生语音与悬浮窗端口尚未完成，不自动授权。", "Existing components are retained; native voice and overlay ports are incomplete. No permissions are granted automatically.")) {
+            t("原有组件保留；未接入的服务明确提示，不自动授权。", "Existing components are retained; unconnected services are clearly marked. No permissions are granted automatically.")) {
             navigate(MainDestination.SETTINGS)
         }
     }
