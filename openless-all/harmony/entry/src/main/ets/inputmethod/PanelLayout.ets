@@ -52,6 +52,10 @@ class PanelLayout {
     const density = screen.densityPixels;
     // 悬浮语音：一块能拖动的小窗，只放麦克风与实时文字（参考小艺输入法的悬浮语音键盘）。
     if (this.mode === 'voice') {
+      // Entering voice leaves the cached standard geometry behind; clear it so
+      // the next standard apply cannot early-return and stay in the small
+      // floating window.
+      this.geometry = '';
       const capWidth = Math.round(Math.min(screen.width * 0.86, 360 * density));
       const capHeight = Math.round(Math.min(148 * density, screen.height * 0.24));
       this.width = capWidth;
@@ -61,8 +65,12 @@ class PanelLayout {
         this.flag = inputMethodEngine.PanelFlag.FLG_FLOATING;
       }
       await panel.resize(capWidth, capHeight);
+      // The panel can be detached/replaced while resize is in flight: never
+      // move or write back through a stale owner.
+      if (this.panel !== panel) return;
       await panel.moveTo(Math.round(this.x * (screen.width - capWidth)),
         Math.round(this.y * (screen.height - capHeight)));
+      if (this.panel !== panel) return;
       imeStorage.setOrCreate('keyboardLayout', 'voice');
       return;
     }
@@ -93,6 +101,7 @@ class PanelLayout {
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
     await panel.resize(this.width, this.height);
+    if (this.panel !== panel) return;
     if (floating) await panel.moveTo(Math.round(this.x * (screen.width - this.width)),
       Math.round(this.y * (screen.height - this.height)));
     if (this.panel !== panel) return;
@@ -106,25 +115,44 @@ class PanelLayout {
   }
 
   refresh(): Promise<void> {
-    this.queue = this.queue.then(() => this.apply()).catch(() => {
-      imeStorage.setOrCreate('status', '键盘尺寸调整失败，请重新选择布局');
+    const panel = this.panel;
+    this.queue = this.queue.then(() => {
+      // The owner can change while this request waits in the queue; an old
+      // request must not resize a newer panel.
+      if (this.panel !== panel) return;
+      return this.apply();
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '键盘尺寸调整失败，请重新选择布局');
     });
     return this.queue;
   }
 
   select(mode: string): void {
     if (!['standard', 'split', 'floating', 'onehand', 'voice'].includes(mode)) return;
-    console.info('[OpenLess IME] layout requested=' + mode + ' panel=' + !!this.panel);
+    // Capture the request owner now: the queued task may run only after an old
+    // resize and a detach/attach, and then this.panel already belongs to a new
+    // extension — a late select must not land on that new panel.
+    const panel = this.panel;
+    console.info('[OpenLess IME] layout requested=' + mode + ' panel=' + !!panel);
     this.queue = this.queue.then(async (): Promise<void> => {
+      if (this.panel !== panel) return;
       const previous = this.mode;
       this.mode = mode;
       try { await this.apply(); }
       catch (error) {
         console.error('[OpenLess IME] layout failed: ' + JSON.stringify(error));
+        // A failure raised by an old panel after detach/attach belongs to that
+        // old target: do not roll the new panel back or overwrite its status.
+        if (this.panel !== panel) return;
         this.mode = previous; await this.apply(); throw new Error('layout failed');
       }
+      // apply() can early-return after its owner checks; a stale select must not
+      // save its mode into the new extension's settings.
+      if (this.panel !== panel) return;
       await this.save();
-    }).catch(() => { imeStorage.setOrCreate('status', '布局切换失败，请重试'); });
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '布局切换失败，请重试');
+    });
   }
 
   resize(delta: number): void {

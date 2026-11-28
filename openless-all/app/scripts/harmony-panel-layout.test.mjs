@@ -13,11 +13,26 @@ const compiled = ts.transpileModule(stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
-async function host(saved = {}) {
-  const state = new Map();
-  const values = new Map(Object.entries(saved));
-  const screen = { width: 1600, height: 2560, densityPixels: 2.25 };
-  const panel = {
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+};
+
+const settlePending = async (predicate, message) => {
+  for (let i = 0; i < 100; i++) {
+    if (predicate()) return;
+    await Promise.resolve();
+  }
+  assert.fail(message);
+};
+
+function makePanel(screen) {
+  return {
     flag: 0,
     width: 0,
     height: 0,
@@ -25,18 +40,54 @@ async function host(saved = {}) {
     y: 0,
     failFloating: false,
     resizes: 0,
+    moves: 0,
+    resizePending: false,
+    movePending: false,
+    deferredResize: null,
+    deferredMove: null,
+    deferNextResize() {
+      const d = deferred();
+      this.deferredResize = d;
+      return d;
+    },
+    deferNextMove() {
+      const d = deferred();
+      this.deferredMove = d;
+      return d;
+    },
     changeFlag(flag) {
       if (flag === 1 && this.failFloating) throw Error('unsupported');
       this.flag = flag;
     },
     async resize(width, height) {
       this.resizes++;
+      if (this.deferredResize) {
+        const current = this.deferredResize;
+        this.deferredResize = null;
+        this.resizePending = true;
+        try {
+          await current.promise;
+        } finally {
+          this.resizePending = false;
+        }
+      }
       assert.ok(width > 0 && width <= screen.width);
       assert.ok(height > 0 && height <= screen.height * 0.7);
       this.width = width;
       this.height = height;
     },
     async moveTo(x, y) {
+      this.moves++;
+      if (this.deferredMove) {
+        const current = this.deferredMove;
+        this.deferredMove = null;
+        this.movePending = true;
+        try {
+          await current.promise;
+        } finally {
+          this.movePending = false;
+        }
+      }
       assert.equal(this.flag, 1);
       assert.ok(x >= 0 && x + this.width <= screen.width);
       assert.ok(y >= 0 && y + this.height <= screen.height);
@@ -44,6 +95,13 @@ async function host(saved = {}) {
       this.y = y;
     },
   };
+}
+
+async function host(saved = {}) {
+  const state = new Map();
+  const values = new Map(Object.entries(saved));
+  const screen = { width: 1600, height: 2560, densityPixels: 2.25 };
+  const panel = makePanel(screen);
   const exports = {};
   vm.runInNewContext(compiled, {
     exports,
@@ -61,7 +119,7 @@ async function host(saved = {}) {
   });
   const layout = exports.panelLayout;
   await layout.attach(panel, {});
-  return { layout, panel, screen, state, values };
+  return { layout, panel, screen, state, values, makePanel };
 }
 
 const h = await host();
@@ -178,6 +236,219 @@ assert.equal(narrow.panel.height, narrowHeight);
 
 const invalid = await host({ mode: 'unknown', scale: Infinity, x: -20, y: 99 });
 assert.equal(invalid.state.get('keyboardLayout'), 'standard');
+
+// Existing mode/size/persistence behaviour is unchanged; the new cases below
+// pin the task-36 lifecycle owners (voice geometry cache + stale panel writes).
+{
+  const voice = await host();
+  const standardWidth = voice.panel.width;
+  voice.layout.select('voice');
+  await voice.layout.queue;
+  assert.equal(voice.state.get('keyboardLayout'), 'voice');
+  assert.equal(voice.panel.flag, 1);
+  assert.ok(voice.panel.width < standardWidth);
+
+  voice.layout.select('standard');
+  await voice.layout.queue;
+  assert.equal(voice.panel.flag, 0, 'voice -> standard returns to the fixed panel');
+  assert.equal(voice.panel.width, standardWidth, 'voice -> standard restores the standard width');
+  assert.equal(voice.state.get('keyboardLayout'), 'standard');
+  adaptiveGeometry(voice);
+}
+
+{
+  // A voice resize deferred across detach/attach must not move the old panel or
+  // write keyboardLayout back over the freshly attached target.
+  const h = await host({ mode: 'voice' });
+  const oldPanel = h.panel;
+  const finishResize = oldPanel.deferNextResize();
+  h.layout.refresh();
+  await settlePending(() => oldPanel.resizePending, 'deferred resize must be pending');
+  const oldMoves = oldPanel.moves;
+
+  h.layout.detach();
+  h.values.set('mode', 'standard');
+  const newPanel = h.makePanel(h.screen);
+  await h.layout.attach(newPanel, {});
+  const attachedLayout = h.state.get('keyboardLayout');
+  const attachedStatus = h.state.get('status');
+  finishResize.resolve();
+  await h.layout.queue.catch(() => {});
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+
+  assert.equal(oldPanel.moves, oldMoves, 'a stale voice resize cannot move the detached panel');
+  assert.equal(
+    h.state.get('keyboardLayout'),
+    attachedLayout,
+    'a stale voice completion cannot overwrite the new layout',
+  );
+  assert.equal(h.state.get('status'), attachedStatus);
+  assert.equal(newPanel.flag, 0);
+  assert.equal(newPanel.width, h.screen.width);
+}
+
+{
+  // A voice move deferred across detach/attach is the same stale owner: it may
+  // finish its own call, but must not write keyboardLayout afterwards.
+  const h = await host({ mode: 'voice' });
+  const oldPanel = h.panel;
+  const finishMove = oldPanel.deferNextMove();
+  h.layout.refresh();
+  await settlePending(() => oldPanel.movePending, 'deferred move must be pending');
+
+  h.layout.detach();
+  h.values.set('mode', 'standard');
+  const newPanel = h.makePanel(h.screen);
+  await h.layout.attach(newPanel, {});
+  const attachedLayout = h.state.get('keyboardLayout');
+  finishMove.resolve();
+  await h.layout.queue.catch(() => {});
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+
+  assert.equal(
+    h.state.get('keyboardLayout'),
+    attachedLayout,
+    'a stale voice move cannot overwrite the new layout',
+  );
+  assert.equal(newPanel.flag, 0);
+}
+
+{
+  // Standard floating branch: the owner guard now sits before moveTo, so a
+  // resize deferred across detach/attach cannot move the old panel.
+  const h = await host();
+  h.layout.select('floating');
+  await h.layout.queue;
+  h.screen.width += 1; // force a geometry change so the cached check does not skip
+  const oldPanel = h.panel;
+  const finishResize = oldPanel.deferNextResize();
+  h.layout.refresh();
+  await settlePending(() => oldPanel.resizePending, 'deferred resize must be pending');
+  const oldMoves = oldPanel.moves;
+
+  h.layout.detach();
+  h.values.set('mode', 'standard');
+  const newPanel = h.makePanel(h.screen);
+  await h.layout.attach(newPanel, {});
+  const attachedLayout = h.state.get('keyboardLayout');
+  finishResize.resolve();
+  await h.layout.queue.catch(() => {});
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+
+  assert.equal(
+    oldPanel.moves,
+    oldMoves,
+    'stale standard resize cannot move the detached floating panel',
+  );
+  assert.equal(h.state.get('keyboardLayout'), attachedLayout);
+}
+
+{
+  // A select() failure raised by the old panel after a new attach must not roll
+  // the new panel back or overwrite its status.
+  const h = await host();
+  const oldPanel = h.panel;
+  const finishResize = oldPanel.deferNextResize();
+  h.layout.select('split');
+  await settlePending(() => oldPanel.resizePending, 'deferred resize must be pending');
+
+  h.layout.detach();
+  h.values.set('mode', 'standard');
+  const newPanel = h.makePanel(h.screen);
+  await h.layout.attach(newPanel, {});
+  const attachedLayout = h.state.get('keyboardLayout');
+  const attachedStatus = h.state.get('status');
+  const attachedMode = h.values.get('mode');
+  const newWidth = newPanel.width;
+  finishResize.reject(new Error('old panel gone'));
+  await h.layout.queue.catch(() => {});
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+
+  assert.equal(
+    h.state.get('keyboardLayout'),
+    attachedLayout,
+    'stale select failure cannot change the new layout',
+  );
+  assert.equal(
+    h.state.get('status'),
+    attachedStatus,
+    'stale select failure cannot overwrite the new status',
+  );
+  assert.equal(h.values.get('mode'), attachedMode);
+  assert.equal(newPanel.flag, 0);
+  assert.equal(newPanel.width, newWidth);
+}
+
+{
+  // A select queued behind an old resize, then detach/attach: the late select
+  // captured the OLD panel at key time and must not be applied/saved onto the
+  // replacement panel.
+  const h = await host();
+  h.screen.width += 1; // invalidate the cached standard geometry so refresh really resizes
+  const oldPanel = h.panel;
+  const finishResize = oldPanel.deferNextResize();
+  h.layout.refresh();
+  await settlePending(() => oldPanel.resizePending, 'deferred resize must be pending');
+  h.layout.select('split'); // queued while the old panel is still the owner
+
+  h.layout.detach();
+  h.values.set('mode', 'standard');
+  const newPanel = h.makePanel(h.screen);
+  await h.layout.attach(newPanel, {});
+  const attachedLayout = h.state.get('keyboardLayout');
+  const attachedStatus = h.state.get('status');
+  const attachedWidth = newPanel.width;
+  const attachedMode = h.values.get('mode');
+
+  finishResize.resolve();
+  await h.layout.queue.catch(() => {});
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+
+  assert.equal(
+    h.values.get('mode'),
+    attachedMode,
+    'a late select must not save split into the new extension',
+  );
+  assert.equal(
+    h.state.get('keyboardLayout'),
+    attachedLayout,
+    'a late select must not apply to the new panel',
+  );
+  assert.equal(newPanel.flag, 0);
+  assert.equal(newPanel.width, attachedWidth);
+  assert.equal(h.state.get('status'), attachedStatus);
+}
+
+{
+  // A refresh request whose old resize rejects after detach/attach must not
+  // overwrite the new panel's status or geometry.
+  const h = await host();
+  h.screen.width += 1; // invalidate the cached standard geometry so refresh really resizes
+  const oldPanel = h.panel;
+  const finishResize = oldPanel.deferNextResize();
+  h.layout.refresh();
+  await settlePending(() => oldPanel.resizePending, 'deferred resize must be pending');
+
+  h.layout.detach();
+  h.values.set('mode', 'standard');
+  const newPanel = h.makePanel(h.screen);
+  await h.layout.attach(newPanel, {});
+  const attachedLayout = h.state.get('keyboardLayout');
+  const attachedStatus = h.state.get('status');
+  const attachedWidth = newPanel.width;
+  finishResize.reject(new Error('old panel gone'));
+  await h.layout.queue.catch(() => {});
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+
+  assert.equal(
+    h.state.get('status'),
+    attachedStatus,
+    'a stale refresh rejection cannot overwrite the new status',
+  );
+  assert.equal(h.state.get('keyboardLayout'), attachedLayout);
+  assert.equal(newPanel.width, attachedWidth);
+}
+
 console.log(
-  'Harmony panel layout: modes, persistence, resize, drag bounds, landscape and native failure passed',
+  'Harmony panel layout: modes, persistence, resize, drag bounds, landscape, native failure, voice roundtrip and closure-owner guards passed',
 );
