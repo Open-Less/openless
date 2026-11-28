@@ -166,6 +166,11 @@ fn run<T: Send + 'static>(
     })
 }
 #[derive(Clone)]
+struct LocalModels {
+    store: Arc<openless_core::ModelStore>,
+    runtime: Arc<dyn openless_core::ModelRuntimeAdapter>,
+}
+#[derive(Clone)]
 pub struct AndroidCredentials {
     storage: Arc<Storage>,
     directory: CredentialDirectory,
@@ -173,8 +178,21 @@ pub struct AndroidCredentials {
     // The owned lease moves into the worker so cancelling an async caller never
     // permits delete-if-blank to race a still-running secret persistence step.
     mutations: Arc<tokio::sync::Mutex<()>>,
+    models: Arc<Mutex<Option<LocalModels>>>,
 }
 impl AndroidCredentials {
+    pub fn bind_local_models(
+        &self,
+        store: Arc<openless_core::ModelStore>,
+        runtime: Arc<dyn openless_core::ModelRuntimeAdapter>,
+    ) -> Result<(), BackendError> {
+        let mut binding = self.models.lock().map_err(|_| disk::error())?;
+        if binding.is_some() {
+            return Err(disk::error());
+        }
+        *binding = Some(LocalModels { store, runtime });
+        Ok(())
+    }
     pub fn new(data: &Path) -> Self {
         Self::with_crypto(data, Arc::new(JavaCrypto))
     }
@@ -188,6 +206,7 @@ impl AndroidCredentials {
             directory: CredentialDirectory::new(storage.clone()),
             storage,
             mutations: Arc::new(tokio::sync::Mutex::new(())),
+            models: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -312,7 +331,15 @@ impl CredentialStore for AndroidCredentials {
         prefs: UserPreferences,
     ) -> BoxFuture<'static, Result<CredentialsStatus, BackendError>> {
         let storage = self.storage.clone();
-        run(move || storage.inspect(|root| status(root, prefs)))
+        let models = self
+            .models
+            .lock()
+            .map(|m| m.clone())
+            .map_err(|_| disk::error());
+        run(move || {
+            let models = models?;
+            storage.inspect(|root| status_with_models(root, prefs, models.as_ref()))
+        })
     }
     fn read(
         &self,
@@ -748,6 +775,13 @@ fn write_key(
     Ok(((), changed))
 }
 fn status(root: &Value, prefs: UserPreferences) -> Result<CredentialsStatus, BackendError> {
+    status_with_models(root, prefs, None)
+}
+fn status_with_models(
+    root: &Value,
+    prefs: UserPreferences,
+    models: Option<&LocalModels>,
+) -> Result<CredentialsStatus, BackendError> {
     use openless_core::provider_rules::*;
     let meta = metadata(root)?;
     let asr = meta.selected_provider(ProviderSlot::Asr);
@@ -787,10 +821,32 @@ fn status(root: &Value, prefs: UserPreferences) -> Result<CredentialsStatus, Bac
         omni_model: present(o, "model"),
         ..Default::default()
     };
-    // A configured local channel is not a loaded/runtime-ready inference port.
-    let local = provider_descriptor(openless_core::ProviderKind::Asr, asr_type)
+    // Credentials and inference use one store/runtime, not a separate guessed
+    // path or the mere presence of a local channel. Loading is not required to
+    // call a model configured, but a real available engine and installed target are.
+    let local = if provider_descriptor(openless_core::ProviderKind::Asr, asr_type)
         .is_some_and(|d| d.auth_requirement == AuthRequirement::None)
-        .then_some(false);
+    {
+        Some(if let Some(models) = models {
+            if matches!(asr_type, "sherpa-onnx-local" | "sherpa-onnx")
+                && models
+                    .runtime
+                    .engine_available(openless_core::LocalAsrRuntime::SherpaOnnx)
+            {
+                let target = openless_core::LocalAsrTarget::parse(
+                    openless_core::LocalAsrRuntime::SherpaOnnx,
+                    prefs.sherpa_onnx_model.clone(),
+                )?;
+                models.store.is_installed(&target)?
+            } else {
+                false
+            }
+        } else {
+            false
+        })
+    } else {
+        None
+    };
     if llm_type == openless_core::siwc::PROVIDER_ID {
         return unsupported();
     }

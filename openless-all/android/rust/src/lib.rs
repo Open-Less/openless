@@ -2,9 +2,11 @@
 //! Incremental native ports: repositories/v2 credentials are implemented; unported runtime effects return Unsupported.
 pub mod asr;
 pub mod audio;
+pub mod capture_host;
 pub mod capture_lease;
 mod context;
 mod credentials;
+mod host_graph;
 use futures_util::future::BoxFuture;
 use jni::{
     objects::{JClass, JObject, JString},
@@ -27,6 +29,7 @@ struct Host {
     // future preference-writing host command must join this gate (or use a
     // future Core API that returns an atomic preference/revision pair).
     preferences_command_gate: Mutex<()>,
+    capture: Arc<capture_host::CaptureHost>,
 }
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 static INITIALIZING: Mutex<()> = Mutex::new(());
@@ -81,43 +84,50 @@ fn capabilities() -> openless_core::PlatformCapabilities {
 }
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
     let credentials = Arc::new(credentials::AndroidCredentials::new(&data));
-    build_with_credentials(data, credentials)
+    build_with_credentials_and_models(data, credentials.clone(), Some(credentials))
 }
 fn build_with_credentials(
     data: PathBuf,
     credentials: Arc<dyn openless_core::CredentialStore>,
 ) -> Result<Arc<Host>, String> {
+    build_with_credentials_and_models(data, credentials, None)
+}
+fn build_with_credentials_and_models(
+    data: PathBuf,
+    credentials: Arc<dyn openless_core::CredentialStore>,
+    local: Option<Arc<credentials::AndroidCredentials>>,
+) -> Result<Arc<Host>, String> {
     let runtime = Arc::new(
         tokio::runtime::Runtime::new().map_err(|_| "native executor initialization failed")?,
     );
-    let mut deps = BackendDependencies::unsupported();
-    deps.task_spawner = Arc::new(Spawner(runtime.clone()));
-    deps.credential_store = credentials;
-    // This read-only slice does not wire network/provider/recording/restore ports.
-    // Every such dispatcher and old JNI command explicitly rejects below.
-    let backend = {
+    let graph = {
         let _entered = runtime.enter();
-        Arc::new(
-            OpenLessBackend::new(
-                BackendConfig {
-                    data_dir: data.clone(),
-                    cache_dir: data.join("cache"),
-                    platform: capabilities(),
-                    locale: "zh-CN".into(),
-                    ..BackendConfig::default()
-                },
-                deps,
-            )
-            .map_err(|e| e.to_string())?,
+        host_graph::construct(
+            BackendConfig {
+                data_dir: data.clone(),
+                cache_dir: data.join("cache"),
+                platform: capabilities(),
+                locale: "zh-CN".into(),
+                ..BackendConfig::default()
+            },
+            credentials,
+            Arc::new(Spawner(runtime.clone())),
         )
+        .map_err(|e| e.to_string())?
     };
+    if let Some(local) = local {
+        local
+            .bind_local_models(graph.models.clone(), graph.model_runtime.clone())
+            .map_err(|e| e.to_string())?;
+    }
     runtime
-        .block_on(backend.start())
+        .block_on(graph.backend.start())
         .map_err(|e| e.to_string())?;
     Ok(Arc::new(Host {
         runtime,
-        backend,
+        backend: graph.backend,
         data,
+        capture: graph.capture,
         preferences_command_gate: Mutex::new(()),
     }))
 }
@@ -283,6 +293,29 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     let b = &host.backend;
     Ok(match command {
         "get_startup_snapshot" | "startup" => startup(host)?,
+        "capture_start" => {
+            let raw = args["admissionId"]
+                .as_u64()
+                .ok_or("missing capture admission")?;
+            let admission = capture_lease::AdmissionId::from_raw(raw).map_err(|e| e.to_string())?;
+            for key in ["undecided", "translation"] {
+                if args.get(key).is_some_and(|v| !v.is_boolean()) {
+                    return Err("capture options must be booleans".into());
+                }
+            }
+            let mut options = openless_core::DictationStartOptions::default();
+            options.insert_text = false; // no external editor write from main UI
+            options.output_target = if args["undecided"].as_bool().unwrap_or(false) {
+                openless_core::DictationOutputTarget::Undecided
+            } else {
+                openless_core::DictationOutputTarget::ForegroundApp
+            };
+            options.translation_requested = args["translation"].as_bool().unwrap_or(false);
+            json!(host
+                .runtime
+                .block_on(host.capture.start(admission, options))
+                .map_err(|e| e.to_string())?)
+        }
         "get_backend_snapshot" => json!(b.snapshot()),
         "get_host_port_status" => port_status(),
         "get_native_capabilities" => native_capabilities(),
@@ -532,6 +565,28 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeInvoke(
     });
     export(&mut env, &value)
 }
+/// Fast registry-only path. Never await Core startup or call a vault/provider here.
+#[no_mangle]
+pub extern "system" fn Java_com_openless_app_mainui_capture_CaptureNative_nativeControl(
+    mut env: JNIEnv,
+    _class: JClass,
+    request: JString,
+) -> jstring {
+    let value = guarded(|| {
+        let raw = text(&mut env, &request)?;
+        if raw.len() > 131072 {
+            return Err("capture request too large".into());
+        }
+        let args: Value = serde_json::from_str(&raw).map_err(|_| "invalid capture control JSON")?;
+        HOST.get()
+            .ok_or("native capture host not initialized")?
+            .capture
+            .control(&args)
+            .map_err(|e| e.to_string())
+    });
+    export(&mut env, &value)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeBackendSnapshot(
     mut env: JNIEnv,

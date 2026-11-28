@@ -1,6 +1,7 @@
 # JNI exports and Rust->Kotlin lookups use stable fully-qualified class/method names.
 -keep,includedescriptorclasses class com.openless.app.OpenLessNative { *; }
 -keep,includedescriptorclasses class com.openless.app.mainui.core.NativeCoreEvents { *; }
+-keep,includedescriptorclasses class com.openless.app.mainui.capture.CaptureNative { *; }
 -keep,includedescriptorclasses class com.openless.app.OpenLessBackendWarmupActivity { *; }
 -keep,includedescriptorclasses class com.openless.app.OpenLessOverlayBridge { *; }
 -keep,includedescriptorclasses class com.openless.app.OpenLessPermissionBridge { *; }

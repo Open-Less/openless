@@ -20,8 +20,11 @@ import com.openless.app.mainui.navigation.NativeEntryPoints
  * No UI is created to warm the backend and no permission is silently granted.
  * https://developer.android.com/guide/components/activities/activity-lifecycle
  */
-class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener, NativeUiGatewayOwner {
+class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener, NativeUiGatewayOwner, com.openless.app.mainui.capture.CaptureGatewayOwner {
     override val nativeUiGateway: NativeUiGateway get() = NativeRuntimeGateway
+    override val captureGateway: com.openless.app.mainui.capture.CaptureGateway by lazy(LazyThreadSafetyMode.NONE) {
+        com.openless.app.mainui.capture.NativeCaptureGateway.create()
+    }
     private var mainVisible = 0
     private var configurationHandoff = false
     private var migrationVisible = false
