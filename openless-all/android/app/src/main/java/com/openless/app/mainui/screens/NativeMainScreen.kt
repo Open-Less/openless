@@ -10,7 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.core.NativeCommandQueue
-import com.openless.app.mainui.core.NativeRuntime
+import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -19,6 +19,7 @@ import java.util.Locale
 /** One visible route's Views/requests. dispose closes only its scope, never the process host. */
 class NativeMainScreen(
     private val activity: Activity,
+    private val gateway: NativeUiGateway,
     val destination: MainDestination,
     private val section: StyleSection,
     private val capabilities: NativeMainCapabilities,
@@ -28,11 +29,12 @@ class NativeMainScreen(
 ) {
     private val copy = MainUiCopy()
     private val theme = MainUiTheme.from(activity)
-    private val scope = NativeRuntime.openScreenScope()
+    private val scope = gateway.openScope()
     val scroll = ScrollView(activity).apply { isFillViewport = true; clipToPadding = false }
     private val content = MainUiViews.column(activity, MainUiSpace.PAGE)
     private var dialog: AlertDialog? = null
     private var mutationBusy = false
+    private var mutationUncertain = false
     private var disposed = false
     private var viewEpoch = 0L
     private var pendingReads = 0
@@ -43,6 +45,8 @@ class NativeMainScreen(
 
     init {
         scroll.addView(content)
+        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore() }
+        content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore() }
         scroll.setOnTouchListener { _, event ->
             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) restoreY = null
             false
@@ -57,7 +61,12 @@ class NativeMainScreen(
     private fun applyScrollRestore() {
         if (pendingReads != 0) return
         val y = restoreY ?: return
-        scroll.post { if (!disposed && restoreY == y) { scroll.scrollTo(0, y); restoreY = null } }
+        scroll.post {
+            if (!disposed && restoreY == y && !scroll.isLayoutRequested && !content.isLayoutRequested && scroll.height > 0) {
+                scroll.scrollTo(0, y)
+                restoreY = null
+            }
+        }
     }
 
     fun setBottomClearance(px: Int) {
@@ -94,7 +103,7 @@ class NativeMainScreen(
         content.addView(loading)
         val epoch = viewEpoch
         pendingReads++
-        NativeRuntime.invoke(scope, command, args, decode) { reply ->
+        gateway.invoke(scope, command, args, decode) { reply ->
             if (disposed || epoch != viewEpoch) return@invoke
             content.removeView(loading)
             reply.fold(onSuccess = result, onFailure = {
@@ -109,6 +118,7 @@ class NativeMainScreen(
         if (disposed || hasModal) return
         // Reject results from previous retries, not only results from previous routes.
         viewEpoch++
+        mutationUncertain = false
         pendingReads = 0
         content.removeAllViews()
         content.addView(MainUiViews.heading(activity, title(), theme), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(20) })
@@ -236,17 +246,18 @@ class NativeMainScreen(
     }
     private fun mutate(owner: AlertDialog, status: android.widget.TextView, command: String, args: JSONObject,
                        decode: (Any) -> Boolean) {
-        if (mutationBusy || disposed) return
+        if (mutationBusy || mutationUncertain || disposed || dialog !== owner || !owner.isShowing) return
         if (command !in capabilities.commands) { status.text = t("此操作尚未迁移，未保存任何更改。", "This operation is not ported; nothing was saved."); return }
         mutationBusy = true
         owner.setCancelable(false); owner.setCanceledOnTouchOutside(false)
         owner.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
         owner.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled = false
         status.text = t("正在保存…", "Saving…")
-        NativeRuntime.invoke(scope, command, args, decode) { result ->
+        gateway.invoke(scope, command, args, decode) { result ->
             if (disposed) return@invoke
             mutationBusy = false
             result.fold(onSuccess = { owner.dismiss(); render() }, onFailure = {
+                mutationUncertain = true
                 owner.setCancelable(true); owner.setCanceledOnTouchOutside(true)
                 // Never replay an uncertain dispatched mutation from this dialog.
                 owner.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false

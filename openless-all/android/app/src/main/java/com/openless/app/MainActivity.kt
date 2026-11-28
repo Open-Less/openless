@@ -16,7 +16,8 @@ import androidx.core.view.WindowInsetsCompat
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeCoreEvents
-import com.openless.app.mainui.core.NativeRuntime
+import com.openless.app.mainui.core.NativeUiGateway
+import com.openless.app.mainui.core.NativeUiGatewayOwner
 import com.openless.app.mainui.navigation.NativeEntryPoints
 import com.openless.app.mainui.screens.*
 import java.util.ArrayDeque
@@ -27,6 +28,10 @@ import java.util.ArrayDeque
  * https://developer.android.com/guide/navigation/navigation-custom-back
  */
 class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
+    private val gateway: NativeUiGateway by lazy {
+        (application as? NativeUiGatewayOwner)?.nativeUiGateway
+            ?: error("Application does not provide the native UI gateway")
+    }
     private val copy = MainUiCopy()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var root: FrameLayout
@@ -177,13 +182,13 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun beginStartup() {
         val current = ++epoch
         startupScope?.close()
-        val scope = NativeRuntime.openScreenScope().also { startupScope = it }
+        val scope = gateway.openScope().also { startupScope = it }
         capabilities = null
         showStatus(t("正在连接原生数据服务…", "Connecting native data service…"))
-        NativeRuntime.initialize(applicationContext, scope) { startup ->
+        gateway.initialize(applicationContext, scope) { startup ->
             if (!active || epoch != current) return@initialize
             startup.fold(onSuccess = {
-                NativeRuntime.invoke(scope, "get_native_capabilities", decode = NativeScreenData::capabilities) { result ->
+                gateway.invoke(scope, "get_native_capabilities", decode = NativeScreenData::capabilities) { result ->
                     if (!active || epoch != current) return@invoke
                     result.fold(onSuccess = { caps ->
                         capabilities = caps
@@ -226,7 +231,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         saveScroll()
         screen?.dispose(); screen = null
         body.removeAllViews()
-        val next = NativeMainScreen(this, destination, section, caps, uncertainMutation = uncertainMutation,
+        val next = NativeMainScreen(this, gateway, destination, section, caps, uncertainMutation = uncertainMutation,
             navigate = { navigate(it) }, modalChanged = { visible -> modalVisible = visible; updateDock() })
         uncertainMutation = false
         screen = next

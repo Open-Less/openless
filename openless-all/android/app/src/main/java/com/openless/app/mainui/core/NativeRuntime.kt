@@ -146,8 +146,5 @@ object NativeRuntime {
         return envelope.get("value")
     }
 
-    fun readableError(error: Throwable): String = when (error) {
-        is LinkageError -> "原生库或接口尚未准备完成"
-        else -> error.message?.take(400) ?: "原生操作失败，请重试"
-    }
+    fun readableError(error: Throwable): String = NativeErrors.message(error)
 }

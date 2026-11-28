@@ -62,7 +62,6 @@ android {
         getByName("main") {
             java.srcDir(stagedKotlin.get().asFile)
             aidl.srcDir(rootProject.file("aidl"))
-            res.srcDir(rootProject.file("../app/src-tauri/icons/android"))
             assets.srcDir(rootProject.file("assets"))
             assets.srcDir(nativeStage.orNull?.resolve("generatedAssets")
                 ?: layout.buildDirectory.dir("emptyNativeAssets").get().asFile)
@@ -101,6 +100,7 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     testRuntimeOnly("org.json:json:20250517") // JVM wire-contract tests only, never packaged in APK
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
@@ -111,6 +111,12 @@ dependencies {
 tasks.named("preBuild").configure { dependsOn(stageSharedKotlin) }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     dependsOn(stageSharedKotlin)
+}
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    maxHeapSize = "2g"
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    systemProperty("maven.repo.local", File(gradle.gradleUserHomeDir, "robolectric-m2").absolutePath)
 }
 
 // BEGIN OPENLESS_NATIVE_HOST_METADATA_VALIDATOR

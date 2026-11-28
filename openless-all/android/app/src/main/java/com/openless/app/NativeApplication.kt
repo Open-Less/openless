@@ -11,13 +11,17 @@ import android.util.Log
 import com.openless.app.mainui.core.NativeCoreEvents
 import com.openless.app.mainui.core.NativeRuntime
 import com.openless.app.mainui.core.NativeOverlayPolicy
+import com.openless.app.mainui.core.NativeUiGateway
+import com.openless.app.mainui.core.NativeUiGatewayOwner
+import com.openless.app.mainui.core.NativeRuntimeGateway
 import com.openless.app.mainui.navigation.NativeEntryPoints
 
 /** Native process owner. IME/overlay keep Core alive independently of screens.
  * No UI is created to warm the backend and no permission is silently granted.
  * https://developer.android.com/guide/components/activities/activity-lifecycle
  */
-class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener {
+class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener, NativeUiGatewayOwner {
+    override val nativeUiGateway: NativeUiGateway get() = NativeRuntimeGateway
     private var mainVisible = 0
     private var configurationHandoff = false
     private var migrationVisible = false
