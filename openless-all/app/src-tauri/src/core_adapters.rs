@@ -5257,8 +5257,9 @@ impl TauriTextInsertionSession {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let parts = crate::dictation_references::delivery_plan(self.session_id, &text);
-            if parts.iter().any(|part| matches!(part, openless_core::dictation_references::DeliveryPart::Image(_))) {
-                if self.restore_insertion_target().is_err() { return self.copy_fallback(text).await; }
+            if let Some(parts) = crate::insertion::material_delivery::prepare(
+                parts, || self.restore_insertion_target(),
+            )? {
                 let target = self.insertion_target.clone();
                 let restore = self.context.insertion.restore_clipboard_after_paste;
                 let shortcut = self.context.insertion.paste_shortcut;

@@ -4,6 +4,20 @@ use super::clipboard_delivery::{self, ClipboardDelivery, DispatchError};
 use crate::types::InsertStatus;
 use openless_core::dictation_references::DeliveryPart;
 
+/// The final-insertion gate runs before opening a clipboard transaction. A
+/// missing original target must propagate to Core's history settlement, rather
+/// than adopting a newer user copy as fallback clipboard ownership.
+pub(crate) fn prepare(
+    parts: Vec<DeliveryPart>,
+    reactivate: impl FnOnce() -> Result<(), openless_core::BackendError>,
+) -> Result<Option<Vec<DeliveryPart>>, openless_core::BackendError> {
+    if !parts.iter().any(|part| matches!(part, DeliveryPart::Image(_))) {
+        return Ok(None);
+    }
+    reactivate()?;
+    Ok(Some(parts))
+}
+
 pub(crate) trait MaterialClipboard: ClipboardDelivery {
     fn set_image(&mut self, path: &std::path::Path) -> Result<(), String>;
 }
