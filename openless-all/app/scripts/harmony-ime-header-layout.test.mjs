@@ -463,4 +463,50 @@ assert.ok(
   'encoding actions remain reachable even when no candidate is available',
 );
 
+// Letter labels follow the actual row case, not an unconditional Chinese
+// uppercasing transform. This is presentation only: InputSession still owns
+// language/shift and normalizes Chinese input for Rime.
+const rowMethod = builderBody('row');
+const getRow = new Function(
+  'index',
+  rowMethod
+    .slice(rowMethod.indexOf('{') + 1, rowMethod.lastIndexOf('}'))
+    .replace(/: string\[\]/g, ''),
+);
+assert.equal(
+  getRow
+    .call({ layer: 0, keyboardLayout: 'standard', chinese: true, uppercase: false }, 0)
+    .join(''),
+  'qwertyuiop',
+);
+assert.equal(
+  getRow
+    .call({ layer: 0, keyboardLayout: 'standard', chinese: false, uppercase: false }, 0)
+    .join(''),
+  'qwertyuiop',
+);
+assert.equal(
+  getRow
+    .call({ layer: 0, keyboardLayout: 'standard', chinese: false, uppercase: true }, 0)
+    .join(''),
+  'QWERTYUIOP',
+);
+assert.equal(
+  getRow.call({ layer: 0, keyboardLayout: 'split', chinese: true, uppercase: false }, 1).join(''),
+  'asdfgghjkl',
+);
+assert.ok(
+  builderBody('characterKey').includes('Text(letter ? key : localizedSymbol(key, this.chinese))'),
+);
+const bottom = builderBody('bottomRow');
+assert.ok(bottom.includes("this.chinese ? '中' : 'EN'"));
+assert.ok(bottom.includes("this.spaceKey(3.5, 'space:main')"));
+assert.ok(bottom.includes("this.keyboardLayout === 'split' ? 1.25 : 1.8"));
+assert.ok(
+  bottom.includes("this.spaceKey(1.2, 'space:left')") &&
+    bottom.includes("this.spaceKey(1.2, 'space:right')"),
+  'split geometry stays unchanged',
+);
+assert.ok(bottom.includes('当前中文，点击切换英文，长按切换输入法'));
+
 console.log('harmony-ime-header-layout: OK');

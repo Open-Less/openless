@@ -558,7 +558,7 @@ function backspaceRepeat(probe, keyId) {
 // ===================== 9) Panel builder 接线断言 =====================
 assert.ok(panelSource.includes("this.spaceKey(1.2, 'space:left')"));
 assert.ok(panelSource.includes("this.spaceKey(1.2, 'space:right')"));
-assert.ok(panelSource.includes("this.spaceKey(3, 'space:main')"));
+assert.ok(panelSource.includes("this.spaceKey(3.5, 'space:main')"));
 assert.ok(panelSource.includes("this.keyHold.setBounds('backspace:letters'"));
 assert.ok(panelSource.includes("this.keyHold.setBounds('backspace:numpad'"));
 assert.ok(panelSource.includes("this.handleKeyTouch('backspace:letters'"));

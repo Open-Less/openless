@@ -308,7 +308,7 @@ struct InputMethodPanel {
     Stack({ alignContent: Alignment.Top }) {
       Button({ type: ButtonType.Normal }) {
         Stack({ alignContent: Alignment.Center }) {
-          Text(letter ? (this.chinese ? key.toUpperCase() : key) : localizedSymbol(key, this.chinese))
+          Text(letter ? key : localizedSymbol(key, this.chinese))
             .fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, !letter))
             .fontColor(this.previewId === id && this.previewArmed ? '#FFFFFF' : INK)
           if (hint) {
@@ -912,9 +912,10 @@ struct InputMethodPanel {
     Row({ space: this.keyGap() }) {
       this.bottomKey(this.layer > 0 ? '返回' : '符号', this.keyboardLayout === 'split' ? 1.2 : 1.1,
         () => { this.layer = this.layer > 0 ? 0 : 2; this.symbolPage = 0; })
-      Button(this.chinese ? '中/英' : '英/中', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(0.95)
+      Button(this.chinese ? '中' : 'EN', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 0.95 : 1.1)
         .fontSize(14).fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
-        .enabled(this.connected && !this.password).onClick(() => { this.language(); })
+        .accessibilityText(this.chinese ? '当前中文，点击切换英文，长按切换输入法' : '当前英文，点击切换中文，长按切换输入法')
+        .enabled(this.connected && !this.password && !this.pendingCommit).onClick(() => { this.language(); })
         .gesture(LongPressGesture().onAction(() => { this.inputMethods(); }))
       if (this.keyboardLayout === 'split') { this.bottomKey('◎', 0.8, () => { this.inputMethods(); }) }
       else { this.bottomKey('123', 0.9, () => { this.layer = this.layer === 1 ? 0 : 1; }) }
@@ -923,13 +924,13 @@ struct InputMethodPanel {
         this.spaceKey(1.2, 'space:left')
         Blank().layoutWeight(2)
         this.spaceKey(1.2, 'space:right')
-      } else { this.spaceKey(3, 'space:main') }
+      } else { this.spaceKey(3.5, 'space:main') }
       this.punctuation(false)
       if (this.keyboardLayout === 'split') {
         this.bottomKey('☺', 0.8, () => { this.utility = this.utility === 2 ? 0 : 2; })
         this.bottomKey('123', 0.9, () => { this.layer = this.layer === 1 ? 0 : 1; })
       }
-      Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1.25)
+      Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1.25 : 1.8)
         .fontSize(Math.min(16, glyphFunctionSize(this.keyHeight))).fontColor(INK)
         .backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
         .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { inputSession.enter(); })
