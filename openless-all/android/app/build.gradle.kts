@@ -1,0 +1,364 @@
+import java.io.File
+import java.io.InputStream
+import java.io.ByteArrayOutputStream
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+val sharedKotlin = rootProject.file("kotlin")
+val stagedKotlin = layout.buildDirectory.dir("generated/sharedKotlin")
+val stageSharedKotlin by tasks.registering(Sync::class) {
+    from(sharedKotlin) {
+        include("*.kt")
+        exclude("OpenLessApplication.kt", "OpenLessBackendWarmupActivity.kt")
+    }
+    into(stagedKotlin)
+}
+
+// Both targets are explicit: a missing native payload may permit compilation of
+// UI/host tests, never an apparently successful installable application package.
+val nativeStagePath = providers.gradleProperty("openlessNativeStage")
+val nativeStage = nativeStagePath.map { raw ->
+    val path = File(raw)
+    check(path.isAbsolute) { "openlessNativeStage must be absolute" }
+    path
+}
+val nativeAbis = providers.gradleProperty("openlessAbis").orElse("arm64-v8a").map { raw ->
+    raw.split(',').map(String::trim).filter(String::isNotEmpty).also { abis ->
+        check(abis.isNotEmpty() && abis.distinct().size == abis.size) { "Provide unique openlessAbis" }
+        check(abis.all { it in listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }) { "Unsupported ABI" }
+    }
+}
+val packageRevision = rootProject.file("../linux/egui/package-revision").readText().trim().toInt()
+val packageVersion = Regex("\\\"version\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
+    .find(rootProject.file("../app/package.json").readText())?.groupValues?.get(1)
+    ?: error("Cannot resolve shared package version")
+
+android {
+    namespace = "com.openless.app"
+    compileSdk = 37
+    ndkVersion = "26.1.10909125"
+    defaultConfig {
+        applicationId = "com.openless.app"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = providers.gradleProperty("openlessVersionCode").orNull?.toInt() ?: packageRevision
+        versionName = providers.gradleProperty("openlessVersionName").orNull ?: packageVersion
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters.addAll(nativeAbis.get()) }
+    }
+    buildFeatures {
+        buildConfig = true
+        aidl = true
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+    sourceSets {
+        getByName("main") {
+            java.srcDir(stagedKotlin.get().asFile)
+            aidl.srcDir(rootProject.file("aidl"))
+            res.srcDir(rootProject.file("../app/src-tauri/icons/android"))
+            assets.srcDir(rootProject.file("assets"))
+            assets.srcDir(nativeStage.orNull?.resolve("generatedAssets")
+                ?: layout.buildDirectory.dir("emptyNativeAssets").get().asFile)
+            jniLibs.srcDir(nativeStage.orNull?.resolve("jniLibs")
+                ?: layout.buildDirectory.dir("emptyJniLibs").get().asFile)
+        }
+        getByName("test").java.srcDir(rootProject.file("kotlin/test"))
+        getByName("androidTest").java.srcDir(rootProject.file("kotlin/androidTest"))
+    }
+    buildTypes {
+        getByName("debug") {
+            isDebuggable = true
+            isJniDebuggable = false
+            isMinifyEnabled = false
+        }
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    packaging {
+        // Match the compact baseline policy; stripping occurs only in isolated
+        // staging, never by editing a shared native cache or source symlink.
+        jniLibs.useLegacyPackaging = true
+    }
+    testOptions.unitTests.isReturnDefaultValues = true
+}
+
+kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8) }
+
+dependencies {
+    implementation("androidx.core:core:1.13.1")
+    implementation("androidx.activity:activity:1.10.1")
+    implementation("androidx.annotation:annotation:1.9.1")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    testImplementation("junit:junit:4.13.2")
+    testRuntimeOnly("org.json:json:20250517") // JVM wire-contract tests only, never packaged in APK
+    androidTestImplementation("androidx.test.ext:junit:1.1.4")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
+}
+
+// The Application/MainActivity/native warmup compatibility class are authored
+// under app/src/main/java; no generated Tauri activity is copied into this target.
+tasks.named("preBuild").configure { dependsOn(stageSharedKotlin) }
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    dependsOn(stageSharedKotlin)
+}
+
+// BEGIN OPENLESS_NATIVE_HOST_METADATA_VALIDATOR
+// This marker is a build-integrity declaration, not proof of complete functionality.
+// The current repository bootstrap host declares readyForDistribution=false.
+// Never relax this gate to ship a repository-only slice as a complete application.
+data class NativeHostMetadata(val schemaVersion: Int, val phase: String, val readyForDistribution: Boolean)
+
+class NativeHostMetadataJson(private val text: String) {
+    private var position = 0
+    private fun whitespace() { while (position < text.length && text[position] in " \t\r\n") position++ }
+    private fun expect(character: Char) {
+        whitespace()
+        check(position < text.length && text[position++] == character) { "Malformed native host metadata JSON" }
+    }
+    private fun hexUnit(): Char {
+        check(position + 4 <= text.length) { "Truncated metadata unicode escape" }
+        val digits = text.substring(position, position + 4)
+        check(digits.all { it in "0123456789abcdefABCDEF" }) { "Malformed metadata unicode escape" }
+        position += 4
+        return digits.toInt(16).toChar()
+    }
+    private fun string(): String {
+        expect('"')
+        val out = StringBuilder()
+        while (position < text.length) {
+            val character = text[position++]
+            if (character == '"') return out.toString()
+            check(character >= ' ') { "Unescaped control character in metadata" }
+            if (character != '\\') { out.append(character); continue }
+            check(position < text.length) { "Truncated metadata string escape" }
+            when (val escaped = text[position++]) {
+                '"', '\\', '/' -> out.append(escaped)
+                'b' -> out.append('\b')
+                'f' -> out.append('\u000c')
+                'n' -> out.append('\n')
+                'r' -> out.append('\r')
+                't' -> out.append('\t')
+                'u' -> {
+                    val unit = hexUnit()
+                    if (unit.isHighSurrogate()) {
+                        check(position + 2 <= text.length && text.substring(position, position + 2) == "\\u") {
+                            "Unpaired metadata surrogate"
+                        }
+                        position += 2
+                        val low = hexUnit()
+                        check(low.isLowSurrogate()) { "Unpaired metadata surrogate" }
+                        out.append(unit).append(low)
+                    } else {
+                        check(!unit.isLowSurrogate()) { "Unpaired metadata surrogate" }
+                        out.append(unit)
+                    }
+                }
+                else -> error("Malformed metadata string escape")
+            }
+        }
+        error("Unterminated metadata string")
+    }
+    private fun token(): String {
+        whitespace()
+        val start = position
+        while (position < text.length && text[position] !in ",} \t\r\n") position++
+        check(position > start) { "Missing metadata value" }
+        return text.substring(start, position)
+    }
+    fun parse(): NativeHostMetadata {
+        expect('{')
+        val seen = mutableSetOf<String>()
+        var schema: Int? = null
+        var phase: String? = null
+        var ready: Boolean? = null
+        whitespace()
+        while (position < text.length && text[position] != '}') {
+            val key = string()
+            check(seen.add(key)) { "Duplicate native host metadata field: $key" }
+            expect(':')
+            when (key) {
+                "schemaVersion" -> {
+                    val number = token()
+                    check(Regex("0|[1-9][0-9]*").matches(number)) { "schemaVersion must be an integer" }
+                    schema = number.toIntOrNull() ?: error("Invalid metadata schemaVersion")
+                }
+                "phase" -> phase = string()
+                "readyForDistribution" -> ready = when (token()) {
+                    "true" -> true
+                    "false" -> false
+                    else -> error("readyForDistribution must be a boolean")
+                }
+                else -> error("Unsupported schema-1 native host metadata field: $key")
+            }
+            whitespace()
+            if (position < text.length && text[position] == ',') {
+                position++
+                whitespace()
+                check(position < text.length && text[position] != '}') { "Trailing metadata comma" }
+            } else break
+        }
+        expect('}')
+        whitespace()
+        check(position == text.length) { "Trailing data after native host metadata JSON" }
+        check(seen == setOf("schemaVersion", "phase", "readyForDistribution")) { "Missing native host metadata field" }
+        check(schema == 1) { "Unsupported native host metadata schemaVersion: $schema" }
+        check(!phase.isNullOrBlank()) { "Native host metadata phase must be non-empty" }
+        return NativeHostMetadata(schema, phase, checkNotNull(ready))
+    }
+}
+
+fun requireDistributionReadyHost(input: InputStream): NativeHostMetadata {
+    val prefix = "OPENLESS_ANDROID_HOST_META_V1:".toByteArray(Charsets.US_ASCII)
+    val failure = IntArray(prefix.size)
+    var previous = 0
+    for (at in 1 until prefix.size) {
+        while (previous > 0 && prefix[at] != prefix[previous]) previous = failure[previous - 1]
+        if (prefix[at] == prefix[previous]) previous++
+        failure[at] = previous
+    }
+    val chunk = ByteArray(64 * 1024)
+    val metadata = ByteArrayOutputStream(256)
+    val maximumMetadataBytes = 4096
+    var matched = 0
+    var markerCount = 0
+    var capturing = false
+    while (true) {
+        val count = input.read(chunk)
+        if (count == -1) break
+        check(count > 0) { "Native library stream made no progress" }
+        for (index in 0 until count) {
+            val byte = chunk[index]
+            if (capturing) {
+                if (byte.toInt() == 0) capturing = false
+                else {
+                    check(byte.toInt() and 0x80 == 0) { "Native host metadata must be ASCII JSON" }
+                    check(metadata.size() < maximumMetadataBytes) { "Native host metadata exceeds 4096 bytes" }
+                    metadata.write(byte.toInt())
+                }
+            }
+            while (matched > 0 && byte != prefix[matched]) matched = failure[matched - 1]
+            if (byte == prefix[matched]) matched++
+            if (matched == prefix.size) {
+                markerCount++
+                check(markerCount == 1) { "Duplicate native host metadata marker" }
+                capturing = true
+                matched = failure[matched - 1]
+            }
+        }
+    }
+    check(markerCount == 1) { "Missing native host metadata: old/unknown or incomplete host cannot be packaged" }
+    check(!capturing) { "Native host metadata is not NUL terminated" }
+    val result = NativeHostMetadataJson(metadata.toString("US-ASCII")).parse()
+    check(result.readyForDistribution) {
+        "Native host phase '${result.phase}' is not readyForDistribution; partial backend APK distribution is forbidden"
+    }
+    return result
+}
+// END OPENLESS_NATIVE_HOST_METADATA_VALIDATOR
+
+val verifyNativePayload by tasks.registering {
+    group = "verification"
+    description = "Reject incomplete or WebView-bearing native stage before APK/AAB packaging"
+    inputs.property("abis", nativeAbis)
+    inputs.property("nativeStage", nativeStagePath.orElse(""))
+    doLast {
+        check(nativeStagePath.isPresent) { "Packaging requires -PopenlessNativeStage=/absolute/stage; no stub backend APK is allowed" }
+        val stage = nativeStage.get().canonicalFile
+        check(stage.isDirectory) { "Native stage does not exist: $stage" }
+        val failures = mutableListOf<String>()
+        nativeAbis.get().forEach { abi ->
+            val required = mutableListOf("libopenless_lib.so", "libopenless_rime.so", "libc++_shared.so")
+            if (abi == "arm64-v8a") required += listOf("libsherpa-onnx-c-api.so", "libonnxruntime.so")
+            required.forEach { library ->
+                val payload = stage.resolve("jniLibs/$abi/$library")
+                if (!payload.isFile || payload.length() < 64) failures += "missing/truncated $abi/$library"
+                else payload.inputStream().use { input ->
+                    val header = ByteArray(64)
+                    val expectedClass = if (abi in listOf("arm64-v8a", "x86_64")) 2 else 1
+                    val expectedMachine = when (abi) {
+                        "arm64-v8a" -> 183
+                        "armeabi-v7a" -> 40
+                        "x86" -> 3
+                        else -> 62
+                    }
+                    val read = input.read(header)
+                    val machine = (header[18].toInt() and 0xff) or ((header[19].toInt() and 0xff) shl 8)
+                    if (read != 64 || !header.copyOfRange(0, 4).contentEquals(byteArrayOf(0x7f, 0x45, 0x4c, 0x46)) ||
+                        header[4].toInt() != expectedClass || header[5].toInt() != 1 || machine != expectedMachine) {
+                        failures += "invalid ELF/ABI: $abi/$library"
+                    }
+                }
+            }
+            val host = stage.resolve("jniLibs/$abi/libopenless_lib.so")
+            if (host.isFile) {
+                try {
+                    host.inputStream().buffered(64 * 1024).use { requireDistributionReadyHost(it) }
+                } catch (error: IllegalStateException) {
+                    failures += "$abi/libopenless_lib.so: ${error.message}"
+                }
+            }
+        }
+        listOf("rime", "rime-prebuilt").forEach { name ->
+            val directory = stage.resolve("generatedAssets/$name")
+            if (!directory.isDirectory || directory.walkTopDown().none { it.isFile && it.length() > 0 }) {
+                failures += "missing generatedAssets/$name payload"
+            }
+        }
+        listOf("manifest.json", "openless_pinyin_learning.schema.yaml", "openless_pinyin_private.schema.yaml",
+            "pinyin_simp.schema.yaml", "openless-data-version.txt", "librime-LICENSE").forEach { name ->
+            val asset = stage.resolve("generatedAssets/rime/$name")
+            if (!asset.isFile || asset.length() == 0L) failures += "missing Rime resource: $name"
+        }
+        val forbidden = listOf(stage.resolve("generatedAssets"), rootProject.file("assets")).flatMap { directory ->
+            if (!directory.isDirectory) emptyList() else directory.walkTopDown().filter { entry ->
+                entry.isFile && (entry.extension.lowercase() in setOf("html", "js", "mjs") ||
+                    entry.relativeTo(directory).invariantSeparatorsPath.startsWith("web/"))
+            }.map { it.path }.toList()
+        }
+        if (forbidden.isNotEmpty()) failures += "Web payload forbidden in native APK: ${forbidden.joinToString()}"
+        check(failures.isEmpty()) { failures.joinToString("\n") }
+    }
+}
+
+tasks.configureEach {
+    // Covers direct packaging/bundling invocations as well as assemble lifecycle
+    // tasks; UI compilation and unit tests do not require Rust compilation.
+    // Do not match packageDebugResources/bundleDebugClassesToCompileJar: those
+    // are compile/test prerequisites, not installable application packaging.
+    if (name.matches(Regex("(assemble|bundle|package)(Debug|Release)(Bundle)?"))) {
+        dependsOn(verifyNativePayload)
+    }
+}
+
+// Optional release signing never places passwords in checked-in/configured DSL.
+// All four variables must exist together. Debug remains the platform debug key;
+// it must not be offered as an upgrade over a different release certificate.
+val signingNames = listOf("ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD")
+val suppliedSigning = signingNames.map { providers.environmentVariable(it).orNull }
+check(suppliedSigning.all { it == null } || suppliedSigning.all { !it.isNullOrBlank() }) {
+    "Release signing requires all ANDROID_KEYSTORE_PATH/PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD variables"
+}
+if (suppliedSigning.all { !it.isNullOrBlank() }) {
+    android {
+        signingConfigs {
+            create("openlessRelease") {
+                storeFile = file(suppliedSigning[0]!!)
+                storePassword = suppliedSigning[1]
+                keyAlias = suppliedSigning[2]
+                keyPassword = suppliedSigning[3]
+            }
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("openlessRelease")
+    }
+}

@@ -1,0 +1,117 @@
+# Standalone Android JNI host — first vertical slice
+
+This is **not a replacement ready for shipping**. It removes Tauri/Wry from this new crate's dependency tree and provides a real Core runtime/data vertical slice so Kotlin screens can be integrated incrementally. Existing IME and overlay source remains untouched. Their command ABI is preserved, but unported operations explicitly fail; keeping symbols is not the same as keeping those features operational. Do not replace the legacy application's library in a user package yet.
+
+## Ownership / bootstrap
+
+`OpenLessNative.nativeInitialize(Context): String` caches Application context plus its ClassLoader, rejects the Android main thread, builds one Tokio runtime and one `OpenLessBackend`, opens existing Core repositories, calls real `backend.start()`, and subscribes to Core events. Initialization is serialized and failed construction is not stored in the singleton, allowing retry. A subsequent call must resolve the same private data root. Activity/Service unregister is intentionally unable to clear the Application-owned registration or stop Core.
+
+`OpenLessNative.nativeInvoke(command: String, argsJson: String): String` also requires a worker thread and rejects non-object arguments. Returned JSON is exactly one of:
+
+```json
+{"ok":true,"value":{}}
+{"ok":false,"error":"Unsupported: ... operation not performed"}
+```
+
+The first example's value is command-specific, not always an object. No secrets are included in error strings. Existing `nativeBackendSnapshot` keeps its separate ABI: `{contractVersion:"2.0.0",ok:boolean,payload:BackendSnapshot|null,error:string|null}`. Its `ok` describes Core lifecycle only, not full Android port availability; callers MUST also read `get_native_capabilities` before enabling voice/overlay/provider mutation.
+
+## Binary distribution gate
+
+A single Rust macro invocation declares the embedded ASCII record:
+
+```text
+OPENLESS_ANDROID_HOST_META_V1:{"schemaVersion":1,"phase":"repository-bootstrap","readyForDistribution":false}\0
+```
+
+The record is one immutable static byte sequence ending in a real NUL, not the two display characters `\\0`. Exported C getter `openless_android_host_metadata() -> const char*` keeps its address reachable through linking/LTO/strip. The byte prefix is part of the returned record. Runtime `get_host_port_status` and `get_native_capabilities` derive their top-level `schemaVersion`, `phase`, and `readyForDistribution` from that exact record; native capabilities' nested `portStatus` uses it too. There is no separate readiness constant to drift.
+
+Current readiness is **false**. Packaging must reject missing/malformed/unknown-version metadata or readiness not exactly `true`, and must not infer readiness from Core lifecycle, an ABI symbol existing, or compilation succeeding. Compile/unit-test tasks may still run. Do not add a distribution override for this incomplete host. This marker is a safety contract rather than cryptographic attestation; authenticated release/signature checks remain separate.
+
+## Exact command values
+
+All values below are the `value` member of the common envelope. Names not in `get_native_capabilities.supportedCommands` fail.
+
+| Command | Arguments | Value |
+|---|---|---|
+| `get_startup_snapshot` / `startup` | `{}` | `{contractVersion,backend:BackendSnapshot,preferences:UserPreferences,platform:PlatformCapabilities,portStatus}` |
+| `get_backend_snapshot` | `{}` | Core `BackendSnapshot` |
+| `get_native_capabilities` | `{}` | `{contractVersion,platform,supportedCommands:string[],writableSettingFields:string[],portStatus}` |
+| `get_host_port_status` | `{}` | matrix object with `phase:"repository-bootstrap"` and named port states |
+| `get_settings` | `{}` | Core `UserPreferences` (not wrapped in settings snapshot) |
+| `get_settings_snapshot` | `{}` | `{preferences:UserPreferences,revision:u64}` |
+| `update_setting_fields` | `{edits:{"/themeMode":"light"},expectedRevision:u64}` | `{preferences:UserPreferences,revision:u64}` after strict Core CAS transaction |
+| `get_history` / `list_history` | `{}` | Core `DictationSession[]`, camelCase persisted wire fields |
+| `get_history_count` | `{}` | integer count of retained history, **not lifetime usage** |
+| `get_activity_stats` | `{}` | `ActivityDay[]`: `{date,count,chars,durationMs}` |
+| `list_vocab` | `{}` | Core `DictionaryEntry[]`: `{id,phrase,note,enabled,hits,createdAt,...}` |
+| `add_vocab` | `{phrase:string,note?:string}` | created Core `DictionaryEntry` |
+| `update_vocab` | `{id:string,phrase:string}` | `null` only after real Core update |
+| `remove_vocab` | `{id:string}` | `null` only after real Core removal |
+| `set_vocab_enabled` | `{id:string,enabled:boolean}` | `null` only after real Core update |
+| `list_correction_rules` | `{}` | Core `CorrectionRule[]` |
+| `list_style_packs` | `{}` | Core `StylePack[]`, selected with existing prefs active ID |
+| `list_channels` | `{kind:"asr"\|"llm"}` | `ChannelSummary[]` projected read-only from existing Android v2 encrypted vault |
+| `list_provider_descriptors` | `{kind:"asr"\|"llm"\|"omni"}` | Core descriptor catalogue; never treat this as the added-channel list |
+
+Preference writes accept **only** `/themeMode`, `/historyRetentionDays`, `/recordAudioForDebug`; an empty edit set, missing CAS revision, unknown path or runtime-affecting path fails. Kotlin owns publishing the resolved theme into existing `openless_ime_ui.theme_mode`, as the old WebView polling has not been retained. No full preference replacement command is exposed. These three fields do not require pretending an Android overlay/hotkey runtime side effect was applied.
+
+Preference document identity: `get_settings_snapshot` and `update_setting_fields` share a per-Host `preferences_command_gate`. The update gate covers patch-on-current, strict expected-revision commit, and serialization of the returned preferences/revision pair; a competing worker cannot advance revision between those operands. Startup's short preferences + backend-revision read joins this gate too. It does **not** wrap initialization, Java/Vault calls, channel reads, unrelated dispatcher branches, or event delivery. This is a host-command consistency boundary, not a claim that Core gained a globally atomic snapshot API. All future host preference mutations (including restore/provider/runtime effects once ported) must participate in the same gate or switch to a proper atomic Core API. Existing patch-on-current already protected unrelated fields; the fixed risk was old preferences paired with a later revision, not unrelated-field loss.
+
+Core type definitions are authoritative: `app/crates/openless-core/src/api.rs` (`BackendSnapshot`), `types.rs` (`DictationSession`, `DictionaryEntry`), `activity.rs` (`ActivityDay`), `shared_types.rs` (`UserPreferences`), `credentials.rs` (`ChannelSummary`). No Kotlin heuristic fallback between these shapes is intended.
+
+## Events
+
+Actual receiver implemented by Kotlin parent:
+
+```kotlin
+com.openless.app.mainui.core.NativeCoreEvents
+@JvmStatic fun onCoreEvent(kind: String, payloadJson: String)
+```
+
+- `backend:event`: unmodified serialized Core BackendEvent (session identity included).
+- `backend:resync`: real `BackendSnapshot` after event-channel lag.
+- Existing `OpenLessOverlayBridge.onCapsuleStateChangedWithSession(String,String,float,String)` and `onImeSessionEvent(String)` remain callback paths. Old command failures return/throw `Unsupported`, including an IME request/session-bound error event when applicable.
+- Native callbacks occur on a runtime thread; Kotlin must post to main and use independent observers, not steal `OverlayBridge.listener`/`imeListener` slots.
+
+## Persistent identity / vault boundary
+
+- Core data stays `Context.filesDir/OpenLess` and Core cache stays its `cache/` child. No hardcoded `/data/user/0/...`, `/data/local/tmp`, or new storage root.
+- Existing Core repositories (preferences/history/activity/vocabulary/styles) retain Core formats. The crate does not edit the app workspace or lockfile.
+- Provider metadata reads only existing `credentials.enc.json` format `openless-android-credentials`, envelope version 2/account `credentials.v1`, with exact existing AAD `openless-android-credentials\0` + `2\0` + `com.openless.app\0` + `credentials.v1`.
+- Decryption delegates to existing `OpenLessCredentialVault.open([B,[B):[B`; Kotlin keeps v3/v2 Keystore aliases and software fallback unchanged. JNI response byte 0 means success. Other status bytes fail closed, never become a blank successful vault.
+- Existing vault is **never written, migrated, reset or removed** by this slice. Pending/legacy recovery candidates, plaintext legacy envelopes, corrupt/empty files, non-empty legacy Marketplace state or unsupported root versions return an explicit error. This is a conservative partial compatibility boundary, not a completed migration adapter.
+- Mutations, status, provider tests, refresh, SIWC, secure sync secrets and migration exports are NOT yet ported. Generic `read_credential` is not exposed to UI. `get_credentials` fails rather than claiming existing user channels are unconfigured.
+
+## Port matrix / do not ship until completed
+
+| Port | First slice | Required next work |
+|---|---|---|
+| Tokio / process Core / repositories | implemented and actual Android target compiled | lifecycle/device verification |
+| Core event pipe | implemented, no AppHandle | subscriber/device tests and native UI lifecycle |
+| preference/vocabulary writes | real Core CAS/CRUD, bounded allowlist | remaining runtime side effects before opening more fields |
+| existing vault read | v2 read-only, exact AAD + Kotlin vault | full old write gate, recovery/migration, field mapping and status; never overwrite existing bytes with a new format |
+| Recorder / PCM / archives | **unported / capability false** | extract Android AudioRecord/cpal/DSP/archive/fault ports with stable JVM context |
+| local Sherpa / model store / provider routing | **unported / capability false** | preserve arm64 inference, providers and downloads; no pure-cloud substitution |
+| IME voice and overlay recording | ABI present but **explicitly Unsupported** | preserve request/session flow, shared Core, Undecided output target and terminal gestures |
+| Overlay service show/hide/layout/settings effects | **unported / capability false** | real JNI Service actions and preference transition effects; Kotlin overlay source must not be deleted |
+| Accessibility/Shizuku/clipboard text insertion | **unported** | retain ordered fallback, truthful result and target binding |
+| Voice-edit from overlay / main Activity routing | **unported / capability false** | keep captured-session ownership and native route Intent; no hidden WebView |
+| secure restore / local migration / marketplace | **unported** | preserve exact Core/Kotlin portable state and transactional fences |
+| updater/signature/file services | **unported** | native Activity/SAF/installer adapters, existing signing policy |
+
+No `Coordinator`, `AppHandle`, Tao, Wry, Tauri shim or React bundle is linked by this crate. Old web-window JNI exists only as an exception-producing compatibility endpoint telling callers to use native Activity routing. Other unavailable legacy JNI methods are explicit errors, not stub success; observation methods return genuine inactive/zero because this slice never arms observation.
+
+## Build isolation
+
+Use shared download cache but a separate target directory, for example:
+
+```bash
+CARGO_HOME=/data-win/openless-cache/cargo \
+CARGO_TARGET_DIR=/data-win/openless-cache/agent/scratch/android-native-main-host-target \
+CC_aarch64_linux_android=<NDK>/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang \
+AR_aarch64_linux_android=<NDK>/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar \
+CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=<same-clang> \
+cargo build --locked --offline --manifest-path openless-all/android/rust/Cargo.toml --target aarch64-linux-android
+```
+
+This document does not claim APK installation, actual microphone/overlay behavior, user-vault migration or full Android feature parity has passed. First-slice tests use temporary fixture roots and mock vault responses, never user credentials or devices.

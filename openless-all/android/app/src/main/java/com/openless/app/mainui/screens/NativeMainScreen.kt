@@ -1,0 +1,304 @@
+package com.openless.app.mainui.screens
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.DialogInterface
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import com.openless.app.mainui.components.*
+import com.openless.app.mainui.core.NativeCommandQueue
+import com.openless.app.mainui.core.NativeRuntime
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** One visible route's Views/requests. dispose closes only its scope, never the process host. */
+class NativeMainScreen(
+    private val activity: Activity,
+    val destination: MainDestination,
+    private val section: StyleSection,
+    private val capabilities: NativeMainCapabilities,
+    private val uncertainMutation: Boolean = false,
+    private val navigate: (MainDestination) -> Unit,
+    private val modalChanged: (Boolean) -> Unit
+) {
+    private val copy = MainUiCopy()
+    private val theme = MainUiTheme.from(activity)
+    private val scope = NativeRuntime.openScreenScope()
+    val scroll = ScrollView(activity).apply { isFillViewport = true; clipToPadding = false }
+    private val content = MainUiViews.column(activity, MainUiSpace.PAGE)
+    private var dialog: AlertDialog? = null
+    private var mutationBusy = false
+    private var disposed = false
+    private var viewEpoch = 0L
+    private var pendingReads = 0
+    private var restoreY: Int? = null
+    val hasModal: Boolean get() = dialog != null
+    val isBusy: Boolean get() = mutationBusy
+    private fun t(zh: String, en: String) = copy.text(zh, en)
+
+    init {
+        scroll.addView(content)
+        scroll.setOnTouchListener { _, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) restoreY = null
+            false
+        }
+        render()
+    }
+
+    fun restoreScroll(position: Int) {
+        restoreY = position.coerceAtLeast(0)
+        applyScrollRestore()
+    }
+    private fun applyScrollRestore() {
+        if (pendingReads != 0) return
+        val y = restoreY ?: return
+        scroll.post { if (!disposed && restoreY == y) { scroll.scrollTo(0, y); restoreY = null } }
+    }
+
+    fun setBottomClearance(px: Int) {
+        scroll.setPadding(0, 0, 0, px.coerceAtLeast(0))
+    }
+    fun dispose() {
+        disposed = true
+        scope.close()
+        dialog?.setOnDismissListener(null)
+        dialog?.dismiss(); dialog = null
+        modalChanged(false)
+    }
+    private fun line(value: String, strong: Boolean = false) {
+        content.addView(MainUiViews.text(activity, value, if (strong) 17f else 14f,
+            if (strong) theme.text else theme.secondaryText, strong),
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
+    }
+    private fun card(title: String, subtitle: String = "", onTap: (() -> Unit)? = null) {
+        val row = MainProductRow(activity, theme).apply { bind(title, subtitle, onClick = onTap) }
+        content.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
+    }
+    private fun action(label: String, onClick: () -> Unit) {
+        content.addView(MainUiViews.action(activity, label, theme, false, onClick),
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
+    }
+    private fun unavailable(zh: String, en: String) { line(t(zh, en)) }
+    private fun <T> load(command: String, args: JSONObject = JSONObject(), decode: (Any) -> T,
+                         result: (T) -> Unit) {
+        if (command !in capabilities.commands) {
+            unavailable("此功能尚在原生迁移中，未执行操作。", "This feature is still being ported; no operation was performed.")
+            return
+        }
+        val loading = MainUiViews.text(activity, t("正在读取…", "Loading…"), 14f, theme.secondaryText)
+        content.addView(loading)
+        val epoch = viewEpoch
+        pendingReads++
+        NativeRuntime.invoke(scope, command, args, decode) { reply ->
+            if (disposed || epoch != viewEpoch) return@invoke
+            content.removeView(loading)
+            reply.fold(onSuccess = result, onFailure = {
+                line(t("读取失败，请重试。", "Could not load. Please retry."))
+                action(t("重新读取", "Retry")) { render() }
+            })
+            pendingReads--
+            applyScrollRestore()
+        }
+    }
+    private fun render() {
+        if (disposed || hasModal) return
+        // Reject results from previous retries, not only results from previous routes.
+        viewEpoch++
+        pendingReads = 0
+        content.removeAllViews()
+        content.addView(MainUiViews.heading(activity, title(), theme), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(20) })
+        if (uncertainMutation) line(t("离开前的保存可能已经执行。本页已重新读取数据，请核对后再操作，不会自动重试。", "A save from the previous screen may already have completed. Data has been reloaded; check before acting. It will not be retried automatically."))
+        when (destination) {
+            MainDestination.OVERVIEW -> overview()
+            MainDestination.HISTORY -> history()
+            MainDestination.VOCABULARY -> vocabulary()
+            MainDestination.SETTINGS -> settings()
+            MainDestination.STYLE -> styles()
+        }
+    }
+    private fun title(): String = when (destination) {
+        MainDestination.OVERVIEW -> "OpenLess"
+        MainDestination.HISTORY -> t("历史记录", "History")
+        MainDestination.VOCABULARY -> t("词典", "Vocabulary")
+        MainDestination.SETTINGS -> t("设置", "Settings")
+        MainDestination.STYLE -> when (section) {
+            StyleSection.MY_STYLES -> t("我的风格", "My styles")
+            StyleSection.MARKETPLACE -> t("风格市场", "Marketplace")
+            StyleSection.TRANSLATION -> t("翻译目标", "Translation")
+        }
+    }
+    private fun overview() {
+        line(t("原生主界面 · 数据预览阶段", "Native main UI · data preview"), true)
+        card(t("语音输入", "Voice input"), if (capabilities.voice)
+            t("录音界面尚未接入，本页不启动麦克风。", "Recorder controls are not connected; this screen does not start the microphone.")
+            else t("录音端口迁移中；不代表已准备好录音。", "Recording port migration is in progress; recording is not ready."))
+        if (!capabilities.readyForDistribution) line(t("当前原生版本尚不能作为用户安装替换包。", "This native build is not ready to replace an installed user application."))
+        load("get_history_count", decode = NativeScreenData::retainedCount) { count ->
+            card(t("当前保留记录", "Retained records"), count.toString()) { navigate(MainDestination.HISTORY) }
+        }
+        load("get_activity_stats", decode = NativeScreenData::activity) { days ->
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val day = days.firstOrNull { it.date == today }
+            if (day == null) line(t("今日暂无活动记录", "No recorded activity today"))
+            else {
+                card(t("今日输入", "Today"), t("${day.count} 次 · ${day.chars} 字符", "${day.count} sessions · ${day.chars} characters"))
+                card(t("今日录音时长", "Recorded duration today"), t("${day.durationMs / 1000} 秒", "${day.durationMs / 1000} seconds"))
+            }
+        }
+        card(t("输入法与悬浮窗", "Keyboard and overlay"),
+            t("原有组件保留；原生语音与悬浮窗端口尚未完成，不自动授权。", "Existing components are retained; native voice and overlay ports are incomplete. No permissions are granted automatically.")) {
+            navigate(MainDestination.SETTINGS)
+        }
+    }
+    private fun pageSummary(total: Int, shown: Int) {
+        line(t("当前显示 $shown / $total 项", "Showing $shown of $total items"))
+        if (shown < total) line(t("此数据预览只展示前100项，后续分页尚未接入。", "This data preview shows the first 100 items; further paging is not yet connected."))
+    }
+    private fun history() {
+        load("get_history", decode = NativeScreenData::history) { page ->
+            pageSummary(page.total, page.items.size)
+            val rows = page.items
+            if (rows.isEmpty()) line(t("暂无保留记录", "No retained records"))
+            rows.forEach { row -> card(NativeScreenData.preview(row.finalText.ifBlank { row.raw }.ifBlank { t("空记录", "Empty record") }), row.createdAt) { historyDetail(row) } }
+        }
+    }
+    private fun historyDetail(row: NativeHistoryRecord) {
+        val body = MainUiViews.column(activity, 20)
+        body.addView(MainUiViews.text(activity, t("结果", "Result"), 17f, theme.text, true))
+        body.addView(MainUiViews.text(activity, row.finalText, 16f, theme.text))
+        body.addView(MainUiViews.text(activity, t("原文", "Original"), 17f, theme.text, true))
+        body.addView(MainUiViews.text(activity, row.raw, 16f, theme.text))
+        body.addView(MainUiViews.text(activity,
+            when (row.hasAudio) {
+                true -> t("该记录含录音；播放、导出及重新处理端口仍在迁移。", "This record has audio; playback, export and reprocessing are still being ported.")
+                false -> t("此记录没有录音。", "This record has no recording.")
+                null -> t("录音状态尚未确认；未将旧记录判定为无录音。", "Recording availability is unknown for this record.")
+            }, 13f, theme.secondaryText))
+        val viewport = ScrollView(activity).apply { addView(body) }
+        showDialog(AlertDialog.Builder(activity).setTitle(row.createdAt).setView(viewport)
+            .setPositiveButton(t("完成", "Done"), null).create())
+    }
+    private fun vocabulary() {
+        action(t("添加词条", "Add phrase")) { vocabularyEditor(null) }
+        load("list_vocab", decode = NativeScreenData::vocabulary) { page ->
+            pageSummary(page.total, page.items.size)
+            val rows = page.items
+            if (rows.isEmpty()) line(t("还没有词条", "No phrases yet"))
+            rows.forEach { row -> card(row.phrase, listOf(row.note,
+                if (row.enabled) t("已启用", "Enabled") else t("已停用", "Disabled")).filter { it.isNotBlank() }.joinToString(" · ")) { vocabularyMenu(row) } }
+        }
+    }
+    private fun vocabularyMenu(row: NativeVocabulary) {
+        val actions = arrayOf(t("编辑", "Edit"), if (row.enabled) t("停用", "Disable") else t("启用", "Enable"), t("删除", "Delete"))
+        val menu = AlertDialog.Builder(activity).setTitle(row.phrase).setItems(actions) { _, which ->
+            when (which) {
+                0 -> { dialog = null; vocabularyEditor(row) }
+                1 -> { dialog = null; confirmMutation(t("更改词条状态？", "Change phrase status?"), "set_vocab_enabled", JSONObject().put("id", row.id).put("enabled", !row.enabled)) }
+                2 -> { dialog = null; confirmMutation(t("删除此词条？", "Delete this phrase?"), "remove_vocab", JSONObject().put("id", row.id)) }
+            }
+        }.create()
+        showDialog(menu)
+    }
+    private fun vocabularyEditor(row: NativeVocabulary?) {
+        val fields = MainUiViews.column(activity, 20)
+        val phrase = EditText(activity).apply { hint = t("词条", "Phrase"); setText(row?.phrase ?: ""); minHeight = activity.dp(48); contentDescription = hint }
+        fields.addView(phrase)
+        val note = EditText(activity).apply { hint = t("备注（可选）", "Note (optional)"); minHeight = activity.dp(48); contentDescription = hint }
+        if (row == null) fields.addView(note)
+        val status = MainUiViews.text(activity, "", 14f, theme.danger)
+        fields.addView(status)
+        val editor = AlertDialog.Builder(activity).setTitle(if (row == null) t("添加词条", "Add phrase") else t("编辑词条", "Edit phrase"))
+            .setView(fields).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
+        showDialog(editor)
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val text = phrase.text.toString().trim()
+            if (text.isEmpty()) { phrase.error = t("请输入词条", "Enter a phrase"); return@setOnClickListener }
+            val command = if (row == null) "add_vocab" else "update_vocab"
+            val args = JSONObject().put("phrase", text)
+            if (row != null) args.put("id", row.id) else args.put("note", note.text.toString().trim())
+            mutate(editor, status, command, args,
+                if (row == null) ({ value: Any -> NativeScreenData.createdVocabulary(value); true }) else NativeScreenData::completedMutation)
+        }
+    }
+    private fun confirmMutation(title: String, command: String, args: JSONObject) {
+        val status = MainUiViews.text(activity, "", 14f, theme.danger).apply { setPadding(activity.dp(20), activity.dp(12), activity.dp(20), 0) }
+        val confirm = AlertDialog.Builder(activity).setTitle(title).setView(status)
+            .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("确认", "Confirm"), null).create()
+        showDialog(confirm)
+        confirm.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            mutate(confirm, status, command, args, NativeScreenData::completedMutation)
+        }
+    }
+    private fun mutate(owner: AlertDialog, status: android.widget.TextView, command: String, args: JSONObject,
+                       decode: (Any) -> Boolean) {
+        if (mutationBusy || disposed) return
+        if (command !in capabilities.commands) { status.text = t("此操作尚未迁移，未保存任何更改。", "This operation is not ported; nothing was saved."); return }
+        mutationBusy = true
+        owner.setCancelable(false); owner.setCanceledOnTouchOutside(false)
+        owner.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
+        owner.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled = false
+        status.text = t("正在保存…", "Saving…")
+        NativeRuntime.invoke(scope, command, args, decode) { result ->
+            if (disposed) return@invoke
+            mutationBusy = false
+            result.fold(onSuccess = { owner.dismiss(); render() }, onFailure = {
+                owner.setCancelable(true); owner.setCanceledOnTouchOutside(true)
+                // Never replay an uncertain dispatched mutation from this dialog.
+                owner.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
+                owner.getButton(DialogInterface.BUTTON_NEGATIVE).apply {
+                    isEnabled = true
+                    text = t("关闭并刷新", "Close and refresh")
+                    setOnClickListener { owner.dismiss(); render() }
+                }
+                status.text = t("未能确认保存。请关闭并刷新检查；本弹窗不会重复发送操作。", "Save could not be confirmed. Close and refresh to check; this dialog will not resend the operation.")
+            })
+        }
+    }
+    private fun showDialog(next: AlertDialog) {
+        dialog?.dismiss()
+        dialog = next
+        modalChanged(true)
+        next.setOnDismissListener {
+            if (dialog === next) { dialog = null; modalChanged(false) }
+        }
+        next.show()
+    }
+    private fun styles() {
+        if (section != StyleSection.MY_STYLES) {
+            unavailable("该分区的市场、导入与翻译写入端口尚在迁移，现有数据没有被清除。", "Marketplace, import and translation mutation ports are still being migrated; existing data has not been cleared.")
+            return
+        }
+        load("list_style_packs", decode = NativeScreenData::styles) { page ->
+            pageSummary(page.total, page.items.size)
+            val rows = page.items
+            if (rows.isEmpty()) line(t("暂无风格包", "No style packs"))
+            rows.forEach { card(it.name, it.description + " · " + if (it.enabled) t("已启用", "Enabled") else t("已停用", "Disabled")) }
+            unavailable("风格编辑、启用和导入尚未接入；本页只读。", "Style editing, activation and import are not connected; this page is read-only.")
+        }
+    }
+    private fun settings() {
+        line(t("读取真实设置，不改变权限或后台服务。", "Reads actual settings without changing permissions or background services."))
+        load("get_settings", decode = NativeScreenData::settings) { prefs ->
+            card(t("外观", "Appearance"), prefs.theme)
+            card(t("历史保留天数", "History retention days"), prefs.retentionDays.toString())
+            card(t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off"))
+        }
+        for (kind in listOf("asr", "llm")) {
+            load("list_channels", JSONObject().put("kind", kind), NativeScreenData::channels) { page ->
+                pageSummary(page.total, page.items.size)
+                val channels = page.items
+                line(if (kind == "asr") t("已添加转写渠道", "Added transcription channels") else t("已添加润色渠道", "Added polishing channels"), true)
+                if (channels.isEmpty()) line(t("没有已添加渠道", "No added channels"))
+                channels.forEach { card(it.name, it.provider + " · " + if (it.enabled) t("已启用", "Enabled") else t("已停用", "Disabled")) }
+            }
+        }
+        unavailable("渠道凭据编辑与测试、语音、本地模型、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, local models, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
+        line(if (capabilities.overlay) t("宿主报告悬浮窗能力；本页尚未接入控制。", "Host reports overlay support; this page has no overlay controls yet.")
+            else t("当前原生宿主尚未实现悬浮窗端口，原有源码保留。", "The native host overlay port is not implemented; existing source is retained."))
+    }
+}
