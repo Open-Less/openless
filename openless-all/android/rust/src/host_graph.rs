@@ -51,6 +51,7 @@ pub fn construct(
     deps.host_actions = Arc::new(CaptureFeedback(capture.clone()));
     deps.credential_store = credentials.clone();
     deps.dictation_engine = ports.dictation_engine(recorder)?;
+    deps.text_inserter = crate::insertion::make_inserter();
     deps.local_asr_runtime = Some(ports.local_asr_runtime.clone());
     deps.services
         .configure_model_store(ports.model_store.clone());

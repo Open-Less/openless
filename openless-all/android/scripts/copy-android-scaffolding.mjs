@@ -38,6 +38,7 @@ const KOTLIN_FILES = [
   'OpenLessAppContext.kt',
   'OpenLessNative.kt',
   'OpenLessProducerCaptureBridge.kt',
+  'OverlayProducerBinding.kt',
   'OpenLessPermissionBridge.kt',
   'MicrophonePermissionActivity.kt',
   'OpenLessAndroidPreferences.kt',

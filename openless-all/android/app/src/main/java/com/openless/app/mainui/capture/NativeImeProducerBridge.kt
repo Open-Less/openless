@@ -20,6 +20,7 @@ class NativeImeProducerBridge(
     // Application mirrors all identified sessions, including other producers.
     // Optional injected effect tests this producer's exact frame filtering.
     private val frame:(String,String?,Float,String?)->Unit = {_,_,_,_->},
+    private val source:CaptureProducerSource=CaptureProducerSource.IME,
 ) : OpenLessProducerCaptureBridge,NativeCoreEvents.Listener {
     private data class Owner(val identity:CaptureProducerOwner,val active:Boolean,val attached:Boolean,val sensitive:Boolean)
     private data class Pending(val owner:CaptureProducerOwner,val id:Long,val args:JSONObject,val request:CapturePromotionRequest,
@@ -30,20 +31,34 @@ class NativeImeProducerBridge(
     private val events=NativeCoreEvents.observe(this)
     private var owner:Owner?=null
     private val requests=LinkedHashMap<Long,Pending>()
+    private val observers=LinkedHashMap<Long,Pair<CaptureProducerOwner,(String)->Unit>>()
+    private var observerId=0L
+    override fun observe(owner:CaptureProducerOwner,callback:(String)->Unit):AutoCloseable {
+        main();check(owner.source==source && owner.valid());check(observers.size<64 && observerId<Long.MAX_VALUE)
+        val id=++observerId;observers[id]=owner to callback
+        return AutoCloseable {main();observers.remove(id)}
+    }
+    private fun emit(p:Pending,value:JSONObject){
+        val json=value.toString()
+        if(source==CaptureProducerSource.IME)imeEvent(json)
+        else observers.values.filter{it.first==p.owner}.map{it.second}.forEach{it(json)}
+    }
+
     private fun main(){check(Looper.myLooper()==Looper.getMainLooper())}
     private fun origin(source:CaptureProducerSource):CaptureOrigin {
-        require(source==CaptureProducerSource.IME){"Overlay producer is not connected yet"};return CaptureOrigin.IME
+        require(source==this.source){"Capture producer mismatch"}
+        return if(source==CaptureProducerSource.IME)CaptureOrigin.IME else CaptureOrigin.OVERLAY
     }
     override fun updateOwner(owner:CaptureProducerOwner,active:Boolean,attached:Boolean,sensitive:Boolean){
         main();require(owner.valid());origin(owner.source)
         val old=this.owner
         if(old!=null && old.identity!=owner)revokeOwner(old.identity)
-        capture.setOwner(CaptureOrigin.IME,owner.generation,owner.targetEpoch,active&&!sensitive,false,attached)
+        capture.setOwner(origin(owner.source),owner.generation,owner.targetEpoch,active&&!sensitive,false,attached)
         this.owner=Owner(owner,active,attached,sensitive)
     }
     override fun revokeOwner(owner:CaptureProducerOwner){
         main();if(this.owner?.identity!=owner)return
-        capture.setOwner(CaptureOrigin.IME,owner.generation,owner.targetEpoch,false,false,false)
+        capture.setOwner(origin(owner.source),owner.generation,owner.targetEpoch,false,false,false)
         this.owner=null
         requests.values.filter{it.owner==owner&&!it.terminal}.toList().forEach{cancel(it)}
     }
@@ -81,7 +96,7 @@ class NativeImeProducerBridge(
         }
         if(requests.size>=256)requests.entries.removeAll{it.value.terminal}
         check(requests.size<256){"Too many IME requests"}
-        val admission=capture.beginUserAction(CaptureOrigin.IME,id,owner.generation,owner.targetEpoch,epoch,id,30000)
+        val admission=capture.beginUserAction(origin(owner.source),id,owner.generation,owner.targetEpoch,epoch,id,30000)
         val p=Pending(owner,id,JSONObject(args.toString()),admission);requests[id]=p
         p.promotion=capture.observePromotion(admission){outcome->
             if(p.cancelled||p.terminal)return@observePromotion
@@ -106,7 +121,7 @@ class NativeImeProducerBridge(
                     if(p.sid!=null)return@observe
                     p.sid=event.sessionId
                     if(p.cancelled){capture.cancelAdmission(p.request);return@observe}
-                    imeEvent(JSONObject().put("kind","started").put("requestId",p.id).put("sessionId",event.sessionId).toString())
+                    emit(p,JSONObject().put("kind","started").put("requestId",p.id).put("sessionId",event.sessionId))
                     p.desiredCloud?.let{p.desiredCloud=null;cloud(p,it);return@observe}
                     if(p.cloudBusy)return@observe
                     p.pendingStop?.let{p.pendingStop=null;finish(p,it)}
@@ -116,7 +131,7 @@ class NativeImeProducerBridge(
                 is CaptureServiceEvent.ReleaseConfirmed->Unit // not transcription completion
             }
         }
-        val args=JSONObject(p.args.toString()).put("admissionId",p.request.admissionId)
+        val args=JSONObject(p.args.toString()).put("admissionId",p.request.admissionId).put("undecided",source==CaptureProducerSource.OVERLAY)
         ui.invoke(scope,"capture_start",args,{value->
             val sid=value as? String?:error("Missing Core session");check(sid.length==36 && java.util.UUID.fromString(sid).toString()==sid);sid
         }){result->
@@ -134,8 +149,10 @@ class NativeImeProducerBridge(
     private fun finish(p:Pending,args:JSONObject){
         if(p.cancelled||p.terminal||p.finishQueued)return
         p.finishQueued=true
-        p.args.put("quickNote",args.optBoolean("quickNote")).put("raw",args.optBoolean("raw"))
-        val flags=leaseArgs(p).put("raw",args.optBoolean("raw")).put("quickNote",args.optBoolean("quickNote"))
+        val flags=leaseArgs(p)
+        for(key in listOf("raw","quickNote","translation")) {
+            if(args.has(key)) {check(args.opt(key) is Boolean);flags.put(key,args.getBoolean(key));p.args.put(key,args.getBoolean(key))}
+        }
         // Cloud note retention/destination is Core-owned, not a UI archive flag.
         if(p.args.optBoolean("cloud"))flags.remove("quickNote")
         ui.invoke(scope,"capture_finish",flags,{it as? JSONObject?:error("Missing dictation result")}){result->
@@ -164,13 +181,13 @@ class NativeImeProducerBridge(
         if(!p.stopRequested){error(p,"ExternalStop");return}
         val text=result.optString("polishedText")
         p.terminal=true;close(p)
-        imeEvent(JSONObject().put("kind","completed").put("requestId",p.id).put("sessionId",p.sid)
+        emit(p,JSONObject().put("kind","completed").put("requestId",p.id).put("sessionId",p.sid)
             .put("text",text).put("cloud",p.args.optBoolean("cloud"))
-            .put("quickNote",p.pendingStop?.optBoolean("quickNote")?:p.args.optBoolean("quickNote")).toString())
+            .put("quickNote",p.pendingStop?.optBoolean("quickNote")?:p.args.optBoolean("quickNote")))
     }
     private fun error(p:Pending,reason:String){
         if(p.terminal)return;p.terminal=true;close(p)
-        imeEvent(JSONObject().put("kind","error").put("requestId",p.id).put("sessionId",p.sid).put("error",reason).toString())
+        emit(p,JSONObject().put("kind","error").put("requestId",p.id).put("sessionId",p.sid).put("error",reason))
     }
     private fun close(p:Pending){p.promotion?.close();p.promotion=null;p.observer?.close();p.observer=null}
     override fun onCoreEvent(kind:String,payloadJson:String){
@@ -183,7 +200,7 @@ class NativeImeProducerBridge(
             "dictation_state_changed"->{
                 if(data.optString("sessionId")!=sid)return
                 val phase=data.optString("phase")
-                val state=when(phase){"starting"->"starting";"recording"->"recording";"transcribing"->"transcribing";"polishing"->"polishing";"cancelled"->"cancelled";"failed"->"error";else->return}
+                val state=when(phase){"starting"->"starting";"recording"->if(data.optBoolean("recordingReady"))"recording" else "starting";"transcribing"->"transcribing";"polishing"->"polishing";"cancelled"->"cancelled";"failed"->"error";else->return}
                 val level=data.optDouble("level",0.0).takeIf{it.isFinite()}?.coerceIn(0.0,1.0)?.toFloat()?:0f
                 frame(state,data.optString("message").takeIf{it!="null"},level,sid)
                 if(phase=="cancelled"||phase=="failed")error(p,if(phase=="cancelled")"Cancelled" else "CaptureFailed")

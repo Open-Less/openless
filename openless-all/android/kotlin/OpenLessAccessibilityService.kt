@@ -27,6 +27,7 @@ class OpenLessAccessibilityService : AccessibilityService() {
     private var selectionGeneration = 0L
     private var capturedSelection: OpenLessAccessibilitySelection? = null
     private var capturedSelectionNode: AccessibilityNodeInfo? = null
+    private var capturedInsertionStrict = false
     private var vocabularyGeneration = 0L
     private var vocabularyNode: AccessibilityNodeInfo? = null
     private var vocabularyDeadline = 0L
@@ -365,7 +366,8 @@ class OpenLessAccessibilityService : AccessibilityService() {
             val start = target.textSelectionStart
             val end = target.textSelectionEnd
             val packageName = target.packageName?.toString()
-            if (target.isPassword ||
+            if ((capturedInsertionStrict && !strictInsertionField(target)) ||
+                target.isPassword ||
                 packageName == this.packageName ||
                 !OpenLessAccessibilityTarget.isPasteTarget(target) ||
                 !target.isFocused ||
@@ -404,9 +406,13 @@ class OpenLessAccessibilityService : AccessibilityService() {
         capturedSelectionNode?.recycle()
         capturedSelectionNode = null
         capturedSelection = null
+        capturedInsertionStrict = false
     }
 
-    private fun captureSelectionTargetInternal(): String {
+    private fun strictInsertionField(target: AccessibilityNodeInfo): Boolean =
+        strictInsertionFieldEvidence(target.isEditable, target.isPassword, target.inputType)
+
+    private fun captureSelectionTargetInternal(strictInsertion: Boolean = false): String {
         invalidateSelectionTarget()
         val root = rootInActiveWindow ?: return ""
         val target = try {
@@ -420,7 +426,8 @@ class OpenLessAccessibilityService : AccessibilityService() {
             val start = target.textSelectionStart
             val end = target.textSelectionEnd
             val packageName = target.packageName?.toString().orEmpty()
-            if (target.isPassword ||
+            if ((strictInsertion && !strictInsertionField(target)) ||
+                target.isPassword ||
                 packageName == this.packageName ||
                 !OpenLessAccessibilityTarget.isPasteTarget(target) ||
                 !target.isFocused ||
@@ -432,6 +439,7 @@ class OpenLessAccessibilityService : AccessibilityService() {
                 val nextGeneration = selectionGeneration + 1L
                 selectionGeneration = if (nextGeneration == 0L) 1L else nextGeneration
                 capturedSelectionNode = AccessibilityNodeInfo.obtain(target)
+                capturedInsertionStrict = strictInsertion
                 capturedSelection = OpenLessAccessibilitySelection(
                     packageName = packageName,
                     windowId = target.windowId,
@@ -939,6 +947,21 @@ class OpenLessAccessibilityService : AccessibilityService() {
 
         internal fun captureSelectedTextFromCommand(): String? {
             return instance?.captureSelectedTextFromFocusedNode()
+        }
+
+        internal fun strictInsertionFieldEvidence(editable: Boolean, password: Boolean, inputType: Int): Boolean {
+            if (!editable || password || inputType == android.text.InputType.TYPE_NULL) return false
+            val cls = inputType and android.text.InputType.TYPE_MASK_CLASS
+            val variation = inputType and android.text.InputType.TYPE_MASK_VARIATION
+            if (cls !in setOf(android.text.InputType.TYPE_CLASS_TEXT, android.text.InputType.TYPE_CLASS_NUMBER,
+                    android.text.InputType.TYPE_CLASS_PHONE, android.text.InputType.TYPE_CLASS_DATETIME)) return false
+            return !(cls == android.text.InputType.TYPE_CLASS_NUMBER && variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD) &&
+                !(cls == android.text.InputType.TYPE_CLASS_TEXT && variation in setOf(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+        }
+
+        internal fun captureInsertionTargetFromCommand(): String? {
+            return instance?.captureSelectionTargetInternal(strictInsertion = true)
         }
 
         internal fun captureSelectionTargetFromCommand(): String? {

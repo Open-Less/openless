@@ -7,6 +7,7 @@ pub mod capture_lease;
 mod context;
 mod credentials;
 mod host_graph;
+pub mod insertion;
 use futures_util::future::BoxFuture;
 use jni::{
     objects::{JClass, JObject, JString},
@@ -311,8 +312,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 }
             }
             let mut options = openless_core::DictationStartOptions::default();
-            options.insert_text = false; // no external editor write from main UI
-            options.output_target = if args["undecided"].as_bool().unwrap_or(false) {
+            // Only a registered OVERLAY producer can request captured external
+            // insertion. MAIN and IME never write a foreground editor in Rust.
+            let overlay = host
+                .capture
+                .origin_for(admission)
+                .map_err(|e| e.to_string())?
+                == capture_lease::CaptureOrigin::Overlay;
+            options.insert_text = overlay;
+            options.output_target = if overlay || args["undecided"].as_bool().unwrap_or(false) {
                 openless_core::DictationOutputTarget::Undecided
             } else {
                 openless_core::DictationOutputTarget::ForegroundApp

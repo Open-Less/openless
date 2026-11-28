@@ -18,7 +18,7 @@ internal object NativeCapsuleFrames {
         val state=if(type=="dictation_completed")"done" else {
             if(type!="dictation_state_changed")return null
             when(data.optString("phase")){
-                "starting"->"starting";"recording"->"recording";"transcribing"->"transcribing"
+                "starting"->"starting";"recording"->if(data.optBoolean("recordingReady"))"recording" else "starting";"transcribing"->"transcribing"
                 "polishing","inserting"->"polishing";"completed"->"done";"cancelled"->"cancelled";"failed"->"error"
                 else->return null
             }

@@ -470,6 +470,14 @@ impl CaptureHost {
         self.publish(event);
         Ok(())
     }
+    pub fn origin_for(&self, id: AdmissionId) -> Result<CaptureOrigin, BackendError> {
+        self.lock()?
+            .entries
+            .get(&id)
+            .map(|e| e.action.origin)
+            .ok_or_else(|| denied("unknown capture origin"))
+    }
+
     fn owned_session(&self, args: &Value) -> Result<SessionId, BackendError> {
         let id = AdmissionId::from_raw(number(args, "admissionId", true)?)?;
         let sid = session(args)?;

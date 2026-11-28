@@ -30,8 +30,10 @@ class OpenLessApplication : Application(), Application.ActivityLifecycleCallback
             captureGateway as com.openless.app.mainui.capture.NativeCaptureGateway)
     }
     override val producerCaptureBridge: OpenLessProducerCaptureBridge by lazy(LazyThreadSafetyMode.NONE) {
-        com.openless.app.mainui.capture.NativeImeProducerBridge(this,nativeUiGateway,
-            captureGateway as com.openless.app.mainui.capture.NativeCaptureGateway)
+        val capture=captureGateway as com.openless.app.mainui.capture.NativeCaptureGateway
+        com.openless.app.mainui.capture.NativeProducerCaptureRouter(
+            com.openless.app.mainui.capture.NativeImeProducerBridge(this,nativeUiGateway,capture),
+            com.openless.app.mainui.capture.NativeImeProducerBridge(this,nativeUiGateway,capture,source=CaptureProducerSource.OVERLAY))
     }
     private var mainVisible = 0
     private var configurationHandoff = false

@@ -23,5 +23,8 @@ interface OpenLessProducerCaptureBridge {
     fun command(owner: CaptureProducerOwner, json: String): String
     /** Revoke this exact generation and target only; never cancel the latest global session. */
     fun revokeOwner(owner: CaptureProducerOwner)
+    /** Overlay-only scoped request/actual-session acknowledgements. */
+    fun observe(owner: CaptureProducerOwner, callback: (String) -> Unit): AutoCloseable =
+        throw UnsupportedOperationException("Producer observation is not implemented")
 }
 interface OpenLessProducerCaptureOwner { val producerCaptureBridge: OpenLessProducerCaptureBridge }
