@@ -1,6 +1,8 @@
 //! Actual Android AudioRecord path, extracted from recorder/android_capture.rs.
 //! No Activity, Coordinator, Tauri, fake PCM or playback capture.
-use super::{permission, platform, CaptureOwnership, CleanupState, PcmDeadline};
+use super::{
+    open_failure_cleanup, permission, platform, CaptureOwnership, CleanupState, PcmDeadline,
+};
 use jni::{
     objects::{GlobalRef, JValue},
     JavaVM,
@@ -31,6 +33,7 @@ impl Record {
     pub(super) fn open(
         config: AudioDspConfig,
         authorize: impl Fn() -> Result<(), BackendError>,
+        stop: &AtomicBool,
     ) -> Result<Self, OpenFailure> {
         let gate = Arc::clone(OWNER.get_or_init(|| Arc::new(AtomicBool::new(false))));
         let mut owner = CaptureOwnership::acquire(gate).map_err(|error| OpenFailure {
@@ -38,6 +41,7 @@ impl Record {
             cleanup: None,
         })?;
         let cleanup: CleanupState = Arc::new(Mutex::new(None));
+        let acquired = AtomicBool::new(false);
         let mut authorization_failure = None;
         crate::context::with(|env, app, _| {
             let perm = env
@@ -73,6 +77,14 @@ impl Record {
                 return Err("AudioRecord minimum buffer unavailable".into());
             }
             let vm = env.get_java_vm().map_err(|_| "audio JVM unavailable")?;
+            if stop.load(Ordering::Acquire) {
+                return Err("capture canceled before AudioRecord construction".into());
+            }
+            // Invoking the SDK constructor may allocate native state even if
+            // it later throws and yields no JObject. From this exact point a
+            // failed/unknown cleanup is a typed quarantine, never unopened.
+            owner.resources_acquired();
+            acquired.store(true, Ordering::Release);
             let object = env
                 .new_object(
                     "android/media/AudioRecord",
@@ -86,7 +98,6 @@ impl Record {
                     ],
                 )
                 .map_err(|_| "AudioRecord construction failed")?;
-            owner.resources_acquired();
             // Establish release ownership before any fallible post-construction JNI.
             let recorder = match env.new_global_ref(&object) {
                 Ok(reference) => reference,
@@ -102,6 +113,8 @@ impl Record {
                     owner.cleanup_confirmed(result.is_ok());
                     if let Ok(mut status) = cleanup.lock() {
                         *status = Some(result);
+                    } else {
+                        owner.cleanup_confirmed(false);
                     }
                     return Err("audio global reference unavailable".into());
                 }
@@ -191,6 +204,9 @@ impl Record {
             // AEC/effect/JNI construction can take time. Recheck the actual
             // user/foreground authorization immediately before native start,
             // not merely before asynchronous initialization began.
+            if stop.load(Ordering::Acquire) {
+                return Err("capture canceled during AudioRecord setup".into());
+            }
             if let Err(error) = authorize() {
                 authorization_failure = Some(error);
                 return Err("recording authorization was revoked during setup".into());
@@ -227,7 +243,7 @@ impl Record {
                     platform(message)
                 }
             });
-            let outcome = cleanup.lock().ok().and_then(|status| status.clone());
+            let outcome = open_failure_cleanup(acquired.load(Ordering::Acquire), &cleanup);
             OpenFailure {
                 error,
                 cleanup: outcome,

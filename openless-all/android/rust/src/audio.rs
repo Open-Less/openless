@@ -23,19 +23,188 @@ use openless_core::{
     RecordingProgressSink, SessionId,
 };
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc, Arc,
     },
     time::{Duration, Instant},
 };
 
 pub type AuthorizeCapture = Arc<dyn Fn(SessionId) -> Result<(), BackendError> + Send + Sync>;
+const MAX_ACTIVE_RECORDER_ATTEMPTS: usize = 256;
+const MAX_COMPLETED_RECORDER_TOMBSTONES: usize = 256;
+struct AttemptState {
+    active: HashMap<SessionId, Arc<StartReceipt>>,
+    completed: HashSet<SessionId>,
+    order: VecDeque<SessionId>,
+}
+/// Replay protection keeps active/unknown/quarantined identities indefinitely.
+/// Only SDK-terminal attempts explicitly acknowledged by the host can move to
+/// the bounded completed cache. Core session identities must never be reused.
+struct SessionAttempts {
+    active_limit: usize,
+    completed_limit: usize,
+    state: std::sync::Mutex<AttemptState>,
+}
+impl SessionAttempts {
+    fn new(active_limit: usize, completed_limit: usize) -> Self {
+        Self {
+            active_limit,
+            completed_limit,
+            state: std::sync::Mutex::new(AttemptState {
+                active: HashMap::new(),
+                completed: HashSet::new(),
+                order: VecDeque::new(),
+            }),
+        }
+    }
+    fn claim(&self, session: SessionId, truth: Arc<StartReceipt>) -> Result<(), BackendError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| platform("recorder session ledger poisoned"))?;
+        if state.active.contains_key(&session) || state.completed.contains(&session) {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "duplicate recorder session attempt rejected",
+            ));
+        }
+        if state.active.len() >= self.active_limit {
+            // This sid is known absent under the same lock, and no Drop guard
+            // or worker has been constructed. A direct native-port observer may
+            // settle this immediate rejection; duplicates never get this proof.
+            return Err(rejected_before_attempt());
+        }
+        state.active.insert(session, truth);
+        Ok(())
+    }
+    fn acknowledge_host_settled(&self, session: SessionId) -> Result<(), BackendError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| platform("recorder session ledger poisoned"))?;
+        if state.completed.contains(&session) {
+            return Ok(());
+        }
+        let truth = state
+            .active
+            .get(&session)
+            .ok_or_else(|| platform("unknown recorder attempt settlement"))?;
+        if !truth.retire_allowed.load(Ordering::Acquire) {
+            return Err(platform(
+                "recorder resource outcome is active, unknown or quarantined",
+            ));
+        }
+        state.active.remove(&session);
+        state.completed.insert(session);
+        state.order.push_back(session);
+        while state.order.len() > self.completed_limit {
+            if let Some(old) = state.order.pop_front() {
+                state.completed.remove(&old);
+            }
+        }
+        Ok(())
+    }
+}
 pub type CaptureFault = Arc<dyn Fn(SessionId, BackendError) + Send + Sync>;
 /// Session-owned resource teardown completion, not a stop request or timeout.
 pub type CaptureReleased = Arc<dyn Fn(SessionId, Result<(), BackendError>) + Send + Sync>;
+/// Proves this recorder attempt constructed no native resource. Not a generic
+/// Core error/timeout, permission prompt result or speculative cancellation.
+pub type CaptureUnopened = Arc<dyn Fn(SessionId) + Send + Sync>;
+const PENDING: u8 = 0;
+const OPENING: u8 = 1;
+const NATIVE_OWNED: u8 = 2;
+const UNOPENED_REPORTED: u8 = 3;
+const RELEASE_REPORTED: u8 = 4;
+struct StartReceipt {
+    session: SessionId,
+    unopened: CaptureUnopened,
+    state: AtomicU8,
+    retire_allowed: AtomicBool,
+}
+impl StartReceipt {
+    fn new(session: SessionId, unopened: CaptureUnopened) -> Self {
+        Self {
+            session,
+            unopened,
+            state: AtomicU8::new(PENDING),
+            retire_allowed: AtomicBool::new(false),
+        }
+    }
+    fn begin_open(&self) -> bool {
+        self.state
+            .compare_exchange(PENDING, OPENING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+    fn acquired(&self) {
+        let _ =
+            self.state
+                .compare_exchange(OPENING, NATIVE_OWNED, Ordering::AcqRel, Ordering::Acquire);
+    }
+    fn notify_unopened(&self, expected: u8) -> bool {
+        if self
+            .state
+            .compare_exchange(
+                expected,
+                UNOPENED_REPORTED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        self.retire_allowed.store(true, Ordering::Release);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (self.unopened)(self.session)
+        }));
+        true
+    }
+    /// Cancellation may prove absence only before the worker claimed opening.
+    fn cancel_before_open(&self) {
+        self.notify_unopened(PENDING);
+    }
+    /// Worker-only proof after platform open returned no acquired object, or
+    /// after the worker itself decided not to enter open at all.
+    fn known_unopened_after_attempt(&self) {
+        self.notify_unopened(OPENING);
+    }
+    fn released(&self) -> bool {
+        loop {
+            let state = self.state.load(Ordering::Acquire);
+            if state != OPENING && state != NATIVE_OWNED {
+                return false;
+            }
+            if self
+                .state
+                .compare_exchange(state, RELEASE_REPORTED, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return true;
+            }
+        }
+    }
+}
+
 type CleanupState = Arc<std::sync::Mutex<Option<Result<(), BackendError>>>>;
+fn claim_native_open(truth: &StartReceipt, stop: &AtomicBool) -> Result<(), BackendError> {
+    if !truth.begin_open() {
+        return Err(platform(
+            "capture startup canceled before native allocation",
+        ));
+    }
+    if stop.load(Ordering::Acquire) {
+        truth.known_unopened_after_attempt();
+        return Err(platform(
+            "capture startup canceled before native allocation",
+        ));
+    }
+    Ok(())
+}
+
 /// Shared by the real platform gate and tests. Resource acquisition changes
 /// Drop from release-on-exit to quarantine-unless-confirmed.
 struct CaptureOwnership {
@@ -72,16 +241,28 @@ fn cleanup_outcome(state: &CleanupState) -> Result<(), BackendError> {
         .and_then(|value| value.clone())
         .unwrap_or_else(|| Err(platform("Android native cleanup was not confirmed")))
 }
+/// A missing cleanup result after acquisition is unknown/quarantined, never
+/// evidence that no object existed (including a poisoned cleanup-state lock).
+fn open_failure_cleanup(
+    acquired: bool,
+    cleanup: &CleanupState,
+) -> Option<Result<(), BackendError>> {
+    acquired.then(|| cleanup_outcome(cleanup))
+}
 struct ReleaseRoute {
     session: SessionId,
     callback: CaptureReleased,
     reported: AtomicBool,
+    truth: Arc<StartReceipt>,
 }
 impl ReleaseRoute {
     fn complete(&self, outcome: Result<(), BackendError>) {
-        if self.reported.swap(true, Ordering::AcqRel) {
+        if !self.truth.released() || self.reported.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.truth
+            .retire_allowed
+            .store(outcome.is_ok(), Ordering::Release);
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             (self.callback)(self.session, outcome)
         }));
@@ -121,12 +302,18 @@ pub fn make_recorder(
     authorize: AuthorizeCapture,
     fault: CaptureFault,
     released: CaptureReleased,
-) -> Arc<dyn AudioRecorder> {
+    unopened: CaptureUnopened,
+) -> Arc<NativeRecorder> {
     Arc::new(NativeRecorder {
         data_root,
         authorize,
         fault,
         released,
+        unopened,
+        attempts: SessionAttempts::new(
+            MAX_ACTIVE_RECORDER_ATTEMPTS,
+            MAX_COMPLETED_RECORDER_TOMBSTONES,
+        ),
     })
 }
 /// One running-session fault, published before potentially blocking native
@@ -151,11 +338,44 @@ impl FaultRoute {
     }
 }
 
-struct NativeRecorder {
+pub struct NativeRecorder {
     data_root: PathBuf,
     authorize: AuthorizeCapture,
     fault: CaptureFault,
     released: CaptureReleased,
+    unopened: CaptureUnopened,
+    attempts: SessionAttempts,
+}
+
+fn rejected_before_attempt() -> BackendError {
+    let mut error = BackendError::new(
+        BackendErrorCode::Busy,
+        "unsettled recorder session ledger is full",
+    );
+    error.details = Some(serde_json::json!({"openlessNativeRecorder": {
+        "schemaVersion": 1, "outcome": "rejectedBeforeAttempt", "reason": "unsettledLedgerFull"
+    }}));
+    error
+}
+impl NativeRecorder {
+    /// Only RootObservedRecorder may call this on the direct error returned by
+    /// THIS NativeRecorder.start. Never scan arbitrary Core/provider errors or
+    /// match message strings to infer release/no-resource. Duplicate/poisoned
+    /// attempts deliberately do not carry this proof.
+    pub fn rejected_before_attempt(error: &BackendError) -> bool {
+        error.code == BackendErrorCode::Busy
+            && error.details.as_ref()
+                == Some(&serde_json::json!({"openlessNativeRecorder": {
+                    "schemaVersion": 1, "outcome": "rejectedBeforeAttempt", "reason": "unsettledLedgerFull"
+                }}))
+    }
+    /// Call only AFTER the host registry truly settled this exact session's
+    /// unopened or SDK-confirmed release result. Never acknowledge terminal UI
+    /// state, stop request, blocked cleanup or quarantine. No callback runs under
+    /// this ledger lock; a lifecycle receiver may acknowledge reentrantly.
+    pub fn acknowledge_host_settled(&self, session: SessionId) -> Result<(), BackendError> {
+        self.attempts.acknowledge_host_settled(session)
+    }
 }
 
 fn validate_plan(context: &DictationContext) -> Result<(), BackendError> {
@@ -202,11 +422,15 @@ fn validate_plan(context: &DictationContext) -> Result<(), BackendError> {
 struct StartupGuard {
     stop: Arc<AtomicBool>,
     armed: bool,
+    truth: Option<Arc<StartReceipt>>,
 }
 impl Drop for StartupGuard {
     fn drop(&mut self) {
         if self.armed {
             self.stop.store(true, Ordering::Release);
+            if let Some(truth) = &self.truth {
+                truth.cancel_before_open();
+            }
         }
     }
 }
@@ -257,11 +481,28 @@ impl AudioRecorder for NativeRecorder {
         consumer: Arc<dyn AudioConsumer>,
         progress: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
+        // A duplicate call must not emit a no-resource receipt that could
+        // settle the first call's live capture under the same Core session.
+        let truth = Arc::new(StartReceipt::new(session_id, Arc::clone(&self.unopened)));
+        if let Err(error) = self.attempts.claim(session_id, Arc::clone(&truth)) {
+            return Box::pin(async move { Err(error) });
+        }
         let root = self.data_root.clone();
         let authorize = Arc::clone(&self.authorize);
         let fault = Arc::clone(&self.fault);
         let released = Arc::clone(&self.released);
+        let stop = Arc::new(AtomicBool::new(false));
+        // The future owns this guard even before its first poll. Dropping a
+        // never-polled attempt is direct module proof of no native acquisition.
+        let startup_guard = StartupGuard {
+            stop: Arc::clone(&stop),
+            armed: true,
+            truth: Some(Arc::clone(&truth)),
+        };
         Box::pin(async move {
+            // Move the whole Drop guard, not just a copied field, into the
+            // future's polled lifetime on every cfg (including host probes).
+            let mut startup_guard = startup_guard;
             validate_plan(&context)?;
             if !root.is_absolute() {
                 return Err(persistence("recording data root must be absolute"));
@@ -277,12 +518,7 @@ impl AudioRecorder for NativeRecorder {
             }
             #[cfg(target_os = "android")]
             {
-                let stop = Arc::new(AtomicBool::new(false));
                 let worker_stop = Arc::clone(&stop);
-                let mut startup_guard = StartupGuard {
-                    stop: Arc::clone(&stop),
-                    armed: true,
-                };
                 let (startup_tx, startup_rx) = mpsc::sync_channel(1);
                 let (done_tx, done_rx) = mpsc::channel();
                 let (accept_tx, accept_rx) = mpsc::sync_channel(1);
@@ -291,6 +527,7 @@ impl AudioRecorder for NativeRecorder {
                     session: session_id,
                     callback: released,
                     reported: AtomicBool::new(false),
+                    truth: Arc::clone(&truth),
                 });
                 let fault_route = Arc::new(FaultRoute {
                     session: session_id,
@@ -306,24 +543,32 @@ impl AudioRecorder for NativeRecorder {
                             // Revalidate at actual worker dispatch, not only when
                             // the async start future was polled by Core.
                             if let Err(error) = authorize(session_id) {
+                                truth.cancel_before_open();
                                 let _ = startup_tx.send(Err(error.clone()));
                                 return Err(error);
                             }
+                            claim_native_open(&truth, &worker_stop)?;
                             let record = match capture::Record::open(
                                 context.recording.audio_processing.dsp,
                                 || authorize(session_id),
+                                &worker_stop,
                             ) {
-                                Ok(record) => ReleasedResource {
-                                    cleanup: record.cleanup_state(),
-                                    resource: Some(record),
-                                    release: Arc::clone(&release_route),
-                                },
+                                Ok(record) => {
+                                    truth.acquired();
+                                    ReleasedResource {
+                                        cleanup: record.cleanup_state(),
+                                        resource: Some(record),
+                                        release: Arc::clone(&release_route),
+                                    }
+                                }
                                 Err(failure) => {
                                     // A partial setup reports its verified cleanup
                                     // result before startErr; None means platform
                                     // construction acquired no resource at all.
                                     if let Some(outcome) = failure.cleanup {
                                         release_route.complete(outcome);
+                                    } else {
+                                        truth.known_unopened_after_attempt();
                                     }
                                     let _ = startup_tx.send(Err(failure.error.clone()));
                                     return Err(failure.error);
@@ -387,7 +632,21 @@ impl AudioRecorder for NativeRecorder {
                                 Arc::clone(&fault_route),
                             )
                         }))
-                        .unwrap_or_else(|_| Err(platform("Android recording worker panicked")));
+                        .unwrap_or_else(|_| {
+                            // If setup claimed OPENING, unwinding is not proof
+                            // of no allocation. Partial RAII has finished by
+                            // this catch boundary, but its result may be unknown;
+                            // preserve FGS/owner safety with a typed quarantine.
+                            if truth.state.load(Ordering::Acquire) == OPENING {
+                                release_route.complete(Err(platform(
+                                    "native setup cleanup state unknown after panic",
+                                )));
+                            }
+                            Err(platform("Android recording worker panicked"))
+                        });
+                        // A panic before open cannot make a later worker open:
+                        // close only a still-PENDING attempt, never OPENING.
+                        truth.cancel_before_open();
                         if let Err(error) = &result {
                             if accepted {
                                 fault_route.report(error.clone());
@@ -479,6 +738,7 @@ fn run_capture(
     let _stop_on_exit = StartupGuard {
         stop: Arc::clone(&stop),
         armed: true,
+        truth: None,
     };
     let (frames_tx, frames_rx) = mpsc::sync_channel::<Vec<f32>>(32);
     let (result_tx, result_rx) = mpsc::channel();
@@ -624,6 +884,15 @@ impl Pipeline {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    fn acquired_truth(session: SessionId) -> Arc<StartReceipt> {
+        let truth = Arc::new(StartReceipt::new(
+            session,
+            Arc::new(|_| panic!("owned resource cannot be unopened")),
+        ));
+        assert!(truth.begin_open());
+        truth.acquired();
+        truth
+    }
     struct Consumer(Mutex<Vec<u8>>);
     impl AudioConsumer for Consumer {
         fn consume_pcm_chunk(&self, bytes: &[u8]) {
@@ -635,6 +904,464 @@ mod tests {
         fn publish_level(&self, _: u64, level: f32) -> Result<(), BackendError> {
             self.0.lock().unwrap().push(level);
             Ok(())
+        }
+    }
+    fn receipt_fixture(
+        session: SessionId,
+    ) -> (
+        Arc<StartReceipt>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<ReleaseRoute>,
+    ) {
+        use std::sync::atomic::AtomicUsize;
+        let unopened = Arc::new(AtomicUsize::new(0));
+        let released = Arc::new(AtomicUsize::new(0));
+        let no = unopened.clone();
+        let yes = released.clone();
+        let truth = Arc::new(StartReceipt::new(
+            session,
+            Arc::new(move |id| {
+                assert_eq!(id, session);
+                no.fetch_add(1, Ordering::AcqRel);
+            }),
+        ));
+        let route = Arc::new(ReleaseRoute {
+            session,
+            truth: truth.clone(),
+            reported: AtomicBool::new(false),
+            callback: Arc::new(move |id, _| {
+                assert_eq!(id, session);
+                yes.fetch_add(1, Ordering::AcqRel);
+            }),
+        });
+        (truth, unopened, released, route)
+    }
+    fn valid_context() -> DictationContext {
+        let mut context = DictationContext::default();
+        context.recording.microphone_device_name = None;
+        context.recording.mute_during_recording = false;
+        context.recording.audio_processing = Default::default();
+        context.recording.archive_required = false;
+        context
+    }
+    #[test]
+    fn duplicate_actual_recorder_start_cannot_settle_the_first_attempt() {
+        use std::sync::atomic::AtomicUsize;
+        let count = Arc::new(AtomicUsize::new(0));
+        let out = count.clone();
+        let session = SessionId::new();
+        let recorder = make_recorder(
+            std::env::temp_dir(),
+            Arc::new(|_| panic!("first attempt is not polled")),
+            Arc::new(|_, _| panic!("no running fault")),
+            Arc::new(|_, _| panic!("no resource release")),
+            Arc::new(move |id| {
+                assert_eq!(id, session);
+                out.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        let args = || {
+            (
+                Arc::new(valid_context()),
+                Arc::new(Consumer(Mutex::new(Vec::new()))),
+                Arc::new(Progress(Mutex::new(Vec::new()))),
+            )
+        };
+        let (context, consumer, progress) = args();
+        let first = recorder.start(session, context, consumer, progress);
+        let (context, consumer, progress) = args();
+        assert!(tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(recorder.start(session, context, consumer, progress))
+            .is_err());
+        assert_eq!(
+            count.load(Ordering::Acquire),
+            0,
+            "duplicate must not settle the still-owned first future"
+        );
+        drop(first);
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        let (context, consumer, progress) = args();
+        assert!(tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(recorder.start(session, context, consumer, progress))
+            .is_err());
+        assert_eq!(
+            count.load(Ordering::Acquire),
+            1,
+            "settled identities are not recycled or re-notified"
+        );
+    }
+    #[test]
+    fn session_attempt_ledger_is_bounded_and_never_recycles_unknown_or_completed_ids() {
+        let ledger = SessionAttempts::new(2, 2);
+        let a = SessionId::new();
+        let b = SessionId::new();
+        ledger.claim(a, acquired_truth(a)).unwrap();
+        ledger.claim(b, acquired_truth(b)).unwrap();
+        let extra = SessionId::new();
+        assert!(ledger.claim(extra, acquired_truth(extra)).is_err());
+        assert!(ledger.claim(a, acquired_truth(a)).is_err());
+        assert!(ledger.claim(b, acquired_truth(b)).is_err());
+        assert_eq!(ledger.state.lock().unwrap().active.len(), 2);
+    }
+    #[test]
+    fn concurrent_duplicate_claims_admit_only_one_attempt() {
+        let ledger = Arc::new(SessionAttempts::new(16, 16));
+        let session = SessionId::new();
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let ledger = ledger.clone();
+                std::thread::spawn(move || ledger.claim(session, acquired_truth(session)).is_ok())
+            })
+            .collect();
+        assert_eq!(
+            threads
+                .into_iter()
+                .map(|t| usize::from(t.join().unwrap()))
+                .sum::<usize>(),
+            1
+        );
+    }
+    #[test]
+    fn sdk_terminal_requires_explicit_host_ack_before_active_slot_recycles() {
+        let ledger = SessionAttempts::new(1, 2);
+        let a = SessionId::new();
+        let (truth, _, _, _) = receipt_fixture(a);
+        ledger.claim(a, truth.clone()).unwrap();
+        assert!(ledger.acknowledge_host_settled(a).is_err());
+        truth.cancel_before_open(); // Exact SDK no-object terminal, host has not settled yet.
+        let b = SessionId::new();
+        let full = ledger.claim(b, acquired_truth(b)).unwrap_err();
+        assert!(NativeRecorder::rejected_before_attempt(&full));
+        let duplicate = ledger.claim(a, acquired_truth(a)).unwrap_err();
+        assert!(!NativeRecorder::rejected_before_attempt(&duplicate));
+        assert!(!NativeRecorder::rejected_before_attempt(
+            &BackendError::new(BackendErrorCode::Busy, full.message.clone())
+        ));
+        ledger.acknowledge_host_settled(a).unwrap();
+        ledger.claim(b, acquired_truth(b)).unwrap();
+        assert!(ledger.claim(a, acquired_truth(a)).is_err());
+    }
+    #[test]
+    fn normal_settled_recordings_continue_far_beyond_bounded_tombstone_capacity() {
+        use std::sync::atomic::AtomicUsize;
+        let count = Arc::new(AtomicUsize::new(0));
+        let out = count.clone();
+        let recorder = make_recorder(
+            std::env::temp_dir(),
+            Arc::new(|_| Err(permission_for_test())),
+            Arc::new(|_, _| panic!("no runtime")),
+            Arc::new(|_, _| panic!("no native object")),
+            Arc::new(move |_| {
+                out.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for _ in 0..(MAX_COMPLETED_RECORDER_TOMBSTONES * 3) {
+            let sid = SessionId::new();
+            assert!(runtime
+                .block_on(recorder.start(
+                    sid,
+                    Arc::new(valid_context()),
+                    Arc::new(Consumer(Mutex::new(Vec::new()))),
+                    Arc::new(Progress(Mutex::new(Vec::new())))
+                ))
+                .is_err());
+            // Parent has consumed the exact unopened receipt and settled registry.
+            recorder.acknowledge_host_settled(sid).unwrap();
+        }
+        assert_eq!(
+            count.load(Ordering::Acquire),
+            MAX_COMPLETED_RECORDER_TOMBSTONES * 3
+        );
+        let state = recorder.attempts.state.lock().unwrap();
+        assert!(state.active.is_empty());
+        assert_eq!(state.completed.len(), MAX_COMPLETED_RECORDER_TOMBSTONES);
+        assert_eq!(state.order.len(), MAX_COMPLETED_RECORDER_TOMBSTONES);
+    }
+    #[test]
+    fn active_and_quarantined_identities_survive_completed_tombstone_pruning() {
+        let ledger = SessionAttempts::new(3, 2);
+        let active = SessionId::new();
+        let unknown = acquired_truth(active);
+        ledger.claim(active, unknown).unwrap();
+        let quarantined = SessionId::new();
+        let (truth, _, _, route) = receipt_fixture(quarantined);
+        ledger.claim(quarantined, truth.clone()).unwrap();
+        assert!(truth.begin_open());
+        route.complete(Err(platform("release unknown")));
+        for _ in 0..20 {
+            let sid = SessionId::new();
+            let (truth, _, _, _) = receipt_fixture(sid);
+            ledger.claim(sid, truth.clone()).unwrap();
+            truth.cancel_before_open();
+            ledger.acknowledge_host_settled(sid).unwrap();
+        }
+        assert!(ledger.acknowledge_host_settled(active).is_err());
+        assert!(ledger.acknowledge_host_settled(quarantined).is_err());
+        let state = ledger.state.lock().unwrap();
+        assert!(state.active.contains_key(&active));
+        assert!(state.active.contains_key(&quarantined));
+        assert_eq!(state.completed.len(), 2);
+    }
+    #[test]
+    fn lifecycle_callback_can_acknowledge_its_own_recorder_without_ledger_deadlock() {
+        use std::sync::Weak;
+        let holder: Arc<Mutex<Option<Weak<NativeRecorder>>>> = Arc::new(Mutex::new(None));
+        let target = holder.clone();
+        let recorder = make_recorder(
+            std::env::temp_dir(),
+            Arc::new(|_| Err(permission_for_test())),
+            Arc::new(|_, _| panic!("no runtime")),
+            Arc::new(|_, _| panic!("no native object")),
+            Arc::new(move |sid| {
+                let weak = target.lock().unwrap().clone().unwrap();
+                weak.upgrade()
+                    .unwrap()
+                    .acknowledge_host_settled(sid)
+                    .unwrap();
+            }),
+        );
+        *holder.lock().unwrap() = Some(Arc::downgrade(&recorder));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let sid = SessionId::new();
+        assert!(runtime
+            .block_on(recorder.start(
+                sid,
+                Arc::new(valid_context()),
+                Arc::new(Consumer(Mutex::new(Vec::new()))),
+                Arc::new(Progress(Mutex::new(Vec::new())))
+            ))
+            .is_err());
+        assert!(recorder.attempts.state.lock().unwrap().active.is_empty());
+    }
+    #[test]
+    fn constructor_attempt_with_no_returned_object_is_unknown_not_unopened() {
+        let (truth, unopened, released, route) = receipt_fixture(SessionId::new());
+        assert!(truth.begin_open());
+        let gate = Arc::new(AtomicBool::new(false));
+        {
+            let mut owner = CaptureOwnership::acquire(gate.clone()).unwrap();
+            // Exactly the production boundary immediately before new_object.
+            owner.resources_acquired();
+        }
+        let cleanup: CleanupState = Arc::new(Mutex::new(None));
+        route.complete(open_failure_cleanup(true, &cleanup).unwrap());
+        truth.known_unopened_after_attempt();
+        assert!(gate.load(Ordering::Acquire));
+        assert!(CaptureOwnership::acquire(gate).is_err());
+        assert_eq!(unopened.load(Ordering::Acquire), 0);
+        assert_eq!(released.load(Ordering::Acquire), 1);
+    }
+    #[test]
+    fn never_polled_actual_recorder_future_reports_unopened_only_when_dropped() {
+        use std::sync::atomic::AtomicUsize;
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = count.clone();
+        let session = SessionId::new();
+        let recorder = make_recorder(
+            std::env::temp_dir(),
+            Arc::new(|_| panic!("never polled")),
+            Arc::new(|_, _| panic!("no running recorder")),
+            Arc::new(|_, _| panic!("no native object")),
+            Arc::new(move |id| {
+                assert_eq!(id, session);
+                observed.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        let future = recorder.start(
+            session,
+            Arc::new(valid_context()),
+            Arc::new(Consumer(Mutex::new(Vec::new()))),
+            Arc::new(Progress(Mutex::new(Vec::new()))),
+        );
+        assert_eq!(count.load(Ordering::Acquire), 0);
+        drop(future);
+        assert_eq!(count.load(Ordering::Acquire), 1);
+    }
+    #[test]
+    fn early_validation_and_authorization_failures_have_exact_no_resource_receipts() {
+        use std::sync::atomic::AtomicUsize;
+        for kind in 0..3 {
+            let count = Arc::new(AtomicUsize::new(0));
+            let observed = count.clone();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let called = attempts.clone();
+            let session = SessionId::new();
+            let mut context = valid_context();
+            if kind == 0 {
+                context.recording.mute_during_recording = true;
+            }
+            let root = if kind == 1 {
+                PathBuf::from("relative-root")
+            } else {
+                std::env::temp_dir()
+            };
+            let recorder = make_recorder(
+                root,
+                Arc::new(move |_| {
+                    called.fetch_add(1, Ordering::AcqRel);
+                    Err(permission_for_test())
+                }),
+                Arc::new(|_, _| panic!("preflight has no runtime fault")),
+                Arc::new(|_, _| panic!("preflight has no resource release")),
+                Arc::new(move |id| {
+                    assert_eq!(id, session);
+                    observed.fetch_add(1, Ordering::AcqRel);
+                }),
+            );
+            let result = tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(recorder.start(
+                    session,
+                    Arc::new(context),
+                    Arc::new(Consumer(Mutex::new(Vec::new()))),
+                    Arc::new(Progress(Mutex::new(Vec::new()))),
+                ));
+            assert!(result.is_err());
+            assert_eq!(count.load(Ordering::Acquire), 1);
+            assert_eq!(
+                attempts.load(Ordering::Acquire),
+                if kind == 2 { 1 } else { 0 }
+            );
+        }
+    }
+    fn permission_for_test() -> BackendError {
+        BackendError::new(
+            BackendErrorCode::PermissionDenied,
+            "fixture authorization denied",
+        )
+    }
+    #[test]
+    fn dropped_pending_future_closes_claim_before_a_late_worker_can_allocate() {
+        use std::{
+            future::Future,
+            task::{Context, Poll},
+        };
+        let (truth, unopened, released, _) = receipt_fixture(SessionId::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let guard = StartupGuard {
+            stop: stop.clone(),
+            armed: true,
+            truth: Some(truth.clone()),
+        };
+        let mut future = Box::pin(async move {
+            let _owned_guard = guard;
+            std::future::pending::<()>().await;
+        });
+        let waker = futures_util::task::noop_waker_ref();
+        let mut cx = Context::from_waker(waker);
+        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
+        drop(future);
+        assert!(claim_native_open(&truth, &stop).is_err());
+        assert_eq!(unopened.load(Ordering::Acquire), 1);
+        assert_eq!(released.load(Ordering::Acquire), 0);
+        assert!(!truth.begin_open());
+    }
+    #[test]
+    fn cancellation_during_unknown_blocking_open_never_claims_unopened() {
+        let (truth, unopened, released, route) = receipt_fixture(SessionId::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        claim_native_open(&truth, &stop).unwrap();
+        drop(StartupGuard {
+            stop,
+            armed: true,
+            truth: Some(truth.clone()),
+        });
+        assert_eq!(unopened.load(Ordering::Acquire), 0);
+        assert_eq!(released.load(Ordering::Acquire), 0);
+        // The slow open later succeeds: only its actual cleanup result may settle it.
+        truth.acquired();
+        route.complete(Ok(()));
+        truth.known_unopened_after_attempt();
+        assert_eq!(unopened.load(Ordering::Acquire), 0);
+        assert_eq!(released.load(Ordering::Acquire), 1);
+    }
+    #[test]
+    fn canceled_worker_before_construction_can_prove_no_resource_without_release() {
+        let (truth, unopened, released, route) = receipt_fixture(SessionId::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        assert!(truth.begin_open());
+        stop.store(true, Ordering::Release);
+        // The platform's preconstruction cancellation branch returns acquired=false.
+        let cleanup: CleanupState = Arc::new(Mutex::new(None));
+        assert!(open_failure_cleanup(false, &cleanup).is_none());
+        truth.known_unopened_after_attempt();
+        route.complete(Ok(()));
+        assert_eq!(unopened.load(Ordering::Acquire), 1);
+        assert_eq!(released.load(Ordering::Acquire), 0);
+    }
+    #[test]
+    fn partial_or_unknown_cleanup_is_never_misclassified_as_unopened() {
+        for outcome in [
+            None,
+            Some(Ok(())),
+            Some(Err(platform("fixture cleanup failed"))),
+        ] {
+            let (truth, unopened, released, route) = receipt_fixture(SessionId::new());
+            assert!(truth.begin_open());
+            let cleanup: CleanupState = Arc::new(Mutex::new(outcome));
+            let result =
+                open_failure_cleanup(true, &cleanup).expect("a native object was acquired");
+            route.complete(result);
+            truth.known_unopened_after_attempt();
+            truth.cancel_before_open();
+            assert_eq!(unopened.load(Ordering::Acquire), 0);
+            assert_eq!(released.load(Ordering::Acquire), 1);
+        }
+    }
+    #[test]
+    fn unknown_opening_after_setup_panic_is_quarantined_not_unopened() {
+        let (truth, unopened, released, route) = receipt_fixture(SessionId::new());
+        assert!(truth.begin_open());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            panic!("fixture setup panic")
+        }));
+        assert!(result.is_err());
+        route.complete(Err(platform("setup cleanup unknown")));
+        truth.cancel_before_open();
+        truth.known_unopened_after_attempt();
+        assert_eq!(unopened.load(Ordering::Acquire), 0);
+        assert_eq!(released.load(Ordering::Acquire), 1);
+    }
+    #[test]
+    fn before_open_panic_or_callback_panic_cannot_reopen_or_duplicate_receipts() {
+        use std::sync::atomic::AtomicUsize;
+        let count = Arc::new(AtomicUsize::new(0));
+        let out = count.clone();
+        let truth = StartReceipt::new(
+            SessionId::new(),
+            Arc::new(move |_| {
+                out.fetch_add(1, Ordering::AcqRel);
+                panic!("fixture receiver panic");
+            }),
+        );
+        truth.cancel_before_open();
+        truth.cancel_before_open();
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        assert!(!truth.begin_open());
+    }
+    #[test]
+    fn competing_receipts_cannot_report_both_no_resource_and_release() {
+        for _ in 0..64 {
+            let (truth, unopened, released, route) = receipt_fixture(SessionId::new());
+            let cancel = truth.clone();
+            let worker = truth.clone();
+            let first = std::thread::spawn(move || cancel.cancel_before_open());
+            let second = std::thread::spawn(move || {
+                if worker.begin_open() {
+                    worker.acquired();
+                    route.complete(Ok(()));
+                }
+            });
+            first.join().unwrap();
+            second.join().unwrap();
+            assert_eq!(
+                unopened.load(Ordering::Acquire) + released.load(Ordering::Acquire),
+                1
+            );
         }
     }
     #[test]
@@ -667,6 +1394,7 @@ mod tests {
         let route = Arc::new(ReleaseRoute {
             session,
             reported: AtomicBool::new(false),
+            truth: acquired_truth(session),
             callback: Arc::new(move |id, outcome| {
                 assert!(outcome.is_ok());
                 assert!(released_callback.load(Ordering::Acquire));
@@ -708,6 +1436,7 @@ mod tests {
             Arc::new(ReleaseRoute {
                 session,
                 reported: AtomicBool::new(false),
+                truth: acquired_truth(session),
                 callback: Arc::new(move |id, outcome| {
                     assert!(outcome.is_ok());
                     out.lock().unwrap().push(id);
@@ -744,6 +1473,7 @@ mod tests {
         let route = Arc::new(ReleaseRoute {
             session,
             reported: AtomicBool::new(false),
+            truth: acquired_truth(session),
             callback: Arc::new(move |id, result| {
                 out.lock().unwrap().push((id, result.is_ok()));
             }),
@@ -886,6 +1616,7 @@ mod tests {
             let _guard = StartupGuard {
                 stop: flag.clone(),
                 armed: true,
+                truth: None,
             };
         }
         assert!(flag.load(Ordering::Acquire));
@@ -894,6 +1625,7 @@ mod tests {
             let mut guard = StartupGuard {
                 stop: flag.clone(),
                 armed: true,
+                truth: None,
             };
             guard.armed = false;
         }
@@ -912,6 +1644,7 @@ mod tests {
             }),
             Arc::new(|_, _| panic!("a rejected start is not a running fault")),
             Arc::new(|_, _| panic!("preflight rejection never acquired a microphone")),
+            Arc::new(|_| {}),
         );
         let mut context = DictationContext::default();
         context.recording.microphone_device_name = None;
