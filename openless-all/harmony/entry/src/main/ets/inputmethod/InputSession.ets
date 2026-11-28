@@ -6,8 +6,12 @@ import { VoiceClient } from './VoiceClient';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
+import { ImeSecurityPolicy, IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 
 class InputPanelState {
+  securityMode: number = IME_SECURITY_UNKNOWN;
+  fullAccess: boolean = false;
+  securityStatus: string = ImeSecurityPolicy.status(IME_SECURITY_UNKNOWN);
   connected: boolean = false;
   status: string = '等待输入框';
   enterLabel: string = '换行';
@@ -53,6 +57,9 @@ class InputSession {
   private action: number = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
   private queue: Promise<void> = Promise.resolve();
   private generation: number = 0;
+  // Security mode from IME Kit (BASIC=0 / FULL=1 / UNKNOWN=-1). Every
+  // restricted capability reads this single fail-closed source.
+  private securityMode: number = IME_SECURITY_UNKNOWN;
   private rimeSession: string = '';
   private encoding: string = '';
   private candidateRevision: number = 0;
@@ -85,12 +92,64 @@ class InputSession {
   private clipboardChanged: () => void = () => { this.refreshClipboard(); };
   private clipboardRead: number = 0;
 
+  /** Single source of capability gating; OpenLessInputMethod calls this on create and change. */
+  setSecurityMode(mode: number): void {
+    const normalized = ImeSecurityPolicy.normalize(mode);
+    const wasFullAccess = this.fullAccess();
+    this.securityMode = normalized;
+    imeStorage.setOrCreate('securityMode', normalized);
+    imeStorage.setOrCreate('fullAccess', ImeSecurityPolicy.isFullAccess(normalized));
+    imeStorage.setOrCreate('securityStatus', ImeSecurityPolicy.status(normalized));
+    if (!this.fullAccess()) {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：基础模式不可用');
+    } else if (imeStorage.get<boolean>('dictionaryAuto') === false) {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：已关闭');
+    } else {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：自动更新');
+    }
+    if (wasFullAccess && !this.fullAccess()) this.applyRestrictedMode();
+  }
+
+  private fullAccess(): boolean {
+    return ImeSecurityPolicy.isFullAccess(this.securityMode);
+  }
+
+  /** User-triggered restricted action: returns false and explains why. */
+  private requireFullAccess(subject: string): boolean {
+    if (this.fullAccess()) return true;
+    imeStorage.setOrCreate('status', subject + '：基础模式不可用');
+    return false;
+  }
+
+  private stopClipboardWatch(): void {
+    this.clipboardRead++;
+    try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
+    this.clipboardBoard = undefined;
+  }
+
+  /** FULL -> BASIC: stop every live restricted action without touching user prefs. */
+  private applyRestrictedMode(): void {
+    clearTimeout(this.cloudTimer);
+    this.cloudEpoch++;
+    this.cloudChoices = [];
+    imeStorage.setOrCreate('candidates', this.localCandidates);
+    this.stopClipboardWatch();
+    // Cancelling releases recorder/ASR resources; it must never start capture.
+    this.cancelVoice();
+    imeStorage.setOrCreate('clipboardStatus', '基础模式：系统剪贴板不可用');
+  }
+
   attach(context: InputMethodExtensionContext, keyboard: inputMethodEngine.KeyboardController,
     client: inputMethodEngine.InputClient): void {
     if (this.client) this.detach();
     this.generation++;
     const generation = this.generation;
     this.context = context;
+    const storedMode = imeStorage.get<number>('securityMode');
+    this.securityMode = storedMode === undefined ? IME_SECURITY_UNKNOWN : ImeSecurityPolicy.normalize(storedMode);
+    imeStorage.setOrCreate('securityMode', this.securityMode);
+    imeStorage.setOrCreate('fullAccess', this.fullAccess());
+    imeStorage.setOrCreate('securityStatus', ImeSecurityPolicy.status(this.securityMode));
     this.keyboard = keyboard;
     this.client = client;
     this.cloudSettings = undefined;
@@ -195,7 +254,7 @@ class InputSession {
       imeStorage.setOrCreate('rimeReady', true);
       this.publish(state);
       console.info('[OpenLess IME] editor ready learning=' + learning);
-      this.checkPublicDictionary(false);
+      if (this.fullAccess()) this.checkPublicDictionary(false);
     }).catch(() => { if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '中文引擎加载失败，可切换英文'); });
   }
 
@@ -447,27 +506,28 @@ class InputSession {
     const generation = this.generation;
     const epoch = this.cloudEpoch;
     const input = this.encoding;
-    if (context && input.length >= 2 && this.candidateBase === 0 && !imeStorage.get<boolean>('pendingCommit') &&
+    if (context && this.fullAccess() && input.length >= 2 && this.candidateBase === 0 && !imeStorage.get<boolean>('pendingCommit') &&
       imeStorage.get<boolean>('chinese') &&
       imeStorage.get<boolean>('cloudEnabled') && imeStorage.get<boolean>('editorVerified') &&
       !imeStorage.get<boolean>('password') && /^[a-z']{2,64}$/.test(input)) {
       this.cloudTimer = setTimeout(() => {
-        if (this.cloudInFlight || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
+        if (this.cloudInFlight || !this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
         this.cloudInFlight = true;
         cloudCandidates(context.filesDir, context.cacheDir, input).then((rows: string[]) => {
           console.info('[OpenLess IME] cloud response candidates=' + rows.length);
-          if (epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
+          if (!this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
           this.cloudChoices = rows.filter((text: string) => !this.localCandidates.includes(text));
           imeStorage.setOrCreate('candidates', this.localCandidates.slice(0, 1).concat(this.cloudChoices).concat(this.localCandidates.slice(1)));
         }).catch(() => {}).finally(() => {
           this.cloudInFlight = false;
-          if (epoch !== this.cloudEpoch) this.scheduleCloud();
+          if (epoch !== this.cloudEpoch && this.fullAccess()) this.scheduleCloud();
         });
       }, 180);
     }
   }
 
   toggleCloudCandidates(): void {
+    if (!this.requireFullAccess('云候选')) return;
     if (!this.cloudSettings) { imeStorage.setOrCreate('status', '云候选设置暂不可用'); return; }
     const enabled = !imeStorage.get<boolean>('cloudEnabled');
     imeStorage.setOrCreate('cloudEnabled', enabled);
@@ -481,6 +541,7 @@ class InputSession {
   }
 
   checkPublicDictionary(force: boolean = true): void {
+    if (!this.fullAccess()) { imeStorage.setOrCreate('dictionaryStatus', '公共词库：基础模式不可用'); return; }
     if (!force && (!this.cloudSettings || !imeStorage.get<boolean>('dictionaryAuto'))) return;
     const context = this.context;
     if (!context) return;
@@ -492,6 +553,7 @@ class InputSession {
   }
 
   togglePublicDictionaryUpdates(): void {
+    if (!this.requireFullAccess('公共词库更新')) return;
     const settings = this.cloudSettings;
     if (!settings) return;
     const enabled = !imeStorage.get<boolean>('dictionaryAuto');
@@ -523,24 +585,27 @@ class InputSession {
 
   toggleKeyOption(option: string): void {
     if (option !== 'swipeSymbols' && option !== 'keySound') return;
+    if (option === 'keySound' && !imeStorage.get<boolean>('keySound') && !this.requireFullAccess('按键音')) return;
     const enabled = !imeStorage.get<boolean>(option);
     imeStorage.setOrCreate(option, enabled);
     this.cloudSettings?.put(option === 'swipeSymbols' ? 'swipe_symbols' : 'key_sound', enabled)
       .then(() => this.cloudSettings?.flush()).catch(() => {});
-    if (option === 'keySound' && enabled) this.playKeySound();
+    if (option === 'keySound' && enabled && this.fullAccess()) this.playKeySound();
   }
 
   private playKeySound(): void {
+    if (!this.fullAccess()) return;
     if (!imeStorage.get<boolean>('keySound') || !this.context) return;
     if (!this.sound) this.sound = new KeySound();
     this.sound.play(this.context);
   }
 
   pasteClipboard(): void {
+    if (!this.requireFullAccess('剪贴板')) return;
     if (!this.client || imeStorage.get<boolean>('pendingCommit')) return;
     const generation = this.generation;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (generation !== this.generation) return;
+      if (!this.fullAccess() || generation !== this.generation) return;
       const text = data.getPrimaryText();
       if (text) {
         if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
@@ -555,6 +620,7 @@ class InputSession {
   }
 
   private watchClipboard(): void {
+    if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     if (!this.clipboardBoard) {
       try {
@@ -566,17 +632,18 @@ class InputSession {
   }
 
   refreshClipboard(): void {
+    if (!this.fullAccess()) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead') || !this.client || !this.clipboard || !imeStorage.get<boolean>('editorVerified') ||
       imeStorage.get<boolean>('password')) return;
     const generation = this.generation;
     const read = ++this.clipboardRead;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (generation !== this.generation || read !== this.clipboardRead) return;
+      if (!this.fullAccess() || generation !== this.generation || read !== this.clipboardRead) return;
       const text = data.getPrimaryText();
       if (text) { this.clipboard?.add(text); this.saveClipboard(); }
       imeStorage.setOrCreate('clipboardStatus', text ? '已读取系统剪贴板，复制新文字后自动更新' : '系统剪贴板中没有文字');
     }).catch((error: BusinessError) => {
-      if (generation !== this.generation || read !== this.clipboardRead) return;
+      if (!this.fullAccess() || generation !== this.generation || read !== this.clipboardRead) return;
       imeStorage.setOrCreate('clipboardStatus', error.code === 201 ?
         '请先授权读取剪贴板，再返回输入框' : '暂时无法读取系统剪贴板，请刷新重试');
       console.warn('[OpenLess IME] clipboard read failed code=' + error.code);
@@ -584,6 +651,7 @@ class InputSession {
   }
 
   authorizeClipboard(): void {
+    if (!this.requireFullAccess('剪贴板授权')) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility',
       parameters: { requestClipboardPermission: true } }).catch(() => {
@@ -604,12 +672,14 @@ class InputSession {
   }
 
   pasteClipboardItem(id: string): void {
+    if (!this.requireFullAccess('剪贴板')) return;
     const text = this.clipboard?.get(id);
     if (!text || !this.client || imeStorage.get<boolean>('pendingCommit')) return;
     this.clipboard?.add(text); this.saveClipboard(); this.insert(text);
   }
 
   copyClipboardItem(id: string): void {
+    if (!this.requireFullAccess('剪贴板')) return;
     const text = this.clipboard?.get(id);
     if (!text) return;
     const generation = this.generation;
@@ -783,6 +853,7 @@ class InputSession {
       return;
     }
     if (imeStorage.get<boolean>('pendingCommit')) { imeStorage.setOrCreate('status', '请先重新确认待写入的候选词'); return; }
+    if (!this.requireFullAccess('语音输入')) return;
     const generation = this.generation;
     const voiceGeneration = ++this.voiceGeneration;
     this.voiceReleaseRequested = false;
@@ -796,6 +867,7 @@ class InputSession {
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       if (this.rimeSession) this.publish(await rimeRequest('clear', this.rimeSession));
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
+      if (!this.requireFullAccess('语音输入')) { this.cancelVoice(); return; }
       await this.voice.start(context, (level: number) => {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) imeStorage.setOrCreate('voiceLevel', level);
       }, (message: string) => {
@@ -839,6 +911,11 @@ class InputSession {
     try {
       const result = await this.voice.stop();
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
+      if (!this.requireFullAccess('语音输入')) {
+        imeStorage.setOrCreate('voicePhase', 'idle');
+        imeStorage.setOrCreate('voiceText', '');
+        return;
+      }
       const text = result.polishedText || result.rawText;
       imeStorage.setOrCreate('voiceText', text);
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
@@ -854,6 +931,11 @@ class InputSession {
 
   confirmVoice(): void {
     if (imeStorage.get<string>('voicePhase') !== 'review') return;
+    if (!this.requireFullAccess('语音输入')) {
+      imeStorage.setOrCreate('voicePhase', 'idle');
+      imeStorage.setOrCreate('voiceText', '');
+      return;
+    }
     const text = imeStorage.get<string>('voiceText') || '';
     const generation = this.generation;
     const voiceGeneration = this.voiceGeneration;
@@ -889,6 +971,7 @@ class InputSession {
 
   settings(): void {
     this.cancelVoice();
+    if (!this.requireFullAccess('应用设置')) return;
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility' })
       .catch(() => { imeStorage.setOrCreate('status', '无法打开设置'); });
   }

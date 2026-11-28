@@ -13,6 +13,21 @@ const compiled = ts.transpileModule(stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
+const securityExports = {};
+vm.runInNewContext(
+  ts.transpileModule(
+    readFileSync(
+      new URL(
+        '../../harmony/entry/src/main/ets/inputmethod/ImeSecurityPolicy.ets',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+  ).outputText,
+  { exports: securityExports },
+);
+
 const clipboardExports = {};
 vm.runInNewContext(
   ts.transpileModule(
@@ -89,6 +104,7 @@ function host(
   vm.runInNewContext(compiled, {
     exports,
     console,
+    ...securityExports,
     LocalStorage: Storage,
     VoiceClient: Voice,
     ClipboardHistory: clipboardExports.ClipboardHistory,
@@ -192,6 +208,9 @@ function host(
   };
   const session = exports.inputSession,
     state = exports.imeStorage;
+  // These legacy editor fixtures exercise FULL-mode features. BASIC/unknown
+  // restrictions are exercised separately with the same production policy.
+  session.setSecurityMode(securityExports.IME_SECURITY_FULL);
   session.attach(
     { filesDir: '/test', resourceManager: { getBooleanByName: () => autoClipboard } },
     {},

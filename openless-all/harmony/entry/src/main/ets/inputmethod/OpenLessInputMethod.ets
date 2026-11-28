@@ -3,6 +3,7 @@ import { display } from '@kit.ArkUI';
 import { panelLayout } from './PanelLayout';
 import { imeStorage, inputSession } from './InputSession';
 import { initializeRime } from './RimeClient';
+import { IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 
 export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private engine: inputMethodEngine.InputMethodAbility = inputMethodEngine.getInputMethodAbility();
@@ -15,6 +16,10 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private ready?: Promise<void>;
   private active: boolean = false;
   private visible: boolean = false;
+  // Security-mode callback must be removed with the exact same function object.
+  private securityCallback?: (mode: number) => void;
+  // Bumped on create/destroy so a stale callback can never gate a newer run.
+  private securityGeneration: number = 0;
   private onDisplayChange = (): void => {
     if (this.active && this.panel) panelLayout.refresh();
   };
@@ -49,6 +54,22 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
 
   onCreate(): void {
     this.active = true;
+    // Security mode first: register the change listener and read the current
+    // value before dictionaries/prewarm or input handling can run. A failed
+    // query stays UNKNOWN, which keeps every restricted capability disabled.
+    this.securityGeneration++;
+    const securityGeneration = this.securityGeneration;
+    const onSecurityMode = (mode: number): void => {
+      if (!this.active || securityGeneration !== this.securityGeneration) return;
+      inputSession.setSecurityMode(mode);
+    };
+    try {
+      this.engine.on('securityModeChange', onSecurityMode);
+      this.securityCallback = onSecurityMode;
+      inputSession.setSecurityMode(this.engine.getSecurityMode());
+    } catch (_) {
+      inputSession.setSecurityMode(IME_SECURITY_UNKNOWN);
+    }
     this.delegate.on('textChange', this.onText);
     this.delegate.on('selectionChange', this.onSelection);
     this.engine.on('inputStart', this.onStart);
@@ -98,6 +119,12 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
 
   onDestroy(): void {
     this.active = false;
+    this.securityGeneration++;
+    const onSecurityMode = this.securityCallback;
+    this.securityCallback = undefined;
+    if (onSecurityMode) {
+      try { this.engine.off('securityModeChange', onSecurityMode); } catch (_) {}
+    }
     this.delegate.off('textChange', this.onText);
     this.delegate.off('selectionChange', this.onSelection);
     this.visible = false;
