@@ -428,4 +428,39 @@ assert.ok(
   ),
 );
 
+const preeditActionsEnabled = displayMethod('preeditActionsEnabled');
+const composing = {
+  ...idle,
+  preedit: 'ni hao',
+  password: false,
+  pendingCommit: false,
+  commitNeedsConfirmation: false,
+  writeInFlight: false,
+};
+assert.equal(preeditActionsEnabled.call(composing), true);
+assert.equal(
+  preeditActionsEnabled.call({ ...composing, fullAccess: false }),
+  true,
+  'local preedit actions must stay available in BASIC',
+);
+for (const [key, value] of [
+  ['connected', false],
+  ['chinese', false],
+  ['rimeReady', false],
+  ['password', true],
+  ['pendingCommit', true],
+  ['commitNeedsConfirmation', true],
+  ['writeInFlight', true],
+  ['voicePhase', 'recording'],
+  ['preedit', ''],
+]) {
+  assert.equal(preeditActionsEnabled.call({ ...composing, [key]: value }), false, key);
+}
+assert.ok(builderBody('candidateBar').includes('inputSession.clearPreedit(this.preedit)'));
+assert.ok(builderBody('candidateBar').includes('inputSession.commitRawPreedit(this.preedit)'));
+assert.ok(
+  source.includes('(this.preedit.length > 0 || this.candidates.length > 0)'),
+  'encoding actions remain reachable even when no candidate is available',
+);
+
 console.log('harmony-ime-header-layout: OK');

@@ -821,8 +821,39 @@ class InputSession {
     imeStorage.setOrCreate('status', '原输入待确认；剪贴板粘贴已取消');
   }
 
+  /** These are local editor actions, available in BASIC as well as FULL. */
+  clearPreedit(expectedPreedit: string): void {
+    const revision = this.preeditActionRevision(expectedPreedit);
+    if (revision < 0) return;
+    this.rimeOperation('clear', '', false, undefined, revision);
+  }
+
+  commitRawPreedit(expectedPreedit: string): void {
+    const revision = this.preeditActionRevision(expectedPreedit);
+    if (revision < 0) return;
+    // Existing external operation atomically checks revision, clears composition,
+    // and retains the exact raw input as pending until host write/ack succeeds.
+    // Never assume a schema's Return key means raw input; never use confirm,
+    // which commits the selected Chinese candidate rather than the raw encoding.
+    if (this.encoding.length > 512) {
+      imeStorage.setOrCreate('status', '编码过长，请分段输入');
+      return;
+    }
+    this.rimeOperation('external', revision.toString() + '@' + this.encoding, false, undefined, revision);
+  }
+
+  private preeditActionRevision(expectedPreedit: string): number {
+    if (!this.client || !this.rimeSession || !this.encoding || !expectedPreedit ||
+      expectedPreedit !== imeStorage.get<string>('preedit') ||
+      !imeStorage.get<boolean>('chinese') || imeStorage.get<boolean>('password') ||
+      !imeStorage.get<boolean>('rimeReady') || imeStorage.get<boolean>('pendingCommit') ||
+      imeStorage.get<boolean>('commitNeedsConfirmation') || imeStorage.get<boolean>('writeInFlight') ||
+      imeStorage.get<string>('voicePhase') !== 'idle') return -1;
+    return this.candidateRevision;
+  }
+
   private rimeOperation(operation: string, argument: string, feedback: boolean = false,
-    grant?: RestrictedEditGrant): void {
+    grant?: RestrictedEditGrant, expectedRevision?: number): void {
     const generation = this.generation;
     const epoch = this.queueEpoch;
     const client = this.client;
@@ -830,6 +861,11 @@ class InputSession {
     if (grant && !this.grantValid(grant)) return;
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+      // Explicit preedit actions only affect the encoding the user saw. Earlier
+      // queued keys/commits may already have replaced it; do not clear/replay them.
+      if (expectedRevision !== undefined &&
+        (expectedRevision !== this.candidateRevision ||
+          this.preeditActionRevision(imeStorage.get<string>('preedit') || '') < 0)) return;
       // The grant only gates new writes; the queue itself is never cleared.
       if (grant && !this.grantValid(grant)) return;
       if (operation === 'backspace' && (!this.rimeSession || !this.encoding)) {

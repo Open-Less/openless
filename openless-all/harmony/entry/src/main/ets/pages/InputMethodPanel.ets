@@ -741,14 +741,28 @@ struct InputMethodPanel {
     }.height(HEADER_BODY_HEIGHT).width('100%')
   }
 
+  private preeditActionsEnabled(): boolean {
+    return this.connected && this.chinese && this.rimeReady && !this.password &&
+      !!this.preedit && !this.pendingCommit && !this.commitNeedsConfirmation &&
+      !this.writeInFlight && this.voicePhase === 'idle';
+  }
+
   @Builder
   candidateBar() {
     Row({ space: 4 }) {
-      Button({ type: ButtonType.Normal }) {
-        Image($r('app.media.ime_tools')).width(25).height(25)
-      }.width(38).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999)
-        .backgroundColor(Color.Transparent).pressMotion().focusable(false)
-        .accessibilityText('输入法工具').onClick(() => { this.openTools(0); })
+      if (this.preedit) {
+        Button('×', { type: ButtonType.Normal }).width(44).height(HEADER_BODY_HEIGHT)
+          .fontSize(24).fontColor(MUTED).padding(0).borderRadius(999)
+          .backgroundColor(Color.Transparent).pressMotion().focusable(false)
+          .enabled(this.preeditActionsEnabled()).accessibilityText('清除当前拼音编码')
+          .onClick(() => { inputSession.clearPreedit(this.preedit); this.expanded = false; })
+      } else {
+        Button({ type: ButtonType.Normal }) {
+          Image($r('app.media.ime_tools')).width(25).height(25)
+        }.width(44).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999)
+          .backgroundColor(Color.Transparent).pressMotion().focusable(false)
+          .accessibilityText('输入法工具').onClick(() => { this.openTools(0); })
+      }
       Scroll(this.candidateScroller) {
         Row({ space: 2 }) {
           ForEach(this.candidates, (candidate: string, index: number) => {
@@ -763,10 +777,18 @@ struct InputMethodPanel {
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(HEADER_BODY_HEIGHT)
         .align(Alignment.Start).onReachEnd(() => { inputSession.loadMoreCandidates(); })
         .onScrollStop(() => { if (this.candidateScroller.isAtEnd()) inputSession.loadMoreCandidates(); })
+      if (this.preedit) {
+        Button('原文', { type: ButtonType.Normal }).width(44).height(HEADER_BODY_HEIGHT)
+          .fontSize(13).fontColor(MUTED).padding(0).borderRadius(10)
+          .backgroundColor(Color.Transparent).pressMotion().focusable(false)
+          .enabled(this.preeditActionsEnabled()).accessibilityText('原样提交当前拼音编码')
+          .onClick(() => { inputSession.commitRawPreedit(this.preedit); this.expanded = false; })
+      }
       Button({ type: ButtonType.Normal }) {
         Image(this.expanded ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down')).width(25).height(25)
-      }.width(38).height(32).padding(0).borderRadius(12)
+      }.width(44).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(12)
         .backgroundColor(Color.Transparent).pressMotion().focusable(false)
+        .enabled(this.candidates.length > 0)
         .accessibilityText(this.expanded ? '收起候选词' : '展开候选词')
         .onClick(() => {
           this.expanded = !this.expanded; this.utility = 0;
@@ -1328,7 +1350,7 @@ struct InputMethodPanel {
         else if (this.utility === 1) { this.toolTabs() }
         else if (this.commitNeedsConfirmation) { this.pendingBar() }
         else if (this.utility === 9) { this.keyboardToolbar() }
-        else if (this.candidates.length > 0 && this.voicePhase === 'idle') { this.candidateBar() }
+        else if ((this.preedit.length > 0 || this.candidates.length > 0) && this.voicePhase === 'idle') { this.candidateBar() }
         else { this.keyboardToolbar() }
       }.height(HEADER_HEIGHT).width(this.keyboardWidth)
         .justifyContent(FlexAlign.End)
