@@ -6,7 +6,69 @@
 //! 2. Sway (`swaymsg -t get_tree`, when `SWAYSOCK` is set)
 //! 3. X11 (`_NET_ACTIVE_WINDOW` -> `_NET_WM_PID` / `WM_CLASS` via `dlopen("libX11.so.6")`)
 use std::ffi::{c_char, c_int, c_long, c_uchar, c_ulong, c_void, CStr};
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+const PROBE_MAX_BYTES: usize = 1024 * 1024;
+
+/// Probe tools are optional: a hung compositor client must not stall recording.
+/// A private process group also bounds descendants holding the stdout pipe open.
+fn bounded_probe(command: &mut Command, timeout: Duration, limit: usize) -> Option<Vec<u8>> {
+    let output = bounded_probe_output(command, timeout, limit)?;
+    output.status.success().then_some(output.stdout)
+}
+
+pub(crate) fn bounded_probe_output(command: &mut Command, timeout: Duration, limit: usize) -> Option<std::process::Output> {
+    struct ProbeChild(Child, bool);
+    impl Drop for ProbeChild {
+        fn drop(&mut self) {
+            // Only the group created for this probe, never the desktop/IME.
+            if !self.1 {
+                unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL); }
+                let _ = self.0.wait();
+            }
+        }
+    }
+    let deadline = Instant::now() + timeout;
+    let mut child = ProbeChild(command.stdin(Stdio::null()).stdout(Stdio::piped())
+        .stderr(Stdio::null()).process_group(0).spawn().ok()?, false);
+    let mut stdout = child.0.stdout.take()?;
+    let fd = stdout.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 { return None; }
+    let mut output = Vec::new();
+    let mut eof = false;
+    loop {
+        if Instant::now() >= deadline { return None; }
+        if !eof {
+            let mut buffer = [0; 4096];
+            match stdout.read(&mut buffer) {
+                Ok(0) => eof = true,
+                Ok(count) => {
+                    if count > limit.saturating_sub(output.len()) { return None; }
+                    output.extend_from_slice(&buffer[..count]);
+                    continue;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {},
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        if eof {
+            if let Some(status) = child.0.try_wait().ok()? {
+                child.1 = true;
+                return Some(std::process::Output { status, stdout: output, stderr: Vec::new() });
+            }
+        }
+        let mut pollfd = libc::pollfd { fd: if eof { -1 } else { fd }, events: libc::POLLIN, revents: 0 };
+        let wait = deadline.saturating_duration_since(Instant::now()).as_millis().min(10) as i32;
+        unsafe { libc::poll(&mut pollfd, 1, wait.max(1)); }
+    }
+}
 
 use openless_core::app_style_routing::InputApp;
 
@@ -71,16 +133,8 @@ fn exe_name_for_pid(pid: u32) -> Option<String> {
 }
 
 fn detect_hyprland_program() -> Option<String> {
-    let output = Command::new("hyprctl")
-        .args(["activewindow", "-j"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_hyprland_activewindow(&String::from_utf8_lossy(&output.stdout), exe_name_for_pid)
+    let output = bounded_probe(Command::new("hyprctl").args(["activewindow", "-j"]), PROBE_TIMEOUT, PROBE_MAX_BYTES)?;
+    parse_hyprland_activewindow(std::str::from_utf8(&output).ok()?, exe_name_for_pid)
 }
 
 fn parse_hyprland_activewindow(
@@ -103,16 +157,8 @@ fn parse_hyprland_activewindow(
 }
 
 fn detect_sway_program() -> Option<String> {
-    let output = Command::new("swaymsg")
-        .args(["-t", "get_tree"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_sway_tree(&String::from_utf8_lossy(&output.stdout), exe_name_for_pid)
+    let output = bounded_probe(Command::new("swaymsg").args(["-r", "-t", "get_tree"]), PROBE_TIMEOUT, PROBE_MAX_BYTES)?;
+    parse_sway_tree(std::str::from_utf8(&output).ok()?, exe_name_for_pid)
 }
 
 fn parse_sway_tree(
@@ -319,6 +365,38 @@ fn detect_x11_program() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_success_missing_failure_and_output_limit() {
+        assert_eq!(bounded_probe(Command::new("/bin/sh").args(["-c", "printf '{\"pid\":1}'"]), Duration::from_secs(1), 64).unwrap(), b"{\"pid\":1}");
+        assert!(bounded_probe(&mut Command::new("/openless-missing-probe"), Duration::from_secs(1), 64).is_none());
+        assert!(bounded_probe(Command::new("/bin/sh").args(["-c", "exit 1"]), Duration::from_secs(1), 64).is_none());
+        assert!(bounded_probe(Command::new("/bin/sh").args(["-c", "while :; do printf '0123456789'; done"]), Duration::from_secs(1), 64).is_none());
+    }
+
+    #[test]
+    fn probe_deadline_covers_running_process_and_inherited_stdout() {
+        for script in ["exec sleep 20", "sleep 20 & exit 0", "exec 1>&-; exec sleep 20"] {
+            let start = Instant::now();
+            assert!(bounded_probe(Command::new("/bin/sh").args(["-c", script]), Duration::from_millis(60), 64).is_none());
+            assert!(start.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn timed_out_probe_is_killed_and_reaped() {
+        use std::os::unix::fs::DirBuilderExt;
+        let directory = std::env::temp_dir().join(format!("openless-probe-test-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&directory).unwrap();
+        let file = directory.join("pid");
+        let output = bounded_probe(Command::new("/bin/sh").args(["-c", "echo $$ > \"$OPENLESS_PROBE_PID_FILE\"; exec sleep 20"]).env("OPENLESS_PROBE_PID_FILE", &file), Duration::from_millis(100), 64);
+        assert!(output.is_none());
+        let pid = std::fs::read_to_string(&file).unwrap().trim().parse::<i32>().unwrap();
+        let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_dir(directory);
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "probe must not survive its deadline");
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
 
     #[test]
     fn parses_hyprland_and_sway_focused_programs_without_reading_titles() {

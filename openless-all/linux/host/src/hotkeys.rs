@@ -187,8 +187,51 @@ fn run_listener(
             return;
         }
     };
+    let press_ids = Arc::new(HotkeyPressIds::default());
+    let owner_ids = Arc::clone(&press_ids);
+    let owner_events = events.clone();
+    let owner_waker = Arc::clone(&waker);
+    let owner_rule =
+        dbus::message::MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged")
+            .with_sender("org.freedesktop.DBus")
+            .with_path("/org/freedesktop/DBus");
+    let owner_match = match connection.add_match(
+        owner_rule,
+        move |(name, old, new): (String, String, String), _, _| {
+            if name == crate::fcitx5::DESTINATION && old != new {
+                let press_id = owner_ids
+                    .dictation
+                    .swap(0, std::sync::atomic::Ordering::AcqRel);
+                if press_id != 0 {
+                    // Match the held generation, never invent a new toggle press.
+                    let _ = owner_events.send(LinuxHotkeyEvent::DictationReleased {
+                        symbol: 0,
+                        states: 0,
+                        press_id,
+                        at: std::time::Instant::now(),
+                    });
+                }
+                if let Some(thread) = owner_waker
+                    .lock()
+                    .expect("hotkey waker lock poisoned")
+                    .as_ref()
+                {
+                    thread.unpark();
+                }
+            }
+            true
+        },
+    ) {
+        Ok(token) => token,
+        Err(error) => {
+            let _ = startup.send(Err(dbus_backend_error(error)));
+            return;
+        }
+    };
     let rule = match dbus::message::MatchRule::parse(&format!(
-        "type='signal',interface='{}'",
+        "type='signal',sender='{}',path='{}',interface='{}'",
+        crate::fcitx5::DESTINATION,
+        crate::fcitx5::OBJECT_PATH,
         crate::fcitx5::INTERFACE
     )) {
         Ok(rule) => rule.static_clone(),
@@ -202,7 +245,6 @@ fn run_listener(
     };
     let stop_for_match = Arc::clone(&stop);
     let waker_for_match = Arc::clone(&waker);
-    let press_ids = HotkeyPressIds::default();
     let signal_match =
         match connection.add_match(rule, move |args: (u32, u32, bool), _, message| {
             let member = message
@@ -253,6 +295,7 @@ fn run_listener(
         }
     }
     let _ = connection.remove_match(signal_match);
+    let _ = connection.remove_match(owner_match);
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -312,9 +355,11 @@ fn event_from_signal(
         ("QaShortcutEvent", true) => Some(LinuxHotkeyEvent::QaPressed),
         ("QuickNoteEvent", true) => Some(LinuxHotkeyEvent::QuickNotePressed),
         ("SelectionPolishEvent", true) => Some(LinuxHotkeyEvent::SelectionPolishPressed),
-        ("TranslationModifierEvent", pressed) => {
-            Some(LinuxHotkeyEvent::TranslationPressed { symbol, states, pressed })
-        }
+        ("TranslationModifierEvent", pressed) => Some(LinuxHotkeyEvent::TranslationPressed {
+            symbol,
+            states,
+            pressed,
+        }),
         ("SwitchStyleEvent", true) => Some(LinuxHotkeyEvent::SwitchStylePressed),
         ("SkipAutoStyleEvent", true) => Some(LinuxHotkeyEvent::SkipAutoStylePressed),
         ("OpenAppEvent", true) => Some(LinuxHotkeyEvent::OpenAppPressed),
@@ -336,6 +381,92 @@ fn dbus_backend_error(error: dbus::Error) -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_bus_filters_senders_and_survives_owner_replacement() {
+        let status = std::process::Command::new("dbus-run-session")
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "hotkeys::tests::private_bus_owner_child",
+                "--nocapture",
+            ])
+            .env("OPENLESS_TEST_HOTKEY_OWNER", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn private_bus_owner_child() {
+        if std::env::var_os("OPENLESS_TEST_HOTKEY_OWNER").is_none() {
+            return;
+        }
+        use dbus::channel::Sender;
+        let owner = dbus::blocking::SyncConnection::new_session().unwrap();
+        owner
+            .request_name(crate::fcitx5::DESTINATION, false, true, false)
+            .unwrap();
+        let other = dbus::blocking::SyncConnection::new_session().unwrap();
+        let listener = Fcitx5HotkeyListener::start().unwrap();
+        listener.set_waker(std::thread::current());
+        let emit = |connection: &dbus::blocking::SyncConnection, path: &str, pressed| {
+            connection
+                .send(
+                    dbus::Message::new_signal(path, crate::fcitx5::INTERFACE, "DictationKeyEvent")
+                        .unwrap()
+                        .append3(1u32, 2u32, pressed),
+                )
+                .unwrap();
+        };
+        emit(&other, crate::fcitx5::OBJECT_PATH, true);
+        emit(&owner, "/wrong_path", true);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            listener.drain(|_| panic!("untrusted signal was delivered")),
+            0
+        );
+        let next = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let mut events = Vec::new();
+                listener.drain(|event| events.push(event));
+                if let Some(event) = events.into_iter().next() {
+                    return event;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing private-bus event"
+                );
+                std::thread::park_timeout(std::time::Duration::from_millis(20));
+            }
+        };
+        emit(&owner, crate::fcitx5::OBJECT_PATH, true);
+        let LinuxHotkeyEvent::DictationPressed {
+            press_id: first, ..
+        } = next()
+        else {
+            panic!("expected trusted press")
+        };
+        owner.release_name(crate::fcitx5::DESTINATION).unwrap();
+        assert!(
+            matches!(next(), LinuxHotkeyEvent::DictationReleased { press_id, .. } if press_id==first)
+        );
+        other
+            .request_name(crate::fcitx5::DESTINATION, false, true, false)
+            .unwrap();
+        emit(&other, crate::fcitx5::OBJECT_PATH, true);
+        assert!(
+            matches!(next(), LinuxHotkeyEvent::DictationPressed { press_id, .. } if press_id!=0 && press_id!=first)
+        );
+        emit(&owner, crate::fcitx5::OBJECT_PATH, false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            listener.drain(|_| panic!("former owner signal was delivered")),
+            0
+        );
+    }
 
     #[test]
     fn signal_protocol_maps_press_release_and_action_events() {

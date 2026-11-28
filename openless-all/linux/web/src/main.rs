@@ -2675,6 +2675,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             Ok(host.text_access.status())
         }
         "disable_linux_text_access" => { host.text_access.disable(); Ok(host.text_access.status()) }
+        "get_linux_runtime_status" => ctl::runtime_status(host),
         "get_linux_input_plugin_status" => Ok(openless_linux_host::plugin_diagnostics()),
         "get_hotkey_status" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;

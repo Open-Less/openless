@@ -4,8 +4,13 @@
 //! shortcuts), streaming terminal Q&A, microphone/style/history management, and daemon
 //! lifecycle control without requiring an input method, desktop portal, or GUI shell.
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::AtomicUsize;
+
+#[path = "ctl_transport.rs"]
+mod transport;
+#[path = "tty_ui.rs"]
+mod tty_ui;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -27,31 +32,33 @@ pub fn ctl_socket_path() -> PathBuf {
             let uid = unsafe { libc::geteuid() };
             std::env::temp_dir().join(format!("openless-{uid}"))
         });
-    let _ = std::fs::create_dir_all(&dir);
     dir.join("openless-ctl.sock")
 }
 
 /// Starts the local control socket listener (`0600`, current user only).
 pub(crate) fn spawn_server(host: Arc<crate::Host>) {
     let path = ctl_socket_path();
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-    let listener = match UnixListener::bind(&path) {
-        Ok(listener) => listener,
+    let (listener, lease) = match transport::bind(&path) {
+        Ok(bound) => bound,
         Err(error) => {
             eprintln!("[linux-web] control socket unavailable ({}): {error}", path.display());
             return;
         }
     };
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     println!("[linux-web] control socket ready: {}", path.display());
     std::thread::Builder::new()
         .name("openless-ctl".into())
         .spawn(move || {
+            let clients = Arc::new(AtomicUsize::new(0));
             for stream in listener.incoming().flatten() {
+                if transport::same_user(&stream).is_err() { continue; }
+                let Some(permit) = transport::ClientPermit::acquire(&clients) else { continue; };
                 let host = Arc::clone(&host);
-                std::thread::spawn(move || handle_client(stream, host));
+                let lease = lease.clone();
+                let _ = std::thread::Builder::new().name("openless-ctl-client".into()).spawn(move || {
+                    let _permit = permit;
+                    handle_client(stream, host, lease);
+                });
             }
         })
         .ok();
@@ -64,17 +71,15 @@ fn write_json_line(stream: &mut UnixStream, value: &Value) -> std::io::Result<()
     stream.flush()
 }
 
-fn handle_client(mut stream: UnixStream, host: Arc<crate::Host>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(clone) => clone,
-        Err(_) => return,
-    });
-    let mut line = String::new();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return;
-    }
+fn handle_client(mut stream: UnixStream, host: Arc<crate::Host>, lease: Arc<transport::SocketLease>) {
+    if stream.set_write_timeout(Some(Duration::from_secs(120))).is_err() { return; }
+    let line = match transport::read_request(&mut stream, Duration::from_secs(10)) {
+        Ok(line) => line,
+        Err(error) => {
+            let _ = write_json_line(&mut stream, &json!({ "ok": false, "error": error.to_string() }));
+            return;
+        }
+    };
     let request = match serde_json::from_str::<Value>(line.trim()) {
         Ok(request) => request,
         Err(error) => {
@@ -90,10 +95,9 @@ fn handle_client(mut stream: UnixStream, host: Arc<crate::Host>) {
     if cmd == "shutdown" {
         let _ = write_json_line(&mut stream, &json!({ "ok": true, "stopping": true }));
         let _ = host.host_events.send(("tray:command".into(), "\"quit\"".into()));
-        let sock = ctl_socket_path();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(120));
-            let _ = std::fs::remove_file(sock);
+            lease.cleanup();
             std::process::exit(0);
         });
         return;
@@ -208,6 +212,14 @@ fn session_kind() -> &'static str {
     }
 }
 
+/// Shared by native/HTTP clients and CLI; diagnostics never grant permissions.
+pub(super) fn runtime_status(host: &crate::Host) -> Result<Value, String> {
+    let status = handle_request(host, &json!({ "cmd": "status" }));
+    if status["ok"] == true { Ok(status) } else {
+        Err(status["error"].as_str().unwrap_or("Linux runtime is unavailable").to_owned())
+    }
+}
+
 fn handle_request(host: &crate::Host, request: &Value) -> Value {
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or_default();
     let Some(backend) = host.backend.as_ref() else {
@@ -224,14 +236,12 @@ fn handle_request(host: &crate::Host, request: &Value) -> Value {
             let x11 = std::env::var("DISPLAY").ok();
             let fcitx5 = openless_linux_host::fcitx5_available();
             let (keyring, _) = openless_linux_host::linux_access::probe_session();
-            let clipboard: Vec<&str> = openless_linux_host::clipboard_candidates(
-                wayland.as_deref(),
-                x11.as_deref(),
-                fcitx5,
-            )
-            .into_iter()
-            .map(openless_linux_host::ClipboardBackend::as_str)
-            .collect();
+            let clipboard = openless_linux_host::clipboard_candidates(wayland.as_deref(), x11.as_deref(), fcitx5);
+            let clipboard_status: Vec<Value> = clipboard.iter().map(|backend| json!({
+                "backend": backend.as_str(),
+                "toolPresent": *backend == openless_linux_host::ClipboardBackend::Fcitx5 || openless_linux_host::clipboard_tool_present(*backend),
+            })).collect();
+            let clipboard: Vec<&str> = clipboard.into_iter().map(openless_linux_host::ClipboardBackend::as_str).collect();
             json!({
                 "ok": true,
                 "version": openless_linux_host::update_check::app_version(),
@@ -248,6 +258,7 @@ fn handle_request(host: &crate::Host, request: &Value) -> Value {
                     "x11Hotkeys": host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
                     "atspiTextAccess": host.text_access.status()["enabled"],
                     "clipboardFallback": clipboard,
+                    "clipboardBackendStatus": clipboard_status,
                 }
             })
         }
@@ -456,22 +467,22 @@ fn preferred_text(result: &openless_core::DictationResult) -> String {
 
 fn connect_ctl() -> Result<UnixStream, String> {
     let path = ctl_socket_path();
-    UnixStream::connect(&path).map_err(|error| {
+    let stream = UnixStream::connect(&path).map_err(|error| {
         format!(
             "Cannot connect to OpenLess control socket ({}): {error}. Start OpenLess (or `openless ctl daemon start` / `openless --headless`) first.",
             path.display()
         )
-    })
+    })?;
+    transport::same_user(&stream).map_err(|_| "Control socket peer is not the current user".to_string())?;
+    Ok(stream)
 }
 
 fn send_ctl(request: Value) -> Result<Value, String> {
     let mut stream = connect_ctl()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|error| error.to_string())?;
+    let budget = if request["cmd"] == "ping" || request["cmd"] == "status" { Duration::from_secs(3) } else { Duration::from_secs(120) };
     write_json_line(&mut stream, &request).map_err(|error| error.to_string())?;
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).map_err(|error| error.to_string())?;
+    let line = transport::read_response(&mut stream, budget).map_err(|error| error.to_string())?;
     if line.trim().is_empty() {
         return Err("Empty response from OpenLess backend".into());
     }
@@ -522,7 +533,7 @@ fn wait_for_terminal_finish() -> bool {
         let mut original = unsafe { std::mem::zeroed::<libc::termios>() };
         if unsafe { libc::tcgetattr(fd, &mut original) } == 0 {
             let mut raw = original;
-            raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+            raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
             raw.c_cc[libc::VMIN] = 1;
             raw.c_cc[libc::VTIME] = 0;
             if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } == 0 {
@@ -530,7 +541,7 @@ fn wait_for_terminal_finish() -> bool {
                 let mut byte = [0u8; 1];
                 loop {
                     match tty.read(&mut byte) {
-                        Ok(0) => return true,
+                        Ok(0) => return false,
                         Ok(_) => match byte[0] {
                             b'\r' | b'\n' | b' ' => return true,
                             0x1b | 0x03 | 0x04 | b'q' | b'Q' => return false,
@@ -543,8 +554,10 @@ fn wait_for_terminal_finish() -> bool {
         }
     }
     let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
-    true
+    match std::io::stdin().lock().take(256).read_line(&mut line) {
+        Ok(n) if n > 0 && line.ends_with('\n') => !matches!(line.trim(), "q" | "Q" | "cancel"),
+        _ => false,
+    }
 }
 
 pub fn init_snippet(shell: &str, key: Option<&str>) -> Result<String, String> {
@@ -712,10 +725,10 @@ fn print_human_status(reply: &Value) {
     let keyring = reply["keyring"].as_str().unwrap_or("Unknown");
     let sock = reply["socket"].as_str().unwrap_or("");
     let adapters = &reply["adapters"];
-    let clip: Vec<&str> = adapters["clipboardFallback"]
+    let clip: Vec<&str> = adapters["clipboardBackendStatus"]
         .as_array()
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .map(|arr| arr.iter().filter(|item| item["toolPresent"] == true).filter_map(|item| item["backend"].as_str()).collect())
+        .unwrap_or_else(|| vec!["unknown: older backend"]);
     println!("OpenLess {version} ({session})");
     println!("  Dictation : {phase}");
     println!("  Style     : {style}");
@@ -723,7 +736,7 @@ fn print_human_status(reply: &Value) {
     println!("  Keyring   : {keyring}");
     println!("  Socket    : {sock}");
     println!(
-        "  Adapters  : fcitx5={} portal={} x11={} atspi={} clipboard=[{}]",
+        "  Adapters  : fcitx5={} portal={} x11={} atspi={} clipboardTools=[{}] (presence only)",
         adapters["fcitx5"].as_bool().unwrap_or(false),
         adapters["globalShortcutsPortal"].as_bool().unwrap_or(false),
         adapters["x11Hotkeys"].as_bool().unwrap_or(false),
@@ -735,12 +748,14 @@ fn print_human_status(reply: &Value) {
 pub fn run_cli(args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("help");
     match sub {
+        "tui" => tty_ui::run(&args[1..]),
         "help" | "--help" | "-h" => {
             println!(
                 "OpenLess CLI control (terminal / headless / WM shortcuts)\n\
                  Usage:\n\
                  \x20 openless ctl daemon <start|stop|status>  Manage background headless daemon\n\
                  \x20 openless ctl status [--json]             Show backend, keyring and adapter status\n\
+                 \x20 openless ctl tui                         Low-memory interactive terminal dashboard\n\
                  \x20 openless ctl dictate [options]           Record & print text to stdout\n\
                  \x20     --raw | --translate | --note | --copy | --json | --auto-start\n\
                  \x20 openless ctl toggle|start|stop|cancel    Trigger desktop/headless dictation\n\

@@ -20,15 +20,49 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortalPickerMode<'a> {
-    Directory { title: &'a str },
-    OpenFile { title: &'a str, filter_label: &'a str, glob: &'a str },
-    SaveFile { title: &'a str, current_name: &'a str, filter_label: &'a str, glob: &'a str },
+    Directory {
+        title: &'a str,
+    },
+    OpenFile {
+        title: &'a str,
+        filter_label: &'a str,
+        glob: &'a str,
+    },
+    SaveFile {
+        title: &'a str,
+        current_name: &'a str,
+        filter_label: &'a str,
+        glob: &'a str,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortalPickerError {
     Unavailable(String),
     Failed(String),
+}
+
+fn method_error(error: dbus::Error) -> PortalPickerError {
+    // Only absent/unsupported APIs permit another dialog backend. Denial,
+    // timeout or an ambiguous failure may already have opened a portal request.
+    let absent = matches!(
+        error.name(),
+        Some(
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                | "org.freedesktop.DBus.Error.UnknownMethod"
+                | "org.freedesktop.DBus.Error.UnknownInterface"
+                | "org.freedesktop.DBus.Error.UnknownObject"
+                | "org.freedesktop.DBus.Error.NotSupported"
+                | "org.freedesktop.portal.Error.NotSupported"
+        )
+    );
+    let message = format!("Desktop file chooser: {error}");
+    if absent {
+        PortalPickerError::Unavailable(message)
+    } else {
+        PortalPickerError::Failed(message)
+    }
 }
 
 fn token() -> String {
@@ -45,12 +79,14 @@ fn filter_option(label: &str, glob: &str) -> Variant<Box<dyn RefArg>> {
 /// Invokes `org.freedesktop.portal.FileChooser` and waits for the user's choice.
 /// Returns `Ok(None)` when the user cancels the dialog.
 pub fn pick_via_portal(mode: PortalPickerMode<'_>) -> Result<Option<PathBuf>, PortalPickerError> {
-    let connection = SyncConnection::new_session()
-        .map_err(|error| PortalPickerError::Unavailable(format!("session bus unavailable: {error}")))?;
-    let dbus_proxy = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
+    let connection = SyncConnection::new_session().map_err(|error| {
+        PortalPickerError::Unavailable(format!("session bus unavailable: {error}"))
+    })?;
+    let dbus_proxy =
+        connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
     let (owner,): (String,) = dbus_proxy
         .method_call("org.freedesktop.DBus", "GetNameOwner", (DEST,))
-        .map_err(|error| PortalPickerError::Unavailable(format!("desktop portal not running: {error}")))?;
+        .map_err(method_error)?;
 
     let handle = token();
     let sender = connection
@@ -69,7 +105,7 @@ pub fn pick_via_portal(mode: PortalPickerMode<'_>) -> Result<Option<PathBuf>, Po
             *slot.lock().unwrap() = Some(value);
             true
         })
-        .map_err(|error| PortalPickerError::Unavailable(format!("portal match failed: {error}")))?;
+        .map_err(method_error)?;
 
     let portal = connection.with_proxy(owner.as_str(), PATH, TIMEOUT);
     let mut options: PropMap = PropMap::new();
@@ -81,21 +117,31 @@ pub fn pick_via_portal(mode: PortalPickerMode<'_>) -> Result<Option<PathBuf>, Po
             options.insert("directory".into(), Variant(Box::new(true)));
             portal.method_call(API, "OpenFile", ("", title, options))
         }
-        PortalPickerMode::OpenFile { title, filter_label, glob } => {
+        PortalPickerMode::OpenFile {
+            title,
+            filter_label,
+            glob,
+        } => {
             options.insert("filters".into(), filter_option(filter_label, glob));
             portal.method_call(API, "OpenFile", ("", title, options))
         }
-        PortalPickerMode::SaveFile { title, current_name, filter_label, glob } => {
-            options.insert("current_name".into(), Variant(Box::new(current_name.to_string())));
+        PortalPickerMode::SaveFile {
+            title,
+            current_name,
+            filter_label,
+            glob,
+        } => {
+            options.insert(
+                "current_name".into(),
+                Variant(Box::new(current_name.to_string())),
+            );
             options.insert("filters".into(), filter_option(filter_label, glob));
             portal.method_call(API, "SaveFile", ("", title, options))
         }
     };
 
     let outcome = (|| -> Result<Option<PathBuf>, PortalPickerError> {
-        let (path,) = call_result.map_err(|error| {
-            PortalPickerError::Unavailable(format!("FileChooser unavailable: {error}"))
-        })?;
+        let (path,) = call_result.map_err(method_error)?;
         if path.to_string() != expected {
             return Err(PortalPickerError::Failed(
                 "Portal returned unexpected request handle".into(),
@@ -110,7 +156,9 @@ pub fn pick_via_portal(mode: PortalPickerMode<'_>) -> Result<Option<PathBuf>, Po
                             PortalPickerError::Failed("Portal returned no selected URI".into())
                         })?;
                         let decoded = decode_file_uri(&uri).ok_or_else(|| {
-                            PortalPickerError::Failed("Portal returned an unsupported non-local URI".into())
+                            PortalPickerError::Failed(
+                                "Portal returned an unsupported non-local URI".into(),
+                            )
                         })?;
                         Ok(Some(decoded))
                     }
@@ -130,7 +178,9 @@ pub fn pick_via_portal(mode: PortalPickerMode<'_>) -> Result<Option<PathBuf>, Po
                     message.set_no_reply(true);
                     let _ = connection.send(message);
                 }
-                return Ok(None);
+                return Err(PortalPickerError::Failed(
+                    "Portal file chooser timed out; request was closed".into(),
+                ));
             }
             connection
                 .process(Duration::from_millis(250))
@@ -172,7 +222,10 @@ pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
             let hi = (bytes[i + 1] as char).to_digit(16)?;
             let lo = (bytes[i + 2] as char).to_digit(16)?;
             decoded.push(((hi << 4) | lo) as u8);
@@ -193,6 +246,34 @@ pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_missing_portal_apis_allow_dialog_fallback() {
+        for name in [
+            "org.freedesktop.DBus.Error.UnknownMethod",
+            "org.freedesktop.DBus.Error.NameHasNoOwner",
+        ] {
+            assert!(matches!(
+                method_error(dbus::Error::new_custom(name, "test")),
+                PortalPickerError::Unavailable(_)
+            ));
+        }
+        for name in [
+            "org.freedesktop.DBus.Error.AccessDenied",
+            "org.freedesktop.portal.Error.NotAllowed",
+            "org.freedesktop.DBus.Error.NoReply",
+            "org.freedesktop.DBus.Error.TimedOut",
+            "org.freedesktop.portal.Error.Failed",
+            "org.freedesktop.portal.Error.NotFound",
+        ] {
+            assert!(matches!(
+                method_error(dbus::Error::new_custom(name, "test")),
+                PortalPickerError::Failed(_)
+            ));
+        }
+        assert!(decode_file_uri("file:///bad%").is_none());
+        assert!(decode_file_uri("file:///bad%2").is_none());
+    }
 
     #[test]
     fn decodes_local_utf8_and_spaced_file_uris_and_rejects_remote_uris() {

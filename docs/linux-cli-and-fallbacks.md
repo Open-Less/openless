@@ -48,6 +48,93 @@ openless ctl status --json      # Machine-readable JSON status
 openless ctl daemon stop        # Stop cleanly (alias: openless ctl quit)
 ```
 
+### Low-memory interactive TTY dashboard
+
+```sh
+openless ctl tui
+```
+
+Connects to an already-running backend (`openless --headless` is sufficient),
+without starting another recorder, GUI, model runtime, or background polling loop.
+Type a letter and press Enter: `r` records, `h` shows the ten most recent history
+entries, `s` refreshes status, `p` selects a style, `m` selects a microphone, and
+`q` exits **only the client**, leaving the backend running. Lists display at most
+32 entries and recording-result previews at most 4096 characters; full results
+remain in backend history. This bounds the client view, not the backend history
+store's total memory. Ask/chat is not part of this first dashboard.
+
+Recording uses a session owned by this client, with direct application insertion
+disabled. Enter/Space finishes, Esc/Ctrl+C/q cancels; cancellation and terminal EOF
+never commit a recording. Terminal control characters in displayed backend text
+are filtered. There is no automatic permission request or daemon startup just
+from opening this dashboard. Scripted callers should use the existing CLI/JSON
+commands instead of `tui`.
+
+### Local control transport safeguards
+
+The control socket parent must be a non-symlink directory owned by the current
+user with private permissions (normally `$XDG_RUNTIME_DIR`, mode `0700`). A new
+fallback directory is created private; an existing public directory is rejected
+rather than silently changing administrator/user-selected permissions. If an
+older headless installation created `/tmp/openless-<uid>` as `0755`, inspect its
+ownership and change it to `0700` explicitly before using the new control socket.
+The same private-parent requirement applies to `OPENLESS_CTL_SOCKET` overrides.
+
+The socket uses mode `0600`, a held per-path lock and kernel peer-UID checks.
+Startup refuses active sockets, symlinks and regular files; only an owned,
+connection-refused stale socket can be replaced. Stale checks are nonblocking,
+and cleanup only removes the socket inode created by that listener. The lock
+file is intentionally retained to avoid unlink/recreate lock races.
+
+Requests require newline-terminated UTF-8, are limited to 64 KiB with a ten-second
+whole-request deadline, and at most 32 clients are served concurrently. Normal
+CLI replies are capped at 4 MiB; status/ping replies have a three-second deadline.
+Existing Ask streaming has its separate transport path and is not covered by
+that single-reply cap. This is local same-user IPC, not a remote API.
+
+### Bounded compositor metadata probes
+
+Optional `hyprctl activewindow -j` and `swaymsg -r -t get_tree` probes have a
+250 ms budget per command and a 1 MiB stdout cap. Missing tools, nonzero exits,
+invalid UTF-8, excessive output and timeouts leave identity unavailable so the
+existing fallback path can proceed. Timed-out probe process groups are killed
+and the direct child is reaped; no desktop or IME process is restarted.
+These limits do not claim to bound all other adapters (for example X11 calls).
+Raw compositor output, including unrelated tree metadata, is never logged.
+
+### Shared desktop adapter reliability (independent of GUI toolkit)
+
+The same Rust adapters are used by the current graphical host, CLI and future
+iced integration; these changes do not require maintaining Qt/GTK UI code.
+
+- Clipboard helper writes and PRIMARY reads have a two-second budget per tool
+  and a 4 MiB text/output cap. A stalled writer is terminated and reaped instead
+  of blocking the application indefinitely. Missing/failed tools can fall back;
+  a timeout after delivery has started returns `OutcomeUnknown` and does **not**
+  blindly try another clipboard API. Successful clipboard-owner daemons remain
+  alive normally. Definite empty Wayland PRIMARY does not fall through to a
+  potentially stale X11 PRIMARY selection.
+- `clipboardFallback` in control status remains the ordered **candidate** list
+  for compatibility. New `adapters.clipboardBackendStatus` entries report
+  `backend` and `toolPresent`; executable/service presence is not proof of
+  permission, a working compositor connection, or successful clipboard delivery.
+  Human CLI status labels this `clipboardTools` rather than claiming readiness.
+  Missing optional `xclip`/`xsel` is reported honestly; nothing is auto-installed.
+- HTTP invoke command `get_linux_runtime_status` returns the same runtime status
+  as `openless ctl status --json`. It grants no permissions, reads no document
+  text and contains no credential values. It is available for new native UI
+  integration without modifying the old graphical frontends.
+- Fcitx hotkey signals must originate from the owner of `org.fcitx.Fcitx5` at
+  `/openless`. A private-bus regression verifies that other senders, wrong paths
+  and former owners are ignored. Owner replacement releases the held generation
+  and assigns the next press a fresh ID; it does not invent a new toggle press or
+  restart/switch the user's IME. This does not claim that every desktop adapter
+  can automatically reauthorize or reapply all settings after a service outage.
+- FileChooser Portal errors are classified: absent/unsupported API may fall
+  back to `kdialog`/`zenity`; access denial, ambiguous method timeout and request
+  failure do not open a second dialog. Explicit cancellation remains distinct
+  from a timed-out request, which is closed and reported as failure.
+
 ### Dictation & Terminal Q&A
 ```sh
 openless ctl dictate                      # Press Enter/Space to finish, Esc/Ctrl+C to cancel; prints text to stdout

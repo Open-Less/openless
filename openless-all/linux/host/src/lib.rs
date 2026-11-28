@@ -37,7 +37,7 @@ mod x11_hotkeys;
 pub use active_window::{detect_active_input_app, detect_active_program};
 #[cfg(target_os = "linux")]
 pub use clipboard_fallback::{
-    clipboard_candidates, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,
+    clipboard_candidates, clipboard_tool_present, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,
 };
 #[cfg(target_os = "linux")]
 pub use portal_picker::{decode_file_uri, pick_via_portal, PortalPickerError, PortalPickerMode};
