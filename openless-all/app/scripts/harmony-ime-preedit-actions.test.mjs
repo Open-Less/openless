@@ -260,13 +260,16 @@ for (const action of ['clearPreedit', 'commitRawPreedit']) {
     assert.ok(h.writes.length <= 1, 'double click cannot duplicate commit');
   }
 }
-{
+for (const [action, operation] of [
+  ['commitRawPreedit', 'external'],
+  ['clearPreedit', 'clear'],
+]) {
   const h = host(),
     gate = deferred();
   h.before(async (op) => {
-    if (op === 'external') await gate.promise;
+    if (op === operation) await gate.promise;
   });
-  h.session.commitRawPreedit('ni hao');
+  h.session[action]('ni hao');
   await pumpUntil(() => h.calls.length > 0);
   h.replaceOwner();
   h.state.setOrCreate('preedit', 'replacement editor');
