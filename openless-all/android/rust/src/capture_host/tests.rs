@@ -146,3 +146,51 @@ fn permission_regrant_does_not_revive_old_action() {
         json!(false)
     );
 }
+
+fn bound_operation() -> (Arc<CaptureHost>, Value) {
+    let h = host();
+    let request = setup(&h, "OVERLAY");
+    let mut lease = claim(&h, &request);
+    h.control(&op(lease.clone(), "promoted")).unwrap();
+    let id = AdmissionId::from_raw(request["admissionId"].as_u64().unwrap()).unwrap();
+    let sid = SessionId::new();
+    {
+        let mut state = h.lock().unwrap();
+        h.registry.bind(id, sid, Instant::now()).unwrap();
+        state.entries.get_mut(&id).unwrap().session = Some(sid);
+    }
+    lease["sessionId"] = json!(sid);
+    (h, lease)
+}
+#[test]
+fn queued_worker_effect_requires_current_owner_even_with_matching_session() {
+    let (h, args) = bound_operation();
+    assert!(h.owned_session(&args).is_ok());
+    h.control(&json!({"op":"set_owner","origin":"OVERLAY","ownerGeneration":1,"targetEpoch":0,"active":false,"visibleResumed":false,"windowAttached":false})).unwrap();
+    assert!(h.owned_session(&args).is_err());
+}
+#[test]
+fn queued_worker_effect_requires_same_permission_epoch() {
+    let (h, args) = bound_operation();
+    h.control(&json!({"op":"set_permission","epoch":2,"granted":false}))
+        .unwrap();
+    h.control(&json!({"op":"set_permission","epoch":3,"granted":true}))
+        .unwrap();
+    assert!(h.owned_session(&args).is_err());
+}
+#[test]
+fn worker_effect_cannot_retarget_a_new_overlay_root() {
+    let (h, args) = bound_operation();
+    h.control(&json!({"op":"set_owner","origin":"OVERLAY","ownerGeneration":1,"targetEpoch":1,"active":true,"visibleResumed":false,"windowAttached":true})).unwrap();
+    assert!(h.owned_session(&args).is_err());
+}
+
+#[test]
+fn queued_worker_effect_is_fenced_before_async_admission_cancel_runs() {
+    let (h, args) = bound_operation();
+    assert!(h.owned_session(&args).is_ok());
+    // This fixture has no backend, so enqueue fails after the identity fence;
+    // queued data effects must still be rejected rather than racing the cancel.
+    let _ = h.control(&op(args.clone(), "cancel_admission"));
+    assert!(h.owned_session(&args).is_err());
+}

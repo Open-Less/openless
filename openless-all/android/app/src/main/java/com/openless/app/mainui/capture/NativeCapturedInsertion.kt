@@ -3,6 +3,7 @@ package com.openless.app.mainui.capture
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
 import android.os.Bundle
 import android.os.Looper
 import android.os.ResultReceiver
@@ -43,6 +44,7 @@ class NativeCapturedInsertionReceiver:BroadcastReceiver() {
         if(intent==null)return
         val reply=intent.getParcelableExtra("reply") as? ResultReceiver ?:return
         val result=try {
+            OpenLessAccessibilityService.capturedInsertionCleanup = ::serviceEnded
             val current=OpenLessAccessibilityService.instance
             if(current !== service.get()) {targets.clear();service=java.lang.ref.WeakReference(current)}
             when(intent.getStringExtra("op")) {
@@ -56,9 +58,15 @@ class NativeCapturedInsertionReceiver:BroadcastReceiver() {
     }
     companion object {
         private var service=java.lang.ref.WeakReference<OpenLessAccessibilityService>(null)
+        private val main = Handler(Looper.getMainLooper())
+        private fun serviceEnded(ended:OpenLessAccessibilityService) {
+            if(service.get() === ended) {targets.clear();service.clear()}
+        }
         private val targets=CapturedInsertionTargets(
             capture={OpenLessAccessibilityService.captureInsertionTargetFromCommand().orEmpty()},
             replace={generation,text->OpenLessAccessibilityService.replaceCapturedSelectionFromCommand(generation,text).reason.lowercase(java.util.Locale.ROOT)},
+            release={generation->service.get()?.releaseCapturedInsertionTarget(generation)},
+            schedule={delay,task->val work=Runnable{task()};check(main.postDelayed(work,delay));AutoCloseable{main.removeCallbacks(work)}},
         )
     }
 }
@@ -69,8 +77,10 @@ internal class CapturedInsertionTargets(
     private val capture:()->String,
     private val replace:(Long,String)->String,
     private val now:()->Long=SystemClock::elapsedRealtime,
+    private val release:(Long)->Unit={},
+    private val schedule:((Long,()->Unit)->AutoCloseable)?=null,
 ) {
-    private data class Target(val generation:Long,val start:Int,val end:Int,val source:String,val expires:Long)
+    private data class Target(val generation:Long,val start:Int,val end:Int,val source:String,val expires:Long,var timer:AutoCloseable?=null)
     private val targets=LinkedHashMap<String,Target>()
     @Synchronized fun capture():String {
         prune()
@@ -78,27 +88,45 @@ internal class CapturedInsertionTargets(
         val parts=capture.invoke().split('|',limit=6)
         if(parts.size!=6)return "unavailable"
         val generation=parts[0].toLongOrNull()?.takeIf{it>0}?:return "unavailable"
-        if(parts[1].isBlank() || parts[2].toIntOrNull()?.let{it>=0}!=true)return "unavailable"
-        val a=parts[3].toIntOrNull()?:return "unavailable";val b=parts[4].toIntOrNull()?:return "unavailable"
+        // A valid generation may already own sourceText/node in the service;
+        // malformed metadata must release those references too.
+        fun reject():String {release(generation);return "unavailable"}
+        if(parts[1].isBlank() || parts[2].toIntOrNull()?.let{it>=0}!=true)return reject()
+        val a=parts[3].toIntOrNull()?:return reject();val b=parts[4].toIntOrNull()?:return reject()
         val source=parts[5];val start=minOf(a,b);val end=maxOf(a,b)
-        if(source.length>131072 || start<0 || end>source.length || !boundary(source,start) || !boundary(source,end))return "unavailable"
+        if(source.length>131072 || start<0 || end>source.length || !boundary(source,start) || !boundary(source,end))return reject()
         val token=UUID.randomUUID().toString()
-        targets[token]=Target(generation,start,end,source,now()+300000)
+        val target=Target(generation,start,end,source,now()+300000)
+        targets[token]=target
+        try {target.timer=schedule?.invoke(300000){expire(token)}}
+        catch(_:RuntimeException){remove(token);return "unavailable"}
         return token
     }
     @Synchronized fun finish(token:String,text:String):String {
         // Consume before any effect; rejected writes/timeouts must never cause a
-        // second submission. Service performs final node/package/window/focus/
-        // value/selection/generation checks immediately before ACTION_SET_TEXT.
+        // second submission. Delay underlying release until final verification.
         val target=targets.remove(token)?:return "target_changed"
-        if(now()>target.expires || text.isEmpty() || text.length>131072)return "target_changed"
-        val replacement=if(target.start==target.end) {
-            target.source.substring(0,target.start)+text+target.source.substring(target.end)
-        } else text
-        return replace(target.generation,replacement)
+        try {
+            target.timer?.close();target.timer=null
+            if(now()>=target.expires || text.isEmpty() || text.length>131072)return "target_changed"
+            val replacement=if(target.start==target.end) {
+                target.source.substring(0,target.start)+text+target.source.substring(target.end)
+            } else text
+            return replace(target.generation,replacement)
+        } finally {release(target.generation)}
     }
-    @Synchronized fun abort(token:String) {targets.remove(token)}
-    @Synchronized fun clear() {targets.clear()}
-    private fun prune() {val t=now();targets.entries.removeAll{it.value.expires<t}}
+    @Synchronized fun abort(token:String) {remove(token)}
+    @Synchronized fun clear() {targets.keys.toList().forEach{remove(it)}}
+    @Synchronized private fun expire(token:String) {
+        val target=targets[token]?:return
+        val remaining=target.expires-now()
+        if(remaining<=0)remove(token)
+        else target.timer=schedule?.invoke(remaining){expire(token)}
+    }
+    private fun remove(token:String) {
+        val target=targets.remove(token)?:return
+        try {target.timer?.close()} finally {target.timer=null;release(target.generation)}
+    }
+    private fun prune() {val t=now();targets.filterValues{it.expires<=t}.keys.toList().forEach{remove(it)}}
     private fun boundary(s:String,at:Int)=at==0 || at==s.length || !(s[at-1].isHighSurrogate() && s[at].isLowSurrogate())
 }

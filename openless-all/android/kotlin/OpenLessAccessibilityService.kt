@@ -232,6 +232,7 @@ class OpenLessAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance?.takeIf { it !== this }?.releaseNativeInsertionLifecycle()
         instance = this
         vocabularyEpoch++
         refreshVocabularyCard()
@@ -264,11 +265,13 @@ class OpenLessAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        releaseNativeInsertionLifecycle()
         invalidateVocabularyLifecycle()
         invalidateSelectionTarget()
     }
 
     override fun onDestroy() {
+        releaseNativeInsertionLifecycle()
         invalidateVocabularyLifecycle()
         mainHandler.removeCallbacks(keyboardRefreshRunnable)
         invalidateEditableCache()
@@ -277,6 +280,21 @@ class OpenLessAccessibilityService : AccessibilityService() {
             instance = null
         }
         super.onDestroy()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        releaseNativeInsertionLifecycle()
+        if (capturedInsertionStrict) invalidateSelectionTarget()
+        return super.onUnbind(intent)
+    }
+
+    private fun releaseNativeInsertionLifecycle() {
+        runCatching { capturedInsertionCleanup?.invoke(this) }
+    }
+
+    /** No edit action: discard only this service instance's matching native capture. */
+    internal fun releaseCapturedInsertionTarget(generation: Long) {
+        if (capturedInsertionStrict && generation > 0L && selectionGeneration == generation) invalidateSelectionTarget()
     }
 
     private fun scheduleKeyboardOverlayRefresh() {
@@ -765,6 +783,10 @@ class OpenLessAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        // Native-only optional cleanup seam; shared/legacy builds retain null
+        // without depending on native UI classes or exposing target plaintext.
+        @Volatile internal var capturedInsertionCleanup: ((OpenLessAccessibilityService) -> Unit)? = null
+
         internal fun sendVocabularyCommand(operation: String, generation: Long = 0L) {
             val context = OpenLessAppContext.context ?: return
             val intent = Intent(context, OpenLessAccessibilityCommandReceiver::class.java).apply {

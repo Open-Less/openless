@@ -301,6 +301,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             .block_on(host.capture.finish(&args))
             .map_err(|e| e.to_string())?,
         "capture_cloud" => host.capture.cloud(&args).map_err(|e| e.to_string())?,
+        "capture_previous_style" => {
+            let _guard = host
+                .preferences_command_gate
+                .lock()
+                .map_err(|_| "preferences command lock poisoned")?;
+            host.capture
+                .previous_style(&args)
+                .map_err(|e| e.to_string())?
+        }
         "capture_start" => {
             let raw = args["admissionId"]
                 .as_u64()

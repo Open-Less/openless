@@ -366,14 +366,16 @@ impl CaptureHost {
             "cancel_admission" => {
                 let id = AdmissionId::from_raw(number(args, "admissionId", true)?)?;
                 let sid = {
-                    let s = self.lock()?;
+                    let mut s = self.lock()?;
                     let e = s
                         .entries
-                        .get(&id)
+                        .get_mut(&id)
                         .ok_or_else(|| denied("unknown capture cancellation"))?;
                     if !Self::matches(id, e, args, false) {
                         return Err(denied("capture cancellation identity mismatch"));
                     }
+                    e.cancel_requested = true;
+                    e.end_requested = true;
                     e.session
                 };
                 if let Some(sid) = sid {
@@ -489,6 +491,20 @@ impl CaptureHost {
         if !Self::matches(id, e, args, true) || e.session != Some(sid) {
             return Err(denied("capture operation identity mismatch"));
         }
+        let owner = s
+            .owners
+            .get(&e.action.origin)
+            .ok_or_else(|| denied("capture owner unavailable"))?;
+        if !owner.active
+            || owner.owner_generation != e.action.owner_generation
+            || owner.target_epoch != e.action.target_epoch
+            || !s.permission
+            || s.permission_epoch != e.action.permission_epoch
+            || e.cancel_requested
+            || (e.action.origin == CaptureOrigin::Overlay && !owner.window_attached)
+        {
+            return Err(denied("capture producer operation was revoked"));
+        }
         Ok(sid)
     }
     pub async fn finish(&self, args: &Value) -> Result<Value, BackendError> {
@@ -513,6 +529,12 @@ impl CaptureHost {
             .await?;
         serde_json::to_value(result).map_err(|_| invalid("cannot encode capture result"))
     }
+    pub fn previous_style(&self, args: &Value) -> Result<Value, BackendError> {
+        self.owned_session(args)?;
+        serde_json::to_value(self.backend()?.activate_previous_style_pack()?)
+            .map_err(|_| invalid("cannot encode style result"))
+    }
+
     pub fn cloud(&self, args: &Value) -> Result<Value, BackendError> {
         let sid = self.owned_session(args)?;
         self.backend()?

@@ -66,4 +66,61 @@ class NativeCapturedInsertionTest {
         var text="";val targets=CapturedInsertionTargets({"1|app|1|2|2|\uD83D\uDE00end"},{_,t->text=t;"success"},{0})
         assertEquals("success",targets.finish(targets.capture(),"voice"));assertEquals("\uD83D\uDE00voiceend",text)
     }
+    private class Clock {
+        data class Job(val at:Long,val action:()->Unit,var cancelled:Boolean=false)
+        var now=0L
+        val jobs=mutableListOf<Job>()
+        fun schedule(delay:Long,action:()->Unit):AutoCloseable {
+            val job=Job(now+delay,action);jobs+=job
+            return AutoCloseable{job.cancelled=true}
+        }
+        fun advance(time:Long) {
+            now=time
+            jobs.filter{!it.cancelled && it.at<=now}.toList().forEach{it.cancelled=true;it.action()}
+        }
+    }
+    @Test fun idleDeadlineActivelyDropsTableAndUnderlyingSourceWithoutAnotherCapture(){
+        val clock=Clock();var retainedSource:String?="private field";var writes=0
+        val targets=CapturedInsertionTargets({"7|app|1|0|0|${retainedSource}"},{_,_->writes++;"success"},
+            {clock.now},{generation->assertEquals(7L,generation);retainedSource=null},clock::schedule)
+        val token=targets.capture();clock.advance(299999);assertNotNull(retainedSource)
+        clock.advance(300000);assertNull(retainedSource)
+        assertEquals("target_changed",targets.finish(token,"text"));assertEquals(0,writes)
+    }
+    @Test fun oldAbortAndLateTimerCannotReleaseNewGeneration(){
+        val clock=Clock();var generation=1L;var released=mutableListOf<Long>();var active=1L
+        val targets=CapturedInsertionTargets({"$generation|app|1|0|0|field"},{_,_->"success"},
+            {clock.now},{g->released+=g;if(g==active)active=0},clock::schedule)
+        val old=targets.capture();val late=clock.jobs.single().action
+        generation=2;active=2;val fresh=targets.capture()
+        targets.abort(old);assertEquals(2L,active)
+        late();assertEquals(2L,active);assertEquals(listOf(1L),released)
+        assertEquals("success",targets.finish(fresh,"new"));assertEquals(0L,active);assertEquals(listOf(1L,2L),released)
+    }
+    @Test fun clearFromServiceLifecycleCancelsEveryTimerAndReleasesTargetsWithoutEdits(){
+        val clock=Clock();var generation=0L;val released=mutableListOf<Long>();var writes=0
+        val targets=CapturedInsertionTargets({"${++generation}|app|1|0|0|field"},{_,_->writes++;"success"},
+            {clock.now},{released+=it},clock::schedule)
+        val first=targets.capture();val second=targets.capture();targets.clear()
+        assertEquals(listOf(1L,2L),released);assertTrue(clock.jobs.all{it.cancelled})
+        clock.advance(300000);assertEquals(2,released.size)
+        assertEquals("target_changed",targets.finish(first,"x"));assertEquals("target_changed",targets.finish(second,"x"));assertEquals(0,writes)
+    }
+    @Test fun abortedAndRejectedFinishReleaseUnderlyingTargetExactlyOnce(){
+        val clock=Clock();val released=mutableListOf<Long>()
+        val targets=CapturedInsertionTargets({"5|app|1|0|0|field"},{_,_->"target_changed"},
+            {clock.now},{released+=it},clock::schedule)
+        val aborted=targets.capture();targets.abort(aborted);targets.abort(aborted)
+        assertEquals(listOf(5L),released)
+        val rejected=targets.capture();assertEquals("target_changed",targets.finish(rejected,"x"))
+        assertEquals("target_changed",targets.finish(rejected,"x"));clock.advance(300000)
+        assertEquals(listOf(5L,5L),released)
+    }
+    @Test fun malformedCapturedFingerprintReleasesItsKnownStrictGeneration(){
+        val released=mutableListOf<Long>()
+        val targets=CapturedInsertionTargets({"8|app|1|99|99|short"},{_,_->fail("no edit");"success"},
+            {0},{released+=it})
+        assertEquals("unavailable",targets.capture());assertEquals(listOf(8L),released)
+    }
+
 }

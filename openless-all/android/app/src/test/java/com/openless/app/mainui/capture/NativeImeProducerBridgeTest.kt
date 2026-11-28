@@ -41,6 +41,7 @@ class NativeImeProducerBridgeTest {
                 "capture_start" -> { beforeStartReply?.invoke(); JSONObject.quote(startReply) }
                 "capture_finish" -> finishReply.toString()
                 "capture_cloud" -> "null"
+                "capture_previous_style" -> "null"
                 else -> error("Unexpected IME business command: $command")
             }
         }
@@ -100,7 +101,7 @@ class NativeImeProducerBridgeTest {
                 .put("targetEpoch", r.targetEpoch).put("permissionEpoch", r.permissionEpoch)
         }
     }
-    private inner class Fixture {
+    private inner class Fixture(producerSource:CaptureProducerSource=CaptureProducerSource.IME) {
         val ui = Ui(); val control = Control(); val capture = NativeCaptureGateway(control)
         var permission = true
         val promotions = mutableListOf<CapturePromotionRequest>()
@@ -108,7 +109,7 @@ class NativeImeProducerBridgeTest {
         val frames = mutableListOf<List<Any?>>()
         val bridge = NativeImeProducerBridge(RuntimeEnvironment.getApplication() as Application, ui, capture,
             permission = { permission }, promote = { promotions += it; CapturePromotionLauncher.Result.Scheduled },
-            imeEvent = { events += JSONObject(it) }, frame = { a, b, c, d -> frames += listOf(a, b, c, d) })
+            imeEvent = { events += JSONObject(it) }, frame = { a, b, c, d -> frames += listOf(a, b, c, d) }, source=producerSource)
         fun attach(candidate: CaptureProducerOwner = owner, active: Boolean = true, attached: Boolean = true, sensitive: Boolean = false) {
             bridge.updateOwner(candidate, active, attached, sensitive)
         }
@@ -253,4 +254,20 @@ class NativeImeProducerBridgeTest {
         assertTrue(f.ui.calls[cloudAt].second.getBoolean("cloud"))
         f.close()
     }
+    @Test fun overlayStyleGestureIsScopedAuxiliaryAndDoesNotFinalizeCapture() {
+        val f=Fixture(CaptureProducerSource.OVERLAY)
+        val overlay=owner.copy(source=CaptureProducerSource.OVERLAY)
+        f.attach(candidate=overlay)
+        val observation=f.bridge.observe(overlay){f.events+=JSONObject(it)}
+        assertTrue(f.command("start",candidate=overlay).getBoolean("ok"));f.promote();f.ui.pump();f.bound()
+        assertTrue(f.command("style",candidate=overlay,session=sid).getBoolean("ok"));f.ui.pump()
+        assertEquals(1,f.ui.count("capture_previous_style"));assertEquals(0,f.ui.count("capture_finish"))
+        val args=f.ui.calls.last{it.first=="capture_previous_style"}.second
+        assertEquals("OVERLAY",args.getString("origin"));assertEquals(sid,args.getString("sessionId"))
+        assertFalse(f.command("voice_edit",candidate=overlay,session=sid).getBoolean("ok"))
+        assertTrue(f.events.none{it.optString("kind")=="error"})
+        assertTrue(f.command("cancel",candidate=overlay,session=sid).getBoolean("ok"))
+        observation.close();f.bridge.revokeOwner(overlay);f.capture.close()
+    }
+
 }

@@ -76,6 +76,14 @@ class NativeImeProducerBridge(
                     if(!p.stopRequested){p.stopRequested=true
                         if(p.sid==null || p.cloudBusy)p.pendingStop=args else finish(p,args)}}
                 "cloud"->{val p=owned(owner,id,args);cloud(p,args.getBoolean("cloud"))}
+                "style"->{
+                    check(source==CaptureProducerSource.OVERLAY){"Unsupported producer style gesture"}
+                    val p=owned(owner,id,args);check(p.sid!=null&&!p.stopRequested&&!p.cancelled){"Recording style target unavailable"}
+                    ui.invoke(scope,"capture_previous_style",leaseArgs(p),{it}) {result->
+                        // An auxiliary effect must never retire the owned mic request.
+                        if(result.isFailure && !p.terminal && !p.cancelled)emit(p,JSONObject().put("kind","notice").put("requestId",p.id).put("sessionId",p.sid).put("error","StyleChangeFailed").put("terminal",false))
+                    }
+                }
                 else->error("Unsupported IME action")
             }
             JSONObject().put("ok",true).put("queued",true).toString()

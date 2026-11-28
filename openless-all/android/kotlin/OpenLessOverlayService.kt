@@ -121,6 +121,14 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var nativeMirrorSession: String? = null
     private var nativeAlive = false
 
+    /** Captured by every native root listener. Never consult only the latest
+     * request: a retained listener from a removed root must be inert before it
+     * can change gesture state, coordinates, or the new binding's commands. */
+    private fun nativeListenerLive(root: View, binding: OverlayProducerBinding): Boolean =
+        nativeAlive && nativeCapture != null && nativeRoot === root && rootView === root &&
+            nativeBinding === binding && binding.owner.generation == nativeGeneration &&
+            binding.owner.targetEpoch == nativeTargetEpoch && root.isAttachedToWindow
+
     private fun bindNativeRoot(root: View) {
         val bridge = nativeCapture ?: return
         if (nativeRoot === root && nativeBinding != null) return
@@ -130,6 +138,12 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         val binding = OverlayProducerBinding(owner, ::nextNativeIdentity)
         nativeRoot = root
         nativeBinding = binding
+        root.isEnabled = true
+        root.isClickable = true
+        root.setOnClickListener { clicked ->
+            if (nativeListenerLive(root, binding) && clicked === root) handleIconClick()
+        }
+        (root.layoutParams as? WindowManager.LayoutParams)?.let { attachDragHandler(root, it) }
         try {
             bridge.updateOwner(owner, active = true, attached = root.isAttachedToWindow, sensitive = false)
             nativeObserver = bridge.observe(owner) { json ->
@@ -158,8 +172,16 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private fun revokeNativeRoot() {
         if (nativeCapture == null) return
         val binding = nativeBinding
+        val previousRoot = nativeRoot
+        // Invalidate identity first, before unsubscribe/revoke can deliver callbacks.
         nativeBinding = null
         nativeRoot = null
+        previousRoot?.let {
+            it.setOnClickListener(null)
+            it.setOnTouchListener(null)
+            it.isClickable = false
+            it.isEnabled = false
+        }
         nativeMirrorSession = null
         nativeObserver?.let { runCatching { it.close() } }
         nativeObserver = null
@@ -205,15 +227,26 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         if (request <= 0 || request != binding.requestId) return
         val session = event.optString("sessionId").takeUnless { it.isBlank() || it == "null" }
         when (event.optString("kind")) {
+            "notice" -> {
+                // Non-terminal auxiliary failure belongs only to this exact
+                // live request/session; never release, stop or cancel for it.
+                if (session == null || !binding.owns(request, session) || event.opt("terminal") != false) return
+                if (event.optString("error") == "StyleChangeFailed") {
+                    showToast("风格切换失败；当前录音仍可继续或取消")
+                }
+            }
             "started" -> {
                 if (session == null) return
+                val alreadyBound = binding.owns(request, session)
                 val pending = binding.started(request, session)
-                if (!binding.owns(request, session)) return
+                if (!binding.owns(request, session) || alreadyBound) return
                 nativeMirrorSession = null
-                recording = !binding.ending
+                // Core reservation/binding does not prove AudioRecord/PCM ready.
+                // Keep warming until a matching recordingReady Core frame arrives.
+                recording = false
                 processing = binding.ending
-                setArmed(false)
-                applyVisualState(if (binding.ending) OverlayVisualState.Processing else OverlayVisualState.Recording)
+                setArmed(!binding.ending)
+                applyVisualState(if (binding.ending) OverlayVisualState.Processing else OverlayVisualState.Armed)
                 pending?.let { sendNative(it) }
             }
             "completed", "cancelled", "error" -> {
@@ -262,6 +295,10 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             OverlayProducerBinding.Frame.IGNORE -> return
             OverlayProducerBinding.Frame.OWN -> {
                 when (state) {
+                    "starting" -> if (!binding.ending) {
+                        recording = false; processing = false; setArmed(true)
+                        applyVisualState(OverlayVisualState.Armed)
+                    }
                     "recording" -> if (!binding.ending) { recording = true; processing = false; applyVisualState(OverlayVisualState.Recording) }
                     "transcribing", "polishing" -> { recording = false; processing = true; applyVisualState(OverlayVisualState.Processing) }
                     "done", "idle", "cancelled", "error" -> {
@@ -571,7 +608,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 contentDescription = "OpenLess"
                 isClickable = true
                 isFocusable = false
-                setOnClickListener { handleIconClick() }
+                if (nativeCapture == null) setOnClickListener { handleIconClick() }
             }
         iconContainer = root
         iconButton = buildIconButton()
@@ -758,7 +795,13 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun attachDragHandler(view: View, params: WindowManager.LayoutParams) {
+        val native = nativeCapture != null
+        val capturedBinding = if (native) nativeBinding else null
+        if (native && (capturedBinding == null || nativeRoot !== view)) return
         view.setOnTouchListener { touchedView, event ->
+            if (native && (capturedBinding == null || touchedView !== view || !nativeListenerLive(view, capturedBinding))) {
+                return@setOnTouchListener true
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     dragging = false
