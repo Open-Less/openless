@@ -9,10 +9,14 @@ permissions:
   contents: read
 
 jobs:
-  core:
-    name: Full shared Core (default + desktop attachments)
+  core-tests:
+    name: Full shared Core / ${{ matrix.configuration }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [default, desktop]
     defaults:
       run:
         shell: bash
@@ -21,6 +25,7 @@ jobs:
       CARGO_BUILD_JOBS: 2
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CORE_CONFIGURATION: ${{ matrix.configuration }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,30 +57,28 @@ jobs:
           # Core's fixtures compile native compression/crypto dependencies. The
           # shared Linux setup supplies build-essential, cmake, pkg-config and SSL.
           cc --version >> "$VALIDATION_SCRATCH/reports/toolchain.txt"
-      - name: Test full Core with default features
+      - name: Test full Core configuration
         timeout-minutes: 30
         run: |
           set -euo pipefail
-          cargo test --locked -p openless-core --lib --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-default.log"
-      - name: Test full Core with desktop attachment features
-        if: ${{ !cancelled() }}
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          cargo test --locked -p openless-core --lib --features ask-attachments --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-desktop.log"
+          case "$CORE_CONFIGURATION" in
+            default) cargo test --locked -p openless-core --lib --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-default.log" ;;
+            desktop) cargo test --locked -p openless-core --lib --features ask-attachments --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-desktop.log" ;;
+            *) exit 1 ;;
+          esac
       - name: Record Core evidence
         if: always() && env.VALIDATION_SCRATCH != ''
         run: |
           {
             echo "Shared source SHA: $GITHUB_SHA"
-            echo 'Ubuntu host cfg; full lib tests with default features and ask-attachments.'
+            echo "Ubuntu host cfg; full lib tests: $CORE_CONFIGURATION."
             echo 'Ignored tests remain ignored; no iOS source patch, native Tauri/device or live-provider validation.'
             grep -hE '^test result:|^error:|^failures:|^---- ' "$VALIDATION_SCRATCH"/reports/core-*.log || true
           } | tee "$VALIDATION_SCRATCH/reports/summary.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always() && env.VALIDATION_SCRATCH != ''
         with:
-          name: focused-core-${{ github.sha }}
+          name: focused-core-${{ matrix.configuration }}-${{ github.sha }}
           path: |
             ${{ env.VALIDATION_SCRATCH }}/reports/
             ${{ env.VALIDATION_SCRATCH }}/target/cargo-timings/*.html
@@ -86,6 +89,84 @@ jobs:
         run: |
           set -euo pipefail
           case "$VALIDATION_SCRATCH" in "${RUNNER_TEMP:?}"/openless-core-validation.*) ;; *) exit 1 ;; esac
+          test ! -L "$VALIDATION_SCRATCH"
+          test "$(cat "$VALIDATION_SCRATCH/owner")" = "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB"
+          test "$PWD" = "$GITHUB_WORKSPACE/openless-all/app"
+          rm -rf -- "$VALIDATION_SCRATCH" target
+
+  core:
+    name: Full shared Core (default + desktop attachments)
+    needs: [core-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require both full Core configurations
+        env:
+          CORE_RESULT: ${{ needs.core-tests.result }}
+        run: test "$CORE_RESULT" = success
+
+  linux:
+    name: Strict Linux clippy and X11 regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: openless-all/app
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Create owned Linux validation scratch
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/openless-linux-validation.XXXXXX")
+          printf '%s\n' "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB" > "$scratch/owner"
+          mkdir "$scratch/tmp" "$scratch/reports"
+          echo "VALIDATION_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
+          git rev-parse HEAD | tee "$scratch/reports/source-sha.txt"
+      - uses: ./.github/actions/setup-linux-dependencies
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'openless-all/app -> target'
+          key: linux-validation
+          save-if: false
+      - name: Isolate restored Linux compile cache
+        run: |
+          set -euo pipefail
+          if [ -e target ]; then mv target "$VALIDATION_SCRATCH/target"; fi
+          echo "CARGO_TARGET_DIR=$VALIDATION_SCRATCH/target" >> "$GITHUB_ENV"
+          rustc --version | tee "$VALIDATION_SCRATCH/reports/toolchain.txt"
+      - name: Strict clippy for all Linux targets
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p openless-linux-egui --all-targets -- -D warnings 2>&1 | tee "$VALIDATION_SCRATCH/reports/clippy.log"
+      - name: Exercise successful and abandoned real X11 INCR transfers
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb xauth xclip
+          xvfb-run -a cargo test --locked -p openless-linux-egui --lib references_x11_ -- --ignored --test-threads=1 2>&1 | tee "$VALIDATION_SCRATCH/reports/x11.log"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.VALIDATION_SCRATCH != ''
+        with:
+          name: focused-linux-${{ github.sha }}
+          path: ${{ env.VALIDATION_SCRATCH }}/reports/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Clean owned Linux output and restored compile cache
+        if: always() && env.VALIDATION_SCRATCH != ''
+        run: |
+          set -euo pipefail
+          case "$VALIDATION_SCRATCH" in "${RUNNER_TEMP:?}"/openless-linux-validation.*) ;; *) exit 1 ;; esac
           test ! -L "$VALIDATION_SCRATCH"
           test "$(cat "$VALIDATION_SCRATCH/owner")" = "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB"
           test "$PWD" = "$GITHUB_WORKSPACE/openless-all/app"

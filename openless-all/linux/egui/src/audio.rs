@@ -1424,6 +1424,7 @@ pub(crate) fn wav_header(data_size: u32) -> [u8; 44] {
     header
 }
 
+#[cfg(test)]
 fn canonical_wav_pcm(wav: &[u8]) -> Result<&[u8], BackendError> {
     if wav.len() <= 44
         || &wav[..4] != b"RIFF"

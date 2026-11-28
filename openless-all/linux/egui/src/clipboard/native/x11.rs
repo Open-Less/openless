@@ -2,14 +2,15 @@ use super::*;
 use std::{time::{Duration, Instant}, collections::HashMap, sync::Arc};
 use x11rb::{connection::Connection, protocol::{Event, xproto::{self, ConnectionExt, AtomEnum, EventMask, PropMode, SelectionNotifyEvent, WindowClass}}, wrapper::ConnectionExt as _};
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
-pub(super) struct Clipboard {
+const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(in crate::clipboard) struct Clipboard {
     connection: x11rb::rust_connection::RustConnection, window: u32,
-    selection: u32, property: u32, targets: u32, timestamp: u32, utf8: u32,
+    selection: u32, property: u32, targets: u32, timestamp: u32,
     own: u32, mime: u32, bytes: Arc<Vec<u8>>, revision: u64, incr: u32,
     transfers: HashMap<(u32, u32), Transfer>,
     token: String,
 }
-struct Transfer { bytes: Arc<Vec<u8>>, offset: usize, target: u32 }
+struct Transfer { bytes: Arc<Vec<u8>>, offset: usize, target: u32, last_progress: Instant }
 impl Clipboard {
     pub fn connect() -> Option<Self> {
         let (connection, screen) = x11rb::connect(None).ok()?;
@@ -25,10 +26,19 @@ impl Clipboard {
         connection.xfixes_query_version(5, 0).ok()?.reply().ok()?;
         connection.xfixes_select_selection_input(window, selection, SelectionEventMask::SET_SELECTION_OWNER
             | SelectionEventMask::SELECTION_WINDOW_DESTROY | SelectionEventMask::SELECTION_CLIENT_CLOSE).ok()?.check().ok()?;
-        Some(Self { connection, window, selection, property, targets, timestamp, utf8, own,
+        Some(Self { connection, window, selection, property, targets, timestamp, own,
             mime: utf8, bytes: Arc::new(Vec::new()), revision: 1, incr, transfers: HashMap::new(), token: String::new() })
     }
+    fn reclaim_transfers(&mut self, now: Instant) {
+        // A stalled client must not retain a slot or old offer forever. Progress
+        // renews the idle lease, so large, actively consumed offers stay alive.
+        self.transfers.retain(|_, transfer| now.saturating_duration_since(transfer.last_progress) < TRANSFER_IDLE_TIMEOUT);
+    }
     fn event(&mut self, event: Event) {
+        self.reclaim_transfers(Instant::now());
+        if let Event::DestroyNotify(notify) = &event {
+            self.transfers.retain(|(window, _), _| *window != notify.window);
+        }
         if let Event::XfixesSelectionNotify(notify) = &event {
             if notify.selection == self.selection { self.revision = self.revision.wrapping_add(1); }
         }
@@ -41,6 +51,7 @@ impl Clipboard {
                         transfer.target, &transfer.bytes[transfer.offset..end]);
                     let complete = transfer.offset == end;
                     transfer.offset = end;
+                    transfer.last_progress = Instant::now();
                     if complete { self.transfers.remove(&key); }
                     let _ = self.connection.flush();
                     return;
@@ -58,8 +69,8 @@ impl Clipboard {
                 let bytes = if request.target == self.own { b"OpenLess".as_slice() } else { self.bytes.as_slice() };
                 if bytes.len() > 65536 && self.transfers.len() < 8 {
                     let _ = self.connection.change_window_attributes(request.requestor,
-                        &xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
-                    self.transfers.insert((request.requestor, property), Transfer { bytes: self.bytes.clone(), offset: 0, target: request.target });
+                        &xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY));
+                    self.transfers.insert((request.requestor, property), Transfer { bytes: self.bytes.clone(), offset: 0, target: request.target, last_progress: Instant::now() });
                     self.connection.change_property32(PropMode::REPLACE, request.requestor, property, self.incr, &[bytes.len() as u32]).is_ok()
                 } else if bytes.len() <= 65536 {
                     self.connection.change_property8(PropMode::REPLACE, request.requestor, property, request.target, bytes).is_ok()
@@ -73,6 +84,7 @@ impl Clipboard {
         }
     }
     pub fn pump(&mut self) -> bool {
+        self.reclaim_transfers(Instant::now());
         loop { match self.connection.poll_for_event() { Ok(Some(event)) => self.event(event), Ok(None) => return true, Err(_) => return false } }
     }
     fn receive(&mut self, target: u32) -> Option<Vec<u8>> {
@@ -192,6 +204,90 @@ mod tests {
             if let Some(snapshot) = board.read().filter(|s| !s.own && s.content.is_some()) { return snapshot; }
             assert!(Instant::now() < deadline, "external clipboard offer did not arrive");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn abandon_incremental(board: &mut Clipboard, client: &x11rb::rust_connection::RustConnection) -> u32 {
+        let window = client.generate_id().unwrap();
+        client.create_window(x11rb::COPY_DEPTH_FROM_PARENT, window, client.setup().roots[0].root,
+            0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &xproto::CreateWindowAux::new()).unwrap().check().unwrap();
+        client.convert_selection(window, board.selection, board.mime, board.property, x11rb::CURRENT_TIME).unwrap();
+        client.flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            assert!(board.pump());
+            if let Some(Event::SelectionNotify(notify)) = client.poll_for_event().unwrap() {
+                assert_eq!(notify.property, board.property, "large request must occupy an INCR slot");
+                let reply = client.get_property(false, window, board.property, AtomEnum::ANY, 0, 1).unwrap().reply().unwrap();
+                assert_eq!(reply.type_, board.incr);
+                // Keep the client/window alive, but never delete the INCR property.
+                return window;
+            }
+            assert!(Instant::now() < deadline, "INCR negotiation timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    #[test]
+    #[ignore = "requires the dedicated Xvfb and xclip cloud fixture"]
+    fn references_x11_abandoned_incremental_transfers_expire_and_release_payloads() {
+        let mut board = Clipboard::connect().unwrap();
+        let (client, _) = x11rb::connect(None).unwrap();
+        board.write_bytes("image/png", vec![37; 200_000]).unwrap();
+        let old_payload = Arc::downgrade(&board.bytes);
+        let windows = (0..8).map(|_| abandon_incremental(&mut board, &client)).collect::<Vec<_>>();
+        assert_eq!(board.transfers.len(), 8, "fixture must fill the outgoing cap");
+        let image = vec![91; 250_000];
+        board.write_bytes("image/png", image.clone()).unwrap();
+        assert!(old_payload.upgrade().is_some(), "in-flight offers retain their original payload");
+        let key = (windows[0], board.property);
+        let previous_progress = board.transfers[&key].last_progress;
+        client.delete_property(windows[0], board.property).unwrap().check().unwrap();
+        let progress_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            assert!(board.pump());
+            let reply = client.get_property(false, windows[0], board.property, AtomEnum::ANY, 0, 65536 / 4).unwrap().reply().unwrap();
+            if reply.type_ == board.mime {
+                assert_eq!(reply.value, vec![37; 65536], "active transfer must continue serving the original offer");
+                assert!(board.transfers[&key].last_progress > previous_progress, "progress renews the idle lease");
+                break;
+            }
+            assert!(Instant::now() < progress_deadline, "active INCR transfer did not progress");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let deadline = Instant::now() + TRANSFER_IDLE_TIMEOUT + Duration::from_secs(2);
+        while !board.transfers.is_empty() {
+            assert!(board.pump());
+            assert!(Instant::now() < deadline, "non-cooperating live clients retained all INCR slots");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(old_payload.upgrade().is_none(), "expired offers must release old payloads");
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            send.send(Command::new("xclip").args(["-selection", "clipboard", "-out", "-t", "image/png"]).output().unwrap()).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let output = loop {
+            assert!(board.pump());
+            if let Ok(output) = receive.try_recv() { break output; }
+            assert!(Instant::now() < deadline, "legitimate large copy failed after abandoned transfers");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(output.status.success());
+        assert_eq!(output.stdout, image);
+    }
+    #[test]
+    #[ignore = "requires the dedicated Xvfb and xclip cloud fixture"]
+    fn references_x11_destroyed_requestor_releases_incremental_slot_immediately() {
+        let mut board = Clipboard::connect().unwrap();
+        let (client, _) = x11rb::connect(None).unwrap();
+        board.write_bytes("image/png", vec![37; 200_000]).unwrap();
+        let window = abandon_incremental(&mut board, &client);
+        assert_eq!(board.transfers.len(), 1);
+        client.destroy_window(window).unwrap().check().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !board.transfers.is_empty() {
+            assert!(board.pump());
+            assert!(Instant::now() < deadline, "destroyed requestor waited for idle expiry");
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
     #[test]

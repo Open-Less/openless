@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
+import { spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 
 const path = (name) => new URL(`../../../.github/workflows/${name}`, import.meta.url);
@@ -169,16 +170,35 @@ assert.match(ci.jobs.changes.if, /inputs\.platform != 'core-browser'/);
 assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'core-browser'/);
 const focusedWorkflow = workflow('core-browser-validation.yml');
 assert.deepEqual(Object.keys(focusedWorkflow.on), ['workflow_call']);
-assert.deepEqual(Object.keys(focusedWorkflow.jobs), ['core', 'browsers']);
-const coreCommands = focusedWorkflow.jobs.core.steps.map((s) => s.run ?? '').join('\n');
+assert.deepEqual(Object.keys(focusedWorkflow.jobs), ['core-tests', 'core', 'linux', 'browsers']);
+const coreTests = focusedWorkflow.jobs['core-tests'];
+assert.deepEqual(coreTests.strategy.matrix.configuration, ['default', 'desktop']);
+assert.equal(coreTests.strategy['fail-fast'], false);
+assert.equal(coreTests.if, undefined, 'both configurations must always run');
+const coreCommands = coreTests.steps.map((s) => s.run ?? '').join('\n');
 assert.match(coreCommands, /cargo test --locked -p openless-core --lib --timings/);
 assert.match(coreCommands, /cargo test --locked -p openless-core --lib --features ask-attachments --timings/);
 assert.doesNotMatch(coreCommands, /--ignored|prepare-core\.py/);
+assert.equal(coreTests.steps.find((s) => s.uses === 'actions/upload-artifact@v4').with.name,
+  'focused-core-${{ matrix.configuration }}-${{ github.sha }}');
+const coreGate = focusedWorkflow.jobs.core;
+assert.equal(coreGate.name, 'Full shared Core (default + desktop attachments)');
+assert.deepEqual(coreGate.needs, ['core-tests']);
+assert.equal(coreGate.if, 'always()');
+assert.equal(coreGate.steps[0].env.CORE_RESULT, '${{ needs.core-tests.result }}');
+for (const result of ['success', 'failure', 'skipped', 'cancelled', '']) {
+  assert.equal(spawnSync('bash', ['-c', coreGate.steps[0].run], {
+    env: { ...process.env, CORE_RESULT: result },
+  }).status === 0, result === 'success', `strict aggregate result: ${result}`);
+}
+const linuxRegression = focusedWorkflow.jobs.linux.steps.map((s) => s.run ?? '').join('\n');
+assert.match(linuxRegression, /cargo clippy --locked -p openless-linux-egui --all-targets -- -D warnings/);
+assert.match(linuxRegression, /xvfb-run -a cargo test --locked -p openless-linux-egui --lib references_x11_ -- --ignored --test-threads=1/);
 const focusedBrowsers = focusedWorkflow.jobs.browsers;
 assert.deepEqual(focusedBrowsers.strategy.matrix.browser, ['chromium', 'webkit']);
 const browserCommand = focusedBrowsers.steps.find((s) => s.name === 'Run only Ask and history learning specs').run;
 assert.match(browserCommand, /npm run test:ui-motion -- e2e\/ask-window\.spec\.ts e2e\/history-learning\.spec\.ts --project=/);
-for (const job of Object.values(focusedWorkflow.jobs)) {
+for (const job of [coreTests, focusedWorkflow.jobs.linux, focusedBrowsers]) {
   assert.ok(job.steps.at(-1).name.startsWith('Clean owned'));
   assert.match(job.steps.at(-1).if, /always\(\)/);
   assert.match(job.steps.at(-1).run, /test ! -L/);

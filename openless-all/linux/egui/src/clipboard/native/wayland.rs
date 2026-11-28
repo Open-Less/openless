@@ -11,7 +11,7 @@ struct State {
     mimes: HashMap<wayland_client::backend::ObjectId, Vec<String>>,
     finished: bool,
 }
-pub(super) struct Clipboard {
+pub(in crate::clipboard) struct Clipboard {
     connection: Connection, queue: EventQueue<State>, state: State,
     manager: manager::ZwlrDataControlManagerV1, device: device::ZwlrDataControlDeviceV1,
     source: Option<source::ZwlrDataControlSourceV1>,
