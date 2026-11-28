@@ -35,17 +35,31 @@ class PanelLayout {
     this.panel = panel;
     this.geometry = '';
     this.flag = inputMethodEngine.PanelFlag.FLG_FIXED;
+    this.settings = undefined;
     try {
-      this.settings = await preferences.getPreferences(context, { name: 'ime_panel_layout' });
-      const saved = await this.settings.get('mode', 'standard');
+      // Read into locals: preference IO can finish after a newer panel attaches.
+      // An old attach must not publish its settings or apply to that new owner.
+      const settings = await preferences.getPreferences(context, { name: 'ime_panel_layout' });
+      const saved = await settings.get('mode', 'standard');
+      const scale = this.clamp(Number(await settings.get('scale', 1)), 0.8, 1.2);
+      const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
+      const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
+      if (this.panel !== panel) return;
+      this.settings = settings;
       this.mode = saved === 'split' || saved === 'floating' || saved === 'onehand' || saved === 'voice'
         ? saved : 'standard';
-      this.scale = this.clamp(Number(await this.settings.get('scale', 1)), 0.8, 1.2);
-      this.x = this.clamp(Number(await this.settings.get('x', 0.5)), 0, 1);
-      this.y = this.clamp(Number(await this.settings.get('y', 0.7)), 0, 1);
-    } catch (_) { console.warn('[OpenLess IME] layout preferences unavailable'); }
+      this.scale = scale;
+      this.x = x;
+      this.y = y;
+    } catch (_) {
+      if (this.panel !== panel) return;
+      console.warn('[OpenLess IME] layout preferences unavailable');
+    }
     try { await this.apply(); }
-    catch (_) { this.mode = 'standard'; await this.apply(); }
+    catch (_) {
+      if (this.panel !== panel) return;
+      this.mode = 'standard'; await this.apply();
+    }
   }
 
   detach(): void { this.panel = undefined; }
@@ -176,12 +190,16 @@ class PanelLayout {
   }
 
   resize(delta: number): void {
+    const panel = this.panel;
     this.queue = this.queue.then(async (): Promise<void> => {
-      if (this.mode !== 'floating') return;
+      if (!panel || this.panel !== panel || this.mode !== 'floating') return;
       this.scale = this.clamp(this.scale + delta, 0.8, 1.2);
       await this.apply();
+      if (this.panel !== panel) return;
       await this.save();
-    }).catch(() => { imeStorage.setOrCreate('status', '悬浮键盘调整失败'); });
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '悬浮键盘调整失败');
+    });
   }
 
   beginMove(): void { this.dragX = this.x; this.dragY = this.y; }
@@ -193,28 +211,45 @@ class PanelLayout {
     this.nextY = this.clamp(this.dragY + dy * screen.densityPixels / Math.max(1, screen.height - this.height), 0, 1);
     if (this.moving) return;
     this.moving = true;
+    const panel = this.panel;
     this.queue = this.queue.then(async (): Promise<void> => {
       try {
-        while (this.mode === 'floating' && this.panel) {
+        while (this.mode === 'floating' && this.panel === panel) {
           this.x = this.nextX; this.y = this.nextY;
-          await this.panel.moveTo(Math.round(this.x * (screen.width - this.width)),
+          await panel.moveTo(Math.round(this.x * (screen.width - this.width)),
             Math.round(this.y * (screen.height - this.height)));
-          if (this.x === this.nextX && this.y === this.nextY) break;
+          if (this.panel !== panel || (this.x === this.nextX && this.y === this.nextY)) break;
         }
       } finally { this.moving = false; }
     }).catch(() => { this.moving = false; });
   }
 
-  endMove(): void { this.queue = this.queue.then(() => this.save()).catch(() => {}); }
+  endMove(): void {
+    const panel = this.panel;
+    this.queue = this.queue.then(() => {
+      if (panel && this.panel === panel) return this.save();
+      return undefined;
+    }).catch(() => {});
+  }
 
   private async save(): Promise<void> {
     try {
-      if (!this.settings) return;
-      await this.settings.put('mode', this.mode);
-      await this.settings.put('scale', this.scale);
-      await this.settings.put('x', this.x);
-      await this.settings.put('y', this.y);
-      await this.settings.flush();
+      const settings = this.settings;
+      const panel = this.panel;
+      if (!settings || !panel) return;
+      const mode = this.mode;
+      const scale = this.scale;
+      const x = this.x;
+      const y = this.y;
+      await settings.put('mode', mode);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('scale', scale);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('x', x);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('y', y);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.flush();
     } catch (_) { console.warn('[OpenLess IME] layout preferences not saved'); }
   }
 }

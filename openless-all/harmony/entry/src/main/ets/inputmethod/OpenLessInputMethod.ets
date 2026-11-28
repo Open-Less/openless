@@ -5,6 +5,16 @@ import { imeStorage, inputSession } from './InputSession';
 import { initializeRime } from './RimeClient';
 import { IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 
+// A creation lease survives each await, including retirement before the native
+// createPanel promise resolves. The layout service is shared across abilities.
+class PanelCreation {
+  generation: number = 0;
+  panel?: inputMethodEngine.Panel;
+  retired: boolean = false;
+  destroyStarted: boolean = false;
+}
+let currentPanelCreation: PanelCreation | undefined;
+
 export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private engine: inputMethodEngine.InputMethodAbility = inputMethodEngine.getInputMethodAbility();
   private delegate: inputMethodEngine.KeyboardDelegate = inputMethodEngine.getKeyboardDelegate();
@@ -14,6 +24,9 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   };
   private panel?: inputMethodEngine.Panel;
   private ready?: Promise<void>;
+  private creation?: PanelCreation;
+  private panelGeneration: number = 0;
+  private showGeneration: number = 0;
   private active: boolean = false;
   private visible: boolean = false;
   // Security-mode callback must be removed with the exact same function object.
@@ -21,7 +34,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   // Bumped on create/destroy so a stale callback can never gate a newer run.
   private securityGeneration: number = 0;
   private onDisplayChange = (): void => {
-    if (this.active && this.panel) panelLayout.refresh();
+    if (this.active && this.panel && currentPanelCreation === this.creation) panelLayout.refresh();
   };
 
   private onStart = (keyboard: inputMethodEngine.KeyboardController, client: inputMethodEngine.InputClient): void => {
@@ -31,28 +44,50 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private onStop = (): void => {
     inputSession.detach();
     this.visible = false;
+    this.showGeneration++;
     this.panel?.hide().catch(() => {});
     console.info('[OpenLess IME] inputStop');
   };
   private onShow = (): void => {
+    if (!this.active) return;
     this.visible = true;
-    this.ensurePanel().then(() => {
-      if (this.active && this.visible) {
+    const request = ++this.showGeneration;
+    const generation = this.panelGeneration;
+    const ready = this.ensurePanel();
+    const requestedCreation = this.creation;
+    ready.then(() => {
+      const panel = this.panel;
+      const creation = this.creation;
+      if (this.active && this.visible && request === this.showGeneration &&
+        generation === this.panelGeneration && panel && creation && currentPanelCreation === creation) {
         return panelLayout.refresh().then(() => {
-          if (this.active && this.visible) return this.panel?.show();
+          if (this.active && this.visible && request === this.showGeneration &&
+            generation === this.panelGeneration && this.panel === panel && currentPanelCreation === creation) {
+            return panel.show();
+          }
           return undefined;
         });
       }
       return undefined;
-    }).catch(() => { imeStorage.setOrCreate('status', '键盘加载失败'); });
+    }).catch(() => {
+      if (this.active && this.visible && request === this.showGeneration && generation === this.panelGeneration &&
+        (!currentPanelCreation || currentPanelCreation === requestedCreation)) {
+        imeStorage.setOrCreate('status', '键盘加载失败');
+      }
+    });
   };
   private onHide = (): void => {
     inputSession.cancelVoice();
     this.visible = false;
+    this.showGeneration++;
     this.panel?.hide().catch(() => {});
   };
 
   onCreate(): void {
+    this.panelGeneration++;
+    this.showGeneration++;
+    this.ready = undefined;
+    this.visible = false;
     this.active = true;
     // Security mode first: register the change listener and read the current
     // value before dictionaries/prewarm or input handling can run. A failed
@@ -87,38 +122,71 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
 
   private ensurePanel(): Promise<void> {
     if (this.ready) return this.ready;
-    this.ready = this.createPanel().catch(() => {
-      this.ready = undefined;
+    const generation = this.panelGeneration;
+    this.ready = this.createPanel(generation).catch(() => {
+      if (this.active && generation === this.panelGeneration) this.ready = undefined;
       console.error('[OpenLess IME] panel creation failed');
       throw new Error('panel creation failed');
     });
     return this.ready;
   }
 
-  private async createPanel(): Promise<void> {
-    const panel = await this.engine.createPanel(this.context, {
-      type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
-      flag: inputMethodEngine.PanelFlag.FLG_FIXED
-    });
-    if (!this.active) {
-      await this.engine.destroyPanel(panel);
-      return;
+  private ownsCreation(creation: PanelCreation): boolean {
+    return this.active && !creation.retired && creation.generation === this.panelGeneration &&
+      this.creation === creation;
+  }
+
+  private retireCreation(creation: PanelCreation): Promise<void> {
+    creation.retired = true;
+    if (this.creation === creation) {
+      this.creation = undefined;
+      this.panel = undefined;
     }
-    this.panel = panel;
+    // A late old failure must not detach another ability's layout singleton.
+    if (currentPanelCreation === creation) {
+      currentPanelCreation = undefined;
+      panelLayout.detach();
+    }
+    const panel = creation.panel;
+    if (!panel || creation.destroyStarted) return Promise.resolve();
+    creation.destroyStarted = true;
+    return this.engine.destroyPanel(panel).catch(() => {});
+  }
+
+  private async createPanel(generation: number): Promise<void> {
+    const creation = new PanelCreation();
+    creation.generation = generation;
+    this.creation = creation;
     try {
+      const panel = await this.engine.createPanel(this.context, {
+        type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
+        flag: inputMethodEngine.PanelFlag.FLG_FIXED
+      });
+      creation.panel = panel;
+      if (!this.ownsCreation(creation)) { await this.retireCreation(creation); return; }
+      this.panel = panel;
+      currentPanelCreation = creation;
       await panelLayout.attach(panel, this.context);
+      if (!this.ownsCreation(creation) || currentPanelCreation !== creation) {
+        await this.retireCreation(creation); return;
+      }
       await panel.setUiContent('pages/InputMethodPanel', imeStorage);
+      if (!this.ownsCreation(creation) || currentPanelCreation !== creation) {
+        await this.retireCreation(creation); return;
+      }
       console.info('[OpenLess IME] panel ready');
     } catch (_) {
-      this.panel = undefined;
-      panelLayout.detach();
-      await this.engine.destroyPanel(panel);
-      throw new Error('panel content failed');
+      const owned = this.ownsCreation(creation) && (!creation.panel || currentPanelCreation === creation);
+      await this.retireCreation(creation);
+      if (owned) throw new Error('panel content failed');
     }
   }
 
   onDestroy(): void {
     this.active = false;
+    this.panelGeneration++;
+    this.showGeneration++;
+    this.ready = undefined;
     this.securityGeneration++;
     const onSecurityMode = this.securityCallback;
     this.securityCallback = undefined;
@@ -134,10 +202,8 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     this.engine.off('keyboardHide', this.onHide);
     display.off('change', this.onDisplayChange);
     inputSession.detach();
-    const panel = this.panel;
-    this.panel = undefined;
-    panelLayout.detach();
-    if (panel) this.engine.destroyPanel(panel).catch(() => {});
+    const creation = this.creation;
+    if (creation) this.retireCreation(creation).catch(() => {});
     console.info('[OpenLess IME] destroyed');
   }
 }

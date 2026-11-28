@@ -115,7 +115,7 @@ async function host(saved = {}) {
     display: { getDefaultDisplaySync: () => screen },
     imeStorage: { setOrCreate: (key, value) => state.set(key, value) },
     preferences: {
-      getPreferences: async () => ({
+      getPreferences: async (context) => context.settings ?? ({
         get: async (key, fallback) => (values.has(key) ? values.get(key) : fallback),
         put: async (key, value) => values.set(key, value),
         flush: async () => {},
@@ -469,6 +469,138 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   );
   assert.equal(h.state.get('keyboardLayout'), attachedLayout);
   assert.equal(newPanel.width, attachedWidth);
+}
+
+{
+  // Preference loading from an obsolete attach may not publish settings or
+  // reapply its mode after another panel has already attached successfully.
+  const h = await host();
+  const mode = deferred();
+  let reading = false;
+  const staleSettings = {
+    get: async (key, fallback) => {
+      if (key === 'mode') { reading = true; return mode.promise; }
+      return fallback;
+    },
+    put: async () => assert.fail('stale settings must not be saved'),
+    flush: async () => {},
+  };
+  const stale = h.layout.attach(h.makePanel(h.screen), { settings: staleSettings });
+  await settlePending(() => reading, 'old preferences must be pending');
+  h.layout.detach();
+  h.values.set('mode', 'onehand');
+  const replacement = h.makePanel(h.screen);
+  await h.layout.attach(replacement, {});
+  const resizes = replacement.resizes;
+  mode.resolve('floating');
+  await stale;
+  assert.equal(h.state.get('keyboardLayout'), 'onehand');
+  assert.equal(replacement.resizes, resizes, 'stale preferences cannot reapply onto replacement');
+  h.layout.select('standard');
+  await h.layout.queue;
+  assert.equal(h.values.get('mode'), 'standard', 'current preferences retain ownership');
+}
+
+{
+  // The fallback from an old attach failure must not reset a replacement's
+  // selected floating mode or call apply against that replacement.
+  const h = await host();
+  const old = h.makePanel(h.screen);
+  const finish = old.deferNextResize();
+  const attaching = h.layout.attach(old, {});
+  await settlePending(() => old.resizePending, 'old attach resize must be pending');
+  h.layout.detach();
+  h.values.set('mode', 'floating');
+  const replacement = h.makePanel(h.screen);
+  await h.layout.attach(replacement, {});
+  const resizes = replacement.resizes;
+  finish.reject(new Error('old attach target destroyed'));
+  await attaching;
+  assert.equal(h.state.get('keyboardLayout'), 'floating');
+  assert.equal(replacement.resizes, resizes, 'stale attach failure cannot reset replacement');
+}
+
+{
+  // A save already writing its original preferences cannot pick up a new
+  // settings object between awaits and finish the old write on the new owner.
+  const h = await host();
+  const write = deferred();
+  const puts = [];
+  const settings = {
+    get: async (key, fallback) => fallback,
+    put: async (key, value) => { puts.push([key, value]); await write.promise; },
+    flush: async () => assert.fail('obsolete save cannot flush'),
+  };
+  await h.layout.attach(h.makePanel(h.screen), { settings });
+  h.layout.select('split');
+  await settlePending(() => puts.length === 1, 'old save must be pending');
+  h.layout.detach();
+  const replacement = h.makePanel(h.screen);
+  await h.layout.attach(replacement, {});
+  const saved = Object.fromEntries(h.values);
+  write.resolve();
+  await h.layout.queue;
+  assert.equal(puts.length, 1, 'obsolete save stops after the already dispatched put');
+  assert.deepEqual(Object.fromEntries(h.values), saved, 'old save cannot continue on new preferences');
+}
+
+{
+  // A size control queued on a detached floating panel cannot resize/save the
+  // replacement panel, even when the replacement also happens to be floating.
+  const h = await host({ mode: 'floating' });
+  h.screen.width += 1;
+  const finish = h.panel.deferNextResize();
+  h.layout.refresh();
+  await settlePending(() => h.panel.resizePending, 'old refresh must be pending');
+  h.layout.resize(0.1);
+  h.layout.detach();
+  const replacement = h.makePanel(h.screen);
+  await h.layout.attach(replacement, {});
+  const resizes = replacement.resizes;
+  const savedScale = h.values.get('scale');
+  finish.resolve();
+  await h.layout.queue;
+  assert.equal(replacement.resizes, resizes, 'stale size request cannot resize replacement');
+  assert.equal(h.values.get('scale'), savedScale, 'stale size request cannot persist scale');
+}
+
+{
+  // A size change already dispatched before detach may reject later; neither
+  // that error nor its save continuation belongs to the replacement panel.
+  const h = await host({ mode: 'floating' });
+  const finish = h.panel.deferNextResize();
+  h.layout.resize(0.1);
+  await settlePending(() => h.panel.resizePending, 'old size change must be pending');
+  h.layout.detach();
+  const replacement = h.makePanel(h.screen);
+  await h.layout.attach(replacement, {});
+  const status = h.state.get('status');
+  const saved = Object.fromEntries(h.values);
+  finish.reject(new Error('old size target destroyed'));
+  await h.layout.queue;
+  assert.equal(h.state.get('status'), status, 'stale size error cannot overwrite current status');
+  assert.deepEqual(Object.fromEntries(h.values), saved);
+}
+
+{
+  // An in-flight drag can finish its original move, but cannot continue its
+  // loop on a replacement panel or persist the old gesture's final position.
+  const h = await host({ mode: 'floating' });
+  const finish = h.panel.deferNextMove();
+  h.layout.beginMove();
+  h.layout.drag(-20, -20);
+  await settlePending(() => h.panel.movePending, 'old drag must be pending');
+  h.layout.drag(-100, -100);
+  h.layout.endMove();
+  h.layout.detach();
+  const replacement = h.makePanel(h.screen);
+  await h.layout.attach(replacement, {});
+  const moves = replacement.moves;
+  const saved = Object.fromEntries(h.values);
+  finish.resolve();
+  await h.layout.queue;
+  assert.equal(replacement.moves, moves, 'stale drag cannot move replacement');
+  assert.deepEqual(Object.fromEntries(h.values), saved, 'stale drag cannot save onto replacement');
 }
 
 {
