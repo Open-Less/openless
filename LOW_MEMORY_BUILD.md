@@ -26,4 +26,10 @@ Use `CARGO_BUILD_JOBS=1`. Run tests with `-- --test-threads=1` when memory is ti
 - `/data-win/openless-cache/agent/scratch/native-overlay-review-fixes-android-link.log`:135unit+3integration tests passed, Android check and link finished.
 - `/data-win/openless-cache/agent/scratch/native-review-tests-before-memory-limits.json`: actual XML totals saved before subsequent testing.
 
+## Bounded settings verification after these limits
+
+A serial, isolated Kotlin2.2.10 probe compiled the actual settings DTO plus five pure JUnit tests with a256MiB heap, then ran the tests in a separate64MiB-heap JVM after the compiler exited: **5 tests passed**. The actual retention editor was separately type-checked with a256MiB heap against Android37 and the previously compiled native module, using Kotlin friend paths for internal View helpers. No Gradle daemon, Cargo, subagent, phone or JNI ran alongside either probe. Logs: `/data-win/openless-cache/agent/scratch/native-settings-low-memory-probe/probe.log` and `ui-typecheck.log`.
+
+This scoped evidence does NOT validate the new full-Gradle heap configuration, the whole APK, Activity/Robolectric interactions of the new editor, or on-device behavior. Those remain serial follow-up checks when memory is available.
+
 These are compilation/local-injected-test results only, not phone/FGS/ASR/editor/OEM acceptance. Distribution readiness staysfalse. Main migration goal remains incomplete.
