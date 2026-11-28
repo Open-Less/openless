@@ -28,9 +28,10 @@ export function headerPartition(): number[] {
 }
 
 export function modeControlWidth(keyboardWidth: number): number {
-  // In narrow floating/one-handed layouts, settings and emoji live in Tools.
-  const sideButtons = keyboardWidth >= 300 ? 136 : 68;
-  return Math.max(0, Math.min(156, keyboardWidth - sideButtons));
+  // Brand/tools and dismiss remain visible. The optional voice-polish entry
+  // uses 112vp (104vp capsule + 8vp gap); narrow windows keep it in Tools.
+  const sideButtons = keyboardWidth >= 360 ? 200 : keyboardWidth >= 300 ? 88 : 68;
+  return Math.max(0, Math.min(144, keyboardWidth - sideButtons));
 }
 
 /** 主标签字号：下限 12，上限 min(用户字号(+符号 2), 行高*0.46)。 */
@@ -118,8 +119,8 @@ struct InputMethodPanel {
 
   @Styles
   keySurface() {
-    .borderRadius(10)
-    .shadow({ radius: 1.25, color: KEY_SHADOW, offsetX: 0, offsetY: 2 })
+    .borderRadius(6)
+    .shadow({ radius: 0.5, color: KEY_SHADOW, offsetX: 0, offsetY: 1.2 })
   }
 
   @Styles
@@ -438,18 +439,22 @@ struct InputMethodPanel {
   keyboardToolbar() {
     Row({ space: 0 }) {
       Button({ type: ButtonType.Normal }) {
-        Image($r('app.media.ime_tools')).width(23).height(23)
-      }.width(34).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999)
+        Image($r('app.media.openless_icon')).width(28).height(28).objectFit(ImageFit.Contain)
+      }.width(this.keyboardWidth >= 300 ? 44 : 34).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(10)
         .backgroundColor(Color.Transparent).pressMotion().focusable(false)
-        .accessibilityText('输入法工具').onClick(() => { this.openTools(0); })
-      if (this.keyboardWidth >= 300) {
-        Button({ type: ButtonType.Normal }) {
-          Image($r('app.media.ime_settings')).width(22).height(22)
-        }.width(34).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999)
-          .backgroundColor(Color.Transparent).pressMotion().focusable(false)
-          .enabled(this.fullAccess).accessibilityText('打开 OpenLess 设置').onClick(() => { inputSession.settings(); })
-      }
+        .accessibilityText('OpenLess 工具与设置').onClick(() => { this.openTools(0); })
       Blank().layoutWeight(1)
+      if (this.keyboardWidth >= 360) {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            Text('语音润色').fontSize(13).fontColor(INK)
+            Image($r('app.media.ime_chevron_down')).width(12).height(12)
+          }.justifyContent(FlexAlign.Center)
+        }.width(104).height(34).padding(0).borderRadius(999).backgroundColor(KEY)
+          .pressMotion().focusable(false).accessibilityText('选择语音输入的润色模式')
+          .onClick(() => { this.utility = 6; this.expanded = false; })
+        Blank().width(8)
+      }
       Row({ space: 2 }) {
         ForEach([0, 1, 2], (mode: number) => {
           Button({ type: ButtonType.Normal }) {
@@ -476,16 +481,9 @@ struct InputMethodPanel {
       }.width(modeControlWidth(this.keyboardWidth)).height(HEADER_BODY_HEIGHT)
         .padding(3).borderRadius(999).backgroundColor(KEY)
       Blank().layoutWeight(1)
-      if (this.keyboardWidth >= 300) {
-        Button({ type: ButtonType.Normal }) {
-          Image($r('app.media.ime_emoji')).width(23).height(23)
-        }.width(34).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999)
-          .backgroundColor(Color.Transparent).pressMotion().focusable(false)
-          .accessibilityText('表情').onClick(() => { this.utility = 2; })
-      }
       Button({ type: ButtonType.Normal }) {
         Image($r('app.media.ime_chevron_down')).width(23).height(23)
-      }.width(34).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999)
+      }.width(this.keyboardWidth >= 300 ? 44 : 34).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999)
         .backgroundColor(Color.Transparent).pressMotion().focusable(false)
         .accessibilityText('收起键盘').onClick(() => { inputSession.hide(); })
     }.width('100%').height(HEADER_BODY_HEIGHT)
@@ -853,7 +851,7 @@ struct InputMethodPanel {
   punctuation(comma: boolean) {
     this.characterKey(comma ? (this.chinese ? '，' : ',') : (this.chinese ? '。' : '.'),
       comma ? (this.chinese ? '！' : '!') : (this.chinese ? '？' : '?'),
-      comma ? 'comma' : 'period', 0.85, false)
+      comma ? 'comma' : 'period', this.keyboardLayout === 'split' ? 0.85 : 0.9, false)
   }
 
   @Builder
@@ -910,15 +908,19 @@ struct InputMethodPanel {
   @Builder
   bottomRow() {
     Row({ space: this.keyGap() }) {
-      this.bottomKey(this.layer > 0 ? '返回' : '符号', this.keyboardLayout === 'split' ? 1.2 : 1.1,
-        () => { this.layer = this.layer > 0 ? 0 : 2; this.symbolPage = 0; })
+      if (this.keyboardLayout === 'split') {
+        this.bottomKey(this.layer > 0 ? '返回' : '符号', 1.2,
+          () => { this.layer = this.layer > 0 ? 0 : 2; this.symbolPage = 0; })
+      } else {
+        this.bottomKey(this.layer > 0 ? 'ABC' : '123', 1.3,
+          () => { this.layer = this.layer > 0 ? 0 : 1; })
+      }
       Button(this.chinese ? '中' : 'EN', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 0.95 : 1.1)
         .fontSize(14).fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
         .accessibilityText(this.chinese ? '当前中文，点击切换英文，长按切换输入法' : '当前英文，点击切换中文，长按切换输入法')
         .enabled(this.connected && !this.password && !this.pendingCommit).onClick(() => { this.language(); })
         .gesture(LongPressGesture().onAction(() => { this.inputMethods(); }))
       if (this.keyboardLayout === 'split') { this.bottomKey('◎', 0.8, () => { this.inputMethods(); }) }
-      else { this.bottomKey('123', 0.9, () => { this.layer = this.layer === 1 ? 0 : 1; }) }
       this.punctuation(true)
       if (this.keyboardLayout === 'split') {
         this.spaceKey(1.2, 'space:left')
@@ -1039,7 +1041,9 @@ struct InputMethodPanel {
   inputTool(index: number) {
     if (index === 0) { this.menuTile($r('app.media.ime_keyboard'), '26键拼音', () => { this.inputMode(true); }, this.connected && !this.password && !this.pendingCommit) }
     else if (index === 1) { this.menuTile($r('app.media.ime_language'), '英文输入', () => { this.inputMode(false); }, this.connected && !this.pendingCommit) }
-    else { this.menuTile($r('app.media.ime_microphone'), '语音输入', () => { this.voice(); }, this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle') }
+    else if (index === 2) { this.menuTile($r('app.media.ime_microphone'), '语音输入', () => { this.selectVoicePage(); }, this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle') }
+    else if (index === 3) { this.menuTile($r('app.media.ime_symbols'), '符号键盘', () => { this.layer = 2; this.symbolPage = 0; this.utility = 0; }) }
+    else { this.menuTile($r('app.media.ime_number'), '数字键盘', () => { this.layer = 1; this.utility = 0; }) }
   }
 
   @Builder
@@ -1192,10 +1196,10 @@ struct InputMethodPanel {
           } else if (tab === 1) {
             Column({ space: 0 }) {
               Row() {
-                ForEach([0, 1, 2].slice(0, this.menuSplit(3)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString())
+                ForEach([0, 1, 2, 3, 4].slice(0, this.menuSplit(5)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString())
               }
-              if (this.menuSplit(3) < 3) {
-                Row() { ForEach([0, 1, 2].slice(this.menuSplit(3)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString()) }
+              if (this.menuSplit(5) < 5) {
+                Row() { ForEach([0, 1, 2, 3, 4].slice(this.menuSplit(5)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString()) }
               }
               Button('词库与云候选').height(32).backgroundColor(Color.Transparent).fontColor(MUTED)
                 .pressMotion().focusable(false).onClick(() => { this.utility = 4; })

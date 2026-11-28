@@ -47,7 +47,7 @@ assert.equal(body, 44, '导航与候选主体固定44vp');
 assert.equal(hint + body, header, '头部总高不得双加/漏加');
 assert.deepEqual(geometry.headerPartition(), partition, 'headerPartition 必须是纯函数（幂等）');
 for (let width = 160; width <= 1200; width++) {
-  const sides = width >= 300 ? 136 : 68;
+  const sides = width >= 360 ? 200 : width >= 300 ? 88 : 68;
   assert.ok(geometry.modeControlWidth(width) + sides <= width, `navigation overflow at ${width}vp`);
   assert.ok(geometry.modeControlWidth(width) >= 90, 'three mode labels retain usable width');
 }
@@ -508,5 +508,39 @@ assert.ok(
   'split geometry stays unchanged',
 );
 assert.ok(bottom.includes('当前中文，点击切换英文，长按切换输入法'));
+assert.ok(bottom.includes("this.bottomKey(this.layer > 0 ? 'ABC' : '123', 1.3"));
+assert.ok(
+  !bottom.includes("else { this.bottomKey('123'"),
+  'standard row has one mode key, not a redundant seventh key',
+);
+assert.ok(
+  builderBody('inputTool').includes("'符号键盘'"),
+  'symbols stay explicitly reachable after bottom consolidation',
+);
+assert.ok(builderBody('inputTool').includes("'数字键盘'"));
+assert.ok(builderBody('toolPage').includes('[0, 1, 2, 3, 4].slice(0, this.menuSplit(5))'));
+assert.ok(builderBody('toolPage').includes('[0, 1, 2, 3, 4].slice(this.menuSplit(5))'));
+assert.ok(
+  builderBody('inputTool').includes('this.selectVoicePage()'),
+  'voice menu navigates rather than silently starting recording',
+);
+
+assert.ok(builderBody('keyboardToolbar').includes("$r('app.media.openless_icon')"));
+assert.ok(
+  builderBody('keyboardToolbar').includes("Text('语音润色')"),
+  'voice polish entry does not pretend to read the selected style',
+);
+assert.ok(
+  builderBody('keyboardToolbar').includes('this.utility = 6'),
+  'voice polish opens existing supported controls',
+);
+assert.ok(
+  builderBody('keyboardToolbar').includes('OpenLess 工具与设置'),
+  'brand keeps local tools reachable in BASIC',
+);
+assert.ok(
+  !builderBody('keyboardToolbar').includes('inputSession.settings()'),
+  'brand entry does not bypass BASIC startAbility restriction',
+);
 
 console.log('harmony-ime-header-layout: OK');
