@@ -605,7 +605,7 @@ where
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn reference_notice_for_paint<'a>(ctx: &egui::Context, state: &'a CapsulePopupState) -> Option<&'a str> {
+pub fn reference_notice_for_paint<'a>(ctx: &egui::Context, state: &'a CapsulePopupState) -> Option<&'a str> {
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     reference_notice_for_paint_at(ctx, state, wall, std::time::Instant::now())
 }
@@ -614,7 +614,7 @@ fn reference_notice_for_paint_at<'a>(ctx: &egui::Context, state: &'a CapsulePopu
     let notice = state.reference_notice.as_deref()?;
     let id = state.reference_notice_id.as_deref()?;
     let expires = state.reference_notice_expires_at_ms?;
-    let key = egui::Id::new(("openless-material-notice-deadline", id));
+    let key = egui::Id::unique(("openless-material-notice-deadline", id));
     let deadline = ctx.data_mut(|data| data.get_temp::<std::time::Instant>(key).unwrap_or_else(|| {
         let deadline = now + std::time::Duration::from_millis(expires.saturating_sub(wall_ms).min(3000));
         data.insert_temp(key, deadline); deadline

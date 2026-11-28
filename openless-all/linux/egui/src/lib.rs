@@ -4,6 +4,8 @@
 //! credentials, input, settings and resource adapters, then forwards commands
 //! and semantic events between that backend and the UI.
 
+extern crate self as openless_linux_egui;
+
 mod audio;
 mod audio_cue;
 mod audio_mute;
@@ -113,6 +115,8 @@ pub use popup::{
     ProtocolErrorKind as PopupProtocolErrorKind, QaPolishState, QaPopupState, MAX_JSONL_LINE_BYTES,
     POPUP_PROTOCOL_VERSION,
 };
+#[cfg(target_os = "linux")]
+pub use popup::reference_notice_for_paint;
 pub use popup_layer::{
     capsule_geometry, capsule_path_override, choose_capsule_path, detect_capsule_path,
     has_layer_shell, layer_shell_available, pointer_events, probe_layer_shell, run_layer_capsule,

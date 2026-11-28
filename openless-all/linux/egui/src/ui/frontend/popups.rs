@@ -1209,7 +1209,7 @@ pub fn dictation_capsule(
             let _ = ui.allocate_rect(rect, egui::Sense::hover());
             let transcript_visible = paint_capsule_transcript(ui, available, rect, state);
             let material = if state.reference_count > 0 { fmt_l10n(lang, "capsule.materials", &[&state.reference_count]) } else { String::new() };
-            let notice = crate::popup::reference_notice_for_paint(ui.ctx(), state).map(|notice| tr_l10n(lang, if notice == "tooLarge" { "capsule.material_too_large" } else { "capsule.material_capture_failed" }));
+            let notice = openless_linux_egui::reference_notice_for_paint(ui.ctx(), state).map(|notice| tr_l10n(lang, if notice == "tooLarge" { "capsule.material_too_large" } else { "capsule.material_capture_failed" }));
             let reference_label = match (material.is_empty(), notice) { (false, Some(notice)) => format!("{material} · {notice}"), (true, Some(notice)) => notice.into(), _ => material };
             if state.translation_active || !reference_label.is_empty() {
                 let badge_anchor = if transcript_visible && !siri {

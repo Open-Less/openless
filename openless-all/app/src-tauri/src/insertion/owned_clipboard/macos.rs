@@ -1,5 +1,5 @@
 use super::*;
-use objc2::{msg_send, runtime::{AnyClass, AnyObject}, rc::autoreleasepool};
+use objc2::{msg_send, runtime::{AnyClass, AnyObject, Bool}, rc::autoreleasepool};
 use objc2_foundation::NSString;
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {}
@@ -39,15 +39,16 @@ fn write_after(format: &str, bytes: &[u8], expected: Option<u64>, after_native_w
         if item.is_null() { return Err("pasteboard item unavailable".into()); }
         let result = (|| {
             let data: *mut AnyObject = msg_send![AnyClass::get("NSData").ok_or("data unavailable")?, dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>(), length: bytes.len()];
-            let value_ok: bool = msg_send![item, setData: data, forType: &*NSString::from_str(format)];
-            let marker_ok: bool = msg_send![item, setString: &*NSString::from_str(&token), forType: &*NSString::from_str(MARKER)];
-            if !value_ok || !marker_ok { return Err("clipboard item preparation failed".into()); }
+            let value_ok: Bool = msg_send![item, setData: data, forType: &*NSString::from_str(format)];
+            let marker_ok: Bool = msg_send![item, setString: &*NSString::from_str(&token), forType: &*NSString::from_str(MARKER)];
+            if !value_ok.as_bool() { return Err("clipboard payload type preparation failed".into()); }
+            if !marker_ok.as_bool() { return Err("clipboard ownership marker preparation failed".into()); }
             let objects: *mut AnyObject = msg_send![AnyClass::get("NSArray").ok_or("array unavailable")?, arrayWithObject: item];
             let before: isize = msg_send![board, changeCount];
             if expected.is_some_and(|revision| before < 0 || revision != before as u64) { return Err("clipboard ownership changed".into()); }
             let _: isize = msg_send![board, clearContents];
-            let written: bool = msg_send![board, writeObjects: objects];
-            if !written { return Err("clipboard write failed".into()); }
+            let written: Bool = msg_send![board, writeObjects: objects];
+            if !written.as_bool() { return Err("clipboard write failed".into()); }
             after_native_write();
             let revision: isize = msg_send![board, changeCount];
             if revision < 0 { return Err("clipboard revision unavailable".into()); }
@@ -82,8 +83,8 @@ mod receipt_tests {
         autoreleasepool(|_| unsafe {
             let board = board().unwrap();
             let _: isize = msg_send![board, clearContents];
-            let written: bool = msg_send![board, setString: &*NSString::from_str(text), forType: &*NSString::from_str("public.utf8-plain-text")];
-            assert!(written);
+            let written: Bool = msg_send![board, setString: &*NSString::from_str(text), forType: &*NSString::from_str("public.utf8-plain-text")];
+            assert!(written.as_bool());
         });
     }
     #[test]

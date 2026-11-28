@@ -76,7 +76,7 @@ fn reference_notice_for_paint_at<'a>(ctx: &egui::Context, state: &'a CapsulePopu
     let notice = state.reference_notice.as_deref()?;
     let id = state.reference_notice_id.as_deref()?;
     let expires = state.reference_notice_expires_at_ms?;
-    let key = egui::Id::new(("openless-material-notice-deadline", id));
+    let key = egui::Id::unique(("openless-material-notice-deadline", id));
     let deadline = ctx.data_mut(|data| data.get_temp::<std::time::Instant>(key).unwrap_or_else(|| {
         // Calibrate once from the source deadline, then use a local monotonic
         // deadline. Repaint, repeated frames and clock changes cannot restart it.

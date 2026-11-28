@@ -9,7 +9,7 @@ mod windows;
 use macos as native;
 #[cfg(target_os = "windows")]
 use windows as native;
-pub(crate) const MARKER: &str = "application/x-openless-owned-clipboard";
+pub(crate) const MARKER: &str = "com.openless.owned-clipboard";
 #[derive(Clone)]
 pub(crate) struct Receipt { pub revision: u64, token: String, format: String, digest: u64, size: usize }
 fn digest(bytes: &[u8]) -> u64 { let mut h = std::collections::hash_map::DefaultHasher::new(); bytes.hash(&mut h); h.finish() }
