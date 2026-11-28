@@ -72,7 +72,12 @@ function makePanel(screen) {
         }
       }
       assert.ok(width > 0 && width <= screen.width);
-      assert.ok(height > 0 && height <= screen.height * 0.7);
+      assert.ok(height > 0 && height <= screen.height);
+      const minimumFourRowVp = this.flag === 1 ? 181 : 151;
+      assert.ok(
+        height <= Math.max(screen.height * 0.7, minimumFourRowVp * screen.densityPixels) + 0.5,
+        'preferred cap may only be exceeded to preserve the declared minimum four-row UI',
+      );
       this.width = width;
       this.height = height;
     },
@@ -142,7 +147,7 @@ function adaptiveGeometry(h) {
   assert.ok(size >= 12);
   const rows = h.state.get('showNumberRow') ? 5 : 4;
   const fitted =
-    rows * size + (rows - 1) * 7 + 66 + (h.state.get('keyboardLayout') === 'floating' ? 26 : 0);
+    rows * size + (rows - 1) * 7 + 82 + (h.state.get('keyboardLayout') === 'floating' ? 30 : 0);
   assert.ok(
     Math.abs(h.panel.height / h.screen.densityPixels - fitted) < 0.5,
     'panel height must follow the fitted rows rather than leaving an empty band',
@@ -150,7 +155,16 @@ function adaptiveGeometry(h) {
 }
 adaptiveGeometry(h);
 assert.equal(h.state.get('keyboardLayout'), 'standard');
-assert.equal(h.state.get('showNumberRow'), true);
+assert.equal(
+  h.state.get('showNumberRow'),
+  false,
+  'wide portrait must retain the four-row typing structure',
+);
+assert.equal(
+  h.state.get('keyHeight'),
+  52,
+  'portrait row height is capped independently of tablet width',
+);
 const standardHeight = h.panel.height;
 const initialResizes = h.panel.resizes;
 await Promise.all([h.layout.refresh(), h.layout.refresh(), h.layout.refresh()]);
@@ -207,7 +221,7 @@ await h.layout.queue;
 adaptiveGeometry(h);
 assert.equal(h.panel.flag, 0);
 assert.equal(h.state.get('showNumberRow'), false);
-assert.ok(h.state.get('keyHeight') * 4 + 18 + 66 <= h.panel.height / h.screen.densityPixels);
+assert.ok(h.state.get('keyHeight') * 4 + 21 + 82 <= h.panel.height / h.screen.densityPixels);
 
 const landscapeHeight = h.panel.height;
 h.layout.select('split');
@@ -447,6 +461,24 @@ assert.equal(invalid.state.get('keyboardLayout'), 'standard');
   );
   assert.equal(h.state.get('keyboardLayout'), attachedLayout);
   assert.equal(newPanel.width, attachedWidth);
+}
+
+{
+  const compact = await host();
+  compact.screen.height = 200 * compact.screen.densityPixels;
+  await compact.layout.refresh();
+  adaptiveGeometry(compact);
+  assert.equal(compact.state.get('keyHeight'), 12);
+  assert.ok(
+    compact.panel.height <= compact.screen.height,
+    'minimum four-row panel fits short display',
+  );
+  compact.layout.select('floating');
+  await compact.layout.queue;
+  adaptiveGeometry(compact);
+  assert.equal(compact.state.get('keyHeight'), 12);
+  assert.ok(Math.abs(compact.panel.height / compact.screen.densityPixels - 181) < 0.5);
+  assert.ok(compact.panel.height <= compact.screen.height);
 }
 
 console.log(

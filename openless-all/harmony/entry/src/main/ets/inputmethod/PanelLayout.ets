@@ -80,11 +80,17 @@ class PanelLayout {
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
     this.geometry = '';
-    // Keep all five rows visible in landscape as well as portrait.
+    // Four typing rows, matching the iOS body and Android letter layout.
+    // Digits remain on key hints and in the existing 123 layer; screen height
+    // must not silently add a fifth row and change the keyboard's structure.
     const requestedHeight = floating ? Math.round(304 * this.scale) : 328;
-    const maxPanelVp = Math.min(requestedHeight, Math.floor(screen.height * 0.65 / density));
-    const showNumberRow = !floating && maxPanelVp >= 300;
-    const rows = showNumberRow ? 5 : 4;
+    // 65% is a preferred cap, not permission to clip the minimum four-row UI.
+    // Below this budget retain 12vp rows by allowing the panel above that cap.
+    const minimumPanelVp = 82 + 4 * 12 + 3 * 7 + (floating ? 30 : 0);
+    const maxPanelVp = Math.min(requestedHeight,
+      Math.max(minimumPanelVp, Math.floor(screen.height * 0.65 / density)));
+    const showNumberRow = false;
+    const rows = 4;
     this.width = floating ? Math.round(Math.min(screen.width * 0.9, 400 * this.scale * density)) : screen.width;
     const split = this.mode === 'split';
     const gap = this.mode === 'standard' ? 7 : 5;
@@ -94,9 +100,11 @@ class PanelLayout {
     // this deliberately produces wider keys instead of a taller keyboard.
     const keyboardWidth = this.mode === 'onehand' ? Math.min(420, this.width / density * 0.72) - 12 : this.width / density - 12;
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
-    const keyHeight = Math.max(12, Math.floor(Math.min(floating ? keyWidth : maxPanelVp,
-      (maxPanelVp - 66 - (floating ? 26 : 0) - (rows - 1) * 7) / rows)));
-    const fittedHeight = rows * keyHeight + (rows - 1) * 7 + 66 + (floating ? 26 : 0);
+    // 82vp chrome = 64vp fixed header + 6vp body gap + 12vp outer padding.
+    // Header budget is mirrored by InputMethodPanel.headerPartition().
+    const keyHeight = Math.max(12, Math.floor(Math.min(floating ? keyWidth : 52,
+      (maxPanelVp - 82 - (floating ? 30 : 0) - (rows - 1) * 7) / rows)));
+    const fittedHeight = rows * keyHeight + (rows - 1) * 7 + 82 + (floating ? 30 : 0);
     this.height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }

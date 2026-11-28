@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 鸿蒙输入法：固定 48vp 头部 + 键字形按行高 clamp 的 Node 契约测试。
+ * 鸿蒙输入法：固定 64vp 头部 + 键字形按行高 clamp 的 Node 契约测试。
  *
  * 设计：不从测试里复制一份公式，而是从真实 Panel 源文件抽取
  * `// @harmony-header-geometry` 标记块（纯函数，无 ArkUI 依赖），在 Node 中执行；
@@ -34,18 +34,23 @@ const block = source
   .replace(/: number/g, '')
   .replace(/: boolean/g, '');
 const geometry = new Function(
-  `${block}\nreturn { headerPartition, glyphPrimarySize, glyphSecondarySize, glyphFunctionSize };`,
+  `${block}\nreturn { headerPartition, modeControlWidth, glyphPrimarySize, glyphSecondarySize, glyphFunctionSize };`,
 )();
 
-// 固定头部分区：有/无 hint 都是 48 = 预留 14 + 主体 34，总高不随 preedit/状态变化。
+// 固定头部分区：有/无编码都是64 = 状态20 + 导航/候选44，不随内容变化。
 const partition = geometry.headerPartition();
 assert.equal(partition.length, 3);
 const [header, hint, body] = partition;
-assert.equal(header, 48, '头部总高必须是固定 48vp');
-assert.equal(hint, 14, 'hint slot 固定预留 14vp');
-assert.equal(body, 34, '主体（candidateBar/keyboardToolbar）固定 34vp');
+assert.equal(header, 64, '头部固定64vp，编码/状态不挤占主体');
+assert.equal(hint, 20, '编码/状态槽固定20vp');
+assert.equal(body, 44, '导航与候选主体固定44vp');
 assert.equal(hint + body, header, '头部总高不得双加/漏加');
 assert.deepEqual(geometry.headerPartition(), partition, 'headerPartition 必须是纯函数（幂等）');
+for (let width = 160; width <= 1200; width++) {
+  const sides = width >= 300 ? 136 : 68;
+  assert.ok(geometry.modeControlWidth(width) + sides <= width, `navigation overflow at ${width}vp`);
+  assert.ok(geometry.modeControlWidth(width) >= 90, 'three mode labels retain usable width');
+}
 
 // ---------------------------------------------------------------------------
 // 2) 字形 clamp：小行高不超 bounds，且不超过用户字号
@@ -118,7 +123,7 @@ assert.ok(geometry.glyphPrimarySize(26, 36, false) < 26 - 1e-9, '特大字号在
 assert.ok(geometry.glyphPrimarySize(20, 80, false) === 20, '高行高下不应无故放大用户字号');
 
 // ---------------------------------------------------------------------------
-// 3) 头部 builder 结构：固定 48 + 单份 hint slot + 主体 34（不双加）
+// 3) 头部 builder 结构：固定64 + 单份编码状态槽 + 主体44（不双加）
 // ---------------------------------------------------------------------------
 assert.ok(
   source.includes('.height(HEADER_HEIGHT).width(this.keyboardWidth)'),
@@ -137,7 +142,7 @@ assert.ok(
 );
 assert.ok(!source.includes("}.height(14).width('100%')"), '不得保留旧的“条件渲染 14vp Row”写法');
 
-// candidate/tool 主体均 34，不再出现 48 内部高度，确保 14+34=48。
+// candidate/tool 主体统一使用44vp预算，不再硬编码旧内部高度。
 /** 取某个 @Builder 或 private 方法的定义片段（支持带参 builder，如 clipboardAction）。 */
 function builderBody(name) {
   const candidates = [`\n  ${name}(`, `\n  private ${name}(`]
@@ -159,8 +164,8 @@ for (const builder of [
   'pendingBar',
 ]) {
   const body = builderBody(builder);
-  assert.ok(body.includes('.height(34)'), `${builder} 主体高度必须是 34vp`);
-  assert.ok(!body.includes('.height(48)'), `${builder} 不得再内部占 48vp（会与头部 48 双加）`);
+  assert.ok(body.includes('.height(HEADER_BODY_HEIGHT)'), `${builder} 必须使用统一44vp主体预算`);
+  assert.ok(!body.includes('.height(48)'), `${builder} 不得残留旧48vp内部高度`);
 }
 
 // 头部区域不得受候选展开影响；展开仍只替换 layoutWeight(1) 内容区。
@@ -354,6 +359,73 @@ assert.ok(
     '.enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady))',
   ),
   '空格按钮只受连接/提交状态限制，不因 BASIC 灰掉',
+);
+
+// Execute the real display methods: quiet idle, visible encoding, and fail-closed
+// security/error status. These assertions do not claim to render ArkUI pixels.
+function displayMethod(name) {
+  const method = builderBody(name);
+  return new Function(method.slice(method.indexOf('{') + 1, method.lastIndexOf('}')));
+}
+const hintVisible = displayMethod('headerHintVisible');
+const hintText = displayMethod('headerHint');
+const idle = {
+  previewId: '',
+  symbolFeedback: '',
+  preedit: '',
+  pendingCommit: false,
+  fullAccess: true,
+  connected: true,
+  voicePhase: 'idle',
+  utility: 0,
+  layer: 0,
+  rimeReady: true,
+  chinese: true,
+  status: '可输入',
+  securityStatus: '基本安全模式',
+};
+assert.equal(hintVisible.call(idle), false, 'idle must not show a permanent tutorial');
+assert.equal(hintText.call(idle), '');
+assert.equal(hintVisible.call({ ...idle, preedit: 'ni hao' }), true);
+assert.equal(hintText.call({ ...idle, preedit: 'ni hao' }), 'ni hao');
+assert.equal(hintVisible.call({ ...idle, fullAccess: false }), true);
+assert.equal(hintText.call({ ...idle, fullAccess: false }), '基本安全模式');
+assert.equal(hintText.call({ ...idle, fullAccess: false, status: '写入失败' }), '写入失败');
+assert.equal(hintText.call({ ...idle, fullAccess: false, preedit: 'ni' }), 'ni');
+assert.ok(builderBody('keyboardToolbar').includes("Text(mode === 1 ? 'EN' : '拼')"));
+assert.ok(builderBody('keyboardToolbar').includes('else this.inputMode(mode === 2)'));
+assert.ok(builderBody('keyboardToolbar').includes('if (mode === 0) this.selectVoicePage()'));
+const pageState = {
+  invalidations: 0,
+  utility: 0,
+  expanded: true,
+  invalidateKeyHold() {
+    this.invalidations++;
+  },
+};
+displayMethod('selectVoicePage').call(pageState);
+assert.equal(pageState.utility, 9);
+assert.equal(pageState.expanded, false);
+assert.equal(pageState.invalidations, 1);
+assert.ok(
+  !builderBody('selectVoicePage').includes('inputSession.'),
+  'navigation must not edit or start recording',
+);
+assert.ok(source.includes('else if (this.utility === 9) { this.voiceStartPanel() }'));
+assert.ok(source.includes('else if (this.utility === 9) { this.keyboardToolbar() }'));
+assert.ok(
+  builderBody('voiceStartPanel').includes('.onClick(() => { this.voice(); })'),
+  'recording requires a separate explicit action',
+);
+assert.ok(
+  builderBody('toolPage').includes('this.toolbarShortcuts()'),
+  'custom shortcuts remain reachable',
+);
+assert.ok(builderBody('toolbarShortcuts').includes('this.runShortcut(this.toolbarActions[slot])'));
+assert.ok(
+  builderBody('toolbarShortcuts').includes(
+    'this.fullAccess && this.connected && this.editorVerified',
+  ),
 );
 
 console.log('harmony-ime-header-layout: OK');
