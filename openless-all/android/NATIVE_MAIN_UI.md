@@ -34,6 +34,17 @@ being migrated. Keeping their classes/JNI names is not proof they work.
 - Settings snapshot and CAS response pairing is protected by a host preference
   gate. Future write/restore entry points must join it or use a formal Core atomic
   snapshot API; this is not a claim that all Core producers are globally locked.
+- Original-v2 credential writes and channel metadata transactions use the existing
+  Kotlin vault, verified private persistence and the Core write gate. Legacy,
+  authorization/restore and activation effects remain explicitly unavailable.
+- Real AudioRecord/DSP/archive and cloud/Omni/arm64 Sherpa adapters are compiled;
+  they are not yet wired into an enabled recording command. Local model assets,
+  catalog, licenses and roots are preserved rather than replaced by cloud-only ASR.
+- A process-local capture-admission registry is bound through Core's explicit
+  reservation observer before engine startup. The native microphone service uses
+  actual platform promotion receipts and identity-bound teardown events, not a
+  permission bit or an enqueued Intent as proof of capture eligibility. See
+  [capture admission](<NATIVE_CAPTURE_ADMISSION.md>) for integration requirements.
 
 The detailed supported/unported command and data matrix is in
 [PORTING.md](<rust/PORTING.md>). `backend.running` is data-runtime lifecycle only;

@@ -34,9 +34,15 @@ Use a process-local registry, never a SharedPreferences `isReady` boolean.
 The old IME start wrapper polls Core once to discover a reservation. That is not
 by itself a sufficient new admission hook: synchronous preparation could reach
 the recorder during that first poll. The host must bind the reservation before
-its recorder authorization runs, using an explicit Core reservation boundary or
-an equivalently proven request-scoped mechanism. Do not grant an arbitrary
-unknown session inside `authorize` to work around this ordering.
+its recorder authorization runs. Core now exposes
+`start_dictation_with_reservation_observer(options, on_reserved)`: after Core
+reserves the actual ID, a synchronous bookkeeping observer binds the host request
+before context/credential awaits or engine start. Observer rejection/panic retires
+only that reservation. The original start API delegates with a no-op observer, so
+existing hosts retain their API. Four focused tests and the complete Core unit
+suite passed; the native host still needs to connect this boundary to its trusted
+admission registry. Do not grant an arbitrary unknown session inside `authorize`
+to work around this ordering.
 
 ## Resource and acknowledgement boundaries
 

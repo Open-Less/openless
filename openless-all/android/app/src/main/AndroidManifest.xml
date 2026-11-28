@@ -69,6 +69,8 @@
         </service>
         <service android:name=".OpenLessOverlayService" android:exported="false"
             android:foregroundServiceType="microphone" />
+        <service android:name=".mainui.capture.MicrophoneCaptureService"
+            android:exported="false" android:foregroundServiceType="microphone" />
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider" android:exported="false"
             android:grantUriPermissions="true">
