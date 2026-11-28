@@ -229,8 +229,8 @@ fn clipboard_content() -> Result<Option<Content>, &'static str> {
             if data.is_null() { continue; }
             let length: usize = msg_send![data, length];
             if length as u64 > MAX_BYTES { return Ok(Some(Content::TooLarge)); }
-            let bytes: *const u8 = msg_send![data, bytes];
-            if !bytes.is_null() && length > 0 { return Ok(Some(Content::Image(std::slice::from_raw_parts(bytes, length).to_vec(), ext))); }
+            let bytes: *const std::ffi::c_void = msg_send![data, bytes];
+            if !bytes.is_null() && length > 0 { return Ok(Some(Content::Image(std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec(), ext))); }
             return Err("captureFailed");
         }
         let ty = NSString::from_str("public.utf8-plain-text");

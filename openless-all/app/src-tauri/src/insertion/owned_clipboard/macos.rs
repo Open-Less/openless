@@ -21,9 +21,9 @@ unsafe fn inspect(board: *mut AnyObject, receipt: &Receipt) -> bool {
     let value: *mut AnyObject = msg_send![board, dataForType: &*NSString::from_str(&receipt.format)];
     if value.is_null() { return false; }
     let size: usize = msg_send![value, length];
-    let bytes: *const u8 = msg_send![value, bytes];
+    let bytes: *const std::ffi::c_void = msg_send![value, bytes];
     if size != receipt.size || bytes.is_null() && size != 0 { return false; }
-    let payload = if size == 0 { &[][..] } else { std::slice::from_raw_parts(bytes, size) };
+    let payload = if size == 0 { &[][..] } else { std::slice::from_raw_parts(bytes.cast::<u8>(), size) };
     let matches = digest(payload) == receipt.digest;
     let after: isize = msg_send![board, changeCount];
     matches && before == after
