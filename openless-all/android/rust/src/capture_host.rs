@@ -363,6 +363,26 @@ impl CaptureHost {
                 }
                 Ok(json!(e.replay))
             }
+            "cancel_admission" => {
+                let id = AdmissionId::from_raw(number(args, "admissionId", true)?)?;
+                let sid = {
+                    let s = self.lock()?;
+                    let e = s
+                        .entries
+                        .get(&id)
+                        .ok_or_else(|| denied("unknown capture cancellation"))?;
+                    if !Self::matches(id, e, args, false) {
+                        return Err(denied("capture cancellation identity mismatch"));
+                    }
+                    e.session
+                };
+                if let Some(sid) = sid {
+                    self.enqueue_end(sid, true)?;
+                } else {
+                    self.abandon(id)?;
+                }
+                Ok(json!(true))
+            }
             "abandon" => {
                 let id = AdmissionId::from_raw(number(args, "admissionId", true)?)?;
                 {
@@ -450,6 +470,48 @@ impl CaptureHost {
         self.publish(event);
         Ok(())
     }
+    fn owned_session(&self, args: &Value) -> Result<SessionId, BackendError> {
+        let id = AdmissionId::from_raw(number(args, "admissionId", true)?)?;
+        let sid = session(args)?;
+        let s = self.lock()?;
+        let e = s
+            .entries
+            .get(&id)
+            .ok_or_else(|| denied("unknown capture operation"))?;
+        if !Self::matches(id, e, args, true) || e.session != Some(sid) {
+            return Err(denied("capture operation identity mismatch"));
+        }
+        Ok(sid)
+    }
+    pub async fn finish(&self, args: &Value) -> Result<Value, BackendError> {
+        let sid = self.owned_session(args)?;
+        let flag = |key: &str| -> Result<Option<bool>, BackendError> {
+            match args.get(key) {
+                None => Ok(None),
+                Some(v) => v
+                    .as_bool()
+                    .map(Some)
+                    .ok_or_else(|| invalid("capture options must be booleans")),
+            }
+        };
+        let options = DictationStopOptions {
+            raw_requested: flag("raw")?,
+            quick_note: flag("quickNote")?,
+            translation_requested: flag("translation")?,
+        };
+        let result = self
+            .backend()?
+            .stop_dictation_session_with_options(Some(sid), options, None)
+            .await?;
+        serde_json::to_value(result).map_err(|_| invalid("cannot encode capture result"))
+    }
+    pub fn cloud(&self, args: &Value) -> Result<Value, BackendError> {
+        let sid = self.owned_session(args)?;
+        self.backend()?
+            .set_dictation_cloud_note(sid, boolean(args, "cloud")?)?;
+        Ok(Value::Null)
+    }
+
     pub fn feedback_request(&self, show: bool) -> Result<(), BackendError> {
         if show {
             let sid = self

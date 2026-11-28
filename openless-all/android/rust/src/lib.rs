@@ -295,12 +295,17 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     let b = &host.backend;
     Ok(match command {
         "get_startup_snapshot" | "startup" => startup(host)?,
+        "capture_finish" => host
+            .runtime
+            .block_on(host.capture.finish(&args))
+            .map_err(|e| e.to_string())?,
+        "capture_cloud" => host.capture.cloud(&args).map_err(|e| e.to_string())?,
         "capture_start" => {
             let raw = args["admissionId"]
                 .as_u64()
                 .ok_or("missing capture admission")?;
             let admission = capture_lease::AdmissionId::from_raw(raw).map_err(|e| e.to_string())?;
-            for key in ["undecided", "translation"] {
+            for key in ["undecided", "translation", "cloud", "raw"] {
                 if args.get(key).is_some_and(|v| !v.is_boolean()) {
                     return Err("capture options must be booleans".into());
                 }
@@ -313,6 +318,20 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 openless_core::DictationOutputTarget::ForegroundApp
             };
             options.translation_requested = args["translation"].as_bool().unwrap_or(false);
+            options.skip_auto_style = args["raw"].as_bool().unwrap_or(false);
+            if args["cloud"].as_bool() == Some(true) {
+                options.output_target = openless_core::DictationOutputTarget::CloudNote;
+            }
+            options.front_app = args["frontApp"]
+                .as_str()
+                .filter(|s| s.len() <= 1024)
+                .map(str::to_owned);
+            options.cursor_context = openless_core::host_document::window_from_split(
+                args["cursorBefore"].as_str().unwrap_or_default(),
+                args["cursorAfter"].as_str().unwrap_or_default(),
+                600,
+            )
+            .map(|w| openless_core::prompts::cursor_context_input(w.before(), w.after()));
             json!(host
                 .runtime
                 .block_on(host.capture.start(admission, options))

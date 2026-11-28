@@ -20,13 +20,17 @@ import com.openless.app.mainui.navigation.NativeEntryPoints
  * No UI is created to warm the backend and no permission is silently granted.
  * https://developer.android.com/guide/components/activities/activity-lifecycle
  */
-class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener, NativeUiGatewayOwner, com.openless.app.mainui.capture.CaptureGatewayOwner, com.openless.app.mainui.capture.MainRecordingOwner {
+class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener, NativeUiGatewayOwner, com.openless.app.mainui.capture.CaptureGatewayOwner, com.openless.app.mainui.capture.MainRecordingOwner, OpenLessProducerCaptureOwner {
     override val nativeUiGateway: NativeUiGateway get() = NativeRuntimeGateway
     override val captureGateway: com.openless.app.mainui.capture.CaptureGateway by lazy(LazyThreadSafetyMode.NONE) {
         com.openless.app.mainui.capture.NativeCaptureGateway.create()
     }
     override val mainRecording: com.openless.app.mainui.capture.MainRecordingPort by lazy(LazyThreadSafetyMode.NONE) {
         com.openless.app.mainui.capture.NativeMainRecording(this,nativeUiGateway,
+            captureGateway as com.openless.app.mainui.capture.NativeCaptureGateway)
+    }
+    override val producerCaptureBridge: OpenLessProducerCaptureBridge by lazy(LazyThreadSafetyMode.NONE) {
+        com.openless.app.mainui.capture.NativeImeProducerBridge(this,nativeUiGateway,
             captureGateway as com.openless.app.mainui.capture.NativeCaptureGateway)
     }
     private var mainVisible = 0
@@ -75,6 +79,11 @@ class OpenLessApplication : Application(), Application.ActivityLifecycleCallback
 
     override fun onCoreEvent(kind: String, payloadJson: String) {
         if (kind == "backend:bootstrap") reconcileOverlay()
+        if (kind == "backend:event") {
+            com.openless.app.mainui.core.NativeCapsuleFrames.decode(payloadJson)?.let { frame ->
+                OpenLessOverlayBridge.onCapsuleStateChangedWithSession(frame.state,frame.message,frame.level,frame.sessionId)
+            }
+        }
     }
 
     private fun reconcileOverlay() {

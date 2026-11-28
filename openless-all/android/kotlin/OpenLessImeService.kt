@@ -28,7 +28,66 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
-/** Minimal system IME surface. Voice transport is intentionally added in a later phase. */
+/** Service-local capture identity; no JNI or permission granting lives in this adapter. */
+internal class ImeProducerCaptureBinding(private val bridge: OpenLessProducerCaptureBridge?) {
+    companion object {
+        private val generations = java.util.concurrent.atomic.AtomicLong(0)
+    }
+    val generation: Long = generations.incrementAndGet().also { check(it > 0) }
+    private var targetEpoch = 0L
+    private var owner: CaptureProducerOwner? = null
+    private var active = false
+    private var attached = false
+    private var sensitive = true
+
+    fun bindTarget(knownEditor: Boolean, attached: Boolean, sensitive: Boolean) {
+        if (bridge == null) return
+        revoke()
+        check(targetEpoch < Long.MAX_VALUE)
+        owner = CaptureProducerOwner(CaptureProducerSource.IME, generation, ++targetEpoch)
+        update(false, knownEditor, attached, sensitive)
+    }
+
+    fun update(active: Boolean, knownEditor: Boolean, attached: Boolean, sensitive: Boolean) {
+        val target = bridge ?: return
+        if (owner == null) {
+            check(targetEpoch < Long.MAX_VALUE)
+            owner = CaptureProducerOwner(CaptureProducerSource.IME, generation, ++targetEpoch)
+        }
+        this.active = active
+        this.attached = attached && knownEditor
+        this.sensitive = sensitive || !knownEditor
+        try {
+            target.updateOwner(checkNotNull(owner), active, this.attached, this.sensitive)
+        } catch (_: Throwable) {
+            // A broken host seam cannot make an unregistered editor eligible or
+            // crash the system IME lifecycle; the next explicit bind may retry.
+            revoke()
+        }
+    }
+
+    fun canCapture(): Boolean = owner != null && active && attached && !sensitive
+
+    fun command(action: String, json: String, legacy: (String) -> String): String {
+        val target = bridge ?: return legacy(json)
+        val identity = owner ?: return "{\"ok\":false,\"error\":\"IME target is unavailable\"}"
+        if (action != "cancel" && !canCapture()) {
+            return "{\"ok\":false,\"error\":\"IME target is inactive or sensitive\"}"
+        }
+        return target.command(identity, json)
+    }
+
+    fun revoke() {
+        val identity = owner
+        owner = null
+        active = false
+        attached = false
+        sensitive = true
+        if (identity != null) runCatching { bridge?.revokeOwner(identity) }
+    }
+}
+
+/** Stable system IME surface; the native host optionally supplies scoped voice transport. */
 class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlayStateListener {
     internal enum class InputMode { VOICE, STROKE, CLIPBOARD, ENGLISH }
     private enum class ShiftState { OFF, SHIFT_ONCE, CAPS_LOCK }
@@ -65,6 +124,27 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var pendingCloudArm = false
     private var pendingImeStop = false
     private var cloudNoteDestination: Pair<String, String>? = null
+    private val nativeProducerBridge: OpenLessProducerCaptureBridge?
+        get() = (application as? OpenLessProducerCaptureOwner)?.producerCaptureBridge
+    private val producerBinding by lazy { ImeProducerCaptureBinding(nativeProducerBridge) }
+    private var producerViewActive = false
+
+    private fun updateProducerTarget(attribute: EditorInfo?, newTarget: Boolean = false) {
+        if (nativeProducerBridge == null) return
+        val known = attribute != null && attribute.inputType != InputType.TYPE_NULL &&
+            !attribute.packageName.isNullOrBlank()
+        val attached = currentInputConnection != null
+        val sensitive = !known || isSensitiveField(attribute) ||
+            ImeLearningPolicy.isPassword(attribute?.inputType ?: InputType.TYPE_NULL)
+        if (newTarget) producerBinding.bindTarget(known, attached, sensitive)
+        else producerBinding.update(producerViewActive, known, attached, sensitive)
+    }
+
+    private fun revokeProducerTarget() {
+        if (nativeProducerBridge == null) return
+        producerViewActive = false
+        producerBinding.revoke()
+    }
 
     private fun sendImeCommand(action: String, cursorContext: AndroidCursorContext? = null): Boolean = try {
         val request = org.json.JSONObject().apply {
@@ -81,7 +161,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 put("cursorAfter", cursorContext.after)
             }
         }
-        val response = org.json.JSONObject(OpenLessNative.nativeImeCommand(request.toString()))
+        val json = request.toString()
+        val reply = if (nativeProducerBridge != null) {
+            // queued is admission only; actual session identity still comes from imeSessionListener.
+            if (action != "cancel") updateProducerTarget(currentInputEditorInfo)
+            producerBinding.command(action, json) { OpenLessNative.nativeImeCommand(it) }
+        } else OpenLessNative.nativeImeCommand(json)
+        val response = org.json.JSONObject(reply)
         check(response.optBoolean("ok")) { response.optString("error", "IME command failed") }
         true
     } catch (_: Throwable) {
@@ -697,6 +783,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     override fun onDestroy() {
         draftBar?.cancelInteractions()
         cancelImeSession()
+        revokeProducerTarget()
         if (activeInstance?.get() === this) {
             activeInstance = null
         }
@@ -1928,6 +2015,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         cancelImeSession()
+        revokeProducerTarget()
         closeDraft()
         super.onStartInput(attribute, restarting)
         keyboardHeader?.cancelInteractions()
@@ -1982,6 +2070,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         renderEnglishCandidates(emptyList())
         startRuntimeService()
         sessionEpoch++
+        updateProducerTarget(attribute, newTarget = true)
         recording = false
         processing = false
         // A dictation result belongs to the editor it was typed into; carrying
@@ -1998,6 +2087,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        producerViewActive = true
+        updateProducerTarget(info)
         refreshInteractionPolicy()
         microphoneGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         renderVoiceUi()
@@ -2043,6 +2134,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         closeDraft()
         clipboardPanel?.cancelInteractions()
         strokeController.cancelInteractions()
+        if (nativeProducerBridge != null) {
+            // A hidden native producer cannot retain a microphone owner. Legacy
+            // Tauri keeps its previous hide/processing semantics unchanged.
+            cancelImeSession()
+            revokeProducerTarget()
+        }
         super.onFinishInputView(finishingInput)
     }
 
@@ -2070,6 +2167,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (draftEdit != null && (recording || processing)) cancelDictation()
         closeDraft()
         cancelImeSession()
+        revokeProducerTarget()
         englishCandidateQueryEpoch++
         englishComposingWord.clear()
         clearPinyinComposingInEditor()
@@ -2160,6 +2258,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             stopImeSession()
         } else {
             if (hasForeignVoiceActivity()) { renderVoiceUi(); return }
+            if (nativeProducerBridge != null) {
+                updateProducerTarget(currentInputEditorInfo)
+                if (!producerBinding.canCapture()) {
+                    updateStatus(ui("输入目标未就绪或受保护，禁止听写", "Input target unavailable or protected; dictation disabled"))
+                    return
+                }
+            }
         if (isSensitiveField(currentInputEditorInfo)) {
             updateStatus("敏感字段，禁止听写")
             return

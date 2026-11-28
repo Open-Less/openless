@@ -37,6 +37,7 @@ const assetsDest = join(genRoot, 'assets');
 const KOTLIN_FILES = [
   'OpenLessAppContext.kt',
   'OpenLessNative.kt',
+  'OpenLessProducerCaptureBridge.kt',
   'OpenLessPermissionBridge.kt',
   'MicrophonePermissionActivity.kt',
   'OpenLessAndroidPreferences.kt',

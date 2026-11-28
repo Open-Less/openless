@@ -40,6 +40,8 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
         return epoch to granted
     }
     fun abandon(request: CapturePromotionRequest) { main();control("abandon",requestJson(request)) }
+    fun cancelAdmission(request: CapturePromotionRequest) {main();control("cancel_admission",requestJson(request))}
+
 
 
     private fun main() {

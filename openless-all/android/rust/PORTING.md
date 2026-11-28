@@ -1,6 +1,6 @@
 # Standalone Android JNI host — first vertical slice
 
-This is **not a replacement ready for shipping**. It removes Tauri/Wry from this new crate's dependency tree and provides a real Core runtime/data vertical slice so Kotlin screens can be integrated incrementally. Existing IME and overlay source remains untouched. Their command ABI is preserved, but unported operations explicitly fail; keeping symbols is not the same as keeping those features operational. Do not replace the legacy application's library in a user package yet.
+This is **not a replacement ready for shipping**. It removes Tauri/Wry from this new crate's dependency tree and provides a real Core runtime/data vertical slice so Kotlin screens can be integrated incrementally. The stable IME has an optional native Application producer seam; without that owner its original JNI transport remains intact. Overlay source and legacy command ABIs are preserved, but unported operations explicitly fail; keeping symbols is not the same as keeping those features operational. Do not replace the legacy application's library in a user package yet.
 
 ## Ownership / bootstrap
 
@@ -104,9 +104,9 @@ com.openless.app.mainui.core.NativeCoreEvents
 | Core event pipe | implemented, no AppHandle | subscriber/device tests and native UI lifecycle |
 | preference/vocabulary writes | real Core CAS/CRUD, bounded allowlist | remaining runtime side effects before opening more fields |
 | existing v2 vault | real status/read/write/remove + Core Directory CRUD/test metadata, exact AAD/Kotlin Vault, verified persistence/Core write gate | explicit activation/runtime effects, legacy migration, SIWC and full secure restore remain rejected; fixture-tested, not device-vault acceptance |
-| Recorder / PCM / archives | real AudioRecord/DSP/archive adapter and CaptureHost are installed in the dependency graph with exact unopened/typed release/quarantine callbacks; **UI capability still false** | native user-action controller, permission/lifecycle evidence and complete IME/overlay entry/ack/result delivery; device validation remains |
+| Recorder / PCM / archives | real AudioRecord/DSP/archive and CaptureHost use exact unopened/typed release/quarantine callbacks; main-app recording capability is enabled separately from distribution readiness, and native IME uses its scoped producer seam | complete overlay entry/ack/result delivery; device/OEM/provider validation remains |
 | local Sherpa / model store / provider routing | real cloud/Omni/arm64 Sherpa ports use one repository/model graph and the same store/runtime in credential status/Core services; Android FFI compilation/link passes; **UI capability still false** | complete native user controls and admitted capture/result flow; real recognition/provider/device validation remains |
-| IME voice and overlay recording | ABI present but **explicitly Unsupported** | preserve request/session flow, shared Core, Undecided output target and terminal gestures |
+| IME voice and overlay recording | native IME producer routes explicit actions through actual mic promotion and scoped Core binding/finish/cloud/cancel; legacy Application keeps original JNI fallback; **overlay recording still Unsupported** | actual device/IME validation and overlay producer, external insertion, Undecided output target and terminal gestures |
 | Overlay service show/hide/layout/settings effects | **unported / capability false** | real JNI Service actions and preference transition effects; Kotlin overlay source must not be deleted |
 | Accessibility/Shizuku/clipboard text insertion | **unported** | retain ordered fallback, truthful result and target binding |
 | Voice-edit from overlay / main Activity routing | **unported / capability false** | keep captured-session ownership and native route Intent; no hidden WebView |
