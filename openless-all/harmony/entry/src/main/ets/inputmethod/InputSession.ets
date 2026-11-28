@@ -1039,6 +1039,7 @@ class InputSession {
     if (imeStorage.get<boolean>('pendingCommit')) { imeStorage.setOrCreate('status', '请先重新确认待写入的候选词'); return; }
     if (!this.requireFullAccess('语音输入')) return;
     const generation = this.generation;
+    const queueEpoch = this.queueEpoch;
     const voiceGeneration = ++this.voiceGeneration;
     this.voiceReleaseRequested = false;
     imeStorage.setOrCreate('voiceHolding', holdToTalk);
@@ -1048,9 +1049,19 @@ class InputSession {
     try {
       // Clear the composition in the same queue as normal keyboard operations.
       await this.queue;
-      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
-      if (this.rimeSession) this.publish(await rimeRequest('clear', this.rimeSession));
-      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
+      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+        client !== this.client || queueEpoch !== this.queueEpoch) return;
+      const session = this.rimeSession;
+      if (session) {
+        const cleared = await rimeRequest('clear', session);
+        // Validate before publishing: a late native clear must not erase a new
+        // editor's preedit/status after detach, cancellation or mode revocation.
+        if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+          client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
+        this.publish(cleared);
+      }
+      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+        client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
       if (!this.requireFullAccess('语音输入')) { this.cancelVoice(); return; }
       await this.voice.start(context, (level: number) => {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) imeStorage.setOrCreate('voiceLevel', level);
