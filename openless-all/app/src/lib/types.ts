@@ -312,6 +312,8 @@ export interface CatalogClient {
     macosBundlePrefixes?: string[];
     windowsExecutableStems: string[];
     installedWebAppNames: string[];
+    linuxProgramNames?: string[];
+    linuxDesktopIds?: string[];
   };
 }
 

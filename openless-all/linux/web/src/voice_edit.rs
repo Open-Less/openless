@@ -21,6 +21,7 @@ struct Active {
     ticket: SessionId,
     source: String,
     recording: Option<SessionId>,
+    field: Option<std::sync::Arc<openless_linux_host::EditableField>>,
 }
 
 impl Default for VoiceEdit {
@@ -34,6 +35,14 @@ impl Default for VoiceEdit {
 }
 
 impl VoiceEdit {
+    pub fn with_text_access(text_access: std::sync::Arc<openless_linux_host::TextAccess>) -> Self {
+        Self {
+            armed: Mutex::new(None),
+            state: tokio::sync::Mutex::new(None),
+            selection: LinuxSelectionRuntime::focused_with_text_access(text_access),
+        }
+    }
+
     pub fn arm(&self) {
         *self.armed.lock().unwrap() = Some(Instant::now() + Duration::from_secs(30));
     }
@@ -55,7 +64,7 @@ impl VoiceEdit {
             return Err("A voice edit session is already active".into());
         }
         if let Some(previous) = state.take() {
-            let _ = self.selection.cancel(previous.ticket).await;
+            if previous.field.is_none() { let _ = self.selection.cancel(previous.ticket).await; }
         }
         let ticket = SessionId::new();
         let source = self
@@ -76,6 +85,7 @@ impl VoiceEdit {
                 ticket,
                 source,
                 recording: None,
+                field: None,
             })
         })();
         match result {
@@ -88,6 +98,26 @@ impl VoiceEdit {
                 Err(error)
             }
         }
+    }
+
+    pub async fn start_full_field(&self, backend: &OpenLessBackend, access: std::sync::Arc<openless_linux_host::TextAccess>, record: bool) -> Result<VoiceEditSnapshot, String> {
+        if !backend.get_preferences().voice_edit_enabled { return Err("Voice edit is disabled".into()); }
+        let mut state = self.state.try_lock().map_err(|_| "Voice edit is busy")?;
+        if state.as_ref().is_some_and(|active| !terminal(active.session.snapshot().phase)) { return Err("A voice edit session is already active".into()); }
+        let field = std::sync::Arc::new(tokio::task::spawn_blocking(move || access.capture_field()).await.map_err(text)?.map_err(text)?);
+        let source = field.original().to_string();
+        let mut session = VoiceEditSession::start(source.clone(), None).map_err(text)?;
+        let recording = if record {
+            Some(backend.start_dictation_with_options(DictationStartOptions { insert_text: false, output_target: DictationOutputTarget::VoiceEdit, ..Default::default() }).await.map_err(text)?)
+        } else {
+            session.finish_dictation(String::new()).map_err(text)?;
+            None
+        };
+        if let Some(previous) = state.take() {
+            if previous.field.is_none() { let _ = self.selection.cancel(previous.ticket).await; }
+        }
+        *state = Some(Active { ticket: SessionId::new(), session, source, recording, field: Some(field) });
+        Ok(state.as_ref().unwrap().session.snapshot())
     }
 
     pub async fn snapshot(&self) -> Option<VoiceEditSnapshot> {
@@ -110,6 +140,15 @@ impl VoiceEdit {
             .filter(|active| active.session.session_id().to_string() == id)
             .ok_or("Voice edit session is stale")?;
         match command {
+            "finalize_voice_edit_dictation" => {
+                let recording = active.recording.take().ok_or("No draft dictation is recording")?;
+                let result = match backend.stop_dictation_session(recording).await {
+                    Ok(result) => result,
+                    Err(error) => { let _ = backend.cancel_dictation(Some(recording)).await; return Err(text(error)); }
+                };
+                let draft = if result.polished_text.trim().is_empty() { result.raw_text } else { result.polished_text };
+                active.session.finish_dictation(draft).map_err(text)?;
+            }
             "start_voice_edit_instruction" => {
                 if !backend.get_preferences().voice_edit_enabled {
                     return Err("Voice edit is disabled".into());
@@ -147,17 +186,20 @@ impl VoiceEdit {
             "commit_voice_edit" | "commit_voice_edit_session" => {
                 let commit = active.session.begin_commit().map_err(text)?;
                 if commit.text != active.source {
-                    if let Err(error) = self
-                        .selection
-                        .apply(active.ticket, active.source.clone(), commit.text)
-                        .await
-                    {
+                    let result = if let Some(field) = active.field.clone() {
+                        let expected = active.source.clone();
+                        tokio::task::spawn_blocking(move || field.replace(&expected, &commit.text)).await
+                            .map_err(text).and_then(|result| result.map_err(text))
+                    } else {
+                        self.selection.apply(active.ticket, active.source.clone(), commit.text).await.map(|_| ()).map_err(text)
+                    };
+                    if let Err(error) = result {
                         let _ = active.session.recover_commit();
                         return Err(text(error));
                     }
                 }
                 active.session.complete_commit().map_err(text)?;
-                let _ = self.selection.cancel(active.ticket).await;
+                if active.field.is_none() { let _ = self.selection.cancel(active.ticket).await; }
             }
             "cancel_voice_edit_session" => {
                 if let Some(recording) = active.recording {
@@ -170,7 +212,7 @@ impl VoiceEdit {
                 if !terminal(active.session.snapshot().phase) {
                     active.session.cancel().map_err(text)?;
                 }
-                let _ = self.selection.cancel(active.ticket).await;
+                if active.field.is_none() { let _ = self.selection.cancel(active.ticket).await; }
             }
             _ => return Err("Unsupported voice edit command".into()),
         }

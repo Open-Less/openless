@@ -34,6 +34,44 @@ fn selection(status: i32, output: &[u8]) -> Result<Option<PathBuf>, String> {
 }
 
 pub(crate) fn pick(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
+    let portal_mode = match picker {
+        Picker::Directory { title } => openless_linux_host::PortalPickerMode::Directory { title },
+        Picker::OpenZip => openless_linux_host::PortalPickerMode::OpenFile {
+            title: "OpenLess",
+            filter_label: "Style Pack ZIP",
+            glob: "*.zip",
+        },
+        Picker::Save { file_name, filter } => {
+            let safe_name = file_name.replace(['/', '\\', '\n', '\r'], "_");
+            let glob = if filter.contains("*.wav") {
+                "*.wav"
+            } else if filter.contains("*.zip") {
+                "*.zip"
+            } else {
+                "*"
+            };
+            match openless_linux_host::pick_via_portal(openless_linux_host::PortalPickerMode::SaveFile {
+                title: "OpenLess",
+                current_name: &safe_name,
+                filter_label: filter,
+                glob,
+            }) {
+                Ok(choice) => return Ok(choice),
+                Err(openless_linux_host::PortalPickerError::Failed(error)) => return Err(error),
+                Err(openless_linux_host::PortalPickerError::Unavailable(_)) => {
+                    return pick_via_cli_dialog(picker);
+                }
+            }
+        }
+    };
+    match openless_linux_host::pick_via_portal(portal_mode) {
+        Ok(choice) => Ok(choice),
+        Err(openless_linux_host::PortalPickerError::Failed(error)) => Err(error),
+        Err(openless_linux_host::PortalPickerError::Unavailable(_)) => pick_via_cli_dialog(picker),
+    }
+}
+
+fn pick_via_cli_dialog(picker: Picker<'_>) -> Result<Option<PathBuf>, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
     let (kde, gnome): (Vec<String>, Vec<String>) = match picker {
         Picker::Directory { title } => (
@@ -365,6 +403,9 @@ mod tests {
             host_events: events,
             selection_preview_pending: std::sync::atomic::AtomicBool::new(false),
             voice_edit: Arc::new(crate::voice_edit::VoiceEdit::default()),
+            text_access: Default::default(),
+            global_shortcuts: Default::default(),
+            x11_hotkeys_active: Default::default(),
             mic_monitor: Arc::new(Mutex::new(None)),
             host_actions: None,
             action_wake_rx: Mutex::new(None),

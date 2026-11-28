@@ -138,7 +138,9 @@ impl HostContextAdapter for LinuxHostContextAdapter {
         let front_app = self.input_app.as_ref().map(|app| app.name.clone());
         Box::pin(async move {
             if !include_cursor {
-                // 明确不读文档：连 surrounding text 都不问。
+                // 明确不读文档：连 surrounding text 都不问；若尚未拿到前台应用则回退窗口探测。
+                #[cfg(target_os = "linux")]
+                let front_app = front_app.or_else(crate::active_window::detect_active_program);
                 return Ok(openless_core::HostContextCapture { front_app, cursor_context: None });
             }
             // DBus 调用是阻塞的，放到阻塞线程池，别占着 tokio worker。

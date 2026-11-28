@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Mic, RotateCcw, Square, X } from 'lucide-react';
 import {
+  captureVoiceEditField,
   cancelVoiceEditSession,
   cancelAndCloseVoiceEditSession,
   commitVoiceEditSession,
@@ -16,6 +17,7 @@ import { ToolWindowHeader } from '../../components/ui/ToolWindowHeader';
 import { useModalActive } from '../../ui/layout/AppViewport';
 import { isLinuxHost } from '../../runtime/environment';
 import { listenHostEvent } from '../../lib/hostEventBus';
+import { getLinuxTextAccessStatus } from '../../api/permissions';
 import './voice-edit-panel.css';
 
 const isTerminal = (phase: VoiceEditSnapshot['phase']) =>
@@ -38,9 +40,11 @@ export function VoiceEditPanel({
   onRequestClose,
   onRequestDismiss,
 }: VoiceEditPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const modalActive = useModalActive();
-  const selectionOnly = isLinuxHost();
+  const linux = isLinuxHost();
+  const [fullField, setFullField] = useState(false);
+  const selectionOnly = linux && !fullField;
   const [snapshot, setSnapshot] = useState<VoiceEditSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -69,9 +73,13 @@ export function VoiceEditPanel({
     setBusy(false);
     if (!active) return;
     setSnapshot(null);
-    const unlisten = selectionOnly ? listenHostEvent('voice-edit:show', () => void refresh()) : undefined;
+    const refreshCapabilities = () => {
+      if (linux) void getLinuxTextAccessStatus().then((status) => setFullField(status.enabled)).catch(() => setFullField(false));
+    };
+    const unlisten = linux ? listenHostEvent('voice-edit:show', () => { refreshCapabilities(); void refresh(); }) : undefined;
+    refreshCapabilities();
     void refresh();
-    const timer = selectionOnly ? undefined : window.setInterval(() => void refresh(), 500);
+    const timer = linux ? undefined : window.setInterval(() => void refresh(), 500);
     return () => {
       generation.current += 1;
       runningAction.current = undefined;
@@ -79,7 +87,7 @@ export function VoiceEditPanel({
       if (timer !== undefined) window.clearInterval(timer);
       unlisten?.();
     };
-  }, [active, refresh, selectionOnly]);
+  }, [active, refresh, linux]);
 
   useEffect(() => {
     if (closeError) setError(closeError);
@@ -178,6 +186,11 @@ export function VoiceEditPanel({
               >
                 <Mic size={18} />
                 {t('voiceEdit.startDraft')}
+              </button>
+            )}
+            {linux && fullField && (
+              <button className="ol-tool-button" disabled={busy || closing} onClick={() => void run(captureVoiceEditField)}>
+                {i18n.language.startsWith('zh') ? '读取并编辑当前字段' : 'Capture and edit the current field'}
               </button>
             )}
           </div>

@@ -41,6 +41,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QFileInfo>
+#include <QCursor>
 #include <QScreen>
 #include <QTimer>
 #include <QUrl>
@@ -61,6 +62,7 @@
 #include <QtGui/qguiapplication_platform.h>
 #include <cmath>
 #include <functional>
+#include <memory>
 #include "../../shared/web_host_bridge.h"
 #include <LayerShellQt/Shell>
 #include <LayerShellQt/Window>
@@ -240,6 +242,7 @@ public:
 
 private:
     void applyLayerShell();
+    void positionFallbackOverlay();
 
     Surface kind_;
     QString url_;
@@ -250,6 +253,8 @@ private:
     QWidget *topLevel() const { return container_ ? container_ : view_; }
     bool visible_ = false;
     bool expanded_ = false;
+    bool layerShellActive_ = false;
+    int renderRecoveryCount_ = 0;
     QSize compactSize_;
     QSize expandedSize_;
     QJsonArray inputRegions_;
@@ -355,9 +360,14 @@ SurfaceWindow::SurfaceWindow(Surface kind, const QString &baseUrl, QObject *pare
         qInfo("surface=%d loadFinished=%d", static_cast<int>(kind_), ok ? 1 : 0);
     });
     QObject::connect(view_->page(), &QWebEnginePage::renderProcessTerminated, view_,
-                     [](QWebEnginePage::RenderProcessTerminationStatus status, int code) {
-                         qInfo("renderProcessTerminated status=%d code=%d",
-                               static_cast<int>(status), code);
+                     [this](QWebEnginePage::RenderProcessTerminationStatus status, int code) {
+                         qWarning("surface=%d renderProcessTerminated status=%d code=%d",
+                                  static_cast<int>(kind_), static_cast<int>(status), code);
+                         if (status != QWebEnginePage::NormalTerminationStatus &&
+                             renderRecoveryCount_ < 3) {
+                             ++renderRecoveryCount_;
+                             QTimer::singleShot(500, view_, [this]() { view_->load(QUrl(url_)); });
+                         }
                      });
     Q_UNUSED(parent);
 }
@@ -391,9 +401,18 @@ void SurfaceWindow::load() {
 void SurfaceWindow::applyLayerShell() {
     auto *window = container_->windowHandle();
     if (!window) return;
+    if (!QGuiApplication::platformName().startsWith("wayland")) {
+        layerShellActive_ = false;
+        positionFallbackOverlay();
+        qInfo("surface=%d non-Wayland session; using screen-positioned overlay fallback",
+              static_cast<int>(kind_));
+        return;
+    }
     auto *layerWindow = LayerShellQt::Window::get(window);
     if (!layerWindow) {
-        qInfo("surface=%d layer-shell 不可用（非 Wayland？）", static_cast<int>(kind_));
+        layerShellActive_ = false;
+        positionFallbackOverlay();
+        qInfo("surface=%d layer-shell 不可用；回退普通定位浮层", static_cast<int>(kind_));
         return;
     }
     layerWindow->setLayer(LayerShellQt::Window::LayerOverlay);
@@ -412,7 +431,21 @@ void SurfaceWindow::applyLayerShell() {
         layerWindow->setKeyboardInteractivity(
             LayerShellQt::Window::KeyboardInteractivityOnDemand);
     }
+    layerShellActive_ = true;
     qInfo("surface=%d layer-shell 已安装", static_cast<int>(kind_));
+}
+
+void SurfaceWindow::positionFallbackOverlay() {
+    if (kind_ == Surface::Main || layerShellActive_) return;
+    QScreen *screen = QGuiApplication::screenAt(QCursor::pos());
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (!screen) return;
+    const QRect area = screen->availableGeometry();
+    const QSize size = topLevel()->size();
+    const int margin = (kind_ == Surface::Qa) ? 8 : 12;
+    const int x = area.x() + (area.width() - size.width()) / 2;
+    const int y = area.y() + area.height() - size.height() - margin;
+    topLevel()->move(x, y);
 }
 
 void SurfaceWindow::raise() {
@@ -436,6 +469,7 @@ void SurfaceWindow::setVisible(bool visible) {
         return;
     }
     if (visible) {
+        if (!layerShellActive_ && kind_ != Surface::Main) positionFallbackOverlay();
         topLevel()->show();
         if (kind_ == Surface::Capsule) setInputRegions(inputRegions_);
         topLevel()->raise();
@@ -500,6 +534,7 @@ void SurfaceWindow::setExpanded(bool expanded) {
     expanded_ = expanded;
     topLevel()->resize(expanded ? expandedSize_ : compactSize_);
     view_->resize(expanded ? expandedSize_ : compactSize_);
+    if (!layerShellActive_) positionFallbackOverlay();
 }
 
 }  // namespace
@@ -738,106 +773,114 @@ int main(int argc, char **argv) {
 
     // ── 4. 事件：dictation:state 控制胶囊，qa:state 控制问答面板 ────────────
     auto *manager = new QNetworkAccessManager(&app);
-    auto *reply = manager->get(QNetworkRequest(QUrl(baseUrl + "/api/events")));
     auto *buffer = new QByteArray();
+    auto *stopping = new bool(false);
     auto *capsuleHideTimer = new QTimer(&app);
     capsuleHideTimer->setSingleShot(true);
     QObject::connect(capsuleHideTimer, &QTimer::timeout, [&capsule]() {
         capsule.setVisible(false);
     });
-    QObject::connect(reply, &QNetworkReply::readyRead, &app,
-                     [reply, buffer, &mainWindow, &capsule, &qa, &voiceEdit, capsuleHideTimer]() {
-        buffer->append(reply->readAll());
-        int index;
-        while ((index = buffer->indexOf("\n\n")) >= 0) {
-            const QByteArray frame = buffer->left(index);
-            buffer->remove(0, index + 2);
-            for (const QByteArray &line : frame.split('\n')) {
-                if (!line.startsWith("data: ")) continue;
-                QJsonParseError error{};
-                const auto document = QJsonDocument::fromJson(line.mid(6), &error);
-                if (error.error != QJsonParseError::NoError || !document.isObject()) continue;
-                const auto object = document.object();
-                const QString name = object.value("name").toString();
-                const QString payload = object.value("payload").toString();
-                if (qEnvironmentVariableIsSet("OPENLESS_INPUT_REGION_TRACE"))
-                    qInfo("host event=%s", qPrintable(name));
-                const auto inner = QJsonDocument::fromJson(payload.toUtf8()).object();
-                if (name == "dictation:state") {
-                    // DictationPhase: idle/starting/recording/transcribing/
-                    // polishing/inserting/completed/cancelled/failed。
-                    // 只有「进行中」的阶段才显示胶囊；completed/cancelled/failed
-                    // 都是终态，必须收起（否则取消录音后胶囊一直挂在屏幕上）。
-                    const QString phase = inner.value("phase").toString();
-                    static const QSet<QString> activePhases = {
-                        QStringLiteral("starting"), QStringLiteral("recording"),
-                        QStringLiteral("transcribing"), QStringLiteral("polishing"),
-                        QStringLiteral("inserting")};
-                    capsule.setVisible(activePhases.contains(phase));
-                } else if (name == "host:action") {
-                    // core 的宿主动作：窗口显隐、打开外链、重启、系统设置。
-                    const QString action = inner.value("action").toString();
-                    if (action == "showQa") {
-                        qa.setVisible(true);
-                    } else if (action == "hideQa") {
-                        qa.setVisible(false);
-                    } else if (action == "showMain") {
-                        mainWindow.raise();
-                    } else if (action == "openUrl") {
-                        QDesktopServices::openUrl(QUrl(inner.value("url").toString()));
-                    } else if (action == "restart") {
-                        QCoreApplication::instance()->setProperty("openlessRestart", true);
-                        QCoreApplication::exit(0);
-                    }
-                } else if (name == "voice-edit:show") {
-                    voiceEdit.setVisible(true);
-                } else if (name == "voice-edit:hide") {
-                    voiceEdit.setVisible(false);
-                } else if (name == "selection-polish-preview:shown") {
-                    // 润色预览复用问答面板（与 Tauri 一致），面板自己拉负载。
+    auto handleEventFrame = [&mainWindow, &capsule, &qa, &voiceEdit, capsuleHideTimer](const QByteArray &frame) {
+        for (const QByteArray &line : frame.split('\n')) {
+            if (!line.startsWith("data: ")) continue;
+            QJsonParseError error{};
+            const auto document = QJsonDocument::fromJson(line.mid(6), &error);
+            if (error.error != QJsonParseError::NoError || !document.isObject()) continue;
+            const auto object = document.object();
+            const QString name = object.value("name").toString();
+            const QString payload = object.value("payload").toString();
+            if (qEnvironmentVariableIsSet("OPENLESS_INPUT_REGION_TRACE"))
+                qInfo("host event=%s", qPrintable(name));
+            const auto inner = QJsonDocument::fromJson(payload.toUtf8()).object();
+            if (name == "dictation:state") {
+                const QString phase = inner.value("phase").toString();
+                static const QSet<QString> activePhases = {
+                    QStringLiteral("starting"), QStringLiteral("recording"),
+                    QStringLiteral("transcribing"), QStringLiteral("polishing"),
+                    QStringLiteral("inserting")};
+                const bool active = activePhases.contains(phase);
+                if (active) capsuleHideTimer->stop();
+                capsule.setVisible(active);
+            } else if (name == "host:action") {
+                const QString action = inner.value("action").toString();
+                if (action == "showQa") {
                     qa.setVisible(true);
-                } else if (name == "tray:command") {
-                    // payload 是 JSON 字符串："show" / "quit"
-                    if (payload.contains("quit")) {
-                        // quit() asks the close-to-tray main window to close,
-                        // which deliberately vetoes that request. Tray quit is final.
-                        QCoreApplication::exit(0);
-                    } else if (payload.contains("show")) {
-                        mainWindow.raise();
-                    }
-                } else if (name == "selection:state") {
-                    // 选区助手：润色期间把胶囊显示出来（SelectionPolishNotice），
-                    // 出结果后留 2.5 秒给用户看一眼再收起。
-                    const QString phase = inner.value("state").toString();
-                    const bool active = phase == "polishing" || phase == "transcribing";
-                    const bool terminal =
-                        phase == "done" || phase == "replaced" || phase == "applied" ||
-                        phase == "noSelection" || phase == "cancelled" || phase == "failed" ||
-                        phase == "error";
-                    if (active) {
-                        capsuleHideTimer->stop();
-                        capsule.setVisible(true);
-                    } else if (terminal) {
-                        capsuleHideTimer->start(2500);
-                    }
-                } else if (name == "qa:state") {
-                    // QaStateEvent 的字段是 `kind`（activity/idle/thinking/…），
-                    // 不是 phase/open。旧写法读不到值，导致浮层该显不显、该隐不隐。
-                    const QString kind = inner.value("kind").toString();
-                    qInfo("qa:state kind=%s", qPrintable(kind));
-                    const bool idle = kind.isEmpty() || kind == "idle";
-                    const bool panelOpen = inner.value("panelOpen").toBool();
-                    qa.setVisible(panelOpen || !idle);
-                    // 有回答或思考中 ⇒ 展开；活动提示、录音中 ⇒ 收起成小条。
-                    const bool expanded = panelOpen || kind == "recording" || kind == "thinking" || kind == "answer" ||
-                                          kind == "answerDelta" || kind == "awaitingApproval";
-                    qa.setExpanded(expanded);
+                } else if (action == "hideQa") {
+                    qa.setVisible(false);
+                } else if (action == "showMain") {
+                    mainWindow.raise();
+                } else if (action == "openUrl") {
+                    QDesktopServices::openUrl(QUrl(inner.value("url").toString()));
+                } else if (action == "restart") {
+                    QCoreApplication::instance()->setProperty("openlessRestart", true);
+                    QCoreApplication::exit(0);
                 }
+            } else if (name == "voice-edit:show") {
+                voiceEdit.setVisible(true);
+            } else if (name == "voice-edit:hide") {
+                voiceEdit.setVisible(false);
+            } else if (name == "selection-polish-preview:shown") {
+                qa.setVisible(true);
+            } else if (name == "tray:command") {
+                if (payload.contains("quit")) {
+                    QCoreApplication::exit(0);
+                } else if (payload.contains("show")) {
+                    mainWindow.raise();
+                }
+            } else if (name == "selection:state") {
+                const QString phase = inner.value("state").toString();
+                const bool active = phase == "polishing" || phase == "transcribing";
+                const bool terminal =
+                    phase == "done" || phase == "replaced" || phase == "applied" ||
+                    phase == "noSelection" || phase == "cancelled" || phase == "failed" ||
+                    phase == "error";
+                if (active) {
+                    capsuleHideTimer->stop();
+                    capsule.setVisible(true);
+                } else if (terminal) {
+                    capsuleHideTimer->start(2500);
+                }
+            } else if (name == "qa:state") {
+                const QString kind = inner.value("kind").toString();
+                qInfo("qa:state kind=%s", qPrintable(kind));
+                const bool idle = kind.isEmpty() || kind == "idle";
+                const bool panelOpen = inner.value("panelOpen").toBool();
+                qa.setVisible(panelOpen || !idle);
+                const bool expanded = panelOpen || kind == "recording" || kind == "thinking" || kind == "answer" ||
+                                      kind == "answerDelta" || kind == "awaitingApproval";
+                qa.setExpanded(expanded);
             }
         }
-    });
+    };
+    auto connectEvents = std::make_shared<std::function<void()>>();
+    *connectEvents = [&app, manager, baseUrl, buffer, stopping, handleEventFrame, connectEvents]() {
+        if (*stopping) return;
+        buffer->clear();
+        QNetworkReply *reply = manager->get(QNetworkRequest(QUrl(baseUrl + "/api/events")));
+        QObject::connect(reply, &QNetworkReply::readyRead, &app, [reply, buffer, handleEventFrame]() {
+            buffer->append(reply->readAll());
+            if (buffer->size() > 8 * 1024 * 1024) {
+                reply->abort();
+                return;
+            }
+            int index;
+            while ((index = buffer->indexOf("\n\n")) >= 0) {
+                const QByteArray frame = buffer->left(index);
+                buffer->remove(0, index + 2);
+                handleEventFrame(frame);
+            }
+        });
+        QObject::connect(reply, &QNetworkReply::finished, &app, [reply, stopping, connectEvents]() {
+            reply->deleteLater();
+            if (!*stopping) {
+                QTimer::singleShot(1000, qApp, [connectEvents]() { (*connectEvents)(); });
+            }
+        });
+    };
+    (*connectEvents)();
 
-    QObject::connect(&app, &QApplication::aboutToQuit, [&app, backend, instanceServer, instanceKey, instanceLock]() {
+    QObject::connect(&app, &QApplication::aboutToQuit, [&app, backend, instanceServer, instanceKey, instanceLock, stopping]() {
+        *stopping = true;
         if (backend && backend->state() != QProcess::NotRunning) {
             backend->terminate();
             if (!backend->waitForFinished(2000)) {

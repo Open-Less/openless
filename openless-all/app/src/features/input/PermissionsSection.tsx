@@ -21,6 +21,8 @@ import type { NetworkCheckResult } from '../../api/input';
 import { emitSaved } from '../../lib/savedEvent';
 import { getPlatformCapabilities } from '../../runtime/platform';
 import { isLinuxHost } from '../../runtime/environment';
+import { LinuxTextAccessSection } from './LinuxTextAccessSection';
+import { LinuxGlobalShortcutsSection } from './LinuxGlobalShortcutsSection';
 import { useLayoutStack, useConservativeLayout } from '../../lib/useMobileLayout';
 import {
   checkAndroidMicrophoneAccess,
@@ -277,25 +279,51 @@ export function PermissionsSection() {
         </SettingRow>
       )}
       {linux && (
-        <SettingRow label={zh ? 'Fcitx5 输入法插件' : 'Fcitx5 input plugin'}>
+        <SettingRow
+          label={zh ? 'Fcitx5 输入法插件' : 'Fcitx5 input plugin'}
+          desc={
+            zh
+              ? '只读检测，不会启动或切换输入法；无 Fcitx5 时自动回退其他后端'
+              : 'Read-only check; automatically falls back to other backends when unavailable'
+          }
+        >
           <div style={permissionActionsStyle}>
-            <Pill tone={plugin?.insertionReady && plugin?.hotkeysReady ? 'default' : 'outline'}>
-              {pluginBusy ? t('settings.permissions.checking') : pluginError ? (zh ? '检查失败' : 'Check failed') :
-                plugin?.insertionReady && plugin?.hotkeysReady ? (zh ? '插入与快捷键可用' : 'Insertion and hotkeys ready') :
-                !plugin?.installed ? (zh ? '未安装' : 'Not installed') :
-                !plugin?.daemonRunning ? (zh ? 'Fcitx5 未运行' : 'Fcitx5 is not running') :
-                !plugin?.loaded ? (zh ? '插件未加载' : 'Plugin not loaded') : (zh ? '插件需要更新' : 'Plugin update required')}
+            <Pill tone={plugin?.insertionReady && plugin?.hotkeysReady ? 'ok' : 'outline'}>
+              {plugin?.insertionReady && plugin?.hotkeysReady && <Icon name="check" size={11} />}
+              {pluginBusy
+                ? t('settings.permissions.checking')
+                : pluginError
+                  ? zh
+                    ? '检查失败'
+                    : 'Check failed'
+                  : plugin?.insertionReady && plugin?.hotkeysReady
+                    ? zh
+                      ? '已就绪'
+                      : 'Ready'
+                    : !plugin?.installed
+                      ? zh
+                        ? '未安装'
+                        : 'Not installed'
+                      : !plugin?.daemonRunning
+                        ? zh
+                          ? '未运行'
+                          : 'Not running'
+                        : !plugin?.loaded
+                          ? zh
+                            ? '未加载'
+                            : 'Not loaded'
+                          : zh
+                            ? '需重载插件'
+                            : 'Reload required'}
             </Pill>
-            <Btn size="sm" disabled={pluginBusy} onClick={() => void refreshPlugin()}>
+            <Btn variant="ghost" size="sm" disabled={pluginBusy} onClick={() => void refreshPlugin()}>
               {zh ? '重新检测' : 'Check again'}
             </Btn>
-            <span style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', flexBasis: '100%' }}>
-              {zh ? '只读检测，不会启动、重载或切换输入法。快捷键依赖 Fcitx5 的输入上下文，并非桌面全局注册。' :
-                'Read-only check: never starts, reloads or switches your IME. Shortcuts depend on an Fcitx5 input context, not global desktop registration.'}
-            </span>
           </div>
         </SettingRow>
       )}
+      {linux && <LinuxGlobalShortcutsSection />}
+      {linux && <LinuxTextAccessSection />}
       {!linux && platformCaps?.supportsDesktopHotkey === true && (
         <SettingRow label={t('settings.permissions.hotkeyLabel')}>
           <div style={permissionActionsStyle}>

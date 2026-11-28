@@ -32,16 +32,30 @@ try {
     );
     chmodSync(path, 0o755);
   }
+  const webMock = join(temporary, 'usr/lib/openless/openless-linux-web');
+  writeFileSync(
+    webMock,
+    `#!/usr/bin/env bash\nprintf 'web'; printf ' <%s>' "$@"; printf '\\n'\n`,
+  );
+  chmodSync(webMock, 0o755);
   const run = (args = []) => spawnSync(launcher, args, { encoding: 'utf8' });
   assert.equal(run().stdout.trim(), 'qt <>');
   assert.equal(run(['--frontend=gtk', '--minimized']).stdout.trim(), 'gtk <--minimized>');
   assert.equal(run(['--minimized', '--frontend', 'gtk']).stdout.trim(), 'gtk <--minimized>');
   assert.equal(run(['--frontend=qt']).status, 0);
+  assert.equal(run(['--frontend=auto']).stdout.trim(), 'qt <>');
+  assert.equal(run(['--headless']).stdout.trim(), 'web <--headless>');
+  assert.equal(run(['ctl', 'status']).stdout.trim(), 'web <--ctl> <status>');
+  assert.equal(run(['cli', 'dictate', '--copy']).stdout.trim(), 'web <--ctl> <dictate> <--copy>');
   assert.equal(run(['--frontend=other']).status, 2);
   assert.equal(run(['--frontend']).status, 2);
   assert.equal(run(['--bad']).status, 2);
   assert.equal(run(['--version']).stdout.trim(), 'OpenLess test-234');
   assert.match(run(['--help']).stdout, /Default frontend: qt/);
+  // Fallback from missing qt binary to gtk automatically
+  rmSync(join(temporary, 'usr/lib/openless/openless-qt'));
+  assert.equal(run().stdout.trim(), 'gtk <>');
+  assert.equal(run(['--frontend=auto']).stdout.trim(), 'gtk <>');
 
   // Exercise the shared injected bridge itself, including a read-only browser
   // Clipboard object. Direct native copy must survive a failed optional shim.

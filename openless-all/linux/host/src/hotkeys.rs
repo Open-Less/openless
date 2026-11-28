@@ -17,7 +17,7 @@ struct HotkeyPressIds {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn next_press_id() -> u64 {
+pub(crate) fn next_press_id() -> u64 {
     // Relaxed is sufficient: uniqueness, not memory ordering, is the contract.
     NEXT_PRESS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

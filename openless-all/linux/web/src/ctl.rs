@@ -1,0 +1,1199 @@
+//! Local Unix-socket control plane and complete terminal CLI (`openless ctl ...`).
+//!
+//! Enables pure headless operation, terminal-driven dictation (Zsh/Bash/Fish/tmux/Neovim
+//! shortcuts), streaming terminal Q&A, microphone/style/history management, and daemon
+//! lifecycle control without requiring an input method, desktop portal, or GUI shell.
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+pub fn ctl_socket_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("OPENLESS_CTL_SOCKET") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit);
+        }
+    }
+    let dir = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let uid = unsafe { libc::geteuid() };
+            std::env::temp_dir().join(format!("openless-{uid}"))
+        });
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("openless-ctl.sock")
+}
+
+/// Starts the local control socket listener (`0600`, current user only).
+pub(crate) fn spawn_server(host: Arc<crate::Host>) {
+    let path = ctl_socket_path();
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    let listener = match UnixListener::bind(&path) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("[linux-web] control socket unavailable ({}): {error}", path.display());
+            return;
+        }
+    };
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    println!("[linux-web] control socket ready: {}", path.display());
+    std::thread::Builder::new()
+        .name("openless-ctl".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let host = Arc::clone(&host);
+                std::thread::spawn(move || handle_client(stream, host));
+            }
+        })
+        .ok();
+}
+
+fn write_json_line(stream: &mut UnixStream, value: &Value) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec(value).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
+    bytes.push(b'\n');
+    stream.write_all(&bytes)?;
+    stream.flush()
+}
+
+fn handle_client(mut stream: UnixStream, host: Arc<crate::Host>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
+    let mut reader = BufReader::new(match stream.try_clone() {
+        Ok(clone) => clone,
+        Err(_) => return,
+    });
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+    let request = match serde_json::from_str::<Value>(line.trim()) {
+        Ok(request) => request,
+        Err(error) => {
+            let _ = write_json_line(&mut stream, &json!({ "ok": false, "error": format!("invalid json: {error}") }));
+            return;
+        }
+    };
+    let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or_default();
+    if cmd == "ask_stream" {
+        handle_ask_stream(&mut stream, &host, &request);
+        return;
+    }
+    if cmd == "shutdown" {
+        let _ = write_json_line(&mut stream, &json!({ "ok": true, "stopping": true }));
+        let _ = host.host_events.send(("tray:command".into(), "\"quit\"".into()));
+        let sock = ctl_socket_path();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            let _ = std::fs::remove_file(sock);
+            std::process::exit(0);
+        });
+        return;
+    }
+    let response = handle_request(&host, &request);
+    let _ = write_json_line(&mut stream, &response);
+}
+
+fn handle_ask_stream(stream: &mut UnixStream, host: &crate::Host, request: &Value) {
+    let Some(backend) = host.backend.as_ref() else {
+        let _ = write_json_line(stream, &json!({ "ok": false, "error": "backend unavailable" }));
+        return;
+    };
+    let Some(runtime) = host.runtime.as_ref() else {
+        let _ = write_json_line(stream, &json!({ "ok": false, "error": "runtime unavailable" }));
+        return;
+    };
+    let mut subscription = backend.subscribe();
+    let voice = request.get("voice").and_then(Value::as_bool).unwrap_or(false);
+    if voice {
+        // Voice ask: caller already started recording and requested stop; toggle_recording stops and triggers answer.
+        if let Err(error) = runtime.block_on(backend.services().qa.toggle_recording()) {
+            let _ = write_json_line(stream, &json!({ "ok": false, "error": error.to_string() }));
+            return;
+        }
+    } else {
+        let question = request
+            .get("question")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if question.is_empty() {
+            let _ = write_json_line(stream, &json!({ "ok": false, "error": "question is empty" }));
+            return;
+        }
+        if let Err(error) = runtime.block_on(backend.services().qa.submit_text(question.to_string())) {
+            let _ = write_json_line(stream, &json!({ "ok": false, "error": error.to_string() }));
+            return;
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut streamed = String::new();
+    while Instant::now() < deadline {
+        match runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(250), subscription.recv()).await
+        }) {
+            Ok(Ok(event)) => {
+                if let openless_core::BackendEventKind::QaState(qa) = event.kind {
+                    use openless_core::QaStateKind;
+                    match qa.kind {
+                        QaStateKind::AnswerDelta => {
+                            if let Some(chunk) = qa.chunk.filter(|c| !c.is_empty()) {
+                                streamed.push_str(&chunk);
+                                if write_json_line(stream, &json!({ "delta": chunk })).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        QaStateKind::Answer => {
+                            let answer = qa
+                                .messages
+                                .as_deref()
+                                .and_then(|msgs| {
+                                    msgs.iter()
+                                        .rev()
+                                        .find(|m| m.role == "assistant")
+                                        .map(|m| m.content.clone())
+                                })
+                                .filter(|text| !text.is_empty())
+                                .unwrap_or_else(|| streamed.clone());
+                            let _ = write_json_line(
+                                stream,
+                                &json!({ "ok": true, "answer": answer, "streamed": !streamed.is_empty() }),
+                            );
+                            return;
+                        }
+                        QaStateKind::Error => {
+                            let msg = qa.error.unwrap_or_else(|| "QA failed".into());
+                            let _ = write_json_line(stream, &json!({ "ok": false, "error": msg }));
+                            return;
+                        }
+                        QaStateKind::Cancelled => {
+                            let _ = write_json_line(stream, &json!({ "ok": false, "error": "QA cancelled" }));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(Err(openless_core::EventRecvError::Lagged(_) | openless_core::EventRecvError::Empty)) => continue,
+            Ok(Err(openless_core::EventRecvError::Closed)) => break,
+            Err(_) => continue,
+        }
+    }
+    let _ = write_json_line(stream, &json!({ "ok": false, "error": "QA timed out" }));
+}
+
+fn session_kind() -> &'static str {
+    if std::env::var("WAYLAND_DISPLAY")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        "wayland"
+    } else if std::env::var("DISPLAY")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        "x11"
+    } else {
+        "headless"
+    }
+}
+
+fn handle_request(host: &crate::Host, request: &Value) -> Value {
+    let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or_default();
+    let Some(backend) = host.backend.as_ref() else {
+        return json!({ "ok": false, "error": "backend unavailable" });
+    };
+    let Some(runtime) = host.runtime.as_ref() else {
+        return json!({ "ok": false, "error": "runtime unavailable" });
+    };
+    match cmd {
+        "ping" | "status" => {
+            let snap = backend.snapshot();
+            let prefs = backend.get_preferences();
+            let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+            let x11 = std::env::var("DISPLAY").ok();
+            let fcitx5 = openless_linux_host::fcitx5_available();
+            let (keyring, _) = openless_linux_host::linux_access::probe_session();
+            let clipboard: Vec<&str> = openless_linux_host::clipboard_candidates(
+                wayland.as_deref(),
+                x11.as_deref(),
+                fcitx5,
+            )
+            .into_iter()
+            .map(openless_linux_host::ClipboardBackend::as_str)
+            .collect();
+            json!({
+                "ok": true,
+                "version": openless_linux_host::update_check::app_version(),
+                "session": session_kind(),
+                "dictationPhase": format!("{:?}", snap.dictation.phase),
+                "activeSessionId": snap.dictation.session_id.map(|id| id.to_string()),
+                "activeStylePackId": prefs.active_style_pack_id,
+                "microphoneDevice": if prefs.microphone_device_name.is_empty() { Value::Null } else { json!(prefs.microphone_device_name) },
+                "keyring": format!("{keyring:?}"),
+                "socket": ctl_socket_path().display().to_string(),
+                "adapters": {
+                    "fcitx5": fcitx5,
+                    "globalShortcutsPortal": host.global_shortcuts.status()["enabled"],
+                    "x11Hotkeys": host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
+                    "atspiTextAccess": host.text_access.status()["enabled"],
+                    "clipboardFallback": clipboard,
+                }
+            })
+        }
+        "toggle" => {
+            let snap = backend.snapshot().dictation;
+            let active = matches!(
+                snap.phase,
+                openless_core::DictationPhase::Starting | openless_core::DictationPhase::Recording
+            );
+            let result = if active {
+                runtime
+                    .block_on(backend.stop_dictation())
+                    .map(|result| json!({ "ok": true, "action": "stopped", "text": preferred_text(&result) }))
+            } else {
+                crate::hotkeys::stop_monitor(&host.mic_monitor);
+                runtime
+                    .block_on(backend.start_dictation())
+                    .map(|session| json!({ "ok": true, "action": "started", "sessionId": session.to_string() }))
+            };
+            match result {
+                Ok(value) => value,
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "start" => {
+            crate::hotkeys::stop_monitor(&host.mic_monitor);
+            match runtime.block_on(backend.start_dictation()) {
+                Ok(session) => json!({ "ok": true, "sessionId": session.to_string() }),
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "stop" => match runtime.block_on(backend.stop_dictation()) {
+            Ok(result) => json!({
+                "ok": true,
+                "text": preferred_text(&result),
+                "rawText": result.raw_text,
+                "polishedText": result.polished_text,
+            }),
+            Err(error) => json!({ "ok": false, "error": error.to_string() }),
+        },
+        "cancel" => {
+            let session = request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                .map(openless_core::SessionId::from_uuid);
+            match runtime.block_on(backend.cancel_dictation(session)) {
+                Ok(()) => json!({ "ok": true }),
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "dictate_start" => {
+            crate::hotkeys::stop_monitor(&host.mic_monitor);
+            let translate = request.get("translate").and_then(Value::as_bool).unwrap_or(false);
+            let note = request.get("note").and_then(Value::as_bool).unwrap_or(false);
+            let options = openless_core::DictationStartOptions {
+                insert_text: false,
+                translation_requested: translate,
+                output_target: if note {
+                    openless_core::DictationOutputTarget::QuickNote
+                } else {
+                    openless_core::DictationOutputTarget::Undecided
+                },
+                ..Default::default()
+            };
+            match runtime.block_on(backend.start_dictation_with_options(options)) {
+                Ok(session) => json!({ "ok": true, "sessionId": session.to_string() }),
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "dictate_finish" => {
+            let Some(session_str) = request.get("sessionId").and_then(Value::as_str) else {
+                return json!({ "ok": false, "error": "missing sessionId" });
+            };
+            let Ok(session) = uuid::Uuid::parse_str(session_str).map(openless_core::SessionId::from_uuid) else {
+                return json!({ "ok": false, "error": "invalid sessionId" });
+            };
+            let copy = request.get("copy").and_then(Value::as_bool).unwrap_or(false);
+            match runtime.block_on(backend.stop_dictation_session(session)) {
+                Ok(result) => {
+                    let text = preferred_text(&result);
+                    let copied_via = if copy && !text.is_empty() {
+                        openless_linux_host::copy_to_system_clipboard(&text)
+                            .ok()
+                            .map(openless_linux_host::ClipboardBackend::as_str)
+                    } else {
+                        None
+                    };
+                    json!({
+                        "ok": true,
+                        "text": text,
+                        "rawText": result.raw_text,
+                        "polishedText": result.polished_text,
+                        "copiedVia": copied_via,
+                    })
+                }
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "qa_start_voice" => {
+            crate::hotkeys::stop_monitor(&host.mic_monitor);
+            match runtime.block_on(backend.services().qa.toggle_recording()) {
+                Ok(()) => json!({ "ok": true }),
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "qa_cancel" => match runtime.block_on(backend.services().qa.cancel(None)) {
+            Ok(()) => json!({ "ok": true }),
+            Err(error) => json!({ "ok": false, "error": error.to_string() }),
+        },
+        "styles" => {
+            let active = backend.get_preferences().active_style_pack_id;
+            match backend.list_style_packs(&active) {
+                Ok(packs) => {
+                    let items: Vec<Value> = packs
+                        .into_iter()
+                        .map(|pack| {
+                            json!({
+                                "id": pack.id,
+                                "name": pack.name,
+                                "active": pack.id == active,
+                                "enabled": pack.enabled,
+                            })
+                        })
+                        .collect();
+                    json!({ "ok": true, "activeStylePackId": active, "styles": items })
+                }
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "set_style" => {
+            let Some(id) = request.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                return json!({ "ok": false, "error": "missing style pack id" });
+            };
+            match backend.activate_style_pack(id) {
+                Ok(pack) => json!({ "ok": true, "id": pack.id, "name": pack.name }),
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "mics" => {
+            let selected = backend.get_preferences().microphone_device_name;
+            match runtime.block_on(backend.services().platform.microphone_devices()) {
+                Ok(devices) => {
+                    let items: Vec<Value> = devices
+                        .into_iter()
+                        .map(|device| {
+                            json!({
+                                "id": device.id,
+                                "name": device.name,
+                                "isDefault": device.is_default,
+                                "selected": !selected.is_empty() && selected == device.name,
+                            })
+                        })
+                        .collect();
+                    let selected_val = if selected.is_empty() { Value::Null } else { json!(selected) };
+                    json!({ "ok": true, "selected": selected_val, "microphones": items })
+                }
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "set_mic" => {
+            let name = request
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("default"))
+                .unwrap_or_default()
+                .to_string();
+            match backend.select_microphone_device(name.clone()) {
+                Ok(_) => {
+                    let selected_val = if name.is_empty() { Value::Null } else { json!(name) };
+                    json!({ "ok": true, "selected": selected_val })
+                }
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        "history" => {
+            let limit = request
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(10)
+                .clamp(1, 100) as usize;
+            match backend.list_history() {
+                Ok(entries) => {
+                    let items: Vec<Value> = entries
+                        .into_iter()
+                        .take(limit)
+                        .filter_map(|entry| serde_json::to_value(entry).ok())
+                        .collect();
+                    json!({ "ok": true, "entries": items })
+                }
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            }
+        }
+        _ => json!({ "ok": false, "error": format!("unknown control command: {cmd}") }),
+    }
+}
+
+fn preferred_text(result: &openless_core::DictationResult) -> String {
+    if result.polished_text.trim().is_empty() {
+        result.raw_text.clone()
+    } else {
+        result.polished_text.clone()
+    }
+}
+
+fn connect_ctl() -> Result<UnixStream, String> {
+    let path = ctl_socket_path();
+    UnixStream::connect(&path).map_err(|error| {
+        format!(
+            "Cannot connect to OpenLess control socket ({}): {error}. Start OpenLess (or `openless ctl daemon start` / `openless --headless`) first.",
+            path.display()
+        )
+    })
+}
+
+fn send_ctl(request: Value) -> Result<Value, String> {
+    let mut stream = connect_ctl()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    write_json_line(&mut stream, &request).map_err(|error| error.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).map_err(|error| error.to_string())?;
+    if line.trim().is_empty() {
+        return Err("Empty response from OpenLess backend".into());
+    }
+    serde_json::from_str::<Value>(line.trim()).map_err(|error| format!("Invalid reply: {error}"))
+}
+
+fn start_headless_daemon() -> Result<(), String> {
+    if send_ctl(json!({ "cmd": "ping" })).is_ok() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|error| format!("resolve executable: {error}"))?;
+    Command::new(exe)
+        .arg("--headless")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("failed to spawn headless daemon: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline {
+        if send_ctl(json!({ "cmd": "ping" })).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    Err("Timed out waiting for OpenLess headless daemon to become ready".into())
+}
+
+struct TermiosGuard {
+    fd: i32,
+    original: libc::termios,
+}
+
+impl Drop for TermiosGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::tcsetattr(self.fd, libc::TCSANOW, &self.original);
+        }
+    }
+}
+
+/// Waits for Enter/Space (finish -> true) or Esc/Ctrl+C/Ctrl+D/q (cancel -> false)
+/// on `/dev/tty` so `$(openless ctl dictate)` works cleanly inside shell widgets.
+fn wait_for_terminal_finish() -> bool {
+    if let Ok(mut tty) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty") {
+        use std::os::unix::io::AsRawFd;
+        let fd = tty.as_raw_fd();
+        let mut original = unsafe { std::mem::zeroed::<libc::termios>() };
+        if unsafe { libc::tcgetattr(fd, &mut original) } == 0 {
+            let mut raw = original;
+            raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+            raw.c_cc[libc::VMIN] = 1;
+            raw.c_cc[libc::VTIME] = 0;
+            if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } == 0 {
+                let _guard = TermiosGuard { fd, original };
+                let mut byte = [0u8; 1];
+                loop {
+                    match tty.read(&mut byte) {
+                        Ok(0) => return true,
+                        Ok(_) => match byte[0] {
+                            b'\r' | b'\n' | b' ' => return true,
+                            0x1b | 0x03 | 0x04 | b'q' | b'Q' => return false,
+                            _ => continue,
+                        },
+                        Err(_) => return false,
+                    }
+                }
+            }
+        }
+    }
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    true
+}
+
+pub fn init_snippet(shell: &str, key: Option<&str>) -> Result<String, String> {
+    match shell {
+        "zsh" => {
+            let binding = key.unwrap_or("^[v");
+            Ok(format!(
+                "# OpenLess Zsh terminal dictation widget (default Alt+V)\n\
+                 # Add to ~/.zshrc: eval \"$(openless ctl init zsh)\"\n\
+                 _openless_dictate_widget() {{\n\
+                 \x20 local text\n\
+                 \x20 text=\"$(openless ctl dictate --auto-start)\" || {{ zle reset-prompt; return 1; }}\n\
+                 \x20 if [[ -n \"$text\" ]]; then\n\
+                 \x20   LBUFFER+=\"$text\"\n\
+                 \x20 fi\n\
+                 \x20 zle reset-prompt\n\
+                 }}\n\
+                 zle -N _openless_dictate_widget\n\
+                 bindkey '{binding}' _openless_dictate_widget\n"
+            ))
+        }
+        "bash" => {
+            let binding = key.unwrap_or("\\ev");
+            Ok(format!(
+                "# OpenLess Bash terminal dictation binding (default Alt+V)\n\
+                 # Add to ~/.bashrc: eval \"$(openless ctl init bash)\"\n\
+                 _openless_dictate_readline() {{\n\
+                 \x20 local text\n\
+                 \x20 text=\"$(openless ctl dictate --auto-start)\" || return 1\n\
+                 \x20 if [[ -n \"$text\" ]]; then\n\
+                 \x20   READLINE_LINE=\"${{READLINE_LINE:0:$READLINE_POINT}}${{text}}${{READLINE_LINE:$READLINE_POINT}}\"\n\
+                 \x20   READLINE_POINT=$((READLINE_POINT + ${{#text}}))\n\
+                 \x20 fi\n\
+                 }}\n\
+                 bind -x '\"{binding}\": _openless_dictate_readline'\n"
+            ))
+        }
+        "fish" => {
+            let binding = key.unwrap_or("\\ev");
+            Ok(format!(
+                "# OpenLess Fish terminal dictation binding (default Alt+V)\n\
+                 # Add to ~/.config/fish/config.fish: openless ctl init fish | source\n\
+                 function _openless_dictate\n\
+                 \x20 set -l text (openless ctl dictate --auto-start | string collect)\n\
+                 \x20 if test $status -eq 0 -a -n \"$text\"\n\
+                 \x20   commandline -i -- \"$text\"\n\
+                 \x20 end\n\
+                 \x20 commandline -f repaint\n\
+                 end\n\
+                 bind {binding} _openless_dictate\n"
+            ))
+        }
+        "tmux" => {
+            let binding = key.unwrap_or("v");
+            Ok(format!(
+                "# OpenLess tmux binding (default Prefix + v)\n\
+                 # Add to ~/.tmux.conf: openless ctl init tmux >> ~/.tmux.conf\n\
+                 bind-key {binding} display-popup -E -w 64 -h 5 \"text=\\$(openless ctl dictate --auto-start) && [ -n \\\"\\$text\\\" ] && printf '%s' \\\"\\$text\\\" | tmux load-buffer - && tmux paste-buffer -d\"\n"
+            ))
+        }
+        "nvim" => {
+            let binding = key.unwrap_or("<M-v>");
+            Ok(format!(
+                "-- OpenLess Neovim voice dictation shortcut (default Alt+V)\n\
+                 -- Save to ~/.config/nvim/plugin/openless.lua\n\
+                 vim.keymap.set({{ 'n', 'i' }}, '{binding}', function()\n\
+                 \x20 local text = vim.fn.system('openless ctl dictate --auto-start')\n\
+                 \x20 if vim.v.shell_error == 0 and text ~= '' then\n\
+                 \x20   vim.api.nvim_put(vim.split(text, '\\n', {{ plain = true }}), 'c', true, true)\n\
+                 \x20 end\n\
+                 end, {{ desc = 'OpenLess voice dictation' }})\n"
+            ))
+        }
+        "systemd" => Ok(
+            "# Save to ~/.config/systemd/user/openless-headless.service\n\
+             # Enable: systemctl --user enable --now openless-headless.service\n\
+             [Unit]\n\
+             Description=OpenLess Headless Voice Dictation Daemon\n\
+             After=pipewire.service pulseaudio.service\n\
+             \n\
+             [Service]\n\
+             Type=simple\n\
+             ExecStart=/usr/bin/openless --headless\n\
+             Restart=on-failure\n\
+             RestartSec=2\n\
+             \n\
+             [Install]\n\
+             WantedBy=default.target\n"
+                .to_string(),
+        ),
+        _ => Err(format!(
+            "Unsupported target '{shell}'. Choose one of: zsh, bash, fish, tmux, nvim, systemd"
+        )),
+    }
+}
+
+fn stream_ask_cli(request: Value) -> i32 {
+    let mut stream = match connect_ctl() {
+        Ok(stream) => stream,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(125)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    if let Err(error) = write_json_line(&mut stream, &request) {
+        eprintln!("{error}");
+        return 1;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut printed_any = false;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
+                    continue;
+                };
+                if let Some(delta) = msg.get("delta").and_then(Value::as_str) {
+                    print!("{delta}");
+                    let _ = std::io::stdout().flush();
+                    printed_any = true;
+                    continue;
+                }
+                if msg.get("ok") == Some(&Value::Bool(true)) {
+                    if !printed_any {
+                        if let Some(answer) = msg.get("answer").and_then(Value::as_str) {
+                            print!("{answer}");
+                        }
+                    }
+                    println!();
+                    return 0;
+                }
+                if msg.get("ok") == Some(&Value::Bool(false)) {
+                    if printed_any {
+                        println!();
+                    }
+                    eprintln!("{}", msg["error"].as_str().unwrap_or("QA failed"));
+                    return 1;
+                }
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                return 1;
+            }
+        }
+    }
+    if printed_any {
+        println!();
+        0
+    } else {
+        eprintln!("Connection closed before QA answer completed");
+        1
+    }
+}
+
+fn print_human_status(reply: &Value) {
+    let version = reply["version"].as_str().unwrap_or("unknown");
+    let session = reply["session"].as_str().unwrap_or("unknown");
+    let phase = reply["dictationPhase"].as_str().unwrap_or("Unknown");
+    let style = reply["activeStylePackId"].as_str().unwrap_or("default");
+    let mic = reply["microphoneDevice"].as_str().unwrap_or("system default");
+    let keyring = reply["keyring"].as_str().unwrap_or("Unknown");
+    let sock = reply["socket"].as_str().unwrap_or("");
+    let adapters = &reply["adapters"];
+    let clip: Vec<&str> = adapters["clipboardFallback"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    println!("OpenLess {version} ({session})");
+    println!("  Dictation : {phase}");
+    println!("  Style     : {style}");
+    println!("  Microphone: {mic}");
+    println!("  Keyring   : {keyring}");
+    println!("  Socket    : {sock}");
+    println!(
+        "  Adapters  : fcitx5={} portal={} x11={} atspi={} clipboard=[{}]",
+        adapters["fcitx5"].as_bool().unwrap_or(false),
+        adapters["globalShortcutsPortal"].as_bool().unwrap_or(false),
+        adapters["x11Hotkeys"].as_bool().unwrap_or(false),
+        adapters["atspiTextAccess"].as_bool().unwrap_or(false),
+        clip.join(",")
+    );
+}
+
+pub fn run_cli(args: &[String]) -> i32 {
+    let sub = args.first().map(String::as_str).unwrap_or("help");
+    match sub {
+        "help" | "--help" | "-h" => {
+            println!(
+                "OpenLess CLI control (terminal / headless / WM shortcuts)\n\
+                 Usage:\n\
+                 \x20 openless ctl daemon <start|stop|status>  Manage background headless daemon\n\
+                 \x20 openless ctl status [--json]             Show backend, keyring and adapter status\n\
+                 \x20 openless ctl dictate [options]           Record & print text to stdout\n\
+                 \x20     --raw | --translate | --note | --copy | --json | --auto-start\n\
+                 \x20 openless ctl toggle|start|stop|cancel    Trigger desktop/headless dictation\n\
+                 \x20 openless ctl ask [question...]           Ask text or voice question & stream answer\n\
+                 \x20 openless ctl styles [--json]             List output style packs\n\
+                 \x20 openless ctl style <pack-id>             Switch active output style pack\n\
+                 \x20 openless ctl mics [--json]               List available microphones\n\
+                 \x20 openless ctl mic <name|default>          Select preferred microphone\n\
+                 \x20 openless ctl history [--limit N] [--json] Show recent dictation history\n\
+                 \x20 openless ctl init <zsh|bash|fish|tmux|nvim|systemd> [--key <bind>]\n\
+                 \x20 openless ctl quit                        Stop running backend cleanly"
+            );
+            0
+        }
+        "init" => {
+            let Some(shell) = args.get(1).map(String::as_str) else {
+                eprintln!("Usage: openless ctl init <zsh|bash|fish|tmux|nvim|systemd> [--key <binding>]");
+                return 2;
+            };
+            let mut key: Option<&str> = None;
+            let mut idx = 2;
+            while idx < args.len() {
+                if args[idx] == "--key" {
+                    if let Some(value) = args.get(idx + 1) {
+                        key = Some(value.as_str());
+                        idx += 2;
+                        continue;
+                    }
+                    eprintln!("--key requires a binding argument");
+                    return 2;
+                }
+                if let Some(value) = args[idx].strip_prefix("--key=") {
+                    key = Some(value);
+                    idx += 1;
+                    continue;
+                }
+                eprintln!("Unknown option for init: {}", args[idx]);
+                return 2;
+            }
+            match init_snippet(shell, key) {
+                Ok(snippet) => {
+                    print!("{snippet}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    2
+                }
+            }
+        }
+        "daemon" => {
+            let action = args.get(1).map(String::as_str).unwrap_or("status");
+            match action {
+                "start" => match start_headless_daemon() {
+                    Ok(()) => {
+                        if let Ok(status) = send_ctl(json!({ "cmd": "status" })) {
+                            print_human_status(&status);
+                        }
+                        0
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        1
+                    }
+                },
+                "stop" => match send_ctl(json!({ "cmd": "shutdown" })) {
+                    Ok(reply) if reply["ok"] == true => {
+                        println!("OpenLess backend stopped.");
+                        0
+                    }
+                    Ok(reply) => {
+                        eprintln!("{}", reply["error"].as_str().unwrap_or("stop failed"));
+                        1
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        1
+                    }
+                },
+                "status" => run_cli(&["status".to_string()]),
+                other => {
+                    eprintln!("Unknown daemon action: {other} (choose start, stop, or status)");
+                    2
+                }
+            }
+        }
+        "quit" => run_cli(&["daemon".to_string(), "stop".to_string()]),
+        "status" | "ping" => {
+            let as_json = args.iter().skip(1).any(|arg| arg == "--json");
+            match send_ctl(json!({ "cmd": "status" })) {
+                Ok(reply) if reply["ok"] == true => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&reply).unwrap_or_else(|_| reply.to_string())
+                        );
+                    } else {
+                        print_human_status(&reply);
+                    }
+                    0
+                }
+                Ok(reply) => {
+                    eprintln!("{}", reply["error"].as_str().unwrap_or("status failed"));
+                    1
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }
+        "styles" => {
+            let as_json = args.iter().skip(1).any(|arg| arg == "--json");
+            match send_ctl(json!({ "cmd": "styles" })) {
+                Ok(reply) if reply["ok"] == true => {
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_else(|_| reply.to_string()));
+                    } else if let Some(items) = reply["styles"].as_array() {
+                        for item in items {
+                            let mark = if item["active"].as_bool().unwrap_or(false) { "*" } else { " " };
+                            let id = item["id"].as_str().unwrap_or("");
+                            let name = item["name"].as_str().unwrap_or("");
+                            println!("{mark} {id}\t{name}");
+                        }
+                    }
+                    0
+                }
+                Ok(reply) => {
+                    eprintln!("{}", reply["error"].as_str().unwrap_or("failed to list styles"));
+                    1
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }
+        "style" => {
+            let Some(id) = args.get(1) else {
+                eprintln!("Usage: openless ctl style <pack-id>");
+                return 2;
+            };
+            match send_ctl(json!({ "cmd": "set_style", "id": id })) {
+                Ok(reply) if reply["ok"] == true => {
+                    println!("Active style: {} ({})", reply["name"].as_str().unwrap_or(""), reply["id"].as_str().unwrap_or(id));
+                    0
+                }
+                Ok(reply) => {
+                    eprintln!("{}", reply["error"].as_str().unwrap_or("failed to switch style"));
+                    1
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }
+        "mics" => {
+            let as_json = args.iter().skip(1).any(|arg| arg == "--json");
+            match send_ctl(json!({ "cmd": "mics" })) {
+                Ok(reply) if reply["ok"] == true => {
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_else(|_| reply.to_string()));
+                    } else if let Some(items) = reply["microphones"].as_array() {
+                        for item in items {
+                            let mark = if item["selected"].as_bool().unwrap_or(false) {
+                                "*"
+                            } else if item["isDefault"].as_bool().unwrap_or(false) {
+                                "d"
+                            } else {
+                                " "
+                            };
+                            println!("{mark} {}", item["name"].as_str().unwrap_or(""));
+                        }
+                    }
+                    0
+                }
+                Ok(reply) => {
+                    eprintln!("{}", reply["error"].as_str().unwrap_or("failed to list microphones"));
+                    1
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }
+        "mic" => {
+            let Some(name) = args.get(1).map(|_| args[1..].join(" ")) else {
+                eprintln!("Usage: openless ctl mic <device-name|default>");
+                return 2;
+            };
+            match send_ctl(json!({ "cmd": "set_mic", "name": name })) {
+                Ok(reply) if reply["ok"] == true => {
+                    println!("Microphone: {}", reply["selected"].as_str().unwrap_or("system default"));
+                    0
+                }
+                Ok(reply) => {
+                    eprintln!("{}", reply["error"].as_str().unwrap_or("failed to select microphone"));
+                    1
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }
+        "history" => {
+            let mut as_json = false;
+            let mut limit: u64 = 10;
+            let mut idx = 1;
+            while idx < args.len() {
+                if args[idx] == "--json" {
+                    as_json = true;
+                    idx += 1;
+                } else if args[idx] == "--limit" {
+                    let Some(val) = args.get(idx + 1).and_then(|s| s.parse::<u64>().ok()) else {
+                        eprintln!("--limit requires a positive integer");
+                        return 2;
+                    };
+                    limit = val;
+                    idx += 2;
+                } else if let Some(val) = args[idx].strip_prefix("--limit=") {
+                    let Ok(parsed) = val.parse::<u64>() else {
+                        eprintln!("--limit requires a positive integer");
+                        return 2;
+                    };
+                    limit = parsed;
+                    idx += 1;
+                } else {
+                    eprintln!("Unknown option for history: {}", args[idx]);
+                    return 2;
+                }
+            }
+            match send_ctl(json!({ "cmd": "history", "limit": limit })) {
+                Ok(reply) if reply["ok"] == true => {
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_else(|_| reply.to_string()));
+                    } else if let Some(entries) = reply["entries"].as_array() {
+                        for (i, entry) in entries.iter().enumerate() {
+                            let text = history_entry_text(entry);
+                            println!("{:>2}. {}", i + 1, text.replace('\n', " "));
+                        }
+                    }
+                    0
+                }
+                Ok(reply) => {
+                    eprintln!("{}", reply["error"].as_str().unwrap_or("failed to read history"));
+                    1
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }
+        "toggle" | "start" | "stop" | "cancel" => match send_ctl(json!({ "cmd": sub })) {
+            Ok(reply) if reply["ok"] == true => {
+                if let Some(text) = reply.get("text").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        println!("{text}");
+                    }
+                }
+                0
+            }
+            Ok(reply) => {
+                eprintln!("{}", reply["error"].as_str().unwrap_or("command failed"));
+                1
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                1
+            }
+        },
+        "ask" => {
+            let mut auto_start = false;
+            let mut words = Vec::new();
+            for arg in &args[1..] {
+                if arg == "--auto-start" {
+                    auto_start = true;
+                } else {
+                    words.push(arg.as_str());
+                }
+            }
+            if auto_start {
+                if let Err(error) = start_headless_daemon() {
+                    eprintln!("{error}");
+                    return 1;
+                }
+            }
+            let question = words.join(" ");
+            if !question.trim().is_empty() {
+                return stream_ask_cli(json!({ "cmd": "ask_stream", "question": question }));
+            }
+            match send_ctl(json!({ "cmd": "qa_start_voice" })) {
+                Ok(reply) if reply["ok"] == true => {}
+                Ok(reply) => {
+                    eprintln!("{}", reply["error"].as_str().unwrap_or("failed to start voice QA"));
+                    return 1;
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    return 1;
+                }
+            }
+            eprint!("\r[OpenLess Ask] Recording... Press Enter/Space to send, Esc/Ctrl+C to cancel ");
+            let _ = std::io::stderr().flush();
+            let should_finish = wait_for_terminal_finish();
+            eprint!("\r\x1b[2K");
+            let _ = std::io::stderr().flush();
+            if !should_finish {
+                let _ = send_ctl(json!({ "cmd": "qa_cancel" }));
+                return 130;
+            }
+            stream_ask_cli(json!({ "cmd": "ask_stream", "voice": true }))
+        }
+        "dictate" => {
+            let mut raw = false;
+            let mut translate = false;
+            let mut note = false;
+            let mut copy = false;
+            let mut as_json = false;
+            let mut auto_start = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--raw" => raw = true,
+                    "--translate" => translate = true,
+                    "--note" => note = true,
+                    "--copy" => copy = true,
+                    "--json" => as_json = true,
+                    "--auto-start" => auto_start = true,
+                    other => {
+                        eprintln!("Unknown option for dictate: {other}");
+                        return 2;
+                    }
+                }
+            }
+            if auto_start {
+                if let Err(error) = start_headless_daemon() {
+                    eprintln!("{error}");
+                    return 1;
+                }
+            }
+            let started = match send_ctl(json!({
+                "cmd": "dictate_start",
+                "translate": translate,
+                "note": note,
+            })) {
+                Ok(reply) if reply["ok"] == true => reply,
+                Ok(reply) => {
+                    eprintln!("{}", reply["error"].as_str().unwrap_or("failed to start dictation"));
+                    return 1;
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    return 1;
+                }
+            };
+            let Some(session_id) = started.get("sessionId").and_then(Value::as_str) else {
+                eprintln!("Backend did not return a sessionId");
+                return 1;
+            };
+            eprint!("\r[OpenLess] Recording... Press Enter/Space to finish, Esc/Ctrl+C to cancel ");
+            let _ = std::io::stderr().flush();
+            let should_finish = wait_for_terminal_finish();
+            eprint!("\r\x1b[2K");
+            let _ = std::io::stderr().flush();
+            if !should_finish {
+                let _ = send_ctl(json!({ "cmd": "cancel", "sessionId": session_id }));
+                return 130;
+            }
+            eprint!("[OpenLess] Transcribing...");
+            let _ = std::io::stderr().flush();
+            let reply = send_ctl(json!({ "cmd": "dictate_finish", "sessionId": session_id, "copy": copy }));
+            eprint!("\r\x1b[2K");
+            let _ = std::io::stderr().flush();
+            match reply {
+                Ok(value) if value["ok"] == true => {
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()));
+                    } else {
+                        let key = if raw { "rawText" } else { "text" };
+                        if let Some(text) = value.get(key).and_then(Value::as_str) {
+                            print!("{text}");
+                            let _ = std::io::stdout().flush();
+                        }
+                    }
+                    0
+                }
+                Ok(value) => {
+                    eprintln!("{}", value["error"].as_str().unwrap_or("dictation failed"));
+                    1
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown ctl subcommand: {other} (run `openless ctl help`)");
+            2
+        }
+    }
+}
+
+fn history_entry_text(entry: &Value) -> &str {
+    for key in [
+        "finalText",
+        "final_text",
+        "rawTranscript",
+        "raw_transcript",
+        "asrTranscript",
+        "asr_transcript",
+        "polishedText",
+        "rawText",
+        "text",
+    ] {
+        if let Some(value) = entry.get(key).and_then(Value::as_str) {
+            if !value.trim().is_empty() {
+                return value;
+            }
+        }
+    }
+    ""
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_entry_text_reads_dictation_session_fields() {
+        assert_eq!(
+            history_entry_text(&json!({ "finalText": "最终文本", "rawTranscript": "原文" })),
+            "最终文本"
+        );
+        assert_eq!(
+            history_entry_text(&json!({ "final_text": "", "raw_transcript": "原始转写" })),
+            "原始转写"
+        );
+        assert_eq!(history_entry_text(&json!({})), "");
+    }
+
+    #[test]
+    fn init_snippets_cover_shells_editors_tmux_and_systemd() {
+        assert!(init_snippet("zsh", None).unwrap().contains("LBUFFER+=\"$text\""));
+        assert!(init_snippet("zsh", Some("^G")).unwrap().contains("bindkey '^G'"));
+        assert!(init_snippet("bash", None).unwrap().contains("READLINE_LINE"));
+        assert!(init_snippet("fish", None).unwrap().contains("commandline -i"));
+        assert!(init_snippet("tmux", None).unwrap().contains("tmux load-buffer"));
+        assert!(init_snippet("nvim", None).unwrap().contains("nvim_put"));
+        assert!(init_snippet("systemd", None).unwrap().contains("ExecStart=/usr/bin/openless --headless"));
+        assert!(init_snippet("unknown", None).is_err());
+    }
+}

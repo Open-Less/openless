@@ -458,6 +458,12 @@ public:
         return dictationTargets_.emplace(ticket, savedIc_).second;
     }
 
+    bool captureFocusedDictationTarget(const std::string &ticket) {
+        return savedIc_ && savedIc_->hasFocus() &&
+               !savedIc_->capabilityFlags().test(fcitx::CapabilityFlag::Password) &&
+               captureDictationTarget(ticket);
+    }
+
     std::string dictationTargetProgram(const std::string &ticket) {
         const auto found = dictationTargets_.find(ticket);
         return found == dictationTargets_.end() ? std::string() : found->second->program();
@@ -870,6 +876,10 @@ public:
         return surroundingTextFor(ic);
     }
 
+    std::string getFocusedSurroundingText() {
+        return surroundingTextFor(savedIc_ && savedIc_->hasFocus() ? savedIc_ : nullptr);
+    }
+
     std::string surroundingTextFor(InputContext *ic) {
         constexpr char kSep = '\x1f';
         if (!ic) {
@@ -921,6 +931,7 @@ public:
 
     FCITX_OBJECT_VTABLE_METHOD(commitText, "CommitText", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(captureDictationTarget, "CaptureDictationTarget", "s", "b");
+    FCITX_OBJECT_VTABLE_METHOD(captureFocusedDictationTarget, "CaptureFocusedDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetProgram, "DictationTargetProgram", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
@@ -945,6 +956,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(setStylePackHotkeys, "SetStylePackHotkeys", "a(suu)", "");
     FCITX_OBJECT_VTABLE_METHOD(getSelectionText, "GetSelectionText", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(getSurroundingText, "GetSurroundingText", "", "s");
+    FCITX_OBJECT_VTABLE_METHOD(getFocusedSurroundingText, "GetFocusedSurroundingText", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(setClipboardText, "SetClipboardText", "s", "b");
     FCITX_OBJECT_VTABLE_SIGNAL(dictationKeyEvent, "DictationKeyEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(dictationKeyCombined, "DictationKeyCombined", "uub");

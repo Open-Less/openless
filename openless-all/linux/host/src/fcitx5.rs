@@ -56,7 +56,7 @@ pub fn plugin_diagnostics() -> serde_json::Value {
             let xml: Result<(String,), _> = addon.method_call("org.freedesktop.DBus.Introspectable", "Introspect", ());
             if let Ok((xml,)) = xml {
                 result["loaded"] = xml.contains(INTERFACE).into();
-                result["insertionReady"] = (xml.contains("CaptureDictationTarget") && xml.contains("CommitDictationTarget")).into();
+                result["insertionReady"] = (xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")).into();
                 result["hotkeysReady"] = (xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("HotkeyEvent")).into();
                 result["metadataReady"] = xml.contains("DictationTargetProgram").into();
             }
@@ -591,7 +591,7 @@ impl TextInserter for Fcitx5TextInserter {
         {
             let ticket = session_id.to_string();
             // Capture before Core performs any asynchronous credential/context work.
-            if !send_bool_message("CaptureDictationTarget", |message| message.append1(ticket.clone())).ok()? { return None; }
+            if !send_bool_message("CaptureFocusedDictationTarget", |message| message.append1(ticket.clone())).ok()? { return None; }
             let program = send_string_message("DictationTargetProgram", |message| message.append1(ticket.clone())).unwrap_or_default();
             let app = linux_input_app(&program);
             let target = std::sync::Arc::new(FrozenFcitxTarget { ticket, program });
@@ -613,18 +613,8 @@ impl TextInserter for Fcitx5TextInserter {
         let target = self.target.clone();
         Box::pin(async move {
             let ticket = target.as_ref().map(|target| target.ticket.clone()).unwrap_or_else(|| session_id.to_string());
-            #[cfg(target_os = "linux")]
-            if target.is_none() {
-                let capture_ticket = ticket.clone();
-                // A missing native target is a supported clipboard fallback,
-                // not permission to choose a new window after transcription.
-                let _ = tokio::task::spawn_blocking(move || {
-                    send_bool_message("CaptureDictationTarget", |message| {
-                        message.append1(capture_ticket)
-                    })
-                })
-                .await;
-            }
+            // Never choose another target after Core's asynchronous startup.
+            // An absent ticket must fail insertion, not follow a later focus.
             Ok(std::sync::Arc::new(Fcitx5InsertionSession {
                 clipboard_fallback,
                 ticket,
@@ -1094,7 +1084,8 @@ pub struct SurroundingText {
 /// 读取 surrounding text。`Ok(None)` = 焦点应用不支持（valid=0）。
 #[cfg(target_os = "linux")]
 pub fn surrounding_text() -> Result<Option<SurroundingText>, BackendError> {
-    let raw = send_string_message("GetSurroundingText", |message| message)?;
+    if !available() { return Ok(None); }
+    let raw = send_string_message("GetFocusedSurroundingText", |message| message)?;
     Ok(parse_surrounding_text(&raw))
 }
 

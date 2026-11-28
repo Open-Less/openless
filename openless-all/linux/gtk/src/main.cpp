@@ -1,4 +1,6 @@
 // Optional GTK4/WebKitGTK shell. All application commands stay in linux/web.
+// Supports native gtk4-layer-shell overlays on wlroots/KWin Wayland and falls
+// back cleanly to undecorated tool windows on GNOME Wayland and X11.
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
 #ifdef OPENLESS_GTK_LAYER_SHELL
@@ -11,7 +13,9 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <string>
+#include <vector>
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <sys/prctl.h>
@@ -24,8 +28,15 @@
 namespace {
 enum Kind { Main, Capsule, Qa, VoiceEdit, Count };
 struct Host;
-struct Surface { Host *host = nullptr; Kind kind = Main; GtkWindow *window = nullptr;
-    WebKitWebView *view = nullptr; std::string regions = "[]"; };
+struct Surface {
+    Host *host = nullptr;
+    Kind kind = Main;
+    GtkWindow *window = nullptr;
+    WebKitWebView *view = nullptr;
+    std::string url;
+    std::string regions = "[]";
+    int crashRecoveries = 0;
+};
 struct Host {
     GtkApplication *app = nullptr;
     Surface surfaces[Count];
@@ -35,9 +46,9 @@ struct Host {
     SoupSession *http = soup_session_new();
     GInputStream *events = nullptr;
     GSocketService *instance = nullptr;
-    std::string base, pending, executable;
+    std::string base, pending, executable, backendBin;
     bool minimized = false, stopping = false, windowsReady = false, showRequested = false;
-    bool overlaysAvailable = false;
+    bool overlaysAvailable = false, retriedAfterStaleSocket = false;
     guint startupTimer = 0, hideTimer = 0;
 };
 std::string env(const char *name, const char *fallback = "") {
@@ -54,8 +65,41 @@ double number(JSCValue *value, const char *key) {
     double result = jsc_value_is_number(child) ? jsc_value_to_double(child) : NAN;
     g_object_unref(child); return result;
 }
+std::vector<pid_t> orphanBackendPids(const std::string &expectedBinary) {
+    std::vector<pid_t> pids;
+    const auto slash = expectedBinary.find_last_of('/');
+    const std::string suffix = "/" + (slash == std::string::npos ? expectedBinary : expectedBinary.substr(slash + 1));
+    DIR *proc = opendir("/proc");
+    if (!proc) return pids;
+    const pid_t self = getpid();
+    while (auto *entry = readdir(proc)) {
+        char *end = nullptr;
+        const long pid = strtol(entry->d_name, &end, 10);
+        if (!end || *end != '\0' || pid <= 0 || pid == self) continue;
+        std::string link = "/proc/" + std::string(entry->d_name) + "/exe";
+        char buf[4096];
+        const ssize_t len = readlink(link.c_str(), buf, sizeof(buf) - 1);
+        if (len <= 0) continue;
+        std::string exe(buf, static_cast<size_t>(len));
+        if (exe.size() >= suffix.size() && exe.compare(exe.size() - suffix.size(), suffix.size(), suffix) == 0) {
+            pids.push_back(static_cast<pid_t>(pid));
+        }
+    }
+    closedir(proc);
+    return pids;
+}
+bool unixSocketReachable(const std::string &path) {
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    sockaddr_un address{}; address.sun_family = AF_UNIX;
+    if (path.size() >= sizeof(address.sun_path)) { close(fd); return false; }
+    memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    const bool ok = connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
+    close(fd);
+    return ok;
+}
 void show(Surface &surface, bool visible, bool focus = false) {
-    if (surface.kind != Main && !surface.host->overlaysAvailable) return;
+    if (!surface.window) return;
     if (visible && focus) gtk_window_present(surface.window);
     else gtk_widget_set_visible(GTK_WIDGET(surface.window), visible);
 }
@@ -133,13 +177,27 @@ gboolean navigation(WebKitWebView *, WebKitPolicyDecision *decision, WebKitPolic
     webkit_policy_decision_ignore(decision); return TRUE;
 }
 gboolean closeWindow(GtkWindow *window, gpointer) { gtk_widget_set_visible(GTK_WIDGET(window), FALSE); return TRUE; }
+void webProcessTerminated(WebKitWebView *, WebKitWebProcessTerminationReason reason, gpointer data) {
+    auto *surface = static_cast<Surface *>(data);
+    g_warning("surface=%d web-process-terminated reason=%d", static_cast<int>(surface->kind), static_cast<int>(reason));
+    if (!surface->host->stopping && surface->crashRecoveries < 3) {
+        ++surface->crashRecoveries;
+        g_timeout_add(500, +[](gpointer ptr) -> gboolean {
+            auto *s = static_cast<Surface *>(ptr);
+            if (!s->host->stopping && s->view && !s->url.empty())
+                webkit_web_view_load_uri(s->view, s->url.c_str());
+            return G_SOURCE_REMOVE;
+        }, surface);
+    }
+}
 void createSurface(Host *host, Kind kind) {
     auto &s = host->surfaces[kind]; s.host = host; s.kind = kind;
     s.window = GTK_WINDOW(gtk_application_window_new(host->app));
     gtk_window_set_title(s.window, "OpenLess");
     gtk_window_set_icon_name(s.window, "openless");
-    gtk_window_set_default_size(s.window, kind == Main ? 1180 : kind == VoiceEdit ? 680 : kind == Qa ? 480 : 460,
-                              kind == Main ? 820 : kind == VoiceEdit ? 520 : kind == Qa ? 80 : 228);
+    const int initW = kind == Main ? 1180 : kind == VoiceEdit ? 680 : kind == Qa ? 480 : 460;
+    const int initH = kind == Main ? 820 : kind == VoiceEdit ? 520 : kind == Qa ? 80 : 228;
+    gtk_window_set_default_size(s.window, initW, initH);
     gtk_window_set_decorated(s.window, kind == Main);
     gtk_window_set_resizable(s.window, kind == Main);
     g_signal_connect(s.window, "close-request", G_CALLBACK(closeWindow), nullptr);
@@ -149,11 +207,17 @@ void createSurface(Host *host, Kind kind) {
         gtk_layer_set_namespace(s.window, "openless");
         gtk_layer_set_layer(s.window, GTK_LAYER_SHELL_LAYER_OVERLAY);
         gtk_layer_set_anchor(s.window, GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
-        gtk_layer_set_margin(s.window, GTK_LAYER_SHELL_EDGE_BOTTOM, 12);
+        gtk_layer_set_margin(s.window, GTK_LAYER_SHELL_EDGE_BOTTOM, kind == Qa ? 8 : 12);
         gtk_layer_set_exclusive_zone(s.window, -1);
         gtk_layer_set_keyboard_mode(s.window, kind == Qa ? GTK_LAYER_SHELL_KEYBOARD_MODE_ON_DEMAND : GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
     }
 #endif
+    if (kind == Capsule || kind == VoiceEdit) {
+        // Prevent overlays from stealing keyboard focus on desktops without
+        // gtk4-layer-shell (GNOME Wayland / X11).
+        gtk_widget_set_can_focus(GTK_WIDGET(s.window), FALSE);
+        gtk_widget_set_focusable(GTK_WIDGET(s.window), FALSE);
+    }
     auto *manager = webkit_user_content_manager_new();
     std::string script = "window.__openlessHost='gtk';window.__openlessEngine='webkitgtk';";
     script += kOpenlessWebHostScript;
@@ -167,17 +231,19 @@ void createSurface(Host *host, Kind kind) {
         const GdkRGBA transparent{0, 0, 0, 0};
         webkit_web_view_set_background_color(s.view, &transparent);
         gtk_widget_add_css_class(GTK_WIDGET(s.window), "openless-overlay");
+        gtk_widget_set_size_request(GTK_WIDGET(s.view), initW, initH);
     }
     g_signal_connect(s.view, "script-dialog", G_CALLBACK(scriptDialog), &s);
     g_signal_connect(s.view, "decide-policy", G_CALLBACK(navigation), &s);
+    g_signal_connect(s.view, "web-process-terminated", G_CALLBACK(webProcessTerminated), &s);
     g_signal_connect(s.window, "map", G_CALLBACK(+[](GtkWidget *, gpointer data) {
         auto *surface = static_cast<Surface *>(data); inputRegion(surface, surface->regions);
     }), &s);
     gtk_window_set_child(s.window, GTK_WIDGET(s.view));
     const char *route = kind == Capsule ? "capsule" : kind == Qa ? "qa" : "voice-edit";
-    std::string url = host->base + "/index.html?bridge=http";
-    if (kind != Main) url += std::string("&window=") + route;
-    webkit_web_view_load_uri(s.view, url.c_str());
+    s.url = host->base + "/index.html?bridge=http";
+    if (kind != Main) s.url += std::string("&window=") + route;
+    webkit_web_view_load_uri(s.view, s.url.c_str());
 }
 void hostEvent(Host *host, const std::string &wire) {
     auto *context = jsc_context_new();
@@ -189,17 +255,19 @@ void hostEvent(Host *host, const std::string &wire) {
     auto &qa = host->surfaces[Qa]; auto &voice = host->surfaces[VoiceEdit];
     if (name == "dictation:state") {
         const auto phase = field(inner, "phase");
-        show(capsule, phase == "starting" || phase == "recording" || phase == "transcribing" || phase == "polishing" || phase == "inserting");
+        const bool active = phase == "starting" || phase == "recording" || phase == "transcribing" || phase == "polishing" || phase == "inserting";
+        if (active && host->hideTimer) { g_source_remove(host->hideTimer); host->hideTimer = 0; }
+        show(capsule, active);
     } else if (name == "tray:command") {
         if (payload == "\"quit\"") g_application_quit(G_APPLICATION(host->app));
         else if (payload == "\"show\"") show(main, true, true);
     } else if (name == "voice-edit:show") show(voice, true);
     else if (name == "voice-edit:hide") show(voice, false);
-    else if (name == "selection-polish-preview:shown") show(qa, true);
+    else if (name == "selection-polish-preview:shown") show(qa, true, true);
     else if (name == "host:action") {
         const auto action = field(inner, "action");
         if (action == "showMain") show(main, true, true);
-        else if (action == "showQa") show(qa, true);
+        else if (action == "showQa") show(qa, true, true);
         else if (action == "hideQa") show(qa, false);
         else if (action == "openUrl") openUrl(field(inner, "url"));
         else if (action == "restart") {
@@ -210,10 +278,13 @@ void hostEvent(Host *host, const std::string &wire) {
         }
     } else if (name == "selection:state") {
         const auto phase = field(inner, "state");
-        if (phase == "polishing" || phase == "transcribing") {
+        const bool active = phase == "polishing" || phase == "transcribing";
+        const bool terminal = phase == "done" || phase == "replaced" || phase == "applied" ||
+                              phase == "noSelection" || phase == "cancelled" || phase == "failed" || phase == "error";
+        if (active) {
             if (host->hideTimer) { g_source_remove(host->hideTimer); host->hideTimer = 0; }
             show(capsule, true);
-        } else {
+        } else if (terminal) {
             if (host->hideTimer) g_source_remove(host->hideTimer);
             host->hideTimer = g_timeout_add(2500, +[](gpointer data) -> gboolean {
                 auto *h = static_cast<Host *>(data); h->hideTimer = 0; show(h->surfaces[Capsule], false); return G_SOURCE_REMOVE;
@@ -224,9 +295,13 @@ void hostEvent(Host *host, const std::string &wire) {
         JSCValue *openValue = inner ? jsc_value_object_get_property(inner, "panelOpen") : nullptr;
         const bool panelOpen = openValue && jsc_value_to_boolean(openValue);
         if (openValue) g_object_unref(openValue);
-        show(qa, panelOpen || (!kind.empty() && kind != "idle"));
-        bool expanded = panelOpen || kind == "recording" || kind == "thinking" || kind == "answer" || kind == "answerDelta" || kind == "awaitingApproval";
-        gtk_window_set_default_size(qa.window, expanded ? 760 : 480, expanded ? 416 : 80);
+        const bool expanded = panelOpen || kind == "recording" || kind == "thinking" || kind == "answer" || kind == "answerDelta" || kind == "awaitingApproval";
+        const int w = expanded ? 760 : 480;
+        const int h = expanded ? 416 : 80;
+        gtk_widget_set_size_request(GTK_WIDGET(qa.view), w, h);
+        gtk_window_set_default_size(qa.window, w, h);
+        const bool visible = panelOpen || (!kind.empty() && kind != "idle");
+        show(qa, visible, panelOpen);
     }
     if (inner) g_object_unref(inner);
     g_object_unref(event); g_object_unref(context);
@@ -280,16 +355,37 @@ void ready(Host *host) {
     host->windowsReady = true;
     if (host->startupTimer) { g_source_remove(host->startupTimer); host->startupTimer = 0; }
     for (int i = 0; i < Count; ++i) createSurface(host, static_cast<Kind>(i));
-    if (!host->minimized || host->showRequested) show(host->surfaces[Main], true, true);
+    const bool showMain = g_getenv("OPENLESS_GTK_SHOW_MAIN") != nullptr ||
+                          ((!host->minimized || host->showRequested) && g_getenv("OPENLESS_GTK_HIDE_MAIN") == nullptr);
+    if (showMain) show(host->surfaces[Main], true, true);
     connectEvents(host);
 }
+bool spawnBackend(Host *host);
 void readBackend(Host *host) {
     g_data_input_stream_read_line_async(host->output, G_PRIORITY_DEFAULT, host->cancel,
         +[](GObject *source, GAsyncResult *result, gpointer data) {
             auto *h = static_cast<Host *>(data); GError *error = nullptr;
             char *line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source), result, nullptr, &error);
             g_clear_error(&error);
-            if (!line || h->stopping) { g_free(line); if (!h->stopping) g_application_quit(G_APPLICATION(h->app)); return; }
+            if (!line || h->stopping) {
+                g_free(line);
+                if (h->stopping) return;
+                if (!h->windowsReady && !h->retriedAfterStaleSocket) {
+                    h->retriedAfterStaleSocket = true;
+                    const std::string sock = env("XDG_RUNTIME_DIR", "/tmp") + "/openless-web.sock";
+                    if (unixSocketReachable(sock)) {
+                        for (pid_t pid : orphanBackendPids(h->backendBin)) {
+                            g_warning("Reaping orphan backend process %ld", static_cast<long>(pid));
+                            kill(pid, SIGTERM);
+                        }
+                        usleep(500 * 1000);
+                    }
+                    unlink(sock.c_str());
+                    if (spawnBackend(h)) return;
+                }
+                g_application_quit(G_APPLICATION(h->app));
+                return;
+            }
             if (g_str_has_prefix(line, "OPENLESS_READY=")) {
                 char *end = nullptr; const long port = strtol(line + 15, &end, 10);
                 if (port > 0 && port < 65536 && end && (*end == 0 || *end == ' ')) {
@@ -299,42 +395,50 @@ void readBackend(Host *host) {
             g_free(line); readBackend(h);
         }, host);
 }
-void activate(GtkApplication *app, gpointer data) {
-    auto *host = static_cast<Host *>(data); host->app = app;
-#ifdef OPENLESS_GTK_LAYER_SHELL
-    host->overlaysAvailable = gtk_layer_is_supported();
-#endif
-    if (!host->overlaysAvailable)
-        g_warning("GTK overlay surfaces require gtk4-layer-shell and a layer-shell compositor; use the default Qt frontend for overlays on this desktop");
-    auto *css = gtk_css_provider_new();
-    gtk_css_provider_load_from_string(css, ".openless-overlay { background: transparent; box-shadow: none; }");
-    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref(css);
-    host->base = env("OPENLESS_HOST_URL");
-    if (!host->base.empty()) { ready(host); return; }
+bool spawnBackend(Host *host) {
+    if (host->output) { g_object_unref(host->output); host->output = nullptr; }
+    if (host->backend) { g_object_unref(host->backend); host->backend = nullptr; }
     auto *launcher = g_subprocess_launcher_new(GSubprocessFlags(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE));
     g_subprocess_launcher_setenv(launcher, "OPENLESS_HEADLESS", "1", TRUE);
     g_subprocess_launcher_setenv(launcher, "OPENLESS_GUI_EXECUTABLE", env("OPENLESS_LAUNCHER", host->executable.c_str()).c_str(), TRUE);
     g_subprocess_launcher_set_child_setup(launcher, +[](gpointer) {
         const pid_t parent = getppid(); prctl(PR_SET_PDEATHSIG, SIGTERM); if (getppid() != parent) _exit(1);
     }, nullptr, nullptr);
-    auto dir = host->executable.substr(0, host->executable.find_last_of('/'));
-    auto backend = env("OPENLESS_HOST_BIN", (dir + "/openless-linux-web").c_str());
     GError *error = nullptr;
-    host->backend = g_subprocess_launcher_spawn(launcher, &error, backend.c_str(), nullptr);
+    host->backend = g_subprocess_launcher_spawn(launcher, &error, host->backendBin.c_str(), nullptr);
     g_object_unref(launcher);
     if (!host->backend) {
         g_printerr("Cannot start backend: %s\n", error->message); g_clear_error(&error);
+        return false;
+    }
+    host->output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(host->backend));
+    readBackend(host);
+    return true;
+}
+void activate(GtkApplication *app, gpointer data) {
+    auto *host = static_cast<Host *>(data); host->app = app;
+#ifdef OPENLESS_GTK_LAYER_SHELL
+    host->overlaysAvailable = gtk_layer_is_supported();
+#endif
+    if (!host->overlaysAvailable)
+        g_message("gtk4-layer-shell unavailable on this compositor; auxiliary panels will use standard undecorated windows");
+    auto *css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(css, ".openless-overlay { background: transparent; box-shadow: none; }");
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(css);
+    host->base = env("OPENLESS_HOST_URL");
+    if (!host->base.empty()) { ready(host); return; }
+    auto dir = host->executable.substr(0, host->executable.find_last_of('/'));
+    host->backendBin = env("OPENLESS_HOST_BIN", (dir + "/openless-linux-web").c_str());
+    if (!spawnBackend(host)) {
         g_application_quit(G_APPLICATION(app)); return;
     }
     // Hold the application alive while waiting for the first window/handshake.
-    host->output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(host->backend));
     host->startupTimer = g_timeout_add_seconds(20, +[](gpointer data) -> gboolean {
         auto *h = static_cast<Host *>(data); h->startupTimer = 0;
         g_printerr("Backend did not report a port within 20 seconds\n");
         g_application_quit(G_APPLICATION(h->app)); return G_SOURCE_REMOVE;
     }, host);
-    readBackend(host);
 }
 void stopBackend(GSubprocess *backend) {
     if (!backend) return;
@@ -370,14 +474,17 @@ int main(int argc, char **argv) {
     if (flock(lock, LOCK_EX | LOCK_NB) != 0) {
         close(lock);
         if (host.minimized) return 0;
-        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         sockaddr_un address{}; address.sun_family = AF_UNIX;
-        if (socketPath.size() >= sizeof(address.sun_path)) { if (fd >= 0) close(fd); return 1; }
+        if (socketPath.size() >= sizeof(address.sun_path)) return 1;
         memcpy(address.sun_path, socketPath.c_str(), socketPath.size() + 1);
-        if (fd >= 0 && connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0) {
-            send(fd, "show\n", 5, MSG_NOSIGNAL); close(fd); return 0;
+        for (int attempt = 0; attempt < 30; ++attempt) {
+            int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            if (fd >= 0 && connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0) {
+                send(fd, "show\n", 5, MSG_NOSIGNAL); close(fd); return 0;
+            }
+            if (fd >= 0) close(fd);
+            usleep(100 * 1000);
         }
-        if (fd >= 0) close(fd);
         g_printerr("OpenLess is running but its window endpoint is not ready; retry shortly\n"); return 1;
     }
     host.app = gtk_application_new("top.openless.OpenLess", G_APPLICATION_NON_UNIQUE);

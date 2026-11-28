@@ -19,6 +19,36 @@ mod capabilities;
 mod credentials;
 mod desktop;
 mod fcitx5;
+#[cfg(target_os = "linux")]
+mod active_window;
+#[cfg(target_os = "linux")]
+mod clipboard_fallback;
+#[cfg(target_os = "linux")]
+mod portal_picker;
+#[cfg(target_os = "linux")]
+mod text_access;
+#[cfg(target_os = "linux")]
+mod native_insertion;
+#[cfg(target_os = "linux")]
+mod global_shortcuts;
+#[cfg(target_os = "linux")]
+mod x11_hotkeys;
+#[cfg(target_os = "linux")]
+pub use active_window::{detect_active_input_app, detect_active_program};
+#[cfg(target_os = "linux")]
+pub use clipboard_fallback::{
+    clipboard_candidates, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,
+};
+#[cfg(target_os = "linux")]
+pub use portal_picker::{decode_file_uri, pick_via_portal, PortalPickerError, PortalPickerMode};
+#[cfg(target_os = "linux")]
+pub use global_shortcuts::GlobalShortcuts;
+#[cfg(target_os = "linux")]
+pub use x11_hotkeys::{should_enable_x11_fallback, X11HotkeyListener};
+#[cfg(target_os = "linux")]
+pub use text_access::{EditableField, EditableSelection, TextAccess};
+#[cfg(target_os = "linux")]
+pub use native_insertion::LinuxTextInserter;
 mod host_actions;
 mod host_context;
 mod hotkeys;

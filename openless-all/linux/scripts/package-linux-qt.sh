@@ -132,17 +132,36 @@ for bus in /run/user/[0-9]*/bus; do
   # 只有 fcitx5 **已经**是当前会话的输入法时才重启它。
   # 不加这一步，dbus-send 会通过 org.fcitx.Fcitx5.service 触发 D-Bus 自动激活，
   # 把原本用 IBus 的桌面强行换成 fcitx5，用户的中文输入当场失效（issue #1404）。
-  owner=$(runuser -u "$user" -- env \
+  owner_before=$(runuser -u "$user" -- env \
     XDG_RUNTIME_DIR="$runtime_dir" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
-    timeout 5s dbus-send --session --print-reply --dest=org.freedesktop.DBus \
-      /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
-      string:org.fcitx.Fcitx5 2>/dev/null | grep -c 'boolean true')
-  [ "$owner" = "1" ] || continue
+    timeout 5s dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.GetNameOwner \
+      string:org.fcitx.Fcitx5 2>/dev/null | tr -d '[:space:]')
+  [ -n "$owner_before" ] || continue
   runuser -u "$user" -- env \
     XDG_RUNTIME_DIR="$runtime_dir" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
     timeout 5s dbus-send --session --dest=org.fcitx.Fcitx5 --type=method_call /controller org.fcitx.Fcitx.Controller1.Restart >/dev/null 2>&1 || true
+  sleep 1
+  owner_after=$(runuser -u "$user" -- env \
+    XDG_RUNTIME_DIR="$runtime_dir" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+    timeout 5s dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.GetNameOwner \
+      string:org.fcitx.Fcitx5 2>/dev/null | tr -d '[:space:]')
+  # 部分会话（如 KWin Wayland / systemd 托管的 fcitx5）会忽略 Controller1.Restart，
+  # 导致旧 libopenless.so 仍留在内存里。确认原 owner 未变时再尝试显式重载。
+  if [ "$owner_after" = "$owner_before" ]; then
+    if runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+        systemctl --user is-active --quiet fcitx5.service 2>/dev/null; then
+      runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+        systemctl --user restart fcitx5.service >/dev/null 2>&1 || true
+    elif command -v fcitx5 >/dev/null 2>&1; then
+      runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+        nohup fcitx5 -r -d >/dev/null 2>&1 &
+    fi
+  fi
 done
 exit 0
 EOF

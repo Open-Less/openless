@@ -1,28 +1,59 @@
 #!/usr/bin/env bash
-# One launcher, one backend instance. Qt is the default; GTK is explicitly opt-in.
+# One launcher, one backend instance. Qt is the default; GTK is explicitly opt-in,
+# and headless/CLI modes run directly on openless-linux-web with no GUI required.
 set -euo pipefail
 bin_dir=$(dirname "$(readlink -f "$0")")
 lib="$bin_dir/../lib/openless"
 share="$bin_dir/../share/openless"
+if (($# >= 1)) && [[ "$1" == "ctl" || "$1" == "cli" ]]; then
+  shift
+  exec "$lib/openless-linux-web" --ctl "$@"
+fi
 frontend=qt
+headless=0
 args=()
 while (($#)); do
   case "$1" in
     --frontend=*) frontend=${1#*=}; shift ;;
     --frontend)
-      (($# >= 2)) || { echo '--frontend requires qt or gtk' >&2; exit 2; }
+      (($# >= 2)) || { echo '--frontend requires qt, gtk, or auto' >&2; exit 2; }
       frontend=$2; shift 2 ;;
+    --headless) headless=1; shift ;;
     --version) cat "$share/version"; exit 0 ;;
     --help|-h)
-      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk] [--minimized]\nDefault frontend: qt; gtk is an optional WebKitGTK shell.\n'
+      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|dictate|toggle|ask|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt; gtk is an optional WebKitGTK shell.\n'
       exit 0 ;;
     --minimized) args+=("$1"); shift ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
-case "$frontend" in qt|gtk) ;; *) echo "Unknown frontend: $frontend (choose qt or gtk)" >&2; exit 2 ;; esac
+if ((headless)); then
+  exec "$lib/openless-linux-web" --headless
+fi
+case "$frontend" in
+  qt|gtk) ;;
+  auto)
+    if [[ -x "$lib/openless-qt" ]]; then
+      frontend=qt
+    elif [[ -x "$lib/openless-gtk" ]]; then
+      frontend=gtk
+    else
+      echo "No GUI frontend installed under $lib; use \`openless --headless\`" >&2
+      exit 1
+    fi
+    ;;
+  *) echo "Unknown frontend: $frontend (choose qt, gtk, or auto)" >&2; exit 2 ;;
+esac
 binary="$lib/openless-$frontend"
-[[ -x "$binary" ]] || { echo "Frontend $frontend is not installed: $binary" >&2; exit 1; }
+if [[ ! -x "$binary" ]]; then
+  if [[ "$frontend" == "qt" && -x "$lib/openless-gtk" ]]; then
+    echo "Qt frontend unavailable ($binary); falling back to GTK frontend" >&2
+    binary="$lib/openless-gtk"
+  else
+    echo "Frontend $frontend is not installed: $binary" >&2
+    exit 1
+  fi
+fi
 # Login entries always use the default launcher rather than pinning a toolkit.
 export OPENLESS_LAUNCHER="$bin_dir/openless"
 exec "$binary" "${args[@]}"

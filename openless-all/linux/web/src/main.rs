@@ -7,6 +7,7 @@
 //!
 //! 静态资源用一个只在 127.0.0.1 上监听的小 HTTP 服务提供（Chromium 拒绝
 //! file:// 下的 ES module / fetch）。
+mod ctl;
 mod events;
 mod voice_edit;
 mod host;
@@ -35,6 +36,9 @@ struct Host {
     /// core 处在「润色预览」模式时为 true；`get_selection_polish_preview` 用它做门禁。
     selection_preview_pending: std::sync::atomic::AtomicBool,
     voice_edit: std::sync::Arc<voice_edit::VoiceEdit>,
+    text_access: std::sync::Arc<openless_linux_host::TextAccess>,
+    global_shortcuts: std::sync::Arc<openless_linux_host::GlobalShortcuts>,
+    x11_hotkeys_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     mic_monitor: hotkeys::MicMonitorSlot,
     /// core 的 host action 队列（窗口显隐、打开外链、重启…）。
     host_actions: Option<std::sync::Arc<openless_linux_host::LinuxHostActions>>,
@@ -86,6 +90,12 @@ impl log::Log for StderrLogger {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--ctl") {
+        std::process::exit(ctl::run_cli(&args[2..]));
+    }
+    let cli_headless = args.iter().skip(1).any(|arg| arg == "--headless");
+
     static LOGGER: StderrLogger = StderrLogger;
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
@@ -95,45 +105,74 @@ fn main() {
     };
     let host = std::sync::Arc::new(init_host());
     let dist = resolve_dist();
-    let port = match serve_dir(dist.clone(), host.clone()) {
-        Ok(port) => port,
+    match serve_dir(dist.clone(), host.clone()) {
+        Ok(port) => {
+            let mut url = format!("http://127.0.0.1:{port}/index.html");
+            // 排障对照：OPENLESS_NO_TRANSITION=1 时页面走 reduced-motion 路径（无过渡动画），
+            // 用来区分「抖动来自动画」还是「抖动来自布局/滚动条」。
+            if std::env::var("OPENLESS_NO_TRANSITION").ok().as_deref() == Some("1") {
+                url.push_str("?noTransition=1");
+            }
+            // 对照：OPENLESS_PAGE_FADE=1 恢复淡入过渡（默认 GTK 宿主是瞬时切换）。
+            if std::env::var("OPENLESS_PAGE_FADE").ok().as_deref() == Some("1") {
+                url.push_str(if url.contains('?') { "&pageTransition=fade" } else { "?pageTransition=fade" });
+            }
+            // 宿主传进来的桥 socket：窗口层后续通过它订阅事件（目前只记录，便于排障）。
+            if let Some(index) = args.iter().position(|arg| arg == "--host-socket") {
+                if let Some(socket) = args.get(index + 1) {
+                    println!("[linux-web] 宿主桥 socket: {socket}");
+                }
+            }
+            // The window layer only needs the port: whether to hide on launch is decided
+            // by the autostart entry (`--minimized`), never by a preference, so a stale
+            // setting cannot make a manual launch look like a failed start.
+            println!("OPENLESS_READY={port}");
+            println!("[linux-web] serving {} at {}", dist.display(), url);
+        }
+        Err(error) if cli_headless => {
+            eprintln!("[linux-web] headless mode running without static web assets ({}): {error}", dist.display());
+        }
         Err(error) => {
             eprintln!("[linux-web] 静态资源目录不可用（{}）：{error}", dist.display());
             std::process::exit(1);
         }
-    };
-    let mut url = format!("http://127.0.0.1:{port}/index.html");
-    // 排障对照：OPENLESS_NO_TRANSITION=1 时页面走 reduced-motion 路径（无过渡动画），
-    // 用来区分「抖动来自动画」还是「抖动来自布局/滚动条」。
-    if std::env::var("OPENLESS_NO_TRANSITION").ok().as_deref() == Some("1") {
-        url.push_str("?noTransition=1");
     }
-    // 对照：OPENLESS_PAGE_FADE=1 恢复淡入过渡（默认 GTK 宿主是瞬时切换）。
-    if std::env::var("OPENLESS_PAGE_FADE").ok().as_deref() == Some("1") {
-        url.push_str(if url.contains('?') { "&pageTransition=fade" } else { "?pageTransition=fade" });
-    }
-    // 宿主传进来的桥 socket：窗口层后续通过它订阅事件（目前只记录，便于排障）。
-    if let Some(index) = std::env::args().position(|arg| arg == "--host-socket") {
-        if let Some(socket) = std::env::args().nth(index + 1) {
-            println!("[linux-web] 宿主桥 socket: {socket}");
-        }
-    }
-    // The window layer only needs the port: whether to hide on launch is decided
-    // by the autostart entry (`--minimized`), never by a preference, so a stale
-    // setting cannot make a manual launch look like a failed start.
-    println!("OPENLESS_READY={port}");
-    println!("[linux-web] serving {} at {}", dist.display(), url);
 
-    // 再无头 GUI 分支：窗口渲染由 Qt 宿主负责，这里只提供 /api 与静态资源。
-    println!("[linux-web] 后端就绪，等待宿主连接");
+    // 再无头 GUI 分支：窗口渲染由 Qt/GTK 宿主负责，这里只提供 /api、ctl 控制面与静态资源。
+    println!("[linux-web] 后端就绪，等待宿主或终端连接");
+    ctl::spawn_server(host.clone());
+    // 自动接入已运行的 AT-SPI2 辅助功能总线（仅监听焦点元数据，不弹窗、不读文档、不激活服务），
+    // 让非 Fcitx5 插入与全字段语音编辑开箱即用，无需用户手动到设置页找开关。
+    {
+        let text_access = host.text_access.clone();
+        std::thread::Builder::new()
+            .name("openless-atspi-auto".into())
+            .spawn(move || {
+                if text_access.enable().is_ok() {
+                    println!("[linux-web] AT-SPI2 文本目标已自动启用");
+                }
+            })
+            .ok();
+    }
     // 无头模式仍要挂热键监听：快捷键 → 听写/QA → 事件推给渲染宿主。
     // 之前漏了这步，所以「按快捷键没反应」。
     if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.clone()) {
-        hotkeys::spawn_headless(backend, runtime, host.voice_edit.clone(), host.host_events.clone(), host.mic_monitor.clone());
+        hotkeys::spawn_headless(
+            backend,
+            runtime,
+            host.voice_edit.clone(),
+            host.host_events.clone(),
+            host.mic_monitor.clone(),
+            host.global_shortcuts.clone(),
+            host.x11_hotkeys_active.clone(),
+        );
     }
     // 托盘由这里负责（StatusNotifierItem），而不是渲染宿主：菜单项、本地化
     // （8 种语言）与命令语义因此与 macOS/Windows 完全一致。
-    spawn_tray(host.clone());
+    // 纯无头终端模式且无 D-Bus 会话时跳过托盘注册。
+    if !cli_headless || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        spawn_tray(host.clone());
+    }
     if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.as_ref()) {
         runtime.spawn(async move {
             let prefs = backend.get_preferences();
@@ -480,6 +519,7 @@ fn read_json(path: &Path) -> Option<Value> {
 
 fn init_host() -> Host {
     let (host_events, _) = tokio::sync::broadcast::channel::<(String, String)>(64);
+    let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
     let mut host = Host {
         backend: None,
         runtime: None,
@@ -491,7 +531,12 @@ fn init_host() -> Host {
         cloud_sync_status_cache: std::sync::Mutex::new(None),
         host_events,
         selection_preview_pending: std::sync::atomic::AtomicBool::new(false),
-        voice_edit: Default::default(),
+        voice_edit: std::sync::Arc::new(voice_edit::VoiceEdit::with_text_access(
+            std::sync::Arc::clone(&text_access),
+        )),
+        text_access,
+        global_shortcuts: Default::default(),
+        x11_hotkeys_active: Default::default(),
         mic_monitor: Default::default(),
         host_actions: None,
         action_wake_rx: std::sync::Mutex::new(None),
@@ -523,7 +568,9 @@ fn init_host() -> Host {
     match openless_linux_host::LinuxBackendBuilder::from_shared_providers_with_usage_listener(config, move || {
         let _ = usage_events.send(("service-usage:changed".into(), "{}".into()));
     })
-        .and_then(|builder| builder.with_host_actions(host_actions.clone()).build())
+        .and_then(|builder| builder.with_host_actions(host_actions.clone())
+            .with_text_inserter(std::sync::Arc::new(openless_linux_host::LinuxTextInserter::new(host.text_access.clone())))
+            .build())
     {
         Ok(runtime_parts) => {
             println!("[linux-web] 后端就绪（openless-core 已装配）");
@@ -843,7 +890,10 @@ fn channel_kind(kind: Option<&str>) -> Option<openless_core::ChannelKind> {
     }
 }
 
+mod siwc_api;
+
 fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> {
+    if let Some(result) = siwc_api::dispatch(host, command, _args) { return result; }
     let dir = data_dir();
     let backend = host.backend.as_deref();
     if let Some(result) = system::dispatch(host, command, _args) { return result; }
@@ -1805,9 +1855,13 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .and_then(|value| value.as_str())
                 .unwrap_or_default();
             if !text.is_empty() {
-                openless_linux_host::fcitx5_copy_to_clipboard(text)
+                let backend = openless_linux_host::copy_to_system_clipboard(text)
                     .map_err(|error| error.to_string())?;
-                println!("[linux-web] 已复制到剪贴板（{} 字符）", text.chars().count());
+                println!(
+                    "[linux-web] 已复制到剪贴板（{} 字符，{}）",
+                    text.chars().count(),
+                    backend.as_str()
+                );
             }
             Ok(json!({ "copied": !text.is_empty() }))
         }
@@ -2456,9 +2510,12 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         "voice_edit_window_open" => {
             let backend = backend.ok_or("Backend unavailable")?;
             let prefs = backend.get_preferences();
-            if !prefs.voice_edit_enabled || prefs.selection_polish_hotkey.is_none() {
-                return Err("Enable voice editing and configure the selection polish shortcut first".into());
+            if !prefs.voice_edit_enabled { return Err("Enable voice editing first".into()); }
+            if host.text_access.status()["enabled"] == true {
+                let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
+                return Ok(Value::Null);
             }
+            if prefs.selection_polish_hotkey.is_none() { return Err("Enable accessibility text capture or configure the selection polish shortcut first".into()); }
             host.voice_edit.arm();
             Ok(Value::Null)
         }
@@ -2472,7 +2529,15 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let _ = host.host_events.send(("voice-edit:hide".into(), "{}".into()));
             Ok(Value::Null)
         }
-        "start_voice_edit_instruction" | "stop_voice_edit_instruction" | "finalize_voice_edit_instruction"
+        "start_voice_edit_session" | "capture_voice_edit_field" => {
+            let backend = backend.ok_or("Backend unavailable")?;
+            let runtime = host.runtime.as_ref().ok_or("Runtime unavailable")?;
+            hotkeys::stop_monitor(&host.mic_monitor);
+            let snapshot = runtime.block_on(host.voice_edit.start_full_field(backend, host.text_access.clone(), command == "start_voice_edit_session"))?;
+            let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
+            Ok(json_value(snapshot))
+        }
+        "finalize_voice_edit_dictation" | "start_voice_edit_instruction" | "stop_voice_edit_instruction" | "finalize_voice_edit_instruction"
         | "commit_voice_edit" | "commit_voice_edit_session" | "cancel_voice_edit_session" => {
             let backend = backend.ok_or("Backend unavailable")?;
             let runtime = host.runtime.as_ref().ok_or("Runtime unavailable")?;
@@ -2591,6 +2656,25 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             hotkeys::stop_monitor(&host.mic_monitor);
             Ok(Value::Null)
         },
+        "get_linux_global_shortcuts_status" => {
+            if let Some(backend) = backend { host.global_shortcuts.check_preferences(&backend.get_preferences()); }
+            Ok(host.global_shortcuts.status())
+        }
+        "enable_linux_global_shortcuts" => {
+            let backend = backend.ok_or("Backend unavailable")?;
+            let idle = || matches!(backend.snapshot().dictation.phase, openless_core::DictationPhase::Idle | openless_core::DictationPhase::Completed | openless_core::DictationPhase::Failed | openless_core::DictationPhase::Cancelled);
+            if !idle() { return Err("Stop recording before authorizing desktop shortcuts".into()); }
+            host.global_shortcuts.enable(&backend.get_preferences()).map_err(|error| error.to_string())?;
+            if !idle() { host.global_shortcuts.disable(); return Err("Recording started during authorization; desktop shortcuts were not enabled".into()); }
+            Ok(host.global_shortcuts.status())
+        }
+        "disable_linux_global_shortcuts" => { host.global_shortcuts.disable(); Ok(host.global_shortcuts.status()) }
+        "get_linux_text_access_status" => Ok(host.text_access.status()),
+        "enable_linux_text_access" => {
+            host.text_access.enable().map_err(|error| error.to_string())?;
+            Ok(host.text_access.status())
+        }
+        "disable_linux_text_access" => { host.text_access.disable(); Ok(host.text_access.status()) }
         "get_linux_input_plugin_status" => Ok(openless_linux_host::plugin_diagnostics()),
         "get_hotkey_status" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
@@ -2999,15 +3083,23 @@ fn serve_dir(root: PathBuf, host: std::sync::Arc<Host>) -> std::io::Result<u16> 
 ///
 /// - `POST /api/invoke`  `{id,command,args}` → `{ok,value|error}`
 /// - `GET  /api/events`  SSE，推 `{name,payload}`（映射与 GTK 宿主同一份）
+mod request_origin;
+
 fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, host: &Host) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     reader.read_line(&mut request_line)?;
     let mut content_length = 0usize;
+    let mut origin = None;
+    let mut fetch_site = None;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
             break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("origin") { origin = Some(value.trim().to_string()); }
+            if name.eq_ignore_ascii_case("sec-fetch-site") { fetch_site = Some(value.trim().to_string()); }
         }
         if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
             content_length = value.trim().parse().unwrap_or(0);
@@ -3018,6 +3110,14 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
     let target = parts.next().unwrap_or("/").to_string();
     let path = target.split('?').next().unwrap_or("/").to_string();
 
+    if path.starts_with("/api/") && !request_origin::allowed(origin.as_deref(), fetch_site.as_deref(), stream.local_addr()?) {
+        let body = b"{\"ok\":false,\"error\":\"untrusted browser origin\"}";
+        write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
+        return stream.write_all(body);
+    }
+    if content_length > 8 * 1024 * 1024 {
+        return stream.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
     if path == "/api/events" {
         return stream_events(stream, host);
     }

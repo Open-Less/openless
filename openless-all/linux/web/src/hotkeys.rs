@@ -44,23 +44,73 @@ fn dispatch_edge(
 }
 
 /// 起热键监听：快捷键 → 听写 / 语音提问。
+///
+/// 多 API 回退顺序：XDG GlobalShortcuts Portal（显式授权）→ 纯 X11 XGrabKey（无 Fcitx5 时自动启用）→ Fcitx5 插件。
 pub fn spawn_headless(
     backend: Arc<OpenLessBackend>,
     runtime: Arc<tokio::runtime::Runtime>,
     voice_edit: Arc<crate::voice_edit::VoiceEdit>,
     host_events: tokio::sync::broadcast::Sender<(String, String)>,
     mic_monitor: MicMonitorSlot,
+    global: Arc<openless_linux_host::GlobalShortcuts>,
+    x11_active: Arc<std::sync::atomic::AtomicBool>,
 ) {
     std::thread::Builder::new()
         .name("openless-hotkeys".into())
-        .spawn(move || match Fcitx5HotkeyListener::start() {
-            Ok(listener) => {
-                listener.set_waker(std::thread::current());
+        .spawn(move || {
+                let mut listener = match Fcitx5HotkeyListener::start() {
+                    Ok(listener) => { listener.set_waker(std::thread::current()); Some(listener) },
+                    Err(error) => { eprintln!("[linux-web] fcitx5 热键监听不可用：{error}"); None }
+                };
+                let fcitx5_ready = listener.is_some() && openless_linux_host::fcitx5_available();
+                let x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(
+                    &backend.get_preferences(),
+                    fcitx5_ready,
+                );
+                if let Some(x11) = &x11_listener {
+                    x11.set_waker(std::thread::current());
+                    x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
+                    println!("[linux-web] X11 全局快捷键回退已启用（XGrabKey）");
+                } else if !fcitx5_ready
+                    && std::env::var("WAYLAND_DISPLAY").ok().is_some_and(|v| !v.trim().is_empty())
+                    && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+                {
+                    // Wayland 桌面且 Fcitx5 不可用时，后台自动申请一次 GlobalShortcuts Portal 授权，
+                    // 避免用户需要自己去设置页翻找开关。
+                    let portal = Arc::clone(&global);
+                    let initial_prefs = backend.get_preferences();
+                    std::thread::Builder::new()
+                        .name("openless-portal-auto".into())
+                        .spawn(move || {
+                            if let Err(error) = portal.enable(&initial_prefs) {
+                                eprintln!("[linux-web] 桌面全局快捷键自动授权未完成：{error}");
+                            } else {
+                                println!("[linux-web] 桌面全局快捷键（Portal）已自动授权");
+                            }
+                        })
+                        .ok();
+                }
+                global.set_waker(std::thread::current());
                 println!("[linux-web] 热键监听已启动（听写 / QA）");
                 let mut translation_at: Option<std::time::Instant> = None;
                 let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
                 loop {
-                    listener.drain(|event| match event {
+                    let prefs = backend.get_preferences();
+                    global.check_preferences(&prefs);
+                    let mut events = global.drain();
+                    if let Some(x11) = &x11_listener {
+                        x11.sync_preferences(&prefs);
+                        x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
+                        for event in x11.drain() {
+                            if !global.owns(&event) {
+                                events.push(event);
+                            }
+                        }
+                    }
+                    if let Some(listener) = &listener {
+                        listener.drain(|event| { if !global.owns(&event) { events.push(event); } });
+                    }
+                    for event in events { match event {
                         LinuxHotkeyEvent::DictationPressed { press_id, at, .. } => {
                             stop_monitor(&mic_monitor);
                             dispatch_edge(
@@ -96,7 +146,7 @@ pub fn spawn_headless(
                                     ),
                                 };
                                 let _ = host_events.send(event);
-                                return;
+                                continue;
                             }
                             // 选区助手：读当前选区（fcitx5 surrounding/selection）→
                             // 润色 → 用 SelectionRuntimeAdapter 替换回原处。
@@ -210,15 +260,13 @@ pub fn spawn_headless(
                             }
                         }
                         LinuxHotkeyEvent::TranslationPressed { pressed: false, .. } => {}
-                    });
-                    if listener.take_error().is_some() {
-                        eprintln!("[linux-web] fcitx5 热键监听断开");
-                        break;
+                    }}
+                    if listener.as_ref().is_some_and(|listener| listener.take_error().is_some()) {
+                        eprintln!("[linux-web] fcitx5 热键监听断开，保留桌面快捷键服务");
+                        listener = None;
                     }
                     std::thread::park();
                 }
-            }
-            Err(error) => eprintln!("[linux-web] fcitx5 热键监听启动失败：{error}"),
         })
         .ok();
 }

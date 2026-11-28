@@ -290,26 +290,54 @@ impl PulseSources {
     }
 }
 
-/// 读 `pactl`。工具缺失或失败时返回空值：宁可多列（退回旧行为），也不误删用户的麦克风。
+/// 读 `pactl`，若纯 PipeWire 环境未安装 `pulseaudio-utils` 则回退 `wpctl inspect`。
+/// 工具全部缺失或失败时返回空值：宁可多列（退回旧行为），也不误删用户的麦克风。
 #[cfg(target_os = "linux")]
 fn pulse_sources() -> PulseSources {
     let list = std::process::Command::new("pactl")
         .args(["list", "sources"])
         .output();
-    let Ok(list) = list else {
-        return PulseSources::default();
-    };
-    if !list.status.success() {
-        return PulseSources::default();
+    if let Some(list) = list.ok().filter(|output| output.status.success()) {
+        let default = std::process::Command::new("pactl")
+            .arg("get-default-source")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|name| !name.is_empty());
+        return parse_pulse_sources(&String::from_utf8_lossy(&list.stdout), default.as_deref());
     }
-    let default = std::process::Command::new("pactl")
-        .arg("get-default-source")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|name| !name.is_empty());
-    parse_pulse_sources(&String::from_utf8_lossy(&list.stdout), default.as_deref())
+    // Pure PipeWire fallback via WirePlumber (`wpctl inspect @DEFAULT_AUDIO_SOURCE@`).
+    let wpctl = std::process::Command::new("wpctl")
+        .args(["inspect", "@DEFAULT_AUDIO_SOURCE@"])
+        .output();
+    if let Some(output) = wpctl.ok().filter(|output| output.status.success()) {
+        if let Some(default_node) = parse_wpctl_default_source(&String::from_utf8_lossy(&output.stdout)) {
+            return PulseSources {
+                sources: vec![PulseSource {
+                    name: default_node.clone(),
+                    node_name: Some(default_node.clone()),
+                    monitor_of_sink: None,
+                }],
+                default: Some(default_node),
+            };
+        }
+    }
+    PulseSources::default()
+}
+
+#[cfg(target_os = "linux")]
+fn parse_wpctl_default_source(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim().trim_start_matches('*').trim();
+        if let Some(value) = trimmed.strip_prefix("node.name = ") {
+            let name = value.trim().trim_matches('"').trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// 解析 `pactl list sources`。
@@ -525,6 +553,16 @@ Source #2\n\
         ));
         assert!(!pulse.is_default(Some("output.monitor")));
         assert!(keep_microphone("USB Headset", 2, Some("input"), &pulse));
+    }
+
+    #[test]
+    fn wpctl_inspect_parser_extracts_pipewire_default_source_node_name() {
+        let sample = "id 58, type PipeWire:Interface:Node\n  * node.name = \"alsa_input.usb-Blue_Microphones-00.mono-fallback\"\n  media.class = \"Audio/Source\"\n";
+        assert_eq!(
+            super::parse_wpctl_default_source(sample).as_deref(),
+            Some("alsa_input.usb-Blue_Microphones-00.mono-fallback")
+        );
+        assert!(super::parse_wpctl_default_source("id 58\n  media.class = \"Audio/Source\"\n").is_none());
     }
 
     #[test]
