@@ -338,7 +338,17 @@ async fn recording_snapshot_revoked_while_provider_credentials_wait_never_dispat
         }
         assert!(requests[0].contains("FROZEN-DOC-STYLE"));
         if translation {
-            assert!(requests[1].contains("English"));
+            // English uses the dedicated Chinese-to-English system rules, rather
+            // than interpolating the target-language preference into a generic prompt.
+            let (_, body) = requests[1].split_once("\r\n\r\n").unwrap();
+            let fallback: serde_json::Value = serde_json::from_str(body).unwrap();
+            let system = fallback["messages"][0]["content"].as_str().unwrap();
+            assert!(system.contains("# 任务（中文转写 → 英文翻译）"));
+            assert!(!system.contains("# 任务（翻译输出）"));
+            assert!(fallback["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("本轮语音"));
         }
         assert_eq!(context.polish.style_pack_id, style);
         assert_eq!(context.polish.translation_target_language, "English");

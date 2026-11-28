@@ -29,7 +29,7 @@ for (const [id, area] of [
 }
 assert.equal(
   ci.jobs['ui-motion'].if,
-  `(github.event_name != 'workflow_dispatch' || inputs.live_acceptance == 'off') && always() && !(${desktopOnly})`,
+  `(github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser')) && always() && !(${desktopOnly})`,
 );
 assert.equal(
   ci.jobs['windows-checks']['runs-on'],
@@ -152,7 +152,37 @@ assert.equal(
   linux.if,
   "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:validate-linux')) || (github.event_name == 'workflow_dispatch' && inputs.platform == 'linux')",
 );
-assert.deepEqual(ci.on.workflow_dispatch.inputs.platform.options, ['all', 'macos', 'windows', 'linux']);
+assert.deepEqual(ci.on.workflow_dispatch.inputs.platform.options, ['all', 'macos', 'windows', 'linux', 'core-browser']);
+const focused = ci.jobs['core-browser-validation'];
+assert.equal(focused.uses, './.github/workflows/core-browser-validation.yml');
+assert.equal(focused.needs, undefined, 'focused validation must not depend on the full changes graph');
+for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
+  for (const platform of ci.on.workflow_dispatch.inputs.platform.options) {
+    const expression = focused.if
+      .replaceAll('github.event_name', JSON.stringify(event))
+      .replaceAll('inputs.platform', JSON.stringify(platform))
+      .replaceAll('inputs.live_acceptance', '"off"');
+    assert.equal(vm.runInNewContext(expression), event === 'workflow_dispatch' && platform === 'core-browser');
+  }
+}
+assert.match(ci.jobs.changes.if, /inputs\.platform != 'core-browser'/);
+assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'core-browser'/);
+const focusedWorkflow = workflow('core-browser-validation.yml');
+assert.deepEqual(Object.keys(focusedWorkflow.on), ['workflow_call']);
+assert.deepEqual(Object.keys(focusedWorkflow.jobs), ['core', 'browsers']);
+const coreCommands = focusedWorkflow.jobs.core.steps.map((s) => s.run ?? '').join('\n');
+assert.match(coreCommands, /cargo test --locked -p openless-core --lib --timings/);
+assert.match(coreCommands, /cargo test --locked -p openless-core --lib --features ask-attachments --timings/);
+assert.doesNotMatch(coreCommands, /--ignored|prepare-core\.py/);
+const focusedBrowsers = focusedWorkflow.jobs.browsers;
+assert.deepEqual(focusedBrowsers.strategy.matrix.browser, ['chromium', 'webkit']);
+const browserCommand = focusedBrowsers.steps.find((s) => s.name === 'Run only Ask and history learning specs').run;
+assert.match(browserCommand, /npm run test:ui-motion -- e2e\/ask-window\.spec\.ts e2e\/history-learning\.spec\.ts --project=/);
+for (const job of Object.values(focusedWorkflow.jobs)) {
+  assert.ok(job.steps.at(-1).name.startsWith('Clean owned'));
+  assert.match(job.steps.at(-1).if, /always\(\)/);
+  assert.match(job.steps.at(-1).run, /test ! -L/);
+}
 const focusedLinux = linux.steps.find((s) => s.name === 'Check recording materials on the Linux host');
 assert.equal(focusedLinux.if, "github.event_name == 'workflow_dispatch'");
 assert.match(focusedLinux.run, /cargo test --locked -p openless-core --lib references_/);

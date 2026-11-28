@@ -11604,6 +11604,15 @@ mod tests {
     #[test]
     fn observed_spelling_correction_saves_only_the_complete_confirmed_word() {
         let (backend, _) = backend();
+        let mut prefs = backend.get_preferences();
+        prefs.vocabulary_learning_enabled = true;
+        backend
+            .update_settings(
+                prefs,
+                crate::SettingsUpdateOptions::STRICT,
+                &crate::NoopSettingsRuntime,
+            )
+            .unwrap();
         let sink = CoreEditObservationSink {
             session_id: SessionId::new(),
             settings: backend.get_preferences().vocabulary_learning_settings,
@@ -15601,6 +15610,15 @@ mod tests {
     #[tokio::test]
     async fn a_confirmed_name_only_changes_subsequent_asr_and_polish_snapshots() {
         let (backend, _) = backend();
+        let mut prefs = backend.get_preferences();
+        prefs.vocabulary_learning_enabled = true;
+        backend
+            .update_settings(
+                prefs,
+                crate::SettingsUpdateOptions::STRICT,
+                &crate::NoopSettingsRuntime,
+            )
+            .unwrap();
         let options = DictationStartOptions::default();
         let before = backend.capture_dictation_context(&options, DictationContextPurpose::Dictation).await.unwrap();
         let sink = CoreEditObservationSink {

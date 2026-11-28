@@ -68,7 +68,9 @@ test('original page reference invalidation closes an open preview and permits a 
   await page.evaluate(() => window.askFixture.expireReference());
   await expect(preview).toHaveCount(0);
   await expect(reference).toHaveCount(0);
-  await expect(page.locator(promptInput)).toHaveAttribute('placeholder', 'Reference unavailable.');
+  await expect(page.getByRole('textbox', { name: 'Reference unavailable.', exact: true })).toHaveAttribute('readonly', '');
+  await expect(page.locator('[data-slot="prompt-box-placeholder"]')).toHaveText('Reference unavailable.');
+  await expect(page.getByRole('alert')).toHaveText('Reference unavailable.');
   await page.getByRole('button', { name: 'New conversation' }).click();
   await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeEditable();
 });

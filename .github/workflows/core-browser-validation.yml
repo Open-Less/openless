@@ -1,0 +1,189 @@
+name: Focused Core and browser validation
+
+# Called through CI's registered workflow_dispatch entry, including on branches
+# where this new workflow has not been merged to the default branch yet.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Full shared Core (default + desktop attachments)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: openless-all/app
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Create owned validation scratch
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/openless-core-validation.XXXXXX")
+          printf '%s\n' "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB" > "$scratch/owner"
+          mkdir "$scratch/tmp" "$scratch/reports"
+          echo "VALIDATION_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
+          git rev-parse HEAD | tee "$scratch/reports/source-sha.txt"
+      - uses: ./.github/actions/setup-linux-dependencies
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore existing Linux compile cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'openless-all/app -> target'
+          key: linux-validation
+          save-if: false
+      - name: Isolate the restored compile cache
+        run: |
+          set -euo pipefail
+          if [ -e target ]; then mv target "$VALIDATION_SCRATCH/target"; fi
+          echo "CARGO_TARGET_DIR=$VALIDATION_SCRATCH/target" >> "$GITHUB_ENV"
+          rustc --version | tee "$VALIDATION_SCRATCH/reports/toolchain.txt"
+          # Core's fixtures compile native compression/crypto dependencies. The
+          # shared Linux setup supplies build-essential, cmake, pkg-config and SSL.
+          cc --version >> "$VALIDATION_SCRATCH/reports/toolchain.txt"
+      - name: Test full Core with default features
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          cargo test --locked -p openless-core --lib --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-default.log"
+      - name: Test full Core with desktop attachment features
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          cargo test --locked -p openless-core --lib --features ask-attachments --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-desktop.log"
+      - name: Record Core evidence
+        if: always() && env.VALIDATION_SCRATCH != ''
+        run: |
+          {
+            echo "Shared source SHA: $GITHUB_SHA"
+            echo 'Ubuntu host cfg; full lib tests with default features and ask-attachments.'
+            echo 'Ignored tests remain ignored; no iOS source patch, native Tauri/device or live-provider validation.'
+            grep -hE '^test result:|^error:|^failures:|^---- ' "$VALIDATION_SCRATCH"/reports/core-*.log || true
+          } | tee "$VALIDATION_SCRATCH/reports/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.VALIDATION_SCRATCH != ''
+        with:
+          name: focused-core-${{ github.sha }}
+          path: |
+            ${{ env.VALIDATION_SCRATCH }}/reports/
+            ${{ env.VALIDATION_SCRATCH }}/target/cargo-timings/*.html
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Clean owned Core output and restored compile cache
+        if: always() && env.VALIDATION_SCRATCH != ''
+        run: |
+          set -euo pipefail
+          case "$VALIDATION_SCRATCH" in "${RUNNER_TEMP:?}"/openless-core-validation.*) ;; *) exit 1 ;; esac
+          test ! -L "$VALIDATION_SCRATCH"
+          test "$(cat "$VALIDATION_SCRATCH/owner")" = "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB"
+          test "$PWD" = "$GITHUB_WORKSPACE/openless-all/app"
+          rm -rf -- "$VALIDATION_SCRATCH" target
+
+  browsers:
+    name: Focused browser / ${{ matrix.browser }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    defaults:
+      run:
+        shell: bash
+        working-directory: openless-all/app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Create owned browser scratch
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/openless-browser-validation.XXXXXX")
+          printf '%s\n' "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB" > "$scratch/owner"
+          mkdir "$scratch/tmp" "$scratch/reports"
+          echo "VALIDATION_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_HTML_OUTPUT_DIR=$scratch/reports/html" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_JSON_OUTPUT_NAME=$scratch/reports/results.json" >> "$GITHUB_ENV"
+          git rev-parse HEAD | tee "$scratch/reports/source-sha.txt"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/cache-npm
+      - run: npm ci
+        timeout-minutes: 10
+      - name: Verify CI scope contracts
+        if: matrix.browser == 'chromium'
+        timeout-minutes: 3
+        run: |
+          node scripts/ci-consolidation.test.mjs
+          node scripts/ci-changed-areas.test.mjs
+      - run: npm run build
+        timeout-minutes: 10
+      - name: Resolve Playwright browser version
+        id: playwright_version
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright browsers
+        id: playwright_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-v2-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ matrix.browser }}-${{ steps.playwright_version.outputs.version }}
+      - name: Install Playwright system dependencies
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          printf '%s\n' 'Acquire::Retries "2";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' |
+            sudo tee /etc/apt/apt.conf.d/80-openless-ci-network >/dev/null
+          while IFS= read -r -d '' apt_source; do
+            sudo sed -i -E 's#https?://([a-z0-9-]+[.])*archive[.]ubuntu[.]com/ubuntu#https://archive.ubuntu.com/ubuntu#g' "$apt_source"
+          done < <(find /etc/apt -type f \( -name '*.list' -o -name '*.sources' -o -name 'apt-mirrors.txt' \) -print0)
+          npx playwright install-deps "${{ matrix.browser }}"
+      - name: Install Playwright browser on cache miss
+        if: steps.playwright_cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: npx playwright install "${{ matrix.browser }}"
+      - name: Run only Ask and history learning specs
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          npm run test:ui-motion -- e2e/ask-window.spec.ts e2e/history-learning.spec.ts --project=${{ matrix.browser }} --output="$VALIDATION_SCRATCH/test-results" --reporter=list,html,json 2>&1 | tee "$VALIDATION_SCRATCH/reports/browser.log"
+      - name: Record browser evidence
+        if: always() && env.VALIDATION_SCRATCH != ''
+        run: |
+          {
+            echo "Shared source SHA: $GITHUB_SHA; browser: ${{ matrix.browser }}"
+            echo 'Repository Playwright config and both web servers; only ask-window and history-learning specs.'
+            grep -E '([0-9]+ (passed|failed|skipped)|Error:|TimeoutError:)' "$VALIDATION_SCRATCH/reports/browser.log" || true
+          } | tee "$VALIDATION_SCRATCH/reports/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.VALIDATION_SCRATCH != ''
+        with:
+          name: focused-browser-${{ matrix.browser }}-${{ github.sha }}
+          path: |
+            ${{ env.VALIDATION_SCRATCH }}/reports/
+            ${{ env.VALIDATION_SCRATCH }}/test-results/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Clean owned browser output and build products
+        if: always() && env.VALIDATION_SCRATCH != ''
+        run: |
+          set -euo pipefail
+          case "$VALIDATION_SCRATCH" in "${RUNNER_TEMP:?}"/openless-browser-validation.*) ;; *) exit 1 ;; esac
+          test ! -L "$VALIDATION_SCRATCH"
+          test "$(cat "$VALIDATION_SCRATCH/owner")" = "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB"
+          # Fresh hosted checkout: these exact paths are owned by this job.
+          test "$PWD" = "$GITHUB_WORKSPACE/openless-all/app"
+          rm -rf -- "$VALIDATION_SCRATCH" node_modules dist
