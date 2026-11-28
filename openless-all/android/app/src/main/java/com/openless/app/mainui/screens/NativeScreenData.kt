@@ -13,6 +13,7 @@ data class NativeStyle(val id: String, val name: String, val description: String
 data class NativeActivityDay(val date: String, val count: Long, val chars: Long, val durationMs: Long)
 data class NativeChannel(val id: String, val name: String, val provider: String, val enabled: Boolean)
 data class NativeSettings(val theme: String, val retentionDays: Int, val debugAudio: Boolean)
+data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
 
 object NativeScreenData {
@@ -64,6 +65,22 @@ object NativeScreenData {
     fun settings(value: Any): NativeSettings {
         val o = value as? JSONObject ?: error("Invalid preferences")
         return NativeSettings(o.getString("themeMode"), o.getInt("historyRetentionDays"), o.getBoolean("recordAudioForDebug"))
+    }
+    fun settingsSnapshot(value:Any):NativeSettingsSnapshot {
+        val o=value as? JSONObject?:error("Invalid settings snapshot")
+        val revision=o.opt("revision")
+        check(revision is Long || revision is Int){"Settings revision must be an integer"}
+        val version=(revision as Number).toLong();check(version>=0){"Invalid settings revision"}
+        val preferences=settings(o.getJSONObject("preferences"))
+        check(preferences.retentionDays>=0){"Invalid history retention"}
+        return NativeSettingsSnapshot(preferences,version)
+    }
+    fun retentionPatch(snapshot:NativeSettingsSnapshot,days:Int,debugAudio:Boolean):JSONObject {
+        require(days>=0)
+        val edits=JSONObject()
+        if(days!=snapshot.preferences.retentionDays)edits.put("/historyRetentionDays",days)
+        if(debugAudio!=snapshot.preferences.debugAudio)edits.put("/recordAudioForDebug",debugAudio)
+        return JSONObject().put("edits",edits).put("expectedRevision",snapshot.revision)
     }
     fun completedMutation(value: Any): Boolean {
         check(value === JSONObject.NULL) { "Unexpected mutation reply" }; return true

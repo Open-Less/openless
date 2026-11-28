@@ -305,12 +305,40 @@ class NativeMainScreen(
             unavailable("风格编辑、启用和导入尚未接入；本页只读。", "Style editing, activation and import are not connected; this page is read-only.")
         }
     }
+    private fun editRetention(snapshot:NativeSettingsSnapshot) {
+        if(disposed||hasModal||mutationBusy)return
+        val body=MainUiViews.column(activity,20)
+        body.addView(MainUiViews.text(activity,t("按Core保留策略处理记录；缩短保留期限可能移除旧记录。调试录音包含声音，仅在明确需要时开启。", "Core retention policy applies; shortening retention may remove old records. Debug recordings contain audio. Enable only when needed."),14f,theme.secondaryText))
+        val days=EditText(activity).apply{
+            inputType=android.text.InputType.TYPE_CLASS_NUMBER
+            hint=t("保留天数", "Retention days");setText(snapshot.preferences.retentionDays.toString())
+        }
+        body.addView(days)
+        val debug=android.widget.Switch(activity).apply{
+            text=t("保留调试录音", "Retain debug audio");isChecked=snapshot.preferences.debugAudio
+        }
+        body.addView(debug)
+        val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)
+        val editor=AlertDialog.Builder(activity).setTitle(t("记录与录音保留", "History and audio retention"))
+            .setView(body).setNegativeButton(t("取消", "Cancel"),null).setPositiveButton(t("确认保存", "Confirm save"),null).create()
+        showDialog(editor)
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val value=days.text.toString().trim().toIntOrNull()
+            if(value==null||value<0){days.error=t("请输入非负整数", "Enter a non-negative integer");return@setOnClickListener}
+            val args=NativeScreenData.retentionPatch(snapshot,value,debug.isChecked)
+            if(args.getJSONObject("edits").length()==0){editor.dismiss();return@setOnClickListener}
+            mutate(editor,status,"update_setting_fields",args) {reply ->
+                check(NativeScreenData.settingsSnapshot(reply).revision>snapshot.revision){"Settings save revision did not advance"};true
+            }
+        }
+    }
     private fun settings() {
         line(t("读取真实设置，不改变权限或后台服务。", "Reads actual settings without changing permissions or background services."))
-        load("get_settings", decode = NativeScreenData::settings) { prefs ->
+        load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot) { snapshot ->
+            val prefs=snapshot.preferences
             card(t("外观", "Appearance"), prefs.theme)
-            card(t("历史保留天数", "History retention days"), prefs.retentionDays.toString())
-            card(t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off"))
+            card(t("历史保留天数", "History retention days"), prefs.retentionDays.toString()) {editRetention(snapshot)}
+            card(t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off")) {editRetention(snapshot)}
         }
         for (kind in listOf("asr", "llm")) {
             load("list_channels", JSONObject().put("kind", kind), NativeScreenData::channels) { page ->
