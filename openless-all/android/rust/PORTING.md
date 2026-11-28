@@ -50,8 +50,18 @@ All values below are the `value` member of the common envelope. Names not in `ge
 | `set_vocab_enabled` | `{id:string,enabled:boolean}` | `null` only after real Core update |
 | `list_correction_rules` | `{}` | Core `CorrectionRule[]` |
 | `list_style_packs` | `{}` | Core `StylePack[]`, selected with existing prefs active ID |
-| `list_channels` | `{kind:"asr"\|"llm"}` | `ChannelSummary[]` projected read-only from existing Android v2 encrypted vault |
+| `list_channels` | `{kind:"asr"\|"llm"}` | Core `ChannelSummary[]` projected from the existing v2 vault |
 | `list_provider_descriptors` | `{kind:"asr"\|"llm"\|"omni"}` | Core descriptor catalogue; never treat this as the added-channel list |
+| `get_credentials` | `{}` | Core `CredentialsStatus`, configuration facts only, not loaded audio/inference readiness |
+| `set_credential` | `{account:string,provider:string,value:nonempty string}` | Core `CredentialsStatus` after verified encrypted persistence |
+| `remove_credential` | `{account:string,provider:string}` | Core `CredentialsStatus` after verified encrypted removal |
+| `create_channel` | `{kind:"asr"\|"llm",providerType:string,name?:string}` | Core-created channel ID string (then list the channels) |
+| `rename_channel` | `{kind,id,name}` | `null` after Core metadata commit |
+| `delete_channel` | `{kind,id}` | `null` after Core metadata/secret removal |
+| `delete_channel_if_blank` | `{kind,id}` | boolean; conditional cleanup serialized with secret writes |
+| `set_channel_enabled` | `{kind,id,enabled:boolean}` | `null` after Core metadata commit |
+| `reorder_channels` | `{kind,ids:string[]}` | `null` after Core metadata commit |
+| `record_channel_test` | `{kind,id,ok:boolean,latencyMs?:u32,error?:string}` | `null` after storing test metadata; does NOT perform a network validation |
 
 Preference writes accept **only** `/themeMode`, `/historyRetentionDays`, `/recordAudioForDebug`; an empty edit set, missing CAS revision, unknown path or runtime-affecting path fails. Kotlin owns publishing the resolved theme into existing `openless_ime_ui.theme_mode`, as the old WebView polling has not been retained. No full preference replacement command is exposed. These three fields do not require pretending an Android overlay/hotkey runtime side effect was applied.
 
@@ -77,10 +87,14 @@ com.openless.app.mainui.core.NativeCoreEvents
 
 - Core data stays `Context.filesDir/OpenLess` and Core cache stays its `cache/` child. No hardcoded `/data/user/0/...`, `/data/local/tmp`, or new storage root.
 - Existing Core repositories (preferences/history/activity/vocabulary/styles) retain Core formats. The crate does not edit the app workspace or lockfile.
-- Provider metadata reads only existing `credentials.enc.json` format `openless-android-credentials`, envelope version 2/account `credentials.v1`, with exact existing AAD `openless-android-credentials\0` + `2\0` + `com.openless.app\0` + `credentials.v1`.
-- Decryption delegates to existing `OpenLessCredentialVault.open([B,[B):[B`; Kotlin keeps v3/v2 Keystore aliases and software fallback unchanged. JNI response byte 0 means success. Other status bytes fail closed, never become a blank successful vault.
-- Existing vault is **never written, migrated, reset or removed** by this slice. Pending/legacy recovery candidates, plaintext legacy envelopes, corrupt/empty files, non-empty legacy Marketplace state or unsupported root versions return an explicit error. This is a conservative partial compatibility boundary, not a completed migration adapter.
-- Mutations, status, provider tests, refresh, SIWC, secure sync secrets and migration exports are NOT yet ported. Generic `read_credential` is not exposed to UI. `get_credentials` fails rather than claiming existing user channels are unconfigured.
+- Provider metadata and secret mutations use existing `credentials.enc.json` format `openless-android-credentials`, envelope version 2/account `credentials.v1`, with exact existing AAD `openless-android-credentials\0` + `2\0` + `com.openless.app\0` + `credentials.v1`. Known root/field types are validated; unknown JSON root and per-channel fields are preserved rather than replaced by a new schema.
+- AES/Keystore operations delegate to existing Kotlin `OpenLessCredentialVault.open/seal([B,[B):[B` and `markMigrationComplete():[B`; aliases v3/v2 and existing software fallback remain owned by that unchanged Kotlin adapter. JNI status byte 0 means success. Any other response fails closed; there is no Rust plaintext fallback or deleteKey/reset call.
+- Writes require Core's exact bound `SyncWriteGate`. The ordinary mutation permit is acquired BEFORE the vault storage mutex. Seal/open verification precedes private `0600` temporary persistence; fsync and reread verification precede promotion to `.json.pending`; the migration marker precedes atomic rename to main and parent fsync. A failed attempt before durable authority changes preserves old bytes and aborts unmodified; an uncertain post-pending/marker/rename failure retains recovery evidence and leaves Core's write gate fenced. It never returns fabricated success or erases a verified candidate to simulate rollback.
+- Reads may inspect a valid v2 `.json.pending` candidate without mutating it. Promotion is permitted only under an admitted ordinary mutation, after both candidate and existing main image validate; an unknown newer main image cannot be overwritten. A global incomplete-mutation/restore journal remains fenced: this port does not bypass it or claim full secure-restore recovery is available.
+- Core `CredentialDirectory` owns metadata policy and revision CAS. An additional owned mutation lease spans complete Directory load/has-secrets/save and all secret writes/removals; the blocking worker keeps it even if the async caller is cancelled. This prevents blank-channel cleanup from erasing a concurrent successful secret write. Reads stay independent, and no credential operation holds `preferences_command_gate` while waiting for Java/Vault.
+- `get_credentials` is now real Core `CredentialsStatus` built with shared provider rules (including actual providerType and multifield auth), not a network test. An unported local ASR runtime is not marked ready. Startup's `backend.credentials` is Core's cached boot status; a locked/unsupported vault must be presented from the separate failing `get_credentials` command, not treated as empty just because Core boot uses a fallback status.
+- UI credential writes require an explicit provider/channel editor identity. `read_credential` is never exposed. Unsupported account/namespace, malformed known fields, protocol/header/temperature violations, legacy/plaintext, legacy recovery, non-empty legacy Marketplace state and unsupported versions fail without clearing the vault. New/written SIWC auth and mutations targeting existing SIWC channels remain unsupported rather than skipping authorization cleanup.
+- Explicit provider activation, provider network tests/model fetching, SIWC, legacy migration, secure sync secrets and local/E2EE restore exports are still NOT ported. Channel CRUD follows Core's normal metadata ordering/selection policy, but it does not pretend a local runtime was loaded or write a full Core preferences document. Explicit activation remains a rejected command until runtime ownership and any preference effects can be coordinated safely without holding the preferences snapshot gate across Java calls.
 
 ## Port matrix / do not ship until completed
 
@@ -89,8 +103,8 @@ com.openless.app.mainui.core.NativeCoreEvents
 | Tokio / process Core / repositories | implemented and actual Android target compiled | lifecycle/device verification |
 | Core event pipe | implemented, no AppHandle | subscriber/device tests and native UI lifecycle |
 | preference/vocabulary writes | real Core CAS/CRUD, bounded allowlist | remaining runtime side effects before opening more fields |
-| existing vault read | v2 read-only, exact AAD + Kotlin vault | full old write gate, recovery/migration, field mapping and status; never overwrite existing bytes with a new format |
-| Recorder / PCM / archives | **unported / capability false** | extract Android AudioRecord/cpal/DSP/archive/fault ports with stable JVM context |
+| existing v2 vault | real status/read/write/remove + Core Directory CRUD/test metadata, exact AAD/Kotlin Vault, verified persistence/Core write gate | explicit activation/runtime effects, legacy migration, SIWC and full secure restore remain rejected; fixture-tested, not device-vault acceptance |
+| Recorder / PCM / archives | real AudioRecord/DSP/canonical archive adapter compiled under Android; **host routing/capability still false** | bind session admission and real mic-FGS eligibility, ASR pipeline, typed SDK-release/quarantine callbacks; device validation remains |
 | local Sherpa / model store / provider routing | **unported / capability false** | preserve arm64 inference, providers and downloads; no pure-cloud substitution |
 | IME voice and overlay recording | ABI present but **explicitly Unsupported** | preserve request/session flow, shared Core, Undecided output target and terminal gestures |
 | Overlay service show/hide/layout/settings effects | **unported / capability false** | real JNI Service actions and preference transition effects; Kotlin overlay source must not be deleted |

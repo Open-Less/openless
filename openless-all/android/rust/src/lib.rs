@@ -1,5 +1,6 @@
 //! Android-only standalone Core/JNI host. No Tauri/Wry/embedded browser.
-//! Phase 1 implements repositories plus an allowlist of pure preferences; unported runtime effects return Unsupported.
+//! Incremental native ports: repositories/v2 credentials are implemented; unported runtime effects return Unsupported.
+pub mod audio;
 mod context;
 mod credentials;
 use futures_util::future::BoxFuture;
@@ -77,12 +78,19 @@ fn capabilities() -> openless_core::PlatformCapabilities {
     caps
 }
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
+    let credentials = Arc::new(credentials::AndroidCredentials::new(&data));
+    build_with_credentials(data, credentials)
+}
+fn build_with_credentials(
+    data: PathBuf,
+    credentials: Arc<dyn openless_core::CredentialStore>,
+) -> Result<Arc<Host>, String> {
     let runtime = Arc::new(
         tokio::runtime::Runtime::new().map_err(|_| "native executor initialization failed")?,
     );
     let mut deps = BackendDependencies::unsupported();
     deps.task_spawner = Arc::new(Spawner(runtime.clone()));
-    deps.credential_store = Arc::new(credentials::AndroidCredentials::new(&data));
+    deps.credential_store = credentials;
     // This read-only slice does not wire network/provider/recording/restore ports.
     // Every such dispatcher and old JNI command explicitly rejects below.
     let backend = {
@@ -206,10 +214,20 @@ const SUPPORTED: &[&str] = &[
     "list_channels",
     "list_provider_descriptors",
     "update_setting_fields",
+    "get_credentials",
+    "set_credential",
+    "remove_credential",
+    "create_channel",
+    "rename_channel",
+    "delete_channel",
+    "delete_channel_if_blank",
+    "set_channel_enabled",
+    "reorder_channels",
+    "record_channel_test",
 ];
 fn port_status() -> Value {
     let mut status = host_metadata();
-    let ports = json!({"repositories":"native-core-existing-format","credentials":"read-only-v2-compatibility; mutations/status/restore unavailable","recorder":"unported","localAsr":"unported","textInsertion":"unported","overlayControl":"unported","voiceEdit":"unported","providerNetwork":"unported","migration":"unported"});
+    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"unported","localAsr":"unported","textInsertion":"unported","overlayControl":"unported","voiceEdit":"unported","providerNetwork":"unported","migration":"unported"});
     status
         .as_object_mut()
         .expect("metadata object")
@@ -232,6 +250,29 @@ fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("missing {key}"))
+}
+fn channel_kind(args: &Value) -> Result<openless_core::ChannelKind, String> {
+    openless_core::ChannelKind::parse(required(args, "kind")?).map_err(|e| e.to_string())
+}
+fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> {
+    let account = required(args, "account")?;
+    let namespace = if account.starts_with("asr.")
+        || account.starts_with("volcengine.")
+        || account.starts_with("xfyun.")
+        || account.starts_with("tencent_cloud.")
+    {
+        openless_core::CredentialNamespace::Asr
+    } else if account.starts_with("ark.") {
+        openless_core::CredentialNamespace::Llm
+    } else if account.starts_with("omni.") {
+        openless_core::CredentialNamespace::Omni
+    } else {
+        return Err(unavailable("requested credential namespace"));
+    };
+    // UI writes always bind an explicit editor/channel. Never target whatever
+    // happens to be active after an asynchronous provider selection change.
+    openless_core::CredentialKey::new(namespace, Some(required(args, "provider")?.into()), account)
+        .map_err(|e| e.to_string())
 }
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     if !args.is_object() {
@@ -338,7 +379,98 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             };
             json!(openless_core::provider_rules::provider_descriptors(kind))
         }
-        "get_credentials" => return Err(unavailable("credential status")),
+        "get_credentials" => json!(host
+            .runtime
+            .block_on(b.get_credentials_status())
+            .map_err(|e| e.to_string())?),
+        "set_credential" => json!(host
+            .runtime
+            .block_on(b.set_credential(
+                credential_key(&args)?,
+                openless_core::SecretValue::new(required(&args, "value")?)
+            ))
+            .map_err(|e| e.to_string())?),
+        "remove_credential" => json!(host
+            .runtime
+            .block_on(b.remove_credential(credential_key(&args)?))
+            .map_err(|e| e.to_string())?),
+        "create_channel" => {
+            let provider = required(&args, "providerType")?;
+            if provider == openless_core::siwc::PROVIDER_ID {
+                return Err(unavailable("SIWC channel"));
+            }
+            json!(host
+                .runtime
+                .block_on(b.create_channel(
+                    channel_kind(&args)?,
+                    provider.into(),
+                    args["name"].as_str().unwrap_or("").into()
+                ))
+                .map_err(|e| e.to_string())?)
+        }
+        "rename_channel" => {
+            host.runtime
+                .block_on(b.rename_channel(
+                    channel_kind(&args)?,
+                    required(&args, "id")?.into(),
+                    required(&args, "name")?.into(),
+                ))
+                .map_err(|e| e.to_string())?;
+            Value::Null
+        }
+        "delete_channel" => {
+            host.runtime
+                .block_on(b.delete_channel(channel_kind(&args)?, required(&args, "id")?.into()))
+                .map_err(|e| e.to_string())?;
+            Value::Null
+        }
+        "delete_channel_if_blank" => json!(host
+            .runtime
+            .block_on(
+                b.delete_channel_if_blank(channel_kind(&args)?, required(&args, "id")?.into())
+            )
+            .map_err(|e| e.to_string())?),
+        "set_channel_enabled" => {
+            host.runtime
+                .block_on(b.set_channel_enabled(
+                    channel_kind(&args)?,
+                    required(&args, "id")?.into(),
+                    args["enabled"].as_bool().ok_or("enabled must be boolean")?,
+                ))
+                .map_err(|e| e.to_string())?;
+            Value::Null
+        }
+        "reorder_channels" => {
+            let ids = serde_json::from_value(args["ids"].clone())
+                .map_err(|_| "ids must be a string array")?;
+            host.runtime
+                .block_on(b.reorder_channels(channel_kind(&args)?, ids))
+                .map_err(|e| e.to_string())?;
+            Value::Null
+        }
+        "record_channel_test" => {
+            let latency = if args["latencyMs"].is_null() {
+                None
+            } else {
+                Some(
+                    u32::try_from(args["latencyMs"].as_u64().ok_or("invalid latencyMs")?)
+                        .map_err(|_| "invalid latencyMs")?,
+                )
+            };
+            if !args["error"].is_null() && !args["error"].is_string() {
+                return Err("error must be a string or null".into());
+            }
+            host.runtime
+                .block_on(b.record_channel_test(
+                    channel_kind(&args)?,
+                    required(&args, "id")?.into(),
+                    args["ok"].as_bool().ok_or("ok must be boolean")?,
+                    latency,
+                    args["error"].as_str().map(str::to_owned),
+                ))
+                .map_err(|e| e.to_string())?;
+            Value::Null
+        }
         _ => return Err(unavailable(command)),
     })
 }

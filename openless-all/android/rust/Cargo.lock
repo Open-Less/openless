@@ -1493,6 +1493,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "jni",
+ "libc",
  "log",
  "openless-core",
  "serde",

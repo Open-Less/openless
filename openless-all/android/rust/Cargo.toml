@@ -23,6 +23,7 @@ base64 = "0.23.1"
 zeroize = "1"
 thiserror = "2"
 log = "0.4"
+libc = "0.2"
 
 [profile.release]
 opt-level = "s"
