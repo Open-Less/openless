@@ -1,6 +1,8 @@
 //! Android-only standalone Core/JNI host. No Tauri/Wry/embedded browser.
 //! Incremental native ports: repositories/v2 credentials are implemented; unported runtime effects return Unsupported.
+pub mod asr;
 pub mod audio;
+pub mod capture_lease;
 mod context;
 mod credentials;
 use futures_util::future::BoxFuture;

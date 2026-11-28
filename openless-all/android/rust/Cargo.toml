@@ -24,6 +24,11 @@ zeroize = "1"
 thiserror = "2"
 log = "0.4"
 libc = "0.2"
+anyhow = "1"
+parking_lot = "0.12"
+
+[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
 
 [profile.release]
 opt-level = "s"
