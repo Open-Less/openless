@@ -164,6 +164,10 @@ class NativeMainScreen(
             content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
         }
         if (!capabilities.readyForDistribution) line(t("当前原生版本尚不能作为用户安装替换包。", "This native build is not ready to replace an installed user application."))
+        load("get_host_port_status", decode = { it as JSONObject }) { status ->
+            val recorder=status.optString("recorder"); val insertion=status.optString("textInsertion"); val overlay=status.optString("overlayControl")
+            card(t("原生端口状态", "Native port status"), listOf(recorder,insertion,overlay).filter{it.isNotBlank()}.joinToString(" · "))
+        }
         load("get_history_count", decode = NativeScreenData::retainedCount) { count ->
             card(t("当前保留记录", "Retained records"), count.toString()) { navigate(MainDestination.HISTORY) }
         }
