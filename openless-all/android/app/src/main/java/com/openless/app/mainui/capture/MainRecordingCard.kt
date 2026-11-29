@@ -3,6 +3,7 @@ package com.openless.app.mainui.capture
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -49,6 +50,15 @@ class MainRecordingCard(
     private val raw = MainUiViews.text(context, "", 16f, theme.text)
     private val finalTitle = MainUiViews.text(context, t("结果", "Result"), 14f, theme.secondaryText)
     private val result = MainUiViews.text(context, "", 16f, theme.text)
+    private val shareResult = MainUiViews.action(context, t("分享结果", "Share result"), theme, false) {
+        val text = state.finalText.ifBlank { state.rawText }
+        if (!closed && text.isNotBlank()) {
+            runCatching {
+                val share=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_TEXT,text) }
+                context.startActivity(Intent.createChooser(share,t("分享到…","Share via…")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { permissionMessage=t("分享未完成，请重试。","Share did not complete. Please retry.");render() }
+        }
+    }
     private val copyResult = MainUiViews.action(context, t("复制结果", "Copy result"), theme, false) {
         val text = state.finalText.ifBlank { state.rawText }
         if (!closed && text.isNotBlank()) {
@@ -72,7 +82,7 @@ class MainRecordingCard(
         setPadding(context.dp(16), context.dp(16), context.dp(16), context.dp(16))
         // Use the shared card surface without reaching into internal drawable helpers.
         background = MainUiViews.card(context, theme).background
-        for (view in listOf(title, status, permission, level, startStop, cancel, rawTitle, raw, finalTitle, result, copyResult)) {
+        for (view in listOf(title, status, permission, level, startStop, cancel, rawTitle, raw, finalTitle, result, copyResult, shareResult)) {
             addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(10) })
         }
         render()
@@ -111,7 +121,7 @@ class MainRecordingCard(
         generation++
         observer?.close(); observer = null
         pendingFrom = null
-        startStop.isEnabled = false; cancel.isEnabled = false; copyResult.isEnabled = false
+        startStop.isEnabled = false; cancel.isEnabled = false; copyResult.isEnabled = false; shareResult.isEnabled = false
         // Closing the View is intentionally not a cancellation of process-owned capture.
     }
 
@@ -181,6 +191,8 @@ class MainRecordingCard(
         raw.visibility = if (state.rawText.isBlank()) GONE else VISIBLE; rawTitle.visibility = raw.visibility
         result.visibility = if (state.finalText.isBlank()) GONE else VISIBLE; finalTitle.visibility = result.visibility
         copyResult.visibility = if (state.finalText.isBlank() && state.rawText.isBlank()) GONE else VISIBLE
+        shareResult.visibility = copyResult.visibility
         copyResult.isEnabled = !closed && !busy && copyResult.visibility == VISIBLE
+        shareResult.isEnabled = copyResult.isEnabled
     }
 }
