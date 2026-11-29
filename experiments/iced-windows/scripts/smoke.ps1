@@ -6,8 +6,8 @@ using System;
 using System.Runtime.InteropServices;
 public static class ProbeNative {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
     [DllImport("user32.dll")] public static extern IntPtr SetWindowLongPtrW(IntPtr window, int index, IntPtr value);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
@@ -15,6 +15,8 @@ public static class ProbeNative {
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr window, int id);
     public struct Rect { public int Left, Top, Right, Bottom; }
     public static void Hotkey(byte key) {
         keybd_event(0x11,0,0,UIntPtr.Zero); keybd_event(0x12,0,0,UIntPtr.Zero);
@@ -46,6 +48,11 @@ function Events {
     }
 }
 function Count-Event([string]$name) { return @((Events) | Where-Object event -eq $name).Count }
+function Window-From-Event([string]$name) {
+    $last = @((Events) | Where-Object event -eq $name)[-1]
+    if ($last) { return [IntPtr]([long]$last.detail) }
+    return [IntPtr]::Zero
+}
 function Wait-For([scriptblock]$condition, [string]$label, [int]$seconds = 15, [scriptblock]$invariant = {}) {
     $limit = [DateTime]::UtcNow.AddSeconds($seconds)
     do {
@@ -83,7 +90,7 @@ try {
     $fixture.Controls.Add($first); $fixture.Controls.Add($second)
     $other.Text = 'Other external window'; $other.Size = [Drawing.Size]::new(300,200)
     $process = Start-Process -FilePath $Exe -PassThru -RedirectStandardError (Join-Path $ReportDir 'stderr.log')
-    Wait-For { (Count-Event 'ready') -gt 0 -and (Count-Event 'hotkeys_ready') -gt 0 } 'Iced overlay and hotkeys ready' 30
+    Wait-For { (Count-Event 'ready') -gt 0 -and (Count-Event 'main_ready') -gt 0 -and (Count-Event 'hotkeys_ready') -gt 0 } 'Iced overlay and hotkeys ready' 30
     Pass 'Iced startup and four native global hotkeys'
     $process.Refresh()
     @{ working_set_bytes=$process.WorkingSet64; private_bytes=$process.PrivateMemorySize64; context='one runner sample, no Tauri comparison' } |
@@ -95,7 +102,7 @@ try {
     [ProbeNative]::Hotkey(0x77)
     $keepFocus = { Assert-That (([ProbeNative]::GetForegroundWindow() -eq $fixture.Handle) -and $first.Focused) 'Overlay stole editor focus' }
     Wait-For { (Count-Event 'recording') -eq 1 } 'real F8 registration' 15 $keepFocus
-    $overlay = [ProbeNative]::FindWindow($null, 'OpenLess · Voice')
+    $overlay = Window-From-Event 'ready'
     Assert-That ($overlay -ne [IntPtr]::Zero) 'Overlay HWND missing'
     $style = [ProbeNative]::GetWindowLongPtrW($overlay, -20).ToInt64()
     Assert-That (($style -band 0x08000080) -eq 0x08000080 -and ($style -band 0x40000) -eq 0) 'Wrong nonactivating/tool-window styles'
@@ -157,17 +164,29 @@ try {
     Pass 'repeated overlay show/hide and ordered sequential writeback'
 
     [ProbeNative]::Hotkey(0x79)
-    Wait-For { [ProbeNative]::FindWindow($null,'OpenLess · Ask') -ne [IntPtr]::Zero } 'interactive Ask opens'
-    $ask = [ProbeNative]::FindWindow($null,'OpenLess · Ask')
+    Wait-For { (Count-Event 'ask_ready') -gt 0 } 'interactive Ask opens'
+    $ask = Window-From-Event 'ask_ready'
     Wait-For { [ProbeNative]::GetForegroundWindow() -eq $ask } 'Ask takes focus intentionally'
     [Windows.Forms.SendKeys]::SendWait('hello iced{ENTER}')
     Wait-For { @((Events) | Where-Object { $_.event -eq 'ask' -and $_.detail -eq 'Mock: hello iced' }).Count -gt 0 } 'Iced input and submit'
     Screenshot 'ask-window.png'
     [void][ProbeNative]::PostMessage($ask, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-    Wait-For { [ProbeNative]::FindWindow($null,'OpenLess · Ask') -eq [IntPtr]::Zero } 'Ask disposal'
+    Wait-For { ![ProbeNative]::IsWindow($ask) } 'Ask disposal'
+    $asks = Count-Event 'ask_ready'
     Focus-First; [ProbeNative]::Hotkey(0x79)
-    Wait-For { [ProbeNative]::FindWindow($null,'OpenLess · Ask') -ne [IntPtr]::Zero } 'Ask reopens'
+    Wait-For { (Count-Event 'ask_ready') -gt $asks } 'Ask reopens'
     Pass 'interactive Ask accepts typing, submits mock reply, closes and reopens'
+
+    $main = Window-From-Event 'main_ready'
+    Assert-That ($main -ne [IntPtr]::Zero) 'Main HWND missing'
+    [void][ProbeNative]::PostMessage($main, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    Wait-For { $process.HasExited } 'closing main exits all windows'
+    foreach ($key in 0x77,0x78,0x79,0x7A) {
+        $registered = [ProbeNative]::RegisterHotKey([IntPtr]::Zero, 100, 0x4003, $key)
+        try { Assert-That $registered "Hotkey $key was not released on exit" }
+        finally { if ($registered) { [void][ProbeNative]::UnregisterHotKey([IntPtr]::Zero,100) } }
+    }
+    Pass 'main close disposes all windows and releases native hotkeys'
 } catch {
     $results.Add(@{name='smoke'; status='failed'; error=$_.Exception.Message})
     try { Screenshot 'failure.png' } catch { }

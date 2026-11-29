@@ -208,7 +208,7 @@ impl Hotkeys {
         let stopped = stop.clone();
         let worker = std::thread::spawn(move || unsafe {
             let mut registered = Vec::new();
-            // Ctrl+Alt+F8 dictation, F9 cancel, F10 interactive Ask.
+            // Ctrl+Alt+F8 dictation, F9 cancel, F10 interactive Ask, F11 rewrite.
             for (id, key) in [(8, 0x77), (9, 0x78), (10, 0x79), (11, 0x7A)] {
                 match RegisterHotKey(None, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key) {
                     Ok(()) => registered.push(id),

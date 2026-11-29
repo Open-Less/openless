@@ -28,6 +28,7 @@ fn main() -> iced::Result {
 enum Message {
     Tick,
     Opened(window::Id),
+    WindowReady(window::Id, Result<usize, String>),
     OverlayReady(Result<usize, String>),
     Close(window::Id),
     Cancel,
@@ -144,7 +145,7 @@ impl App {
                 hotkeys: platform::Hotkeys::new(),
                 session: Session::default(),
                 deadline: None,
-                status: "Preparing overlay".into(),
+                status: "准备浮窗中".into(),
                 mock: "你好，OpenLess Iced! 🦀".into(),
                 history: vec![
                     "Mock · 今天的会议改到下午三点。".into(),
@@ -168,7 +169,7 @@ impl App {
                 serde_json::json!({"event":event, "detail":detail,
                 "generation": self.session.generation, "target":self.session.target,
                 "focus":self.target.map(|target| target.focus),
-                "elapsed_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
+                "timestamp_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
                 "foreground":platform::foreground()})
             );
             let _ = log.flush();
@@ -321,10 +322,28 @@ impl App {
             Message::Copy(value) => return iced::clipboard::write(value),
             Message::Opened(id) => {
                 self.record("window_opened", &self.title(id));
+                let ready = window::run(id, |w| {
+                    let handle = w.window_handle().map_err(|e| e.to_string())?;
+                    match handle.as_raw() {
+                        RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get() as usize),
+                        _ => Err("Expected Win32 window".into()),
+                    }
+                })
+                .map(move |raw| Message::WindowReady(id, raw));
                 if Some(id) == self.popups.ask {
-                    return iced::widget::operation::focus("ask-question");
+                    return Task::batch([ready, iced::widget::operation::focus("ask-question")]);
                 }
+                return ready;
             }
+            Message::WindowReady(id, Ok(raw)) => {
+                let event = if id == self.main {
+                    "main_ready"
+                } else {
+                    "ask_ready"
+                };
+                self.record(event, &raw.to_string());
+            }
+            Message::WindowReady(_, Err(error)) => self.record("error", &error),
         }
         Task::none()
     }
