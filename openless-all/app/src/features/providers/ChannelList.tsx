@@ -242,21 +242,25 @@ export function ChannelList({
   };
 
   const [orderNotice, setOrderNotice] = useState('');
-  const reorder = useSpringReorder(channels, (next) => {
-    setChannels(next);
-    setOrderNotice(t('uiRefinement.reordered'));
-    void reorderChannels(
-      kind,
-      next.map((channel) => channel.id),
-    )
-      .then(refresh)
-      .then(() => emitSaved('saved', t('common.saved')))
-      .catch((error) => {
-        console.error('[channels] reorder failed', error);
-        emitSaved('failed', t('common.operationFailed'));
-        void refresh();
-      });
-  });
+  const savingOrder = useRef(false);
+  const reorder = useSpringReorder(
+    channels,
+    (next) => {
+      savingOrder.current = true;
+      setChannels(next);
+      setOrderNotice(t('uiRefinement.reordered'));
+      void reorderChannels(kind, next.map((channel) => channel.id))
+        .then(refresh)
+        .then(() => emitSaved('saved', t('common.saved')))
+        .catch(async (error) => {
+          console.error('[channels] reorder failed', error);
+          emitSaved('failed', t('common.operationFailed'));
+          await refresh();
+        })
+        .finally(() => { savingOrder.current = false; });
+    },
+    (channel, neighbor) => !savingOrder.current && channel.enabled === neighbor.enabled,
+  );
 
   const editingChannel = channels.find((c) => c.id === (draftId ?? editingId)) ?? null;
   const isDraft = draftId != null;
@@ -357,7 +361,7 @@ export function ChannelList({
         style={{
           display: 'flex',
           flexDirection: 'column',
-          gap: 6,
+          gap: 8,
           paddingTop: channels.length ? 12 : 0,
         }}
       >
@@ -385,7 +389,7 @@ export function ChannelList({
               data-channel-id={channel.id}
               data-channel-provider={channel.providerType}
               data-channel-active={isActive}
-              ref={(element) => {
+              ref={retired ? undefined : (element) => {
                 if (element) reorder.rows.current.set(channel.id, element);
                 else reorder.rows.current.delete(channel.id);
               }}
@@ -426,6 +430,7 @@ export function ChannelList({
                   }}
                   onClick={(event) => event.stopPropagation()}
                   title={t('uiRefinement.reorderHint')}
+                  aria-keyshortcuts="ArrowUp ArrowDown"
                   aria-label={`${label} · ${t('settings.channels.dragHint')}`}
                 >
                   ⠿
@@ -544,16 +549,17 @@ export function ChannelList({
             </div>
           );
           return retired ? (
-            <Tooltip
+            <div
               key={channel.id}
-              content={t('experimentalAsr.retiredHint')}
-              placement="bottom"
-              wrap
-              focusable
-              trigger={<span />}
+              ref={(element) => {
+                if (element) reorder.rows.current.set(channel.id, element);
+                else reorder.rows.current.delete(channel.id);
+              }}
             >
-              {content}
-            </Tooltip>
+              <Tooltip content={t('experimentalAsr.retiredHint')} placement="bottom" wrap focusable trigger={<span />}>
+                {content}
+              </Tooltip>
+            </div>
           ) : (
             content
           );

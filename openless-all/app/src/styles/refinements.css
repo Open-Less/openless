@@ -379,12 +379,21 @@ button:disabled {
   min-height: 32px;
   color: var(--ol-ink-3);
   font-size: 21px;
-  cursor: grab;
+  cursor: pointer;
   touch-action: none;
   user-select: none;
 }
-.ol-drag-handle:active {
+.ol-drag-handle:not(:disabled):active,
+[data-reordering='active'] .ol-drag-handle,
+[data-reordering='still'] .ol-drag-handle:active {
   cursor: grabbing;
+}
+.ol-drag-handle:disabled {
+  cursor: default;
+}
+.ol-drag-handle:focus-visible {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 2px;
 }
 .ol-reorder-list {
   position: relative;
@@ -394,6 +403,43 @@ button:disabled {
   z-index: 3;
   background: var(--ol-surface) !important;
   box-shadow: var(--ol-shadow-md) !important;
+  transform-origin: top left;
+}
+:is([data-reordering='active'], [data-reordering='sibling']) {
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.ol-reorder-line {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  inset-inline: 12px;
+  height: 1px;
+  color: var(--ol-ink);
+  pointer-events: none;
+}
+.ol-reorder-line[data-glide] {
+  transition: transform 190ms cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+.ol-reorder-line::before {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  border-radius: 1px;
+  content: '';
+  opacity: 0;
+  transform: scaleX(0);
+  transition: transform 170ms cubic-bezier(0.2, 0.85, 0.3, 1), opacity 120ms linear;
+}
+.ol-reorder-line[data-visible]::before {
+  opacity: 0.15;
+  transform: scaleX(1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-reorder-line[data-glide],
+  .ol-reorder-line::before {
+    transition: none;
+  }
 }
 /* One switch for every on/off control: the track colour fades and the knob slides on
    transform with a single timing. The Base UI Toggle and custom role="switch" buttons

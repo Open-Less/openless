@@ -1,37 +1,40 @@
-name: OpenLess typography preview
+name: OpenLess channel reorder verification
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  preview:
+  browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [before, after]
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: openless-all/app
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-reorder-browsers
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.variant == 'before' && '883836da2579f76e77309721d6e88132909f0fcb' || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Compile frontend
-        working-directory: openless-all/app
+      - name: Install frontend dependencies
+        run: npm ci --cache "$RUNNER_TEMP/openless-reorder-npm"
+      - name: Compile frontend and check ordering math
         run: |
-          set -euo pipefail
-          npm ci --cache "$RUNNER_TEMP/openless-typography-npm"
           npm run build
-          git rev-parse HEAD > dist/source-sha.txt
+          npx tsx src/lib/springReorder.test.ts
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Verify traditional channels and shared reorder behavior
+        run: |
+          npx playwright test e2e/channel-reorder.spec.ts e2e/refinements.spec.ts e2e/resource-lifecycle.spec.ts --project=chromium --grep 'traditional (speech recognition|language models)|dragging closes the old slot|pointer cancellation restores the list' --reporter=list --output="$RUNNER_TEMP/openless-reorder-results"
       - uses: actions/upload-artifact@v4
+        if: failure()
         with:
-          name: typography-${{ matrix.variant }}
-          path: openless-all/app/dist/
+          name: channel-reorder-failure
+          path: ${{ runner.temp }}/openless-reorder-results
           retention-days: 1
-          if-no-files-found: error
-      - name: Clean isolated preview build
+      - name: Clean owned validation outputs
         if: always()
-        working-directory: openless-all/app
-        run: rm -rf -- dist node_modules "$RUNNER_TEMP/openless-typography-npm"
+        run: rm -rf -- dist node_modules "$RUNNER_TEMP/openless-reorder-npm" "$RUNNER_TEMP/openless-reorder-browsers" "$RUNNER_TEMP/openless-reorder-results"

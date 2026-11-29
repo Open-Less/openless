@@ -324,7 +324,7 @@ for (const layout of ['desktop', 'narrow'] as const) {
   });
 }
 
-test('dragging makes a fractional gap, follows the pointer, reverses, cancels and keyboard reorders', async ({
+test('dragging closes the old slot, ripples around the landing line, and cancels or keyboard reorders', async ({
   page,
 }) => {
   await page.goto(fixture);
@@ -332,17 +332,24 @@ test('dragging makes a fractional gap, follows the pointer, reverses, cancels an
   const handle = page.getByRole('button', { name: 'Beta', exact: true });
   const rect = (await handle.boundingBox())!;
   const rowTop = (await row.boundingBox())!.y;
+  const rowWidth = (await row.boundingBox())!.width;
+  const line = page.locator('.ol-reorder-line[data-visible]');
   const third = page.locator('[data-row="Gamma"]');
   const initial = (await third.boundingBox())!.y;
+  await handle.hover();
+  await expect(handle).toHaveCSS('cursor', 'pointer');
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
   await page.mouse.down();
-  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2 + 36, { steps: 4 });
-  await page.waitForTimeout(200);
-  const half = (await third.boundingBox())!.y;
-  expect(initial - half).toBeGreaterThan(12);
-  expect(initial - half).toBeLessThan(62);
-  expect(Math.abs((await row.boundingBox())!.y - rowTop - 36)).toBeLessThan(1);
+  await expect(line).toHaveCount(0);
+  await expect(row).toHaveAttribute('data-reordering', 'active');
+  await expect(page.locator('body')).toHaveCSS('cursor', 'grabbing');
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2 + 60, { steps: 4 });
+  await expect(line).toBeVisible();
+  await expect.poll(async () => Math.abs((await row.boundingBox())!.width - rowWidth * 0.9)).toBeLessThan(1);
+  await expect.poll(async () => Math.abs((await row.boundingBox())!.y - rowTop - 60)).toBeLessThan(1);
+  await expect.poll(async () => initial - (await third.boundingBox())!.y).toBeGreaterThan(77);
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2, { steps: 4 });
+  await expect(line).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await expect(page.locator('[data-reordering]')).toHaveCount(0);
@@ -359,6 +366,7 @@ test('dragging makes a fractional gap, follows the pointer, reverses, cancels an
       .locator('[data-row]')
       .evaluateAll((elements) => elements.map((el) => el.getAttribute('data-row'))),
   ).toEqual(['Alpha', 'Gamma', 'Beta', 'Delta']);
+  await expect(handle).toBeFocused();
 });
 
 test('switch ripple never changes sibling state; keyboard and reduced motion suppress it', async ({
