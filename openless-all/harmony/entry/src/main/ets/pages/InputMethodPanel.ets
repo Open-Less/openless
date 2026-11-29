@@ -74,6 +74,7 @@ struct InputMethodPanel {
   @LocalStorageLink('keyboardPanelHeight') keyboardPanelHeight: number = 300;
   @LocalStorageLink('keyboardPanelDefaultHeight') keyboardPanelDefaultHeight: number = 300;
   @LocalStorageLink('keyboardPanelActualHeight') keyboardPanelActualHeight: number = 300;
+  @LocalStorageLink('keyboardBottomSafeInset') keyboardBottomSafeInset: number = 24;
   @LocalStorageLink('swipeSymbols') swipeSymbols: boolean = true;
   @LocalStorageLink('keySound') keySound: boolean = false;
   @LocalStorageLink('clipboardItems') clipboardItems: ClipboardEntry[] = [];
@@ -1495,7 +1496,7 @@ struct InputMethodPanel {
       }
       }.width(this.keyboardWidth).layoutWeight(1)
       }
-    }.width('100%').height('100%').padding({ left: 6, right: 6, top: 4, bottom: 8 }).backgroundColor(BACKGROUND)
+    }.width('100%').height('100%').padding({ left: 6, right: 6, top: 4, bottom: 8 + Math.max(0, this.keyboardBottomSafeInset) }).backgroundColor(BACKGROUND)
       .alignItems(this.keyboardLayout === 'onehand' ? HorizontalAlign.End : HorizontalAlign.Center)
       .borderRadius(this.keyboardLayout === 'floating' ? 12 : 0).clip(true)
   }

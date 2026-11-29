@@ -4,6 +4,11 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import { imeStorage } from './InputSession';
 
+// Reserve the gesture/navigation indicator region below fixed IME content.
+// The native panel still reaches the display bottom, so ArkUI must leave this
+// hit-safe band inside the panel rather than letting the last row sit under it.
+export const BOTTOM_SAFE_INSET_VP: number = 24;
+
 // Only the default layout adapts automatically. Do not treat a portrait
 // tablet's large width, or an ordinary phone rotated sideways, as a reason
 // to split. Inputs are vp in the display's current orientation.
@@ -31,6 +36,7 @@ class PanelLayout {
   private mode: string = 'standard';
   private scale: number = 1;
   private panelHeight: number = 300;
+  private heightCustomized: boolean = false;
   private x: number = 0.5;
   private y: number = 0.7;
   private width: number = 0;
@@ -58,7 +64,13 @@ class PanelLayout {
       const settings = await preferences.getPreferences(context, { name: 'ime_panel_layout' });
       const saved = await settings.get('mode', 'standard');
       const scale = this.clamp(Number(await settings.get('scale', 1)), 0.8, 1.2);
-      const panelHeight = this.clamp(Number(await settings.get('height', fallbackHeight)), 220, 420);
+      const savedHeight = Number(await settings.get('height', fallbackHeight));
+      const heightCustomized = Boolean(await settings.get('height_customized', false));
+      // Migrate the pre-device-aware tablet default (300vp) only when it was
+      // never explicitly adjusted; user-selected 300vp remains untouched.
+      const migratedHeight = fallbackHeight === 360 && !heightCustomized && savedHeight === 300
+        ? fallbackHeight : savedHeight;
+      const panelHeight = this.clamp(migratedHeight, 220, 420);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
       if (this.panel !== panel) return;
@@ -66,11 +78,13 @@ class PanelLayout {
       this.mode = saved === 'split' || saved === 'floating' || saved === 'onehand' || saved === 'voice'
         ? saved : 'standard';
       this.scale = scale;
+      this.heightCustomized = heightCustomized || migratedHeight !== fallbackHeight;
       this.panelHeight = panelHeight;
       this.x = x;
       this.y = y;
     } catch (_) {
       if (this.panel !== panel) return;
+      this.heightCustomized = false;
       this.panelHeight = fallbackHeight;
       console.warn('[OpenLess IME] layout preferences unavailable');
     }
@@ -121,6 +135,7 @@ class PanelLayout {
         Math.round(this.y * (screen.height - capHeight)));
       if (this.panel !== panel) return;
       imeStorage.setOrCreate('keyboardLayout', 'voice');
+      imeStorage.setOrCreate('keyboardBottomSafeInset', 0);
       imeStorage.setOrCreate('keyboardPanelDefaultHeight', this.resolveDefaultHeight(screen.width / density, screen.height / density));
       imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
       imeStorage.setOrCreate('keyboardPanelActualHeight', this.height / density);
@@ -136,7 +151,7 @@ class PanelLayout {
     // Four typing rows, matching the iOS body and Android letter layout.
     // Digits remain on key hints and in the existing 123 layer; screen height
     // must not silently add a fifth row and change the keyboard's structure.
-    const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight;
+    const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight + BOTTOM_SAFE_INSET_VP;
     // Android header = 40 toolbar + 42 candidates + 1 separator = 83vp.
     // Keep the existing 18vp outer chrome and 21vp row gaps: 122 + 4*h.
     // 65% remains a preferred safety cap, not permission to compress the
@@ -174,6 +189,7 @@ class PanelLayout {
     // Publish the effective UI layout, but save() retains the requested mode.
     // Rotating back to portrait therefore restores the full keyboard.
     imeStorage.setOrCreate('keyboardLayout', layout);
+    imeStorage.setOrCreate('keyboardBottomSafeInset', floating ? 0 : BOTTOM_SAFE_INSET_VP);
     imeStorage.setOrCreate('keyHeight', keyHeight);
     imeStorage.setOrCreate('keyWidth', keyWidth);
     imeStorage.setOrCreate('keyboardWidth', keyboardWidth);
@@ -233,11 +249,14 @@ class PanelLayout {
     this.queue = this.queue.then(async (): Promise<void> => {
       if (!panel || this.panel !== panel || this.mode === 'floating' || this.mode === 'voice') return;
       const previous = this.panelHeight;
+      const previousCustomized = this.heightCustomized;
       this.panelHeight = this.clamp(this.panelHeight + delta, 220, 420);
+      this.heightCustomized = true;
       try { await this.apply(); }
       catch (_) {
         if (this.panel !== panel) return;
         this.panelHeight = previous;
+        this.heightCustomized = previousCustomized;
         await this.apply();
         throw new Error('panel height failed');
       }
@@ -299,6 +318,7 @@ class PanelLayout {
       const mode = this.mode;
       const scale = this.scale;
       const panelHeight = this.panelHeight;
+      const heightCustomized = this.heightCustomized;
       const x = this.x;
       const y = this.y;
       await settings.put('mode', mode);
@@ -306,6 +326,8 @@ class PanelLayout {
       await settings.put('scale', scale);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('height', panelHeight);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('height_customized', heightCustomized);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('x', x);
       if (this.panel !== panel || this.settings !== settings) return;
