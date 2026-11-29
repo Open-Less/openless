@@ -554,6 +554,9 @@ impl TextInserter for Fcitx5TextInserter {
     fn enrich_dictation_text(&self, session_id: openless_core::SessionId, text: String, duration_ms: u64) -> String {
         crate::dictation_references::enrich(session_id, text, duration_ms)
     }
+    fn dictation_references(&self, session_id: openless_core::SessionId) -> Vec<openless_core::dictation_references::Reference> {
+        crate::dictation_references::references(session_id)
+    }
     fn begin(
         &self,
         session_id: openless_core::SessionId,

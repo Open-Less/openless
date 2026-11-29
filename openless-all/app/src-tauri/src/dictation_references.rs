@@ -78,10 +78,21 @@ pub(crate) fn cleanup() {
 }
 pub(crate) struct RecordingLease { id: SessionId }
 pub(crate) struct StoppedCollection { session: Arc<Session>, snapshot: Option<FrozenClipboard> }
-struct FrozenClipboard { revision: u64, elapsed_ms: u64, content: Result<Option<Content>, &'static str> }
+struct FrozenClipboard { revision: u64, elapsed_ms: u64, transcript_chars: Option<usize>, content: Result<Option<Content>, &'static str> }
+fn anchor(session: &Session) -> Option<usize> {
+    let backend = session.backend.upgrade()?;
+    let id = sessions().lock().iter().find_map(|(id, current)| std::ptr::eq(current.as_ref(), session).then_some(*id))?;
+    backend.dictation_reference_anchor(id)
+}
+fn refresh(session: &Session) {
+    let Some(backend) = session.backend.upgrade() else { return; };
+    let id = sessions().lock().iter().find_map(|(id, current)| std::ptr::eq(current.as_ref(), session).then_some(*id));
+    if let Some(id) = id { backend.refresh_dictation_references(id); }
+}
 fn freeze_clipboard(session: &Session, mut sequence: impl FnMut() -> Option<u64>, read: impl FnOnce() -> Result<Option<Content>, &'static str>) -> Option<FrozenClipboard> {
     session.collecting.store(false, Ordering::Release);
     let revision = sequence()?;
+    let transcript_chars = anchor(session);
     let elapsed_ms = session.data.lock().started.elapsed().as_millis() as u64;
     {
         let own = writes().lock();
@@ -90,7 +101,7 @@ fn freeze_clipboard(session: &Session, mut sequence: impl FnMut() -> Option<u64>
     let content = read();
     let own = writes().lock();
     if own.depth > 0 || sequence() != Some(revision) { return None; }
-    Some(FrozenClipboard { revision, elapsed_ms, content })
+    Some(FrozenClipboard { revision, elapsed_ms, transcript_chars, content })
 }
 impl RecordingLease {
     pub(crate) fn stop(self) -> Option<StoppedCollection> {
@@ -112,7 +123,10 @@ impl StoppedCollection {
         if let Some(snapshot) = self.snapshot {
             if !authorized(&self.session) { return; }
             let mut data = self.session.data.lock();
+            let previous = data.collector.references.len();
             admit_content(&self.session, &mut data, snapshot.revision, snapshot.elapsed_ms, snapshot.content, true);
+            for reference in &mut data.collector.references[previous..] { reference.transcript_chars = snapshot.transcript_chars; }
+            let _ = ReferenceStore::save_references(&data.dir, &data.collector.references);
         }
     }
 }
@@ -169,11 +183,14 @@ pub(crate) fn retire(id: SessionId) {
     cleanup();
 }
 pub(crate) fn enrich(id: SessionId, text: String, duration_ms: u64) -> String {
-    let Some(session) = session(id) else { return text; };
+    openless_core::dictation_references::enrich(&text, &references(id), duration_ms)
+}
+pub(crate) fn references(id: SessionId) -> Vec<Reference> {
+    let Some(session) = session(id) else { return Vec::new(); };
     let mut references = session.data.lock().collector.references.clone();
     references.sort_by_key(|r| (r.elapsed_ms, r.sequence));
     for (i, reference) in references.iter_mut().enumerate() { reference.sequence = i as u32 + 1; }
-    place(&text, &references, duration_ms, CUES)
+    references
 }
 pub(crate) fn delivery_plan(id: SessionId, text: &str) -> Vec<DeliveryPart> {
     let Some(session) = session(id) else { return vec![DeliveryPart::Text(text.into())]; };
@@ -256,6 +273,7 @@ fn poll(session: &Session) {
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn poll_revision(session: &Session, revision: u64, stopped: bool) {
+    let transcript_chars = anchor(session);
     let mut s = session.data.lock();
     if !authorized(session) || (!stopped && !session.collecting.load(Ordering::Acquire)) || s.filter.revision_seen(revision) { return; }
     if crate::insertion::clipboard_sequence() != Some(revision) { return; }
@@ -270,7 +288,14 @@ fn poll_revision(session: &Session, revision: u64, stopped: bool) {
     drop(own);
     if !authorized(session) || !stopped && !session.collecting.load(Ordering::Acquire) { return; }
     let elapsed_ms = s.started.elapsed().as_millis() as u64;
+    let previous = s.collector.references.len();
     admit_content(session, &mut s, revision, elapsed_ms, content, stopped);
+    for reference in &mut s.collector.references[previous..] { reference.transcript_chars = transcript_chars; }
+    if s.collector.references.len() != previous {
+        let _ = ReferenceStore::save_references(&s.dir, &s.collector.references);
+        drop(s);
+        refresh(session);
+    }
 }
 fn admit_content(session: &Session, data: &mut Collection, revision: u64, elapsed_ms: u64, content: Result<Option<Content>, &'static str>, stopped: bool) -> bool {
     if !authorized(session) || !stopped && !session.collecting.load(Ordering::Acquire) { return false; }

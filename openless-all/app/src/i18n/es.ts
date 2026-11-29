@@ -347,7 +347,7 @@ export const es: typeof zhCN = {
     durationMinutes: '{{value}}min',
   },
   capsule: {
-    references: 'Adjuntos: {{count}}',
+    references: 'Adjuntos',
     referenceNotice: {
       tooLarge: 'Elemento demasiado grande',
       captureFailed: 'No se capturó el elemento',
@@ -1301,7 +1301,7 @@ export const es: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Insertar adjuntos al dictar',
-      enabledDesc: 'Durante la grabación, lee el portapapeles del sistema e inserta el contenido recién copiado junto a la frase dictada',
+      enabledDesc: 'Lee el portapapeles durante la grabación e inserta las copias en la posición actual del texto. El material de texto se comparte con el modelo de redacción.',
     },
     advancedPages: {
       polishStrategyTitle: 'Estrategia de mejora',

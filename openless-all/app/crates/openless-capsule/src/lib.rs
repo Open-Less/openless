@@ -125,14 +125,14 @@ impl CapsuleLabels {
         match (count, notice) { (Some(count), Some(notice)) => format!("{count} · {notice}"), (Some(count), None) => count, (None, Some(notice)) => notice.into(), _ => String::new() }
     }
     pub fn for_locale(locale: &str) -> Self {
-        let material_labels = if locale.starts_with("zh-TW") || locale.starts_with("zh-HK") { ["素材 {{count}}", "素材過大", "擷取失敗"] }
-            else if locale.starts_with("zh") { ["素材 {{count}}", "素材过大", "采集失败"] }
-            else if locale.starts_with("ja") { ["素材 {{count}}", "素材が大きすぎます", "取得に失敗"] }
-            else if locale.starts_with("ko") { ["자료 {{count}}", "자료가 너무 큽니다", "수집 실패"] }
-            else if locale.starts_with("de") { ["Materialien {{count}}", "Material zu groß", "Erfassung fehlgeschlagen"] }
-            else if locale.starts_with("fr") { ["Documents {{count}}", "Document trop volumineux", "Échec de collecte"] }
-            else if locale.starts_with("es") { ["Materiales {{count}}", "Material demasiado grande", "Error de captura"] }
-            else { ["Materials {{count}}", "Material too large", "Capture failed"] };
+        let material_labels = if locale.starts_with("zh-TW") || locale.starts_with("zh-HK") { ["素材", "素材過大", "擷取失敗"] }
+            else if locale.starts_with("zh") { ["素材", "素材过大", "采集失败"] }
+            else if locale.starts_with("ja") { ["素材", "素材が大きすぎます", "取得に失敗"] }
+            else if locale.starts_with("ko") { ["자료", "자료가 너무 큽니다", "수집 실패"] }
+            else if locale.starts_with("de") { ["Materialien", "Material zu groß", "Erfassung fehlgeschlagen"] }
+            else if locale.starts_with("fr") { ["Documents", "Document trop volumineux", "Échec de collecte"] }
+            else if locale.starts_with("es") { ["Materiales", "Material demasiado grande", "Error de captura"] }
+            else { ["Materials", "Material too large", "Capture failed"] };
         let labels: [&str; 11] = if locale.starts_with("zh-TW") || locale.starts_with("zh-HK") {
             [
                 "thinking",
@@ -315,7 +315,7 @@ mod material_feedback_tests {
         for locale in ["zh-CN", "zh-TW", "en", "ja", "ko", "de", "fr", "es"] {
             let labels = CapsuleLabels::for_locale(locale);
             let label = labels.reference_label(restored.reference_count, restored.reference_notice.as_deref());
-            assert!(label.contains('3'), "{locale}: {label}");
+            assert!(!label.contains('3'), "{locale}: {label}");
             assert!(label.contains(&labels.material_too_large));
             assert!(!label.contains("tooLarge"));
             assert!(!labels.material_capture_failed.is_empty());

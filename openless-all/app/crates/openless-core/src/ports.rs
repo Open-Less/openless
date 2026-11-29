@@ -336,6 +336,8 @@ pub enum EngineProgress {
 }
 
 pub trait EngineProgressSink: Send + Sync {
+    /// Snapshot after recorder stop has frozen the last clipboard revision.
+    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError>;
 }
 
@@ -874,6 +876,7 @@ pub trait TextPolisher: Send + Sync {
 }
 
 pub trait TextInserter: Send + Sync {
+    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     /// Optional desktop reference enrichment after all text processing, before history/delivery.
     /// Other hosts retain exact legacy behavior without implementing this hook.
     fn enrich_dictation_text(&self, _session_id: SessionId, text: String, _duration_ms: u64) -> String { text }

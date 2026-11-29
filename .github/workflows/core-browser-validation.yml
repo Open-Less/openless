@@ -172,17 +172,17 @@ jobs:
         if: steps.playwright_cache.outputs.cache-hit != 'true'
         timeout-minutes: 10
         run: npx playwright install "${{ matrix.browser }}"
-      - name: Run only Ask and history learning specs
+      - name: Run Ask, history learning and dictation material specs
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          npm run test:ui-motion -- e2e/ask-window.spec.ts e2e/history-learning.spec.ts --project=${{ matrix.browser }} --output="$VALIDATION_SCRATCH/test-results" --reporter=list,html,json 2>&1 | tee "$VALIDATION_SCRATCH/reports/browser.log"
+          npm run test:ui-motion -- e2e/ask-window.spec.ts e2e/history-learning.spec.ts e2e/dictation-materials.spec.ts --project=${{ matrix.browser }} --output="$VALIDATION_SCRATCH/test-results" --reporter=list,html,json 2>&1 | tee "$VALIDATION_SCRATCH/reports/browser.log"
       - name: Record browser evidence
         if: always() && env.VALIDATION_SCRATCH != ''
         run: |
           {
             echo "Shared source SHA: $GITHUB_SHA; browser: ${{ matrix.browser }}"
-            echo 'Repository Playwright config and both web servers; only ask-window and history-learning specs.'
+            echo 'Repository Playwright config and both web servers; Ask, history learning and dictation material specs.'
             grep -E '([0-9]+ (passed|failed|skipped)|Error:|TimeoutError:)' "$VALIDATION_SCRATCH/reports/browser.log" || true
           } | tee "$VALIDATION_SCRATCH/reports/summary.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

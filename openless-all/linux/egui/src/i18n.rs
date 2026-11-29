@@ -3795,7 +3795,7 @@ pub const CATALOG: &[Msg] = &[
     },
     Msg {
         key: "capsule.materials",
-        text: row("素材 {}", "素材 {}", "Materials {}", "素材 {}", "자료 {}"),
+        text: row("素材", "素材", "Materials", "素材", "자료"),
     },
     Msg { key: "capsule.material_too_large", text: row("素材过大", "素材過大", "Material too large", "素材が大きすぎます", "자료가 너무 큽니다") },
     Msg { key: "capsule.material_capture_failed", text: row("采集失败", "擷取失敗", "Capture failed", "取得に失敗", "수집 실패") },
@@ -3805,7 +3805,7 @@ pub const CATALOG: &[Msg] = &[
     },
     Msg {
         key: "settings.recording.references_desc",
-        text: row("录音时收集复制的文字、图片和文件，随听写输出；临时副本在下次完整启动时清理。", "錄音時收集複製的文字、圖片和檔案，隨聽寫輸出；暫存副本在下次完整啟動時清理。", "Collect copied text, images and files while recording and include them in dictation. Temporary copies are removed at the next full startup.", "録音中にコピーしたテキスト・画像・ファイルを音声入力に含めます。一時コピーは次回の完全起動時に削除されます。", "녹음 중 복사한 텍스트, 이미지, 파일을 받아쓰기에 포함합니다. 임시 사본은 다음 전체 시작 시 삭제됩니다."),
+        text: row("录音时读取剪贴板，在复制时的流式位置插入；文字素材会提供给润色模型。", "錄音時讀取剪貼簿，在複製時的串流位置插入；文字素材會提供給潤色模型。", "Read the clipboard while recording and insert copies at the current text position. Text materials are shared with the polishing model.", "録音中にクリップボードを読み取り、コピー時点のテキスト位置に挿入します。文字素材は推敲モデルに送信されます。", "녹음 중 클립보드를 읽어 복사한 시점의 텍스트 위치에 삽입합니다. 텍스트 자료는 다듬기 모델에 전달됩니다."),
     },
     Msg {
         key: "settings.recording.references_unsupported",

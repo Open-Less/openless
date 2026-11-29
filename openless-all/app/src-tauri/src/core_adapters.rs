@@ -4589,6 +4589,9 @@ impl TauriTextInserter {
     }
 }
 impl CoreTextInserter for TauriTextInserter {
+    fn dictation_references(&self, session_id: SessionId) -> Vec<openless_core::dictation_references::Reference> {
+        crate::dictation_references::references(session_id)
+    }
     fn enrich_dictation_text(&self, session_id: SessionId, text: String, duration_ms: u64) -> String {
         crate::dictation_references::enrich(session_id, text, duration_ms)
     }

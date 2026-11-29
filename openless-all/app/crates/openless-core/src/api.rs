@@ -2481,9 +2481,13 @@ struct BackendEngineProgress {
     history_revision: Arc<AtomicU64>,
     clock: Arc<dyn Clock>,
     preferences: Arc<PreferencesStore>,
+    text_inserter: Arc<dyn TextInserter>,
 }
 
 impl EngineProgressSink for BackendEngineProgress {
+    fn dictation_references(&self, session_id: SessionId) -> Vec<crate::dictation_references::Reference> {
+        self.text_inserter.dictation_references(session_id)
+    }
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError> {
         match progress {
             EngineProgress::CaptureReady => {
@@ -2736,7 +2740,12 @@ impl EngineProgressSink for BackendEngineProgress {
                         Ok(false) => {}
                     }
                 }
-                drop(state);
+                let references = self.text_inserter.dictation_references(session_id);
+                let displayed_transcript = crate::dictation_references::place(&transcript, &references, 0, &[]);
+                if !references.is_empty() {
+                    delta.text = displayed_transcript.clone();
+                    delta.offset = 0;
+                }
                 if is_partial {
                     let insertion = self
                         .text_insertions
@@ -2755,11 +2764,12 @@ impl EngineProgressSink for BackendEngineProgress {
                         insertion.is_some(),
                     );
                     if let Some(insertion) = insertion {
-                        insertion.push_partial(transcript);
+                        insertion.push_partial(displayed_transcript);
                     }
                 }
                 self.events
                     .publish(Some(session_id), BackendEventKind::TranscriptDelta(delta));
+                drop(state);
             }
             EngineProgress::PolishDelta(delta) => {
                 let state = self.state.read().expect("backend state lock poisoned");
@@ -5629,6 +5639,7 @@ impl OpenLessBackend {
             history_revision: Arc::clone(&self.history_revision),
             clock: Arc::clone(&self.clock),
             preferences: Arc::clone(&self.preferences),
+            text_inserter: Arc::clone(&self.deps.text_inserter),
         })
     }
 
@@ -5907,6 +5918,29 @@ impl OpenLessBackend {
         self.deps.services.less_computer.dismiss();
         self.dismiss_pending_corrections();
         remote_input_result
+    }
+
+    /// Speech coordinates exclude material text, so later copies cannot shift
+    /// earlier anchors. A new recording has a valid empty (zero) coordinate.
+    pub fn dictation_reference_anchor(&self, session_id: SessionId) -> Option<usize> {
+        let state = self.state.read().expect("backend state lock poisoned");
+        state.session(session_id)?;
+        Some(state.transcripts.get(&session_id).map_or(0, |text| text.text().chars().count()))
+    }
+
+    /// Refresh even when ASR is silent. This never feeds material bytes back to
+    /// the ASR accumulator and shares its ordering gate with transcript updates.
+    pub fn refresh_dictation_references(&self, session_id: SessionId) {
+        let state = self.state.write().expect("backend state lock poisoned");
+        let Some(session) = state.session(session_id) else { return; };
+        if !matches!(session.phase, DictationPhase::Starting | DictationPhase::Recording) { return; }
+        let text = state.transcripts.get(&session_id).map_or("", |text| text.text());
+        let references = self.deps.text_inserter.dictation_references(session_id);
+        let text = crate::dictation_references::place(text, &references, 0, &[]);
+        self.events.publish(Some(session_id), BackendEventKind::TranscriptDelta(crate::TranscriptDelta {
+            text, offset: 0, is_final: false,
+        }));
+        drop(state);
     }
 
     pub fn snapshot(&self) -> BackendSnapshot {
@@ -9703,9 +9737,9 @@ impl OpenLessBackend {
             return Err(error);
         }
 
-        engine_result.polished_text = crate::streaming_insert::apply_chinese_script_preference(
-            &engine_result.polished_text,
-            context.polish.chinese_script_preference,
+        let references = self.deps.text_inserter.dictation_references(session_id);
+        engine_result.polished_text = crate::dictation_references::map_speech(
+            &engine_result.polished_text, &references, |text| crate::streaming_insert::apply_chinese_script_preference(text, context.polish.chinese_script_preference),
         );
         let correction_rules = &context.correction_rules;
         let streamed_text_is_visible = self
@@ -9717,8 +9751,9 @@ impl OpenLessBackend {
             .and_then(|result| result.as_ref().ok())
             .is_some_and(|insertion| insertion.has_written_text());
         if !correction_rules.is_empty() && !streamed_text_is_visible {
-            engine_result.polished_text =
-                apply_correction_rules(&engine_result.polished_text, correction_rules);
+            engine_result.polished_text = crate::dictation_references::map_speech(
+                &engine_result.polished_text, &references, |text| apply_correction_rules(text, correction_rules),
+            );
         }
 
         engine_result.polished_text = self.deps.text_inserter.enrich_dictation_text(
@@ -12087,6 +12122,45 @@ mod tests {
 
     fn backend() -> (TestBackend, Arc<FakeHost>) {
         backend_with_original_protection(false)
+    }
+
+    #[tokio::test]
+    async fn references_refresh_without_more_speech_and_keep_raw_asr_coordinates() {
+        struct Materials(Arc<Mutex<Vec<crate::dictation_references::Reference>>>);
+        impl TextInserter for Materials {
+            fn dictation_references(&self, _: SessionId) -> Vec<crate::dictation_references::Reference> { self.0.lock().unwrap().clone() }
+            fn begin(&self, id: SessionId, context: Arc<DictationContext>) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+                FakeInserter.begin(id, context)
+            }
+        }
+        let (mut backend, _) = backend();
+        let references = Arc::new(Mutex::new(Vec::new()));
+        backend.backend.deps.text_inserter = Arc::new(Materials(references.clone()));
+        backend.start().await.unwrap();
+        let id = backend.start_dictation().await.unwrap();
+        let progress = backend.engine_progress_sink();
+        progress.publish(id, EngineProgress::TranscriptDelta(crate::TranscriptDelta { text: "出现🙂报错".into(), offset: 0, is_final: false })).unwrap();
+        let anchor = backend.dictation_reference_anchor(id).unwrap();
+        references.lock().unwrap().push(crate::dictation_references::Reference {
+            kind: crate::dictation_references::ReferenceKind::ClipboardText,
+            elapsed_ms: 1, sequence: 1, path: "/owned/error.txt".into(), source: "clipboard".into(),
+            size: 12, name: "error".into(), original_url: None, inline: Some("E0425\n at main.rs:9".into()),
+            transcript_chars: Some(anchor), original_only: false,
+        });
+        let before = backend.events.replay_after(0).latest_sequence;
+        backend.refresh_dictation_references(id);
+        let events = backend.events.replay_after(before);
+        assert!(events.events.iter().any(|event| matches!(&event.kind, BackendEventKind::TranscriptDelta(delta) if delta.text == "出现🙂报错 E0425\n at main.rs:9" && delta.offset == 0)));
+        assert_eq!(backend.dictation_reference_anchor(id), Some(anchor));
+        progress.publish(id, EngineProgress::TranscriptDelta(crate::TranscriptDelta { text: "后面的话".into(), offset: anchor as u64, is_final: false })).unwrap();
+        let events = backend.events.replay_after(before);
+        assert!(events.events.iter().any(|event| matches!(&event.kind, BackendEventKind::TranscriptDelta(delta) if delta.text == "出现🙂报错 E0425\n at main.rs:9后面的话")));
+        assert_eq!(backend.dictation_reference_anchor(id), Some(anchor + 4));
+        assert_eq!(backend.state.read().unwrap().transcripts[&id].text(), "出现🙂报错后面的话");
+        backend.cancel_dictation(Some(id)).await.unwrap();
+        let before = backend.events.replay_after(0).latest_sequence;
+        backend.refresh_dictation_references(id);
+        assert_eq!(backend.events.replay_after(0).latest_sequence, before);
     }
 
     fn backend_with_original_protection(enabled: bool) -> (TestBackend, Arc<FakeHost>) {
@@ -21036,6 +21110,7 @@ mod tests {
             history_revision: Arc::clone(&backend.history_revision),
             clock: Arc::clone(&backend.clock),
             preferences: Arc::clone(&backend.preferences),
+            text_inserter: Arc::clone(&backend.deps.text_inserter),
         };
         backend.cancel_dictation(Some(session)).await.unwrap();
 

@@ -1215,6 +1215,9 @@ impl DictationEngine for PipelineDictationEngine {
                 _ => None,
             };
             let strategy_skips = strategy_skips_polish(&context, strategy_decision.as_ref());
+            let materials = crate::dictation_references::PreparedMaterials::new(
+                &transcript.text, progress.dictation_references(session_id), transcript.duration_ms,
+            );
             // Issue #1032: short transcripts skip polish (user-configured threshold).
             let skips_polish_for_short_text = context.skips_polish_for_short_text(&transcript.text);
             // Optional polish may be skipped after fallback; an explicit translation is still required.
@@ -1239,7 +1242,7 @@ impl DictationEngine for PipelineDictationEngine {
             let local_asr_used = local_fallback_used
                 || local_won_race
                 || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type);
-            let (polish_output, polish_failed, polish_ms) = if uses_polisher {
+            let (polish_output, mut polish_failed, polish_ms) = if uses_polisher {
                 publish_progress(
                     &session,
                     session_id,
@@ -1256,12 +1259,14 @@ impl DictationEngine for PipelineDictationEngine {
                     )
                     .into());
                 }
-                let polish_partials: Arc<dyn TextStreamSink> = Arc::new(PolishProgressForwarder {
-                    session_id,
-                    progress: Arc::clone(&progress),
-                });
+                // Incomplete markers must never reach an editor or capsule.
+                // Recording previews remain live; publish the validated final
+                // polish result once all markers can be restored atomically.
+                let polish_partials: Arc<dyn TextStreamSink> = if materials.is_empty() {
+                    Arc::new(PolishProgressForwarder { session_id, progress: Arc::clone(&progress) })
+                } else { Arc::new(DiscardTextStream) };
                 let polish_started = std::time::Instant::now();
-                let polish_context = strategy_overrides.as_ref().map_or_else(
+                let mut polish_context = strategy_overrides.as_ref().map_or_else(
                     || Arc::clone(&context),
                     |overrides| {
                         let mut updated = (*context).clone();
@@ -1269,14 +1274,19 @@ impl DictationEngine for PipelineDictationEngine {
                         Arc::new(updated)
                     },
                 );
+                if !materials.is_empty() {
+                    let mut updated = (*polish_context).clone();
+                    updated.polish.style_system_prompt.push_str(crate::dictation_references::MATERIAL_POLISH_INSTRUCTIONS);
+                    polish_context = Arc::new(updated);
+                }
                 let output = if let Some(error) = context.deferred_llm_error.clone() {
                     Err(error)
                 } else if long_recording {
-                    polish_long_recording(
+                    polish_recording_chunks(
                         Arc::clone(&polisher),
                         session_id,
                         polish_context,
-                        transcript.text.clone(),
+                        materials.model_chunks(),
                         &session.cancelled,
                     )
                     .await
@@ -1285,7 +1295,7 @@ impl DictationEngine for PipelineDictationEngine {
                         .polish(
                             session_id,
                             polish_context,
-                            transcript.text.clone(),
+                            materials.model_input.clone(),
                             polish_partials,
                         )
                         .await
@@ -1295,7 +1305,7 @@ impl DictationEngine for PipelineDictationEngine {
                     // Offline after local recognition: the raw transcript is the
                     // expected output. A rejected key or quota is still reported.
                     Err(error) if can_fallback_to_raw(policy, &error) => (
-                        crate::ports::PolishOutput::text(transcript.text.clone()),
+                        crate::ports::PolishOutput::text(materials.marked_text.clone()),
                         !(local_asr_used && error.retryable && !translation_active),
                     ),
                     Err(error) => {
@@ -1309,7 +1319,7 @@ impl DictationEngine for PipelineDictationEngine {
                             error
                         };
                         let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);
-                        failure.raw_text = Some(transcript.text.clone());
+                        failure.raw_text = Some(materials.display(&materials.marked_text));
                         failure.duration_ms = Some(transcript.duration_ms);
                         failure.asr_ms = asr_ms;
                         failure.polish_ms = polish_ms;
@@ -1323,11 +1333,15 @@ impl DictationEngine for PipelineDictationEngine {
                 (result.0, result.1, polish_ms)
             } else {
                 (
-                    crate::ports::PolishOutput::text(transcript.text.clone()),
+                    crate::ports::PolishOutput::text(materials.marked_text.clone()),
                     false,
                     None,
                 )
             };
+            let mut polish_output = polish_output;
+            if uses_polisher && !materials.accepts(&polish_output.text) { polish_failed = true; }
+            polish_output.text = materials.validated_output(polish_output.text);
+            polish_output.source_text = polish_output.source_text.map(|text| materials.display(&materials.validated_output(text)));
             if session.cancelled.load(Ordering::Acquire) {
                 remove_session(&sessions, session_id, &session);
                 return Err(
@@ -1343,7 +1357,7 @@ impl DictationEngine for PipelineDictationEngine {
                     session_id,
                     &progress,
                     EngineProgress::PolishDelta(PolishDelta {
-                        text: polish_output.text.clone(),
+                        text: materials.display(&polish_output.text),
                         offset: 0,
                         is_final: true,
                     }),
@@ -1964,6 +1978,17 @@ pub(crate) async fn polish_long_recording(
     raw_text: String,
     cancelled: &AtomicBool,
 ) -> Result<crate::ports::PolishOutput, BackendError> {
+    polish_recording_chunks(polisher, session_id, context,
+        crate::long_recording::text_chunks(&raw_text).into_iter().map(str::to_owned).collect(), cancelled).await
+}
+
+async fn polish_recording_chunks(
+    polisher: Arc<dyn TextPolisher>,
+    session_id: SessionId,
+    context: Arc<DictationContext>,
+    chunks: Vec<String>,
+    cancelled: &AtomicBool,
+) -> Result<crate::ports::PolishOutput, BackendError> {
     let mut context = (*context).clone();
     context.polish.llm_thinking_enabled = false;
     // Keep the selected style and every input character; reduce reasoning work,
@@ -1975,9 +2000,9 @@ pub(crate) async fn polish_long_recording(
     let mut result = crate::ports::PolishOutput::text(String::new());
     let mut sources = Vec::new();
     let mut all_have_source = true;
-    for chunk in crate::long_recording::text_chunks(&raw_text) {
+    for chunk in chunks {
         if chunk.trim().is_empty() {
-            result.text.push_str(chunk);
+            result.text.push_str(&chunk);
             sources.push(chunk.to_string());
             continue;
         }
@@ -3483,6 +3508,55 @@ mod tests {
         entered: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
         calls: Arc<AtomicUsize>,
+    }
+
+    #[tokio::test]
+    async fn references_pipeline_sends_text_to_polisher_and_preserves_copy_position_in_all_outcomes() {
+        use crate::dictation_references::{Reference, ReferenceKind, MATERIAL_POLISH_INSTRUCTIONS};
+        struct MaterialProgress { references: Vec<Reference>, progress: Arc<RecordingProgress> }
+        impl EngineProgressSink for MaterialProgress {
+            fn dictation_references(&self, _: SessionId) -> Vec<Reference> { self.references.clone() }
+            fn publish(&self, id: SessionId, event: EngineProgress) -> Result<(), BackendError> { self.progress.publish(id, event) }
+        }
+        struct MaterialPolisher { outcome: u8, calls: Arc<AtomicUsize> }
+        impl TextPolisher for MaterialPolisher {
+            fn polish(&self, _: SessionId, context: Arc<DictationContext>, raw: String, partials: Arc<dyn TextStreamSink>) -> BoxFuture<'static, Result<crate::ports::PolishOutput, BackendError>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                assert!(context.polish.style_system_prompt.ends_with(MATERIAL_POLISH_INSTRUCTIONS));
+                assert!(raw.contains("error E0425\\r\\n  main.rs:9"));
+                let outcome = self.outcome;
+                Box::pin(async move {
+                    partials.publish(TextStreamChunk { text: "[OPENLESS_MATERIAL_".into(), offset: 0 })?;
+                    match outcome {
+                        1 => Err(BackendError::new(BackendErrorCode::Provider, "offline").retryable(true)),
+                        2 => Ok(crate::ports::PolishOutput::text("model dropped material")),
+                        _ => Ok(crate::ports::PolishOutput::text(raw.split("\n\n<openless_copied_materials>").next().unwrap().replace("text", "TEXT"))),
+                    }
+                })
+            }
+            fn cancel(&self, _: SessionId) -> BoxFuture<'static, Result<(), BackendError>> { Box::pin(async { Ok(()) }) }
+        }
+        for outcome in 0..4 {
+            let mut fixture = fixture_engine(false, Ok(crate::ports::PolishOutput::text("unused")), None, None);
+            let calls = Arc::new(AtomicUsize::new(0));
+            fixture.engine.polisher = Arc::new(MaterialPolisher { outcome, calls: calls.clone() });
+            let reference = Reference { kind: ReferenceKind::ClipboardText, elapsed_ms: 1, sequence: 1,
+                path: "/owned/error.txt".into(), source: "clipboard".into(), size: 20, name: "error".into(),
+                original_url: None, inline: Some("error E0425\r\n  main.rs:9".into()), transcript_chars: Some(3), original_only: false };
+            let progress = Arc::new(MaterialProgress { references: vec![reference.clone()], progress: fixture.progress.clone() });
+            let mut context = (*raw_dictation_context()).clone();
+            if outcome != 3 { context.polish.mode = crate::types::PolishMode::Formal; context.polish.style_system_prompt = "Polish speech".into(); }
+            let id = SessionId::new();
+            fixture.engine.start(id, Arc::new(context), progress.clone()).await.unwrap();
+            let result = fixture.engine.finish(id, progress).await.unwrap();
+            assert_eq!(result.raw_text, "raw text");
+            let text = crate::dictation_references::enrich(&result.polished_text, &[reference], result.duration_ms);
+            assert!(text.starts_with("raw error E0425\r\n  main.rs:9"), "{text}");
+            assert!(text.ends_with(if outcome == 0 { " TEXT" } else { " text" }), "{text}");
+            assert_eq!(text.matches("E0425").count(), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), usize::from(outcome != 3));
+            assert!(!fixture.progress.events.lock().unwrap().iter().any(|event| matches!(event, EngineProgress::PolishDelta(delta) if delta.text.contains("OPENLESS_MATERIAL"))));
+        }
     }
 
     impl TextPolisher for GatedPolisher {

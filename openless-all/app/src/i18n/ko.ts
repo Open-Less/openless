@@ -330,7 +330,7 @@ export const ko: typeof zhCN = {
     durationMinutes: '{{value}}분',
   },
   capsule: {
-    references: '첨부 {{count}}개',
+    references: '자료',
     referenceNotice: {
       tooLarge: '항목이 너무 큼',
       captureFailed: '항목을 가져오지 못함',
@@ -1262,7 +1262,7 @@ export const ko: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: '받아쓰는 중에 첨부',
-      enabledDesc: '녹음 중 시스템 클립보드를 읽어 새로 복사한 내용을 해당 문장 옆에 추가합니다',
+      enabledDesc: '녹음 중 클립보드를 읽어 복사한 시점의 텍스트 위치에 삽입합니다. 텍스트 자료는 다듬기 모델에 전달됩니다.',
     },
     advancedPages: {
       polishStrategyTitle: '다듬기 전략',

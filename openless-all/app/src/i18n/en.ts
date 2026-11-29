@@ -347,7 +347,7 @@ export const en: typeof zhCN = {
     durationMinutes: '{{value}}m',
   },
   capsule: {
-    references: '{{count}} attached',
+    references: 'Materials',
     referenceNotice: {
       tooLarge: 'Item too large',
       captureFailed: 'Item not captured',
@@ -1340,7 +1340,7 @@ export const en: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Insert attachments while dictating',
-      enabledDesc: 'While recording, reads the system clipboard and places newly copied items next to the sentence you were saying',
+      enabledDesc: 'Reads the clipboard while recording and inserts copied items at the current stream position. Text materials are shared with the polishing model.',
     },
     advancedPages: {
       polishStrategyTitle: 'Polish strategy',

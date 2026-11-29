@@ -18,7 +18,11 @@ fn sessions() -> &'static Mutex<HashMap<SessionId, Arc<Session>>> {
     SESSIONS.get_or_init(Default::default)
 }
 fn collect(session: &Session, snapshot: crate::clipboard::Snapshot, stopped: bool) {
+    let id = sessions().lock().unwrap().iter().find_map(|(id, current)| std::ptr::eq(current.as_ref(), session).then_some(*id));
+    let backend = session.backend.upgrade();
+    let anchor = id.and_then(|id| backend.as_ref()?.dictation_reference_anchor(id));
     let mut data = session.data.lock().unwrap();
+    let previous = data.collector.references.len();
     if !authorized(session) { session.collecting.store(false, Ordering::Release); return; }
     if !stopped && !session.collecting.load(Ordering::Acquire) { return; }
     let (hash, size) = snapshot.content.as_ref().map(ClipboardContent::fingerprint).unwrap_or((0, 0));
@@ -27,13 +31,16 @@ fn collect(session: &Session, snapshot: crate::clipboard::Snapshot, stopped: boo
             if let Some(content) = snapshot.content {
                 let elapsed = data.started.elapsed().as_millis() as u64;
                 let dir = data.dir.clone();
-                data.notice = data.collector.capture(&dir, elapsed, content);
+                data.notice = data.collector.capture_at(&dir, elapsed, content, anchor);
             }
         }
         FilterResult::TooLarge => data.notice = Some("tooLarge".into()),
         _ => {}
     }
     *session.feedback.lock().unwrap() = (data.collector.references.len() as u32, data.notice.clone());
+    let changed = previous != data.collector.references.len();
+    drop(data);
+    if let (true, Some(backend), Some(id)) = (changed, backend, id) { backend.refresh_dictation_references(id); }
 }
 pub(crate) struct Lease { session: Arc<Session> }
 impl Lease {
@@ -74,10 +81,13 @@ impl Lease {
 }
 impl Drop for Lease { fn drop(&mut self) { self.session.collecting.store(false, Ordering::Release); } }
 pub(crate) fn enrich(id: SessionId, text: String, duration_ms: u64) -> String {
+    openless_core::dictation_references::enrich(&text, &references(id), duration_ms)
+}
+pub(crate) fn references(id: SessionId) -> Vec<Reference> {
     let session = sessions().lock().unwrap().get(&id).cloned();
-    let Some(session) = session else { return text; };
+    let Some(session) = session else { return Vec::new(); };
     let data = session.data.lock().unwrap();
-    place(&text, &data.collector.references, duration_ms, CUES)
+    data.collector.references.clone()
 }
 pub(crate) fn retire(id: SessionId) {
     if let Some(s) = sessions().lock().unwrap().remove(&id) { s.collecting.store(false, Ordering::Release); }

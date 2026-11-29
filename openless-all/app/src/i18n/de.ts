@@ -349,7 +349,7 @@ export const de: typeof zhCN = {
     durationMinutes: '{{value}}m',
   },
   capsule: {
-    references: '{{count}} angehängt',
+    references: 'Materialien',
     referenceNotice: {
       tooLarge: 'Anhang zu groß',
       captureFailed: 'Anhang nicht erfasst',
@@ -1308,7 +1308,7 @@ export const de: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Beim Diktieren Anhänge einfügen',
-      enabledDesc: 'Liest während der Aufnahme die Systemzwischenablage und fügt neu kopierte Inhalte neben dem jeweiligen Satz ein',
+      enabledDesc: 'Liest während der Aufnahme die Zwischenablage und fügt Kopiertes an der aktuellen Textposition ein. Textmaterial wird dem Überarbeitungsmodell bereitgestellt.',
     },
     advancedPages: {
       polishStrategyTitle: 'Überarbeitungsstrategie',

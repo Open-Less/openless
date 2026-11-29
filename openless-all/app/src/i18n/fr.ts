@@ -352,7 +352,7 @@ export const fr: typeof zhCN = {
     durationMinutes: '{{value}}min',
   },
   capsule: {
-    references: 'Pièces jointes : {{count}}',
+    references: 'Pièces jointes',
     referenceNotice: {
       tooLarge: 'Élément trop volumineux',
       captureFailed: 'Élément non capturé',
@@ -1318,7 +1318,7 @@ export const fr: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Joindre des éléments pendant la dictée',
-      enabledDesc: 'Lit le presse-papiers système pendant l’enregistrement et insère les éléments nouvellement copiés à côté de la phrase dictée',
+      enabledDesc: 'Lit le presse-papiers pendant l’enregistrement et insère les copies à la position courante du texte. Les textes copiés sont transmis au modèle de reformulation.',
     },
     advancedPages: {
       polishStrategyTitle: 'Stratégie de reformulation',

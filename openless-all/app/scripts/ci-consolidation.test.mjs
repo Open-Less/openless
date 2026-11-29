@@ -30,7 +30,7 @@ for (const [id, area] of [
 }
 assert.equal(
   ci.jobs['ui-motion'].if,
-  `(github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser' && inputs.platform != 'linux-clipboard')) && always() && !(${desktopOnly})`,
+  `(github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser' && inputs.platform != 'linux-clipboard' && inputs.platform != 'dictation-materials')) && always() && !(${desktopOnly})`,
 );
 assert.equal(
   ci.jobs['windows-checks']['runs-on'],
@@ -153,7 +153,7 @@ assert.equal(
   linux.if,
   "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:validate-linux')) || (github.event_name == 'workflow_dispatch' && inputs.platform == 'linux')",
 );
-assert.deepEqual(ci.on.workflow_dispatch.inputs.platform.options, ['all', 'macos', 'windows', 'linux', 'core-browser', 'linux-clipboard']);
+assert.deepEqual(ci.on.workflow_dispatch.inputs.platform.options, ['all', 'macos', 'windows', 'linux', 'core-browser', 'linux-clipboard', 'dictation-materials']);
 const focused = ci.jobs['core-browser-validation'];
 assert.equal(focused.uses, './.github/workflows/core-browser-validation.yml');
 assert.equal(focused.needs, undefined, 'focused validation must not depend on the full changes graph');
@@ -163,7 +163,7 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
       .replaceAll('github.event_name', JSON.stringify(event))
       .replaceAll('inputs.platform', JSON.stringify(platform))
       .replaceAll('inputs.live_acceptance', '"off"');
-    assert.equal(vm.runInNewContext(expression), event === 'workflow_dispatch' && platform === 'core-browser');
+    assert.equal(vm.runInNewContext(expression), event === 'workflow_dispatch' && ['core-browser', 'dictation-materials'].includes(platform));
   }
 }
 assert.match(ci.jobs.changes.if, /inputs\.platform != 'core-browser'/);
@@ -217,8 +217,30 @@ assert.match(linuxRegression, /cargo clippy --locked -p openless-linux-egui --al
 assert.match(linuxRegression, /xvfb-run -a cargo test --locked -p openless-linux-egui --lib references_x11_ -- --ignored --test-threads=1/);
 const focusedBrowsers = focusedWorkflow.jobs.browsers;
 assert.deepEqual(focusedBrowsers.strategy.matrix.browser, ['chromium', 'webkit']);
-const browserCommand = focusedBrowsers.steps.find((s) => s.name === 'Run only Ask and history learning specs').run;
-assert.match(browserCommand, /npm run test:ui-motion -- e2e\/ask-window\.spec\.ts e2e\/history-learning\.spec\.ts --project=/);
+const browserCommand = focusedBrowsers.steps.find((s) => s.name === 'Run Ask, history learning and dictation material specs').run;
+assert.match(browserCommand, /npm run test:ui-motion -- e2e\/ask-window\.spec\.ts e2e\/history-learning\.spec\.ts e2e\/dictation-materials\.spec\.ts --project=/);
+const materialHosts = ci.jobs['dictation-material-hosts'];
+assert.equal(materialHosts.uses, './.github/workflows/dictation-material-hosts.yml');
+assert.equal(materialHosts.needs, undefined);
+for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
+  for (const platform of ci.on.workflow_dispatch.inputs.platform.options) {
+    for (const acceptance of ['off', 'style']) {
+      const expression = materialHosts.if.replaceAll('github.event_name', JSON.stringify(event))
+        .replaceAll('inputs.platform', JSON.stringify(platform)).replaceAll('inputs.live_acceptance', JSON.stringify(acceptance));
+      assert.equal(vm.runInNewContext(expression), event === 'workflow_dispatch' && platform === 'dictation-materials' && acceptance === 'off');
+    }
+  }
+}
+assert.match(ci.jobs.changes.if, /inputs\.platform != 'dictation-materials'/);
+assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'dictation-materials'/);
+const hostJob = workflow('dictation-material-hosts.yml').jobs.hosts;
+assert.deepEqual(hostJob.strategy.matrix.os, ['macos-latest', 'windows-latest']);
+assert.equal(hostJob.strategy['fail-fast'], false);
+const hostCommands = hostJob.steps.map(step => step.run ?? '').join('\n');
+assert.match(hostCommands, /cargo test --locked --manifest-path src-tauri\/Cargo.toml --lib dictation_references::/);
+assert.match(hostCommands, /cargo test --locked -p openless-capsule --features ui,host/);
+assert.match(hostJob.steps.at(-1).if, /always\(\)/);
+assert.match(hostJob.steps.at(-1).run, /Unowned validation output/);
 for (const job of [coreTests, clipboardJob, focusedBrowsers]) {
   assert.ok(job.steps.at(-1).name.startsWith('Clean owned'));
   assert.match(job.steps.at(-1).if, /always\(\)/);

@@ -319,7 +319,7 @@ export const zhTW: typeof zhCN = {
     durationMinutes: '{{value}} 分鐘',
   },
   capsule: {
-    references: '素材 {{count}}',
+    references: '素材',
     referenceNotice: {
       tooLarge: '素材過大',
       captureFailed: '未收集素材',
@@ -1234,7 +1234,7 @@ export const zhTW: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: '聽寫時插入素材',
-      enabledDesc: '錄音時讀取系統剪貼簿，新複製的內容會放在對應句子旁',
+      enabledDesc: '錄音時讀取剪貼簿，在複製時的串流位置插入；文字素材會提供給潤色模型',
     },
     advancedPages: {
       polishStrategyTitle: '潤飾策略',

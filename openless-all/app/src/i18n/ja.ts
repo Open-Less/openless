@@ -336,7 +336,7 @@ export const ja: typeof zhCN = {
     durationMinutes: '{{value}} 分',
   },
   capsule: {
-    references: '添付 {{count}} 件',
+    references: '素材',
     referenceNotice: {
       tooLarge: '添付項目が大きすぎます',
       captureFailed: '添付項目を取得できませんでした',
@@ -1270,7 +1270,7 @@ export const ja: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: '音声入力中に添付',
-      enabledDesc: '録音中にシステムのクリップボードを読み取り、新しくコピーした内容を該当する文の横に追加します',
+      enabledDesc: '録音中にクリップボードを読み取り、コピー時点のテキスト位置に挿入します。文字素材は推敲モデルに送信されます。',
     },
     advancedPages: {
       polishStrategyTitle: '推敲ルール',

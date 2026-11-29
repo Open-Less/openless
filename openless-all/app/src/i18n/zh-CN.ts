@@ -318,7 +318,7 @@ export const zhCN = {
     durationMinutes: '{{value}} 分钟',
   },
   capsule: {
-    references: '素材 {{count}}',
+    references: '素材',
     referenceNotice: {
       tooLarge: '素材过大',
       captureFailed: '素材未收集',
@@ -1287,7 +1287,7 @@ export const zhCN = {
     },
     dictationReferences: {
       enabledLabel: '听写中插入素材',
-      enabledDesc: '录音时读取系统剪贴板，新复制的内容会放在对应句子旁',
+      enabledDesc: '录音时读取剪贴板，在复制时的流式位置插入；文字素材会提供给润色模型',
     },
     advancedPages: {
       polishStrategyTitle: '润色策略',
