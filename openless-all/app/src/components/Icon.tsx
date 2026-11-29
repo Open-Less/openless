@@ -2,6 +2,7 @@
 import type { CSSProperties } from 'react';
 import {
   Archive,
+  ArrowRight,
   ChartNoAxesColumn,
   Check,
   ChevronDown,
@@ -108,6 +109,7 @@ export const ICONS: Record<string, LucideIcon> = {
   link: Link,
   filter: ListFilter,
   archive: Archive,
+  arrowRight: ArrowRight,
   tag: Tag,
   user: UserRound,
   mail: Mail,

@@ -58,12 +58,13 @@
   --ol-vocab-select-transition:
     inline-size var(--duration-sm) var(--ease-in-out), border-radius var(--duration-sm) var(--ease-in-out);
   position: relative;
+  min-block-size: var(--ol-field-icon-size);
   inline-size: 100%;
   overflow: hidden;
 }
 
 .ol-vocab-select-slot[data-selecting] > .ol-vocab-select-mode {
-  --ol-button-radius: calc(var(--ol-field-icon-size) / 2);
+  --ol-button-radius-override: calc(var(--ol-field-icon-size) / 2);
   inline-size: var(--ol-field-icon-size);
 }
 
@@ -96,7 +97,7 @@
 }
 
 .ol-vocab-selection-footer {
-  --ol-button-radius: 999px;
+  --ol-button-radius-override: var(--ol-pill-radius);
   display: flex;
   flex: none;
   align-items: center;
@@ -112,6 +113,7 @@
 
 .ol-vocab-selection-footer button {
   min-block-size: var(--ol-field-icon-size);
+  corner-shape: round;
 }
 
 .ol-vocab-batch-remove {

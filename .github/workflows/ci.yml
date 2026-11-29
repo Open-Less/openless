@@ -1,4 +1,4 @@
-name: OpenLess motion verification
+name: OpenLess button verification
 on: workflow_dispatch
 permissions:
   contents: read
@@ -17,26 +17,25 @@ jobs:
         with:
           node-version: '22'
       - name: Install frontend dependencies
-        run: npm ci --cache "$RUNNER_TEMP/openless-reorder-npm"
-      - name: Compile frontend and check ordering math
+        run: npm ci --cache "$RUNNER_TEMP/openless-button-npm"
+      - name: Compile frontend
         run: |
           npm run build
-          npx tsx src/lib/springReorder.test.ts
       - name: Install Chromium
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-reorder-browsers
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-button-browsers
         run: npx playwright install --with-deps chromium
-      - name: Verify motion, interruption, and channel input
+      - name: Verify shared buttons and vocabulary layout
         env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-reorder-browsers
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-button-browsers
         run: |
-          npx playwright test e2e/motion.spec.ts e2e/settings-regressions.spec.ts e2e/channel-reorder.spec.ts e2e/ask-window.spec.ts e2e/settings-feedback.spec.ts e2e/openless-default.spec.ts e2e/navigation-polish.spec.ts --project=chromium --grep 'settings entrance|vocabulary popup scales|rapid return|retained page|reduced motion mid-fade|closing during entry|reduced motion keeps model gates|traditional (speech recognition|language models)|shared modal Escape|mobile drawers retain|recovered question route expands|expanded errors use the shared top popup|Sync Now keeps one spinner-only notice|coarse wheel scrolling|sidebar distinguishes hover' --reporter=list --output="$RUNNER_TEMP/openless-reorder-results"
+          npx playwright test e2e/refinements.spec.ts e2e/control-geometry-regressions.spec.ts e2e/vocabulary-layout.spec.ts --project=chromium --grep 'button material|size-scaled material|vocabulary actions stay aligned' --reporter=list --output="$RUNNER_TEMP/openless-button-results"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: channel-reorder-failure
-          path: ${{ runner.temp }}/openless-reorder-results
+          name: button-validation-failure
+          path: ${{ runner.temp }}/openless-button-results
           retention-days: 1
       - name: Clean owned validation outputs
         if: always()
-        run: rm -rf -- dist node_modules "$RUNNER_TEMP/openless-reorder-npm" "$RUNNER_TEMP/openless-reorder-browsers" "$RUNNER_TEMP/openless-reorder-results"
+        run: rm -rf -- dist node_modules "$RUNNER_TEMP/openless-button-npm" "$RUNNER_TEMP/openless-button-browsers" "$RUNNER_TEMP/openless-button-results"
