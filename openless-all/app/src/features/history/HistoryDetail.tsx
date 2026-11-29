@@ -11,6 +11,7 @@ import { getRuntimeOS } from '../../runtime/environment';
 import { isDesktop } from '../../lib/platform';
 import { useHotkeySettings } from '../../data/preferences';
 import { Button as Btn } from '../../ui/controls/Button';
+import { BackButton } from '../../ui/controls/BackButton';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
@@ -107,9 +108,7 @@ export function HistoryDetail({
     >
       {mobile && (
         <div style={{ marginBottom: 10, flexShrink: 0 }}>
-          <Btn icon="chevLeft" variant="ghost" size="sm" onClick={onBack}>
-            {t('history.backToList')}
-          </Btn>
+          <BackButton onClick={onBack} label={t('history.backToList')} showLabel />
         </div>
       )}
       <div className="ol-history-detail-header">

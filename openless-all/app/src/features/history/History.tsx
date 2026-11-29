@@ -9,6 +9,7 @@ import { historyStore, useHistoryRecords } from '../../data/history';
 import { useHotkeySettings } from '../../data/preferences';
 import { getRuntimeEnvironment, getShortcutPlatform } from '../../runtime/environment';
 import { Button as Btn } from '../../ui/controls/Button';
+import { BackButton } from '../../ui/controls/BackButton';
 import { Card } from '../../ui/layout/Card';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { useModalActive } from '../../ui/layout/AppViewport';
@@ -231,14 +232,11 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
           ) : (
             <Card padding={20} className="ol-thinscroll ol-col-8" style={{ overflow: 'auto' }}>
               {mobile && (
-                <Btn
-                  icon="chevLeft"
-                  variant="ghost"
-                  size="sm"
+                <BackButton
                   onClick={() => setMobileDetailOpen(false)}
-                >
-                  {t('history.backToList')}
-                </Btn>
+                  label={t('history.backToList')}
+                  showLabel
+                />
               )}
               {loading ? (
                 <div

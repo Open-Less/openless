@@ -15,6 +15,7 @@ import {
   type LocalAsrTestResult,
 } from '../../api/local-asr';
 import { Button as Btn } from '../../ui/controls/Button';
+import { BackButton } from '../../ui/controls/BackButton';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
@@ -945,9 +946,12 @@ export function DownloadDialog({
             <section className="ol-model-catalog-detail">
               <div className="ol-model-catalog-content">
                 {stackLayout && (
-                  <Btn variant="ghost" size="sm" className="ol-model-back" onClick={showCatalog}>
-                    ← {t('localAsr.backToCatalog')}
-                  </Btn>
+                  <BackButton
+                    className="ol-model-back"
+                    onClick={showCatalog}
+                    label={t('localAsr.backToCatalog')}
+                    showLabel
+                  />
                 )}
                 {selected ? (
                   <>

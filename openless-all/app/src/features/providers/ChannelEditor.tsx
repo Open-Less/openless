@@ -27,6 +27,7 @@ import { useOverlayMotion } from '../../lib/motion';
 import { notify } from '../../lib/notifications';
 import { channelEditorMessages } from '../../i18n/channelEditorMessages';
 import { Button as Btn } from '../../ui/controls/Button';
+import { BackButton } from '../../ui/controls/BackButton';
 import { inputStyle } from '../../ui/controls/settingsFieldStyles';
 import { ChannelEditorHostContext } from '../settings/shell/ChannelEditorHostContext';
 import { ProviderFormContext, useProviderForm } from './ProviderForm';
@@ -372,17 +373,11 @@ export function ChannelEditor({
       >
         <header className="ol-channel-dialog-header">
           {embedded ? (
-            <Btn
-              variant="tertiary"
-              size="sm"
-              iconOnly
+            <BackButton
               className="ol-settings-back"
               onClick={requestClose}
-              aria-label={t('settings.channels.backToList')}
-              title={t('settings.channels.backToList')}
-            >
-              <Icon name="chevLeft" size={19} />
-            </Btn>
+              label={t('settings.channels.backToList')}
+            />
           ) : null}
           <div className="ol-channel-dialog-heading">
             <div className="ol-channel-dialog-title">

@@ -34,6 +34,7 @@ import {
 import { ProviderLeaveContext, useProviderForm } from '../../providers/ProviderForm';
 import { TransitionViewport } from '../../../ui/layout/TransitionViewport';
 import { Button } from '../../../ui/controls/Button';
+import { BackButton } from '../../../ui/controls/BackButton';
 
 export type { SettingsSectionId } from './navigation';
 
@@ -377,19 +378,15 @@ export function SettingsModal({
                               >
                                 <div className="ol-settings-page-title-group">
                                   {(activeAdvancedPage || activeGeneralPage) && (
-                                    <button
-                                      type="button"
+                                    <BackButton
                                       className="ol-settings-back"
                                       onClick={
                                         activeAdvancedPage
                                           ? backToAdvanced
                                           : () => onGeneralPageChange('root')
                                       }
-                                      aria-label={t('modal.back')}
-                                      title={t('modal.back')}
-                                    >
-                                      <Icon name="chevLeft" size={19} />
-                                    </button>
+                                      label={t('modal.back')}
+                                    />
                                   )}
                                   <h2 className="ol-settings-page-title" tabIndex={-1}>
                                     <HeadingText>{contentTitle}</HeadingText>
