@@ -729,4 +729,29 @@ mod tests {
         let speeches = chunks.iter().map(|chunk| chunk.split("\n\n<openless_copied_materials>").next().unwrap()).collect::<String>();
         assert_eq!(speeches, prepared.marked_text);
     }
+    #[test]
+    fn references_text_files_are_visible_to_model_without_reading_original_paths() {
+        let root = std::env::temp_dir().join(format!("references-model-files-{}", uuid::Uuid::new_v4()));
+        let store = ReferenceStore::new(root.clone()).unwrap();
+        let dir = store.begin("files", 0).unwrap();
+        let path = ReferenceStore::write_bytes(&dir, 1, "log", b"compiler: missing symbol").unwrap();
+        let mut file = reference(1, 0);
+        file.path = path.clone(); file.original_only = false; file.transcript_chars = Some(1);
+        let prepared = PreparedMaterials::new("看看", vec![file.clone()], 0);
+        assert!(prepared.model_input.contains("compiler: missing symbol"));
+        assert!(!prepared.model_input.contains(&path.to_string_lossy().to_string()));
+        assert!(prepared.display(&prepared.marked_text).contains(&path.to_string_lossy().to_string()));
+        file.original_only = true;
+        let original = PreparedMaterials::new("看看", vec![file], 0);
+        assert!(!original.model_input.contains("compiler: missing symbol"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn references_postprocessing_cannot_modify_marker_or_copied_diagnostic() {
+        let mut error = reference(1, 0);
+        error.kind = ReferenceKind::ClipboardText; error.inline = Some("E0425 原始報錯".into()); error.transcript_chars = Some(1);
+        let prepared = PreparedMaterials::new("先改", vec![error.clone()], 0);
+        let mapped = map_speech(&prepared.marked_text, &[error], |text| text.replace("OPENLESS", "changed").replace("改", "後"));
+        assert_eq!(prepared.display(&mapped), "先 E0425 原始報錯後");
+    }
 }

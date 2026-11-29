@@ -17,10 +17,13 @@ fn sessions() -> &'static Mutex<HashMap<SessionId, Arc<Session>>> {
     static SESSIONS: OnceLock<Mutex<HashMap<SessionId, Arc<Session>>>> = OnceLock::new();
     SESSIONS.get_or_init(Default::default)
 }
-fn collect(session: &Session, snapshot: crate::clipboard::Snapshot, stopped: bool) {
+fn speech_anchor(session: &Session) -> Option<usize> {
+    let id = sessions().lock().unwrap().iter().find_map(|(id, current)| std::ptr::eq(current.as_ref(), session).then_some(*id))?;
+    session.backend.upgrade()?.dictation_reference_anchor(id)
+}
+fn collect(session: &Session, snapshot: crate::clipboard::Snapshot, stopped: bool, anchor: Option<usize>) {
     let id = sessions().lock().unwrap().iter().find_map(|(id, current)| std::ptr::eq(current.as_ref(), session).then_some(*id));
     let backend = session.backend.upgrade();
-    let anchor = id.and_then(|id| backend.as_ref()?.dictation_reference_anchor(id));
     let mut data = session.data.lock().unwrap();
     let previous = data.collector.references.len();
     if !authorized(session) { session.collecting.store(false, Ordering::Release); return; }
@@ -59,6 +62,7 @@ impl Lease {
             while worker.collecting.load(Ordering::Acquire) {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 if !authorized(&worker) { worker.collecting.store(false, Ordering::Release); break; }
+                let anchor = speech_anchor(&worker);
                 let snapshot = crate::clipboard::snapshot();
                 if snapshot.is_none() && !crate::clipboard::supported() {
                     let mut data = worker.data.lock().unwrap(); data.notice = Some("captureFailed".into());
@@ -66,7 +70,7 @@ impl Lease {
                     worker.collecting.store(false, Ordering::Release); break;
                 }
                 if !worker.collecting.load(Ordering::Acquire) { break; }
-                if let Some(snapshot) = snapshot { collect(&worker, snapshot, false); }
+                if let Some(snapshot) = snapshot { collect(&worker, snapshot, false, anchor); }
             }
         });
         Some(Self { session })
@@ -75,8 +79,9 @@ impl Lease {
         // Read/freeze the final native revision before recording shutdown.
         self.session.collecting.store(false, Ordering::Release);
         if !authorized(&self.session) { return; }
+        let anchor = speech_anchor(&self.session);
         let final_snapshot = crate::clipboard::snapshot();
-        if let Some(snapshot) = final_snapshot { collect(&self.session, snapshot, true); }
+        if let Some(snapshot) = final_snapshot { collect(&self.session, snapshot, true, anchor); }
     }
 }
 impl Drop for Lease { fn drop(&mut self) { self.session.collecting.store(false, Ordering::Release); } }

@@ -2746,6 +2746,9 @@ impl EngineProgressSink for BackendEngineProgress {
                     delta.text = displayed_transcript.clone();
                     delta.offset = 0;
                 }
+                self.events
+                    .publish(Some(session_id), BackendEventKind::TranscriptDelta(delta.clone()));
+                drop(state);
                 if is_partial {
                     let insertion = self
                         .text_insertions
@@ -2767,9 +2770,6 @@ impl EngineProgressSink for BackendEngineProgress {
                         insertion.push_partial(displayed_transcript);
                     }
                 }
-                self.events
-                    .publish(Some(session_id), BackendEventKind::TranscriptDelta(delta));
-                drop(state);
             }
             EngineProgress::PolishDelta(delta) => {
                 let state = self.state.read().expect("backend state lock poisoned");
