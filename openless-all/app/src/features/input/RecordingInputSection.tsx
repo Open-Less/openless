@@ -7,6 +7,8 @@ import { useTranslation } from 'react-i18next';
 import { CapsuleStylePreview } from '../../components/OpenLessCapsule';
 import { parseCapsuleStyle } from '../../lib/capsuleLayout';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { playRecordStartCue } from '../../lib/audioCue';
 import { defaultDictationHotkey } from '../../lib/hotkey';
 import { getSherpaOnnxAsrCatalog } from '../../api/local-asr';
@@ -468,7 +470,13 @@ export function RecordingInputSection({
             desc={t('settings.recording.microphoneDesc')}
           >
             <div
-              style={{ display: 'flex', flexDirection: 'column', gap: 4, width: 200, maxWidth: '100%' }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                width: microphoneAvailable ? 200 : 'min(100%, 360px)',
+                maxWidth: '100%',
+              }}
             >
               {microphoneAvailable ? (
                 <MicrophoneSelect
@@ -480,36 +488,53 @@ export function RecordingInputSection({
                   }}
                 />
               ) : (
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  style={{ minHeight: 32 }}
-                  disabled={microphoneAccess.status === 'loading' && !microphoneAccess.error}
-                  onClick={
-                    microphoneAccess.error || microphoneAccess.status === 'noDevice'
-                      ? microphoneAccess.refresh
-                      : microphoneAccess.request
+                <EmptyState
+                  size="row"
+                  kind={microphoneAccess.error ? 'failed' : 'no-access'}
+                  title={
+                    microphoneAccess.error
+                      ? toUserFacingError(microphoneAccess.error, 'generic').title
+                      : microphoneAccess.status === 'noDevice'
+                        ? t('emptyStates.noAccess.micMissingTitle')
+                        : t('emptyStates.noAccess.micDeniedTitle')
                   }
-                >
-                  {t(
-                    microphoneAccess.error || microphoneAccess.status === 'noDevice'
-                      ? 'common.retry'
-                      : microphoneAccess.status === 'loading'
-                        ? 'settings.permissions.checking'
-                        : microphoneAccess.status === 'denied' ||
-                            microphoneAccess.status === 'restricted'
-                          ? 'settings.permissions.openSystem'
-                          : 'settings.permissions.grant',
-                  )}
-                </Btn>
+                  details={microphoneAccess.error || null}
+                  primaryAction={{
+                    label:
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice'
+                        ? t('emptyStates.tryAgain')
+                        : microphoneAccess.status === 'loading'
+                          ? t('settings.permissions.checking')
+                          : microphoneAccess.status === 'denied' ||
+                              microphoneAccess.status === 'restricted'
+                            ? t('emptyStates.noAccess.openSystemSettings')
+                            : t('emptyStates.noAccess.grantPermission'),
+                    disabled: microphoneAccess.status === 'loading' && !microphoneAccess.error,
+                    loading: microphoneAccess.status === 'loading' && !microphoneAccess.error,
+                    retry: Boolean(microphoneAccess.error || microphoneAccess.status === 'noDevice'),
+                    onClick:
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice'
+                        ? microphoneAccess.refresh
+                        : microphoneAccess.request,
+                  }}
+                />
               )}
-              {(microphoneAccess.error || microphoneDevicesError) && (
-                <div style={{ fontSize: 11, color: 'var(--ol-err)', lineHeight: 1.5 }}>
-                  {t('settings.recording.microphoneLoadError', {
-                    message: microphoneAccess.error || microphoneDevicesError,
-                  })}
-                </div>
-              )}
+              {microphoneAvailable && microphoneDevicesError && (() => {
+                const friendly = toUserFacingError(microphoneDevicesError, 'generic');
+                return (
+                  <EmptyState
+                    size="row"
+                    kind="failed"
+                    title={friendly.title}
+                    details={friendly.details}
+                    primaryAction={{
+                      label: t('emptyStates.tryAgain'),
+                      onClick: () => void loadMicrophoneDevices(),
+                      retry: true,
+                    }}
+                  />
+                );
+              })()}
             </div>
           </SettingRow>
         </Card>

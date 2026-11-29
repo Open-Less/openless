@@ -68,6 +68,7 @@ export function useVocabularyWorkspace() {
     try {
       const data = await listVocab();
       if (request !== readRequest.current) return;
+      setError(null);
       setEntries(data);
       const ids = new Set(data.map((entry) => entry.id));
       setSelectedIds((current) => new Set([...current].filter((id) => ids.has(id))));
@@ -261,7 +262,7 @@ export function useVocabularyWorkspace() {
     setNewWordTemplateIds([]);
     setNewWordOpen(false);
     if (failures > 0) {
-      setError(`部分词条添加失败（${failures}）`);
+      setError(t('emptyStates.partialAddFailed', { count: failures }));
     } else {
       flashSaved();
     }
@@ -360,6 +361,8 @@ export function useVocabularyWorkspace() {
     t,
     loading,
     error,
+    refresh,
+    totalCount: entries.length,
     presets,
     filter,
     setFilter,

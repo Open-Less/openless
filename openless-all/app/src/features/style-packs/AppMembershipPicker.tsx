@@ -3,6 +3,7 @@ import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { TextField } from '../../ui/controls/TextField';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../../ui/overlays/Dialog';
 
@@ -117,7 +118,27 @@ export function AppMembershipPicker({
                   </button>
                 );
               })}
-              {!visible.length && <p className="ol-app-style-hint">{t('appStyles.noApps')}</p>}
+              {!visible.length && (
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <EmptyState
+                    size="row"
+                    kind="no-results"
+                    title={
+                      search.trim()
+                        ? t('emptyStates.noResults.appsTitle', { query: search.trim() })
+                        : t('emptyStates.firstUse.appRoutingTitle')
+                    }
+                    primaryAction={
+                      search.trim()
+                        ? {
+                            label: t('emptyStates.clearSearch'),
+                            onClick: () => setSearch(''),
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
             </div>
           </DialogBody>
           <DialogFooter>

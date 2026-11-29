@@ -10,6 +10,8 @@ import { useHotkeySettings } from '../../data/preferences';
 import { getRuntimeEnvironment, getShortcutPlatform } from '../../runtime/environment';
 import { Button as Btn } from '../../ui/controls/Button';
 import { BackButton } from '../../ui/controls/BackButton';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Card } from '../../ui/layout/Card';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { useModalActive } from '../../ui/layout/AppViewport';
@@ -210,6 +212,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
             trigger={binding ? formatComboLabel(binding) : ''}
             loading={loading}
             loadError={loadError}
+            quickNotesOnly={quickNotesOnly}
             refresh={refresh}
             styleLabel={styleLabel}
             originals={originalSelection}
@@ -249,14 +252,33 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
                   <div className="ol-skeleton" aria-hidden="true" style={{ height: 92 }} />
                   <div className="ol-skeleton" aria-hidden="true" style={{ height: 64 }} />
                 </div>
+              ) : loadError ? (
+                (() => {
+                  const friendly = toUserFacingError(loadError, 'history');
+                  return (
+                    <EmptyState
+                      size="page"
+                      kind="failed"
+                      icon="circle-alert"
+                      title={friendly.title}
+                      description={friendly.description}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void refresh(true),
+                        retry: true,
+                      }}
+                    />
+                  );
+                })()
               ) : (
-                <p
-                  style={{ padding: 40, textAlign: 'center', fontSize: 13, color: 'var(--ol-ink-4)' }}
-                >
-                  {loadError
-                    ? t('history.loadFailed', { err: loadError })
-                    : t('history.selectHint')}
-                </p>
+                <EmptyState
+                  size="page"
+                  kind="first-use"
+                  wireframe="history-detail"
+                  title={t('emptyStates.firstUse.historyDetailTitle')}
+                  description={t('emptyStates.firstUse.historyDetailDesc')}
+                />
               )}
             </Card>
           ))}

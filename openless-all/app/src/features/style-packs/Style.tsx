@@ -10,6 +10,7 @@ import { ExpandableText } from '../../components/ui/Disclosure';
 import { DismissibleCard } from '../../components/ui/DismissibleCard';
 import { getStylePackPresentation } from '../../lib/stylePackPresentation';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Card } from '../../ui/layout/Card';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Pill } from '../../ui/controls/Pill';
@@ -859,13 +860,16 @@ export function Style() {
 
                     <div style={{ display: 'grid', gap: 12 }}>
                       {draft.examples.length === 0 && (
-                        <Card padding={18} style={{ background: 'var(--ol-surface-2)' }}>
-                          <div
-                            style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}
-                          >
-                            {t('style.pack.examplesEmpty')}
-                          </div>
-                        </Card>
+                        <EmptyState
+                          size="row"
+                          kind="first-use"
+                          title={t('emptyStates.firstUse.examplesTitle')}
+                          primaryAction={{
+                            label: t('emptyStates.firstUse.examplesAdd'),
+                            icon: 'plus',
+                            onClick: appendExample,
+                          }}
+                        />
                       )}
 
                       {draft.examples.map((example, index) => (

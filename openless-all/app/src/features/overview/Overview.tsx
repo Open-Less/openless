@@ -15,6 +15,7 @@ import { HarmonyDictation } from '../dictation/HarmonyDictation';
 import { useMobileLayout } from '../../lib/useMobileLayout';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { REOPEN_ONBOARDING_EVENT } from '../../lib/desktopOnboarding';
 import { useModalActive } from '../../ui/layout/AppViewport';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
@@ -108,10 +109,23 @@ export function Overview({ onOpenHistory, onOpenSettings }: OverviewProps) {
         right={
           services.setup.providers.length > 0 ? (
             <OverviewServiceStatus services={services} onOpenSettings={onOpenSettings} />
-          ) : (
+          ) : services.loading ? (
             <div role="status" className="ol-overview-service-status">
-              {t(services.loading ? 'overview.statusLoading' : 'overview.credentialsLoadError')}
+              {t('overview.statusLoading')}
             </div>
+          ) : (
+            <EmptyState
+              size="row"
+              kind="failed"
+              title={t('emptyStates.failed.overviewServiceTitle')}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void services.refresh(),
+                retry: true,
+                loading: services.loading,
+              }}
+              style={{ width: 'auto', padding: '4px 10px', minHeight: 30 }}
+            />
           )
         }
       />
@@ -132,25 +146,41 @@ export function Overview({ onOpenHistory, onOpenSettings }: OverviewProps) {
           onPeriodChange={setPeriod}
           onMetricChange={setMetric}
           loadError={activity.error !== null && activity.data === null}
+          retrying={activity.loading}
           onRetry={() => void historyStore.refreshActivity()}
         />
         <RecentHistory
           history={history.data ?? emptyHistory}
           historyError={history.error !== null}
           loading={history.data === null && history.loading}
+          retrying={history.loading}
           onOpenHistory={onOpenHistory}
+          onOpenShortcuts={onOpenSettings ? () => onOpenSettings('shortcuts') : undefined}
           onRetry={() => void historyStore.refreshRecords()}
         />
       </section>
       {!runtime.isMobile &&
         prefs?.showOverviewActivityHeatmap !== false &&
-        (activity.data || !activity.error) && (
+        (activity.error && !activity.data ? (
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon="circle-alert"
+            title={t('emptyStates.failed.overviewHeatmapTitle')}
+            primaryAction={{
+              label: t('emptyStates.tryAgain'),
+              onClick: () => void historyStore.refreshActivity(),
+              retry: true,
+              loading: activity.loading,
+            }}
+          />
+        ) : (
           <ActivityHeatmap
             activity={activity.data ?? emptyActivity}
             pending={activity.data === null}
             mobile={mobile}
           />
-        )}
+        ))}
     </div>
   );
 }

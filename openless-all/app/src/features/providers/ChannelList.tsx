@@ -4,6 +4,8 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { HeadingText } from '../../ui/layout/HeadingText';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { useTranslation } from 'react-i18next';
 import { testLocalAsrChannel } from '../../api/local-asr';
 import {
@@ -84,6 +86,8 @@ export function ChannelList({
   const [channels, setChannels] = useState<Channel[]>([]);
   const [models, setModels] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloading, setReloading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   /** A draft card is created up front when creating (credentials must be written per channel id); the dialog edits it directly. */
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -107,9 +111,11 @@ export function ChannelList({
   }, [kind]);
 
   const refresh = useCallback(async () => {
+    setReloading(true);
     try {
       const list = await listChannels(kind);
       setChannels(list);
+      setLoadError(null);
       setLoaded(true);
       // Broadcast to the service tabs: language models / speech recognition are required config, and the
       // red/yellow status dots on the tabs must refresh after every add/remove/edit/enable toggle.
@@ -129,7 +135,10 @@ export function ChannelList({
       setModels(Object.fromEntries(entries));
     } catch (error) {
       console.error('[channels] failed to load', error);
+      setLoadError(error instanceof Error ? error.message : String(error));
       setLoaded(true);
+    } finally {
+      setReloading(false);
     }
   }, [kind]);
 
@@ -341,14 +350,40 @@ export function ChannelList({
       <span className="ol-sr-only" aria-live="polite">
         {orderNotice}
       </span>
-      {loaded && channels.length === 0 && (
-        <div style={emptyStyle}>
-          <Icon
-            name={kind === 'llm' ? 'sparkle' : 'mic'}
-            size={24}
-            style={{ color: 'var(--ol-blue)', marginBottom: 10 }}
+      {loaded && loadError && channels.length === 0 && (() => {
+        const friendly = toUserFacingError(loadError, 'channels');
+        return (
+          <div style={{ paddingTop: 12 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon="circle-alert"
+              title={friendly.title}
+              details={friendly.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading: reloading,
+              }}
+            />
+          </div>
+        );
+      })()}
+      {loaded && !loadError && channels.length === 0 && (
+        <div style={{ paddingTop: 12 }}>
+          <EmptyState
+            size="card"
+            kind="first-use"
+            icon={kind === 'llm' ? 'sparkles' : 'mic'}
+            title={t('emptyStates.firstUse.channelsTitle')}
+            primaryAction={{
+              label: t('emptyStates.firstUse.channelsAdd'),
+              icon: 'plus',
+              disabled: creatingBusy || presets.length === 0,
+              onClick: () => void startCreate(),
+            }}
           />
-          <div>{t('settings.channels.empty')}</div>
         </div>
       )}
 
@@ -705,16 +740,6 @@ export function ProvidersSection({
     </>
   );
 }
-
-const emptyStyle: CSSProperties = {
-  padding: '28px 20px',
-  textAlign: 'center',
-  fontSize: 13,
-  color: 'var(--ol-ink-3)',
-  lineHeight: 1.7,
-  borderTop: '1px solid var(--ol-line)',
-  borderBottom: '1px solid var(--ol-line)',
-};
 
 const ghostBtn: CSSProperties = {
   height: 32,

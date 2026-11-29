@@ -8,6 +8,7 @@ import {
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { useHotkeySettings } from '../../data/preferences';
 import { Card } from '../../ui/layout/Card';
+import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { ExperimentalSectionTitle } from '../../ui/layout/ExperimentalSectionTitle';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
 import { Button } from '../../ui/controls/Button';
@@ -35,7 +36,7 @@ export function ExpressionLearningSection() {
       readGeneration.current++;
     };
   }, []);
-  if (!prefs) return null;
+  if (!prefs) return <PageSkeleton rows={2} />;
   return (
     <Card>
       <ExperimentalSectionTitle badge={t('common.experimental')}>

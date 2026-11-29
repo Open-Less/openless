@@ -1,4 +1,6 @@
 import { TextField } from '../../ui/controls/TextField';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 // Remote input: on the LAN, a phone/tablet browser opens a recording page and streams voice
 // back to the PC in real time, reusing the existing "record -> ASR -> polish -> insert at
 // cursor" pipeline. This is already a second-level page, so the controls stay expanded:
@@ -19,6 +21,7 @@ import { regenerateRemotePin } from '../../api/input';
 import { useRemoteInputStatus } from './useRemoteInputStatus';
 import { getRemoteInputViewState } from './remoteInputViewState';
 import { Button } from '../../ui/controls/Button';
+import { PageSkeleton } from '../../components/ui/PageSkeleton';
 
 export function RemoteInputSection() {
   const { t, i18n } = useTranslation();
@@ -32,7 +35,7 @@ export function RemoteInputSection() {
   // not restart the backend service repeatedly on intermediate port values.
   const [portDraft, setPortDraft] = useState<string | null>(null);
 
-  if (!prefs) return null;
+  if (!prefs) return <PageSkeleton rows={3} />;
   const enabled = prefs.remoteInputEnabled;
   const mode = prefs.remoteInputDefaultMode ?? 'toggle';
   const viewState = getRemoteInputViewState(enabled, status, startError);
@@ -137,7 +140,7 @@ export function RemoteInputSection() {
                   </Button>
                 </>
               ) : (
-                <p role="alert" style={{ color: 'var(--ol-red)', margin: 0 }}>
+                <p role="alert" style={{ color: 'var(--ol-err)', margin: 0 }}>
                   {t('settings.remoteInput.certFingerprintUnavailable')}
                 </p>
               )}
@@ -258,13 +261,26 @@ export function RemoteInputSection() {
         </div>
       )}
 
-      {enabled && startError != null && (
-        <div style={{ fontSize: 12, color: 'var(--ol-red, #ef4444)', marginTop: 8 }}>
-          {startError.reason === 'port-in-use'
-            ? t('settings.remoteInput.portInUse', { port: startError.port })
-            : t('settings.remoteInput.startError', { reason: startError.reason })}
-        </div>
-      )}
+      {enabled && startError != null && (() => {
+        const isPortInUse = startError.reason === 'port-in-use';
+        const friendly = isPortInUse
+          ? {
+              title: t('emptyStates.failed.remoteInputPortTitle'),
+              details: t('settings.remoteInput.portInUse', { port: startError.port }),
+            }
+          : toUserFacingError(startError.reason, 'remoteInput');
+        return (
+          <div style={{ marginTop: 10 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon="circle-alert"
+              title={friendly.title}
+              details={friendly.details}
+            />
+          </div>
+        );
+      })()}
 
       <div
         style={{

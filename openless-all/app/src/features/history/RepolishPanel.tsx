@@ -8,6 +8,8 @@ import { AssistantMarkdown } from '../../components/chat/markdown';
 import { Hint } from '../../components/Tooltip';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Pill } from '../../ui/controls/Pill';
 import {
   defaultPackId,
@@ -183,9 +185,12 @@ export function RepolishPanel({
         }}
       >
         {!canRun && (
-          <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginBottom: 10 }}>
-            {t('quickNote.repolishNeedsTranscript', 'Re-transcribe the audio before repolishing.')}
-          </div>
+          <EmptyState
+            size="row"
+            kind="first-use"
+            title={t('emptyStates.firstUse.repolishNoTranscriptTitle')}
+            style={{ marginBottom: 6 }}
+          />
         )}
         <Btn
           icon="refresh"
@@ -198,13 +203,20 @@ export function RepolishPanel({
         </Btn>
         <span style={{ width: 1, height: 18, background: 'var(--ol-line)' }} />
         {packsError ? (
-          <span style={{ fontSize: 11, color: 'var(--ol-red, #ef4444)' }}>
-            {t('history.repolish.packsLoadFailed', { err: packsError })}
-          </span>
+          <EmptyState
+            size="row"
+            kind="failed"
+            title={t('emptyStates.failed.genericTitle')}
+            details={packsError}
+            style={{ flex: '1 1 220px' }}
+          />
         ) : packs && packs.length === 0 ? (
-          <span style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
-            {t('history.repolish.noPacks')}
-          </span>
+          <EmptyState
+            size="row"
+            kind="first-use"
+            title={t('emptyStates.firstUse.repolishNoPacksTitle')}
+            style={{ flex: '1 1 200px' }}
+          />
         ) : (
           <>
             {/* Use the official SelectLite consistently; no more mixing in a native <select>. */}
@@ -231,21 +243,19 @@ export function RepolishPanel({
         )}
       </div>
 
-      {error && (
-        <div
-          style={{
-            marginTop: 10,
-            padding: '8px 10px',
-            borderRadius: 'var(--ol-control-radius)',
-            background: 'rgba(239,68,68,0.08)',
-            color: 'var(--ol-red, #ef4444)',
-            fontSize: 11.5,
-            lineHeight: 1.45,
-          }}
-        >
-          {error}
-        </div>
-      )}
+      {error && (() => {
+        const friendly = toUserFacingError(error, 'generic');
+        return (
+          <div style={{ marginTop: 10 }}>
+            <EmptyState
+              size="row"
+              kind="failed"
+              title={friendly.title}
+              details={friendly.details}
+            />
+          </div>
+        );
+      })()}
 
       {results.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1fr 1fr', gap: 12 }}>

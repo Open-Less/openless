@@ -16,7 +16,8 @@ import {
   isMarketplaceInstallErrorForPack,
 } from '../../lib/marketplaceInstall';
 import { Button as Btn } from '../../ui/controls/Button';
-import { Card } from '../../ui/layout/Card';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Pill } from '../../ui/controls/Pill';
 import { useMarketplaceWorkspace } from './useMarketplaceWorkspace';
@@ -41,6 +42,7 @@ export function Marketplace() {
     closeDetail,
     detail,
     detailLoading,
+    detailError,
     installingPackId,
     downloadingPackId,
     installError,
@@ -181,25 +183,26 @@ export function Marketplace() {
         />
       </div>
 
-      {loadError && (
-        <Card padding={16} style={{ marginBottom: 12, borderColor: 'var(--ol-err)' }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-            }}
-          >
-            <div style={{ fontSize: 12, color: 'var(--ol-err)', flex: 1, wordBreak: 'break-word' }}>
-              {t('marketplace.loadFailed', { err: loadError })}
-            </div>
-            <Btn variant="blue" size="sm" onClick={() => void refresh()}>
-              {t('common.retry') ?? '重试'}
-            </Btn>
+      {loadError && visibleItems.length > 0 && (() => {
+        const friendly = toUserFacingError(loadError, 'marketplace');
+        return (
+          <div style={{ marginBottom: 12 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+              title={friendly.title}
+              details={friendly.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading,
+              }}
+            />
           </div>
-        </Card>
-      )}
+        );
+      })()}
 
       {/* Card list / my packs */}
       <div style={{ flex: 1, overflow: 'auto' }} className="ol-thinscroll ol-scroll-fade">
@@ -221,17 +224,67 @@ export function Marketplace() {
               />
             ))}
           </div>
+        ) : loadError && visibleItems.length === 0 ? (
+          (() => {
+            const friendly = toUserFacingError(loadError, 'marketplace');
+            return (
+              <EmptyState
+                size="page"
+                kind="failed"
+                icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                title={friendly.title}
+                description={friendly.description}
+                details={friendly.details}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  onClick: () => void refresh(),
+                  retry: true,
+                  loading,
+                }}
+              />
+            );
+          })()
         ) : visibleItems.length === 0 ? (
-          <Card padding={28} style={{ textAlign: 'center' }}>
-            <div style={{ fontSize: 13, color: 'var(--ol-ink-3)', marginBottom: 6 }}>
-              {sort === 'liked' && t('marketplace.likedEmpty')}
-              {(sort === 'popular' || sort === 'new') && t('marketplace.empty')}
-            </div>
-            <div style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
-              {sort === 'liked' && t('marketplace.likedEmptyHint')}
-              {(sort === 'popular' || sort === 'new') && t('marketplace.emptyHint')}
-            </div>
-          </Card>
+          query.trim() ? (
+            <EmptyState
+              size="page"
+              kind="no-results"
+              wireframe="no-results"
+              title={t('emptyStates.noResults.marketplaceTitle', { query: query.trim() })}
+              description={t('emptyStates.noResults.marketplaceDesc')}
+              primaryAction={{
+                label: t('emptyStates.clearSearch'),
+                onClick: () => setQuery(''),
+              }}
+            />
+          ) : sort === 'liked' ? (
+            <EmptyState
+              size="page"
+              kind="first-use"
+              icon="heart"
+              title={t('emptyStates.firstUse.marketplaceLikedTitle')}
+              description={t('emptyStates.firstUse.marketplaceLikedDesc')}
+              primaryAction={{
+                label: t('emptyStates.firstUse.marketplaceBrowsePopular'),
+                onClick: () => setSort('popular'),
+              }}
+            />
+          ) : (
+            <EmptyState
+              size="page"
+              kind="first-use"
+              icon="sparkles"
+              title={t('emptyStates.firstUse.marketplaceCatalogTitle')}
+              description={t('emptyStates.firstUse.marketplaceCatalogDesc')}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading,
+                variant: 'secondary',
+              }}
+            />
+          )
         ) : (
           <div
             className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
@@ -402,7 +455,7 @@ export function Marketplace() {
         render={() =>
           selectedId && (
             <>
-              {detailLoading || !detail ? (
+              {detailLoading ? (
                 <div
                   style={{
                     padding: 32,
@@ -417,6 +470,25 @@ export function Marketplace() {
                   <ThinkingDots size={18} />
                   {t('common.loading')}
                 </div>
+              ) : !detail ? (
+                (() => {
+                  const friendly = toUserFacingError(detailError, 'marketplace');
+                  return (
+                    <EmptyState
+                      size="page"
+                      kind="failed"
+                      icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                      title={friendly.title}
+                      description={friendly.description}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void openDetail(selectedId),
+                        retry: true,
+                      }}
+                    />
+                  );
+                })()
               ) : (
                 <>
                   <div
@@ -604,16 +676,16 @@ export function Marketplace() {
               </div>
               <div className="ol-marketplace-upload-list ol-noscrollbar">
                 {localPacks.length === 0 ? (
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--ol-ink-4)',
-                      textAlign: 'center',
-                      padding: 20,
+                  <EmptyState
+                    size="card"
+                    kind="first-use"
+                    icon="folder-plus"
+                    title={t('emptyStates.firstUse.uploadNoLocalTitle')}
+                    primaryAction={{
+                      label: t('emptyStates.firstUse.openStylePacks'),
+                      onClick: () => setShowUpload(false),
                     }}
-                  >
-                    {t('marketplace.uploadNoLocal')}
-                  </div>
+                  />
                 ) : (
                   localPacks.map((p) => {
                     const recommended =
@@ -797,45 +869,76 @@ export function Marketplace() {
                   );
                 }
                 if (myPacksError && !hasLoadedAny) {
+                  const friendly = toUserFacingError(myPacksError, 'marketplace');
                   return (
-                    <div style={{ padding: '24px 12px', textAlign: 'center' }}>
-                      <div
-                        style={{ fontSize: 13, color: 'var(--ol-red, #ef4444)', marginBottom: 8 }}
-                      >
-                        {t('marketplace.myPacks.loadErrorTitle')}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 11.5,
-                          color: 'var(--ol-ink-4)',
-                          marginBottom: 12,
-                          wordBreak: 'break-word',
-                        }}
-                      >
-                        {myPacksError}
-                      </div>
-                      <Btn variant="blue" size="sm" onClick={() => void refreshMyPacks()}>
-                        {t('marketplace.myPacks.loadErrorRetry')}
-                      </Btn>
-                    </div>
+                    <EmptyState
+                      size="page"
+                      kind="failed"
+                      icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                      title={friendly.title}
+                      description={friendly.description}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void refreshMyPacks(),
+                        retry: true,
+                        loading: myPacksLoading,
+                      }}
+                    />
                   );
                 }
                 if (visibleMyPacks.length === 0) {
+                  if (!marketplaceSignedIn) {
+                    return (
+                      <EmptyState
+                        size="page"
+                        kind="no-access"
+                        wireframe="locked-packs"
+                        title={t('emptyStates.noAccess.myPacksTitle')}
+                        description={t('emptyStates.noAccess.myPacksDesc')}
+                        primaryAction={{
+                          label: t('emptyStates.noAccess.signInGithub'),
+                          onClick: () => setShowLogin(true),
+                        }}
+                        secondaryAction={{
+                          label: t('emptyStates.noAccess.backToMarketplace'),
+                          onClick: () => setShowMyPacks(false),
+                        }}
+                      />
+                    );
+                  }
+                  if (myPacks.length === 0) {
+                    return (
+                      <EmptyState
+                        size="page"
+                        kind="first-use"
+                        icon="cloud-upload"
+                        title={t('emptyStates.firstUse.myPacksTitle')}
+                        description={t('emptyStates.firstUse.myPacksDesc')}
+                        primaryAction={{
+                          label: t('emptyStates.firstUse.myPacksUpload'),
+                          onClick: () => {
+                            setShowMyPacks(false);
+                            void openUploadPicker();
+                          },
+                        }}
+                      />
+                    );
+                  }
                   return (
-                    <div style={{ padding: '32px 12px', textAlign: 'center' }}>
-                      <div style={{ fontSize: 13, color: 'var(--ol-ink-3)', marginBottom: 6 }}>
-                        {marketplaceSignedIn
-                          ? myPacks.length === 0
-                            ? t('marketplace.myPacks.emptyTitle')
-                            : t('marketplace.myPacks.noMatch')
-                          : t('marketplace.myPacks.notLoggedIn')}
-                      </div>
-                      {marketplaceSignedIn && myPacks.length === 0 && (
-                        <div style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
-                          {t('marketplace.myPacks.emptyHint')}
-                        </div>
-                      )}
-                    </div>
+                    <EmptyState
+                      size="page"
+                      kind="no-results"
+                      wireframe="no-results"
+                      title={t('emptyStates.noResults.marketplaceTitle', {
+                        query: myPacksQuery.trim(),
+                      })}
+                      description={t('emptyStates.noResults.marketplaceDesc')}
+                      primaryAction={{
+                        label: t('emptyStates.clearSearch'),
+                        onClick: () => setMyPacksQuery(''),
+                      }}
+                    />
                   );
                 }
                 return null;

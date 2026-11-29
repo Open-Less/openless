@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Modal } from '../../components/ui/Modal';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import {
   siwcAction,
   siwcStatus,
@@ -185,6 +186,28 @@ export function SiwcChannelFields({
           onChange={(id) => void action('select', id)}
           ariaLabel={t('siwc.account')}
           disabled={busy || authorizing}
+        />
+      )}
+      {!authorizing && (!status.account || status.state === 'reauthorization_required') && (
+        <EmptyState
+          size="card"
+          kind="no-access"
+          icon="lock"
+          iconTone="neutral"
+          title={t(
+            status.state === 'reauthorization_required'
+              ? 'emptyStates.noAccess.siwcReauthTitle'
+              : 'emptyStates.noAccess.siwcRequiredTitle',
+          )}
+          primaryAction={{
+            label: t(
+              status.state === 'reauthorization_required'
+                ? 'emptyStates.noAccess.siwcReauth'
+                : 'emptyStates.noAccess.siwcConnect',
+            ),
+            disabled: busy,
+            onClick: () => void action('sign_in'),
+          }}
         />
       )}
       <div role="status">

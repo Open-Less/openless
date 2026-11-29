@@ -7,7 +7,7 @@ import {
   type ActivityPeriod,
 } from '../../lib/activityMetrics';
 import { formatLocaleDate, formatLocaleNumber } from '../../lib/localeFormat';
-import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
@@ -25,6 +25,7 @@ export function PeriodMetricsCard({
   onPeriodChange,
   onMetricChange,
   loadError,
+  retrying = false,
   onRetry,
 }: {
   series: ReturnType<typeof buildPeriodSeries>;
@@ -33,6 +34,7 @@ export function PeriodMetricsCard({
   onPeriodChange: (next: ActivityPeriod) => void;
   onMetricChange: (next: ActivityMetric) => void;
   loadError: boolean;
+  retrying?: boolean;
   onRetry: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -83,19 +85,23 @@ export function PeriodMetricsCard({
             minHeight: 0,
             flex: 1,
             display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
             alignItems: 'center',
             justifyContent: 'center',
-            textAlign: 'center',
-            fontSize: 12,
-            color: 'var(--ol-ink-4)',
           }}
         >
-          {t('overview.activityLoadError')}
-          <Button size="sm" onClick={onRetry}>
-            {t('overview.historyRetry')}
-          </Button>
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon="circle-alert"
+            title={t('emptyStates.failed.overviewPeriodTitle')}
+            primaryAction={{
+              label: t('emptyStates.tryAgain'),
+              onClick: onRetry,
+              retry: true,
+              loading: retrying,
+            }}
+            style={{ border: 'none', background: 'transparent', padding: '8px 4px' }}
+          />
         </div>
       ) : (
         <>

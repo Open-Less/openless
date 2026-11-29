@@ -1,8 +1,10 @@
+import { useTranslation } from 'react-i18next';
 import type { buildUsageDashboard, UsageStageKind } from './model';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { useUsageLabels } from './labels';
 import { Icon } from '../../components/Icon';
 import { Pill, type PillTone } from '../../ui/controls/Pill';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Card } from '../../ui/layout/Card';
 import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 import { formatUsageNumber } from '../../lib/serviceUsageMetrics';
@@ -135,7 +137,20 @@ function repeatsModelName(label: string, model: string | null) {
   return name === prefix || (prefix.startsWith('deepseek') && name.startsWith(prefix + '-'));
 }
 
-export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
+export function UsageServices({
+  dashboard,
+  onRetryLedger,
+  onRetryHistory,
+  retryingLedger = false,
+  retryingHistory = false,
+}: {
+  dashboard: Dashboard;
+  onRetryLedger?: () => void;
+  onRetryHistory?: () => void;
+  retryingLedger?: boolean;
+  retryingHistory?: boolean;
+}) {
+  const { t } = useTranslation();
   const { text, protocolName, serviceName } = useUsageLabels();
   const {
     cacheGroups,
@@ -165,13 +180,32 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
             tabIndex={0}
           >
             {ledgerUnavailable ? (
-              <div className="ol-usage-empty">
-                {text('本地账本暂不可用。', 'The local ledger is unavailable.')}
-              </div>
+              <EmptyState
+                size="card"
+                kind="failed"
+                icon="circle-alert"
+                title={t('emptyStates.failed.usageTitle')}
+                primaryAction={
+                  onRetryLedger
+                    ? {
+                        label: t('emptyStates.tryAgain'),
+                        onClick: onRetryLedger,
+                        retry: true,
+                        loading: retryingLedger,
+                      }
+                    : undefined
+                }
+                style={{ border: 'none', background: 'transparent' }}
+              />
             ) : cacheGroups.length === 0 ? (
-              <div className="ol-usage-empty">
-                {text('尚无模型缓存报告。', 'No model cache reports yet.')}
-              </div>
+              <EmptyState
+                size="card"
+                kind="first-use"
+                icon="chart-bar"
+                iconTone="neutral"
+                title={t('emptyStates.firstUse.usageCacheTitle')}
+                style={{ border: 'none', background: 'transparent' }}
+              />
             ) : (
               cacheGroups.map((group) => {
                 const metaParts = [...new Set([serviceName(group.service), group.channel])]
@@ -250,13 +284,32 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
             tabIndex={0}
           >
             {historyUnavailable ? (
-              <div className="ol-usage-empty">
-                {text('历史记录暂不可用。', 'Retained history is unavailable.')}
-              </div>
+              <EmptyState
+                size="card"
+                kind="failed"
+                icon="circle-alert"
+                title={t('emptyStates.failed.usageHistoryTitle')}
+                primaryAction={
+                  onRetryHistory
+                    ? {
+                        label: t('emptyStates.tryAgain'),
+                        onClick: onRetryHistory,
+                        retry: true,
+                        loading: retryingHistory,
+                      }
+                    : undefined
+                }
+                style={{ border: 'none', background: 'transparent' }}
+              />
             ) : serviceItems.length === 0 ? (
-              <div className="ol-usage-empty">
-                {text('没有可归属服务的记录。', 'No attributable records.')}
-              </div>
+              <EmptyState
+                size="card"
+                kind="first-use"
+                icon="layers"
+                iconTone="neutral"
+                title={t('emptyStates.firstUse.usageServicesTitle')}
+                style={{ border: 'none', background: 'transparent' }}
+              />
             ) : (
               serviceItems.map((item) => {
                 const barPct = Math.max(4, item.share * 100);
@@ -305,16 +358,40 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
   );
 }
 
-export function UsagePurpose({ dashboard }: { dashboard: Dashboard }) {
+export function UsagePurpose({
+  dashboard,
+  onRetryLedger,
+  retryingLedger = false,
+}: {
+  dashboard: Dashboard;
+  onRetryLedger?: () => void;
+  retryingLedger?: boolean;
+}) {
+  const { t } = useTranslation();
   const { text, purposeName } = useUsageLabels();
   const { cachePercent, modelPurposes, ledgerUnavailable } = dashboard;
 
   return (
     <section aria-label={text('已报告的模型用量', 'Reported model usage')}>
       {ledgerUnavailable && (
-        <p className="ol-usage-empty">
-          {text('本地账本暂不可用。', 'The local ledger is unavailable.')}
-        </p>
+        <div style={{ marginBottom: 12 }}>
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon="circle-alert"
+            title={t('emptyStates.failed.usageTitle')}
+            primaryAction={
+              onRetryLedger
+                ? {
+                    label: t('emptyStates.tryAgain'),
+                    onClick: onRetryLedger,
+                    retry: true,
+                    loading: retryingLedger,
+                  }
+                : undefined
+            }
+          />
+        </div>
       )}
       <div className="ol-grid-12 ol-grid-stats ol-usage-metrics ol-usage-model-purposes">
         {modelPurposes.map(({ purpose, totalRecords, input, output, reads, writes, hitRate }) => (

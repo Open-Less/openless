@@ -37,7 +37,7 @@ export function HarmonyDictation({ onComplete }: { onComplete: () => void }) {
         />
       )}
       {state.error && (
-        <div role="alert" style={{ color: 'var(--ol-danger)', fontSize: 13, marginTop: 10 }}>
+        <div role="alert" style={{ color: 'var(--ol-err)', fontSize: 13, marginTop: 10 }}>
           {state.error}
         </div>
       )}

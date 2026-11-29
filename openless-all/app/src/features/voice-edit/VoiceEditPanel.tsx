@@ -15,6 +15,7 @@ import {
 import { ToolWindowHeader } from '../../components/ui/ToolWindowHeader';
 import { useModalActive } from '../../ui/layout/AppViewport';
 import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import './voice-edit-panel.css';
 
 const isTerminal = (phase: VoiceEditSnapshot['phase']) =>
@@ -165,18 +166,23 @@ export function VoiceEditPanel({
       <section className={`ol-voice-edit-content${embedded ? ' is-embedded' : ''}`}>
         {!snapshot || isTerminal(snapshot.phase) ? (
           <div className="ol-voice-edit-empty">
-            <p>{t(embedded ? 'voiceEdit.androidTargetHint' : 'voiceEdit.targetHint')}</p>
-            {!embedded && (
-              <Button
-                variant="primary"
-                className="ol-tool-button"
-                disabled={busy || closing}
-                onClick={() => void run(() => startVoiceEditSession())}
-              >
-                <Mic size={18} />
-                {t('voiceEdit.startDraft')}
-              </Button>
-            )}
+            <EmptyState
+              size="page"
+              kind="first-use"
+              wireframe="voice-edit"
+              title={t('emptyStates.firstUse.voiceEditTitle')}
+              description={t(embedded ? 'voiceEdit.androidTargetHint' : 'emptyStates.firstUse.voiceEditDesc')}
+              primaryAction={
+                !embedded
+                  ? {
+                      label: t('emptyStates.firstUse.voiceEditStart'),
+                      icon: 'mic',
+                      disabled: busy || closing,
+                      onClick: () => void run(() => startVoiceEditSession()),
+                    }
+                  : undefined
+              }
+            />
           </div>
         ) : (
           <>

@@ -9,6 +9,7 @@ import {
 } from '../../api/history';
 import type { DialogActions } from '../../api/interaction';
 import { DialogAction } from '../../ui/overlays/Dialog';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { VocabCorrectionRow } from '../vocabulary-learning/VocabSuggestionCard';
 
@@ -255,8 +256,15 @@ function HistoryLearningEditor({
           <div role="status">
             {result.expressionRecorded && <div>{t('historyLearning.expressionRecorded')}</div>}
             {wordSaved && <div>{t('historyLearning.vocabularySaved')}</div>}
-            {!wordSaved && !result.expressionRecorded && !result.candidates.length &&
-              t('historyLearning.noLearning')}
+            {!wordSaved && !result.expressionRecorded && !result.candidates.length && (
+              <EmptyState
+                size="card"
+                kind="all-done"
+                icon="circle-check"
+                iconTone="neutral"
+                title={t('emptyStates.allDone.historyLearningTitle')}
+              />
+            )}
           </div>
           {result.candidates.filter((candidate) => !dismissed.includes(candidate.id)).map((candidate) => (
             <VocabCorrectionRow

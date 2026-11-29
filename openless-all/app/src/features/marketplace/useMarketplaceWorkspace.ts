@@ -58,6 +58,7 @@ export function useMarketplaceWorkspace() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MarketplaceDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const setActionMsg = useCallback(
     (message: { kind: 'ok' | 'err'; text: string }) => {
       notify({
@@ -288,6 +289,7 @@ export function useMarketplaceWorkspace() {
   const openDetail = async (id: string) => {
     const seq = ++detailSeqRef.current;
     setSelectedId(id);
+    setDetailError(null);
     setInstallError((previous) => (previous?.packId === id ? previous : null));
     // Differential cache hit: the list already carries version+updatedAt; match the local detail by the triple.
     // Hit = render directly, skip the network; miss = go through fetchMarketplaceDetail.
@@ -300,6 +302,7 @@ export function useMarketplaceWorkspace() {
       if (seq === detailSeqRef.current) {
         setDetail(cached);
         setDetailLoading(false);
+        setDetailError(null);
       }
       return;
     }
@@ -313,12 +316,15 @@ export function useMarketplaceWorkspace() {
       // Validate then write back: writeMarketplaceDetailCache checks ID / size.
       writeMarketplaceDetailCache(d);
       setDetail(d);
+      setDetailError(null);
     } catch (error) {
       if (seq !== detailSeqRef.current) return;
       console.error('[marketplace] detail failed', error);
+      const errText = errorMessage(error);
+      setDetailError(errText);
       setActionMsg({
         kind: 'err',
-        text: t('marketplace.errors.detail', { err: errorMessage(error) }),
+        text: t('marketplace.errors.detail', { err: errText }),
       });
       // A list row is enough to keep the heart on screen. Closing the dialog made it vanish.
       if (!listItem) setSelectedId(null);
@@ -332,6 +338,7 @@ export function useMarketplaceWorkspace() {
   const closeDetail = () => {
     detailSeqRef.current++;
     setSelectedId(null);
+    setDetailError(null);
     setInstallError(null);
     cachedEntry.current = false;
     void refresh();
@@ -636,6 +643,7 @@ export function useMarketplaceWorkspace() {
     closeDetail,
     detail,
     detailLoading,
+    detailError,
     installingPackId,
     downloadingPackId,
     installError,

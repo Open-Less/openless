@@ -22,6 +22,7 @@ import { listenHistoryChanges } from '../../runtime/domain-events';
 import { getShortcutPlatform } from '../../runtime/environment';
 import { listenMainWindowFocus } from '../../runtime/windows/mainWindowFocus';
 import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Select } from '../../ui/controls/Select';
 import { TextField } from '../../ui/controls/TextField';
 import { Card } from '../../ui/layout/Card';
@@ -353,9 +354,24 @@ export function AppStyleRouting() {
               );
             })}
             {!apps.length && (
-              <p className="ol-app-style-hint">
-                {t(appSearch.trim() ? 'appStyles.noApps' : 'appStyles.empty')}
-              </p>
+              appSearch.trim() ? (
+                <EmptyState
+                  size="row"
+                  kind="no-results"
+                  title={t('emptyStates.noResults.appsTitle', { query: appSearch.trim() })}
+                  primaryAction={{
+                    label: t('emptyStates.clearSearch'),
+                    onClick: () => setAppSearch(''),
+                  }}
+                />
+              ) : (
+                <EmptyState
+                  size="card"
+                  kind="first-use"
+                  icon="app-window"
+                  title={t('emptyStates.firstUse.appRoutingTitle')}
+                />
+              )
             )}
           </div>
         </Card>

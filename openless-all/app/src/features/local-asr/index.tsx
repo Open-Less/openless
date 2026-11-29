@@ -1,5 +1,7 @@
 import { selectDirectory } from '../../api/files';
 import { HeadingText } from '../../ui/layout/HeadingText';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 // LocalAsr.tsx — local ASR model management page.
 //
@@ -74,7 +76,6 @@ import {
 } from '../../api/local-asr';
 import { restartApp } from '../../api/permissions';
 import { getCredentials, listenCredentialStatusChanges } from '../../api/providers';
-import { Icon } from '../../components/Icon';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { listenModelProgress } from '../../data/model-progress';
 import { useHotkeySettings } from '../../data/preferences';
@@ -1924,30 +1925,36 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                 </div>
               </div>
             </>
-          ) : (
-            <div className="ol-model-empty" aria-busy={modelLoadPending}>
-              <span className="ol-model-empty-icon">
-                <Icon name="download" size={25} />
-              </span>
-              <h3><HeadingText>{modelLoadPending ? t('common.loading') : t('localAsr.libraryEmptyTitle')}</HeadingText></h3>
-              <p className="ol-model-muted">{t('localAsr.libraryEmptyDesc')}</p>
-              <div className="ol-model-actions">
-                <Btn
-                  variant="blue"
-                  disabled={downloadDisabled}
-                  onClick={() => setDownloadDialog(true)}
-                >
-                  {t('localAsr.downloadNewModel')}
-                </Btn>
-                <Btn
-                  variant="ghost"
-                  disabled={catalogRefreshing}
-                  onClick={() => void reloadModels()}
-                >
-                  {t('localAsr.reloadCatalog')}
-                </Btn>
-              </div>
+          ) : modelLoadPending ? (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '16px 0' }}
+            >
+              <div className="ol-skeleton" aria-hidden="true" style={{ height: 56, borderRadius: 'var(--ol-r-md)' }} />
+              <div className="ol-skeleton" aria-hidden="true" style={{ height: 56, borderRadius: 'var(--ol-r-md)' }} />
             </div>
+          ) : (
+            <EmptyState
+              size="page"
+              kind="first-use"
+              wireframe="local-models"
+              title={t('emptyStates.firstUse.localModelsTitle')}
+              description={t('emptyStates.firstUse.localModelsDesc')}
+              primaryAction={{
+                label: t('emptyStates.firstUse.localModelsDownload'),
+                disabled: downloadDisabled,
+                onClick: () => setDownloadDialog(true),
+              }}
+              secondaryAction={{
+                label: t('emptyStates.firstUse.localModelsReload'),
+                disabled: catalogRefreshing,
+                loading: catalogRefreshing,
+                retry: true,
+                onClick: () => void reloadModels(),
+              }}
+            />
           )}
         </section>
       )}
@@ -2565,12 +2572,17 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                 {foundryStatus?.loadedModelId ?? t('localAsr.foundryNotLoaded')}
               </div>
               <div>{t('localAsr.keepLoadedDesc')}</div>
-              {foundryStatus?.error && (
-                <div style={{ color: '#9b2c2c' }}>
-                  <span>{t('localAsr.foundryError')}: </span>
-                  {foundryStatus.error}
-                </div>
-              )}
+              {foundryStatus?.error && (() => {
+                const friendly = toUserFacingError(foundryStatus.error, 'models');
+                return (
+                  <EmptyState
+                    size="row"
+                    kind="failed"
+                    title={friendly.title}
+                    details={friendly.details}
+                  />
+                );
+              })()}
             </div>
 
             {foundryStatus?.restartRequired && (
@@ -2874,12 +2886,17 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                 </span>
                 {sherpaStatus?.loadedModelId ?? t('localAsr.foundryNotLoaded')}
               </div>
-              {sherpaStatus?.error && (
-                <div style={{ color: '#9b2c2c' }}>
-                  <span>{t('localAsr.sherpaError')}: </span>
-                  {sherpaStatus.error}
-                </div>
-              )}
+              {sherpaStatus?.error && (() => {
+                const friendly = toUserFacingError(sherpaStatus.error, 'models');
+                return (
+                  <EmptyState
+                    size="row"
+                    kind="failed"
+                    title={friendly.title}
+                    details={friendly.details}
+                  />
+                );
+              })()}
             </div>
 
             {(sherpaBusy === 'prepare' || sherpaProgress) && (
@@ -2993,21 +3010,15 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
           guarded by IS_WINDOWS above; the error Card (shared setError, also written by Foundry handlers) stays
           unconditionally visible. */}
       {IS_QWEN_PLATFORM && !engineAvailable && (
-        <Card
-          style={{
-            marginBottom: 16,
-            background: 'var(--ol-surface-2)',
-          }}
-        >
-          <div
-            style={{
-              fontSize: 13,
-              color: 'var(--ol-ink-2)',
-            }}
-          >
-            {t('localAsr.engineUnavailable')}
-          </div>
-        </Card>
+        <div style={{ marginBottom: 16 }}>
+          <EmptyState
+            size="card"
+            kind="no-access"
+            icon="cpu"
+            iconTone="neutral"
+            title={t('emptyStates.noAccess.localModelsUnsupportedTitle')}
+          />
+        </div>
       )}
     </LocalAsrContentWrapper>
   );

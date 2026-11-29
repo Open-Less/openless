@@ -126,6 +126,9 @@
   --ol-warn: #d97706;
   --ol-warn-soft: #fff7ed;
   --ol-err: #dc2626;
+  --ol-empty-accent: #7a869d;
+  --ol-empty-tile-bg: #f1f3f6;
+  --ol-empty-shadow: rgba(15, 23, 42, 0.08);
 
   /* Theme-aware shell and control tokens（白/实底：去掉彩色氛围渐变） */
   --ol-app-shell-bg: linear-gradient(180deg, var(--ol-bg-elevated) 0%, var(--ol-bg-base) 100%);
@@ -323,6 +326,9 @@
   --ol-warn: #f59e0b;
   --ol-warn-soft: rgba(245, 158, 11, 0.14);
   --ol-err: #f87171;
+  --ol-empty-accent: #9aa4b8;
+  --ol-empty-tile-bg: rgba(154, 164, 184, 0.12);
+  --ol-empty-shadow: rgba(0, 0, 0, 0.32);
 
   --ol-app-shell-bg: linear-gradient(180deg, #141417 0%, #09090b 100%);
   --ol-window-bg: linear-gradient(180deg, #18181b 0%, #09090b 100%);

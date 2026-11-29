@@ -7,6 +7,7 @@ import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { RestoreReview } from './RestoreReview';
 import { matchesRestorePreview } from './restoreContext';
 import { Icon } from '../../components/Icon';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { GithubLoginModal } from '../accounts/GithubLoginModal';
 import { ExitPresence } from '../../ui/overlays/Modal';
 import {
@@ -974,14 +975,18 @@ export function CloudSyncSection() {
         </div>
         {loading && <p role="status">{t('cloudSyncE2ee.loading')}</p>}
         {!loading && !customServerConfigured && !syncSignedIn && !authSignedIn && (
-          <Btn
-            variant="primary"
-            icon="user"
-            disabled={!isTauriHost() || !available || working}
-            onClick={() => setShowLogin(true)}
-          >
-            {t('cloudSyncE2ee.signIn')}
-          </Btn>
+          <EmptyState
+            size="card"
+            kind="no-access"
+            icon="lock"
+            iconTone="neutral"
+            title={t('emptyStates.noAccess.cloudSyncSignedOutTitle')}
+            primaryAction={{
+              label: t('emptyStates.noAccess.cloudSyncSignIn'),
+              disabled: !isTauriHost() || !available || working,
+              onClick: () => setShowLogin(true),
+            }}
+          />
         )}
         {syncSignedIn && (
           <div className="ol-cloud-sync-account">
@@ -1008,42 +1013,53 @@ export function CloudSyncSection() {
           <div className="ol-cloud-sync-backup" role="status" aria-live="polite">
             <strong>{t(focusTitle)}</strong>
             <p>{t(focusDetail)}</p>
-            <div className="ol-cloud-sync-status-line">
-              <span>{t(unlocked ? 'cloudSyncE2ee.keyUnlocked' : 'cloudSyncE2ee.keyLocked')}</span>
-              {!unlocked && syncSignedIn && (
-                <Btn
-                  size="sm"
-                  variant="blue"
-                  disabled={working || loading}
-                  onClick={() => begin(status.hasCloudSnapshot ? 'unlock' : 'enable')}
-                >
+            {!unlocked && syncSignedIn ? (
+              <EmptyState
+                size="card"
+                kind="no-access"
+                icon="lock"
+                iconTone="neutral"
+                title={t('emptyStates.noAccess.cloudSyncLockedTitle')}
+                primaryAction={{
+                  label: t(
+                    status.hasCloudSnapshot
+                      ? 'emptyStates.noAccess.cloudSyncUnlock'
+                      : 'emptyStates.firstUse.cloudSyncSetPassword',
+                  ),
+                  disabled: working || loading,
+                  onClick: () => begin(status.hasCloudSnapshot ? 'unlock' : 'enable'),
+                }}
+              />
+            ) : (
+              <div className="ol-cloud-sync-status-line">
+                <span>{t(unlocked ? 'cloudSyncE2ee.keyUnlocked' : 'cloudSyncE2ee.keyLocked')}</span>
+              </div>
+            )}
+            {status.hasCloudSnapshot === false && syncSignedIn && unlocked ? (
+              <EmptyState
+                size="card"
+                kind="first-use"
+                icon="cloud-upload"
+                title={t('emptyStates.firstUse.cloudSyncNoBackupTitle')}
+                primaryAction={{
+                  label: t('emptyStates.firstUse.cloudSyncSetPassword'),
+                  disabled: working || loading,
+                  onClick: () => begin('enable'),
+                }}
+              />
+            ) : (
+              <div className="ol-cloud-sync-status-line">
+                <span>
                   {t(
-                    status.hasCloudSnapshot ? 'cloudSyncE2ee.unlock' : 'cloudSyncE2ee.setPassword',
+                    status.hasCloudSnapshot === true
+                      ? 'cloudSyncE2ee.hasSnapshot'
+                      : status.hasCloudSnapshot === false
+                        ? 'cloudSyncE2ee.noSnapshot'
+                        : 'cloudSyncE2ee.snapshotUnknown',
                   )}
-                </Btn>
-              )}
-            </div>
-            <div className="ol-cloud-sync-status-line">
-              <span>
-                {t(
-                  status.hasCloudSnapshot === true
-                    ? 'cloudSyncE2ee.hasSnapshot'
-                    : status.hasCloudSnapshot === false
-                      ? 'cloudSyncE2ee.noSnapshot'
-                      : 'cloudSyncE2ee.snapshotUnknown',
-                )}
-              </span>
-              {status.hasCloudSnapshot === false && syncSignedIn && unlocked && (
-                <Btn
-                  size="sm"
-                  variant="blue"
-                  disabled={working || loading}
-                  onClick={() => begin('enable')}
-                >
-                  {t('cloudSyncE2ee.setPassword')}
-                </Btn>
-              )}
-            </div>
+                </span>
+              </div>
+            )}
             <small>
               {lastSync &&
                 Number.isFinite(lastSync.getTime()) &&

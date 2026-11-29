@@ -39,6 +39,7 @@ import type {
 import { useHotkeySettings } from '../../data/preferences';
 import { supportsSkipAutoStyleHotkey } from './skipAutoStyleSettings';
 import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 
 export function ShortcutsSection({ platform }: { platform: PlatformCapabilities }) {
   const { t } = useTranslation();
@@ -393,9 +394,21 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
             </div>
           ))}
           {!count && (
-            <p role="status" className="ol-shortcut-empty">
-              {tr('noResults')}
-            </p>
+            <EmptyState
+              size="page"
+              kind="no-results"
+              wireframe="no-results"
+              title={t('emptyStates.noResults.shortcutsTitle')}
+              description={t('emptyStates.noResults.shortcutsDesc')}
+              primaryAction={{
+                label: t('emptyStates.clearFilters'),
+                onClick: () => {
+                  setQuery('');
+                  setCategory('all');
+                  setStatus('all');
+                },
+              }}
+            />
           )}
           {showPacks && !search && (
             <div className="ol-shortcut-pack-add">

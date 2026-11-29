@@ -5,6 +5,7 @@ import { TextField } from '../../../ui/controls/TextField';
 import { useId, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { openExternal } from '../../../api/files';
 import { useMobileLayout, useConservativeLayout } from '../../../lib/useMobileLayout';
 import type { OS } from '../../../runtime/environment';
@@ -505,32 +506,22 @@ export function SettingsModal({
                                 </button>
                               ))}
                               {results.length === 0 && (
-                                <div
-                                  style={{
-                                    padding: '24px 16px',
-                                    border: '0.5px solid var(--ol-line)',
-                                    borderRadius: 'var(--ol-r-md)',
-                                    textAlign: 'center',
-                                  }}
-                                >
-                                  <p style={{ fontSize: 13, color: 'var(--ol-ink-3)' }}>
-                                    {t('modal.noResults')}
-                                  </p>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
+                                <EmptyState
+                                  size="page"
+                                  kind="no-results"
+                                  wireframe="no-results"
+                                  title={t('emptyStates.noResults.settingsTitle', {
+                                    query: query.trim(),
+                                  })}
+                                  description={t('emptyStates.noResults.settingsDesc')}
+                                  primaryAction={{
+                                    label: t('emptyStates.clearSearch'),
+                                    onClick: () => {
                                       setQuery('');
                                       searchRef.current?.focus();
-                                    }}
-                                    style={{
-                                      ...navButtonStyle,
-                                      margin: '12px auto 0',
-                                      color: 'var(--ol-blue)',
-                                    }}
-                                  >
-                                    {t('modal.clearSearch')}
-                                  </button>
-                                </div>
+                                    },
+                                  }}
+                                />
                               )}
                             </div>
                           )}
