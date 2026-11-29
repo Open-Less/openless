@@ -215,14 +215,16 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
      ) -> Result<SessionId, BackendError> {
          let DictationReservation {
              session_id,
-@@ -8765,7 +8943,17 @@
+@@ -8765,7 +8943,19 @@
                  return Err(error);
              }
          }
 -        let context = match self
 +        let captured = match raw_provider {
 +            Some(provider) => async {
-+                let context = self.capture_local_raw_context(&options, provider, inserter.as_ref())?;
++                let context = self.capture_local_raw_context(
++                    &options, provider, inserter.as_ref(), insertion_preferences.as_deref(),
++                )?;
 +                // Resolve the explicit adapter before capture; this route has no fallback.
 +                Arc::clone(&self.deps.dictation_engine)
 +                    .prepare_transcription(session_id, Arc::new(context.clone()))
@@ -234,8 +236,9 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
              .capture_dictation_context_with_host(
                  &options,
                  DictationContextPurpose::Dictation,
-@@ -8777,7 +8965,9 @@
+@@ -8777,8 +8967,10 @@
                  inserter.as_ref(),
+                 insertion_preferences.as_deref(),
              )
              .await
 -        {
@@ -245,7 +248,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
              Ok(context) => Arc::new(context),
              Err(error) => {
                  self.schedule_pending_audio_capture_discard(pending_capture.take());
-@@ -10418,6 +10608,39 @@
+@@ -10418,6 +10608,44 @@
          }
      }
  
@@ -254,8 +257,10 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +        options: &DictationStartOptions,
 +        provider: &str,
 +        inserter: &dyn crate::TextInserter,
++        reservation_insertion_preferences: Option<&UserPreferences>,
 +    ) -> Result<DictationContext, BackendError> {
 +        let preferences = self.get_preferences();
++        let insertion_preferences = reservation_insertion_preferences.unwrap_or(&preferences);
 +        let hotwords = self
 +            .vocabulary
 +            .list()?
@@ -275,8 +280,11 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +            hotwords,
 +            Vec::new(),
 +            options,
-+            self.platform_profile(),
-+            inserter.resolve_session_policy(&preferences, options.front_app.as_deref()),
++            crate::dictation_context::DictationCapturePolicy {
++                profile: self.platform_profile(),
++                insertion: inserter.resolve_session_policy(insertion_preferences, options.front_app.as_deref()),
++                insertion_preferences,
++            },
 +        );
 +        context.pipeline_mode = crate::shared_types::PipelineMode::Traditional;
 +        Ok(context)
@@ -737,7 +745,7 @@ diff --git a/crates/openless-core/src/auxiliary.rs b/crates/openless-core/src/au
      fn repolish(
          &self,
          request: RepolishRequest,
-@@ -227,6 +326,64 @@
+@@ -227,6 +326,65 @@
  }
  
  impl AuxiliaryApi for AuxiliaryService {
@@ -769,8 +777,9 @@ diff --git a/crates/openless-core/src/auxiliary.rs b/crates/openless-core/src/au
 +                    insert_text: false,
 +                    ..Default::default()
 +                },
-+                &service.config.platform_profile,
-+                crate::InsertionSessionPolicy::default(),
++                crate::dictation_context::DictationCapturePolicy::without_inserter(
++                    &service.config.platform_profile, &preferences,
++                ),
 +            );
 +            context.pipeline_mode = crate::shared_types::PipelineMode::Traditional;
 +            context.polish.style_system_prompt = crate::prompts::voice_compose_system_prompt();

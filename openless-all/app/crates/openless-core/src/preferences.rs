@@ -13,12 +13,18 @@ fn persistence_error(operation: impl Into<String>) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, operation)
 }
 
-fn read_preferences(path: &Path) -> Result<UserPreferences, BackendError> {
+fn read_preferences(
+    path: &Path,
+    profile: &crate::PlatformProfile,
+) -> Result<UserPreferences, BackendError> {
     let read_only = crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path);
-    if !path.exists() {
-        return Ok(UserPreferences::default());
-    }
-    let bytes = fs::read(path).map_err(|_| persistence_error("read preferences"))?;
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(UserPreferences::default_for_profile(profile));
+        }
+        Err(_) => return Err(persistence_error("read preferences")),
+    };
     if bytes.is_empty() {
         return Ok(UserPreferences::default());
     }
@@ -229,17 +235,24 @@ impl Drop for PreferencesAccess<'_> {
 impl PreferencesStore {
     /// Opens a preferences document at a host-selected path.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, BackendError> {
+        Self::open_with_profile_defaults(path, &crate::PlatformProfile::current_host_transitional())
+    }
+
+    pub fn open_with_profile_defaults(
+        path: impl Into<PathBuf>,
+        profile: &crate::PlatformProfile,
+    ) -> Result<Self, BackendError> {
         let path = path.into();
         if path.as_os_str().is_empty() {
             return Err(persistence_error("preferences path is empty"));
         }
         let preferences = if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path) {
-            read_preferences(&path)?
+            read_preferences(&path, profile)?
         } else {
             crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
                 &path,
                 crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
-                || read_preferences(&path),
+                || read_preferences(&path, profile),
             )?
         };
         Ok(Self {
@@ -448,7 +461,7 @@ mod tests {
         )
         .expect("write legacy preferences");
 
-        let preferences = read_preferences(&path).expect("read preferences");
+        let preferences = read_preferences(&path, &crate::PlatformProfile::windows()).expect("read preferences");
         assert!(preferences.streaming_insert);
         assert!(preferences.streaming_insert_default_migrated);
 
@@ -470,7 +483,7 @@ mod tests {
         }"#;
         fs::write(&path, original).expect("write corrupt preferences");
 
-        let preferences = read_preferences(&path).expect("salvage preferences");
+        let preferences = read_preferences(&path, &crate::PlatformProfile::windows()).expect("salvage preferences");
         assert_eq!(preferences.active_asr_provider, "preserved-provider");
 
         let backups = fs::read_dir(&directory)

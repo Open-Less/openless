@@ -923,6 +923,15 @@ pub trait TextInserter: Send + Sync {
         self.capture_target()
     }
 
+    /// Bind native insertion parameters to the same snapshot Core uses for this reservation.
+    fn capture_target_with_preferences(
+        &self,
+        session_id: SessionId,
+        _preferences: &crate::UserPreferences,
+    ) -> Option<CapturedTextTarget> {
+        self.capture_target_for_session(session_id)
+    }
+
     fn begin(
         &self,
         session_id: SessionId,

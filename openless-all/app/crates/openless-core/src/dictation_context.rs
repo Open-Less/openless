@@ -15,6 +15,25 @@ use crate::{InsertionSessionPolicy, PlatformProfile};
 
 pub const ASR_PROMPT_CHAR_BUDGET: usize = 240;
 
+pub(crate) struct DictationCapturePolicy<'a> {
+    pub profile: &'a PlatformProfile,
+    pub insertion: InsertionSessionPolicy,
+    pub insertion_preferences: &'a UserPreferences,
+}
+
+impl<'a> DictationCapturePolicy<'a> {
+    pub(crate) fn without_inserter(
+        profile: &'a PlatformProfile,
+        preferences: &'a UserPreferences,
+    ) -> Self {
+        Self {
+            profile,
+            insertion: InsertionSessionPolicy::default(),
+            insertion_preferences: preferences,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DictationAudioSource {
     #[default]
@@ -317,8 +336,10 @@ impl DictationContext {
             hotwords,
             recent_history,
             options,
-            &PlatformProfile::current_host_transitional(),
-            InsertionSessionPolicy::default(),
+            DictationCapturePolicy::without_inserter(
+                &PlatformProfile::current_host_transitional(),
+                preferences,
+            ),
         )
     }
 
@@ -329,9 +350,13 @@ impl DictationContext {
         hotwords: Vec<String>,
         recent_history: Vec<DictationSession>,
         options: &DictationStartOptions,
-        profile: &PlatformProfile,
-        insertion_policy: InsertionSessionPolicy,
+        policy: DictationCapturePolicy<'_>,
     ) -> Self {
+        let DictationCapturePolicy {
+            profile,
+            insertion,
+            insertion_preferences,
+        } = policy;
         let DictationProviderInvocations {
             mut asr,
             mut llm,
@@ -387,7 +412,7 @@ impl DictationContext {
         let prior_turns =
             eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
         let asr_fallback =
-            local_asr_fallback(preferences, &asr, profile.capabilities.supports_local_asr);
+            local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
         // 老版本只有总开关 `recordAudioForDebug`，两个子开关是后加的。升级后这两个
         // 字段都是 false，如果直接按「两个都没开就不落盘」处理，已经打开调试录音的
         // 用户会突然一段都录不到。所以两个子开关都没开时按「保存处理后」算。
@@ -497,7 +522,7 @@ impl DictationContext {
                 prior_turns,
             },
             insertion: DictationInsertionContext {
-                allow_streaming: insertion_policy.allow_streaming,
+                allow_streaming: insertion.allow_streaming,
                 enabled: options.insert_text
                     && !matches!(
                         options.output_target,
@@ -517,19 +542,19 @@ impl DictationContext {
                         | DictationOutputTarget::Qa
                         | DictationOutputTarget::VoiceEdit
                         | DictationOutputTarget::AskComposer
-                ) && preferences.streaming_insert,
-                save_streamed_text_to_clipboard: preferences.streaming_insert_save_clipboard,
-                composition_input: insertion_policy.composition_input,
-                restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
-                paste_shortcut: preferences.paste_shortcut,
-                windows_insertion_mode: preferences.windows_insertion_mode,
-                windows_sendinput_newline_mode: preferences.windows_sendinput_newline_mode,
+                ) && insertion_preferences.streaming_insert,
+                save_streamed_text_to_clipboard: insertion_preferences.streaming_insert_save_clipboard,
+                composition_input: insertion.composition_input,
+                restore_clipboard_after_paste: insertion_preferences.restore_clipboard_after_paste,
+                paste_shortcut: insertion_preferences.paste_shortcut,
+                windows_insertion_mode: insertion_preferences.windows_insertion_mode,
+                windows_sendinput_newline_mode: insertion_preferences.windows_sendinput_newline_mode,
                 macos_newline_mode: crate::streaming_insert::resolve_macos_newline_mode(
-                    preferences.macos_newline_mode,
+                    insertion_preferences.macos_newline_mode,
                     options.front_app.as_deref(),
                 ),
-                allow_non_tsf_fallback: preferences.allow_non_tsf_insertion_fallback,
-                android_insert_strategy: preferences.android_insert_strategy,
+                allow_non_tsf_fallback: insertion_preferences.allow_non_tsf_insertion_fallback,
+                android_insert_strategy: insertion_preferences.android_insert_strategy,
             },
         }
     }
@@ -930,7 +955,7 @@ pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
 }
 
 /// The sherpa-onnx model a failed cloud ASR call falls back to: only when the
-/// user enabled it, this platform has local ASR, the session uses one of the
+/// user enabled it, this host supports Sherpa, the session uses one of the
 /// shared cloud providers (a local provider has nothing to fall back to) and a
 /// model is selected. Built from the same preferences a manual switch to the
 /// local model would use; whether the model is actually installed is left to
@@ -938,11 +963,11 @@ pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
 pub(crate) fn local_asr_fallback(
     preferences: &UserPreferences,
     asr: &ProviderInvocation,
-    local_asr_supported: bool,
+    supports_sherpa_fallback: bool,
 ) -> Option<ProviderInvocation> {
     if preferences.pipeline_mode == PipelineMode::Deepseek
         || !preferences.local_asr_fallback_enabled
-        || !local_asr_supported
+        || !supports_sherpa_fallback
         || !crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
             .contains(&asr.provider_type.as_str())
     {
@@ -1049,6 +1074,40 @@ mod tests {
         assert_eq!(fallback.keep_loaded_secs, Some(300));
         // Hotwords carry over from the session's ASR prompt.
         assert_eq!(fallback.prompt.as_deref(), Some("OpenLess."));
+    }
+
+    #[test]
+    fn mobile_cloud_standby_depends_on_sherpa_availability() {
+        let standalone = crate::PlatformCapabilities {
+            platform: "android".into(),
+            supports_in_app_dictation: true,
+            ..Default::default()
+        };
+        let prefs = fallback_preferences();
+        for (profile, advertised_local, sherpa) in [
+            (PlatformProfile::android(true).with_capabilities(standalone.clone()), false, true),
+            (PlatformProfile::android(false).with_capabilities(standalone), false, false),
+            (PlatformProfile::ios(), true, false),
+        ] {
+            assert_eq!(profile.capabilities.supports_local_asr, advertised_local);
+            let context = DictationContext::capture_with_policy(
+                &prefs,
+                &builtin_style_pack_for_mode(PolishMode::Raw),
+                DictationProviderInvocations::new(
+                    cloud_asr(),
+                    ProviderInvocation::for_provider("ark"),
+                    ProviderInvocation::for_provider("custom"),
+                ),
+                Vec::new(),
+                Vec::new(),
+                &DictationStartOptions::default(),
+                DictationCapturePolicy::without_inserter(&profile, &prefs),
+            );
+            assert_eq!(
+                context.asr_fallback.as_ref().map(|asr| asr.provider_type.as_str()),
+                sherpa.then_some("sherpa-onnx-local"),
+            );
+        }
     }
 
     #[test]

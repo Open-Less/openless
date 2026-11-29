@@ -991,6 +991,33 @@ pub struct UserPreferences {
 }
 
 impl UserPreferences {
+    pub fn default_for_profile(profile: &PlatformProfile) -> Self {
+        let trigger = profile.hotkeys.default_legacy_trigger;
+        let app_shortcut = |primary: &str| {
+            Some(ShortcutBinding {
+                primary: primary.into(),
+                modifiers: profile.shortcut_rules.app_shortcut_modifiers(),
+            })
+        };
+        Self {
+            active_asr_provider: profile.default_asr_provider.clone(),
+            hotkey: HotkeyBinding {
+                trigger,
+                mode: HotkeyMode::Toggle,
+                keys: None,
+            },
+            dictation_hotkey: crate::shortcut_types::binding_from_legacy_trigger(trigger),
+            qa_hotkey: profile.hotkeys.supports_qa_hotkey.then(|| {
+                ShortcutBinding::default_qa_with_rules(profile.shortcut_rules.as_ref())
+            }),
+            selection_polish_hotkey: profile.hotkeys.default_selection_polish_hotkey.clone(),
+            skip_auto_style_hotkey: profile.hotkeys.default_skip_auto_style_hotkey.clone(),
+            switch_style_hotkey: app_shortcut("S"),
+            open_app_hotkey: app_shortcut("O"),
+            ..Self::default()
+        }
+    }
+
     pub fn translation_shift_tap_count(&self) -> u8 {
         self.translation_shift_tap_count
             .map_or(1, std::num::NonZeroU8::get)

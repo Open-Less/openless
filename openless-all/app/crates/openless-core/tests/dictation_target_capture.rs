@@ -75,7 +75,7 @@ impl CredentialStore for DelayedCredentials {
 
 struct Focus {
     current: &'static str,
-    policy_preferences: std::sync::Weak<OpenLessBackend>,
+    capture_windows_policy: bool,
     policies_at_begin: Vec<(&'static str, WindowsInsertionMode, InsertionSessionPolicy)>,
     captured: Vec<&'static str>,
     context_captured: Vec<&'static str>,
@@ -169,12 +169,13 @@ impl TextInserter for FocusInserter {
     }
     fn resolve_session_policy(
         &self,
-        _: &UserPreferences,
+        preferences: &UserPreferences,
         front_app: Option<&str>,
     ) -> InsertionSessionPolicy {
         match self.mode {
             Some(mode) => {
                 assert_eq!(front_app, self.target);
+                assert_eq!(preferences.windows_insertion_mode, mode);
                 InsertionSessionPolicy {
                     allow_streaming: mode == WindowsInsertionMode::SendInput,
                     composition_input: mode == WindowsInsertionMode::Tsf,
@@ -183,7 +184,11 @@ impl TextInserter for FocusInserter {
             None => InsertionSessionPolicy::default(),
         }
     }
-    fn capture_target_for_session(&self, _: SessionId) -> Option<CapturedTextTarget> {
+    fn capture_target_with_preferences(
+        &self,
+        _: SessionId,
+        preferences: &UserPreferences,
+    ) -> Option<CapturedTextTarget> {
         let mut focus = self.focus.lock().unwrap();
         let target = focus.current;
         focus.captured.push(target);
@@ -191,10 +196,7 @@ impl TextInserter for FocusInserter {
             inserter: Arc::new(Self {
                 focus: self.focus.clone(),
                 target: Some(target),
-                mode: focus
-                    .policy_preferences
-                    .upgrade()
-                    .map(|backend| backend.get_preferences().windows_insertion_mode),
+                mode: focus.capture_windows_policy.then_some(preferences.windows_insertion_mode),
                 barrier: self.barrier.clone(),
                 preparation: self.preparation.clone(),
             }),
@@ -298,7 +300,7 @@ impl Fixture {
         let preparation = Arc::new(StartupBarrier::default());
         let focus = Arc::new(Mutex::new(Focus {
             current: "A",
-            policy_preferences: Default::default(),
+            capture_windows_policy: false,
             policies_at_begin: Vec::new(),
             captured: Vec::new(),
             context_captured: Vec::new(),
@@ -349,14 +351,17 @@ impl Drop for Fixture {
 
 #[tokio::test]
 async fn captured_native_mode_target_and_policy_survive_settings_and_focus_changes() {
-    let fixture = Fixture::new().await;
+    let engine = FixtureDictationEngine::successful("spoken", "spoken");
+    let fixture = Fixture::with_engine(|_| Arc::new(engine.clone())).await;
     let backend = &fixture.backend;
-    fixture.focus.lock().unwrap().policy_preferences = Arc::downgrade(backend);
+    fixture.focus.lock().unwrap().capture_windows_policy = true;
     fixture.credentials.waited.store(true, Ordering::Release);
     let set_mode = |mode| {
         let mut prefs = backend.get_preferences();
         prefs.windows_insertion_mode = mode;
         prefs.windows_sendinput_insertion_only = mode == WindowsInsertionMode::SendInput;
+        prefs.streaming_insert = mode == WindowsInsertionMode::SendInput;
+        prefs.streaming_insert_save_clipboard = mode == WindowsInsertionMode::SendInput;
         backend
             .update_settings(
                 prefs,
@@ -366,19 +371,26 @@ async fn captured_native_mode_target_and_policy_survive_settings_and_focus_chang
             .unwrap();
     };
     set_mode(WindowsInsertionMode::Tsf);
-    fixture.host_capture.armed.store(true, Ordering::Release);
-    let first = tokio::spawn({
-        let backend = backend.clone();
-        async move { backend.start_dictation().await }
-    });
-    fixture.host_capture.entered.notified().await;
-    set_mode(WindowsInsertionMode::SendInput);
-    fixture.focus.lock().unwrap().current = "B";
-    fixture.host_capture.release.notify_one();
-    first.await.unwrap().unwrap();
+    backend.start_dictation_with_reservation_observer(DictationStartOptions::default(), |_| {
+        set_mode(WindowsInsertionMode::SendInput);
+        fixture.focus.lock().unwrap().current = "B";
+        Ok(())
+    }).await.unwrap();
+    let check_context = |mode| {
+        let contexts = engine.contexts();
+        let insertion = &contexts.last().unwrap().insertion;
+        let streams = mode == WindowsInsertionMode::SendInput;
+        assert_eq!(insertion.windows_insertion_mode, mode);
+        assert_eq!(insertion.streaming, streams);
+        assert_eq!(insertion.save_streamed_text_to_clipboard, streams);
+        assert_eq!(insertion.allow_streaming, streams);
+        assert_eq!(insertion.composition_input, mode == WindowsInsertionMode::Tsf);
+    };
+    check_context(WindowsInsertionMode::Tsf);
     backend.stop_dictation().await.unwrap();
     fixture.focus.lock().unwrap().current = "B";
     backend.start_dictation().await.unwrap();
+    check_context(WindowsInsertionMode::SendInput);
     backend.stop_dictation().await.unwrap();
     let focus = fixture.focus.lock().unwrap();
     assert_eq!(

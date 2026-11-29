@@ -253,6 +253,26 @@ pub struct ImeSubmitRequest {
     pub allow_same_process_fallback: bool,
 }
 
+impl ImeSubmitRequest {
+    pub(crate) fn plain_commit(
+        session_id: String,
+        text: String,
+        target: Option<ImeSubmitTarget>,
+        composition_process_id: u32,
+    ) -> Self {
+        Self {
+            session_id,
+            text,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            target,
+            op: ImeSubmitOp::Commit,
+            composition_owner: 0,
+            composition_process_id,
+            allow_same_process_fallback: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImeSubmitTarget {
     pub process_id: u32,

@@ -463,8 +463,10 @@ impl SelectionVoiceWorkflow {
             Vec::new(),
             Vec::new(),
             &DictationStartOptions::default(),
-            &self.config.platform_profile,
-            crate::InsertionSessionPolicy::default(),
+            crate::dictation_context::DictationCapturePolicy::without_inserter(
+                &self.config.platform_profile,
+                preferences,
+            ),
         );
         context.asr.prompt = None;
         context.polish.mode = if translation_only {

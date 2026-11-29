@@ -83,6 +83,27 @@ struct WindowsSelectionTarget {
     focused_thread_id: u32,
 }
 
+#[cfg(target_os = "windows")]
+impl SelectionInsertionTarget {
+    pub(crate) fn ime_submit_target(&self) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
+        use crate::windows_ime_ipc::ImeSubmitTarget;
+
+        let target = self.windows?;
+        [
+            ImeSubmitTarget {
+                process_id: target.focused_process_id,
+                thread_id: target.focused_thread_id,
+                window_handle: target.focused_window,
+            },
+            ImeSubmitTarget {
+                process_id: target.foreground_process_id,
+                thread_id: target.foreground_thread_id,
+                window_handle: target.foreground_window,
+            },
+        ].into_iter().find(|id| id.process_id != 0 && id.thread_id != 0 && id.window_handle != 0)
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone)]
 struct MacosSelectionTarget {
@@ -2454,6 +2475,42 @@ mod tests {
             focused_process_id: seed as u32 + 4,
             focused_thread_id: seed as u32 + 5,
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn ime_submission_keeps_the_captured_control_after_focus_changes() {
+        use crate::windows_ime_ipc::{ImeSubmitRequest, ImeSubmitTarget};
+
+        let mut foreground = SelectionInsertionTarget {
+            windows: Some(windows_target(10)),
+            ..Default::default()
+        };
+        let captured = foreground.clone();
+        let child = ImeSubmitTarget {
+            process_id: 14,
+            thread_id: 15,
+            window_handle: 11,
+        };
+        let request = ImeSubmitRequest::plain_commit(
+            "session".into(), "spoken".into(), captured.ime_submit_target(), 1,
+        );
+        // Another child takes focus immediately after reactivation on each attempt.
+        for sibling in [21, 22] {
+            foreground.windows.as_mut().unwrap().focused_window = sibling;
+            let attempt = request.clone();
+            assert_eq!(attempt.op, crate::windows_ime_protocol::ImeSubmitOp::Commit);
+            assert_eq!(attempt.target, Some(child));
+            assert_ne!(attempt.target, foreground.ime_submit_target());
+            assert!(!attempt.allow_same_process_fallback);
+        }
+        foreground.windows.as_mut().unwrap().focused_thread_id = 0;
+        assert_eq!(foreground.ime_submit_target(), Some(ImeSubmitTarget {
+            process_id: 12, thread_id: 13, window_handle: 10,
+        }));
+        foreground.windows.as_mut().unwrap().foreground_window = 0;
+        assert_eq!(foreground.ime_submit_target(), None);
+        assert_eq!(SelectionInsertionTarget::default().ime_submit_target(), None);
     }
 
     #[cfg(target_os = "windows")]

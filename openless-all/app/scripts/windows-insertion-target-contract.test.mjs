@@ -37,18 +37,24 @@ assert.ok(ordinaryInserter);
 assert.match(ordinaryInserter,
   /fn defer_preparation_until_stop\(&self\) -> bool\s*\{\s*true\s*\}/);
 const captureRoute = ordinaryInserter.match(/fn capture_target\([\s\S]*?(?=\n    fn begin)/)?.[0];
-assert.match(captureRoute ?? '', /fn capture_target\(&self\)[\s\S]*?self\.capture_bound_target\(None\)/);
-assert.match(captureRoute ?? '', /fn capture_target_for_session\([\s\S]*?self\.capture_bound_target\(Some\(session_id\)\)/);
+assert.match(captureRoute ?? '', /fn capture_target\(&self\)[\s\S]*?self\.capture_bound_target\(None, None\)/);
+assert.match(captureRoute ?? '', /fn capture_target_with_preferences\([\s\S]*?self\.capture_bound_target\(Some\(session_id\), Some\(preferences\)\)/);
 const captureTarget = adapters.match(/fn capture_bound_target\([\s\S]*?(?=\nimpl CoreTextInserter)/)?.[0];
 assert.match(captureTarget ?? '', /insertion_target: Some\(insertion_target.clone\(\)\)/);
-assert.match(captureTarget ?? '', /capture_ime_submit_target/);
+assert.match(captureTarget ?? '', /let ime_target = insertion_target\.ime_submit_target\(\)/);
+assert.doesNotMatch(ordinaryInserter + captureTarget, /capture_ime_submit_target|GetForegroundWindow/);
+assert.match(ordinaryInserter, /let ime_target = ime_target\.or_else\(\|\| insertion_target\.ime_submit_target\(\)\)/);
 assert.doesNotMatch(captureTarget ?? '', /capture_dictation_insertion_target/);
 const ordinaryTargetCheck = adapters.match(
   /fn restore_insertion_target\([\s\S]*?(?=\n    async fn write_chunk)/,
 )?.[0];
 assert.match(ordinaryTargetCheck ?? '', /reactivate_dictation_insertion_target/);
 assert.match(finalInsert, /if let Err\(error\) = self.restore_insertion_target\(\)/);
-assert.match(finalInsert, /let mut target = crate::windows_ime_target::capture_ime_submit_target/);
+assert.match(finalInsert, /let request = crate::windows_ime_ipc::ImeSubmitRequest::plain_commit\([\s\S]*?self\.ime_target,[\s\S]*?let status = loop \{\s*match self\.windows_ime\.submit\(request\.clone\(\)\)/);
+assert.doesNotMatch(finalInsert, /capture_ime_submit_target|GetForegroundWindow/);
+const textService = await readFile(new URL('../../windows/ime/src/text_service.cpp', import.meta.url), 'utf8');
+assert.match(textService, /op == OpenLessEditOp::kCommit \|\| starts_composition\)[\s\S]*?!TargetWindowIsFocused\(target_window\)[\s\S]*?return E_ABORT;[\s\S]*?thread_mgr_->GetFocus\(/,
+  'a posted commit must reject a different focused child on the same TSF thread');
 assert.doesNotMatch(finalInsert, /KeyboardDelivery::capture|insert_confirmed/,
   'stable ordinary paste must not depend on an AX receipt');
 assert.match(finalInsert, /InsertStatus::PasteSent[\s\S]*?InsertStatus::Inserted/,
@@ -57,7 +63,7 @@ assert.match(adapters, /fn supports_streaming[\s\S]*?self.streaming_ready/,
   'native polish chunks must remain enabled when stable preferences permit them');
 assert.match(
   finalInsert,
-  /InsertStatus::Failed\s*&& self\.context\.insertion\.allow_non_tsf_fallback[\s\S]*?windows_unicode_fallback/,
+  /InsertStatus::Failed\s*&& self\.frozen_params\.allow_non_tsf_fallback[\s\S]*?windows_unicode_fallback\(&self\.frozen_params/,
   'known TSF failure may use the configured Unicode fallback',
 );
 assert.doesNotMatch(

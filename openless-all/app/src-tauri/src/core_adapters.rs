@@ -4247,6 +4247,10 @@ struct FrozenNativeInsertionParams {
 }
 
 impl FrozenNativeInsertionParams {
+    fn retains_cleanup_on_terminal_error(&self) -> bool {
+        cfg!(target_os = "windows")
+    }
+
     fn from_preferences(
         preferences: &crate::types::UserPreferences,
         front_app: Option<&str>,
@@ -4495,6 +4499,30 @@ mod frozen_native_insertion_tests {
     };
 
     #[test]
+    fn cleanup_retention_covers_all_native_insertion_modes() {
+        for mode in [
+            WindowsInsertionMode::Tsf,
+            WindowsInsertionMode::SendInput,
+            WindowsInsertionMode::Paste,
+        ] {
+            let mut context = DictationContext::default();
+            context.insertion.windows_insertion_mode = mode;
+            let params = FrozenNativeInsertionParams::from_context(&context);
+            let expected = cfg!(target_os = "windows");
+            assert_eq!(params.retains_cleanup_on_terminal_error(), expected, "{mode:?}");
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut inserter = TauriTextInserter::new(app_handle_slot(), backend_slot());
+                inserter.insertion_target = Some(Default::default());
+                let session = tauri::async_runtime::block_on(
+                    inserter.begin(SessionId::new(), Arc::new(context)),
+                ).unwrap();
+                assert_eq!(session.retains_cleanup_on_terminal_error(), expected, "{mode:?}");
+            }
+        }
+    }
+
+    #[test]
     fn session_policy_keeps_the_captured_windows_mode_after_preferences_change() {
         for mode in [
             WindowsInsertionMode::Tsf,
@@ -4732,25 +4760,25 @@ where
 }
 
 impl TauriTextInserter {
-    fn capture_bound_target(&self, session_id: Option<SessionId>) -> Option<CapturedTextTarget> {
+    fn capture_bound_target(
+        &self,
+        session_id: Option<SessionId>,
+        preferences: Option<&crate::types::UserPreferences>,
+    ) -> Option<CapturedTextTarget> {
         let insertion_target = crate::selection::capture_selection_insertion_target();
         let front_app = crate::selection::front_app_for_target(&insertion_target);
-        let frozen = self
-            .backend
-            .lock()
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .map(|backend| {
-                FrozenNativeInsertionParams::from_preferences(
-                    &backend.get_preferences(),
-                    front_app.as_deref(),
-                )
-            });
+        let freeze = |prefs: &crate::types::UserPreferences| {
+            FrozenNativeInsertionParams::from_preferences(prefs, front_app.as_deref())
+        };
+        let frozen = preferences.map(freeze).or_else(|| {
+            self.backend.lock().as_ref().and_then(std::sync::Weak::upgrade)
+                .map(|backend| freeze(&backend.get_preferences()))
+        });
         if crate::selection::selection_insertion_target_is_captured(&insertion_target) {
             if let Some(id) = session_id { crate::dictation_references::bind_target(id); }
         }
         #[cfg(target_os = "windows")]
-        let ime_target = crate::windows_ime_target::capture_ime_submit_target();
+        let ime_target = insertion_target.ime_submit_target();
         Some(CapturedTextTarget {
             inserter: Arc::new(Self {
                 insertion_target: Some(insertion_target.clone()),
@@ -4807,10 +4835,17 @@ impl CoreTextInserter for TauriTextInserter {
         true
     }
     fn capture_target(&self) -> Option<CapturedTextTarget> {
-        self.capture_bound_target(None)
+        self.capture_bound_target(None, None)
     }
     fn capture_target_for_session(&self, session_id: SessionId) -> Option<CapturedTextTarget> {
-        self.capture_bound_target(Some(session_id))
+        self.capture_bound_target(Some(session_id), None)
+    }
+    fn capture_target_with_preferences(
+        &self,
+        session_id: SessionId,
+        preferences: &crate::types::UserPreferences,
+    ) -> Option<CapturedTextTarget> {
+        self.capture_bound_target(Some(session_id), Some(preferences))
     }
 
     fn begin(
@@ -4825,11 +4860,7 @@ impl CoreTextInserter for TauriTextInserter {
         #[cfg(target_os = "macos")]
         let live_capture = self.live_capture.clone();
         #[cfg(target_os = "windows")]
-        let ime_target = if insertion_target.is_some() {
-            self.ime_target
-        } else {
-            crate::windows_ime_target::capture_ime_submit_target()
-        };
+        let ime_target = self.ime_target;
         #[cfg(target_os = "windows")]
         let windows_ime = Arc::clone(&self.windows_ime);
         Box::pin(async move {
@@ -4837,6 +4868,8 @@ impl CoreTextInserter for TauriTextInserter {
             // only when this session owns Core's ordered finalization.
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
+            #[cfg(target_os = "windows")]
+            let ime_target = ime_target.or_else(|| insertion_target.ime_submit_target());
             #[cfg(target_os = "macos")]
             let learning_start = if context.insertion.enabled && context.insertion.observe_edits {
                 let target = insertion_target.clone();
@@ -4941,7 +4974,9 @@ impl CoreTextInserter for TauriTextInserter {
                 #[cfg(target_os = "windows")]
                 windows_ime,
                 #[cfg(target_os = "windows")]
-                composition: Arc::new(WindowsComposition::new(ime_target)),
+                ime_target,
+                #[cfg(target_os = "windows")]
+                composition: Arc::new(WindowsComposition::new()),
                 #[cfg(target_os = "macos")]
                 app: app_handle,
                 #[cfg(target_os = "macos")]
@@ -4962,7 +4997,7 @@ impl CoreTextInserter for TauriTextInserter {
                 log::info!(
                     "[core-adapter] TSF composition enabled mode={:?} target={:?} stable_transcription={}",
                     session.frozen_params.windows_insertion_mode,
-                    session.composition_target(),
+                    session.ime_target,
                     session.context.recording.transcribe_after_stop,
                 );
                 // Re-activate the captured control immediately before the posted native prime. The
@@ -5003,6 +5038,8 @@ struct TauriTextInsertionSession {
     learning_posted: Arc<Mutex<Option<String>>>,
     #[cfg(target_os = "windows")]
     windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
+    #[cfg(target_os = "windows")]
+    ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
     #[cfg(target_os = "windows")]
     composition: Arc<WindowsComposition>,
     #[cfg(target_os = "macos")]
@@ -5062,17 +5099,13 @@ struct WindowsComposition {
     /// A plain TSF commit discovered native composition state that must be canceled before this
     /// insertion can be released. Unlike `attempted`, this does not claim the current owner.
     cleanup_required: AtomicBool,
-    /// Target captured before insertion begins. Every later call goes to the same thread, so the
-    /// composition can never leak into whatever window is focused at finish time.
-    target: std::sync::Mutex<Option<crate::windows_ime_ipc::ImeSubmitTarget>>,
 }
 
 #[cfg(target_os = "windows")]
 impl WindowsComposition {
-    fn new(target: Option<crate::windows_ime_ipc::ImeSubmitTarget>) -> Self {
+    fn new() -> Self {
         Self {
             owner: next_composition_owner(),
-            target: std::sync::Mutex::new(target),
             ..Self::default()
         }
     }
@@ -5127,15 +5160,6 @@ impl TauriTextInsertionSession {
     }
 
     #[cfg(target_os = "windows")]
-    fn composition_target(&self) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
-        *self
-            .composition
-            .target
-            .lock()
-            .expect("composition target lock poisoned")
-    }
-
-    #[cfg(target_os = "windows")]
     async fn submit_composition_outcome(
         &self,
         op: crate::windows_ime_protocol::ImeSubmitOp,
@@ -5146,7 +5170,7 @@ impl TauriTextInsertionSession {
             session_id: self.session_id.to_string(),
             text,
             created_at: chrono::Utc::now().to_rfc3339(),
-            target: self.composition_target(),
+            target: self.ime_target,
             op,
             composition_owner: self.composition.owner,
             composition_process_id: composition_process_instance_id(),
@@ -5566,20 +5590,15 @@ impl TauriTextInsertionSession {
         {
             let status = match self.frozen_params.windows_insertion_mode {
                 openless_core::shared_types::WindowsInsertionMode::Tsf => {
-                    let mut target = crate::windows_ime_target::capture_ime_submit_target();
+                    let request = crate::windows_ime_ipc::ImeSubmitRequest::plain_commit(
+                        self.session_id.to_string(),
+                        text.clone(),
+                        self.ime_target,
+                        composition_process_instance_id(),
+                    );
                     let mut recovered = false;
                     let status = loop {
-                        let request = crate::windows_ime_ipc::ImeSubmitRequest {
-                            session_id: self.session_id.to_string(),
-                            text: text.clone(),
-                            created_at: chrono::Utc::now().to_rfc3339(),
-                            target,
-                            op: crate::windows_ime_protocol::ImeSubmitOp::Commit,
-                            composition_owner: 0,
-                            composition_process_id: composition_process_instance_id(),
-                            allow_same_process_fallback: false,
-                        };
-                        match self.windows_ime.submit(request).await {
+                        match self.windows_ime.submit(request.clone()).await {
                             Ok(status) => break status,
                             Err(error) if error.is_outcome_unknown() => {
                                 log::warn!("[core-adapter] TSF outcome is unknown: {error}");
@@ -5621,7 +5640,6 @@ impl TauriTextInsertionSession {
                                     }
                                     return Err(error);
                                 }
-                                target = crate::windows_ime_target::capture_ime_submit_target();
                                 recovered = true;
                             }
                             Err(error) => {
@@ -5633,6 +5651,10 @@ impl TauriTextInsertionSession {
                     if status == crate::types::InsertStatus::Failed
                         && self.frozen_params.allow_non_tsf_fallback
                     {
+                        // Focus may have changed while the DLL was processing the commit.
+                        if self.restore_insertion_target().is_err() {
+                            return self.copy_fallback(text).await;
+                        }
                         windows_unicode_fallback(&self.frozen_params, &text)
                     } else {
                         status
@@ -5865,7 +5887,7 @@ fn replace_unwritten_target<T>(
 
 impl TextInsertionSession for TauriTextInsertionSession {
     fn retains_cleanup_on_terminal_error(&self) -> bool {
-        cfg!(target_os = "windows")
+        self.frozen_params.retains_cleanup_on_terminal_error()
     }
 
     fn supports_streaming(&self) -> bool {

@@ -208,8 +208,10 @@ impl AuxiliaryService {
             hotwords,
             Vec::new(),
             &options,
-            &self.config.platform_profile,
-            crate::InsertionSessionPolicy::default(),
+            crate::dictation_context::DictationCapturePolicy::without_inserter(
+                &self.config.platform_profile,
+                &preferences,
+            ),
         );
         context.pipeline_mode = crate::shared_types::effective_pipeline_mode(
             preferences.multimodal_pipeline_enabled,

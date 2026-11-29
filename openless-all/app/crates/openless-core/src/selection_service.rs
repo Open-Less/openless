@@ -331,8 +331,10 @@ impl SelectionServiceInner {
                 front_app: source_app,
                 ..DictationStartOptions::default()
             },
-            &self.config.platform_profile,
-            crate::InsertionSessionPolicy::default(),
+            crate::dictation_context::DictationCapturePolicy::without_inserter(
+                &self.config.platform_profile,
+                &preferences,
+            ),
         );
         context.asr.prompt = None;
         context.polish.mode = style_pack.base_mode;

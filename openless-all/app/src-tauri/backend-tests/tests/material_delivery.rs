@@ -227,6 +227,10 @@ impl TextInserter for FinalMaterialInserter {
 }
 
 impl TextInsertionSession for FinalMaterialInserter {
+    fn retains_cleanup_on_terminal_error(&self) -> bool {
+        cfg!(target_os = "windows")
+    }
+
     fn supports_streaming(&self) -> bool { false }
 
     fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {

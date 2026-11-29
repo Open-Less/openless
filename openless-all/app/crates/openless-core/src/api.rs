@@ -152,6 +152,7 @@ struct DictationReservation {
     session_id: SessionId,
     resources: Arc<crate::voice_session::VoiceResourceHold>,
     inserter: Arc<dyn TextInserter>,
+    insertion_preferences: Option<Box<UserPreferences>>,
     host_context: Arc<dyn HostContextAdapter>,
     capture_generation: Option<u64>,
     pending_capture: Option<Box<dyn PendingAudioCapture>>,
@@ -1800,7 +1801,10 @@ impl BackendRepositories {
         data_dir: &std::path::Path,
         profile: &crate::PlatformProfile,
     ) -> Result<Self, BackendError> {
-        let preferences = Arc::new(PreferencesStore::open(data_dir.join("preferences.json"))?);
+        let preferences = Arc::new(PreferencesStore::open_with_profile_defaults(
+            data_dir.join("preferences.json"),
+            profile,
+        )?);
         let style_packs = Arc::new(
             StylePackStore::at_data_dir_with_preferences(data_dir, &preferences.get())
                 .unwrap_or_else(|_| StylePackStore::in_memory()),
@@ -7373,7 +7377,7 @@ impl OpenLessBackend {
         &self,
         preferences: &crate::UserPreferences,
     ) -> Option<crate::dictation_context::ProviderInvocation> {
-        if !self.platform_capabilities().supports_local_asr {
+        if !self.platform_profile().supports_sherpa_fallback {
             return None;
         }
         let target = crate::LocalAsrTarget::parse(
@@ -8895,11 +8899,12 @@ impl OpenLessBackend {
         let starting_resources = self.voice_sessions.hold_resources(session_id)?;
         // Freeze the destination and its matching host-context reader before context/credential
         // awaits or feedback can change foreground focus. No native preparation happens yet.
-        let (inserter, host_context) = if options.insert_text {
+        let insertion_preferences = options.insert_text.then(|| Box::new(self.get_preferences()));
+        let (inserter, host_context) = if let Some(preferences) = insertion_preferences.as_deref() {
             match self
                 .deps
                 .text_inserter
-                .capture_target_for_session(session_id)
+                .capture_target_with_preferences(session_id, preferences)
             {
                 Some(captured) => (captured.inserter, captured.host_context),
                 None => (
@@ -8962,6 +8967,7 @@ impl OpenLessBackend {
             session_id,
             resources: starting_resources,
             inserter,
+            insertion_preferences,
             capture_generation,
             pending_capture,
             host_context,
@@ -9040,6 +9046,7 @@ impl OpenLessBackend {
             session_id,
             resources: starting_resources,
             inserter,
+            insertion_preferences,
             capture_generation,
             mut pending_capture,
             host_context,
@@ -9061,6 +9068,7 @@ impl OpenLessBackend {
                     host_context.as_ref()
                 },
                 inserter.as_ref(),
+                insertion_preferences.as_deref(),
             )
             .await
         {
@@ -10746,6 +10754,7 @@ impl OpenLessBackend {
             purpose,
             self.deps.services.host_context.as_ref(),
             self.deps.text_inserter.as_ref(),
+            None,
         )
         .await
     }
@@ -10756,6 +10765,7 @@ impl OpenLessBackend {
         purpose: DictationContextPurpose,
         host_context: &dyn HostContextAdapter,
         inserter: &dyn crate::TextInserter,
+        reservation_insertion_preferences: Option<&UserPreferences>,
     ) -> Result<DictationContext, BackendError> {
         let revision = self.dictation_provider_revision();
         // Freeze data consent before any capture/configuration await. The
@@ -10834,8 +10844,9 @@ impl OpenLessBackend {
             }
         }
         let options = &captured_options;
+        let insertion_preferences = reservation_insertion_preferences.unwrap_or(&preferences);
         let insertion_policy =
-            inserter.resolve_session_policy(&preferences, options.front_app.as_deref());
+            inserter.resolve_session_policy(insertion_preferences, options.front_app.as_deref());
         let hotwords = self
             .vocabulary
             .list()?
@@ -10884,8 +10895,11 @@ impl OpenLessBackend {
             hotwords,
             recent_history,
             options,
-            self.platform_profile(),
-            insertion_policy,
+            crate::dictation_context::DictationCapturePolicy {
+                profile: self.platform_profile(),
+                insertion: insertion_policy,
+                insertion_preferences,
+            },
         );
         context.style_choices.automatic = style_pack;
         context.style_choices.polish = polish_style;
@@ -11913,6 +11927,67 @@ mod tests {
     fn backend_is_safe_to_share_between_host_and_ui_tasks() {
         assert_send_sync::<OpenLessBackend>();
         assert_send_sync::<LessComputerVoiceSession>();
+    }
+
+    #[test]
+    fn fresh_windows_profile_accepts_a_strict_settings_save() {
+        let dir = TestDataDir::new("windows-profile-defaults");
+        let backend = OpenLessBackend::new(
+            BackendConfig {
+                data_dir: dir.path().into(),
+                ..BackendConfig::for_profile(crate::PlatformProfile::windows())
+            },
+            BackendDependencies::unsupported(),
+        )
+        .unwrap();
+        let prefs = backend.get_preferences();
+        assert_eq!(prefs.active_asr_provider, crate::local_asr_catalog::FOUNDRY_PROVIDER_ID);
+        assert!(prefs.skip_auto_style_hotkey.is_unassigned());
+        backend
+            .update_settings(prefs, crate::SettingsUpdateOptions::STRICT, &crate::NoopSettingsRuntime)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn standalone_android_switches_a_disabled_cloud_channel_to_installed_sherpa() {
+        let dir = TestDataDir::new("android-sherpa-fallback");
+        let profile = crate::PlatformProfile::android(true)
+            .with_capabilities(crate::PlatformCapabilities {
+                platform: "android".into(),
+                supports_in_app_dictation: true,
+                ..Default::default()
+            });
+        let config = crate::ModelStoreConfig::new(dir.path().join("models")).unwrap();
+        let store = Arc::new(crate::ModelStore::new(config).unwrap());
+        let model = crate::LocalAsrTarget::parse(
+            crate::LocalAsrRuntime::SherpaOnnx,
+            "sense-voice-small-zh",
+        ).unwrap();
+        let files = store.model_dir(&model).unwrap();
+        std::fs::create_dir_all(&files).unwrap();
+        for name in [crate::MODEL_READY_SENTINEL, "model.int8.onnx", "tokens.txt"] {
+            std::fs::write(files.join(name), b"fixture").unwrap();
+        }
+        let mut deps = BackendDependencies::unsupported();
+        deps.credential_store = Arc::new(crate::InMemoryCredentialStore::default());
+        deps.services.configure_model_store(store);
+        let backend = OpenLessBackend::new(
+            BackendConfig {
+                data_dir: dir.path().into(),
+                ..BackendConfig::for_profile(profile)
+            },
+            deps,
+        ).unwrap();
+        assert!(!backend.platform_capabilities().supports_local_asr);
+        let channel = backend
+            .create_channel(ChannelKind::Asr, "whisper".into(), "Cloud".into())
+            .await.unwrap();
+        backend.set_active_provider(ProviderSlot::Asr, channel.clone()).await.unwrap();
+        backend.set_channel_enabled(ChannelKind::Asr, channel, false).await.unwrap();
+        let mut prefs = backend.get_preferences();
+        prefs.sherpa_onnx_model = model.model_id().into();
+        let asr = backend.resolve_dictation_asr_provider(&prefs).await.unwrap();
+        assert_eq!(asr.provider_type, "sherpa-onnx-local");
     }
 
     #[derive(Default)]
@@ -15766,6 +15841,7 @@ mod tests {
                 DictationContextPurpose::Dictation,
                 &host,
                 backend.deps.text_inserter.as_ref(),
+                None,
             )
             .await
             .unwrap();
@@ -15795,6 +15871,7 @@ mod tests {
                 DictationContextPurpose::Dictation,
                 &unavailable,
                 backend.deps.text_inserter.as_ref(),
+                None,
             )
             .await
             .unwrap();
@@ -15810,6 +15887,7 @@ mod tests {
                 DictationContextPurpose::Dictation,
                 &host,
                 backend.deps.text_inserter.as_ref(),
+                None,
             )
             .await
             .unwrap();
@@ -15953,6 +16031,7 @@ mod tests {
                     DictationContextPurpose::Dictation,
                     &host,
                     backend.deps.text_inserter.as_ref(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -15975,6 +16054,7 @@ mod tests {
                 DictationContextPurpose::Dictation,
                 &host,
                 backend.deps.text_inserter.as_ref(),
+                None,
             )
             .await
             .unwrap();
@@ -15991,6 +16071,7 @@ mod tests {
                 DictationContextPurpose::Dictation,
                 &host,
                 backend.deps.text_inserter.as_ref(),
+                None,
             )
             .await
             .unwrap();

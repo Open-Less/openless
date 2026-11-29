@@ -138,6 +138,8 @@ impl HotkeyPlatformProfile {
 #[derive(Clone, Debug)]
 pub struct PlatformProfile {
     pub capabilities: PlatformCapabilities,
+    /// The host can run Sherpa for automatic cloud ASR fallback.
+    pub supports_sherpa_fallback: bool,
     pub default_asr_provider: String,
     pub activity_apps_file: String,
     pub front_app_label_has_bundle_id: bool,
@@ -155,6 +157,7 @@ impl PlatformProfile {
     ) -> Self {
         Self {
             capabilities,
+            supports_sherpa_fallback: false,
             default_asr_provider: "volcengine".into(),
             activity_apps_file: "activity-apps.json".into(),
             front_app_label_has_bundle_id: false,
@@ -201,6 +204,7 @@ impl PlatformProfile {
             BuiltinShortcutPlatformRules::windows(),
         );
         profile.default_asr_provider = crate::local_asr_catalog::FOUNDRY_PROVIDER_ID.into();
+        profile.supports_sherpa_fallback = true;
         // Older Windows buckets contain document titles with no recoverable app identity.
         profile.activity_apps_file = "activity-apps-v2.json".into();
         profile.deprecated_preference_keys = vec![
@@ -219,7 +223,7 @@ impl PlatformProfile {
     }
 
     pub fn android(supports_local_asr: bool) -> Self {
-        Self::mobile(PlatformCapabilities {
+        let mut profile = Self::mobile(PlatformCapabilities {
             platform: "android".into(),
             supports_local_asr,
             supports_overlay: true,
@@ -227,7 +231,9 @@ impl PlatformProfile {
             supports_auto_update: true,
             supports_voice_edit: true,
             ..PlatformCapabilities::default()
-        })
+        });
+        profile.supports_sherpa_fallback = supports_local_asr;
+        profile
     }
 
     pub fn ios() -> Self {

@@ -129,8 +129,6 @@ mod windows_ime_profile;
 mod windows_ime_protocol;
 #[cfg(target_os = "windows")]
 mod windows_ime_session;
-#[cfg(target_os = "windows")]
-mod windows_ime_target;
 
 mod build_identity;
 

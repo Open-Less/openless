@@ -14,8 +14,9 @@ impl PreferencesStore {
     pub fn new() -> Result<Self> {
         let directory = data_dir()?;
         ensure_dir(&directory)?;
-        let inner = openless_core::PreferencesStore::open(directory.join(PREFERENCES_FILE))
-            .context("open preferences store")?;
+        let inner = openless_core::PreferencesStore::open_with_profile_defaults(
+            directory.join(PREFERENCES_FILE), &crate::build_identity::platform_profile(),
+        ).context("open preferences store")?;
         Ok(Self {
             inner: Arc::new(inner),
         })

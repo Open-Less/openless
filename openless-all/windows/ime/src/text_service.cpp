@@ -540,12 +540,13 @@ HRESULT OpenLessTextService::CommitTextOnOwnerThread(
     }
   }
 
-  if (op == OpenLessEditOp::kUpdate && composition_ &&
+  const bool starts_composition = op == OpenLessEditOp::kUpdate && composition_ &&
       composition_->composition == nullptr && !composition_->terminated &&
-      composition_->owner_token == 0 && target_window != 0 &&
-      !TargetWindowIsFocused(target_window)) {
-    // The focus changed after Rust captured and reactivated the insertion target. Do not prime a
-    // composition in the new control; the caller must keep the original target or fall back.
+      composition_->owner_token == 0;
+  if ((op == OpenLessEditOp::kCommit || starts_composition) &&
+      target_window != 0 && !TargetWindowIsFocused(target_window)) {
+    // A different control on the same TSF thread may have focus by the time the
+    // posted request runs. Neither a plain commit nor a prime may edit that control.
     *dispatched = false;
     return E_ABORT;
   }
