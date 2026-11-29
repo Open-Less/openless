@@ -78,10 +78,18 @@ impl JavaBridge {
         .map_err(|_| unavailable())
     }
 }
+fn valid_target_token(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() == 36
+        && [8, 13, 18, 23].iter().all(|&index| bytes[index] == b'-')
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit()
+        })
+}
 impl TargetBridge for JavaBridge {
     fn capture(&self) -> Result<String, BackendError> {
         let token = Self::call("capture", None, None)?;
-        if token.len() != 36 || !token.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        if !valid_target_token(&token) {
             return Err(unavailable());
         }
         Ok(token)
