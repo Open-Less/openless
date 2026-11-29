@@ -13,7 +13,7 @@ val stagedKotlin = layout.buildDirectory.dir("generated/sharedKotlin")
 val stageSharedKotlin by tasks.registering(Sync::class) {
     from(sharedKotlin) {
         include("*.kt")
-        exclude("OpenLessApplication.kt", "OpenLessBackendWarmupActivity.kt")
+        exclude("OpenLessApplication.kt", "OpenLessBackendWarmupActivity.kt", "OpenLessNative.kt")
     }
     into(stagedKotlin)
 }
