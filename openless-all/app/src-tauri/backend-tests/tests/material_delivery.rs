@@ -58,24 +58,30 @@ impl MaterialClipboard for Board {
         Ok(())
     }
 }
-fn parts() -> Vec<DeliveryPart> { vec![DeliveryPart::Text("speech before".into()), DeliveryPart::Image("/owned/copy.png".into()), DeliveryPart::Text("/owned/copy.png speech after".into())] }
+fn parts() -> Vec<DeliveryPart> {
+    vec![
+        DeliveryPart::Text("speech before".into()),
+        DeliveryPart::Image { path: "/owned/copy.png".into(), fallback: " /owned/copy.png".into() },
+        DeliveryPart::Text(" speech after".into()),
+    ]
+}
 struct Gate(Arc<AtomicBool>);
 impl MaterialTarget for Gate {
     fn before(&mut self) -> bool { self.0.load(Ordering::Acquire) }
     fn after(&mut self, _: &DeliveryPart) -> bool { self.before() }
 }
 #[test]
-fn native_image_dispatch_always_keeps_following_local_path_without_claiming_consumption() {
+fn native_image_dispatch_omits_local_path_when_pasted_and_falls_back_when_rejected() {
     let mut board = Board::default();
     let cursor = board.cursor.clone();
     let continuity = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || Some(0));
     assert_eq!(material_delivery::deliver(&mut board, &parts(), true, continuity), InsertStatus::PasteSent);
-    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png", "/owned/copy.png speech after"]);
+    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png", " speech after"]);
     assert_eq!(board.value, "original");
     let mut unsupported = Board { reject_image: true, ..Default::default() };
     let gate = Gate(unsupported.target.clone());
     assert_eq!(material_delivery::deliver(&mut unsupported, &parts(), false, gate), InsertStatus::PasteSent);
-    assert_eq!(unsupported.sent, ["speech before", "/owned/copy.png speech after"]);
+    assert_eq!(unsupported.sent, ["speech before", " /owned/copy.png", " speech after"]);
 }
 #[test]
 fn unknown_dispatch_new_user_copy_or_target_change_never_replays_or_writes_remaining_parts() {
@@ -101,13 +107,16 @@ fn write_receipt_never_adopts_external_B_and_definite_image_not_sent_keeps_path(
     assert!(replaced.sent.is_empty()); assert_eq!(replaced.value, "external B");
     let mut image_replaced = Board { foreign_after_write: true, ..Default::default() };
     let gate = Gate(image_replaced.target.clone());
-    let image_first = vec![DeliveryPart::Image("/owned/copy.png".into()), DeliveryPart::Text("/owned/copy.png after".into())];
+    let image_first = vec![
+        DeliveryPart::Image { path: "/owned/copy.png".into(), fallback: "/owned/copy.png".into() },
+        DeliveryPart::Text(" after".into()),
+    ];
     material_delivery::deliver(&mut image_replaced, &image_first, false, gate);
     assert!(image_replaced.sent.is_empty()); assert_eq!(image_replaced.value, "external B");
     let mut rejected = Board { image_not_sent: true, ..Default::default() };
     let gate = Gate(rejected.target.clone());
     material_delivery::deliver(&mut rejected, &parts(), false, gate);
-    assert_eq!(rejected.sent, ["speech before", "/owned/copy.png speech after"]);
+    assert_eq!(rejected.sent, ["speech before", " /owned/copy.png", " speech after"]);
 }
 #[test]
 fn same_control_user_reselection_stops_segments_and_copies_only_remaining_text() {
@@ -116,7 +125,7 @@ fn same_control_user_reselection_stops_segments_and_copies_only_remaining_text()
     let target = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || Some(0));
     material_delivery::deliver(&mut board, &parts(), false, target);
     assert_eq!(board.sent, ["speech before"]);
-    assert_eq!(board.value, "/owned/copy.png speech after");
+    assert_eq!(board.value, " /owned/copy.png speech after");
     assert!(!board.value.contains("speech before"));
 }
 #[test]
@@ -127,7 +136,7 @@ fn physical_navigation_cannot_masquerade_as_a_one_unit_image_advance() {
     let target = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || Some(activity.load(Ordering::Acquire)));
     material_delivery::deliver(&mut board, &parts(), false, target);
     assert_eq!(board.sent, ["speech before", "image:/owned/copy.png"]);
-    assert_eq!(board.value, "/owned/copy.png speech after");
+    assert_eq!(board.value, " speech after");
 }
 #[test]
 fn missing_monitor_uses_path_only_and_unknown_text_recovers_only_following_segments() {
@@ -135,18 +144,18 @@ fn missing_monitor_uses_path_only_and_unknown_text_recovers_only_following_segme
     let cursor = board.cursor.clone();
     let target = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || None);
     material_delivery::deliver(&mut board, &parts(), false, target);
-    assert_eq!(board.sent, ["speech before", "/owned/copy.png speech after"]);
+    assert_eq!(board.sent, ["speech before", " /owned/copy.png", " speech after"]);
     let cursor = Arc::new(Mutex::new((5, 0)));
     let read = cursor.clone();
     let mut target = TargetContinuity::new(Some((5, 0)), || true, || Some(*read.lock().unwrap()), || None);
-    assert!(!target.after(&DeliveryPart::Image("/owned/x.png".into())));
+    assert!(!target.after(&DeliveryPart::Image { path: "/owned/x.png".into(), fallback: "/owned/x.png".into() }));
     *cursor.lock().unwrap() = (6, 0);
-    assert!(!target.after(&DeliveryPart::Image("/owned/x.png".into())));
+    assert!(!target.after(&DeliveryPart::Image { path: "/owned/x.png".into(), fallback: "/owned/x.png".into() }));
     let mut unknown = Board { unknown: Some(1), ..Default::default() };
     let gate = Gate(unknown.target.clone());
     material_delivery::deliver(&mut unknown, &parts(), false, gate);
     assert_eq!(unknown.sent, ["speech before"]);
-    assert_eq!(unknown.value, "/owned/copy.png speech after");
+    assert_eq!(unknown.value, " /owned/copy.png speech after");
     assert!(!unknown.value.contains("speech before"));
 }
 
@@ -317,7 +326,7 @@ async fn upstream_successful_activation_reaches_ordered_transaction() {
     assert_eq!(session.finish(ENRICHED.into()).await.unwrap(), InsertOutcome::PasteSent);
     assert_eq!(*calls.lock().unwrap(), ["activate", "transaction"]);
     let board = board.lock().unwrap();
-    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png", "/owned/copy.png speech after"]);
+    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png", " speech after"]);
     assert_eq!(board.value, "external B");
 }
 

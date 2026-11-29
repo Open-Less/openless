@@ -660,7 +660,7 @@ impl Fcitx5InsertionSession {
                 let ticket = self.ticket.clone();
                 let restore = self.restore_clipboard;
                 let plan = uuid::Uuid::parse_str(&ticket).ok().map(|id| crate::dictation_references::delivery_plan(openless_core::SessionId::from_uuid(id), &insertion_text))
-                    .filter(|parts| parts.iter().any(|p| matches!(p, openless_core::dictation_references::DeliveryPart::Image(_))));
+                    .filter(|parts| parts.iter().any(|p| matches!(p, openless_core::dictation_references::DeliveryPart::Image { .. })));
                 let material_delivery = plan.is_some();
                 let result = tokio::task::spawn_blocking(move || {
                     if let Some(parts) = plan { return deliver_materials(&ticket, &parts, restore); }
@@ -837,12 +837,18 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
         return Err(platform_error("original material target range is unavailable".into()));
     }
     let previous = crate::clipboard::snapshot().and_then(|snapshot| match snapshot.content { Some(openless_core::dictation_references::ClipboardContent::Text(text)) => Some(text), _ => None });
-    let full_text = parts.iter().filter_map(|part| match part { DeliveryPart::Text(text) => Some(text.as_str()), _ => None }).collect::<String>();
+    fn part_text(part: &DeliveryPart) -> &str {
+        match part {
+            DeliveryPart::Text(text) => text.as_str(),
+            DeliveryPart::Image { fallback, .. } => fallback.as_str(),
+        }
+    }
+    let full_text = parts.iter().map(part_text).collect::<String>();
     let Some(mut receipt) = crate::clipboard::write_text_receipt(&full_text) else { return Err(platform_error("material clipboard offer unavailable".into())); };
     let mut dispatched = false;
     let mut image_attempt = false;
     let recover = |from: usize, receipt: &crate::clipboard::Receipt| {
-        let remaining = parts[from..].iter().filter_map(|part| match part { DeliveryPart::Text(text) => Some(text.as_str()), _ => None }).collect::<String>();
+        let remaining = parts[from..].iter().map(part_text).collect::<String>();
         !remaining.is_empty() && crate::clipboard::write_text_if_owned(&remaining, receipt).is_some()
     };
     for (index, part) in parts.iter().enumerate() {
@@ -851,29 +857,33 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
             return if dispatched { Ok(InsertOutcome::PasteSent) } else if copied { Ok(InsertOutcome::CopiedFallback) }
                 else { Err(BackendError::new(BackendErrorCode::Cancelled, "material target or offer changed")) };
         }
-        match part {
-            DeliveryPart::Text(text) => {
-                match send_bool_message("CommitDictationMaterial", |message| message.append2(ticket.to_owned(), text.clone())) {
-                    Ok(true) => {}
-                    Ok(false) => { let copied = recover(index, &receipt); return if dispatched { Ok(InsertOutcome::PasteSent) } else if copied { Ok(InsertOutcome::CopiedFallback) } else { Err(BackendError::new(BackendErrorCode::Cancelled, "original material range changed")) }; }
-                    Err(_) => { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); }
-                }
-                dispatched = true;
-                if !wait_material_target(ticket) { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); }
-            }
-            DeliveryPart::Image(path) => {
-                let Some(image_receipt) = crate::clipboard::write_image(path) else { continue; };
-                receipt = image_receipt;
-                // The attributable offer must still be current immediately
-                // before asking the plugin to dispatch to its checked range.
-                if !crate::clipboard::owns(&receipt) { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); }
-                match send_bool_message("PasteDictationTarget", |message| message.append1(ticket.to_owned())) {
-                    Ok(true) => { dispatched = true; image_attempt = true; std::thread::sleep(Duration::from_millis(750)); }
-                    Ok(false) => {} // The path in the next text part remains usable.
-                    Err(_) => { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); } // Unknown dispatch: no retry.
+        let fallback_text: Option<&str> = match part {
+            DeliveryPart::Text(text) => Some(text.as_str()),
+            DeliveryPart::Image { path, fallback } => {
+                if let Some(image_receipt) = crate::clipboard::write_image(path) {
+                    receipt = image_receipt;
+                    // The attributable offer must still be current immediately
+                    // before asking the plugin to dispatch to its checked range.
+                    if !crate::clipboard::owns(&receipt) { recover(index, &receipt); return Ok(InsertOutcome::PasteSent); }
+                    match send_bool_message("PasteDictationTarget", |message| message.append1(ticket.to_owned())) {
+                        Ok(true) => { dispatched = true; image_attempt = true; std::thread::sleep(Duration::from_millis(750)); None }
+                        Ok(false) => Some(fallback.as_str()),
+                        Err(_) => { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); } // Unknown dispatch: no retry.
+                    }
+                } else {
+                    Some(fallback.as_str())
                 }
             }
+        };
+        let Some(text) = fallback_text else { continue; };
+        if text.is_empty() { continue; }
+        match send_bool_message("CommitDictationMaterial", |message| message.append2(ticket.to_owned(), text.to_owned())) {
+            Ok(true) => {}
+            Ok(false) => { let copied = recover(index, &receipt); return if dispatched { Ok(InsertOutcome::PasteSent) } else if copied { Ok(InsertOutcome::CopiedFallback) } else { Err(BackendError::new(BackendErrorCode::Cancelled, "original material range changed")) }; }
+            Err(_) => { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); }
         }
+        dispatched = true;
+        if !wait_material_target(ticket) { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); }
     }
     if restore { if let Some(previous) = previous { let _ = crate::clipboard::write_text_if_owned(&previous, &receipt); } }
     Ok(if image_attempt { InsertOutcome::PasteSent } else { InsertOutcome::Inserted })

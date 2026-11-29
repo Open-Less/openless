@@ -311,24 +311,41 @@ pub fn render(reference: &Reference) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeliveryPart { Text(String), Image(PathBuf) }
+pub enum DeliveryPart {
+    Text(String),
+    Image { path: PathBuf, fallback: String },
+}
 
-/// Split the final, already-polished text at owned image references. The path
-/// remains in the following text even when native paste is dispatched: a native
-/// paste receipt cannot establish that the recipient supports image content.
+/// Split the final, already-polished text at owned image references.
+/// Native delivery omits the local-path fallback text once an image paste
+/// succeeds, and only inserts `fallback` when native image paste is skipped or
+/// definitely not dispatched.
 pub fn delivery_plan(text: &str, references: &[Reference]) -> Vec<DeliveryPart> {
     let mut images = references.iter().filter(|r| !expired(r) && (r.kind == ReferenceKind::ClipboardImage
         || r.kind == ReferenceKind::File && !r.original_only && r.path.extension().and_then(|e| e.to_str())
             .is_some_and(|ext| ["png", "jpg", "jpeg", "tif", "tiff"].contains(&ext.to_ascii_lowercase().as_str()))))
-        .filter_map(|r| text.find(&render(r)).map(|at| (at, &r.path))).collect::<Vec<_>>();
-    images.sort_by_key(|(at, _)| *at);
+        .filter_map(|r| {
+            let rendered = render(r);
+            text.find(&rendered).map(|at| (at, at + rendered.len(), r.path.clone()))
+        }).collect::<Vec<_>>();
+    images.sort_by_key(|(at, _, _)| *at);
     let mut out = Vec::new();
     let mut cursor = 0;
-    for (at, path) in images {
+    for (at, end, path) in images {
         if at < cursor { continue; }
-        if at > cursor { out.push(DeliveryPart::Text(text[cursor..at].into())); }
-        out.push(DeliveryPart::Image(path.clone()));
-        cursor = at;
+        let before = &text[cursor..at];
+        let after = &text[end..];
+        let absorb_leading_space = before.ends_with(' ')
+            && (before.len() == 1
+                || after.is_empty()
+                || after.starts_with(' ')
+                || after.chars().next().is_some_and(|c| {
+                    matches!(c, '。' | '，' | '！' | '？' | '：' | '；' | '、' | '.' | ',' | '!' | '?' | ':' | ';' | '\n' | '\r')
+                }));
+        let split_at = if absorb_leading_space { at - 1 } else { at };
+        if split_at > cursor { out.push(DeliveryPart::Text(text[cursor..split_at].into())); }
+        out.push(DeliveryPart::Image { path, fallback: text[split_at..end].into() });
+        cursor = end;
     }
     if cursor < text.len() { out.push(DeliveryPart::Text(text[cursor..].into())); }
     out
@@ -552,10 +569,11 @@ mod tests {
         assert!(text.contains(&copied));
         assert!(!text.contains("Copied text"));
         let parts = delivery_plan(&text, &collector.references);
-        let image = parts.iter().position(|p| matches!(p, DeliveryPart::Image(_))).unwrap();
-        assert!(matches!(&parts[image + 1], DeliveryPart::Text(body) if body.contains(&collector.references[1].path.to_string_lossy().to_string())));
-        assert_eq!(parts.iter().filter_map(|part| match part { DeliveryPart::Text(body) => Some(body.as_str()), _ => None }).collect::<String>(), text);
-        assert_eq!(parts.iter().filter(|p| matches!(p, DeliveryPart::Image(_))).count(), 1);
+        let image = parts.iter().position(|p| matches!(p, DeliveryPart::Image { .. })).unwrap();
+        assert!(matches!(&parts[image], DeliveryPart::Image { fallback, .. } if fallback.contains(&collector.references[1].path.to_string_lossy().to_string())));
+        assert!(matches!(&parts[image + 1], DeliveryPart::Text(body) if body == " End."));
+        assert_eq!(parts.iter().map(|part| match part { DeliveryPart::Text(body) => body.as_str(), DeliveryPart::Image { fallback, .. } => fallback.as_str() }).collect::<String>(), text);
+        assert_eq!(parts.iter().filter(|p| matches!(p, DeliveryPart::Image { .. })).count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -780,9 +798,24 @@ mod tests {
         assert!(prepared.model_input.contains("capturedAtMs\":3000"));
         let chosen = format!("提交失败。{}请检查权限。", material_marker(&image));
         let resolved = prepared.display(&prepared.validated_output(chosen));
-        let plan = delivery_plan(&resolved, &[image]);
+        let plan = delivery_plan(&resolved, &[image.clone()]);
         assert!(matches!(&plan[0], DeliveryPart::Text(text) if text == "提交失败。"));
-        assert!(matches!(&plan[1], DeliveryPart::Image(_)));
-        assert!(matches!(&plan[2], DeliveryPart::Text(text) if text.ends_with("请检查权限。")));
+        assert!(matches!(&plan[1], DeliveryPart::Image { fallback, .. } if fallback.contains("/original.png")));
+        assert!(matches!(&plan[2], DeliveryPart::Text(text) if text == "请检查权限。"));
+
+        let mut leading_image = image.clone();
+        leading_image.transcript_chars = Some(0);
+        let leading = place("：这张照片已经成功插入了", &[leading_image.clone()], 1000, CUES);
+        let leading_plan = delivery_plan(&leading, &[leading_image]);
+        assert!(matches!(&leading_plan[0], DeliveryPart::Image { fallback, .. } if fallback.starts_with(' ')));
+        assert!(matches!(&leading_plan[1], DeliveryPart::Text(text) if text == "：这张照片已经成功插入了"));
+
+        let mut mid = image;
+        mid.transcript_chars = Some(11);
+        let punctuated = place("我要测试一下这个功能了。", &[mid.clone()], 1000, CUES);
+        let punctuated_plan = delivery_plan(&punctuated, &[mid]);
+        assert!(matches!(&punctuated_plan[0], DeliveryPart::Text(text) if text == "我要测试一下这个功能了"));
+        assert!(matches!(&punctuated_plan[1], DeliveryPart::Image { fallback, .. } if fallback.starts_with(' ')));
+        assert!(matches!(&punctuated_plan[2], DeliveryPart::Text(text) if text == "。"));
     }
 }
