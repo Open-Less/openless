@@ -110,6 +110,24 @@ int main() {
         assert(plugin.cancelDictationTarget("dictation"));
         assert(!plugin.commitDictationTarget("dictation", "late write"));
 
+        // Password and Sensitive capability flags are both hard read/write
+        // barriers. The application name is not a sufficient substitute:
+        // browsers can host password fields under a generic executable name.
+        {
+            RecordingInputContext sensitive(instance.inputContextManager());
+            sensitive.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
+            assert(sensitive.capabilityFlags().test(fcitx::CapabilityFlag::Sensitive));
+            sensitive.surroundingText().setText("must never be read", 18, 18);
+            fcitx::OpenLessInputTargetContract::type(plugin, sensitive);
+            fcitx::OpenLessInputTargetContract::select(plugin, sensitive);
+            const auto surrounding = plugin.getSurroundingText();
+            assert(surrounding.rfind("0\x1f", 0) == 0);
+            assert(surrounding.find("must never be read") == std::string::npos);
+            assert(!plugin.captureDictationTarget("sensitive-dictation"));
+            assert(plugin.captureSelectionTarget("sensitive-selection").empty());
+            assert(!plugin.commitText("must not write"));
+        }
+
         {
             fcitx::OpenLessInputTargetContract::setSelectionCacheReader(plugin, "original");
             RecordingInputContext destroyed(instance.inputContextManager());

@@ -377,6 +377,11 @@ public:
     // 返回 bool，让调用方区分“无焦点输入上下文”的安全失败和实际提交成功。
 
     bool commitText(const std::string &text) {
+        // Never write into password or sensitive input contexts, even through
+        // the legacy non-ticket API.
+        if (savedIc_ && savedIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+            return false;
+        }
         // 优先使用快捷键按下时保存的输入上下文（savedIc_），
         // 此时用户在目标 app 中，此后胶囊窗口抢焦点不影响提交。
         // 若 savedIc_ 为空则兜底用 foreachFocused。
@@ -406,7 +411,8 @@ public:
     }
 
     std::string captureSelectionTarget(const std::string &ticket) {
-        if (ticket.empty()) {
+        if (ticket.empty() ||
+            (selectionIc_ && selectionIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))) {
             return std::string();
         }
         // 只走输入法：直接问 fcitx5 的 clipboard addon 要 PRIMARY —— 和“读剪贴板”
@@ -438,7 +444,7 @@ public:
 
     std::string captureFocusedSelectionTarget(const std::string &ticket) {
         if (ticket.empty() || !selectionIc_ || !selectionIc_->hasFocus() ||
-            selectionIc_->capabilityFlags().test(fcitx::CapabilityFlag::Password)) {
+            selectionIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return {};
         }
         const auto &surrounding = selectionIc_->surroundingText();
@@ -451,7 +457,10 @@ public:
     }
 
     bool captureDictationTarget(const std::string &ticket) {
-        if (ticket.empty() || !savedIc_) return false;
+        if (ticket.empty() || !savedIc_ ||
+            savedIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+            return false;
+        }
         // A session keeps its own native target even when later key events
         // update savedIc_. Destruction invalidates the ticket instead of
         // redirecting the remaining transcript to a different application.
@@ -460,7 +469,7 @@ public:
 
     bool captureFocusedDictationTarget(const std::string &ticket) {
         return savedIc_ && savedIc_->hasFocus() &&
-               !savedIc_->capabilityFlags().test(fcitx::CapabilityFlag::Password) &&
+               !savedIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
                captureDictationTarget(ticket);
     }
 
@@ -526,7 +535,7 @@ public:
         const auto found = selectionTargets_.find(ticket);
         if (found == selectionTargets_.end() || !found->second.inputContext ||
             !found->second.inputContext->hasFocus() ||
-            found->second.inputContext->capabilityFlags().test(fcitx::CapabilityFlag::Password)) {
+            found->second.inputContext->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return false;
         }
         return applySelectionTarget(ticket, source, replacement);
@@ -886,7 +895,7 @@ public:
             return std::string("0") + kSep + std::string() + kSep + "0" + kSep + "0" + kSep;
         }
         const std::string program = ic->program();
-        if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Password)) {
+        if (ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return std::string("0") + kSep + program + kSep + "0" + kSep + "0" + kSep;
         }
         const auto &surrounding = ic->surroundingText();
