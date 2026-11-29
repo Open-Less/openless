@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "openless-android-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+publish = false
+
+[lib]
+name = "openless_lib"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openless-core = { path = "../../app/crates/openless-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros"] }
+futures-util = "0.3"
+jni = "0.21"
+base64 = "0.23.1"
+zeroize = "1"
+thiserror = "2"
+log = "0.4"
+libc = "0.2"
+anyhow = "1"
+parking_lot = "0.12"
+
+[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"

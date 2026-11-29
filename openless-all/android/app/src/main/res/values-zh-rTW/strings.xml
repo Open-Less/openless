@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="openless_shizuku_permission_rationale">OpenLess 需要 Shizuku 授權，以便在部分機型無法手動開啟無障礙時嘗試恢復。</string>
+    <string name="openless_shizuku_permission_blocked">Shizuku 授權已被拒絕。請開啟 Shizuku 並手動允許 OpenLess。</string>
+    <string name="openless_shizuku_open_manager">開啟 Shizuku</string>
+</resources>

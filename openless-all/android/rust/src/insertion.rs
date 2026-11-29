@@ -1,0 +1,270 @@
+//! Strict capture-time Android accessibility insertion. Only opaque target tokens
+//! cross JNI; document text stays in the accessibility process and is never prompt
+//! context. No current-focus recapture, clipboard or Shizuku fallback exists.
+use futures_util::future::BoxFuture;
+use openless_core::{
+    BackendError, BackendErrorCode, CapturedTextTarget, DictationContext, InsertOutcome,
+    InsertWriteResult, NoopHostContextAdapter, SessionId, TextInserter, TextInsertionSession,
+};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+
+fn unavailable() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::Unsupported,
+        "strict captured accessibility insertion unavailable",
+    )
+}
+fn rejected() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::InvalidState,
+        "captured insertion target changed, rejected or outcome unconfirmed",
+    )
+}
+trait TargetBridge: Send + Sync {
+    fn capture(&self) -> Result<String, BackendError>;
+    fn finish(&self, token: &str, text: &str) -> Result<(), BackendError>;
+    fn abort(&self, token: &str);
+}
+struct JavaBridge;
+impl JavaBridge {
+    fn call(method: &str, token: Option<&str>, text: Option<&str>) -> Result<String, BackendError> {
+        crate::context::reject_main_thread().map_err(|_| unavailable())?;
+        crate::context::with(|env, _, loader| {
+            use jni::objects::{JString, JValue};
+            let class = crate::context::class(
+                env,
+                loader,
+                "com.openless.app.mainui.capture.NativeCapturedInsertion",
+            )?;
+            let value = if let Some(token) = token {
+                let jt = env
+                    .new_string(token)
+                    .map_err(|_| "insertion token unavailable")?;
+                if let Some(text) = text {
+                    let jtext = env
+                        .new_string(text)
+                        .map_err(|_| "insertion text unavailable")?;
+                    env.call_static_method(
+                        class,
+                        method,
+                        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                        &[JValue::Object(jt.as_ref()), JValue::Object(jtext.as_ref())],
+                    )
+                } else {
+                    env.call_static_method(
+                        class,
+                        method,
+                        "(Ljava/lang/String;)V",
+                        &[JValue::Object(jt.as_ref())],
+                    )
+                }
+            } else {
+                env.call_static_method(class, method, "()Ljava/lang/String;", &[])
+            }
+            .map_err(|_| "strict insertion bridge failed")?;
+            if method == "abort" {
+                return Ok(String::new());
+            }
+            let object = value.l().map_err(|_| "invalid insertion response")?;
+            let result: String = env
+                .get_string(&JString::from(object))
+                .map_err(|_| "invalid insertion response")?
+                .into();
+            Ok(result)
+        })
+        .map_err(|_| unavailable())
+    }
+}
+impl TargetBridge for JavaBridge {
+    fn capture(&self) -> Result<String, BackendError> {
+        let token = Self::call("capture", None, None)?;
+        if token.len() != 36 || !token.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+            return Err(unavailable());
+        }
+        Ok(token)
+    }
+    fn finish(&self, token: &str, text: &str) -> Result<(), BackendError> {
+        let result = Self::call("finish", Some(token), Some(text))?;
+        if result == "success" {
+            Ok(())
+        } else {
+            Err(rejected())
+        }
+    }
+    fn abort(&self, token: &str) {
+        let _ = Self::call("abort", Some(token), None);
+    }
+}
+
+/// Install in BackendDependencies.text_inserter. MAIN/IME must continue to use
+/// insert_text=false; only admitted overlay ordinary dictation opts into this.
+pub fn make_inserter() -> Arc<dyn TextInserter> {
+    Arc::new(NativeInserter {
+        bridge: Arc::new(JavaBridge),
+        captured: None,
+    })
+}
+// Drop never invokes platform IPC on the dropping thread. Failed/shutdown
+// scheduling leaves only the bounded Java TTL fallback, never a new target write.
+static CLEANUPS: AtomicUsize = AtomicUsize::new(0);
+struct TokenLease {
+    bridge: Arc<dyn TargetBridge>,
+    token: String,
+    runtime: Option<tokio::runtime::Handle>,
+    state: AtomicU8,
+    aborted: AtomicBool,
+}
+impl TokenLease {
+    fn new(bridge: Arc<dyn TargetBridge>, token: String) -> Arc<Self> {
+        Arc::new(Self {
+            bridge,
+            token,
+            runtime: tokio::runtime::Handle::try_current().ok(),
+            state: AtomicU8::new(0),
+            aborted: AtomicBool::new(false),
+        })
+    }
+    fn abort_once(&self) {
+        if !self.aborted.swap(true, Ordering::AcqRel) {
+            self.bridge.abort(&self.token);
+        }
+    }
+}
+impl Drop for TokenLease {
+    fn drop(&mut self) {
+        if self.aborted.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        if CLEANUPS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < 64).then_some(n + 1)
+            })
+            .is_err()
+        {
+            return;
+        }
+        struct CleanupPermit;
+        impl Drop for CleanupPermit {
+            fn drop(&mut self) {
+                CLEANUPS.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let permit = CleanupPermit;
+        let bridge = self.bridge.clone();
+        let token = std::mem::take(&mut self.token);
+        // Tokio shutdown may discard a queued closure; permit is still dropped.
+        runtime.spawn_blocking(move || {
+            let _permit = permit;
+            bridge.abort(&token);
+        });
+    }
+}
+struct NativeInserter {
+    bridge: Arc<dyn TargetBridge>,
+    captured: Option<Mutex<Option<Result<Arc<TokenLease>, BackendError>>>>,
+}
+fn begin_captured(
+    token: Result<Arc<TokenLease>, BackendError>,
+) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+    // The future itself owns the lease before its first poll.
+    Box::pin(async move {
+        Ok(Arc::new(InsertionSession { lease: token? }) as Arc<dyn TextInsertionSession>)
+    })
+}
+impl TextInserter for NativeInserter {
+    fn defer_preparation_until_stop(&self) -> bool {
+        true
+    }
+    fn capture_target(&self) -> Option<CapturedTextTarget> {
+        // Always return a frozen adapter, including an explicit failed capture.
+        // Returning None would permit fallback to a newly focused target later.
+        let result = self
+            .bridge
+            .capture()
+            .map(|token| TokenLease::new(self.bridge.clone(), token));
+        Some(CapturedTextTarget {
+            inserter: Arc::new(Self {
+                bridge: self.bridge.clone(),
+                captured: Some(Mutex::new(Some(result))),
+            }),
+            host_context: Arc::new(NoopHostContextAdapter),
+        })
+    }
+    fn begin(
+        &self,
+        _session: SessionId,
+        _context: Arc<DictationContext>,
+    ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+        let token = self
+            .captured
+            .as_ref()
+            .ok_or_else(unavailable)
+            .and_then(|captured| {
+                captured
+                    .lock()
+                    .map_err(|_| rejected())?
+                    .take()
+                    .ok_or_else(rejected)
+            })
+            .and_then(|result| result);
+        begin_captured(token)
+    }
+}
+struct InsertionSession {
+    lease: Arc<TokenLease>,
+}
+impl TextInsertionSession for InsertionSession {
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+    fn write(&self, _text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    fn copy(&self, _text: String) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+        let lease = self.lease.clone();
+        Box::pin(async move {
+            // Reserve only on first poll. An abandoned unpolled finish future
+            // must leave cancellation/Drop able to erase the captured target.
+            if text.is_empty()
+                || lease
+                    .state
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                return Err(rejected());
+            }
+            tokio::task::spawn_blocking(move || lease.bridge.finish(&lease.token, &text))
+                .await
+                .map_err(|_| rejected())??;
+            Ok(InsertOutcome::Inserted)
+        })
+    }
+    fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        let abort = self
+            .lease
+            .state
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        let lease = self.lease.clone();
+        Box::pin(async move {
+            if abort {
+                tokio::task::spawn_blocking(move || lease.abort_once())
+                    .await
+                    .map_err(|_| rejected())?;
+            }
+            Ok(())
+        })
+    }
+}
+#[cfg(test)]
+#[path = "insertion/tests.rs"]
+mod tests;
