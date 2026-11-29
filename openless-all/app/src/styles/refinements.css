@@ -399,6 +399,7 @@ button:disabled {
   position: relative;
 }
 [data-reordering='active'] {
+  position: relative;
   outline: 1px solid var(--ol-line-strong);
   z-index: 3;
   background: var(--ol-surface) !important;
@@ -406,7 +407,6 @@ button:disabled {
   transform-origin: top left;
 }
 :is([data-reordering='active'], [data-reordering='sibling']) {
-  box-sizing: border-box;
   pointer-events: none;
 }
 .ol-reorder-line {

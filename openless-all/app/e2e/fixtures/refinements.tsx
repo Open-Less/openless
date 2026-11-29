@@ -43,6 +43,7 @@ function Fixture() {
       <div
         data-testid="reorder"
         ref={reorder.list}
+        className="ol-reorder-list"
         style={{ display: 'flex', flexDirection: 'column', gap: 8, width: 400 }}
       >
         {items.map((item) => (

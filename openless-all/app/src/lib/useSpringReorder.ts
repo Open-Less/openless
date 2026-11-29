@@ -106,13 +106,12 @@ export function useSpringReorder<T extends { id: string }>(
       const row = element!;
       const bounds = row.getBoundingClientRect();
       const y = (bounds.top - rect.top) / scale;
-      const properties = ['position', 'top', 'left', 'width', 'transition', 'transform'] as const;
-      const saved = properties.map((property) => row.style[property]);
+      const { transition, transform } = row.style;
       return {
-        row, y, initial: y, x: (bounds.left - rect.left) / scale,
+        row, y, initial: y,
         height: bounds.height / scale, width: bounds.width / scale, velocity: 0,
         ripple: 0, rippleFrom: 0, rippleTo: 0, rippleStart: 0,
-        restore: () => properties.forEach((property, index) => { row.style[property] = saved[index]; }),
+        restore: () => Object.assign(row.style, { transition, transform }),
       };
     });
     const active = poses[origin];
@@ -122,10 +121,6 @@ export function useSpringReorder<T extends { id: string }>(
     const grabY = (event.clientY - rect.top) / scale - active.y;
     const grabX = event.clientX;
     const scrollParent = scrollContainer(container);
-    const height = container.style.height;
-    const position = container.style.position;
-    container.style.position = 'relative';
-    if (!reduced) container.style.height = `${container.offsetHeight}px`;
     const hint = document.createElement('div');
     hint.className = 'ol-reorder-line';
     hint.setAttribute('aria-hidden', 'true');
@@ -136,10 +131,7 @@ export function useSpringReorder<T extends { id: string }>(
     const oldCursor = document.body.style.cursor;
     document.body.style.cursor = 'grabbing';
     for (const pose of poses) {
-      if (!reduced) Object.assign(pose.row.style, {
-        position: 'absolute', top: '0', left: `${pose.x}px`, width: `${pose.width}px`,
-        transition: 'none', transform: translate(0, pose.y),
-      });
+      if (!reduced) pose.row.style.transition = 'none';
       pose.row.dataset.reordering = reduced ? 'still' : pose === active ? 'active' : 'sibling';
     }
 
@@ -217,7 +209,7 @@ export function useSpringReorder<T extends { id: string }>(
           activeX = (pointer.x - grabX) / scale + Math.min(56, active.width * 0.13) * lift;
           cursorY += (top - cursorY) * (1 - Math.exp(-45 * dt));
           active.y = cursorY;
-          active.row.style.transform = translate(activeX, active.y, 1 - 0.1 * lift);
+          active.row.style.transform = translate(activeX, active.y - active.initial, 1 - 0.1 * lift);
         }
       }
       if (!reduced) {
@@ -227,7 +219,7 @@ export function useSpringReorder<T extends { id: string }>(
           [pose.y, pose.velocity] = advanceReorderSpring(pose.y, pose.velocity, target, dt);
           const elapsed = Math.max(0, (now - pose.rippleStart) / 1000);
           pose.ripple = pose.rippleFrom + (pose.rippleTo - pose.rippleFrom) * rippleProgress(elapsed);
-          pose.row.style.transform = translate(0, pose.y + pose.ripple);
+          pose.row.style.transform = translate(0, pose.y - pose.initial + pose.ripple);
         });
       }
       if (releaseAt !== undefined) {
@@ -239,7 +231,7 @@ export function useSpringReorder<T extends { id: string }>(
         const lift = liftAtRelease * (1 - rippleProgress(elapsed));
         [active.y, active.velocity] = advanceReorderSpring(active.y, active.velocity, slots[destination], dt);
         [activeX, velocityX] = advanceReorderSpring(activeX, velocityX, 0, dt);
-        active.row.style.transform = translate(activeX, active.y, 1 - 0.1 * lift);
+        active.row.style.transform = translate(activeX, active.y - active.initial, 1 - 0.1 * lift);
       }
       frame = requestAnimationFrame(tick);
     };
@@ -290,8 +282,6 @@ export function useSpringReorder<T extends { id: string }>(
         delete pose.row.dataset.reordering;
       }
       hint.remove();
-      container.style.height = height;
-      container.style.position = position;
       document.body.style.cursor = oldCursor;
       cleanup.current = null;
     };
