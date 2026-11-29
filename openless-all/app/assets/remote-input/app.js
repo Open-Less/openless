@@ -651,7 +651,7 @@
 
   // Render static strings in index.html marked with data-i18n in the current language.
   function applyStaticI18n() {
-    document.documentElement.lang = LANG;
+    if (document.documentElement) document.documentElement.lang = LANG;
     try {
       document.title = L.title;
     } catch (e) {}

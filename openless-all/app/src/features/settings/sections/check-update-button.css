@@ -1,5 +1,8 @@
-.ol-check-update-button:not([data-compact]) {
+.ol-check-update-button {
   min-width: min(160px, 100%);
+}
+.ol-check-update-button[data-compact] {
+  min-width: 32px;
 }
 .ol-button.ol-check-update-button[data-result='current'] {
   --ol-button-ink: var(--ol-ok);

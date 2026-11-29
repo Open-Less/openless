@@ -26,9 +26,8 @@ for (const [locale, resource] of Object.entries(locales)) {
   ]) {
     if (typeof text !== 'string' || !text.trim()) throw new Error(`${locale}: missing reference label`);
   }
-  const countPlaceholders = resource.capsule.references.match(/\{\{[^{}]+\}\}/g);
-  if (JSON.stringify(countPlaceholders) !== '["{{count}}"]') {
-    throw new Error(`${locale}: attachment count must interpolate count exactly once`);
+  if (/\{\{[^{}]+\}\}/.test(resource.capsule.references)) {
+    throw new Error(`${locale}: attachment label should not interpolate count placeholders`);
   }
   console.log(`dictation references i18n ${locale}: 6 keys passed`);
 }
