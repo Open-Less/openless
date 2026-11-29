@@ -154,6 +154,7 @@ pub(crate) struct SelectionVoiceService {
 }
 
 struct SelectionVoiceWorkflow {
+    config: Arc<crate::BackendConfig>,
     runtime: Option<Arc<dyn crate::domains::SelectionRuntimeAdapter>>,
     preferences: Arc<PreferencesStore>,
     correction_rules: Arc<CorrectionRuleStore>,
@@ -163,6 +164,7 @@ struct SelectionVoiceWorkflow {
 }
 
 struct SelectionVoicePersistence {
+    config: Arc<crate::BackendConfig>,
     preferences: Arc<PreferencesStore>,
     history: Arc<HistoryStore>,
     history_revision: Arc<AtomicU64>,
@@ -177,6 +179,7 @@ struct SelectionVoicePersistence {
 impl SelectionVoiceService {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         events: BackendEventPublisher,
         preferences: Arc<PreferencesStore>,
         history: Arc<HistoryStore>,
@@ -196,6 +199,7 @@ impl SelectionVoiceService {
             state: Arc::new(RwLock::new(SelectionVoiceState::default())),
             events: events.clone(),
             persistence: Arc::new(SelectionVoicePersistence {
+                config: Arc::clone(&config),
                 preferences: Arc::clone(&preferences),
                 history,
                 history_revision,
@@ -207,6 +211,7 @@ impl SelectionVoiceService {
                 events,
             }),
             workflow: Arc::new(SelectionVoiceWorkflow {
+                config,
                 runtime,
                 preferences,
                 correction_rules,
@@ -285,6 +290,7 @@ impl SelectionVoiceService {
         if original_saved {
             let prefs = self.persistence.preferences.get();
             let record = crate::selection_service::original_record(
+                &self.persistence.config.platform_profile,
                 session_id,
                 &capture,
                 PolishMode::Light,
@@ -446,7 +452,7 @@ impl SelectionVoiceWorkflow {
         } else {
             PolishMode::Light
         });
-        let mut context = DictationContext::capture(
+        let mut context = DictationContext::capture_with_policy(
             preferences,
             &style_pack,
             DictationProviderInvocations::new(
@@ -457,6 +463,8 @@ impl SelectionVoiceWorkflow {
             Vec::new(),
             Vec::new(),
             &DictationStartOptions::default(),
+            &self.config.platform_profile,
+            crate::InsertionSessionPolicy::default(),
         );
         context.asr.prompt = None;
         context.polish.mode = if translation_only {
@@ -746,7 +754,10 @@ impl SelectionVoicePersistence {
                 None
             }
         };
-        let front = crate::shared_types::split_front_app_opt(ticket.source_app.as_deref());
+        let front = crate::shared_types::split_front_app_opt_with_profile(
+            ticket.source_app.as_deref(),
+            &self.config.platform_profile,
+        );
         let insert_status = match outcome {
             SelectionVoiceApplyOutcome::Inserted => HistoryInsertStatus::Inserted,
             SelectionVoiceApplyOutcome::PasteSent => HistoryInsertStatus::PasteSent,

@@ -56,6 +56,7 @@ pub struct CloudSyncRestoreResult {
 }
 
 pub(crate) struct CloudSyncService {
+    config: Arc<crate::BackendConfig>,
     marketplace: Arc<MarketplaceService>,
     repositories: BackendRepositories,
     settings_gate: Arc<Mutex<()>>,
@@ -65,12 +66,14 @@ pub(crate) struct CloudSyncService {
 
 impl CloudSyncService {
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         marketplace: Arc<MarketplaceService>,
         repositories: BackendRepositories,
         settings_gate: Arc<Mutex<()>>,
         legacy_restore_allowed: bool,
     ) -> Self {
         Self {
+            config,
             marketplace,
             repositories,
             settings_gate,
@@ -364,7 +367,13 @@ impl CloudSyncService {
         let mut next_preferences = preferences.clone();
         apply_preferences(&mut next_preferences, &payload.preferences);
         crate::sync_style_pack_preferences(&mut next_preferences, &next_packs);
-        if !crate::SettingsEffectPlan::between(&preferences, &next_preferences).is_empty() {
+        if !crate::SettingsEffectPlan::between_with_profile(
+            &preferences,
+            &next_preferences,
+            &self.config.platform_profile,
+        )
+        .is_empty()
+        {
             return Err(invalid("云端偏好包含不能跨设备还原的运行设置。"));
         }
         let mut writes = Vec::new();
@@ -767,6 +776,7 @@ mod encrypted_gate_tests {
         )
         .unwrap();
         CloudSyncService::new(
+            Arc::new(crate::BackendConfig::default()),
             Arc::new(marketplace),
             repositories,
             Arc::new(Mutex::new(())),

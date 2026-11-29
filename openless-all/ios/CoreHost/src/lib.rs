@@ -584,7 +584,14 @@ fn create_with_marketplace(
         Ok::<_, BackendError>(())
     })?;
     let has_saved_preferences = config.data_dir.join("preferences.json").is_file();
-    let repos = BackendRepositories::open(&config.data_dir)?;
+    let platform_profile = openless_core::PlatformProfile::ios().with_capabilities(PlatformCapabilities {
+        platform: "ios".into(),
+        supports_ime_input: true,
+        supports_local_asr: true,
+        supports_in_app_dictation: true,
+        ..Default::default()
+    });
+    let repos = BackendRepositories::open_with_profile(&config.data_dir, &platform_profile)?;
     config.data_dir = std::fs::canonicalize(&config.data_dir)
         .map_err(|_| error(BackendErrorCode::Persistence, "data directory is unavailable"))?;
     let mut prefs: UserPreferences = repos.preferences.get();
@@ -678,13 +685,7 @@ fn create_with_marketplace(
     let config = BackendConfig {
         cache_dir: config.data_dir.join("cache"),
         data_dir: config.data_dir,
-        platform: PlatformCapabilities {
-            platform: "ios".into(),
-            supports_ime_input: true,
-            supports_local_asr: true,
-            supports_in_app_dictation: true,
-            ..Default::default()
-        },
+        platform_profile,
         locale: "zh-CN".into(),
         ..Default::default()
     };

@@ -5,6 +5,7 @@ fn backend(path: &Path) -> OpenLessBackend {
     OpenLessBackend::new(
         BackendConfig {
             data_dir: path.into(),
+            platform_profile: openless_core::PlatformProfile::ios().with_capabilities(Default::default()),
             ..Default::default()
         },
         BackendDependencies::unsupported(),

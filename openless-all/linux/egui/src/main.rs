@@ -4014,9 +4014,14 @@ mod linux_app {
 
         /// 当前生效的热键配置（本地匹配与去重都用它）。
         fn hotkey_target(&self) -> Option<openless_core::HotkeyRuntimeTarget> {
-            self.preferences
-                .as_ref()
-                .map(openless_core::HotkeyRuntimeTarget::from)
+            self.preferences.as_ref().map(|preferences| {
+                let backend = self.backend();
+                let fallback = openless_core::PlatformProfile::linux();
+                openless_core::HotkeyRuntimeTarget::from_preferences(
+                    preferences,
+                    backend.as_ref().map_or(&fallback, |backend| backend.platform_profile()),
+                )
+            })
         }
 
         /// QA 热键 = **面板显隐**。
@@ -8680,7 +8685,7 @@ mod linux_app {
             resource_dir: std::env::current_exe()
                 .ok()
                 .and_then(|path| path.parent().map(std::path::Path::to_path_buf)),
-            platform: Default::default(),
+            platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
             locale: std::env::var("LANG").unwrap_or_else(|_| "en-US".to_string()),
         })
     }
@@ -10051,7 +10056,8 @@ Internal flags (set by OpenLess itself, not for regular use):
             } else {
                 None
             };
-            config.platform = LinuxCapabilitySnapshot::detect(tray_available).capabilities;
+            config.platform_profile = openless_core::PlatformProfile::linux()
+                .with_capabilities(LinuxCapabilitySnapshot::detect(tray_available).capabilities);
             let backend = {
                 // Construction captures the existing executor for cpal/native
                 // callbacks. The GUI thread leaves its context before block_on;
@@ -10232,6 +10238,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 openless_core::OpenLessBackend::new(
                     BackendConfig {
                         data_dir: data_dir.clone(),
+                        platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
                         ..Default::default()
                     },
                     dependencies,
@@ -10315,6 +10322,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 openless_core::OpenLessBackend::new(
                     BackendConfig {
                         data_dir: data_dir.path().to_path_buf(),
+                        platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
                         ..Default::default()
                     },
                     dependencies,
@@ -11061,6 +11069,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 openless_core::OpenLessBackend::new(
                     openless_core::BackendConfig {
                         data_dir: dir.clone(),
+                        platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
                         ..Default::default()
                     },
                     deps,
@@ -11268,6 +11277,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 openless_core::OpenLessBackend::new(
                     BackendConfig {
                         data_dir: dir.path().to_path_buf(),
+                        platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
                         ..Default::default()
                     },
                     dependencies,

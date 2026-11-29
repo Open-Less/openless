@@ -25,7 +25,7 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
         let config = BackendConfig {
             data_dir: data,
             cache_dir: root.clone(),
-            platform: crate::capabilities(),
+            platform_profile: openless_core::PlatformProfile::harmony().with_capabilities(crate::capabilities()),
             ..Default::default()
         };
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
@@ -220,7 +220,7 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
                 BackendConfig {
                     data_dir: root.join("data"),
                     cache_dir: root.clone(),
-                    platform: crate::capabilities(),
+                    platform_profile: openless_core::PlatformProfile::harmony().with_capabilities(crate::capabilities()),
                     ..Default::default()
                 },
                 dependencies,

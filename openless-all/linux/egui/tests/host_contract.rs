@@ -58,7 +58,7 @@ async fn linux_host_exposes_snapshot_and_non_blocking_event_subscription() {
         OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
             },
             BackendDependencies {
                 host_actions: Arc::new(RecordingHostActions::default()),
@@ -161,7 +161,7 @@ async fn forwarded_launch_intents_use_core_state_and_semantic_host_actions() {
         OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
             },
             BackendDependencies {
                 host_actions: Arc::new(actions.clone()),
@@ -342,7 +342,7 @@ fn linux_public_settings_contract_is_validated_transactional_and_runtime_backed(
         OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
             },
             BackendDependencies::unsupported(),
         )
@@ -545,6 +545,7 @@ fn linux_settings_saves_release_removed_agent_bindings() {
         ));
         let config = BackendConfig {
             data_dir: data_dir.clone(),
+            platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
             ..Default::default()
         };
         let backend = Arc::new(
@@ -649,7 +650,7 @@ async fn linux_headless_selection_contract_covers_capability_and_session_edges()
         OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
             },
             dependencies,
         )

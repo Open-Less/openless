@@ -542,7 +542,8 @@ fn rewrite_uses_core_selection_prompt_and_returns_preview_without_insertion() {
     deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
     deps.selection_polisher = Some(Arc::new(CapturingPolisher(captured.clone())));
     deps.host_actions = Arc::new(selection::SelectionPreviewActions);
-    let repos = BackendRepositories::open(directory.path()).unwrap();
+    let platform_profile = openless_core::PlatformProfile::ios().with_capabilities(Default::default());
+    let repos = BackendRepositories::open_with_profile(directory.path(), &platform_profile).unwrap();
     let mut prefs = repos.preferences.get();
     prefs.selection_polish_output_mode =
         openless_core::shared_types::SelectionPolishOutputMode::PreviewConfirm;
@@ -552,6 +553,7 @@ fn rewrite_uses_core_selection_prompt_and_returns_preview_without_insertion() {
             BackendConfig {
                 data_dir: directory.path().into(),
                 cache_dir: directory.path().join("cache"),
+                platform_profile,
                 ..Default::default()
             },
             deps,

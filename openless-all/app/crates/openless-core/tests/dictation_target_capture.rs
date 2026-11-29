@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 use openless_core::app_style_routing::{AppStyleAssignment, InputApp};
+use openless_core::shared_types::WindowsInsertionMode;
 use openless_core::testing::{
     FixtureAudioRecorder, FixtureDictationEngine, FixtureTranscriptionEngine, RecordingHostActions,
 };
@@ -11,9 +12,9 @@ use openless_core::{
     CliDispatchOutcome, CliIntent, CredentialKey, CredentialNamespace, CredentialStore,
     CredentialsStatus, DictationContext, DictationHotkeyEdge, DictationInsertStatus,
     DictationStartOptions, HostContextAdapter, HostContextCapture, InMemoryCredentialStore,
-    InsertOutcome, InsertWriteResult, OpenLessBackend, PipelineDictationEngine, ProviderSlot,
-    SecretValue, SessionId, SharedCloudTextPolisher, StylePack, TextInserter, TextInsertionSession,
-    UserPreferences,
+    InsertOutcome, InsertWriteResult, InsertionSessionPolicy, OpenLessBackend,
+    PipelineDictationEngine, ProviderSlot, SecretValue, SessionId, SharedCloudTextPolisher,
+    StylePack, TextInserter, TextInsertionSession, UserPreferences,
 };
 use tokio::sync::Notify;
 
@@ -74,6 +75,8 @@ impl CredentialStore for DelayedCredentials {
 
 struct Focus {
     current: &'static str,
+    policy_preferences: std::sync::Weak<OpenLessBackend>,
+    policies_at_begin: Vec<(&'static str, WindowsInsertionMode, InsertionSessionPolicy)>,
     captured: Vec<&'static str>,
     context_captured: Vec<&'static str>,
     prepared: Vec<&'static str>,
@@ -156,6 +159,7 @@ impl HostContextAdapter for FocusContextAdapter {
 struct FocusInserter {
     focus: Arc<Mutex<Focus>>,
     target: Option<&'static str>,
+    mode: Option<WindowsInsertionMode>,
     barrier: Arc<StartupBarrier>,
     preparation: Arc<StartupBarrier>,
 }
@@ -163,7 +167,23 @@ impl TextInserter for FocusInserter {
     fn defer_preparation_until_stop(&self) -> bool {
         !self.preparation.armed.load(Ordering::Acquire)
     }
-    fn capture_target(&self) -> Option<CapturedTextTarget> {
+    fn resolve_session_policy(
+        &self,
+        _: &UserPreferences,
+        front_app: Option<&str>,
+    ) -> InsertionSessionPolicy {
+        match self.mode {
+            Some(mode) => {
+                assert_eq!(front_app, self.target);
+                InsertionSessionPolicy {
+                    allow_streaming: mode == WindowsInsertionMode::SendInput,
+                    composition_input: mode == WindowsInsertionMode::Tsf,
+                }
+            }
+            None => InsertionSessionPolicy::default(),
+        }
+    }
+    fn capture_target_for_session(&self, _: SessionId) -> Option<CapturedTextTarget> {
         let mut focus = self.focus.lock().unwrap();
         let target = focus.current;
         focus.captured.push(target);
@@ -171,6 +191,10 @@ impl TextInserter for FocusInserter {
             inserter: Arc::new(Self {
                 focus: self.focus.clone(),
                 target: Some(target),
+                mode: focus
+                    .policy_preferences
+                    .upgrade()
+                    .map(|backend| backend.get_preferences().windows_insertion_mode),
                 barrier: self.barrier.clone(),
                 preparation: self.preparation.clone(),
             }),
@@ -186,10 +210,19 @@ impl TextInserter for FocusInserter {
         _: SessionId,
         context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
-        let _ = context;
         let mut focus = self.focus.lock().unwrap();
         let target = self.target.unwrap_or(focus.current);
         focus.prepared.push(target);
+        if let Some(mode) = self.mode {
+            focus.policies_at_begin.push((
+                target,
+                mode,
+                InsertionSessionPolicy {
+                    allow_streaming: context.insertion.allow_streaming,
+                    composition_input: context.insertion.composition_input,
+                },
+            ));
+        }
         let session: Arc<dyn TextInsertionSession> = Arc::new(FocusSession {
             focus: self.focus.clone(),
             target,
@@ -265,6 +298,8 @@ impl Fixture {
         let preparation = Arc::new(StartupBarrier::default());
         let focus = Arc::new(Mutex::new(Focus {
             current: "A",
+            policy_preferences: Default::default(),
+            policies_at_begin: Vec::new(),
             captured: Vec::new(),
             context_captured: Vec::new(),
             prepared: Vec::new(),
@@ -280,6 +315,7 @@ impl Fixture {
         dependencies.text_inserter = Arc::new(FocusInserter {
             focus: focus.clone(),
             target: None,
+            mode: None,
             barrier: host_capture.clone(),
             preparation: preparation.clone(),
         });
@@ -309,6 +345,79 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.directory);
     }
+}
+
+#[tokio::test]
+async fn captured_native_mode_target_and_policy_survive_settings_and_focus_changes() {
+    let fixture = Fixture::new().await;
+    let backend = &fixture.backend;
+    fixture.focus.lock().unwrap().policy_preferences = Arc::downgrade(backend);
+    fixture.credentials.waited.store(true, Ordering::Release);
+    let set_mode = |mode| {
+        let mut prefs = backend.get_preferences();
+        prefs.windows_insertion_mode = mode;
+        prefs.windows_sendinput_insertion_only = mode == WindowsInsertionMode::SendInput;
+        backend
+            .update_settings(
+                prefs,
+                openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT,
+                &openless_core::NoopSettingsRuntime,
+            )
+            .unwrap();
+    };
+    set_mode(WindowsInsertionMode::Tsf);
+    fixture.host_capture.armed.store(true, Ordering::Release);
+    let first = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.start_dictation().await }
+    });
+    fixture.host_capture.entered.notified().await;
+    set_mode(WindowsInsertionMode::SendInput);
+    fixture.focus.lock().unwrap().current = "B";
+    fixture.host_capture.release.notify_one();
+    first.await.unwrap().unwrap();
+    backend.stop_dictation().await.unwrap();
+    fixture.focus.lock().unwrap().current = "B";
+    backend.start_dictation().await.unwrap();
+    backend.stop_dictation().await.unwrap();
+    let focus = fixture.focus.lock().unwrap();
+    assert_eq!(
+        focus.policies_at_begin,
+        [
+            (
+                "A",
+                WindowsInsertionMode::Tsf,
+                InsertionSessionPolicy {
+                    allow_streaming: false,
+                    composition_input: true
+                }
+            ),
+            (
+                "B",
+                WindowsInsertionMode::SendInput,
+                InsertionSessionPolicy {
+                    allow_streaming: true,
+                    composition_input: false
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        focus
+            .delivered
+            .iter()
+            .map(|(target, _)| *target)
+            .collect::<Vec<_>>(),
+        ["A", "B"]
+    );
+    assert_eq!(
+        openless_core::UnsupportedTextInserter
+            .resolve_session_policy(&backend.get_preferences(), None),
+        InsertionSessionPolicy {
+            allow_streaming: false,
+            composition_input: false
+        }
+    );
 }
 
 #[tokio::test]

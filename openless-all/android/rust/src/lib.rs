@@ -108,7 +108,8 @@ fn build_with_credentials_and_models(
             BackendConfig {
                 data_dir: data.clone(),
                 cache_dir: data.join("cache"),
-                platform: capabilities(),
+                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+                    .with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
                 ..BackendConfig::default()
             },

@@ -222,7 +222,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 -        let context = match self
 +        let captured = match raw_provider {
 +            Some(provider) => async {
-+                let context = self.capture_local_raw_context(&options, provider)?;
++                let context = self.capture_local_raw_context(&options, provider, inserter.as_ref())?;
 +                // Resolve the explicit adapter before capture; this route has no fallback.
 +                Arc::clone(&self.deps.dictation_engine)
 +                    .prepare_transcription(session_id, Arc::new(context.clone()))
@@ -234,8 +234,8 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
              .capture_dictation_context_with_host(
                  &options,
                  DictationContextPurpose::Dictation,
-@@ -8776,7 +8964,9 @@
-                 },
+@@ -8777,7 +8965,9 @@
+                 inserter.as_ref(),
              )
              .await
 -        {
@@ -245,7 +245,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
              Ok(context) => Arc::new(context),
              Err(error) => {
                  self.schedule_pending_audio_capture_discard(pending_capture.take());
-@@ -10418,6 +10608,36 @@
+@@ -10418,6 +10608,39 @@
          }
      }
  
@@ -253,6 +253,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +        &self,
 +        options: &DictationStartOptions,
 +        provider: &str,
++        inserter: &dyn crate::TextInserter,
 +    ) -> Result<DictationContext, BackendError> {
 +        let preferences = self.get_preferences();
 +        let hotwords = self
@@ -263,7 +264,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +            .map(|entry| entry.phrase)
 +            .collect();
 +        let style = crate::style_packs::builtin_style_pack_for_mode(crate::types::PolishMode::Raw);
-+        let mut context = DictationContext::capture(
++        let mut context = DictationContext::capture_with_policy(
 +            &preferences,
 +            &style,
 +            DictationProviderInvocations::new(
@@ -274,6 +275,8 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +            hotwords,
 +            Vec::new(),
 +            options,
++            self.platform_profile(),
++            inserter.resolve_session_policy(&preferences, options.front_app.as_deref()),
 +        );
 +        context.pipeline_mode = crate::shared_types::PipelineMode::Traditional;
 +        Ok(context)
@@ -734,7 +737,7 @@ diff --git a/crates/openless-core/src/auxiliary.rs b/crates/openless-core/src/au
      fn repolish(
          &self,
          request: RepolishRequest,
-@@ -227,6 +326,62 @@
+@@ -227,6 +326,64 @@
  }
  
  impl AuxiliaryApi for AuxiliaryService {
@@ -752,7 +755,7 @@ diff --git a/crates/openless-core/src/auxiliary.rs b/crates/openless-core/src/au
 +            .await?;
 +            let style =
 +                crate::style_packs::builtin_style_pack_for_mode(crate::types::PolishMode::Light);
-+            let mut context = DictationContext::capture(
++            let mut context = DictationContext::capture_with_policy(
 +                &preferences,
 +                &style,
 +                DictationProviderInvocations::new(
@@ -766,6 +769,8 @@ diff --git a/crates/openless-core/src/auxiliary.rs b/crates/openless-core/src/au
 +                    insert_text: false,
 +                    ..Default::default()
 +                },
++                &service.config.platform_profile,
++                crate::InsertionSessionPolicy::default(),
 +            );
 +            context.pipeline_mode = crate::shared_types::PipelineMode::Traditional;
 +            context.polish.style_system_prompt = crate::prompts::voice_compose_system_prompt();
@@ -1438,8 +1443,9 @@ diff --git a/crates/openless-core/src/settings.rs b/crates/openless-core/src/set
  }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-@@ -292,3 +411,141 @@
-         assert!(!tsf_with_hidden_pref.windows_show_openless_in_keyboard_list);
+@@ -350,4 +469,142 @@
+             );
+         }
      }
  }
 +

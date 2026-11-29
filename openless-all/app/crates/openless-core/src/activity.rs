@@ -8,12 +8,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 const ACTIVITY_RETENTION_DAYS: usize = 731;
-// Older Windows buckets contain arbitrary document titles with no recoverable app identity.
-const ACTIVITY_APPS_FILE: &str = if cfg!(target_os = "windows") {
-    "activity-apps-v2.json"
-} else {
-    "activity-apps.json"
-};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,7 +106,10 @@ pub struct ActivityStore {
 }
 impl ActivityStore {
     pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
-        Self::at_data_dir_with_apps_file(data_dir, ACTIVITY_APPS_FILE)
+        Self::at_data_dir_with_apps_file(
+            data_dir,
+            crate::PlatformProfile::current_host_transitional().activity_apps_file,
+        )
     }
     pub fn at_data_dir_with_apps_file(
         data_dir: impl AsRef<Path>,
@@ -121,7 +118,10 @@ impl ActivityStore {
         Self::at_path_with_apps_file(data_dir.as_ref().join("activity.json"), apps_file)
     }
     pub fn at_path(path: PathBuf) -> Result<Self, BackendError> {
-        Self::at_path_with_apps_file(path, ACTIVITY_APPS_FILE)
+        Self::at_path_with_apps_file(
+            path,
+            crate::PlatformProfile::current_host_transitional().activity_apps_file,
+        )
     }
     pub fn at_path_with_apps_file(
         path: PathBuf,
@@ -148,7 +148,7 @@ impl ActivityStore {
     pub fn in_memory() -> Self {
         Self {
             path: None,
-            apps_file: ACTIVITY_APPS_FILE.into(),
+            apps_file: crate::PlatformProfile::current_host_transitional().activity_apps_file,
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
                 days: BTreeMap::new(),

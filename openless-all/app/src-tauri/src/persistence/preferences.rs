@@ -61,13 +61,15 @@ mod tests {
             "openless-shared-preferences-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        let repositories = openless_core::BackendRepositories::open(&data_dir).unwrap();
+        let platform_profile = crate::build_identity::platform_profile().with_capabilities(Default::default());
+        let repositories = openless_core::BackendRepositories::open_with_profile(&data_dir, &platform_profile).unwrap();
         let wrapper = PreferencesStore {
             inner: Arc::clone(&repositories.preferences),
         };
         let backend = openless_core::OpenLessBackend::new_with_repositories(
             openless_core::BackendConfig {
                 data_dir: data_dir.clone(),
+                platform_profile,
                 ..openless_core::BackendConfig::default()
             },
             openless_core::BackendDependencies::unsupported(),

@@ -155,6 +155,7 @@ fn backend(
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: dir.into(),
+            platform_profile: openless_core::PlatformProfile::ios().with_capabilities(Default::default()),
             ..Default::default()
         },
         deps,

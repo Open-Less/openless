@@ -11,6 +11,7 @@ use crate::shared_types::{
 };
 use crate::style_packs::{translation_effective, StylePack};
 use crate::types::{DictationSession, PolishMode};
+use crate::{InsertionSessionPolicy, PlatformProfile};
 
 pub const ASR_PROMPT_CHAR_BUDGET: usize = 240;
 
@@ -166,6 +167,7 @@ pub struct PolishHistoryTurn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictationInsertionContext {
     pub enabled: bool,
+    pub allow_streaming: bool,
     pub observe_edits: bool,
     pub streaming: bool,
     pub save_streamed_text_to_clipboard: bool,
@@ -218,6 +220,7 @@ pub struct DictationContext {
     pub(crate) style_choices: DictationStyleChoices,
     pub(crate) document_permission: Option<crate::host_document::permission::DocumentPermit>,
     pub(crate) input_app: Option<crate::app_style_routing::InputApp>,
+    pub(crate) front_app: crate::shared_types::FrontApp,
     /// Annotated built-in Raw prompt, captured before any later prompt changes.
     pub(crate) raw_passthrough_prompt: Option<String>,
     /// Frozen guidance applied only to the final ordinary dictation mode.
@@ -296,7 +299,7 @@ impl DictationContext {
                 bundle_id: app.macos_bundle_id().map(str::to_owned),
             };
         }
-        crate::shared_types::split_front_app_opt(self.polish.front_app.as_deref())
+        self.front_app.clone()
     }
 
     pub(crate) fn capture(
@@ -306,6 +309,28 @@ impl DictationContext {
         hotwords: Vec<String>,
         recent_history: Vec<DictationSession>,
         options: &DictationStartOptions,
+    ) -> Self {
+        Self::capture_with_policy(
+            preferences,
+            style_pack,
+            providers,
+            hotwords,
+            recent_history,
+            options,
+            &PlatformProfile::current_host_transitional(),
+            InsertionSessionPolicy::default(),
+        )
+    }
+
+    pub(crate) fn capture_with_policy(
+        preferences: &UserPreferences,
+        style_pack: &StylePack,
+        providers: DictationProviderInvocations,
+        hotwords: Vec<String>,
+        recent_history: Vec<DictationSession>,
+        options: &DictationStartOptions,
+        profile: &PlatformProfile,
+        insertion_policy: InsertionSessionPolicy,
     ) -> Self {
         let DictationProviderInvocations {
             mut asr,
@@ -361,11 +386,8 @@ impl DictationContext {
         }
         let prior_turns =
             eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
-        let asr_fallback = local_asr_fallback(
-            preferences,
-            &asr,
-            crate::shared_types::PlatformCapabilities::current().supports_local_asr,
-        );
+        let asr_fallback =
+            local_asr_fallback(preferences, &asr, profile.capabilities.supports_local_asr);
         // 老版本只有总开关 `recordAudioForDebug`，两个子开关是后加的。升级后这两个
         // 字段都是 false，如果直接按「两个都没开就不落盘」处理，已经打开调试录音的
         // 用户会突然一段都录不到。所以两个子开关都没开时按「保存处理后」算。
@@ -384,6 +406,10 @@ impl DictationContext {
                 selection: DictationStyleSelection::Automatic,
             },
             input_app: None,
+            front_app: crate::shared_types::split_front_app_opt_with_profile(
+                options.front_app.as_deref(),
+                profile,
+            ),
             audio_source: options.audio_source,
             output_target: options.output_target,
             dictation_references_enabled: preferences.dictation_references_enabled,
@@ -471,6 +497,7 @@ impl DictationContext {
                 prior_turns,
             },
             insertion: DictationInsertionContext {
+                allow_streaming: insertion_policy.allow_streaming,
                 enabled: options.insert_text
                     && !matches!(
                         options.output_target,
@@ -492,11 +519,7 @@ impl DictationContext {
                         | DictationOutputTarget::AskComposer
                 ) && preferences.streaming_insert,
                 save_streamed_text_to_clipboard: preferences.streaming_insert_save_clipboard,
-                // macOS AX composition is retired. Ignore legacy enabled values so saved
-                // settings cannot bypass the regular final/streaming insertion protocol.
-                composition_input: cfg!(target_os = "windows")
-                    && preferences.windows_composition_input
-                    && preferences.windows_insertion_mode == WindowsInsertionMode::Tsf,
+                composition_input: insertion_policy.composition_input,
                 restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
                 paste_shortcut: preferences.paste_shortcut,
                 windows_insertion_mode: preferences.windows_insertion_mode,

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::errors::BackendError;
+use crate::platform_profile::PlatformProfile;
 use crate::shared_types::{
     HotkeyMode, ShortcutBinding, StylePackHotkey, UserPreferences, WindowsInsertionMode,
 };
@@ -80,10 +81,20 @@ pub struct HotkeyRuntimeTarget {
 
 impl From<&UserPreferences> for HotkeyRuntimeTarget {
     fn from(preferences: &UserPreferences) -> Self {
+        Self::from_preferences(preferences, &PlatformProfile::current_host_transitional())
+    }
+}
+
+impl HotkeyRuntimeTarget {
+    pub fn from_preferences(preferences: &UserPreferences, profile: &PlatformProfile) -> Self {
         Self {
             dictation: preferences.dictation_hotkey.clone(),
             dictation_mode: preferences.hotkey.mode,
-            qa: if cfg!(target_os = "linux") { preferences.qa_hotkey.clone() } else { None },
+            qa: if profile.hotkeys.supports_qa_hotkey {
+                preferences.qa_hotkey.clone()
+            } else {
+                None
+            },
             qa_companion_key: preferences.qa_companion_key.clone(),
             quick_note: preferences.quick_note_hotkey.clone(),
             translation: preferences.translation_hotkey.clone(),
@@ -140,12 +151,27 @@ pub struct SettingsEffectPlan {
 
 impl SettingsEffectPlan {
     pub fn between(previous: &UserPreferences, next: &UserPreferences) -> Self {
+        Self::between_with_profile(
+            previous,
+            next,
+            &PlatformProfile::current_host_transitional(),
+        )
+    }
+
+    pub fn between_with_profile(
+        previous: &UserPreferences,
+        next: &UserPreferences,
+        profile: &PlatformProfile,
+    ) -> Self {
         fn changed<T: PartialEq>(previous: T, next: T) -> Option<SettingsValueChange<T>> {
             (previous != next).then_some(SettingsValueChange { previous, next })
         }
 
         Self {
-            hotkeys: changed(previous.into(), next.into()),
+            hotkeys: changed(
+                HotkeyRuntimeTarget::from_preferences(previous, profile),
+                HotkeyRuntimeTarget::from_preferences(next, profile),
+            ),
             active_asr_provider: changed(
                 previous.active_asr_provider.clone(),
                 next.active_asr_provider.clone(),
@@ -262,36 +288,66 @@ mod tests {
 
     #[test]
     fn windows_keyboard_effect_tracks_the_effective_profile_state() {
-        for (mode, show, enabled) in [
+        let profile = PlatformProfile::windows();
+        let cases = [
             (WindowsInsertionMode::Tsf, true, true),
             (WindowsInsertionMode::Tsf, false, true),
             (WindowsInsertionMode::SendInput, true, true),
             (WindowsInsertionMode::SendInput, false, false),
             (WindowsInsertionMode::Paste, true, true),
             (WindowsInsertionMode::Paste, false, false),
-        ] {
+        ];
+        for (mode, show, enabled) in cases {
+            let previous = preferences(mode, show);
             assert_eq!(
-                WindowsKeyboardRuntimeTarget::from(&preferences(mode, show))
-                    .openless_language_profile_enabled,
+                WindowsKeyboardRuntimeTarget::from(&previous).openless_language_profile_enabled,
                 enabled,
                 "mode={mode:?} show={show}"
             );
+            for (next_mode, next_show, next_enabled) in cases {
+                let next = preferences(next_mode, next_show);
+                let plan = SettingsEffectPlan::between_with_profile(&previous, &next, &profile);
+                assert_eq!(
+                    plan.windows_keyboard.map(|change| (
+                        change.previous.openless_language_profile_enabled,
+                        change.next.openless_language_profile_enabled,
+                    )),
+                    (enabled != next_enabled).then_some((enabled, next_enabled))
+                );
+            }
         }
+    }
 
-        let send_input_hidden = preferences(WindowsInsertionMode::SendInput, false);
-        let paste_hidden = preferences(WindowsInsertionMode::Paste, false);
-        assert!(
-            SettingsEffectPlan::between(&send_input_hidden, &paste_hidden)
-                .windows_keyboard
-                .is_none()
-        );
-
-        let tsf_with_hidden_pref = preferences(WindowsInsertionMode::Tsf, false);
-        let change = SettingsEffectPlan::between(&paste_hidden, &tsf_with_hidden_pref)
-            .windows_keyboard
-            .expect("returning to TSF must re-enable its language profile");
-        assert!(!change.previous.openless_language_profile_enabled);
-        assert!(change.next.openless_language_profile_enabled);
-        assert!(!tsf_with_hidden_pref.windows_show_openless_in_keyboard_list);
+    #[test]
+    fn qa_registration_uses_the_host_profile() {
+        let previous = UserPreferences {
+            qa_hotkey: None,
+            ..UserPreferences::default()
+        };
+        let next = UserPreferences {
+            qa_hotkey: Some(ShortcutBinding::default_qa()),
+            ..previous.clone()
+        };
+        for (profile, registers) in [
+            (PlatformProfile::linux(), true),
+            (PlatformProfile::macos(false), false),
+            (PlatformProfile::windows(), false),
+        ] {
+            let target = HotkeyRuntimeTarget::from_preferences(&next, &profile);
+            assert_eq!(
+                target.qa,
+                if registers {
+                    next.qa_hotkey.clone()
+                } else {
+                    None
+                }
+            );
+            assert_eq!(
+                SettingsEffectPlan::between_with_profile(&previous, &next, &profile)
+                    .hotkeys
+                    .is_some(),
+                registers
+            );
+        }
     }
 }

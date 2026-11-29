@@ -225,7 +225,10 @@ impl LinuxBackendBuilder {
             Some(spawner) => spawner,
             None => Arc::new(LinuxTaskSpawner::capture_current()?),
         };
-        let repositories = BackendRepositories::open(&self.config.data_dir)?;
+        let repositories = BackendRepositories::open_with_profile(
+            &self.config.data_dir,
+            &self.config.platform_profile,
+        )?;
         let recordings_dir = self.config.data_dir.join("recordings");
         let recorder = self.recorder.unwrap_or_else(|| {
             Arc::new(LinuxCpalRecorder::with_recordings_dir(None, recordings_dir))
@@ -249,7 +252,7 @@ impl LinuxBackendBuilder {
         };
         let settings_runtime = self.settings_runtime.unwrap_or(default_settings_runtime);
         let mut services = self.services.unwrap_or_else(BackendServices::unsupported);
-        services.platform = Arc::new(LinuxPlatformApi::new(self.config.platform.clone()));
+        services.platform = Arc::new(LinuxPlatformApi::new(self.config.platform_capabilities().clone()));
         let host_actions = self
             .host_actions
             .unwrap_or_else(|| Arc::new(LinuxHostActions::default()));
@@ -338,7 +341,7 @@ mod tests {
         ));
         let config = BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
         };
         let error = LinuxBackendBuilder::from_shared_providers(config.clone())
             .err()
@@ -381,7 +384,7 @@ mod tests {
         ));
         let builder = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
         })
         .unwrap();
         let spawner = Arc::clone(builder.task_spawner.as_ref().unwrap());
@@ -413,7 +416,7 @@ mod tests {
         ));
         let runtime = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
         })
         .unwrap()
         .with_recorder(Arc::new(FixtureAudioRecorder::new(Vec::new(), Vec::new())))
@@ -437,7 +440,7 @@ mod tests {
         ));
         let builder = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
         })
         .unwrap();
 
@@ -457,7 +460,7 @@ mod tests {
         ));
         let runtime = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
         })
         .unwrap()
         .with_recorder(Arc::new(FixtureAudioRecorder::new(Vec::new(), Vec::new())))
@@ -485,7 +488,7 @@ mod tests {
         ));
         let runtime = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
         })?
         .build()?;
 
@@ -533,7 +536,7 @@ mod tests {
         let runtime = LinuxBackendBuilder::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
             },
             Arc::new(transcription.clone()),
             Arc::new(FixtureTextPolisher::successful("fixture polished")),
@@ -570,7 +573,7 @@ mod tests {
             BackendConfig {
                 data_dir: data_dir.clone(),
                 locale: "en-US".into(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
             },
             Arc::new(FixtureTranscriptionEngine::successful("question", 20)),
             Arc::new(FixtureTextPolisher::successful("answer")),
@@ -653,7 +656,7 @@ mod tests {
         ));
         let runtime = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(openless_core::PlatformProfile::linux().with_capabilities(Default::default()))
         })
         .unwrap()
         .build()

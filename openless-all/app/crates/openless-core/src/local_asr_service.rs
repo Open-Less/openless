@@ -227,7 +227,8 @@ impl LocalAsrService {
             runtime,
             model_store,
             default_models_root,
-            storage_namespace: default_storage_namespace().into(),
+            storage_namespace: crate::PlatformProfile::current_host_transitional()
+                .local_asr_storage_namespace,
             events,
             preferences_revision,
             credentials,
@@ -236,8 +237,6 @@ impl LocalAsrService {
         }
     }
 
-    // Step 2: used when constructing the service with an injected PlatformProfile.
-    #[allow(dead_code)]
     pub(crate) fn with_storage_namespace(
         mut self,
         namespace: impl Into<String>,
@@ -1334,15 +1333,6 @@ impl LocalAsrApi for LocalAsrService {
             }
             Ok(result)
         })
-    }
-}
-
-fn default_storage_namespace() -> &'static str {
-    // Step 2: injected via PlatformProfile.local_asr_storage_namespace
-    if cfg!(all(feature = "dev-build", target_os = "macos")) {
-        "OpenLess Dev"
-    } else {
-        "OpenLess"
     }
 }
 

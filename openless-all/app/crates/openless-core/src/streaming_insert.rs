@@ -212,11 +212,11 @@ pub fn streaming_insert_eligible(
     enabled: bool,
     _translation_active: bool,
     traditional_script: bool,
-    windows_paste_insertion: bool,
+    non_streaming_mode: bool,
 ) -> bool {
     // Translation providers now emit only target-language deltas, so they share
     // the same native insertion constraints as ordinary polishing.
-    enabled && !traditional_script && !windows_paste_insertion
+    enabled && !traditional_script && !non_streaming_mode
 }
 
 #[cfg(test)]

@@ -1017,7 +1017,10 @@ pub(crate) fn replace_dictation_hotkey(
     }
     prefs.dictation_hotkey = binding;
     sync_dictation_hotkey_legacy_fields(&mut prefs);
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(
+        &prefs,
+        coord.backend().platform_profile().shortcut_rules.as_ref(),
+    )?;
     coord
         .backend()
         .update_settings(

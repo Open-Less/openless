@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "linux", allow(dead_code, unused_variables))]
 //! Shared value types used by every OpenLess host.
 
+use crate::platform_profile::{PlatformProfile, ShortcutPlatformRules};
 use serde::{Deserialize, Serialize};
 
 use crate::android_types::{
@@ -236,8 +237,15 @@ pub fn split_front_app_label(label: &str, is_macos: bool) -> FrontApp {
 /// `"name (bundle.id)"`; other platforms (Windows, Linux)
 /// keep the whole string as the name and leave the bundle id empty.
 pub fn split_front_app_opt(label: Option<&str>) -> FrontApp {
+    split_front_app_opt_with_profile(label, &PlatformProfile::current_host_transitional())
+}
+
+pub fn split_front_app_opt_with_profile(
+    label: Option<&str>,
+    profile: &PlatformProfile,
+) -> FrontApp {
     label
-        .map(|l| split_front_app_label(l, cfg!(target_os = "macos")))
+        .map(|l| split_front_app_label(l, profile.front_app_label_has_bundle_id))
         .unwrap_or(FrontApp {
             name: None,
             bundle_id: None,
@@ -1050,14 +1058,7 @@ fn default_sherpa_onnx_model() -> String {
 }
 
 fn default_active_asr_provider() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        crate::local_asr_catalog::FOUNDRY_PROVIDER_ID.into()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        "volcengine".into()
-    }
+    PlatformProfile::current_host_transitional().default_asr_provider
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1936,11 +1937,11 @@ fn salvage_without_incomplete_legacy_hotkey(
 }
 
 fn default_qa_hotkey() -> Option<ShortcutBinding> {
-    if cfg!(target_os = "linux") {
-        Some(ShortcutBinding::default_qa())
-    } else {
-        None
-    }
+    let profile = PlatformProfile::current_host_transitional();
+    profile
+        .hotkeys
+        .supports_qa_hotkey
+        .then(|| ShortcutBinding::default_qa_with_rules(profile.shortcut_rules.as_ref()))
 }
 
 /// Initial action of the recording shortcut plus the Ask companion key.
@@ -1958,18 +1959,9 @@ fn default_qa_companion_key() -> String {
 }
 
 fn default_selection_polish_hotkey() -> Option<ShortcutBinding> {
-    #[cfg(target_os = "windows")]
-    {
-        // Right Alt on Windows; other platforms default to off to avoid clashing with the historical dictation default key.
-        Some(ShortcutBinding {
-            primary: "RightAlt".into(),
-            modifiers: Vec::new(),
-        })
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
+    PlatformProfile::current_host_transitional()
+        .hotkeys
+        .default_selection_polish_hotkey
 }
 
 fn default_selection_voice_edit_keywords() -> Vec<String> {
@@ -2004,7 +1996,7 @@ pub(crate) fn default_coding_agent_panel_hotkey() -> Option<ShortcutBinding> {
     })
 }
 
-fn default_translation_hotkey() -> ShortcutBinding {
+pub(crate) fn default_translation_hotkey() -> ShortcutBinding {
     ShortcutBinding {
         primary: "Shift".into(),
         modifiers: Vec::new(),
@@ -2012,13 +2004,9 @@ fn default_translation_hotkey() -> ShortcutBinding {
 }
 
 pub(crate) fn default_skip_auto_style_hotkey() -> ShortcutBinding {
-    if cfg!(target_os = "windows") {
-        return ShortcutBinding::unassigned();
-    }
-    ShortcutBinding {
-        primary: if cfg!(target_os = "macos") { "LeftCommand" } else { "LeftAlt" }.into(),
-        modifiers: Vec::new(),
-    }
+    PlatformProfile::current_host_transitional()
+        .hotkeys
+        .default_skip_auto_style_hotkey
 }
 
 fn default_switch_style_hotkey() -> Option<ShortcutBinding> {
@@ -2036,14 +2024,9 @@ fn default_open_app_hotkey() -> Option<ShortcutBinding> {
 }
 
 fn default_app_shortcut_modifiers() -> Vec<String> {
-    #[cfg(target_os = "macos")]
-    {
-        vec!["cmd".into(), "shift".into()]
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        vec!["ctrl".into(), "shift".into()]
-    }
+    PlatformProfile::current_host_transitional()
+        .shortcut_rules
+        .app_shortcut_modifiers()
 }
 
 fn default_dictation_hotkey_from_legacy(
@@ -2259,32 +2242,30 @@ impl ShortcutBinding {
     }
 
     pub fn default_qa() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            Self {
-                primary: ";".into(),
-                modifiers: vec!["cmd".into(), "shift".into()],
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Self {
-                primary: ";".into(),
-                modifiers: vec!["ctrl".into(), "shift".into()],
-            }
+        Self::default_qa_with_rules(
+            PlatformProfile::current_host_transitional()
+                .shortcut_rules
+                .as_ref(),
+        )
+    }
+
+    pub fn default_qa_with_rules(rules: &dyn ShortcutPlatformRules) -> Self {
+        Self {
+            primary: ";".into(),
+            modifiers: rules.app_shortcut_modifiers(),
         }
     }
 
     pub fn display_label(&self) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        let modifier_order = ["cmd", "ctrl", "alt", "shift", "super"];
-        for tag in modifier_order {
-            if self.modifiers.iter().any(|m| m.eq_ignore_ascii_case(tag)) {
-                parts.push(modifier_display(tag).to_string());
-            }
-        }
-        parts.push(display_primary(&self.primary));
-        parts.join("+")
+        self.display_label_with_rules(
+            PlatformProfile::current_host_transitional()
+                .shortcut_rules
+                .as_ref(),
+        )
+    }
+
+    pub fn display_label_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> String {
+        shortcut_label(&self.primary, &self.modifiers, rules)
     }
 }
 
@@ -2304,19 +2285,10 @@ pub struct QaHotkeyBinding {
 
 impl Default for QaHotkeyBinding {
     fn default() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            Self {
-                primary: ";".into(),
-                modifiers: vec!["cmd".into(), "shift".into()],
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Self {
-                primary: ";".into(),
-                modifiers: vec!["ctrl".into(), "shift".into()],
-            }
+        let binding = ShortcutBinding::default_qa();
+        Self {
+            primary: binding.primary,
+            modifiers: binding.modifiers,
         }
     }
 }
@@ -2325,17 +2297,15 @@ impl QaHotkeyBinding {
     /// Renders a readable label for the frontend.
     /// Order matches human reading habits: `Cmd+Shift+;`, `Ctrl+Alt+Shift+.`.
     pub fn display_label(&self) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        // Fixed output order: Ctrl/Cmd -> Alt/Option -> Shift -> Super
-        let modifier_order = ["cmd", "ctrl", "alt", "shift", "super"];
-        for tag in modifier_order {
-            if self.modifiers.iter().any(|m| m.eq_ignore_ascii_case(tag)) {
-                parts.push(modifier_display(tag).to_string());
-            }
-        }
-        let key_label = display_primary(&self.primary);
-        parts.push(key_label);
-        parts.join("+")
+        self.display_label_with_rules(
+            PlatformProfile::current_host_transitional()
+                .shortcut_rules
+                .as_ref(),
+        )
+    }
+
+    pub fn display_label_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> String {
+        shortcut_label(&self.primary, &self.modifiers, rules)
     }
 }
 
@@ -2357,41 +2327,38 @@ pub struct ComboBinding {
 impl ComboBinding {
     /// Renders a readable label for the frontend; reuses QaHotkeyBinding's formatting.
     pub fn display_label(&self) -> String {
-        let qa = QaHotkeyBinding {
-            primary: self.primary.clone(),
-            modifiers: self.modifiers.clone(),
-        };
-        qa.display_label()
+        self.display_label_with_rules(
+            PlatformProfile::current_host_transitional()
+                .shortcut_rules
+                .as_ref(),
+        )
+    }
+
+    pub fn display_label_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> String {
+        shortcut_label(&self.primary, &self.modifiers, rules)
     }
 }
 
-fn modifier_display(tag: &str) -> &'static str {
+fn shortcut_label(
+    primary: &str,
+    modifiers: &[String],
+    rules: &dyn ShortcutPlatformRules,
+) -> String {
+    let mut parts = Vec::new();
+    for tag in ["cmd", "ctrl", "alt", "shift", "super"] {
+        if modifiers.iter().any(|m| m.eq_ignore_ascii_case(tag)) {
+            parts.push(modifier_display(tag, rules).to_owned());
+        }
+    }
+    parts.push(display_primary(primary));
+    parts.join("+")
+}
+
+fn modifier_display(tag: &str, rules: &dyn ShortcutPlatformRules) -> &'static str {
     match tag {
-        "cmd" => {
-            #[cfg(target_os = "macos")]
-            {
-                "Cmd"
-            }
-            #[cfg(target_os = "windows")]
-            {
-                "Ctrl"
-            }
-            #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-            {
-                "Super"
-            }
-        }
+        "cmd" => rules.cmd_display_label(),
         "ctrl" => "Ctrl",
-        "alt" => {
-            #[cfg(target_os = "macos")]
-            {
-                "Option"
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                "Alt"
-            }
-        }
+        "alt" => rules.alt_display_label(),
         "shift" => "Shift",
         "super" => "Super",
         _ => "",
@@ -2505,8 +2472,16 @@ pub struct HotkeyBinding {
 
 impl HotkeyBinding {
     pub fn effective_codes(&self) -> Vec<String> {
+        self.effective_codes_with_rules(
+            PlatformProfile::current_host_transitional()
+                .shortcut_rules
+                .as_ref(),
+        )
+    }
+
+    pub fn effective_codes_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> Vec<String> {
         let Some(keys) = &self.keys else {
-            let code = legacy_trigger_code(self.trigger);
+            let code = legacy_trigger_code(self.trigger, rules);
             return if code.is_empty() {
                 Vec::new()
             } else {
@@ -2520,7 +2495,15 @@ impl HotkeyBinding {
     }
 
     pub fn display_label(&self) -> String {
-        let codes = self.effective_codes();
+        self.display_label_with_rules(
+            PlatformProfile::current_host_transitional()
+                .shortcut_rules
+                .as_ref(),
+        )
+    }
+
+    pub fn display_label_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> String {
+        let codes = self.effective_codes_with_rules(rules);
         if codes.is_empty() {
             return "未设置".to_string();
         }
@@ -2532,7 +2515,7 @@ impl HotkeyBinding {
     }
 }
 
-fn legacy_trigger_code(trigger: HotkeyTrigger) -> &'static str {
+fn legacy_trigger_code(trigger: HotkeyTrigger, rules: &dyn ShortcutPlatformRules) -> &'static str {
     match trigger {
         HotkeyTrigger::RightOption | HotkeyTrigger::RightAlt => "AltRight",
         HotkeyTrigger::LeftOption => "AltLeft",
@@ -2542,10 +2525,7 @@ fn legacy_trigger_code(trigger: HotkeyTrigger) -> &'static str {
         HotkeyTrigger::LeftCommand => "MetaLeft",
         HotkeyTrigger::LeftShift => "ShiftLeft",
         HotkeyTrigger::RightShift => "ShiftRight",
-        #[cfg(target_os = "windows")]
-        HotkeyTrigger::Fn => "ControlRight",
-        #[cfg(not(target_os = "windows"))]
-        HotkeyTrigger::Fn => "Fn",
+        HotkeyTrigger::Fn => rules.legacy_fn_key_code(),
         HotkeyTrigger::MediaPlayPause => "MediaPlayPause",
         HotkeyTrigger::Custom => "",
     }
@@ -2637,100 +2617,9 @@ pub struct HotkeyCapability {
 
 impl HotkeyCapability {
     pub fn current() -> Self {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            return Self {
-                adapter: HotkeyAdapterKind::Unavailable,
-                available_triggers: Vec::new(),
-                requires_accessibility_permission: false,
-                supports_modifier_only_trigger: false,
-                supports_side_specific_modifiers: false,
-                explicit_fallback_available: false,
-                status_hint: Some(
-                    "移动端不支持全局热键；请使用应用内录音按钮或悬浮窗（需授权）。".into(),
-                ),
-            };
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            Self {
-                adapter: HotkeyAdapterKind::MacEventTap,
-                available_triggers: vec![
-                    HotkeyTrigger::RightOption,
-                    HotkeyTrigger::LeftOption,
-                    HotkeyTrigger::RightControl,
-                    HotkeyTrigger::LeftControl,
-                    HotkeyTrigger::RightCommand,
-                    HotkeyTrigger::LeftCommand,
-                    HotkeyTrigger::LeftShift,
-                    HotkeyTrigger::RightShift,
-                    HotkeyTrigger::Fn,
-                    HotkeyTrigger::Custom,
-                ],
-                requires_accessibility_permission: true,
-                supports_modifier_only_trigger: true,
-                supports_side_specific_modifiers: true,
-                explicit_fallback_available: false,
-                status_hint: Some("授权辅助功能后，通常需要完全退出并重新打开 OpenLess。".into()),
-            }
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            Self {
-                adapter: HotkeyAdapterKind::WindowsLowLevel,
-                // Windows has no Command key: leftCommand/rightCommand map to
-                // the Win key, and a lone Win press opens the Start menu, so
-                // it can't serve as a recording hotkey. Hence no Command
-                // option among Windows' single-key presets (issue #784).
-                available_triggers: vec![
-                    HotkeyTrigger::RightControl,
-                    HotkeyTrigger::RightAlt,
-                    HotkeyTrigger::LeftControl,
-                    HotkeyTrigger::LeftShift,
-                    HotkeyTrigger::RightShift,
-                    HotkeyTrigger::MediaPlayPause,
-                    HotkeyTrigger::Custom,
-                ],
-                requires_accessibility_permission: false,
-                supports_modifier_only_trigger: true,
-                supports_side_specific_modifiers: true,
-                explicit_fallback_available: false,
-                status_hint: Some(
-                    "默认建议使用“右Ctrl + 单击”；若更习惯按住说话，可在录音设置里切回“按住”。若无响应，可在权限页查看 hook 安装状态。"
-                        .into(),
-                ),
-            }
-        }
-
-        #[cfg(all(
-            not(target_os = "macos"),
-            not(target_os = "windows"),
-            not(any(target_os = "android", target_os = "ios"))
-        ))]
-        {
-            Self {
-                adapter: HotkeyAdapterKind::Fcitx5,
-                available_triggers: vec![
-                    HotkeyTrigger::RightAlt,
-                    HotkeyTrigger::RightControl,
-                    HotkeyTrigger::LeftControl,
-                    HotkeyTrigger::LeftCommand,
-                    HotkeyTrigger::LeftShift,
-                    HotkeyTrigger::RightShift,
-                    HotkeyTrigger::Custom,
-                ],
-                requires_accessibility_permission: false,
-                supports_modifier_only_trigger: true,
-                supports_side_specific_modifiers: true,
-                explicit_fallback_available: false,
-                status_hint: Some(
-                    "Linux 使用 fcitx5 插件监听热键和提交文字。鼠标/侧别组合键需 evdev 读取 /dev/input/event*；若无权限请将用户加入 input 组（sudo usermod -aG input $USER）后重新登录。"
-                        .into(),
-                ),
-            }
-        }
+        PlatformProfile::current_host_transitional()
+            .hotkeys
+            .capability
     }
 }
 
@@ -2792,59 +2681,7 @@ pub struct PlatformCapabilities {
 
 impl PlatformCapabilities {
     pub fn current() -> Self {
-        #[cfg(target_os = "android")]
-        {
-            Self {
-                platform: "android".to_string(),
-                supports_ime_input: false,
-                supports_overlay: true,
-                supports_desktop_hotkey: false,
-                supports_tray: false,
-                // The app links sherpa-onnx on arm64 only; other ABIs stay cloud-only.
-                supports_local_asr: cfg!(target_arch = "aarch64"),
-                supports_local_qwen3_mlx: false,
-                supports_in_app_dictation: true,
-                supports_auto_update: true,
-                supports_voice_edit: true,
-            }
-        }
-
-        #[cfg(all(
-            any(target_os = "android", target_os = "ios"),
-            not(target_os = "android")
-        ))]
-        {
-            Self {
-                platform: "mobile".to_string(),
-                supports_ime_input: false,
-                supports_overlay: false,
-                supports_desktop_hotkey: false,
-                supports_tray: false,
-                supports_local_asr: false,
-                supports_local_qwen3_mlx: false,
-                supports_in_app_dictation: false,
-                supports_auto_update: false,
-                supports_voice_edit: false,
-            }
-        }
-
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            Self {
-                platform: "desktop".to_string(),
-                supports_ime_input: cfg!(target_os = "windows"),
-                supports_overlay: true,
-                supports_desktop_hotkey: true,
-                supports_tray: true,
-                // The Tauri native local engine is available on Windows; Linux keeps the
-                // retired generic provider metadata but has no inference runtime.
-                supports_local_asr: cfg!(target_os = "windows"),
-                supports_local_qwen3_mlx: false,
-                supports_in_app_dictation: false,
-                supports_auto_update: true,
-                supports_voice_edit: true,
-            }
-        }
+        PlatformProfile::current_host_transitional().capabilities
     }
 }
 
@@ -2897,22 +2734,12 @@ impl Default for HotkeyBinding {
         // directly, so the effective hotkey wouldn't match the trigger the
         // user chose. With keys=None, effective_codes() takes the
         // legacy_trigger_code(trigger) path and stays in sync with trigger.
-        #[cfg(target_os = "windows")]
-        {
-            Self {
-                trigger: HotkeyTrigger::RightControl,
-                mode: HotkeyMode::Toggle,
-                keys: None,
-            }
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            Self {
-                trigger: HotkeyTrigger::RightOption,
-                mode: HotkeyMode::Toggle,
-                keys: None,
-            }
+        Self {
+            trigger: PlatformProfile::current_host_transitional()
+                .hotkeys
+                .default_legacy_trigger,
+            mode: HotkeyMode::Toggle,
+            keys: None,
         }
     }
 }

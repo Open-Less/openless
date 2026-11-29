@@ -73,6 +73,7 @@ mod tests {
             openless_core::OpenLessBackend::new(
                 openless_core::BackendConfig {
                     data_dir: dir.clone(),
+                    platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
                     ..Default::default()
                 },
                 openless_core::BackendDependencies::unsupported(),
@@ -161,6 +162,7 @@ mod tests {
         let reopened = openless_core::OpenLessBackend::new(
             openless_core::BackendConfig {
                 data_dir: dir.clone(),
+                platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
                 ..Default::default()
             },
             openless_core::BackendDependencies::unsupported(),

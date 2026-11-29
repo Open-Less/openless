@@ -118,6 +118,8 @@ impl Fixture {
             BackendConfig {
                 data_dir: root.clone(),
                 cache_dir: root.join("cache"),
+                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+                    .with_capabilities(Default::default()),
                 ..Default::default()
             },
             BackendDependencies {

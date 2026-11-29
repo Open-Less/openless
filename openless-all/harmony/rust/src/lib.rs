@@ -140,7 +140,7 @@ fn build_host(
             BackendConfig {
                 data_dir: data,
                 cache_dir: cache,
-                platform: capabilities(),
+                platform_profile: openless_core::PlatformProfile::harmony().with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
                 ..BackendConfig::default()
             },
