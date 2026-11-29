@@ -393,13 +393,17 @@ class NativeMainScreen(
             if(empty!=null){inputs.first{it.first==empty.first}.second.error=t("请输入此字段","Enter this field");return@setOnClickListener}
             val commands=values.map{NativeScreenData.credentialCommand(kind,row,it.first,it.second)}
             if(commands.any{it.command !in capabilities.commands}){status.text=t("凭据写入命令尚未迁移，未发送任何字段。","Credential write is not supported by this host; no field was sent.");return@setOnClickListener}
-            mutationBusy=true;dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled=false;dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled=false
+            val positive=dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+            val negative=dialog.getButton(DialogInterface.BUTTON_NEGATIVE)
+            mutationBusy=true;positive.isEnabled=false;negative.isEnabled=false
             fun submit(index:Int) {
                 if(index==commands.size){mutationBusy=false;dialog.dismiss();render();return}
                 gateway.invoke(scope,commands[index].command,commands[index].args,{value->value is JSONObject}) { result ->
                     if(disposed)return@invoke
                     result.fold(onSuccess={submit(index+1)},onFailure={
-                        mutationBusy=false;dialog.setCancelable(true);dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled=true;status.text=t("第 ${index+1} 个字段保存失败；之前成功的字段已保留，请修正后重试剩余字段。","Field ${index+1} failed; earlier successful fields remain. Correct it and retry the remaining fields.")
+                        mutationBusy=false;dialog.setCancelable(true);negative.isEnabled=true;positive.isEnabled=true;positive.text=t("重试剩余字段","Retry remaining fields");positive.setOnClickListener {
+                            mutationBusy=true;positive.isEnabled=false;negative.isEnabled=false;submit(index)
+                        };status.text=t("第 ${index+1} 个字段保存失败；之前成功的字段已保留。可重试从该字段继续，不会重新发送已成功字段。","Field ${index+1} failed; earlier successful fields remain. Retry continues from this field and does not resend successful fields.")
                     })
                 }
             }
