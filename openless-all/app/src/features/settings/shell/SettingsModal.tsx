@@ -341,13 +341,29 @@ export function SettingsModal({
                   >
                     <div
                       ref={setChannelBackground}
-                      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        flex: 1,
+                        minHeight: 0,
+                        position: 'relative',
+                      }}
                     >
+                      {!mobile && (
+                        <span
+                          className="ol-settings-auto-save ol-settings-auto-save--pinned"
+                          style={{
+                            top: os === 'mac' ? 52 : 28,
+                          }}
+                        >
+                          {t('modal.autoSaveHint')}
+                        </span>
+                      )}
                       <TransitionViewport
                         mode="page"
                         header={
                           <>
-                            {/* The toolbar belongs to its page; retained forms keep their matching title. */}
+                            {/* The toolbar title belongs to its page; static auto-save chrome stays pinned outside. */}
                             {(!mobile || activeAdvancedPage || activeGeneralPage) && (
                               <div
                                 className="ol-settings-page-toolbar"
@@ -385,7 +401,10 @@ export function SettingsModal({
                                   </h2>
                                 </div>
                                 {!mobile && (
-                                  <span className="ol-settings-auto-save">
+                                  <span
+                                    className="ol-settings-auto-save ol-settings-auto-save--spacer"
+                                    aria-hidden="true"
+                                  >
                                     {t('modal.autoSaveHint')}
                                   </span>
                                 )}

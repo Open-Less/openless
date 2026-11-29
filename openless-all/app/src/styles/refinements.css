@@ -860,14 +860,7 @@ html[data-ol-input='keyboard'] .ol-switch-thumb {
   }
 }
 .ol-shell-depth {
-  transition:
-    transform var(--duration-md) var(--ease-in-out),
-    opacity var(--duration-md) var(--ease-in-out);
   transform-origin: 50% 40%;
-}
-.ol-app-shell-bg[data-ol-settings-open='true'] {
-  transform: scale(0.985);
-  opacity: 0.72;
 }
 @media (prefers-reduced-motion: reduce) {
   .ol-main-arrival {

@@ -85,6 +85,17 @@
   text-align: end;
   overflow-wrap: anywhere;
 }
+.ol-settings-auto-save--pinned {
+  position: absolute;
+  inset-inline-end: var(--ol-grid-margin, 28px);
+  z-index: 2;
+  pointer-events: none;
+}
+.ol-settings-auto-save--spacer {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
 
 .ol-settings-sections[data-section='appearance'] {
   container: settings-appearance / inline-size;

@@ -5,6 +5,7 @@ import { motionDuration, motionEasing } from './motionTiming';
 
 // Presence leaves room for the browser to paint the last frame before removal.
 export const OVERLAY_EXIT_MS = motionDuration.exitLg + 36;
+export const SETTINGS_EXIT_MS = motionDuration.settingsExit + 36;
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 let media: MediaQueryList | undefined;
 
@@ -27,14 +28,15 @@ export function useReducedMotion() {
   );
 }
 
-type Frame = { opacity: string | number; transform: string };
-const VISIBLE: Frame = { opacity: 1, transform: 'none' };
-const FADED: Frame = { opacity: 0, transform: 'none' };
+type Frame = { opacity: string | number; transform: string; filter?: string };
+const VISIBLE: Frame = { opacity: 1, transform: 'none', filter: 'none' };
+const FADED: Frame = { opacity: 0, transform: 'none', filter: 'none' };
+const SETTINGS_HIDDEN: Frame = { opacity: 0, transform: 'none', filter: 'blur(4px)' };
 const POP_HIDDEN: Frame = { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.94)' };
 
 function currentFrame(element: HTMLElement): Frame {
   const style = getComputedStyle(element);
-  return { opacity: style.opacity, transform: style.transform };
+  return { opacity: style.opacity, transform: style.transform, filter: style.filter };
 }
 
 function animate(
@@ -46,11 +48,23 @@ function animate(
   easing = motionEasing(exiting ? 'in' : 'out'),
 ) {
   const previousWillChange = element.style.willChange;
-  // A flat page/backdrop fade must not create a transform containing block or
-  // promote its text as if it were scaling. Cards/indicators still need both.
-  element.style.willChange =
-    from.transform === 'none' && to.transform === 'none' ? 'opacity' : 'opacity, transform';
-  const animation = element.animate([from, to], { duration, easing, fill: 'both' });
+  const usesTransform = from.transform !== 'none' || to.transform !== 'none';
+  const usesFilter =
+    (from.filter !== undefined && from.filter !== 'none') ||
+    (to.filter !== undefined && to.filter !== 'none');
+  // A flat fade must not create a transform containing block; only declare properties actually animated.
+  element.style.willChange = [
+    'opacity',
+    usesTransform ? 'transform' : '',
+    usesFilter ? 'filter' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const keyframe = (frame: Frame): Keyframe =>
+    usesFilter
+      ? { opacity: frame.opacity, transform: frame.transform, filter: frame.filter ?? 'none' }
+      : { opacity: frame.opacity, transform: frame.transform };
+  const animation = element.animate([keyframe(from), keyframe(to)], { duration, easing, fill: 'both' });
   animation.id = exiting ? 'ol-surface-exit' : 'ol-surface-enter';
   let released = false;
   const releaseLayer = () => {
@@ -90,7 +104,7 @@ export function useOverlayMotion(
         ? POP_HIDDEN
         : variant === 'backdrop'
           ? settingsEntrance
-            ? { opacity: 0, transform: 'translate3d(0, 10px, 0) scale(0.965)' }
+            ? SETTINGS_HIDDEN
             : FADED
           : {
               opacity: 0,
@@ -102,8 +116,9 @@ export function useOverlayMotion(
                   : variant === 'sheet'
                     ? 'translate3d(0, 16px, 0)'
                     : settingsEntrance
-                      ? 'translate3d(0, 20px, 0) scale(0.96)'
+                      ? 'none'
                       : 'translate3d(0, 10px, 0) scale(0.95)',
+              ...(settingsEntrance ? { filter: 'blur(4px)' } : undefined),
             };
     const painted =
       interrupted.current?.element === element
@@ -114,15 +129,18 @@ export function useOverlayMotion(
     interrupted.current = null;
     const motion = animate(
       element,
-      reduced ? { ...painted, transform: 'none' } : painted,
+      reduced ? { ...painted, transform: 'none', filter: 'none' } : painted,
       closing ? hidden : VISIBLE,
       reduced ? motionDuration.reduced
-        : settingsEntrance || variant === 'sheet'
-          ? closing ? motionDuration.exitLg : motionDuration.lg
-          : variant === 'pop' || variant === 'backdrop'
-            ? closing ? motionDuration.exitSm : motionDuration.sm
-            : closing ? motionDuration.exitMd : motionDuration.md,
+        : settingsEntrance
+          ? closing ? motionDuration.settingsExit : motionDuration.settingsEnter
+          : variant === 'sheet'
+            ? closing ? motionDuration.exitLg : motionDuration.lg
+            : variant === 'pop' || variant === 'backdrop'
+              ? closing ? motionDuration.exitSm : motionDuration.sm
+              : closing ? motionDuration.exitMd : motionDuration.md,
       closing,
+      settingsEntrance ? motionEasing(closing ? 'in' : 'strong') : undefined,
     );
     let cancelled = false;
     void motion.animation.finished

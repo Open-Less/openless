@@ -17,6 +17,7 @@ import './viewport.css';
 const PAGE_READY_WAIT_MS = 16;
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
+const blurred = { ...hidden, filter: 'blur(4px)' };
 
 interface Props {
   contentKey: string;
@@ -100,7 +101,7 @@ export function TransitionViewport({
             ? 'enter'
             : 'waiting'
           : leaving
-            ? mode === 'page' ? 'retained' : 'exit'
+            ? 'exit'
             : restoring
               ? 'restore'
               : switching && mode === 'page'
@@ -139,15 +140,7 @@ export function TransitionViewport({
                 );
               }
             }}
-            onExited={() => {
-              if (latest.current.id === target.id && mode === 'page') {
-                setHandoff((current) =>
-                  current?.requestId === target.id && current.stage === 'exit'
-                    ? { requestId: target.id, stage: 'enter' }
-                    : current,
-                );
-              }
-            }}
+            onExited={() => {}}
           >
             {surface.children}
           </TransitionSurface>
@@ -231,24 +224,28 @@ function TransitionSurface({
       return;
     }
     const leaving = phase === 'exit';
-    // Fresh incoming surfaces always start from opacity 0; skip getComputedStyle to
-    // avoid forcing a synchronous style/layout flush over the newly mounted page.
+    const useBlur = mode === 'page' && !reduced;
+    // Fresh incoming surfaces start hidden (and softly blurred in page mode); skip
+    // getComputedStyle on mount to avoid forcing a layout flush over the new page.
     let from: { opacity: string; transform: string; filter: string };
     if (interruptedPose.current) {
       from = interruptedPose.current;
       interruptedPose.current = null;
     } else if (phase === 'enter' && node.style.opacity === '0') {
-      from = { opacity: '0', transform: 'none', filter: 'none' };
+      from = { opacity: '0', transform: 'none', filter: useBlur ? 'blur(4px)' : 'none' };
+    } else if (leaving && node.style.opacity === '1') {
+      from = { opacity: '1', transform: 'none', filter: 'none' };
     } else {
       const current = getComputedStyle(node);
       from = {
         opacity: current.opacity,
         transform: reduced ? 'none' : current.transform,
-        filter: 'none',
+        filter: useBlur ? current.filter : 'none',
       };
     }
-    node.style.willChange = 'opacity';
-    const animation = node.animate([from, target], {
+    const to = leaving && useBlur ? blurred : target;
+    node.style.willChange = useBlur ? 'opacity, filter' : 'opacity';
+    const animation = node.animate([from, to], {
       duration: reduced
         ? motionDuration.reduced
         : leaving
@@ -372,7 +369,6 @@ function TransitionSurface({
       data-transition-phase={phase}
       aria-hidden={!interactive || undefined}
       style={{
-        backgroundColor: mode === 'page' ? 'var(--ol-surface)' : undefined,
         ...(header ? undefined : style),
         ...initialPose.current,
         position: 'absolute',

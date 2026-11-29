@@ -19,7 +19,7 @@ import {
   shouldShowHotkeyModeMigrationPrompt,
 } from '../../lib/hotkeyMigration';
 import { useExitMount } from '../../lib/useExitMount';
-import { useOverlayMotion } from '../../lib/motion';
+import { SETTINGS_EXIT_MS, useOverlayMotion } from '../../lib/motion';
 import { TransitionViewport } from '../../ui/layout/TransitionViewport';
 import { getCredentials } from '../../api/providers';
 import {
@@ -91,7 +91,7 @@ function FloatingShellBody({
   const [settingsInitialServiceView, setSettingsInitialServiceView] = useState<ServiceViewId>();
   const [providerPromptOpen, setProviderPromptOpen] = useState(false);
   const [hotkeyModePromptOpen, setHotkeyModePromptOpen] = useState(false);
-  const settingsMount = useExitMount(settingsOpen);
+  const settingsMount = useExitMount(settingsOpen, SETTINGS_EXIT_MS);
   const providerPromptMount = useExitMount(providerPromptOpen);
   const hotkeyPromptMount = useExitMount(hotkeyModePromptOpen);
   const [moreOpen, setMoreOpen] = useState(false);

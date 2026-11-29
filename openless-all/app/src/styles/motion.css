@@ -12,8 +12,8 @@
   --duration-exit-sm: 150ms;
   --duration-exit-md: 250ms;
   --duration-exit-lg: 350ms;
-  --duration-page-enter: 90ms;
-  --duration-page-exit: 70ms;
+  --duration-page-enter: 140ms;
+  --duration-page-exit: 90ms;
   --duration-reduced: 120ms;
 }
 

@@ -13,7 +13,7 @@ test.afterEach(async ({ page }) => {
   expect(errors.get(page)).toEqual([]);
 });
 
-test('page navigation uses a crisp 90 ms opacity entrance without filter promotion', async ({
+test('page navigation uses a crisp blur cross-dissolve without dimming the surface', async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -21,9 +21,12 @@ test('page navigation uses a crisp 90 ms opacity entrance without filter promoti
     const animate = Element.prototype.animate;
     Element.prototype.animate = function (frames, options) {
       const animation = animate.call(this, frames, options);
+      const duration = String(animation.effect!.getTiming().duration);
+      if (this instanceof HTMLElement && this.matches('main [data-ol-page="overview"][data-transition-phase="exit"]')) {
+        document.body.dataset.testPageExit = duration;
+      }
       if (this instanceof HTMLElement && this.matches('main [data-ol-page="history"][data-transition-phase="enter"]')) {
-        document.body.dataset.testPageEnter = String(animation.effect!.getTiming().duration);
-        document.body.dataset.testPageWillChange = this.style.willChange;
+        document.body.dataset.testPageEnter = duration;
         Element.prototype.animate = animate;
       }
       return animation;
@@ -35,8 +38,8 @@ test('page navigation uses a crisp 90 ms opacity entrance without filter promoti
     'settled',
   );
   const body = page.locator('body');
-  await expect(body).toHaveAttribute('data-test-page-enter', '90');
-  await expect(body).toHaveAttribute('data-test-page-will-change', 'opacity');
+  await expect(body).toHaveAttribute('data-test-page-exit', '90');
+  await expect(body).toHaveAttribute('data-test-page-enter', '140');
 });
 
 test('settings entrance exposes its starting pose, interpolates and releases its layer', async ({
@@ -141,12 +144,11 @@ test('settings entrance exposes its starting pose, interpolates and releases its
       copy.cancel();
     }
   });
-  expect(duration).toBe(400);
+  expect(duration).toBe(160);
   expect(initial.opacity).toBeLessThan(0.1);
-  // Settings enters as a surface, then releases its transform at rest for crisp text.
-  expect(initial.y).toBeCloseTo(10, 1);
-  expect(initial.scale).toBeCloseTo(0.965, 3);
-  expect(frames.some((frame) => frame.scale > 0.966 && frame.scale < 0.999)).toBe(true);
+  // Settings enters flush to the window with a crisp blur-fade (no detached scaling).
+  expect(initial.y).toBeCloseTo(0, 1);
+  expect(initial.scale).toBeCloseTo(1, 3);
   expect(frames.some((frame) => frame.opacity > 0.1 && frame.opacity < 0.9)).toBe(true);
   expect(new Set(frames.map((frame) => frame.opacity)).size).toBeGreaterThan(3);
   await expect(dialog).toHaveCSS('opacity', '1');
@@ -244,11 +246,8 @@ for (const [frame, fraction] of [['first frame', 0], ['mid-fade', 0.5]] as const
       expect(opacity).toBeGreaterThan(0);
       expect(opacity).toBeLessThan(1);
     }
-    await expect(history).toHaveCSS('filter', 'none');
-    await expect(overview).toHaveAttribute('data-transition-phase', 'retained');
+    await expect(overview).toHaveAttribute('data-transition-phase', 'exit');
     await expect(overview).toHaveAttribute('inert', '');
-    await expect(overview).toHaveCSS('opacity', '1');
-    await expect(overview).toHaveCSS('filter', 'none');
 
     await page.getByRole('button', { name: '概览', exact: true }).click();
     await settleNavigation(page);
