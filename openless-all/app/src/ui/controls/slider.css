@@ -14,6 +14,7 @@
   align-items: center;
   width: 100%;
   min-height: 32px;
+  cursor: pointer;
   touch-action: pan-y;
   user-select: none;
 }
@@ -38,6 +39,7 @@
   border-radius: 50%;
   background: var(--slider-surface);
   box-shadow: 0 1px 3px #0002;
+  cursor: pointer;
   transition: scale 180ms var(--ol-motion-quick), box-shadow 180ms var(--ol-motion-quick);
 }
 .ol-slider-thumb::after {
@@ -51,6 +53,10 @@
 }
 .ol-slider[data-disabled] {
   opacity: 0.45;
+}
+.ol-slider[data-disabled] .ol-slider-control,
+.ol-slider[data-disabled] .ol-slider-thumb {
+  cursor: not-allowed;
 }
 .ol-slider--square .ol-slider-thumb {
   border-radius: 3px;
