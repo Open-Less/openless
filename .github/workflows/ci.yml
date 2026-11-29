@@ -1,4 +1,4 @@
-name: OpenLess button verification
+name: OpenLess browser preview
 on: workflow_dispatch
 permissions:
   contents: read
@@ -17,25 +17,15 @@ jobs:
         with:
           node-version: '22'
       - name: Install frontend dependencies
-        run: npm ci --cache "$RUNNER_TEMP/openless-button-npm"
+        run: npm ci --cache "$RUNNER_TEMP/openless-preview-npm"
       - name: Compile frontend
-        run: |
-          npm run build
-      - name: Install Chromium
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-button-browsers
-        run: npx playwright install --with-deps chromium
-      - name: Verify shared buttons and vocabulary layout
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-button-browsers
-        run: |
-          npx playwright test e2e/refinements.spec.ts e2e/control-geometry-regressions.spec.ts e2e/vocabulary-layout.spec.ts --project=chromium --grep 'button material|size-scaled material|vocabulary actions stay aligned' --reporter=list --output="$RUNNER_TEMP/openless-button-results"
+        run: npm run build
       - uses: actions/upload-artifact@v4
-        if: failure()
         with:
-          name: button-validation-failure
-          path: ${{ runner.temp }}/openless-button-results
+          name: openless-browser-preview
+          path: openless-all/app/dist/
+          if-no-files-found: error
           retention-days: 1
-      - name: Clean owned validation outputs
+      - name: Clean owned preview outputs
         if: always()
-        run: rm -rf -- dist node_modules "$RUNNER_TEMP/openless-button-npm" "$RUNNER_TEMP/openless-button-browsers" "$RUNNER_TEMP/openless-button-results"
+        run: rm -rf -- dist node_modules "$RUNNER_TEMP/openless-preview-npm"
