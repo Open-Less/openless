@@ -65,7 +65,7 @@
 }
 
 :where(
-  button:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger):not(.ol-app-member-option):not(.ol-language-choice):not(.ol-marketplace-upload-option):not(.ol-history-row),
+  button:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger):not(.ol-app-member-option):not(.ol-language-choice):not(.ol-marketplace-upload-option):not(.ol-marketplace-card-trigger):not(.ol-history-row),
   [role='button']:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger),
   .ol-text-label
 ) {

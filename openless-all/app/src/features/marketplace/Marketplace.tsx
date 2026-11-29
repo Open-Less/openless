@@ -307,27 +307,12 @@ export function Marketplace() {
                       ease: motionCurve.strong,
                     }}
                     key={p.id}
-                    style={{
-                      borderRadius: 'var(--ol-r-lg)',
-                      border: '0.5px solid var(--ol-line-strong)',
-                      background: 'var(--ol-surface)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden',
-                    }}
+                    className="ol-marketplace-card"
                   >
-                    <Btn
+                    <button
+                      type="button"
+                      className="ol-marketplace-card-trigger"
                       onClick={() => void openDetail(p.id)}
-                      style={{
-                        width: '100%',
-                        flex: 1,
-                        textAlign: 'left',
-                        padding: 14,
-                        flexDirection: 'column',
-                        alignItems: 'stretch',
-                        justifyContent: 'flex-start',
-                        gap: 6,
-                      }}
                     >
                       <div
                         style={{
@@ -342,7 +327,7 @@ export function Marketplace() {
                           style={{
                             fontSize: 14,
                             fontWeight: 'var(--ol-font-weight-semibold)',
-                            color: 'var(--ol-ink-1)',
+                            color: 'var(--ol-ink)',
                           }}
                         >
                           <HeadingText>{p.name}</HeadingText>
@@ -392,19 +377,8 @@ export function Marketplace() {
                           </Pill>
                         ))}
                       </div>
-                    </Btn>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        flexWrap: 'wrap',
-                        gap: 8,
-                        padding: '0 14px 12px',
-                        fontSize: 11,
-                        color: 'var(--ol-ink-4)',
-                      }}
-                    >
+                    </button>
+                    <div className="ol-marketplace-card-footer">
                       <span
                         style={{
                           fontWeight: 'var(--ol-font-weight-medium)',
@@ -422,7 +396,7 @@ export function Marketplace() {
                             label={t('marketplace.likeBtn')}
                             onClick={() => void onLike(p.id, p.likeCount)}
                           />
-                          <span>↓ {p.downloadCount}</span>
+                          <span className="ol-text-numeric">↓ {p.downloadCount}</span>
                         </span>
                         <Btn
                           variant="secondary"
