@@ -888,6 +888,7 @@ function AsrAdvancedOptions({
   onUserMutation?: () => void;
 }) {
   const { t } = useTranslation();
+  const providerForm = useContext(ProviderFormContext);
   const [verboseJson, setVerboseJson] = useState(false);
   const [chunkDraft, setChunkDraft] = useState('');
   const [enableItn, setEnableItn] = useState(true);
@@ -902,6 +903,15 @@ function AsrAdvancedOptions({
   const latestConfigRef = useRef<AdvancedAsrConfig>(parseAdvancedAsrConfig(null));
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingSavesRef = useRef(0);
+
+  useEffect(() => {
+    return providerForm?.register('asr.advanced_config', () =>
+      saveQueueRef.current.then(
+        () => true,
+        () => false,
+      ),
+    );
+  }, [providerForm, provider]);
 
   const applyConfigToUi = useCallback((config: AdvancedAsrConfig) => {
     setVerboseJson(config.verboseJson);
@@ -956,7 +966,7 @@ function AsrAdvancedOptions({
     enableDdc?: boolean;
     enableNonstream?: boolean;
   }) => {
-    if (!hydratedRef.current) return;
+    if (!hydratedRef.current || providerForm?.leaving || providerForm?.isBusy()) return;
     const targetProvider = provider;
     onUserMutation?.();
     setStatus('saving');
@@ -976,6 +986,7 @@ function AsrAdvancedOptions({
     applyConfigToUi(next);
 
     pendingSavesRef.current += 1;
+    providerForm?.track('asr.advanced_config', true);
     const queued = saveQueueRef.current
       .catch(() => {})
       .then(async () => {
@@ -989,11 +1000,17 @@ function AsrAdvancedOptions({
     try {
       await queued;
       pendingSavesRef.current -= 1;
-      if (providerRef.current === targetProvider && pendingSavesRef.current === 0) {
-        setStatus('idle');
+      if (pendingSavesRef.current === 0) {
+        providerForm?.track('asr.advanced_config', false);
+        if (providerRef.current === targetProvider) {
+          setStatus('idle');
+        }
       }
     } catch (err) {
       pendingSavesRef.current -= 1;
+      if (pendingSavesRef.current === 0) {
+        providerForm?.track('asr.advanced_config', false);
+      }
       if (providerRef.current === targetProvider) {
         if (pendingSavesRef.current === 0) {
           const snapshot = lastPersistedConfigRef.current;
@@ -1007,6 +1024,7 @@ function AsrAdvancedOptions({
   };
 
   const resolvedType = providerType ?? provider;
+  const controlsDisabled = !hydrated || Boolean(providerForm?.leaving);
 
   return (
     <>
@@ -1028,7 +1046,7 @@ function AsrAdvancedOptions({
         >
           <Toggle
             on={enableItn}
-            disabled={!hydrated}
+            disabled={controlsDisabled}
             onToggle={(next) => void save({ enableItn: next })}
           />
         </SettingRow>
@@ -1040,7 +1058,7 @@ function AsrAdvancedOptions({
           >
             <Toggle
               on={enableDdc}
-              disabled={!hydrated}
+              disabled={controlsDisabled}
               onToggle={(next) => void save({ enableDdc: next })}
             />
           </SettingRow>
@@ -1050,7 +1068,7 @@ function AsrAdvancedOptions({
           >
             <Toggle
               on={enableNonstream}
-              disabled={!hydrated}
+              disabled={controlsDisabled}
               onToggle={(next) => void save({ enableNonstream: next })}
             />
           </SettingRow>
@@ -1063,7 +1081,7 @@ function AsrAdvancedOptions({
           >
             <Toggle
               on={verboseJson}
-              disabled={!hydrated}
+              disabled={controlsDisabled}
               onToggle={(next) => void save({ verboseJson: next })}
             />
           </SettingRow>
@@ -1077,7 +1095,7 @@ function AsrAdvancedOptions({
               step={1000}
               value={chunkDraft}
               placeholder="0"
-              disabled={!hydrated || status === 'saving'}
+              disabled={controlsDisabled || status === 'saving'}
               onChange={(e) => setChunkDraft(e.target.value)}
               onBlur={() => void save({ chunkDurationMs: parseChunkDraft(chunkDraft) })}
               onKeyDown={(e) => {
