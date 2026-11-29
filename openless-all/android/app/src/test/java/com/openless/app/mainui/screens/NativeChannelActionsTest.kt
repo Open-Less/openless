@@ -5,6 +5,12 @@ import org.junit.Test
 
 class NativeChannelActionsTest {
     private val row=NativeChannel("saved-custom-channel","My channel","openai-compatible",true)
+    @Test fun createCarriesOnlyValidatedChannelMetadata(){
+        val request=NativeScreenData.createChannelCommand("asr"," openai "," My cloud ")
+        assertEquals("create_channel",request.command);assertEquals("openai",request.args.getString("providerType"));assertEquals("My cloud",request.args.getString("name"))
+        assertTrue(runCatching{NativeScreenData.createChannelCommand("omni","openai","x")}.isFailure)
+        assertTrue(runCatching{NativeScreenData.createChannelCommand("llm","chatgpt_siwc","x")}.isFailure)
+    }
     @Test fun preferPassesOnlyTheChosenIdentityAndLetsCoreRetainAllOthers(){
         val request=NativeScreenData.channelCommand("llm",row,NativeChannelAction.PREFER)
         assertEquals("reorder_channels",request.command)

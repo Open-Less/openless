@@ -73,6 +73,10 @@ object NativeScreenData {
     fun channels(value: Any): NativeListPage<NativeChannel> = bounded(value) { o ->
         NativeChannel(o.getString("id"), o.getString("name"), o.getString("providerType"), o.getBoolean("enabled"))
     }
+    fun createChannelCommand(kind:String,providerType:String,name:String):NativeChannelCommand {
+        require(kind in setOf("asr","llm"));val provider=providerType.trim();require(provider.isNotEmpty());check(provider!="chatgpt_siwc")
+        return NativeChannelCommand("create_channel",JSONObject().put("kind",kind).put("providerType",provider).put("name",name.trim()).also{require(name.trim().isNotEmpty())})
+    }
     fun channelCommand(kind:String,channel:NativeChannel,action:NativeChannelAction,name:String?=null):NativeChannelCommand {
         require(kind in setOf("asr","llm")){"Unsupported channel kind"}
         require(channel.id.isNotBlank()){ "Missing channel identity" }

@@ -331,6 +331,20 @@ class NativeMainScreen(
             unavailable("风格编辑、启用和导入尚未接入；本页只读。", "Style editing, activation and import are not connected; this page is read-only.")
         }
     }
+    private fun createChannel(kind:String) {
+        if(disposed||hasModal||mutationBusy)return
+        val body=MainUiViews.column(activity,20)
+        val provider=EditText(activity).apply{hint=t("providerType（例如 openai）","providerType (for example openai)")};body.addView(provider)
+        val name=EditText(activity).apply{hint=t("显示名称","Display name")};body.addView(name)
+        val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)
+        val dialog=AlertDialog.Builder(activity).setTitle(t("添加渠道（仅元数据）","Add channel (metadata only)")).setMessage(t("创建后仍需单独配置凭据；不会读取或生成密钥。","Credentials must be configured separately; no secret is read or generated."))
+            .setView(body).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("创建","Create"),null).create()
+        showDialog(dialog)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val request=runCatching{NativeScreenData.createChannelCommand(kind,provider.text.toString(),name.text.toString())}.getOrElse{status.text=t("providerType和名称不能为空或不支持登录绑定渠道","providerType/name are required; login-bound channels are unsupported");return@setOnClickListener}
+            mutate(dialog,status,request.command,request.args){value->value is String && value.isNotBlank()}
+        }
+    }
     private fun channelActions(kind:String,row:NativeChannel) {
         if(disposed||hasModal||mutationBusy)return
         if(row.provider=="chatgpt_siwc") {
@@ -424,6 +438,7 @@ class NativeMainScreen(
                 pageSummary(page.total, page.items.size)
                 val channels = page.items
                 line(if (kind == "asr") t("已添加转写渠道", "Added transcription channels") else t("已添加润色渠道", "Added polishing channels"), true)
+                content.addView(MainUiViews.action(activity,t("添加渠道", "Add channel"),theme,false){createChannel(kind)})
                 if (channels.isEmpty()) line(t("没有已添加渠道", "No added channels"))
                 val preferred=channels.firstOrNull{it.enabled}?.id
                 channels.forEach { row ->
