@@ -23,7 +23,7 @@ const assert = {
 
 for (const os of ['mac', 'win'] as const) {
   const nativePages = visibleGeneralPages('desktop', os, true).map((page) => page.id);
-  assert.equal(nativePages.includes('askEntry'), true, `${os}: desktop has Ask Anything settings`);
+  assert.equal(nativePages.includes('askEntry'), false, `${os}: Ask settings stay hidden during the temporary hold`);
   assert.equal(nativePages.includes('askHistory'), false, `${os}: desktop has one Ask subpage`);
 }
 for (const pages of [
@@ -39,8 +39,8 @@ for (const pages of [
   );
   assert.equal(
     pages.some((page) => page.id === 'askHistory'),
-    true,
-    'keeps legacy history settings',
+    false,
+    'Ask history settings stay hidden during the temporary hold',
   );
 }
 

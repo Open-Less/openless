@@ -97,7 +97,7 @@ export function GeneralTab({
   onPageChange: (page: GeneralPageId | 'root') => void;
 }) {
   const categories = visibleGeneralPages(platform, os, isTauriHost());
-  const activePage = page;
+  const activePage = categories.some((category) => category.id === page) ? page : 'root';
   if (activePage !== 'root') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

@@ -1,5 +1,6 @@
 import type { OS } from '../../../runtime/environment';
 import type { PlatformKind } from '../../../api/contracts';
+import { ASK_ANYTHING_AVAILABLE } from '../../../lib/appVersion';
 
 export type SettingsSectionId =
   | 'general'
@@ -118,6 +119,7 @@ export function visibleGeneralPages(
 ): GeneralPage[] {
   const unifiedAsk = native && platform === 'desktop' && (os === 'mac' || os === 'win');
   return GENERAL_PAGES.filter((page) => {
+    if ((page.id === 'askEntry' || page.id === 'askHistory') && !ASK_ANYTHING_AVAILABLE) return false;
     if (page.id === 'translation') return platform == null || platform === 'desktop';
     if (page.id === 'askEntry') return unifiedAsk;
     if (page.id === 'askHistory') return !unifiedAsk;

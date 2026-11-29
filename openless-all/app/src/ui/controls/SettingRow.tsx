@@ -57,12 +57,14 @@ export function Toggle({
   on,
   onToggle,
   disabled = false,
+  busy = false,
   label,
   variant = 'default',
 }: {
   on: boolean;
   onToggle?: (next: boolean) => void;
   disabled?: boolean;
+  busy?: boolean;
   label?: string;
   variant?: 'default' | 'flat';
 }) {
@@ -72,7 +74,9 @@ export function Toggle({
       className="ol-switch"
       data-variant={variant}
       checked={on}
-      onCheckedChange={(next) => onToggle?.(next)}
+      onCheckedChange={(next) => { if (!busy) onToggle?.(next); }}
+      aria-disabled={busy || undefined}
+      aria-busy={busy || undefined}
       aria-label={label}
       aria-labelledby={label ? undefined : labelId}
       disabled={disabled}

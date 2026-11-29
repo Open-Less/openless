@@ -140,6 +140,12 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                             <p className="ol-guide-description">
                               <RevealText text={t('desktopGuide.welcomeBody')} delay={1500} />
                             </p>
+                            <div className="ol-guide-description">
+                              <strong>{t('desktopGuide.autoStyleTitle')}</strong>
+                              <p>{t('desktopGuide.autoStyleBody')}</p>
+                              <strong>{t('desktopGuide.materialsTitle')}</strong>
+                              <p>{t('desktopGuide.materialsBody')}</p>
+                            </div>
                             <form
                               className="ol-guide-welcome-form"
                               onSubmit={(event) => {
@@ -253,12 +259,6 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                                 {getHotkeyUsageHint(prefs.hotkey, undefined, prefs.dictationHotkey)}
                               </p>
                             )}
-                            <div className="ol-guide-description">
-                              <strong>{t('desktopGuide.autoStyleTitle')}</strong>
-                              <p>{t('desktopGuide.autoStyleBody')}</p>
-                              <strong>{t('desktopGuide.materialsTitle')}</strong>
-                              <p>{t('desktopGuide.materialsBody')}</p>
-                            </div>
                           </>
                         )}
                         {id === 'finish' && (

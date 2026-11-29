@@ -34,17 +34,15 @@ export function AskHistorySection({ compact = false }: { compact?: boolean }) {
   useEffect(() => {
     if (!isDesktop()) return;
     let cancelled = false;
-    void invokeOrPreview('ask_get_context_permission', undefined, () => false)
-      .then((allowed) => {
-        if (!cancelled) setContextAllowed(allowed);
+    void Promise.all([
+      invokeOrPreview('ask_get_context_permission', undefined, () => false),
+      readAskPermissions(),
+    ])
+      .then(([allowed, permissions]) => {
+        if (cancelled) return;
+        setContextAllowed(allowed);
+        setReadPermissions(permissions);
       })
-      .catch(() => {
-        if (!cancelled) {
-          notify({ state: 'failed', message: t('selectionAsk.desktopContext.saveFailed') });
-        }
-      });
-    void readAskPermissions()
-      .then((permissions) => { if (!cancelled) setReadPermissions(permissions); })
       .catch(() => { if (!cancelled) notify({ state: 'failed', message: t('selectionAsk.desktopContext.saveFailed') }); });
     return () => {
       cancelled = true;
@@ -79,11 +77,13 @@ export function AskHistorySection({ compact = false }: { compact?: boolean }) {
         >
           <Toggle
             on={contextAllowed}
-            disabled={contextSaving || readSaving !== undefined}
+            busy={contextSaving || readSaving !== undefined}
             onToggle={(allowed) => {
               if (readPending.current) return;
               readPending.current = true;
               setContextSaving(true);
+              setContextAllowed(allowed);
+              if (!allowed) setReadPermissions((current) => current && { ...current, browserSelection: false });
               void invokeOrPreview('ask_set_context_permission', { allowed }, () => undefined)
                 .then(() => {
                   setContextAllowed(allowed);
@@ -93,10 +93,10 @@ export function AskHistorySection({ compact = false }: { compact?: boolean }) {
                   notify({ state: 'failed', message: t('selectionAsk.desktopContext.saveFailed') });
                   // Revocation may take effect in memory even if persistence fails.
                   const [context, permissions] = await Promise.allSettled([
-                    invokeOrPreview('ask_get_context_permission', undefined, () => contextAllowed),
+                    invokeOrPreview('ask_get_context_permission', undefined, () => allowed ? contextAllowed : false),
                     readAskPermissions(),
                   ]);
-                  if (context.status === 'fulfilled') setContextAllowed(context.value);
+                  setContextAllowed(context.status === 'fulfilled' ? context.value : allowed ? contextAllowed : false);
                   if (permissions.status === 'fulfilled') setReadPermissions(permissions.value);
                 })
                 .finally(() => {
@@ -117,19 +117,25 @@ export function AskHistorySection({ compact = false }: { compact?: boolean }) {
         >
           <Toggle
             on={Boolean(readPermissions[permission])}
-            disabled={contextSaving || readSaving !== undefined ||
-              (permission === 'browserSelection' && (!contextAllowed || !readPermissions.browserTab))}
+            busy={contextSaving || readSaving !== undefined}
+            disabled={permission === 'browserSelection' && (!contextAllowed || !readPermissions.browserTab)}
             onToggle={(allowed) => {
               if (readPending.current) return;
               readPending.current = true;
               setReadSaving(permission);
               const permissions = { ...readPermissions, [permission]: allowed };
               if (!permissions.browserTab || !contextAllowed) permissions.browserSelection = false;
+              const rollback = {
+                browserTab: readPermissions.browserTab && permissions.browserTab,
+                browserSelection: readPermissions.browserSelection && permissions.browserSelection,
+                voiceHistory: readPermissions.voiceHistory && permissions.voiceHistory,
+              };
+              setReadPermissions(permissions);
               void invokeOrPreview<AskReadPermissions>('ask_set_read_permissions', { permissions }, () => permissions)
                 .then(setReadPermissions)
                 .catch(async () => {
                   notify({ state: 'failed', message: t('selectionAsk.desktopContext.saveFailed') });
-                  await readAskPermissions().then(setReadPermissions).catch(() => {});
+                  await readAskPermissions().then(setReadPermissions).catch(() => setReadPermissions(rollback));
                 })
                 .finally(() => { readPending.current = false; setReadSaving(undefined); });
             }}

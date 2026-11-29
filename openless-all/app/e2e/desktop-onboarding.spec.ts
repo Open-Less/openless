@@ -14,6 +14,15 @@ async function reachMode(page: Page) {
   await expect(active(page)).toHaveAttribute('data-guide-step', 'mode');
 }
 
+test('an existing user can reopen the guide from Overview and see new features immediately', async ({ page }) => {
+  await page.goto('/?os=mac');
+  await page.getByRole('button', { name: '重新打开入门引导', exact: true }).click();
+  await expect(active(page)).toHaveAttribute('data-guide-step', 'welcome');
+  await expect(active(page)).toContainText('自动风格');
+  await expect(active(page)).toContainText('自动插入素材');
+  await expect(page.getByRole('button', { name: '开始吧', exact: true })).toBeVisible();
+});
+
 for (const os of ['mac', 'win']) {
   test(`${os}: the complete standard guide retains answers, saves a shortcut, and hands off to the app`, async ({
     page,
@@ -21,6 +30,9 @@ for (const os of ['mac', 'win']) {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`/?onboarding=1&os=${os}`);
+    await expect(active(page)).toContainText('自动风格');
+    await expect(active(page)).toContainText('自动插入素材');
+    await expect(active(page)).toContainText('默认开启');
     await expect(page.locator('.ol-guide-interaction')).toContainText(
       `共 ${os === 'mac' ? 8 : 7} 步`,
     );
@@ -48,9 +60,6 @@ for (const os of ['mac', 'win']) {
     await expect(active(page)).toHaveAttribute('data-guide-step', 'polish');
     await page.getByRole('button', { name: '稍后配置', exact: true }).click();
     await expect(active(page)).toHaveAttribute('data-guide-step', 'shortcut');
-    await expect(active(page)).toContainText('自动风格');
-    await expect(active(page)).toContainText('自动插入素材');
-    await expect(active(page)).toContainText('默认开启');
     if (os === 'win') await expect(active(page)).toContainText('鼠标侧键（Mouse4 / Mouse5）');
     const recorder = active(page).locator('.ol-shortcut-recorder');
     await recorder.getByRole('button').first().click();

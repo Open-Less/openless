@@ -13,8 +13,7 @@ pub(crate) const SIWC_SERVICE: &str = if DEV {
 };
 pub(crate) const UPDATES_ENABLED: bool = !DEV;
 
-// Ask is available in every channel, including versions carrying legacy noask metadata.
-// Native entry points retain their platform and user-preference checks.
+// Temporary product hold. Keep native window, shortcut and request gates aligned.
 pub(crate) fn ask_anything_available() -> bool {
     ask_anything_available_for_version(
         env!("CARGO_PKG_VERSION_PRE"),
@@ -25,7 +24,7 @@ pub(crate) fn ask_anything_available() -> bool {
 }
 
 pub(crate) fn ask_anything_available_for_version(_prerelease: &str, _build: &str) -> bool {
-    true
+    false
 }
 
 pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
@@ -37,12 +36,12 @@ pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn ask_anything_is_reopened_for_release_dev_and_legacy_metadata() {
+    fn ask_anything_is_temporarily_disabled_in_every_channel() {
         for (prerelease, build) in [
             ("dev.noask.1", ""), ("Beta.2", "build.noask.20261123"),
             ("", ""), ("Dev.1", ""), ("dev.1", ""), ("Beta.2", "build.20261123"),
         ] {
-            assert!(super::ask_anything_available_for_version(prerelease, build));
+            assert!(!super::ask_anything_available_for_version(prerelease, build));
         }
     }
 }

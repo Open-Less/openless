@@ -14,6 +14,8 @@ import {
 import { HarmonyDictation } from '../dictation/HarmonyDictation';
 import { useMobileLayout } from '../../lib/useMobileLayout';
 import { PageHeader } from '../../ui/layout/PageHeader';
+import { Button } from '../../ui/controls/Button';
+import { REOPEN_ONBOARDING_EVENT } from '../../lib/desktopOnboarding';
 import { useModalActive } from '../../ui/layout/AppViewport';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { PeriodMetricsCard } from './PeriodMetricsCard';
@@ -97,6 +99,12 @@ export function Overview({ onOpenHistory, onOpenSettings }: OverviewProps) {
       <PageHeader
         compact
         title={t('overview.title')}
+        titleRight={!runtime.isMobile && (
+          <Button variant="ghost" size="sm"
+            onClick={() => window.dispatchEvent(new Event(REOPEN_ONBOARDING_EVENT))}>
+            {t('desktopGuide.reopen')}
+          </Button>
+        )}
         right={
           services.setup.providers.length > 0 ? (
             <OverviewServiceStatus services={services} onOpenSettings={onOpenSettings} />
