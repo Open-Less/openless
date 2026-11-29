@@ -562,6 +562,12 @@ class NativeMainScreen(
                 }.setNegativeButton(t("取消","Cancel"),null).create())
             }
         }
+        val microphoneGranted=androidx.core.content.ContextCompat.checkSelfPermission(activity,android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED
+        card(t("麦克风权限", "Microphone permission"), if(microphoneGranted)t("已允许","Allowed") else t("未允许","Not allowed")) {
+            if(!microphoneGranted){
+                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:${activity.packageName}"))) }
+            }
+        }
         val powerManager=activity.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         val batteryExempt=runCatching{powerManager.isIgnoringBatteryOptimizations(activity.packageName)}.getOrDefault(true)
         card(t("后台电池限制", "Background battery restriction"), if(batteryExempt)t("已豁免","Exempt") else t("受限制","Restricted")) {
