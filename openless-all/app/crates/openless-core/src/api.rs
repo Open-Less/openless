@@ -10701,6 +10701,7 @@ impl OpenLessBackend {
         let deferred_llm_error = providers.llm_error;
         let recent_history = if options.output_target == DictationOutputTarget::AskComposer
             || preferences.polish_context_window_minutes == 0
+            || preferences.polish_context_max_turns == 0
         {
             Vec::new()
         } else {

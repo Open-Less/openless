@@ -4,11 +4,10 @@ import { TextField } from '../../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../../data/preferences';
 import { Card } from '../../../ui/layout/Card';
-import { SettingRow } from '../../../ui/controls/SettingRow';
+import { Button } from '../../../ui/controls/Button';
+import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 import { SectionTitle } from '../../../ui/layout/SectionTitle';
 
-// Range limits: retention 0-365 days, context window 0-60 minutes (larger values are meaningless
-// for real conversation scenarios and just burn tokens).
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
 export function DataStorageSection() {
@@ -32,7 +31,7 @@ export function DataStorageSection() {
   const onPolishContextWindowChange = (raw: string) => {
     const parsed = raw === '' ? 0 : Number.parseInt(raw, 10);
     if (Number.isNaN(parsed)) return;
-    void savePrefs({ ...prefs, polishContextWindowMinutes: clamp(parsed, 0, 60) });
+    void savePrefs({ ...prefs, polishContextWindowMinutes: clamp(parsed, 0, 180) });
   };
   // History cap 200 is the current HISTORY_CAP (persistence.rs:32); the lower bound of 5 keeps a
   // user-entered 0 from wiping everything as soon as one entry is written; empty string means
@@ -72,14 +71,57 @@ export function DataStorageSection() {
           style={{ width: 80, textAlign: 'right' }}
         />
       </SettingRow>
-      <SettingRow label={t('settings.recording.polishContextWindowLabel')}>
+      <SettingRow
+        label={t('settings.recording.polishContextWindowLabel')}
+        desc={t('settings.recording.polishContextWindowDesc')}
+      >
         <TextField
           type="number"
           min={0}
-          max={60}
+          max={180}
           value={prefs.polishContextWindowMinutes}
           onChange={(e) => onPolishContextWindowChange(e.target.value)}
           style={{ width: 80, textAlign: 'right' }}
+        />
+      </SettingRow>
+      <SettingRow
+        label={t('settings.recording.polishContextMaxTurnsLabel')}
+        desc={t('settings.recording.polishContextMaxTurnsDesc')}
+      >
+        <TextField
+          aria-label={t('settings.recording.polishContextMaxTurnsLabel')}
+          type="number"
+          min={0}
+          max={100}
+          step={1}
+          value={prefs.polishContextMaxTurns ?? 2}
+          onChange={(e) => {
+            const input = e.target.value;
+            const value = Number(input);
+            if (input !== '' && Number.isInteger(value)) {
+              void savePrefs({ ...prefs, polishContextMaxTurns: clamp(value, 0, 100) });
+            }
+          }}
+          style={{ width: 80, textAlign: 'right' }}
+        />
+        {[2, 10, 20, 30, 40].map((value) => (
+          <Button
+            size="sm"
+            key={value}
+            variant={(prefs.polishContextMaxTurns ?? 2) === value ? 'blue' : 'ghost'}
+            onClick={() => void savePrefs({ ...prefs, polishContextMaxTurns: value })}
+          >
+            {value}
+          </Button>
+        ))}
+      </SettingRow>
+      <SettingRow
+        label={t('settings.recording.multimodalHistoryLabel')}
+        desc={t('settings.recording.multimodalHistoryDesc')}
+      >
+        <Toggle
+          on={prefs.multimodalHistoryEnabled ?? false}
+          onToggle={(value) => void savePrefs({ ...prefs, multimodalHistoryEnabled: value })}
         />
       </SettingRow>
     </Card>

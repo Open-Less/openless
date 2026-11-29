@@ -1614,6 +1614,10 @@ export const ja: typeof zhCN = {
       polishStrategySkillCopy: 'Agent 用スキルをコピー',
       polishStrategySkillCopied: 'Agent 用スキルをコピーしました',
       polishStrategySkillCopyFailed: 'コピーに失敗しました。クリップボードの権限を確認してください',
+      polishContextMaxTurnsLabel: "音声入力の履歴件数",
+      polishContextMaxTurnsDesc: "0～100 の整数を入力できます。0 にすると履歴を使いません。",
+      multimodalHistoryLabel: "マルチモーダル音声入力で履歴を使う",
+      multimodalHistoryDesc: "過去の音声入力結果をテキストとして今回の音声と一緒に送信します。",
       polishContextWindowLabel: '会話コンテキスト窓（分）',
       polishContextWindowDesc:
         '直近 N 分間の整文済み転写をマルチターン文脈として渡します。0 = 無効。',

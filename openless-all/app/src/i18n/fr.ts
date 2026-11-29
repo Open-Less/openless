@@ -1671,6 +1671,10 @@ export const fr: typeof zhCN = {
       polishStrategySkillCopied: 'Skill de l’Agent copié',
       polishStrategySkillCopyFailed:
         'Échec de la copie ; vérifiez les autorisations du presse-papiers',
+      polishContextMaxTurnsLabel: "Limite de l’historique de dictée",
+      polishContextMaxTurnsDesc: "Un entier de 0 à 100. La valeur 0 désactive l’historique.",
+      multimodalHistoryLabel: "Historique en dictée multimodale",
+      multimodalHistoryDesc: "Envoie les dictées précédentes sous forme de texte avec l’audio actuel.",
       polishContextWindowLabel: 'Fenêtre de contexte d’amélioration (minutes)',
       polishContextWindowDesc:
         'Utilise les transcriptions améliorées des N dernières minutes comme contexte de plusieurs interventions. 0 = désactivé.',

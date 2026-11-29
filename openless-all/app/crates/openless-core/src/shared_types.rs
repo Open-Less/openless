@@ -790,6 +790,10 @@ pub struct UserPreferences {
     /// Default 5 minutes.
     #[serde(default = "default_polish_context_window_minutes")]
     pub polish_context_window_minutes: u32,
+    #[serde(default = "default_polish_context_max_turns")]
+    pub polish_context_max_turns: u32,
+    #[serde(default)]
+    pub multimodal_history_enabled: bool,
     /// Skip LLM polish for dictations whose transcript has at most N
     /// non-whitespace characters (issue #1032). Short fragments are inserted
     /// as the raw ASR text, avoiding a polish round-trip that costs far more
@@ -1017,6 +1021,13 @@ fn default_remote_input_mode() -> String {
 
 fn default_history_retention_days() -> u32 {
     7
+}
+
+pub(crate) const MAX_POLISH_CONTEXT_TURNS: u32 = 100;
+pub(crate) const DEFAULT_POLISH_CONTEXT_MAX_TURNS: u32 = 2;
+
+fn default_polish_context_max_turns() -> u32 {
+    DEFAULT_POLISH_CONTEXT_MAX_TURNS
 }
 
 fn default_polish_context_window_minutes() -> u32 {
@@ -1261,6 +1272,10 @@ struct UserPreferencesWire {
     history_retention_days: u32,
     #[serde(default = "default_polish_context_window_minutes")]
     polish_context_window_minutes: u32,
+    #[serde(default = "default_polish_context_max_turns")]
+    polish_context_max_turns: u32,
+    #[serde(default)]
+    multimodal_history_enabled: bool,
     #[serde(default = "default_polish_skip_max_chars")]
     polish_skip_max_chars: u32,
     #[serde(default)]
@@ -1488,6 +1503,8 @@ impl Default for UserPreferencesWire {
             update_channel_explicit: None,
             history_retention_days: prefs.history_retention_days,
             polish_context_window_minutes: prefs.polish_context_window_minutes,
+            polish_context_max_turns: prefs.polish_context_max_turns.min(MAX_POLISH_CONTEXT_TURNS),
+            multimodal_history_enabled: prefs.multimodal_history_enabled,
             polish_skip_max_chars: prefs.polish_skip_max_chars,
             polish_strategy_enabled: prefs.polish_strategy_enabled,
             polish_strategy_script: prefs.polish_strategy_script,
@@ -1763,6 +1780,8 @@ impl<'de> Deserialize<'de> for UserPreferences {
             update_channel_explicit,
             history_retention_days: wire.history_retention_days,
             polish_context_window_minutes: wire.polish_context_window_minutes,
+            polish_context_max_turns: wire.polish_context_max_turns.min(MAX_POLISH_CONTEXT_TURNS),
+            multimodal_history_enabled: wire.multimodal_history_enabled,
             polish_skip_max_chars: wire.polish_skip_max_chars,
             polish_strategy_enabled: wire.polish_strategy_enabled,
             polish_strategy_script: wire.polish_strategy_script,
@@ -2181,6 +2200,8 @@ impl Default for UserPreferences {
             update_channel_explicit: false,
             history_retention_days: default_history_retention_days(),
             polish_context_window_minutes: default_polish_context_window_minutes(),
+            polish_context_max_turns: default_polish_context_max_turns(),
+            multimodal_history_enabled: false,
             polish_skip_max_chars: default_polish_skip_max_chars(),
             polish_strategy_enabled: false,
             polish_strategy_script: String::new(),
@@ -3228,6 +3249,28 @@ mod translation_effective_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictation_history_settings_keep_legacy_defaults_and_accept_custom_counts() {
+        let mut legacy = serde_json::to_value(UserPreferences::default()).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("polishContextMaxTurns");
+        fields.remove("multimodalHistoryEnabled");
+        let prefs: UserPreferences = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(prefs.polish_context_max_turns, 2);
+        assert!(!prefs.multimodal_history_enabled);
+
+        for (value, expected) in [(0, 0), (17, 17), (100, 100), (101, 100)] {
+            legacy["polishContextMaxTurns"] = serde_json::json!(value);
+            legacy["multimodalHistoryEnabled"] = serde_json::json!(true);
+            let prefs: UserPreferences = serde_json::from_value(legacy.clone()).unwrap();
+            assert_eq!(prefs.polish_context_max_turns, expected);
+            assert!(prefs.multimodal_history_enabled);
+            let saved = serde_json::to_value(prefs).unwrap();
+            assert_eq!(saved["polishContextMaxTurns"], expected);
+            assert_eq!(saved["multimodalHistoryEnabled"], true);
+        }
+    }
 
     #[test]
     fn ask_companion_migrates_legacy_shortcuts_and_round_trips_custom_or_disabled_keys() {

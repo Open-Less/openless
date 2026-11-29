@@ -602,6 +602,8 @@ export interface UserPreferences {
   historyRetentionDays: number;
   /** Conversation-aware polish context window (minutes). 0 = off. Default 5. See PR-A. */
   polishContextWindowMinutes: number;
+  polishContextMaxTurns: number;
+  multimodalHistoryEnabled: boolean;
   /** Skip LLM polish when the transcript has at most N non-whitespace chars (issue #1032). 0 = off. */
   polishSkipMaxChars: number;
   /** Enable the bounded post-ASR polish strategy hook (issue #1225). */

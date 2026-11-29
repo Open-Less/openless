@@ -1604,6 +1604,10 @@ export const ko: typeof zhCN = {
       polishStrategySkillCopy: 'Agent용 스킬 복사',
       polishStrategySkillCopied: 'Agent용 스킬을 복사했습니다',
       polishStrategySkillCopyFailed: '복사하지 못했습니다. 클립보드 권한을 확인하세요',
+      polishContextMaxTurnsLabel: "받아쓰기 기록 수",
+      polishContextMaxTurnsDesc: "0~100 사이의 정수를 입력하세요. 0은 기록 사용을 끕니다.",
+      multimodalHistoryLabel: "멀티모달 받아쓰기에서 기록 사용",
+      multimodalHistoryDesc: "이전 받아쓰기 결과를 현재 오디오와 함께 텍스트로 보냅니다.",
       polishContextWindowLabel: '대화 컨텍스트 윈도(분)',
       polishContextWindowDesc:
         '최근 N 분간 정리된 전사를 멀티턴 컨텍스트로 전달합니다. 0 = 비활성화.',

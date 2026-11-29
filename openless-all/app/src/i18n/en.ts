@@ -1629,6 +1629,10 @@ export const en: typeof zhCN = {
       polishStrategySkillCopy: 'Copy Agent skill',
       polishStrategySkillCopied: 'Agent skill copied',
       polishStrategySkillCopyFailed: 'Copy failed; check clipboard permissions',
+      polishContextMaxTurnsLabel: "Dictation history limit",
+      polishContextMaxTurnsDesc: "Any whole number from 0 to 100. Use 0 to turn history off.",
+      multimodalHistoryLabel: "History in multimodal dictation",
+      multimodalHistoryDesc: "Send previous dictation results as text alongside the current audio.",
       polishContextWindowLabel: 'Polish context window (minutes)',
       polishContextWindowDesc:
         'Use the last N minutes of polished transcripts as multi-turn context; 0 = disabled.',
