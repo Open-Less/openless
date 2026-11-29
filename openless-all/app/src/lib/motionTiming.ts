@@ -16,8 +16,8 @@ export const motionDuration = {
   exitSm: 150,
   exitMd: 250,
   exitLg: 350,
-  pageEnter: 150,
-  pageExit: 120,
+  pageEnter: 90,
+  pageExit: 70,
   reduced: 120,
 } as const;
 

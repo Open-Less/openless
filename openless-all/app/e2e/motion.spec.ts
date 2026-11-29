@@ -13,18 +13,17 @@ test.afterEach(async ({ page }) => {
   expect(errors.get(page)).toEqual([]);
 });
 
-test('page navigation uses a 120 ms exit and a 150 ms entrance', async ({ page }) => {
+test('page navigation uses a crisp 90 ms opacity entrance without filter promotion', async ({
+  page,
+}) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.evaluate(() => {
     const animate = Element.prototype.animate;
     Element.prototype.animate = function (frames, options) {
       const animation = animate.call(this, frames, options);
-      const duration = String(animation.effect!.getTiming().duration);
-      if (this.matches('main [data-ol-page="overview"][data-transition-phase="exit"]')) {
-        document.body.dataset.testPageExit = duration;
-      }
-      if (this.matches('main [data-ol-page="history"][data-transition-phase="enter"]')) {
-        document.body.dataset.testPageEnter = duration;
+      if (this instanceof HTMLElement && this.matches('main [data-ol-page="history"][data-transition-phase="enter"]')) {
+        document.body.dataset.testPageEnter = String(animation.effect!.getTiming().duration);
+        document.body.dataset.testPageWillChange = this.style.willChange;
         Element.prototype.animate = animate;
       }
       return animation;
@@ -36,8 +35,8 @@ test('page navigation uses a 120 ms exit and a 150 ms entrance', async ({ page }
     'settled',
   );
   const body = page.locator('body');
-  await expect(body).toHaveAttribute('data-test-page-exit', '120');
-  await expect(body).toHaveAttribute('data-test-page-enter', '150');
+  await expect(body).toHaveAttribute('data-test-page-enter', '90');
+  await expect(body).toHaveAttribute('data-test-page-will-change', 'opacity');
 });
 
 test('settings entrance exposes its starting pose, interpolates and releases its layer', async ({

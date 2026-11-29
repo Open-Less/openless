@@ -146,6 +146,8 @@ export function DesktopSidebar({
         <SidebarNavButton
           layout="footer-end"
           onClick={() => onSelectTab('usage')}
+          onPointerEnter={() => onPreloadTab('usage')}
+          onFocus={() => onPreloadTab('usage')}
           aria-current={visibleTab === 'usage' ? 'page' : undefined}
         >
           <Icon name="overview" size={16} />

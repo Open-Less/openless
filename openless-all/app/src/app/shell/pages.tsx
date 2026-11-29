@@ -51,3 +51,13 @@ export function getPage(tab: AppTab) {
 export function preloadPage(tab: AppTab) {
   if (tab in loaders) void loaders[tab as keyof typeof loaders]().catch(() => {});
 }
+
+let allPreloaded = false;
+
+export function preloadAllPages() {
+  if (allPreloaded) return;
+  allPreloaded = true;
+  for (const load of Object.values(loaders)) {
+    void load().catch(() => {});
+  }
+}

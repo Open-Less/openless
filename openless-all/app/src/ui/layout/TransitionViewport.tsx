@@ -17,7 +17,6 @@ import './viewport.css';
 const PAGE_READY_WAIT_MS = 16;
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
-const blurred = { ...hidden, filter: 'blur(3px)' };
 
 interface Props {
   contentKey: string;
@@ -120,7 +119,10 @@ export function TransitionViewport({
             scrollRef={surface.key === contentKey ? scrollRef : undefined}
             page={surface.page}
             onReady={() => {
-              if (latest.current.id === target.id) {
+              // ReadyFrame checks synchronously in useLayoutEffect before the parent
+              // layout effect advances latest.current.id, so <= accepts the current
+              // commit while still rejecting any stale callback from an older request.
+              if (latest.current.id <= target.id) {
                 setHandoff({ requestId: target.id, stage: 'exit' });
               }
             }}
@@ -190,6 +192,9 @@ function TransitionSurface({
   completed.current = onEntered;
   const exited = useRef(onExited);
   exited.current = onExited;
+  const interruptedPose = useRef<{ opacity: string; transform: string; filter: string } | null>(
+    null,
+  );
   const initialPose = useRef(phase === 'waiting' ? hidden : settled);
   const interactive = phase === 'settled' || phase === 'enter' || phase === 'restore';
   useLayoutEffect(() => {
@@ -197,7 +202,6 @@ function TransitionSurface({
     if (!node) return;
     let cancelled = false;
     const target = phase === 'exit' || phase === 'waiting' ? hidden : settled;
-    const pageMotion = mode === 'page';
     const apply = () => {
       node.style.opacity = String(target.opacity);
       node.style.transform = target.transform;
@@ -210,6 +214,7 @@ function TransitionSurface({
       phase === 'retained' ||
       typeof node.animate !== 'function'
     ) {
+      interruptedPose.current = null;
       apply();
       if (phase === 'enter' || phase === 'restore' || phase === 'exit') {
         // The parent records the accepted request in its own layout effect.
@@ -225,28 +230,39 @@ function TransitionSurface({
       }
       return;
     }
-    const current = getComputedStyle(node);
-    const from = {
-      opacity: current.opacity,
-      transform: reduced ? 'none' : current.transform,
-      filter: reduced ? 'none' : current.filter,
-    };
-    // Filter only this bounded page, never the window or its portal layers.
-    node.style.willChange = pageMotion && !reduced ? 'opacity, filter' : 'opacity';
     const leaving = phase === 'exit';
-    const animation = node.animate([from, pageMotion && leaving && !reduced ? blurred : target], {
+    // Fresh incoming surfaces always start from opacity 0; skip getComputedStyle to
+    // avoid forcing a synchronous style/layout flush over the newly mounted page.
+    let from: { opacity: string; transform: string; filter: string };
+    if (interruptedPose.current) {
+      from = interruptedPose.current;
+      interruptedPose.current = null;
+    } else if (phase === 'enter' && node.style.opacity === '0') {
+      from = { opacity: '0', transform: 'none', filter: 'none' };
+    } else {
+      const current = getComputedStyle(node);
+      from = {
+        opacity: current.opacity,
+        transform: reduced ? 'none' : current.transform,
+        filter: 'none',
+      };
+    }
+    node.style.willChange = 'opacity';
+    const animation = node.animate([from, target], {
       duration: reduced
         ? motionDuration.reduced
         : leaving
           ? motionDuration.pageExit
           : motionDuration.pageEnter,
-      easing: motionEasing(leaving ? 'in' : 'out'),
+      easing: motionEasing(leaving ? 'in' : 'strong'),
       fill: 'both',
     });
     animation.id = `ol-page-${phase}`;
+    let done = false;
     void animation.finished
       .then(() => {
         if (cancelled) return;
+        done = true;
         apply();
         animation.cancel();
         if (phase === 'enter' || phase === 'restore') completed.current();
@@ -255,18 +271,67 @@ function TransitionSurface({
       .catch(() => {});
     return () => {
       cancelled = true;
+      if (done) return;
       const painted = getComputedStyle(node);
       const pose = {
         opacity: painted.opacity,
         transform: painted.transform,
         filter: painted.filter,
       };
+      interruptedPose.current = pose;
       Object.assign(node.style, pose);
       animation.cancel();
       node.style.willChange = '';
     };
   }, [phase, reduced, mode]);
   const contentRef = header ? scrollerRef : ref;
+  const readyCallback = useRef(onReady);
+  readyCallback.current = onReady;
+  useLayoutEffect(() => {
+    if (phase !== 'waiting') return;
+    const node = contentRef.current;
+    if (!node) return;
+    const loading =
+      mode === 'page'
+        ? '.ol-page-skeleton'
+        : '[aria-busy="true"], .ol-page-skeleton, .ol-loading-spinner';
+    if (node.childElementCount > 0 && !node.querySelector(loading)) {
+      readyCallback.current();
+      return;
+    }
+    let frame = 0;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      window.clearTimeout(deadline);
+      readyCallback.current();
+    };
+    const check = () => {
+      frame = 0;
+      if (node.childElementCount > 0 && !node.querySelector(loading)) finish();
+    };
+    const scheduleCheck = () => {
+      if (!frame) frame = requestAnimationFrame(check);
+    };
+    const observer = new MutationObserver(scheduleCheck);
+    observer.observe(node, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-busy', 'class'],
+    });
+    // A slow module or local request can show its loading state on the new page.
+    const deadline = window.setTimeout(finish, PAGE_READY_WAIT_MS);
+    return () => {
+      finished = true;
+      observer.disconnect();
+      clearTimeout(deadline);
+      cancelAnimationFrame(frame);
+    };
+  }, [phase, contentRef, mode]);
   useSmoothWheelScroll(contentRef, surfaceKey);
   useEffect(() => {
     const node = contentRef.current;
@@ -294,16 +359,10 @@ function TransitionSurface({
       }
     };
   }, [interactive, scrollRef, contentRef]);
-  const ready = phase === 'waiting' && (
-    <ReadyFrame container={contentRef} onReady={onReady} pageMotion={mode === 'page'} />
-  );
   const content = (
-    <>
-      <Suspense fallback={interactive || mode === 'page' ? <PageSkeleton /> : null}>
-        {children}
-      </Suspense>
-      {ready}
-    </>
+    <Suspense fallback={interactive || mode === 'page' ? <PageSkeleton /> : null}>
+      {children}
+    </Suspense>
   );
   return (
     <div
@@ -342,58 +401,4 @@ function TransitionSurface({
       )}
     </div>
   );
-}
-
-function ReadyFrame({
-  container,
-  onReady,
-  pageMotion,
-}: {
-  container: RefObject<HTMLDivElement>;
-  onReady: () => void;
-  pageMotion: boolean;
-}) {
-  const callback = useRef(onReady);
-  callback.current = onReady;
-  useEffect(() => {
-    const node = container.current;
-    if (!node) return;
-    let frame = 0;
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-      window.clearTimeout(deadline);
-      callback.current();
-    };
-    const loading = pageMotion
-      ? '.ol-page-skeleton'
-      : '[aria-busy="true"], .ol-page-skeleton, .ol-loading-spinner';
-    const check = () => {
-      frame = 0;
-      if (node.childElementCount > 0 && !node.querySelector(loading)) finish();
-    };
-    const scheduleCheck = () => {
-      if (!frame) frame = requestAnimationFrame(check);
-    };
-    const observer = new MutationObserver(scheduleCheck);
-    observer.observe(node, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['aria-busy', 'class'],
-    });
-    // A slow module or local request can show its loading state on the new page.
-    const deadline = window.setTimeout(finish, PAGE_READY_WAIT_MS);
-    check();
-    return () => {
-      finished = true;
-      observer.disconnect();
-      clearTimeout(deadline);
-      cancelAnimationFrame(frame);
-    };
-  }, [container, pageMotion]);
-  return null;
 }

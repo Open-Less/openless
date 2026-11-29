@@ -40,7 +40,7 @@ import {
   useNavigation,
   type AppTab,
 } from './navigation';
-import { getPage, preloadPage, Overview } from './pages';
+import { getPage, preloadAllPages, preloadPage, Overview } from './pages';
 import { Button } from '../../ui/controls/Button';
 
 interface FloatingShellProps {
@@ -103,6 +103,20 @@ function FloatingShellBody({
   useEffect(() => {
     if (prefs) return afterPaint('interactive');
   }, [!!prefs]);
+
+  useEffect(() => {
+    if (mobile) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(preloadAllPages, { timeout: 600 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(preloadAllPages, 250);
+    return () => window.clearTimeout(timer);
+  }, [mobile]);
 
   useEffect(() => {
     applyStackedLayoutFromPrefs(prefs?.stackedRowLayout);
