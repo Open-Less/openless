@@ -602,8 +602,10 @@ class NativeMainScreen(
                 runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,activity.packageName)) }
             }
         }
-        val overlayState=listOf(if(NativeRuntime.canRunOverlay())t("宿主已允许","Host allowed") else t("宿主未允许","Host not allowed"),if(overlayGranted)t("权限已允许","Permission allowed") else t("权限未允许","Permission not allowed"),if(OpenLessOverlayService.instance!=null)t("服务运行中","Service running") else t("服务未运行","Service stopped"),if(OpenLessOverlayService.isOverlayVisible())t("悬浮球已显示","Overlay visible") else t("悬浮球未显示","Overlay hidden")).joinToString(" · ")
-        card(t("悬浮窗运行状态", "Overlay runtime status"), overlayState){overlayActions()}
+        val overlay=OpenLessOverlayService.overlayDiagnostics()
+        val geometry=if(overlay.visible)t("根=${overlay.rootCount} · (${overlay.x},${overlay.y}) · ${overlay.widthDp.toInt()}×${overlay.heightDp.toInt()}dp","roots=${overlay.rootCount} · (${overlay.x},${overlay.y}) · ${overlay.widthDp.toInt()}×${overlay.heightDp.toInt()}dp") else t("无已附着悬浮球根节点","No attached overlay root")
+        val overlayState=listOf(if(NativeRuntime.canRunOverlay())t("宿主已允许","Host allowed") else t("宿主未允许","Host not allowed"),if(overlayGranted)t("权限已允许","Permission allowed") else t("权限未允许","Permission not allowed"),if(OpenLessOverlayService.instance!=null)t("服务运行中","Service running") else t("服务未运行","Service stopped"),if(overlay.visible)t("悬浮球已显示","Overlay visible") else t("悬浮球未显示","Overlay hidden")).joinToString(" · ")
+        card(t("悬浮窗运行状态", "Overlay runtime status"), "$overlayState · $geometry"){overlayActions()}
         line(if (capabilities.overlay) t("宿主报告悬浮窗能力；本页尚未接入控制。", "Host reports overlay support; this page has no overlay controls yet.")
             else t("当前原生宿主尚未实现悬浮窗端口，原有源码保留。", "The native host overlay port is not implemented; existing source is retained."))
     }

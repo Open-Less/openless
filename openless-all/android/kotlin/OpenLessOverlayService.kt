@@ -73,6 +73,18 @@ internal class OverlaySessionOwnership {
     }
 }
 
+/** Thread-safe, read-only overlay geometry snapshot for diagnostics. */
+data class OverlayDiagnostics(
+    val visible: Boolean,
+    val rootCount: Int,
+    val x: Int,
+    val y: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val widthDp: Float,
+    val heightDp: Float,
+)
+
 /** Foreground service + TYPE_APPLICATION_OVERLAY floating dictation control. */
 class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateListener {
 
@@ -1278,6 +1290,25 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         return (value * resources.displayMetrics.density).toInt()
     }
 
+    private fun diagnosticsSnapshot(): OverlayDiagnostics = withOverlayLock {
+        val roots = synchronized(overlayRoots) { overlayRoots.toList() }
+        val root = roots.lastOrNull()
+        val params = (root?.layoutParams as? WindowManager.LayoutParams) ?: layoutParams
+        val widthPx = root?.width?.takeIf { it > 0 } ?: params?.width?.takeIf { it > 0 } ?: 0
+        val heightPx = root?.height?.takeIf { it > 0 } ?: params?.height?.takeIf { it > 0 } ?: 0
+        val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+        OverlayDiagnostics(
+            visible = roots.isNotEmpty() && root?.isAttachedToWindow == true,
+            rootCount = roots.size,
+            x = params?.x ?: 0,
+            y = params?.y ?: 0,
+            widthPx = widthPx,
+            heightPx = heightPx,
+            widthDp = widthPx / density,
+            heightDp = heightPx / density,
+        )
+    }
+
     private inline fun <T> withOverlayLock(block: () -> T): T {
         return synchronized(overlayLock) {
             block()
@@ -1346,8 +1377,13 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         var instance: OpenLessOverlayService? = null
             private set
 
+        /** Read-only diagnostic: geometry and attachment state under the overlay lock. */
+        @JvmStatic
+        fun overlayDiagnostics(): OverlayDiagnostics = instance?.diagnosticsSnapshot()
+            ?: OverlayDiagnostics(false, 0, 0, 0, 0, 0, 0f, 0f)
+
         /** Read-only diagnostic: true only while an overlay root is attached. */
         @JvmStatic
-        fun isOverlayVisible(): Boolean = synchronized(overlayRoots) { overlayRoots.isNotEmpty() }
+        fun isOverlayVisible(): Boolean = overlayDiagnostics().visible
     }
 }
