@@ -63,7 +63,7 @@ jobs:
       - name: Test install, shortcuts, uninstall and user file preservation
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: |
-          ./scripts/installation-smoke.ps1 -PackageDir "$env:PROBE_SCRATCH/package" -InstallDir "$env:PROBE_SCRATCH/installed" -ReportDir "$env:PROBE_SCRATCH/reports"
+          ./scripts/installation-smoke.ps1 -PackageDir "$env:PROBE_SCRATCH/package" -InstallDir "$env:PROBE_SCRATCH/Installed Demo 测试" -ReportDir "$env:PROBE_SCRATCH/reports"
       - name: Test real windows, focus, hotkeys and text consumption
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: |

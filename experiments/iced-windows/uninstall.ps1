@@ -1,4 +1,7 @@
-param([string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\OpenLess-Iced-Probe'))
+param([string]$InstallDir = $(
+    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.openless-iced-probe.json')) { $PSScriptRoot }
+    else { Join-Path $env:LOCALAPPDATA 'Programs\OpenLess-Iced-Probe' }
+))
 $ErrorActionPreference = 'Stop'
 $product = 'OpenLess.Iced.Windows.Probe'
 $InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')

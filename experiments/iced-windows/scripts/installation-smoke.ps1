@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$PackageDir, [Parameter(Mandatory)][string]$InstallDir,
     [Parameter(Mandatory)][string]$ReportDir)
 $ErrorActionPreference = 'Stop'
+$InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 $registryPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenLessIcedProbe'
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenLess Iced Probe.lnk'
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'OpenLess Iced Probe'
@@ -23,7 +24,7 @@ try {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PackageDir/install.ps1" -InstallDir $InstallDir
     if ($LASTEXITCODE) { throw 'Reinstall failed' }
     Check (Test-Path (Join-Path $InstallDir 'keep-me.txt')) 'reinstall preserves additional user files'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PackageDir/uninstall.ps1" -InstallDir $InstallDir
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$InstallDir/uninstall.ps1"
     if ($LASTEXITCODE) { throw 'Uninstall failed' }
     Check (!(Test-Path $exe) -and !(Test-Path $registryPath) -and !(Test-Path $desktopLink) -and !(Test-Path $menu)) 'uninstall removes owned application, registry and shortcuts'
     Check ((Get-Content (Join-Path $InstallDir 'keep-me.txt') -Raw).Trim() -eq 'user file sentinel') 'uninstall preserves additional user files'
