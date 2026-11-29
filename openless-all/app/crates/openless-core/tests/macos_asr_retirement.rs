@@ -1,5 +1,5 @@
 use openless_core::{
-    credentials::is_retired_macos_asr_provider, BackendConfig, BackendDependencies, ChannelKind,
+    BackendConfig, BackendDependencies, ChannelKind,
     ChannelSummary, CredentialMetadata, InMemoryCredentialStore, LocalAsrActivationRequest,
     LocalAsrRuntime, LocalAsrTarget, ModelRuntimeAdapter, ModelStore, ModelStoreConfig,
     OpenLessBackend, ProviderSlot,
@@ -8,6 +8,9 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+const RETIRED: &[&str] = &["local-qwen3", "local-qwen3-mlx", "local-qwen3-c", "local-whisper", "apple-whisper"];
+const MODELS: &[&str] = &["qwen3-asr-0.6b", "qwen3-asr-1.7b", "whisper-small", "whisper-large-v3-turbo-q5"];
 
 struct Temp(PathBuf);
 impl Temp {
@@ -56,12 +59,12 @@ fn retirement_disables_renamed_legacy_channels_but_preserves_cloud_windows_and_e
         "omni",
         8,
     );
-    assert!(metadata.retire_macos_local_asr());
+    assert!(metadata.retire_asr_providers(RETIRED));
     let channels = metadata.list_channels(ChannelKind::Asr);
     for channel in &channels {
         assert_eq!(
             channel.enabled,
-            !is_retired_macos_asr_provider(&channel.provider_type)
+            !RETIRED.contains(&channel.provider_type.as_str())
         );
     }
     assert_eq!(
@@ -72,7 +75,7 @@ fn retirement_disables_renamed_legacy_channels_but_preserves_cloud_windows_and_e
     assert_eq!(metadata.active_provider(ProviderSlot::Llm), "llm");
     assert_eq!(metadata.active_provider(ProviderSlot::Omni), "omni");
     let revision = metadata.revision();
-    assert!(!metadata.retire_macos_local_asr());
+    assert!(!metadata.retire_asr_providers(RETIRED));
     assert_eq!(metadata.revision(), revision);
 }
 
@@ -89,13 +92,13 @@ fn apple_system_recognition_is_not_retired_or_deselected() {
         "",
         4,
     );
-    assert!(metadata.retire_macos_local_asr());
+    assert!(metadata.retire_asr_providers(RETIRED));
     assert_eq!(metadata.active_provider(ProviderSlot::Asr), "apple");
     let channels = metadata.list_channels(ChannelKind::Asr);
     assert!(channels.iter().find(|c| c.id == "apple").unwrap().enabled);
     assert!(!channels.iter().find(|c| c.id == "legacy").unwrap().enabled);
     assert!(
-        !metadata.retire_macos_local_asr(),
+        !metadata.retire_asr_providers(RETIRED),
         "migration remains idempotent"
     );
 }
@@ -113,7 +116,7 @@ fn retirement_does_not_turn_on_a_disabled_cloud_channel_or_break_metadata_revisi
         "",
         4,
     );
-    let view = metadata.clone().retired_macos_view();
+    let view = metadata.clone().retired_asr_view(RETIRED);
     assert_eq!(view.revision(), metadata.revision());
     assert_eq!(view.active_provider(ProviderSlot::Asr), "");
     assert!(view
@@ -144,8 +147,8 @@ fn cleanup_removes_only_known_legacy_paths_and_is_repeatable() {
     for path in old.iter().chain(preserved.iter()) {
         write(path);
     }
-    store.retire_macos_local_models(&root).unwrap();
-    store.retire_macos_local_models(&root).unwrap();
+    store.retire_local_models(&root, MODELS).unwrap();
+    store.retire_local_models(&root, MODELS).unwrap();
     assert!(old.iter().all(|path| !path.exists()));
     assert!(preserved.iter().all(|path| path.exists()));
     assert!(root.is_dir());
@@ -164,7 +167,7 @@ fn cleanup_never_follows_model_or_parent_symlinks() {
     symlink(&outside, root.join("qwen3-asr")).unwrap();
     symlink(&outside, root.join("whisper-small")).unwrap();
     let store = ModelStore::new(ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
-    store.retire_macos_local_models(&root).unwrap();
+    store.retire_local_models(&root, MODELS).unwrap();
     assert!(outside.join("keep").is_file());
     assert!(outside.join("qwen3-asr-0.6b/weights").is_file());
     assert!(std::fs::symlink_metadata(root.join("whisper-small")).is_err());
@@ -180,7 +183,7 @@ fn cleanup_never_follows_a_symlinked_models_root() {
     let root = temp.0.join("models");
     symlink(&outside, &root).unwrap();
     let store = ModelStore::new(ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
-    store.retire_macos_local_models(&root).unwrap();
+    store.retire_local_models(&root, MODELS).unwrap();
     assert!(outside.join("whisper-small/weights").is_file());
     assert!(std::fs::symlink_metadata(root)
         .unwrap()

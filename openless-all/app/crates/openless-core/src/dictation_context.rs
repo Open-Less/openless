@@ -293,7 +293,7 @@ impl DictationContext {
         if let Some(app) = &self.input_app {
             return crate::shared_types::FrontApp {
                 name: Some(app.name.clone()),
-                bundle_id: app.macos_bundle_id().map(str::to_owned),
+                bundle_id: app.bundle_id_for("macos").map(str::to_owned),
             };
         }
         crate::shared_types::split_front_app_opt(self.polish.front_app.as_deref())

@@ -81,13 +81,7 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
     let temporary =
         path.with_file_name(format!("{file_name}.tmp-{}", uuid::Uuid::new_v4().simple()));
     let write = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
+        let options = crate::fs_ops::private_create();
         let mut file = options
             .open(&temporary)
             .map_err(|_| persistence_error("create JSON store temporary file"))?;
@@ -105,7 +99,7 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
         let _ = fs::remove_file(&temporary);
         return Err(persistence_error("fixture pre-rename failure"));
     }
-    if fs::rename(&temporary, path).is_err() {
+    if crate::fs_ops::replace(&temporary, path).is_err() {
         let _ = fs::remove_file(&temporary);
         return Err(persistence_error("replace JSON store file"));
     }
@@ -116,10 +110,8 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
             "fixture directory flush failure",
         ));
     }
-    #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        fs::File::open(parent)
-            .and_then(|file| file.sync_all())
+        crate::fs_ops::sync_directory(parent)
             .map_err(|_| {
                 BackendError::new(
                     BackendErrorCode::OutcomeUnknown,
@@ -132,23 +124,15 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
 
 /// A read-back of an uncertain rename is complete only after its data and directory flush.
 pub(crate) fn ensure_durable_file(path: &Path) -> Result<(), BackendError> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    options.write(true);
-    options
-        .open(path)
-        .and_then(|file| file.sync_all())
+    crate::fs_ops::sync_file(path)
         .map_err(|_| {
             BackendError::new(
                 BackendErrorCode::OutcomeUnknown,
                 "stored data durability needs verification",
             )
         })?;
-    #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        fs::File::open(parent)
-            .and_then(|file| file.sync_all())
+        crate::fs_ops::sync_directory(parent)
             .map_err(|_| {
                 BackendError::new(
                     BackendErrorCode::OutcomeUnknown,

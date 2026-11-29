@@ -265,7 +265,7 @@ pub const APPLICATION_RULES: &[ApplicationRule] = &[
 /// A renamed application still matches by its exact bundle/executable identity.
 /// An unknown process named "Cursor", "Orca" or "Chrome" stays ordinary.
 pub fn recognize(app: &InputApp) -> Option<&'static ApplicationRule> {
-    if let Some(bundle) = app.macos_bundle_id() {
+    if let Some(bundle) = app.bundle_id_for("macos") {
         return APPLICATION_RULES.iter().find(|rule| {
             rule.macos_bundle_ids
                 .iter()
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn agents_use_exact_identity_even_when_the_display_name_changes() {
         for bundle in ["com.todesktop.230313mzl4w4u92", "com.stablyai.orca"] {
-            let app = InputApp::macos(bundle, Some("renamed")).unwrap();
+            let app = InputApp::with_platform("macos", bundle, Some("renamed")).unwrap();
             let rule = recognize(&app).unwrap();
             assert_eq!(rule.category, ApplicationCategory::CodingAgent);
             assert!(rule
@@ -325,7 +325,7 @@ mod tests {
             "light",
             "Agent",
         ] {
-            assert!(recognize(&InputApp::macos("example.unknown", Some(name)).unwrap()).is_none());
+            assert!(recognize(&InputApp::with_platform("macos", "example.unknown", Some(name)).unwrap()).is_none());
         }
         assert_eq!(named_rule(" VS Code ").unwrap().id, "vscode");
         assert!(named_rule("Ida").is_none());

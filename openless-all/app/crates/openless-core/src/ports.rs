@@ -875,7 +875,24 @@ pub trait TextPolisher: Send + Sync {
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertionSessionPolicy {
+    pub allow_streaming: bool,
+    pub composition_input: bool,
+    pub platform_options: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Default for InsertionSessionPolicy {
+    fn default() -> Self {
+        Self { allow_streaming: true, composition_input: false, platform_options: Default::default() }
+    }
+}
+
 pub trait TextInserter: Send + Sync {
+    fn resolve_session_policy(&self, _platform_extensions: &std::collections::BTreeMap<String, serde_json::Value>, _front_app: Option<&str>) -> InsertionSessionPolicy {
+        InsertionSessionPolicy::default()
+    }
+
     fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     /// Optional desktop reference enrichment after all text processing, before history/delivery.
     /// Other hosts retain exact legacy behavior without implementing this hook.
@@ -905,6 +922,8 @@ pub trait TextInserter: Send + Sync {
 }
 
 pub trait TextInsertionSession: Send + Sync {
+    fn retains_cleanup_on_terminal_error(&self) -> bool { false }
+
     /// Native preparation can decline streaming while retaining final paste
     /// support (for example when macOS cannot switch the keyboard input source).
     /// Core owns the fallback decision; adapters must never acknowledge chunks
@@ -1049,11 +1068,7 @@ mod resource_tests {
             resolver.resolve(Path::new("../secret")).unwrap_err().code,
             crate::errors::BackendErrorCode::InvalidArgument
         );
-        let absolute = if cfg!(windows) {
-            PathBuf::from("C:/secret")
-        } else {
-            PathBuf::from("/secret")
-        };
+        let absolute = std::env::current_dir().unwrap().join("secret");
         assert_eq!(
             resolver.resolve(&absolute).unwrap_err().code,
             crate::errors::BackendErrorCode::InvalidArgument

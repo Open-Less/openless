@@ -61,7 +61,7 @@ pub struct ClientIdentifiers {
 impl CatalogClient {
     fn matches(&self, app: &InputApp) -> bool {
         let ids = &self.identifiers;
-        if let Some(bundle) = app.macos_bundle_id() {
+        if let Some(bundle) = app.bundle_id_for("macos") {
             return ids
                 .macos_bundle_ids
                 .iter()
@@ -198,7 +198,7 @@ mod tests {
         alias.id = "old-editor-name".into();
         alias.canonical_client_id = Some("vscode".into());
         catalog.clients.insert(0, alias);
-        let app = InputApp::macos("com.microsoft.VSCode", Some("Renamed application")).unwrap();
+        let app = InputApp::with_platform("macos", "com.microsoft.VSCode", Some("Renamed application")).unwrap();
         assert_eq!(catalog.client_for(&app).unwrap().id, "vscode");
     }
 
@@ -227,7 +227,7 @@ mod tests {
             socket.shutdown().await.unwrap();
         });
         let store = AppCatalogStore::open(&directory, Some(base));
-        let app = InputApp::macos("com.microsoft.VSCode", Some("Any display name")).unwrap();
+        let app = InputApp::with_platform("macos", "com.microsoft.VSCode", Some("Any display name")).unwrap();
         assert_eq!(
             store.snapshot().client_for(&app).unwrap().category,
             "coding"
@@ -247,7 +247,7 @@ mod tests {
         assert!(reopened
             .snapshot()
             .client_for(
-                &InputApp::macos("org.example.unknown", Some("Visual Studio Code")).unwrap()
+                &InputApp::with_platform("macos", "org.example.unknown", Some("Visual Studio Code")).unwrap()
             )
             .is_none());
         std::fs::remove_dir_all(directory).unwrap();

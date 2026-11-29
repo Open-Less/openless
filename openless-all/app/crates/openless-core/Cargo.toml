@@ -8,7 +8,7 @@ rust-version = "1.99"
 publish = false
 
 [features]
-# Used only by the isolated macOS host; formal builds retain their model namespace.
+# Compatibility for host manifests until Phase 4. The host supplies the storage namespace.
 dev-build = []
 ask-attachments = ["dep:image", "dep:lopdf"]
 

@@ -1903,7 +1903,7 @@ impl ModelStore {
     /// Remove only known, application-managed legacy macOS ASR paths. Called
     /// for both the configured and default roots so migration cannot resurrect
     /// old downloads. Never remove the root, experimental packages or symlink targets.
-    pub fn retire_macos_local_models(&self, root: &Path) -> Result<(), BackendError> {
+    pub fn retire_local_models(&self, root: &Path, model_ids: &[&str]) -> Result<(), BackendError> {
         // A symlinked root grants no authority over the directory it points at.
         // The configured/default root itself must be an owned directory.
         if std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
@@ -1911,6 +1911,7 @@ impl ModelStore {
         }
         for entry in self.catalog.entries().iter().filter(|entry| {
             entry.target.runtime == LocalAsrRuntime::Generic
+                && model_ids.contains(&entry.target.model_id())
                 && crate::LocalAsrModelId::from_wire_id(entry.target.model_id()).is_some()
         }) {
             let mut paths = legacy_source_candidates(root, &entry.target);

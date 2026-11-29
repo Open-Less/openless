@@ -185,14 +185,6 @@ pub enum ProviderSlot {
     Omni,
 }
 
-/// Legacy macOS engines retained only as disabled channel metadata.
-pub fn is_retired_macos_asr_provider(provider: &str) -> bool {
-    matches!(
-        provider,
-        "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | "local-whisper" | "apple-whisper"
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelSummary {
@@ -587,17 +579,17 @@ impl CredentialMetadata {
     /// Host-invoked macOS migration. Preserve channel identities/names for a
     /// grey retired card, but never leave a retired local channel selected.
     /// This is deliberately not a global rule: Windows hosts keep their catalog.
-    pub fn retire_macos_local_asr(&mut self) -> bool {
+    pub fn retire_asr_providers(&mut self, retired_types: &[&str]) -> bool {
         let active = self.active_provider(ProviderSlot::Asr);
         let channels = self.channels.entry(ChannelKind::Asr).or_default();
-        let retiring_active = is_retired_macos_asr_provider(&active)
+        let retiring_active = retired_types.contains(&active.as_str())
             || channels
                 .iter()
-                .any(|c| c.id == active && is_retired_macos_asr_provider(&c.provider_type));
+                .any(|c| c.id == active && retired_types.contains(&c.provider_type.as_str()));
         let mut changed = false;
         for channel in channels
             .iter_mut()
-            .filter(|c| is_retired_macos_asr_provider(&c.provider_type))
+            .filter(|c| retired_types.contains(&c.provider_type.as_str()))
         {
             changed |= channel.enabled || channel.last_test.is_some();
             channel.enabled = false;
@@ -621,9 +613,9 @@ impl CredentialMetadata {
 
     /// Read-only host projection after sync/import, keeping the persisted revision
     /// so the next ordinary metadata transaction can still commit atomically.
-    pub fn retired_macos_view(mut self) -> Self {
+    pub fn retired_asr_view(mut self, retired_types: &[&str]) -> Self {
         let revision = self.revision;
-        self.retire_macos_local_asr();
+        self.retire_asr_providers(retired_types);
         self.revision = revision;
         self
     }

@@ -108,13 +108,7 @@ impl Drop for RestoreTransaction {
 }
 
 fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), BackendError> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+    let options = crate::fs_ops::private_create();
     let mut file = options
         .open(path)
         .map_err(|_| failure("stage cloud restore file"))?;

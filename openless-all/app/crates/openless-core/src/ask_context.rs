@@ -50,7 +50,7 @@ impl AppMetadata {
         }
         let app_id = app_id.and_then(bounded);
         let scene = app_id.as_deref()
-            .and_then(|id| crate::app_style_routing::InputApp::macos(id, None))
+            .and_then(|id| crate::app_style_routing::InputApp::with_platform("macos", id, None))
             .as_ref()
             .and_then(crate::input_scene::recognize)
             .map(crate::input_scene::ApplicationRule::scene);

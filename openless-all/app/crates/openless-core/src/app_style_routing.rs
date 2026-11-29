@@ -21,13 +21,13 @@ pub struct InputApp {
 }
 
 impl InputApp {
-    pub fn macos(bundle_id: &str, name: Option<&str>) -> Option<Self> {
+    pub fn with_platform(platform: &str, bundle_id: &str, name: Option<&str>) -> Option<Self> {
         let bundle_id = bundle_id.trim();
-        if bundle_id.is_empty() {
+        if bundle_id.is_empty() || platform.is_empty() || platform.contains(':') {
             return None;
         }
         Some(Self {
-            id: format!("macos:{bundle_id}"),
+            id: format!("{platform}:{bundle_id}"),
             name: name
                 .filter(|name| !name.is_empty())
                 .unwrap_or(bundle_id)
@@ -35,8 +35,9 @@ impl InputApp {
         })
     }
 
-    pub fn macos_bundle_id(&self) -> Option<&str> {
-        self.id.strip_prefix("macos:")
+    pub fn bundle_id_for(&self, platform: &str) -> Option<&str> {
+        let (prefix, id) = self.id.split_once(':')?;
+        (prefix == platform).then_some(id)
     }
 }
 
@@ -395,7 +396,7 @@ mod tests {
     fn shipped_agent_scene_reaches_the_real_routing_prefix_without_changing_style() {
         let store = AppStyleStore::in_memory();
         for bundle in ["com.todesktop.230313mzl4w4u92", "com.stablyai.orca"] {
-            let app = InputApp::macos(bundle, Some("untrusted display name")).unwrap();
+            let app = InputApp::with_platform("macos", bundle, Some("untrusted display name")).unwrap();
             let (assigned, prefix) = store.selection(&app, None);
             assert!(assigned.is_empty());
             assert!(prefix.contains("本次输入将交给编程 Agent"));
@@ -404,7 +405,7 @@ mod tests {
                 "当前应用：untrusted display name\n应用标识：macos:{bundle}\n"
             )));
         }
-        let unknown = InputApp::macos("example.unknown", Some("Cursor")).unwrap();
+        let unknown = InputApp::with_platform("macos", "example.unknown", Some("Cursor")).unwrap();
         assert!(!store.selection(&unknown, None).1.contains("本次输入将交给编程 Agent"));
     }
 
@@ -433,7 +434,7 @@ mod tests {
         assert!(unknown
             .starts_with("当前应用：未知\n应用标识：未知\n应用分类：未知\n应用主要用途：未知"));
         assert!(unknown.contains("当前输入位置：应用内输入，无法正确确定"));
-        let app = InputApp::macos("org.example.unknown", Some("Search Chat IDE")).unwrap();
+        let app = InputApp::with_platform("macos", "org.example.unknown", Some("Search Chat IDE")).unwrap();
         let prefix = input_scene_prefix(Some(&app), Some("编程"), Some(""), None, Some(""));
         assert!(prefix.contains("应用主要用途：未知"));
         assert!(prefix.contains("当前输入位置：应用内输入，无法正确确定"));
@@ -451,7 +452,7 @@ mod tests {
         )
         .unwrap();
         let store = AppStyleStore::open(&dir, None);
-        let editor = InputApp::macos("com.microsoft.VSCode", Some("VS Code")).unwrap();
+        let editor = InputApp::with_platform("macos", "com.microsoft.VSCode", Some("VS Code")).unwrap();
         for (category, pack) in [("coding", "code-style"), ("office", "office-style")] {
             store
                 .set(AppStyleAssignment::Category {
@@ -511,8 +512,8 @@ mod tests {
         )
         .unwrap();
         let store = AppStyleStore::open(&dir, None);
-        let editor = InputApp::macos("com.microsoft.VSCode", Some("VS Code")).unwrap();
-        let chat = InputApp::macos("com.tencent.xinWeChat", Some("WeChat")).unwrap();
+        let editor = InputApp::with_platform("macos", "com.microsoft.VSCode", Some("VS Code")).unwrap();
+        let chat = InputApp::with_platform("macos", "com.tencent.xinWeChat", Some("WeChat")).unwrap();
         let override_with = |app: &InputApp, pack: Option<&str>| AppStyleAssignment::App {
             app_id: app.id.clone(),
             style_pack_id: pack.map(str::to_owned),

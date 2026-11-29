@@ -7,7 +7,7 @@ use crate::credentials::CredentialStore;
 use crate::domains::BackendServices;
 use crate::errors::BackendError;
 use crate::ports::{DictationEngine, HostActions, TextInserter, TextPolisher};
-use crate::shared_types::PlatformCapabilities;
+use crate::platform_profile::{DefaultShortcutPlatformRules, PlatformProfile, ShortcutPlatformRules};
 
 pub trait Clock: Send + Sync {
     fn now_utc(&self) -> chrono::DateTime<chrono::Utc>;
@@ -34,7 +34,7 @@ pub struct BackendConfig {
     /// Host-resolved home/workspace fallback used by Core workdir policy.
     pub home_dir: Option<PathBuf>,
     pub resource_dir: Option<PathBuf>,
-    pub platform: PlatformCapabilities,
+    pub platform_profile: PlatformProfile,
     pub locale: String,
 }
 
@@ -45,7 +45,7 @@ impl Default for BackendConfig {
             cache_dir: PathBuf::new(),
             home_dir: None,
             resource_dir: None,
-            platform: PlatformCapabilities::default(),
+            platform_profile: PlatformProfile::default(),
             locale: "en-US".to_string(),
         }
     }
@@ -67,6 +67,7 @@ pub trait TaskSpawner: Send + Sync {
 }
 
 pub struct BackendDependencies {
+    pub shortcut_rules: Arc<dyn ShortcutPlatformRules>,
     pub host_actions: Arc<dyn HostActions>,
     pub text_inserter: Arc<dyn TextInserter>,
     pub dictation_engine: Arc<dyn DictationEngine>,
@@ -87,6 +88,7 @@ impl BackendDependencies {
     /// lifecycle/event contracts remain fully usable.
     pub fn unsupported() -> Self {
         Self {
+            shortcut_rules: Arc::new(DefaultShortcutPlatformRules),
             host_actions: Arc::new(crate::ports::NoopHostActions),
             text_inserter: Arc::new(crate::ports::UnsupportedTextInserter),
             dictation_engine: Arc::new(UnsupportedDictationEngine),

@@ -124,7 +124,7 @@ impl HostContextAdapter for FocusContextAdapter {
             "Custom" => "org.example.unknown",
             _ => return None,
         };
-        InputApp::macos(bundle, Some(self.target))
+        InputApp::with_platform("macos", bundle, Some(self.target))
     }
 
     fn input_location(&self) -> Option<String> {

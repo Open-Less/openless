@@ -3506,6 +3506,7 @@ impl OpenLessBackend {
                 Arc::clone(&repositories.preferences),
                 runtime,
                 model_store,
+                config.platform_profile.local_asr_storage_namespace.clone(),
                 config.data_dir.join("models"),
                 BackendEventPublisher::new(Arc::clone(&events)),
                 Arc::clone(&preferences_revision),
@@ -15840,7 +15841,7 @@ mod tests {
             ("example.unknown", "Cursor", false),
         ] {
             let host = SceneHost {
-                app: crate::app_style_routing::InputApp::macos(bundle, Some(name)).unwrap(),
+                app: crate::app_style_routing::InputApp::with_platform("macos", bundle, Some(name)).unwrap(),
                 kind: None, reads: reads.clone(),
             };
             let context = backend.capture_dictation_context_with_host(
@@ -15853,7 +15854,7 @@ mod tests {
             assert_eq!(system.contains("本次输入将交给编程 Agent"), agent);
         }
         let host = SceneHost {
-            app: crate::app_style_routing::InputApp::macos("com.google.Chrome", Some("Chrome")).unwrap(),
+            app: crate::app_style_routing::InputApp::with_platform("macos", "com.google.Chrome", Some("Chrome")).unwrap(),
             kind: Some(crate::browser_scene::BrowserInputKind::WebAskAnything), reads: reads.clone(),
         };
         let context = backend.capture_dictation_context_with_host(

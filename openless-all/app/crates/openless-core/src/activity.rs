@@ -8,12 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const ACTIVITY_RETENTION_DAYS: usize = 731;
-// Older Windows buckets contain arbitrary document titles with no recoverable app identity.
-const ACTIVITY_APPS_FILE: &str = if cfg!(target_os = "windows") {
-    "activity-apps-v2.json"
-} else {
-    "activity-apps.json"
-};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,23 +99,31 @@ struct ActivityState {
     local_source: Option<String>,
 }
 pub struct ActivityStore {
+    apps_path: Option<PathBuf>,
     path: Option<PathBuf>,
     cache: Mutex<ActivityState>,
     apps: Mutex<Option<BTreeMap<String, BTreeMap<String, u32>>>>,
 }
 impl ActivityStore {
     pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
-        Self::at_path(data_dir.as_ref().join("activity.json"))
+        Self::at_data_dir_with_apps_file(data_dir, "activity-apps.json")
+    }
+    pub fn at_data_dir_with_apps_file(data_dir: impl AsRef<Path>, apps_file: &str) -> Result<Self, BackendError> {
+        Self::open_paths(data_dir.as_ref().join("activity.json"), data_dir.as_ref().join(apps_file))
     }
     pub fn at_path(path: PathBuf) -> Result<Self, BackendError> {
+        let apps_path = path.with_file_name("activity-apps.json");
+        Self::open_paths(path, apps_path)
+    }
+    fn open_paths(path: PathBuf, apps_path: PathBuf) -> Result<Self, BackendError> {
         let days = read_days(&path)?;
-        let apps_path = path.with_file_name(ACTIVITY_APPS_FILE);
         let apps = match std::fs::read(&apps_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
             Err(_) => None,
         };
         Ok(Self {
+            apps_path: Some(apps_path),
             path: Some(path),
             apps: Mutex::new(apps),
             cache: Mutex::new(ActivityState {
@@ -132,6 +134,7 @@ impl ActivityStore {
     }
     pub fn in_memory() -> Self {
         Self {
+            apps_path: None,
             path: None,
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
@@ -168,10 +171,10 @@ impl ActivityStore {
                 next.remove(&oldest);
             }
         }
-        if let Some(path) = &self.path {
+        if let Some(path) = &self.apps_path {
             let bytes = serde_json::to_vec_pretty(&next)
                 .map_err(|_| persistence_error("encode application activity"))?;
-            atomic_write(&path.with_file_name(ACTIVITY_APPS_FILE), &bytes)?;
+            atomic_write(path, &bytes)?;
         }
         *state = Some(next);
         Ok(())

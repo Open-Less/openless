@@ -203,6 +203,7 @@ pub(crate) struct LocalAsrService {
     preferences: Arc<PreferencesStore>,
     runtime: Arc<dyn ModelRuntimeAdapter>,
     model_store: Arc<crate::model_store::ModelStore>,
+    storage_namespace: String,
     default_models_root: PathBuf,
     events: BackendEventPublisher,
     preferences_revision: Arc<AtomicU64>,
@@ -216,7 +217,8 @@ impl LocalAsrService {
         preferences: Arc<PreferencesStore>,
         runtime: Arc<dyn ModelRuntimeAdapter>,
         model_store: Arc<crate::model_store::ModelStore>,
-        default_models_root: PathBuf,
+        storage_namespace: String,
+    default_models_root: PathBuf,
         events: BackendEventPublisher,
         preferences_revision: Arc<AtomicU64>,
         credentials: Arc<dyn CredentialStore>,
@@ -225,6 +227,7 @@ impl LocalAsrService {
             preferences,
             runtime,
             model_store,
+            storage_namespace,
             default_models_root,
             events,
             preferences_revision,
@@ -846,6 +849,7 @@ impl LocalAsrApi for LocalAsrService {
         let revision = Arc::clone(&self.preferences_revision);
         let adapter = Arc::clone(&self.runtime);
         let default_models_root = self.default_models_root.clone();
+        let storage_namespace = self.storage_namespace.clone();
         let activation_lock = Arc::clone(&self.activation_lock);
         Box::pin(async move {
             let _activation_guard = activation_lock.lock().await;
@@ -866,12 +870,7 @@ impl LocalAsrApi for LocalAsrService {
             let next_root = next
                 .as_ref()
                 .map(|path| {
-                    let namespace = if cfg!(all(feature = "dev-build", target_os = "macos")) {
-                        "OpenLess Dev"
-                    } else {
-                        "OpenLess"
-                    };
-                    path.join(namespace).join("models")
+                    path.join(&storage_namespace).join("models")
                 })
                 .unwrap_or(default_models_root);
             let previous_root = model_store.models_root_dir();

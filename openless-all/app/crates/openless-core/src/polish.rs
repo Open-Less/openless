@@ -1,4 +1,3 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_variables))]
 #![allow(clippy::too_many_arguments)]
 //! Channel-level text protocol clients and polish prompts.
 //!

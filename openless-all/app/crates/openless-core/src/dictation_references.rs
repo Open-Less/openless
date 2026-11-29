@@ -217,10 +217,7 @@ impl ReferenceStore {
         }
         let dir = parent.root.join(format!("run-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir)?;
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        }
+        crate::fs_ops::private_directory(&dir)?;
         let lease = fs::OpenOptions::new().read(true).write(true).create_new(true).open(dir.join(".lease"))?;
         lease.lock()?;
         fs::write(dir.join(PROCESS_MARKER), serde_json::to_vec(&Manifest { owner: PROCESS_OWNER.into(), created_ms: 0 })?)?;
@@ -232,10 +229,7 @@ impl ReferenceStore {
         }
         let dir = self.root.join(id);
         fs::create_dir(&dir)?;
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        }
+        crate::fs_ops::private_directory(&dir)?;
         let data = serde_json::to_vec(&Manifest { owner: OWNER.into(), created_ms: now_ms })?;
         fs::write(dir.join(MARKER), data)?;
         Ok(dir)

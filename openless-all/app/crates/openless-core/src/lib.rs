@@ -9,7 +9,9 @@ pub mod app_catalog;
 pub mod app_style_routing;
 pub mod input_scene;
 pub mod browser_scene;
-pub mod android_types;
+mod fs_ops;
+pub mod platform_profile;
+pub use platform_profile::*;
 pub mod api;
 pub mod main_dictation_trace;
 #[cfg(feature = "ask-attachments")]
@@ -139,10 +141,8 @@ pub fn require_backend_contract_version(version: &str) -> Result<(), errors::Bac
 /// while it is migrated. New non-Tauri hosts should depend on this module so
 /// repository and implementation details do not accidentally become UI API.
 pub mod contract {
-    pub use crate::android_types::{
-        AndroidInsertStrategy, AndroidOverlayActivationMode, AndroidOverlayCancelSwipeDirection,
-        AndroidOverlayLeftSwipeAction, AndroidOverlayTrigger,
-    };
+    pub use crate::platform_profile::*;
+    pub use crate::ports::InsertionSessionPolicy;
     pub use crate::auxiliary::{
         AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
     };
@@ -197,9 +197,8 @@ pub mod contract {
     };
     pub use crate::shared_types::{
         ChineseScriptPreference, ComboBinding, HotkeyBinding, HotkeyMode, HotkeyTrigger,
-        MacosNewlineMode, OutputLanguagePreference, PasteShortcut, PipelineMode, ShortcutBinding,
-        StylePackHotkey, ThemeMode, UpdateChannel, UserPreferences, WindowsInsertionMode,
-        WindowsSendInputNewlineMode,
+        OutputLanguagePreference, PasteShortcut, PipelineMode, ShortcutBinding,
+        StylePackHotkey, ThemeMode, UpdateChannel, UserPreferences,
     };
     pub use crate::style_packs::{CustomStylePrompts, StyleSystemPrompts};
     pub use crate::testing::{
@@ -229,7 +228,7 @@ pub mod contract {
         PlatformCapabilities, PolishDelta, PolishFailurePolicy, PolishMode, PolishOutput,
         ProviderService, QaVoiceCaptureResult, QaVoiceCaptureSession, RecordingArchive,
         RecordingControlAction, RecordingControlRequest, RecordingControlSink, RecordingEvent,
-        RecordingPlan, RecordingProgressSink, ResourceResolver, RuleSource, SecretValue,
+        RecordingPlan, InsertionSessionPolicy, RecordingProgressSink, ResourceResolver, RuleSource, SecretValue,
         SelectionPolishOutputMode, SelectionVoiceIntentMode, SelectionVoiceManualIntent, SessionId,
         SettingsCollisionPolicy, SettingsEffectFailure, SettingsEffectKind, SettingsEffectPlan,
         SettingsEffectReceipt, SettingsRuntime, SettingsUpdateOptions, SettingsUpdateOutcome,
@@ -333,7 +332,7 @@ pub use ports::{
     EngineStage, HostAction, HostActions, HostContextAdapter, HostContextCapture, InsertOutcome,
     InsertWriteResult, NoopEditObservationAdapter, NoopHostActions, NoopHostContextAdapter,
     PendingAudioCapture, PolishOutput, RecordingArchive, RecordingControlSink, RecordingEvent,
-    RecordingProgressSink, ResourceResolver, TextInserter, TextInsertionSession, TextPolisher,
+    InsertionSessionPolicy, RecordingProgressSink, ResourceResolver, TextInserter, TextInsertionSession, TextPolisher,
     TextStreamChunk, TextStreamSink, TranscriptMetadata, TranscriptOutput, TranscriptionEngine,
     TranscriptionSession, UnsupportedTextInserter, UnsupportedVoiceActivationRuntime,
     VoiceActivationError, VoiceActivationHandle, VoiceActivationRuntime, VoiceActivationSink,
