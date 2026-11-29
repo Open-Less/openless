@@ -7,12 +7,13 @@ name: Android APK (debug)
 #   - workflow_dispatch + signed_debug=true — debug APK signed with the release
 #     keystore (when secrets exist); artifact remains openless-android-debug-*.
 #
-# #1103 build-time changes:
-#   - Do not wipe Cargo/Gradle/target before cache post-save (removed Free disk step).
-#   - Bump rust-cache prefix-key so old half-cold caches are not reused.
-#   - Dispatch defaults to aarch64 only; tag builds all ABIs in a parallel matrix.
-#   - Optional dispatch fast_profile (disable LTO / raise codegen-units); tag never uses it.
-#   - Tauri still runs plugin-init cargo + android-studio-script per ABI (first ABI twice).
+# Native standalone build policy:
+#   - Keep ABI matrix, signing, cache, artifact and release semantics unchanged.
+#   - Build the standalone openless-all/android Gradle project directly; no Tauri init,
+#     scaffolding copy, manifest merge or generated WebView project is created.
+#   - Build a real Rust/Rime/native stage for each ABI. The standalone Gradle
+#     verifyNativePayload gate remains authoritative and rejects incomplete hosts.
+#   - Do not synthesize or override OPENLESS_ANDROID_HOST_META_V1 readiness.
 
 on:
   # Tag releases have exactly one entry point: release-tauri.yml. Keeping a
@@ -260,9 +261,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Cache npm from beta
-        uses: ./.github/actions/cache-npm
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_target }}
@@ -271,106 +269,112 @@ jobs:
         id: rust-cache
         uses: swatinem/rust-cache@v2
         with:
-          # #1103: bump prefix so previously truncated / half-cold caches are not reused.
-          prefix-key: v1-rust-android-1103
+          prefix-key: v1-rust-android-native-1
           shared-key: android-${{ matrix.abi }}
-          workspaces: openless-all/app/src-tauri -> target
+          workspaces: openless-all/android/rust -> ${{ runner.temp }}/openless-cargo-target
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          # Keep reusable baseline caches; avoid one large copy per release tag.
           cache-read-only: ${{ github.ref != 'refs/heads/beta' || (github.event_name != 'schedule' && github.event_name != 'workflow_dispatch') }}
 
-      - name: Install npm deps
-        timeout-minutes: 10
-        working-directory: openless-all/app
-        run: npm ci
-
-      # Frontend is built by tauri beforeBuildCommand; skip a duplicate standalone build (#1103).
-
-      - name: Initialize Android project
-        working-directory: openless-all/app
-        run: npm run tauri -- android init --ci
-
-      - name: Copy Android scaffolding (Kotlin + XML)
-        working-directory: openless-all/app
-        run: node ../android/scripts/copy-android-scaffolding.mjs
-
-      - name: Merge APK v1 manifest permissions
-        working-directory: openless-all/app
-        run: node ../android/scripts/merge-android-v1-manifest.mjs
-
-      - name: Merge overlay / accessibility manifest
-        working-directory: openless-all/app
-        run: node ../android/scripts/merge-android-overlay-manifest.mjs
-
-      - name: Merge Shizuku manifest
-        working-directory: openless-all/app
-        run: node ../android/scripts/merge-android-shizuku-manifest.mjs
-
-      - name: Patch Shizuku Gradle dependencies
-        working-directory: openless-all/app
-        run: node ../android/scripts/patch-android-shizuku-deps.mjs
-
-      - name: Merge updater / install manifest
-        working-directory: openless-all/app
-        run: node ../android/scripts/merge-android-updater-manifest.mjs
-
-      - name: Configure Android release signing
+      - name: Configure standalone Android release signing
         if: needs.plan.outputs.mode == 'release' || needs.plan.outputs.signing == 'signed-debug'
-        working-directory: openless-all/app
+        shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          # signed_debug: also wire debug buildType to the release keystore
-          OPENLESS_SIGN_DEBUG: ${{ needs.plan.outputs.signing == 'signed-debug' && 'true' || 'false' }}
-        run: node ../android/scripts/configure-android-release-signing.mjs
-
-      - name: Prime Gradle wrapper
-        timeout-minutes: 10
-        working-directory: openless-all/app
-        shell: bash
         run: |
           set -euo pipefail
-          for attempt in 1 2 3; do
-            if src-tauri/gen/android/gradlew --project-dir src-tauri/gen/android --version --no-daemon; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 3 ]; then
-              sleep $([ "$attempt" -eq 1 ] && echo 15 || echo 30)
-            fi
-          done
-          exit 1
+          keystore="$RUNNER_TEMP/openless-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$keystore"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
-      - name: Build Android debug APK
-        timeout-minutes: 70
-        if: needs.plan.outputs.mode == 'debug'
-        working-directory: openless-all/app
+      - name: Prime standalone Gradle wrapper
+        timeout-minutes: 10
+        working-directory: openless-all/android
+        run: ./gradlew --version --no-daemon
+
+      - name: Build real standalone native stage
+        timeout-minutes: 55
+        shell: bash
         env:
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: npm run tauri:android:build:debug
+          CARGO_TARGET_DIR: ${{ runner.temp }}/openless-cargo-target
+          OPENLESS_ABI: ${{ matrix.gradle_abi }}
+          OPENLESS_RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/openless-native-stage/${OPENLESS_ABI}"
+          mkdir -p "$stage/jniLibs/$OPENLESS_ABI" "$stage/generatedAssets"
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          case "$OPENLESS_ABI" in
+            arm64-v8a) ndk_triple=aarch64-linux-android; linker=aarch64-linux-android24-clang ;;
+            armeabi-v7a) ndk_triple=arm-linux-androideabi; linker=armv7a-linux-androideabi24-clang ;;
+            x86) ndk_triple=i686-linux-android; linker=i686-linux-android24-clang ;;
+            x86_64) ndk_triple=x86_64-linux-android; linker=x86_64-linux-android24-clang ;;
+            *) echo "unknown ABI $OPENLESS_ABI"; exit 1 ;;
+          esac
+          linker_var="CARGO_TARGET_$(echo "$OPENLESS_RUST_TARGET" | tr '[:lower:]-' '[:upper:]_')_LINKER"
+          export "$linker_var=$linker"
 
-      - name: Build Android release APK
+          rime_log="$RUNNER_TEMP/rime-${OPENLESS_ABI}.log"
+          python3 openless-all/app/scripts/build-mobile-rime.py android \
+            --ndk "$ANDROID_NDK_HOME" --abi "$OPENLESS_ABI" 2>&1 | tee "$rime_log"
+          rime_lib="$(sed -n 's/^Android JNI: //p' "$rime_log" | tail -n 1)"
+          rime_data="$(sed -n 's/^Rime data: //p' "$rime_log" | tail -n 1)"
+          test -f "$rime_lib"; test -d "$rime_data"
+          cp "$rime_lib" "$stage/jniLibs/$OPENLESS_ABI/libopenless_rime.so"
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${ndk_triple}/libc++_shared.so" "$stage/jniLibs/$OPENLESS_ABI/"
+          mkdir -p "$stage/generatedAssets/rime"
+          cp -a "$rime_data/." "$stage/generatedAssets/rime/"
+
+          if [ "$OPENLESS_ABI" = "arm64-v8a" ]; then
+            sherpa_dir="$(node openless-all/android/scripts/sherpa-onnx-android.mjs)"
+            cp "$sherpa_dir/libsherpa-onnx-c-api.so" "$stage/jniLibs/$OPENLESS_ABI/"
+            cp "$sherpa_dir/libonnxruntime.so" "$stage/jniLibs/$OPENLESS_ABI/"
+            export SHERPA_ONNX_LIB_DIR="$sherpa_dir"
+          fi
+
+          cargo build --locked --manifest-path openless-all/android/rust/Cargo.toml \
+            --target "$OPENLESS_RUST_TARGET" --release
+          cp "$CARGO_TARGET_DIR/$OPENLESS_RUST_TARGET/release/libopenless_lib.so" \
+            "$stage/jniLibs/$OPENLESS_ABI/"
+          echo "OPENLESS_NATIVE_STAGE=$stage" >> "$GITHUB_ENV"
+          echo "OPENLESS_NATIVE_BUILD_ROOT=$RUNNER_TEMP/openless-gradle-build" >> "$GITHUB_ENV"
+
+      - name: Verify and build standalone Android APK
         timeout-minutes: 70
-        if: needs.plan.outputs.mode == 'release'
-        working-directory: openless-all/app
+        shell: bash
         env:
-          OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
-          # Resolve signing credentials at execution time; compiled Gradle scripts
-          # are cached and must never contain secret literals.
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: npm run tauri:android:build:release
+          OPENLESS_NATIVE_STAGE: ${{ runner.temp }}/openless-native-stage/${{ matrix.gradle_abi }}
+          OPENLESS_NATIVE_BUILD_ROOT: ${{ runner.temp }}/openless-gradle-build
+          OPENLESS_MODE: ${{ needs.plan.outputs.mode }}
+        run: |
+          set -euo pipefail
+          cd openless-all/android
+          task="assemble${OPENLESS_MODE^}"
+          ./gradlew --no-daemon --max-workers=1 --no-parallel \
+            -PopenlessNativeStage="$OPENLESS_NATIVE_STAGE" \
+            -PopenlessAbis="${{ matrix.gradle_abi }}" \
+            -PopenlessBuildRoot="$OPENLESS_NATIVE_BUILD_ROOT" \
+            :app:verifyNativePayload "$task"
+          apk="$(find "$OPENLESS_NATIVE_BUILD_ROOT" -type f -name '*.apk' -print -quit)"
+          test -n "$apk"
+          out="$RUNNER_TEMP/openless-android-${OPENLESS_MODE}-${{ matrix.gradle_abi }}.apk"
+          cp "$apk" "$out"
+          echo "OPENLESS_APK_PATH=$out" >> "$GITHUB_ENV"
 
-      - name: Record cache / duplicate-compile notes
+      - name: Record cache / standalone compile notes
         if: always()
         shell: bash
         run: |
@@ -379,18 +383,25 @@ jobs:
             echo "### Cache / compile notes (\`${{ matrix.abi }}\`)"
             echo
             echo "- Rust cache hit: \`${{ steps.rust-cache.outputs.cache-hit }}\`"
-            echo "- Tauri runs plugin-init cargo for the first ABI, then \`android-studio-script\` per ABI (first ABI may compile twice)."
-            echo "- Do not wipe \`target\` / Cargo registry / Gradle caches before action post-save (#1103)."
+            echo "- Standalone Rust host and Rime stage were built for ${{ matrix.abi }}; Gradle packaging remains fail-closed on host metadata."
+            echo "- Do not wipe Cargo / Gradle caches before action post-save."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Collect split APKs
+      - name: Collect standalone APK artifact
         id: apk
         shell: bash
-        working-directory: openless-all/app
         env:
-          OPENLESS_APK_MODE: ${{ needs.plan.outputs.mode }}
-          OPENLESS_APK_LABEL: ${{ needs.plan.outputs.label }}
-          OPENLESS_EXPECTED_GRADLE_ABIS: ${{ matrix.gradle_abi }}
-        run: node ../android/scripts/collect-android-split-apks.mjs
+          OPENLESS_MODE: ${{ needs.plan.outputs.mode }}
+        run: |
+          set -euo pipefail
+          apk="$(find "$RUNNER_TEMP/openless-gradle-build" -type f -name '*.apk' -print -quit || true)"
+          if [ -z "$apk" ]; then
+            echo "::error::No standalone APK found after Gradle build"
+            exit 1
+          fi
+          out="$RUNNER_TEMP/openless-android-${OPENLESS_MODE}-${{ matrix.gradle_abi }}.apk"
+          cp "$apk" "$out"
+          echo "apk_path=$out" >> "$GITHUB_OUTPUT"
+          echo "Collected standalone APK: $out"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
