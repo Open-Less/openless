@@ -5,6 +5,7 @@ import type { zhCN } from './zh-CN';
 // Traditional Chinese resources, sharing the same copy keys as the other seven locales.
 import { uiRefinementZhTW as uiRefinement } from './uiRefinement';
 import { experimentalAsrZhTW as experimentalAsr } from './experimentalAsr';
+import { askEntrySettingsZhTW as askEntrySettings } from './askEntrySettings';
 
 export const zhTW: typeof zhCN = {
   shiftTranslation: {
@@ -19,6 +20,7 @@ export const zhTW: typeof zhCN = {
   desktopGuide,
   siwc,
   experimentalAsr,
+  askEntrySettings,
   uiRefinement,
   voiceEdit: {
     title: '語音編輯工作階段',
@@ -328,6 +330,9 @@ export const zhTW: typeof zhCN = {
     inserted: '已插入 {{count}}',
     translateTo: '翻譯為',
     translationChangeFailed: '語言切換失敗，請重新選擇。',
+    styleChoose: '選擇輸出風格',
+    styleChangeFailed: '風格切換失敗，請重新選擇。',
+    styleStatus: '輸出風格',
     translating: '正在翻譯',
     selectionPolish: {
       polishing: '正在潤色…',
@@ -768,9 +773,26 @@ export const zhTW: typeof zhCN = {
     retranscribe: '重新轉錄',
     retranscribing: '轉錄中…',
     retranscribeFailed: '重新轉錄失敗：{{err}}',
+    retranscribeErrors: {
+      NoSpeech: '辨識服務未傳回文字；原錄音已保留',
+      Missing: '原錄音檔案不存在',
+      InvalidAudio: '錄音為空或格式損壞',
+      Permission: '無法讀取錄音，請檢查檔案權限',
+      Active: '請先停止這段錄音',
+      Busy: '語音服務正忙，請稍後重試',
+      Unsupported: '目前渠道不支援重新轉錄',
+      Configuration: '請檢查目前辨識渠道設定',
+      Storage: '無法讀取或儲存錄音記錄',
+      Provider: '辨識服務請求失敗，請檢查渠道或網路後重試',
+      InvalidId: '這筆記錄的錄音識別碼無效',
+    },
     showRaw: '查看原文',
     hideRaw: '隱藏原文',
     rawLabel: '原文',
+    copyOriginal: '複製原文',
+    selectOriginals: '選擇原文',
+    selectAllOriginals: '全選原文',
+    copyOriginals: '複製所選原文',
     rawEmpty: '（空）',
     selectHint: '左側選一條檢視詳情。',
     recorded: '錄音 {{duration}}',
@@ -1119,6 +1141,14 @@ export const zhTW: typeof zhCN = {
     },
   },
   askAnything: {
+    shortcutBehavior: {
+      title: '提問快捷鍵行為',
+      desc: '使用目前錄音快捷鍵加提問附加鍵。單獨按錄音快捷鍵仍會在游標處聽寫。',
+      record: '開啟並立即錄音',
+      open: '僅開啟，再按一次錄音',
+      draft: '開啟並聚焦文字框',
+      failed: '無法儲存提問快捷鍵行為。',
+    },
     dictation: '口述',
     translation: '翻譯',
     question: '隨便問',
@@ -1132,6 +1162,11 @@ export const zhTW: typeof zhCN = {
       '選取文字會作為本次問題的上下文；沒有選取文字也可以提問。關閉對話視窗後開始新對話。',
   },
   selectionAsk: {
+    desktopContext: {
+      title: '向「隨便問」提供應用程式名稱',
+      description: '喚起「隨便問」時，記錄前景及已開啟的應用程式名稱，並在送出問題時提供給模型。不讀取視窗內容。',
+      saveFailed: '無法更新「隨便問」的桌面內容權限。',
+    },
     title: '隨便問',
     desc: '選中文字後語音提問，支援多輪追問。',
     shortcutSettings: '快捷鍵設定',
@@ -1928,6 +1963,9 @@ export const zhTW: typeof zhCN = {
       cancel: '取消本次錄音',
       confirm: '膠囊確認插入',
       switchStyle: '切換到上一個風格',
+      skipAutoStyle: '跳過自動風格',
+      skipAutoStylePicker: '按下時選擇輸出風格',
+      skipAutoStyleComboRequired: '請使用組合鍵。',
       openApp: '開啟 OpenLess',
       stylePackTitle: '風格直達快捷鍵',
       stylePackDesc: '為常用風格包各配一個快捷鍵，按下直接切換；停用中的包會自動啟用。',

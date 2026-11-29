@@ -170,7 +170,9 @@ pub use crate::types::HistoryInsertStatus as InsertStatus;
 #[serde(rename_all = "camelCase")]
 pub enum SelectionPolishOutputMode {
     #[default]
+    #[serde(alias = "previewConfirm")]
     DirectReplace,
+    #[serde(skip_deserializing)]
     PreviewConfirm,
 }
 
@@ -644,6 +646,10 @@ pub struct UserPreferences {
     pub custom_combo_hotkey: Option<ComboBinding>,
     #[serde(default = "default_translation_hotkey")]
     pub translation_hotkey: ShortcutBinding,
+    #[serde(default = "default_skip_auto_style_hotkey")]
+    pub skip_auto_style_hotkey: ShortcutBinding,
+    #[serde(default)]
+    pub skip_auto_style_picker_enabled: bool,
     /// "Switch style" global hotkey. `None` = disabled (no global key
     /// registered); `Some(...)` = registered. Defaults to `Some(default key)`
     /// — zero behavior change for existing users, only newly clearable
@@ -1156,6 +1162,7 @@ struct UserPreferencesWire {
     qa_hotkey: Option<ShortcutBinding>,
     #[serde(default = "default_qa_companion_key")]
     qa_companion_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     qa_shortcut_behavior: Option<QaShortcutBehavior>,
     #[serde(default)]
     quick_note_hotkey: Option<ShortcutBinding>,
@@ -1184,6 +1191,9 @@ struct UserPreferencesWire {
     qa_save_history: bool,
     custom_combo_hotkey: Option<ComboBinding>,
     translation_hotkey: Option<ShortcutBinding>,
+    skip_auto_style_hotkey: Option<ShortcutBinding>,
+    #[serde(default)]
+    skip_auto_style_picker_enabled: bool,
     switch_style_hotkey: Option<ShortcutBinding>,
     open_app_hotkey: Option<ShortcutBinding>,
     #[serde(default)]
@@ -1439,6 +1449,8 @@ impl Default for UserPreferencesWire {
             qa_save_history: prefs.qa_save_history,
             custom_combo_hotkey: prefs.custom_combo_hotkey,
             translation_hotkey: None,
+            skip_auto_style_hotkey: None,
+            skip_auto_style_picker_enabled: prefs.skip_auto_style_picker_enabled,
             // Carry the default key (Some) so a missing field still means enabled; None exclusively means "user disabled".
             switch_style_hotkey: prefs.switch_style_hotkey,
             open_app_hotkey: prefs.open_app_hotkey,
@@ -1588,9 +1600,31 @@ impl<'de> Deserialize<'de> for UserPreferences {
                             AndroidOverlayGestureAction::StylePack
                         }
                     },
-                    right: AndroidOverlayGestureAction::Qa,
+                    right: AndroidOverlayGestureAction::None,
                 });
 
+        let skip_auto_style_hotkey = wire.skip_auto_style_hotkey.clone().unwrap_or_else(|| {
+            let proposed = default_skip_auto_style_hotkey();
+            // A newly introduced default must never steal an existing user's key.
+            let occupied = [
+                Some(&dictation_hotkey), wire.translation_hotkey.as_ref(), wire.qa_hotkey.as_ref(),
+                wire.switch_style_hotkey.as_ref(), wire.open_app_hotkey.as_ref(),
+                wire.quick_note_hotkey.as_ref(), wire.coding_agent_voice_hotkey.as_ref(),
+                wire.coding_agent_panel_hotkey.as_ref(), wire.coding_agent_quick_hotkey.as_ref(),
+                selection_polish_hotkey.as_ref(),
+            ].into_iter().flatten().any(|other| crate::shortcut_types::bindings_overlap(&proposed, other));
+            if occupied { ShortcutBinding::unassigned() } else { proposed }
+        });
+        // Older previews assigned bare Alt on Windows. Until a paired,
+        // menu-safe native implementation is verified, migrate modifier taps
+        // to unassigned; custom global combinations remain available.
+        #[cfg(target_os = "windows")]
+        let skip_auto_style_hotkey =
+            if crate::shortcut_types::legacy_modifier_trigger(&skip_auto_style_hotkey).is_some() {
+                ShortcutBinding::unassigned()
+            } else {
+                skip_auto_style_hotkey
+            };
         Ok(Self {
             hotkey: wire.hotkey,
             dictation_hotkey,
@@ -1662,7 +1696,11 @@ impl<'de> Deserialize<'de> for UserPreferences {
             translation_target_language: wire.translation_target_language,
             chinese_script_preference: wire.chinese_script_preference,
             output_language_preference: wire.output_language_preference,
-            qa_hotkey: if cfg!(target_os = "linux") { wire.qa_hotkey } else { None }, // retired desktop follow-up shortcut
+            qa_hotkey: if cfg!(target_os = "linux") {
+                wire.qa_hotkey
+            } else {
+                None
+            }, // retired desktop follow-up shortcut
             qa_companion_key: wire.qa_companion_key,
             qa_shortcut_behavior: wire.qa_shortcut_behavior,
             quick_note_hotkey: wire.quick_note_hotkey,
@@ -1695,6 +1733,8 @@ impl<'de> Deserialize<'de> for UserPreferences {
             translation_hotkey: wire
                 .translation_hotkey
                 .unwrap_or_else(default_translation_hotkey),
+            skip_auto_style_hotkey,
+            skip_auto_style_picker_enabled: wire.skip_auto_style_picker_enabled,
             // Pass the Option through: None = user disabled — no
             // unwrap_or_else collapse back to the default key (the root
             // cause of #576 "can't disable"). A missing field falls to the
@@ -1890,17 +1930,26 @@ fn salvage_without_incomplete_legacy_hotkey(
 }
 
 fn default_qa_hotkey() -> Option<ShortcutBinding> {
-    if cfg!(target_os = "linux") { Some(ShortcutBinding::default_qa()) } else { None }
+    if cfg!(target_os = "linux") {
+        Some(ShortcutBinding::default_qa())
+    } else {
+        None
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Initial action of the recording shortcut plus the Ask companion key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum QaShortcutBehavior {
+    #[default]
     Record,
     Open,
+    Draft,
 }
 
-fn default_qa_companion_key() -> String { "Space".into() }
+fn default_qa_companion_key() -> String {
+    "Space".into()
+}
 
 fn default_selection_polish_hotkey() -> Option<ShortcutBinding> {
     #[cfg(target_os = "windows")]
@@ -1952,6 +2001,16 @@ pub(crate) fn default_coding_agent_panel_hotkey() -> Option<ShortcutBinding> {
 fn default_translation_hotkey() -> ShortcutBinding {
     ShortcutBinding {
         primary: "Shift".into(),
+        modifiers: Vec::new(),
+    }
+}
+
+pub(crate) fn default_skip_auto_style_hotkey() -> ShortcutBinding {
+    if cfg!(target_os = "windows") {
+        return ShortcutBinding::unassigned();
+    }
+    ShortcutBinding {
+        primary: if cfg!(target_os = "macos") { "LeftCommand" } else { "LeftAlt" }.into(),
         modifiers: Vec::new(),
     }
 }
@@ -2086,6 +2145,8 @@ impl Default for UserPreferences {
             qa_save_history: false,
             custom_combo_hotkey: None,
             translation_hotkey: default_translation_hotkey(),
+            skip_auto_style_hotkey: default_skip_auto_style_hotkey(),
+            skip_auto_style_picker_enabled: false,
             switch_style_hotkey: default_switch_style_hotkey(),
             open_app_hotkey: default_open_app_hotkey(),
             style_pack_hotkeys: Vec::new(),
@@ -2922,6 +2983,12 @@ pub struct CapsulePayload {
     /// user immediately knows this output goes through the translation
     /// pipeline. See issue #4.
     pub translation: bool,
+    #[serde(default)]
+    pub skip_auto_style: bool,
+    #[serde(default)]
+    pub style_pack_id: Option<String>,
+    #[serde(default)]
+    pub style_pack_name: Option<String>,
     /// Whether this is a Less Computer (voice agent controlling the
     /// computer) session. The frontend switches the processing label from
     /// "thinking" to "using" — the agent is operating the computer, not
@@ -3169,10 +3236,14 @@ mod tests {
         value["qaHotkey"] = serde_json::json!({"primary":";", "modifiers":["cmd","shift"]});
         let migrated: UserPreferences = serde_json::from_value(value).unwrap();
         assert_eq!(migrated.qa_companion_key, "Space");
-        if !cfg!(target_os = "linux") { assert!(migrated.qa_hotkey.is_none()); }
+        if !cfg!(target_os = "linux") {
+            assert!(migrated.qa_hotkey.is_none());
+        }
         for key in ["F9", ""] {
-            let mut prefs = migrated.clone(); prefs.qa_companion_key = key.into();
-            let restored: UserPreferences = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+            let mut prefs = migrated.clone();
+            prefs.qa_companion_key = key.into();
+            let restored: UserPreferences =
+                serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
             assert_eq!(restored.qa_companion_key, key);
         }
     }
@@ -3554,9 +3625,13 @@ mod tests {
     fn capsule_style_pref_defaults_to_openless_and_migrates_typeless() {
         let prefs: UserPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(prefs.capsule_style, CapsuleStyle::Classic);
-        let legacy: UserPreferences = serde_json::from_str(r#"{"capsuleStyle":"typeless"}"#).unwrap();
+        let legacy: UserPreferences =
+            serde_json::from_str(r#"{"capsuleStyle":"typeless"}"#).unwrap();
         assert_eq!(legacy.capsule_style, CapsuleStyle::Classic);
-        assert_eq!(serde_json::to_value(legacy).unwrap()["capsuleStyle"], "classic");
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap()["capsuleStyle"],
+            "classic"
+        );
 
         for (style, wire_name) in [
             (CapsuleStyle::Siri, "siri"),

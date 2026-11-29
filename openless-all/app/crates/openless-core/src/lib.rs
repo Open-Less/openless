@@ -10,6 +10,10 @@ pub mod app_style_routing;
 pub mod android_types;
 pub mod api;
 pub mod main_dictation_trace;
+#[cfg(feature = "ask-attachments")]
+pub mod ask_attachment;
+pub mod ask_context;
+pub mod ask_search;
 pub mod asr;
 pub mod audio;
 pub mod audio_dsp;
@@ -23,6 +27,7 @@ pub mod cloud_sync_e2ee;
 pub mod cloud_sync_e2ee_documents;
 mod cloud_sync_e2ee_protocol;
 pub mod cloud_sync_e2ee_store;
+mod long_recording;
 mod cloud_sync_transaction;
 mod cloud_sync_types;
 mod cloud_sync_validation;
@@ -74,6 +79,8 @@ mod provider_service;
 pub mod provider_transport;
 pub mod providers;
 mod qa_service;
+pub mod assistant_api;
+pub mod assistant;
 mod remote_input_service;
 mod selection_service;
 pub mod selection_voice_intent;
@@ -86,6 +93,8 @@ pub mod streaming_insert;
 mod style_pack_archive;
 pub mod style_pack_store;
 pub mod style_packs;
+#[cfg(test)]
+mod intent_style_tests;
 pub mod testing;
 pub mod types;
 pub mod usage_ledger;
@@ -102,8 +111,8 @@ mod shortcut_types;
 /// Version of the public host-facing DTO/event/lifecycle contract.
 ///
 /// This is independent from the application release version.  Increment the
-/// major component for a breaking host contract change and document the
-/// migration in `docs/development/linux.md`.
+/// major component for a breaking host contract change and update
+/// `openless-all/app/contract/backend-2.0.json`.
 pub const BACKEND_CONTRACT_VERSION: &str = "2.0.0";
 
 pub use cloud_sync::{
@@ -233,7 +242,7 @@ pub mod contract {
 pub use activity::{ActivityDay, ActivityStore, DayStats};
 pub use api::{
     AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome,
-    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationTranslationTarget,
+    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationTranslationTarget, DictationStyleTarget,
     LessComputerHotkeyAction, LessComputerVoiceFinish, LessComputerVoiceOptions,
     LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult, QaVoiceCaptureSession,
     StartupSnapshot, VoiceTranscriptionSession,
@@ -268,7 +277,7 @@ pub use credentials::{
 pub use dictation_context::{
     build_asr_prompt, eligible_polish_context_turns, DictationAudioSource, DictationContext,
     DictationInsertionContext, DictationOutputTarget, DictationPolishContext,
-    DictationStartOptions, DictationStopOptions, PolishHistoryTurn, ProviderInvocation,
+    DictationStartOptions, DictationStopOptions, DictationStyleSelection, PolishHistoryTurn, ProviderInvocation,
     RecordingPlan, ASR_PROMPT_CHAR_BUDGET,
 };
 pub use dictation_engine::{PipelineDictationEngine, PolishFailurePolicy};
@@ -348,6 +357,7 @@ pub use providers::{
     OpenAiTranscriptionConfig,
 };
 pub use qa_service::QaService;
+pub use qa_service::standalone as ask;
 pub use remote_input_service::{
     constant_time_eq, finish_remote_input_connection, validate_pairing_pin, RemoteFrameCodec,
     RemoteInputService, RemoteStreamSequence, REMOTE_INPUT_MAX_PCM_FRAME_BYTES,

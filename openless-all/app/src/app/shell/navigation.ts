@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { ASK_ANYTHING_AVAILABLE } from '../../lib/appVersion';
 import { getShortcutPlatform } from '../../runtime/environment';
 
 export type AppTab =
@@ -11,7 +10,6 @@ export type AppTab =
   | 'appStyles'
   | 'marketplace'
   | 'translation'
-  | 'selectionAsk'
   | 'quickNote'
   | 'corrections'
   | 'localAsr';
@@ -21,7 +19,7 @@ export function isTabAvailable(tab: AppTab): boolean {
     const platform = getShortcutPlatform();
     return platform.isMac || platform.isWindows;
   }
-  return tab !== 'selectionAsk' || ASK_ANYTHING_AVAILABLE;
+  return true;
 }
 
 export interface AppState {
@@ -61,7 +59,6 @@ interface NavItem {
 export const MORE_TABS: NavItem[] = [
   { id: 'vocab', icon: 'vocab' },
   { id: 'translation', icon: 'translate' },
-  { id: 'selectionAsk', icon: 'selectionAsk' },
   { id: 'quickNote', icon: 'history' },
   { id: 'corrections', icon: 'filter' },
 ];
@@ -96,7 +93,6 @@ export const NAV_TREE: NavNode[] = [
     icon: 'selectionAsk',
     children: [
       { id: 'corrections' },
-      { id: 'selectionAsk' },
       { id: 'translation' },
       { id: 'quickNote' },
     ],

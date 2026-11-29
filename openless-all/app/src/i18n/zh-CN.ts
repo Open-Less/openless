@@ -5,6 +5,7 @@ import { siwcZhCN as siwc } from './siwc';
 
 import { uiRefinementZhCN as uiRefinement } from './uiRefinement';
 import { experimentalAsrZhCN as experimentalAsr } from './experimentalAsr';
+import { askEntrySettingsZhCN as askEntrySettings } from './askEntrySettings';
 
 export const zhCN = {
   shiftTranslation: {
@@ -19,6 +20,7 @@ export const zhCN = {
   desktopGuide,
   siwc,
   experimentalAsr,
+  askEntrySettings,
   uiRefinement,
   voiceEdit: {
     title: '语音编辑会话',
@@ -327,6 +329,9 @@ export const zhCN = {
     inserted: '已插入 {{count}}',
     translateTo: '翻译为',
     translationChangeFailed: '语言切换失败，请重新选择。',
+    styleChoose: '选择输出风格',
+    styleChangeFailed: '风格切换失败，请重新选择。',
+    styleStatus: '输出风格',
     translating: '正在翻译',
     selectionPolish: {
       polishing: '正在润色…',
@@ -767,9 +772,26 @@ export const zhCN = {
     retranscribe: '重新转录',
     retranscribing: '转录中…',
     retranscribeFailed: '重新转录失败：{{err}}',
+    retranscribeErrors: {
+      NoSpeech: '识别服务未返回文字；原录音已保留',
+      Missing: '原录音文件不存在',
+      InvalidAudio: '录音为空或格式损坏',
+      Permission: '无法读取录音，请检查文件权限',
+      Active: '请先停止这段录音',
+      Busy: '语音服务正忙，请稍后重试',
+      Unsupported: '当前渠道不支持重新转录',
+      Configuration: '请检查当前识别渠道设置',
+      Storage: '无法读取或保存录音记录',
+      Provider: '识别服务请求失败，请检查渠道或网络后重试',
+      InvalidId: '这条记录的录音标识无效',
+    },
     showRaw: '查看原文',
     hideRaw: '隐藏原文',
     rawLabel: '原文',
+    copyOriginal: '复制原文',
+    selectOriginals: '选择原文',
+    selectAllOriginals: '全选原文',
+    copyOriginals: '复制所选原文',
     rawEmpty: '（空）',
     selectHint: '左侧选一条查看详情。',
     recorded: '录音 {{duration}}',
@@ -1117,6 +1139,14 @@ export const zhCN = {
     },
   },
   askAnything: {
+    shortcutBehavior: {
+      title: '提问快捷键行为',
+      desc: '使用当前录音快捷键加提问附加键。单独按录音快捷键仍会在光标处听写。',
+      record: '打开并立即录音',
+      open: '仅打开，再按一次录音',
+      draft: '打开并聚焦文字框',
+      failed: '无法保存提问快捷键行为。',
+    },
     dictation: '口述',
     translation: '翻译',
     question: '随便问',
@@ -1129,6 +1159,11 @@ export const zhCN = {
     selectionHint: '选中文字会作为本次问题的上下文；没有选区也可以提问。关闭对话窗口后开始新会话。',
   },
   selectionAsk: {
+    desktopContext: {
+      title: '向「随便问」提供应用名称',
+      description: '唤起「随便问」时，记录前台和已打开应用的名称，并在发送问题时提供给模型。不读取窗口内容。',
+      saveFailed: '无法更新「随便问」的桌面上下文权限。',
+    },
     title: '随便问',
     desc: '选中文字后语音提问，支持多轮追问。',
     shortcutSettings: '快捷键设置',
@@ -1150,7 +1185,7 @@ export const zhCN = {
     },
     history: {
       title: '保存历史',
-      desc: '开启后在本地保存问答记录，默认关闭。',
+      desc: '开启后在此设备上保存「随便问」的历史记录，默认关闭。',
     },
     howto: {
       title: '使用方法',
@@ -1926,6 +1961,9 @@ export const zhCN = {
       cancel: '取消本次录音',
       confirm: '胶囊确认插入',
       switchStyle: '切换到上一个风格',
+      skipAutoStyle: '跳过自动风格',
+      skipAutoStylePicker: '按下时选择输出风格',
+      skipAutoStyleComboRequired: '请使用组合键。',
       openApp: '打开 OpenLess',
       stylePackTitle: '风格直达快捷键',
       stylePackDesc: '为常用风格包各配一个快捷键，按下直接切换；停用中的包会自动启用。',

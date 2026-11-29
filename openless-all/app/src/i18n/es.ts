@@ -4,6 +4,7 @@ import type { zhCN } from './zh-CN';
 
 import { uiRefinementEn as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
+import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
 
 export const es: typeof zhCN = {
   shiftTranslation: {
@@ -18,6 +19,7 @@ export const es: typeof zhCN = {
   desktopGuide,
   siwc,
   experimentalAsr,
+  askEntrySettings,
   uiRefinement,
   voiceEdit: {
     title: 'Sesión de edición por voz',
@@ -356,6 +358,9 @@ export const es: typeof zhCN = {
     inserted: '{{count}} insertados',
     translateTo: 'Traducir al',
     translationChangeFailed: 'No se pudo cambiar el idioma. Vuelve a seleccionarlo.',
+    styleChoose: 'Elegir estilo de salida',
+    styleChangeFailed: 'No se pudo cambiar el estilo. Vuelve a seleccionarlo.',
+    styleStatus: 'Estilo de salida',
     translating: 'Traduciendo',
     selectionPolish: {
       polishing: 'Mejorando…',
@@ -817,9 +822,26 @@ export const es: typeof zhCN = {
     retranscribe: 'Volver a transcribir',
     retranscribing: 'Transcribiendo…',
     retranscribeFailed: 'No se pudo volver a transcribir: {{err}}',
+    retranscribeErrors: {
+      NoSpeech: 'El servicio no devolvió texto; se conserva la grabación original',
+      Missing: 'Falta la grabación original',
+      InvalidAudio: 'La grabación está vacía o dañada',
+      Permission: 'No se puede leer la grabación; revisa los permisos',
+      Active: 'Detén primero esta grabación',
+      Busy: 'El servicio está ocupado; inténtalo más tarde',
+      Unsupported: 'El canal actual no permite volver a transcribir',
+      Configuration: 'Revisa la configuración del canal de reconocimiento',
+      Storage: 'No se puede leer o guardar la grabación o el historial',
+      Provider: 'Error de reconocimiento; revisa el canal o la red',
+      InvalidId: 'El identificador de grabación no es válido',
+    },
     showRaw: 'Mostrar transcripción original',
     hideRaw: 'Ocultar transcripción original',
     rawLabel: 'Original',
+    copyOriginal: 'Copiar original',
+    selectOriginals: 'Seleccionar originales',
+    selectAllOriginals: 'Seleccionar todos los originales',
+    copyOriginals: 'Copiar originales seleccionados',
     rawEmpty: '(vacío)',
     selectHint: 'Selecciona un registro de la izquierda para ver sus detalles.',
     recorded: 'Grabación: {{duration}}',
@@ -1183,6 +1205,14 @@ export const es: typeof zhCN = {
     },
   },
   askAnything: {
+    shortcutBehavior: {
+      title: 'Comportamiento del atajo de preguntas',
+      desc: 'Usa el atajo de grabación junto con la tecla auxiliar. El atajo de grabación solo sigue dictando en el cursor.',
+      record: 'Abrir y grabar inmediatamente',
+      open: 'Abrir y pulsar de nuevo para grabar',
+      draft: 'Abrir y enfocar el campo de texto',
+      failed: 'No se pudo guardar el comportamiento del atajo.',
+    },
     dictation: 'Dictar',
     translation: 'Traducir',
     question: 'Pregunta lo que quieras',
@@ -1197,6 +1227,11 @@ export const es: typeof zhCN = {
       'El texto seleccionado sirve de contexto. La selección es opcional. Cada combinación inicia una pregunta nueva.',
   },
   selectionAsk: {
+    desktopContext: {
+      title: 'Compartir los nombres de las aplicaciones con Ask',
+      description: 'Al abrir Ask, registra los nombres de la aplicación activa y de las abiertas para enviarlos al modelo junto con la pregunta. No se lee el contenido de las ventanas.',
+      saveFailed: 'No se pudo actualizar el permiso para compartir el contexto del escritorio.',
+    },
     title: 'Pregunta lo que quieras',
     desc: 'Selecciona texto y pregunta por voz, con preguntas de seguimiento.',
     shortcutSettings: 'Ajustes de atajos',
@@ -2070,6 +2105,9 @@ export const es: typeof zhCN = {
       cancel: 'Cancelar la grabación actual',
       confirm: 'Confirmar inserción de la cápsula',
       switchStyle: 'Cambiar al estilo anterior',
+      skipAutoStyle: 'Omitir estilo automático',
+      skipAutoStylePicker: 'Elegir estilo al pulsar',
+      skipAutoStyleComboRequired: 'Usa una combinación de teclas.',
       openApp: 'Abrir OpenLess',
       stylePackTitle: 'Atajos de estilos',
       stylePackDesc:

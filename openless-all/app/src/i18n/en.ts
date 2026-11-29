@@ -7,6 +7,7 @@ import type { zhCN } from './zh-CN';
 // Type-level guarantee that en mirrors the zh-CN shape.
 import { uiRefinementEn as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
+import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
 
 export const en: typeof zhCN = {
   shiftTranslation: {
@@ -21,6 +22,7 @@ export const en: typeof zhCN = {
   desktopGuide,
   siwc,
   experimentalAsr,
+  askEntrySettings,
   uiRefinement,
   voiceEdit: {
     title: 'Voice editing session',
@@ -356,6 +358,9 @@ export const en: typeof zhCN = {
     inserted: 'Inserted {{count}}',
     translateTo: 'Translate to',
     translationChangeFailed: 'Could not change language. Please select it again.',
+    styleChoose: 'Choose output style',
+    styleChangeFailed: 'Could not change style. Please select it again.',
+    styleStatus: 'Output style',
     translating: 'Translating',
     selectionPolish: {
       polishing: 'Polishing…',
@@ -808,9 +813,26 @@ export const en: typeof zhCN = {
     retranscribe: 'Retranscribe',
     retranscribing: 'Transcribing…',
     retranscribeFailed: 'Retranscribe failed: {{err}}',
+    retranscribeErrors: {
+      NoSpeech: 'The recognition service returned no text; the original recording is preserved',
+      Missing: 'The original recording file is missing',
+      InvalidAudio: 'The recording is empty or has an invalid audio format',
+      Permission: 'Cannot read the recording; check file permissions',
+      Active: 'Stop this recording first',
+      Busy: 'The speech service is busy; try again later',
+      Unsupported: 'The current channel does not support retranscription',
+      Configuration: 'Check the current recognition channel settings',
+      Storage: 'Cannot read or save the recording record',
+      Provider: 'The recognition request failed; check the channel or network and retry',
+      InvalidId: 'This recording has an invalid identifier',
+    },
     showRaw: 'Show raw transcript',
     hideRaw: 'Hide raw transcript',
     rawLabel: 'Raw',
+    copyOriginal: 'Copy original',
+    selectOriginals: 'Select originals',
+    selectAllOriginals: 'Select all originals',
+    copyOriginals: 'Copy selected originals',
     rawEmpty: '(empty)',
     selectHint: 'Select an entry on the left to see details.',
     recorded: 'Recorded {{duration}}',
@@ -1168,6 +1190,14 @@ export const en: typeof zhCN = {
     },
   },
   askAnything: {
+    shortcutBehavior: {
+      title: 'When the Ask shortcut is pressed',
+      desc: 'Uses your recording shortcut plus the Ask companion key. The recording shortcut alone still dictates at the cursor.',
+      record: 'Open and record immediately',
+      open: 'Open first; press again to record',
+      draft: 'Open and focus the text box',
+      failed: 'Could not save the Ask shortcut behavior.',
+    },
     dictation: 'Dictate',
     translation: 'Translate',
     question: 'Ask anything',
@@ -1182,6 +1212,11 @@ export const en: typeof zhCN = {
       'Selected text becomes context. A selection is optional. Each shortcut starts a fresh question.',
   },
   selectionAsk: {
+    desktopContext: {
+      title: 'Share desktop app names with Ask',
+      description: 'When you open Ask, include the focused app and the names of open apps in the answer request. Window contents are not included.',
+      saveFailed: 'Could not update Ask’s desktop context permission.',
+    },
     title: 'Ask anything',
     desc: 'Select text and ask questions by voice, with multi-turn follow-ups.',
     shortcutSettings: 'Shortcut settings',
@@ -1203,7 +1238,7 @@ export const en: typeof zhCN = {
     },
     history: {
       title: 'Save history',
-      desc: 'Save Q&A records locally when enabled. Off by default.',
+      desc: 'Save Ask Anything history on this device. Off by default.',
     },
     howto: {
       title: 'How to use',
@@ -2038,6 +2073,9 @@ export const en: typeof zhCN = {
       cancel: 'Cancel current recording',
       confirm: 'Confirm capsule insertion',
       switchStyle: 'Switch to previous style',
+      skipAutoStyle: 'Skip auto style',
+      skipAutoStylePicker: 'Choose output style on press',
+      skipAutoStyleComboRequired: 'Use a key combination.',
       openApp: 'Open OpenLess',
       stylePackTitle: 'Style shortcuts',
       stylePackDesc:
