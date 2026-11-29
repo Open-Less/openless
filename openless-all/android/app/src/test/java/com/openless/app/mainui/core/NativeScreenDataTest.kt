@@ -38,6 +38,10 @@ class NativeScreenDataTest {
         assertEquals("", NativeScreenData.preview(original, 0))
         assertThrows(IllegalArgumentException::class.java) { NativeScreenData.preview(original, -1) }
     }
+    @Test fun credentialsStatusDecodesOnlySafeConfiguredState() {
+        val status=NativeScreenData.credentials(JSONObject().put("activeAsrProvider","cloud").put("activeLlmProvider","llm").put("pipelineMode","traditional").put("asrConfigured",true).put("llmConfigured",false).put("omniConfigured",false))
+        assertEquals("cloud",status.activeAsrProvider);assertTrue(status.asrConfigured);assertFalse(status.llmConfigured)
+    }
     @Test fun preferencesAndMutationsFollowTheRealWireShape() {
         val prefs = JSONObject().put("themeMode", "dark").put("historyRetentionDays", 30).put("recordAudioForDebug", false)
         assertEquals("dark", NativeScreenData.settings(prefs).theme)

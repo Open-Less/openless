@@ -16,6 +16,7 @@ enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE }
 data class NativeChannelCommand(val command:String,val args:JSONObject)
 data class NativeSettings(val theme: String, val retentionDays: Int, val debugAudio: Boolean)
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
+data class NativeCredentialsStatus(val activeAsrProvider:String,val activeLlmProvider:String,val pipelineMode:String,val asrConfigured:Boolean,val llmConfigured:Boolean,val omniConfigured:Boolean)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
 
 object NativeScreenData {
@@ -91,6 +92,10 @@ object NativeScreenData {
     fun settings(value: Any): NativeSettings {
         val o = value as? JSONObject ?: error("Invalid preferences")
         return NativeSettings(o.getString("themeMode"), o.getInt("historyRetentionDays"), o.getBoolean("recordAudioForDebug"))
+    }
+    fun credentials(value: Any): NativeCredentialsStatus {
+        val o=value as? JSONObject ?: error("Invalid credentials status")
+        return NativeCredentialsStatus(o.getString("activeAsrProvider"),o.getString("activeLlmProvider"),o.getString("pipelineMode"),o.getBoolean("asrConfigured"),o.getBoolean("llmConfigured"),o.getBoolean("omniConfigured"))
     }
     fun settingsSnapshot(value:Any):NativeSettingsSnapshot {
         val o=value as? JSONObject?:error("Invalid settings snapshot")
