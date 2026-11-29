@@ -10,8 +10,7 @@
   --ol-primary-solid-ink: var(--ol-on-accent);
   --ol-danger-solid-bg: var(--ol-err);
   --ol-danger-solid-ink: #ffffff;
-  --ol-control-radius: var(--ol-radius);
-  --ol-button-radius: 12px;
+  --ol-control-radius: var(--ol-button-radius);
   --ol-bubble-radius: var(--ol-radius);
   --ol-input-ink: var(--ol-ink);
   --ol-field-bg: var(--ol-select-trigger-bg);
@@ -75,21 +74,25 @@
     0 40px 60px -20px rgba(15, 17, 22, 0.15), 0 24px 30px -12px rgba(15, 17, 22, 0.08),
     0 0 0 0.5px rgba(0, 0, 0, 0.03);
 
-  /* One radius for every rounded interface surface and control. */
+  /* Surface radii and the insets used to derive their inner corners. */
   --ol-radius: 16px;
-  /* Text/action buttons use this; cards, inputs, dialogs and toasts stay at --ol-radius. */
-  --ol-button-radius: 12px;
+  --ol-inset-unit: 4px;
+  --ol-radius-min: var(--ol-inset-unit);
+  --ol-button-radius: calc(var(--ol-radius) - var(--ol-inset-unit));
+  --ol-dialog-radius: 32px;
+  --ol-dialog-inset: 24px;
+  --ol-card-inset: 16px;
   --ol-shell-radius: var(--ol-radius);
   --ol-surface-radius: var(--ol-radius);
   --ol-panel-radius: var(--ol-radius);
-  --ol-card-radius: var(--ol-radius);
-  --ol-pill-radius: var(--ol-radius);
+  --ol-card-radius: 28px;
+  --ol-pill-radius: 999px;
   --ol-r-sm: var(--ol-radius);
   --ol-r-md: var(--ol-radius);
   --ol-r-lg: var(--ol-radius);
   --ol-r-xl: var(--ol-radius);
   --ol-r-2xl: var(--ol-radius);
-  --ol-r-pill: var(--ol-radius);
+  --ol-r-pill: var(--ol-pill-radius);
 
   /* Typography: compensate bright-on-dark irradiation without changing the type scale.
      Intermediate weights are continuous on variable fonts; static faces use their nearest weight. */

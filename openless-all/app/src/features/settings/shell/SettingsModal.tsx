@@ -301,7 +301,7 @@ export function SettingsModal({
                           className="ol-settings-rail-btn"
                           style={{
                             ...railButtonStyle,
-                            padding: mobile ? '8px 10px' : '10px',
+                            padding: mobile ? '8px 12px' : '12px',
                           }}
                         >
                           {!mobile && <Icon name={item.icon} size={16} />}
@@ -388,7 +388,7 @@ export function SettingsModal({
                             )}
                             <div
                               style={{
-                                padding: mobile ? '18px 16px 12px' : '8px 28px 12px',
+                                padding: mobile ? '16px 16px 12px' : '8px 28px 12px',
                                 flexShrink: 0,
                               }}
                             >

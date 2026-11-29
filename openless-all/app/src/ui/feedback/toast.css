@@ -65,15 +65,15 @@
   pointer-events: auto;
 }
 .ol-toast-panel {
+  --ol-toast-inset: 12px;
+  --ol-toast-radius: 24px;
+  --ol-toast-inner-radius: max(var(--ol-radius-min), calc(var(--ol-toast-radius) - var(--ol-toast-inset)));
   position: relative;
   box-sizing: border-box;
   background: var(--ol-toast-bg);
-}
-.ol-toast-outline {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  stroke: var(--ol-toast-line);
+  padding: var(--ol-toast-inset);
+  border-radius: var(--ol-toast-radius);
+  box-shadow: inset 0 0 0 1px var(--ol-toast-line);
 }
 .ol-toast-row {
   display: flex;
@@ -82,6 +82,9 @@
   min-height: 36px;
 }
 .ol-notification-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--ol-toast-inner-radius);
   position: relative;
   flex: none;
   color: white;
@@ -224,11 +227,11 @@
   }
 }
 .ol-notification-card .ol-notification-action {
-  --ol-corner-radius: 11px;
   flex: 0 1 auto;
   min-height: 36px;
   max-width: 44%;
-  padding: 5px 14px;
+  padding: 4px 16px;
+  border-radius: var(--ol-toast-inner-radius);
   background: var(--ol-toast-action-bg);
   color: var(--ol-ink);
   font-size: 13px;
@@ -260,6 +263,7 @@
   place-items: center;
   padding: 0;
   border-radius: 50% !important;
+  corner-shape: round;
   background: var(--ol-toast-bg);
   color: var(--ol-toast-muted);
   box-shadow: 0 0 0 1px var(--ol-toast-line);

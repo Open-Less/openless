@@ -145,7 +145,7 @@ const RecentRow = memo(function RecentRow({
     <div
       data-overview-record={session.id}
       style={{
-        padding: '12px 18px',
+        padding: '12px 16px',
         borderBottom: '0.5px solid var(--ol-line-soft)',
         display: 'flex',
         gap: 12,
@@ -199,7 +199,7 @@ const RecentRow = memo(function RecentRow({
           variant="ghost"
           icon={copied ? 'check' : 'copy'}
           onClick={() => void onCopy()}
-          style={{ padding: '3px 8px' }}
+          style={{ padding: '4px 8px' }}
         >
           {copied ? t('common.copied') : t('common.copy')}
         </Button>

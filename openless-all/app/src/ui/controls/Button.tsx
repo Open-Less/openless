@@ -54,8 +54,8 @@ export function Button({
   };
   const v = variants[variant];
   const sizes: Record<ButtonSize, { padding: string; fontSize: number }> = {
-    sm: { padding: '5px 10px', fontSize: 13 },
-    md: { padding: '7px 14px', fontSize: 13.5 },
+    sm: { padding: '4px 12px', fontSize: 13 },
+    md: { padding: '8px 16px', fontSize: 13.5 },
   };
   // When the primary button is disabled, switch to light gray — translucent dark would still look clickable.
   const muted = disabled && (variant === 'primary' || variant === 'blue');
@@ -71,11 +71,11 @@ export function Button({
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        gap: 6,
+        gap: 4,
         background: muted ? 'var(--ol-control-muted)' : v.bg,
         color: muted ? 'var(--ol-ink-3)' : v.color,
         border: 0,
-        borderRadius: 'var(--ol-button-radius)',
+        borderRadius: 'var(--ol-inset-control-radius, var(--ol-button-radius))',
         boxShadow: muted ? 'none' : v.sh,
         fontFamily: 'inherit',
         fontWeight: 'var(--ol-font-weight-medium)',

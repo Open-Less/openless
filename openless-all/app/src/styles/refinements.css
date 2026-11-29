@@ -17,7 +17,6 @@ time,
 [data-numeric],
 .ol-shortcuts-count {
   font-family: var(--ol-font-numeric);
-  font-variant-numeric: tabular-nums;
 }
 .ol-chat-markdown,
 .ol-reading-text {
@@ -120,6 +119,7 @@ button:disabled {
   padding-top: 12px;
 }
 .ol-settings-sections > .ol-card {
+  --ol-inset-control-radius: var(--ol-control-radius);
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none !important;

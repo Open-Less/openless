@@ -3,18 +3,9 @@
  * Copyright (c) 2026 Swami Malode. See public/licenses/rare-ui-LICENSE.txt.
  * https://www.rareui.com/components/toast
  */
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { getSvgPath } from 'figma-squircle';
 import type { ToastVariant } from '../../api/interaction';
-
-const PADDING = 10;
-const TILE = 36;
-const TILE_RADIUS = 11;
-const CARD_RADIUS = TILE_RADIUS + PADDING;
-const squircle = (width: number, height: number, cornerRadius: number) =>
-  getSvgPath({ width, height, cornerRadius, cornerSmoothing: 1 });
-const TILE_CLIP = `path('${squircle(TILE, TILE, TILE_RADIUS)}')`;
 
 const POP = { type: 'spring', stiffness: 520, damping: 30 } as const;
 // critically damped, so the tile eases in without the glyph's bounce
@@ -115,7 +106,6 @@ export function ToastIcon({ type }: { type: Exclude<ToastVariant, 'default'> }) 
       initial={reduced || stable ? false : { scale: 0.85, opacity: 0 }}
       animate={{ scale: bump ? [1, 1.08, 1] : 1, opacity: 1 }}
       transition={reduced ? INSTANT : bump ? { scale: BUMP } : { ...SETTLE }}
-      style={{ width: TILE, height: TILE, clipPath: TILE_CLIP }}
       className="ol-notification-icon"
       data-tone={type}
     >
@@ -140,42 +130,5 @@ export function ToastIcon({ type }: { type: Exclude<ToastVariant, 'default'> }) 
 }
 
 export function ToastPanel({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [{ width, height }, setSize] = useState({ width: 0, height: 0 });
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    const measure = () => {
-      // Local box dimensions remain valid inside a scaled viewport or an entering toast.
-      const { offsetWidth, offsetHeight } = element;
-      setSize((size) =>
-        size.width === offsetWidth && size.height === offsetHeight
-          ? size
-          : { width: offsetWidth, height: offsetHeight },
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  const outline = width > 0 && height > 0 ? squircle(width, height, CARD_RADIUS) : null;
-  return (
-    <div
-      className="ol-toast-panel"
-      ref={ref}
-      style={{
-        padding: PADDING,
-        borderRadius: CARD_RADIUS,
-        clipPath: outline ? `path('${outline}')` : undefined,
-      }}
-    >
-      {outline && (
-        <svg aria-hidden="true" width={width} height={height} className="ol-toast-outline">
-          <path d={outline} fill="none" strokeWidth={2} />
-        </svg>
-      )}
-      {children}
-    </div>
-  );
+  return <div className="ol-toast-panel">{children}</div>;
 }

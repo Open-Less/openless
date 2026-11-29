@@ -62,10 +62,9 @@
 
 .ol-confirm-dialog-actions button {
   max-width: 100%;
-  padding: 7px 14px;
+  padding: 8px 16px;
   min-height: 34px;
-  border-radius: var(--ol-button-radius);
-  --ol-corner-radius: var(--ol-button-radius);
+  border-radius: var(--ol-inset-control-radius, var(--ol-button-radius));
   font-size: 13.5px;
   font-weight: var(--ol-font-weight-medium);
   line-height: 1.5;

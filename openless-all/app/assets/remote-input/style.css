@@ -43,14 +43,16 @@
     0 0 0 0.5px rgba(0, 0, 0, 0.06);
 
   /* 圆角 */
+  --inset: 4px;
+  --card-inset: 20px;
   --control-radius: 8px;
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 14px;
-  --r-xl: 18px;
+  --r-sm: var(--inset);
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
   --bubble-radius: var(--r-lg);
   --modal-radius: var(--r-xl);
-  --r-2xl: 22px;
+  --r-2xl: 32px;
   --r-pill: 999px;
 
   /* 字体 */
@@ -58,6 +60,31 @@
     system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', Roboto, Helvetica, Arial, sans-serif;
 
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@supports (corner-shape: superellipse(1.25)) {
+  :where(*) {
+    corner-shape: superellipse(1.25);
+  }
+}
+
+:where(h1, h2, h3) {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+:where(p, li) {
+  text-wrap: pretty;
+}
+:where(button, .help-link) {
+  white-space: nowrap;
+}
+:where(html:lang(zh)) {
+  text-autospace: normal;
+  text-spacing-trim: trim-start;
+}
+:where(input, textarea, code, pre) {
+  text-autospace: no-autospace;
+  text-spacing-trim: initial;
 }
 
 [data-ol-theme='dark'] {
@@ -171,10 +198,11 @@ body {
 
 /* ===== 卡片 ===== */
 .card {
+  --card-inner-radius: max(var(--inset), calc(var(--r-2xl) - var(--card-inset)));
   background: var(--surface);
   border: 0.5px solid var(--line);
   border-radius: var(--r-2xl);
-  padding: 22px 20px;
+  padding: var(--card-inset);
   box-shadow: var(--shadow-lg);
 }
 .card-center {
@@ -198,7 +226,7 @@ body {
   color: var(--ink);
   background: var(--surface-2);
   border: 1.5px solid var(--line-strong);
-  border-radius: var(--r-lg);
+  border-radius: var(--card-inner-radius, var(--r-md));
   outline: none;
   font-variant-numeric: tabular-nums;
   transition:
@@ -226,7 +254,7 @@ body {
   font-weight: 600;
   color: var(--on-accent);
   border: none;
-  border-radius: var(--r-lg);
+  border-radius: var(--card-inner-radius, var(--r-md));
   cursor: pointer;
   transition:
     transform 0.08s ease,
@@ -259,7 +287,7 @@ body {
 /* ===== 连接帮助(配对屏) ===== */
 .help {
   margin-top: 18px;
-  padding: 16px 16px 18px;
+  padding: 16px;
   border-radius: var(--r-xl);
   background: var(--surface-2);
   border: 0.5px solid var(--line);
@@ -592,7 +620,7 @@ body {
   color: var(--ink);
   text-align: left;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   /* 结果文字允许选中复制(其余 UI 默认禁选) */
   user-select: text;
   -webkit-user-select: text;

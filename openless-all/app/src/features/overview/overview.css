@@ -45,11 +45,6 @@
   color: var(--ol-ink-3);
 }
 
-/* The dashboard radius must not clip card controls or focus rings. */
-.ol-overview-dashboard .ol-card {
-  border-radius: 28px !important;
-  clip-path: none !important;
-}
 .ol-overview-heatmap {
   width: 100%;
   min-width: 0;
@@ -234,7 +229,7 @@ html[data-ol-main-content-covered]
   }
   .ol-overview-period {
     grid-column: span 7;
-    padding: 8px !important;
+    --ol-card-padding: 8px !important;
   }
   .ol-overview-recent-card {
     grid-column: span 5;
@@ -244,7 +239,7 @@ html[data-ol-main-content-covered]
     margin-bottom: 4px;
   }
   .ol-overview-period .ol-segmented-option {
-    padding: 2px 5px;
+    padding: 4px 8px;
     font-size: 11px;
   }
   .ol-overview-period-summary {

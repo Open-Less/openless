@@ -6,9 +6,9 @@
   height: 32px;
   min-width: min(160px, 100%);
   max-width: 100%;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0.5px solid transparent;
-  border-radius: var(--ol-control-radius);
+  border-radius: var(--ol-corner-radius, var(--ol-control-radius));
   background: var(--ol-select-trigger-bg);
   color: var(--ol-ink);
   font: 12.5px var(--ol-font-sans);
@@ -45,7 +45,7 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   max-width: calc(var(--available-width, 100vw) / var(--ol-interface-scale, 1));
   max-height: calc(var(--available-height, 100vh) / var(--ol-interface-scale, 1));
   overflow: hidden;
-  padding: 4px;
+  padding: var(--ol-inset-unit);
   border: 0;
   border-radius: var(--ol-r-md);
   background: var(--ol-select-popover-bg);
@@ -100,7 +100,7 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   grid-template-columns: minmax(0, 1fr) auto 12px;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border-radius: var(--ol-r-sm);
   font-weight: var(--ol-font-weight-medium);
   outline: none;
