@@ -555,7 +555,12 @@ class NativeMainScreen(
         if(shizukuStatus!=null){
             val state=shizukuStatus.optString("state").ifBlank{ "unknown" }
             val operational=shizukuStatus.optJSONObject("accessibility")?.optBoolean("operational",false)==true
-            card(t("Shizuku 状态", "Shizuku status"), listOf(state,if(operational)t("插入诊断可用","Insertion diagnostics available") else t("未就绪","Not ready")).joinToString(" · "))
+            card(t("Shizuku 状态", "Shizuku status"), listOf(state,if(operational)t("插入诊断可用","Insertion diagnostics available") else t("未就绪","Not ready")).joinToString(" · ")) {
+                val labels=arrayOf(t("请求 Shizuku 权限","Request Shizuku permission"),t("打开 Shizuku 管理器","Open Shizuku manager"))
+                showDialog(AlertDialog.Builder(activity).setTitle(t("Shizuku 操作","Shizuku actions")).setItems(labels){_,which ->
+                    if(which==0) OpenLessShizukuBridge.requestPermission(activity) else OpenLessShizukuBridge.openShizukuApp(activity)
+                }.setNegativeButton(t("取消","Cancel"),null).create())
+            }
         }
         val overlayState=listOf(if(NativeRuntime.canRunOverlay())t("宿主已允许","Host allowed") else t("宿主未允许","Host not allowed"),if(overlayGranted)t("权限已允许","Permission allowed") else t("权限未允许","Permission not allowed"),if(OpenLessOverlayService.instance!=null)t("服务运行中","Service running") else t("服务未运行","Service stopped")).joinToString(" · ")
         card(t("悬浮窗运行状态", "Overlay runtime status"), overlayState){overlayActions()}
