@@ -13,6 +13,7 @@ const TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_CHARS: i32 = 65_536;
 fn unavailable() -> BackendError { BackendError::new(BackendErrorCode::Unsupported, "No verified editable AT-SPI text target; enable accessibility capture and focus the intended text field first") }
 fn changed() -> BackendError { BackendError::new(BackendErrorCode::InvalidState, "The original text target changed or was revoked; capture it again. No replacement was performed") }
+fn outcome_unknown(message: &'static str) -> BackendError { BackendError::new(BackendErrorCode::OutcomeUnknown, message) }
 
 #[derive(Default)]
 pub struct TextAccess {
@@ -199,7 +200,7 @@ impl EditableField {
     pub fn replace(&self, expected: &str, replacement: &str) -> Result<(), BackendError> {
         if expected != self.original || replacement.chars().count() > MAX_CHARS as usize || self.target.read()? != expected { return Err(changed()); }
         self.target.ensure_live()?;
-        let (accepted,): (bool,) = self.target.proxy().method_call(EDITABLE, "SetTextContents", (replacement,)).map_err(|_| unavailable())?;
+        let (accepted,): (bool,) = self.target.proxy().method_call(EDITABLE, "SetTextContents", (replacement,)).map_err(|_| outcome_unknown("Text replacement was sent but could not be verified; inspect the original field before retrying"))?;
         if !accepted { return Err(unavailable()); }
         match self.target.read() {
             Ok(text) if text == replacement => Ok(()),
@@ -221,7 +222,7 @@ impl EditableSelection {
         let (current,): (String,) = proxy.method_call(TEXT, "GetText", (self.start, self.end)).map_err(|_| unavailable())?;
         if current != expected { return Err(changed()); }
         self.target.ensure_live()?;
-        let (deleted,): (bool,) = proxy.method_call(EDITABLE, "DeleteText", (self.start, self.end)).map_err(|_| unavailable())?;
+        let (deleted,): (bool,) = proxy.method_call(EDITABLE, "DeleteText", (self.start, self.end)).map_err(|_| outcome_unknown("Selection deletion was sent but could not be verified; inspect the original field before retrying"))?;
         if !deleted { return Err(unavailable()); }
         let bytes = i32::try_from(replacement.len()).map_err(|_| unavailable())?;
         let (inserted,): (bool,) = proxy.method_call(EDITABLE, "InsertText", (self.start, replacement, bytes)).map_err(|_| BackendError::new(BackendErrorCode::OutcomeUnknown, "Selection replacement could not be verified; inspect the original field"))?;
@@ -235,7 +236,7 @@ impl EditableSelection {
         let (current,): (String,) = proxy.method_call(TEXT, "GetText", (self.start, rep_end)).map_err(|_| unavailable())?;
         if current != expected_replacement { return Err(changed()); }
         self.target.ensure_live()?;
-        let (deleted,): (bool,) = proxy.method_call(EDITABLE, "DeleteText", (self.start, rep_end)).map_err(|_| unavailable())?;
+        let (deleted,): (bool,) = proxy.method_call(EDITABLE, "DeleteText", (self.start, rep_end)).map_err(|_| outcome_unknown("Selection revert deletion was sent but could not be verified; inspect the original field before retrying"))?;
         if !deleted { return Err(unavailable()); }
         let bytes = i32::try_from(self.original.len()).map_err(|_| unavailable())?;
         let (inserted,): (bool,) = proxy.method_call(EDITABLE, "InsertText", (self.start, self.original.as_str(), bytes)).map_err(|_| BackendError::new(BackendErrorCode::OutcomeUnknown, "Selection revert could not be verified; inspect the original field"))?;
@@ -275,7 +276,7 @@ impl InsertionTarget {
         let bytes = i32::try_from(text.len()).map_err(|_| unavailable())?;
         if cancelled.load(Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Cancelled, "Insertion was cancelled before writeback")); }
         self.target.ensure_live()?;
-        let (accepted,): (bool,) = proxy.method_call(EDITABLE, "InsertText", (caret, text, bytes)).map_err(|_| unavailable())?;
+        let (accepted,): (bool,) = proxy.method_call(EDITABLE, "InsertText", (caret, text, bytes)).map_err(|_| outcome_unknown("Text insertion was sent but could not be verified; inspect the original field before retrying"))?;
         if !accepted { return Err(unavailable()); }
         let next: i32 = proxy.get(TEXT, "CharacterCount").map_err(|_| BackendError::new(BackendErrorCode::OutcomeUnknown, "Text insertion was sent but could not be verified; inspect the original field"))?;
         if next != count + i32::try_from(text.chars().count()).map_err(|_| unavailable())? { return Err(BackendError::new(BackendErrorCode::OutcomeUnknown, "Text insertion could not be verified; inspect the original field")); }
