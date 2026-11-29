@@ -41,6 +41,7 @@ import {
   type AppTab,
 } from './navigation';
 import { getPage, preloadPage, Overview } from './pages';
+import { Button } from '../../ui/controls/Button';
 
 interface FloatingShellProps {
   os?: OS;
@@ -683,53 +684,30 @@ function ProviderSetupPrompt({
         <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>
           {t('shell.providerPrompt.body')}
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           className="ol-tool-button"
           onClick={onRestore}
           style={{ marginTop: 16, width: '100%' }}
         >
           {t('cloudSync.restore')}
-        </button>
+        </Button>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-          <button
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={onLater}
-            style={{
-              height: 32,
-              padding: '0 13px',
-              borderRadius: 8,
-              border: '0.5px solid var(--ol-line-strong)',
-              background: 'var(--ol-surface)',
-              color: 'var(--ol-ink-3)',
-              fontFamily: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-medium)',
-              cursor: 'default',
-              transition:
-                'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
-            }}
           >
             {t('shell.providerPrompt.later')}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             onClick={onOpenSettings}
-            style={{
-              height: 32,
-              padding: '0 14px',
-              borderRadius: 8,
-              border: 0,
-              background: 'var(--ol-primary-solid-bg)',
-              color: 'var(--ol-primary-solid-ink)',
-              fontFamily: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-medium)',
-              cursor: 'default',
-              transition:
-                'background 0.16s var(--ol-motion-quick), transform 0.12s var(--ol-motion-quick)',
-            }}
           >
             {t('shell.providerPrompt.openSettings')}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -808,44 +786,20 @@ function HotkeyModeMigrationPrompt({
           {t('shell.hotkeyModePrompt.body')}
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-          <button
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={onLater}
-            style={{
-              height: 32,
-              padding: '0 13px',
-              borderRadius: 8,
-              border: '0.5px solid var(--ol-line-strong)',
-              background: 'var(--ol-surface)',
-              color: 'var(--ol-ink-3)',
-              fontFamily: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-medium)',
-              cursor: 'default',
-              transition:
-                'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
-            }}
           >
             {t('shell.hotkeyModePrompt.later')}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             onClick={onOpenSettings}
-            style={{
-              height: 32,
-              padding: '0 14px',
-              borderRadius: 8,
-              border: 0,
-              background: 'var(--ol-primary-solid-bg)',
-              color: 'var(--ol-primary-solid-ink)',
-              fontFamily: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-medium)',
-              cursor: 'default',
-              transition:
-                'background 0.16s var(--ol-motion-quick), transform 0.12s var(--ol-motion-quick)',
-            }}
           >
             {t('shell.hotkeyModePrompt.openSettings')}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

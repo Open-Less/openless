@@ -15,6 +15,8 @@ import { Pill } from '../../ui/controls/Pill';
 import { Segmented } from '../../ui/controls/Segmented';
 import { useStylePackWorkspace } from './useStylePackWorkspace';
 
+const MotionButton = motion.create(Btn);
+
 function modeTone(mode: PolishMode): 'default' | 'blue' | 'ok' | 'outline' | 'dark' {
   return mode === 'raw' ? 'outline' : 'default';
 }
@@ -263,36 +265,18 @@ export function Style() {
                 </div>
               </div>
               {rawPack && workflowView === 'dictation' && (
-                <button
-                  type="button"
+                <Btn
+                  variant="secondary"
+                  size="sm"
                   onClick={() => void handleActivate(rawPack)}
                   disabled={rawPack.active || busy === 'activating'}
                   title={getStylePackPresentation(rawPack, t).name}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '6px 12px',
-                    borderRadius: 'var(--ol-radius)',
-                    border: '0.5px solid',
-                    borderColor: 'var(--ol-line-strong)',
-                    background: rawPack.active ? 'var(--ol-style-card-bg-active)' : 'transparent',
-                    color: 'var(--ol-ink-2)',
-                    fontSize: 12.5,
-                    fontWeight: rawPack.active
-                      ? 'var(--ol-font-weight-semibold)'
-                      : 'var(--ol-font-weight-medium)',
-                    whiteSpace: 'nowrap',
-                    cursor: rawPack.active ? 'default' : 'pointer',
-                    transition:
-                      'border-color 0.16s var(--ol-motion-quick), background 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick)',
-                  }}
                 >
                   <span>{getStylePackPresentation(rawPack, t).name}</span>
                   {rawPack.active && (
                     <span style={{ fontSize: 11, opacity: 0.85 }}>·{t('style.pack.active')}</span>
                   )}
-                </button>
+                </Btn>
               )}
             </div>
             <div
@@ -517,8 +501,11 @@ export function Style() {
                         {t('style.pack.edit')}
                       </Btn>
                       {!isBuiltin && (
-                        <button
-                          type="button"
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          iconOnly
+                          tone="danger"
                           className="ol-style-pack-delete"
                           onClick={() => void handleDeleteImportedPack(pack)}
                           disabled={busy === 'deleting'}
@@ -526,40 +513,27 @@ export function Style() {
                           title={t('style.pack.deleteImported')}
                         >
                           <Icon name="trash" size={14} />
-                        </button>
+                        </Btn>
                       )}
                     </div>
                   </DismissibleCard>
                 );
               })}
-              <motion.button
+              <MotionButton
                 key="add-new-pack-btn"
                 layout={reducedMotion ? false : 'position'}
                 initial={false}
                 transition={{
                   layout: packLayout,
                 }}
-                type="button"
+                variant="secondary"
                 disabled={busy === 'creating'}
                 aria-label={t('style.pack.addPackTileTitle')}
                 onClick={() => void handleCreateFromTemplate()}
                 style={{
-                  display: 'flex',
                   flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
                   gap: 8,
-                  textAlign: 'center',
-                  border: '0.5px dashed var(--ol-line-strong)',
-                  borderRadius: 'var(--ol-r-lg)',
-                  padding: 16,
-                  background: 'transparent',
-                  color: 'var(--ol-ink-3)',
-                  cursor: busy === 'creating' ? 'wait' : 'pointer',
-                  opacity: busy === 'creating' ? 0.55 : 1,
                   minHeight: 204,
-                  transition:
-                    'border-color 0.16s var(--ol-motion-quick), background 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick)',
                 }}
               >
                 <div
@@ -595,7 +569,7 @@ export function Style() {
                 >
                   {t('style.pack.addPackTileHint')}
                 </div>
-              </motion.button>
+              </MotionButton>
             </AnimatePresence>
           </div>
         </motion.div>
@@ -694,25 +668,15 @@ export function Style() {
                           : t('style.pack.selectionPromptEditorDesc')}
                       </div>
                     </div>
-                    <button
-                      type="button"
+                    <Btn
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
                       onClick={closeEditor}
                       aria-label={t('style.pack.closeEditor')}
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 'var(--ol-radius)',
-                        border: 0,
-                        background: 'transparent',
-                        color: 'var(--ol-ink-3)',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
                     >
                       <Icon name="close" size={14} />
-                    </button>
+                    </Btn>
                   </div>
                 </div>
 
@@ -1190,28 +1154,16 @@ export function Style() {
                                 index: index + 1,
                               })}
                             />
-                            <button
-                              type="button"
+                            <Btn
+                              variant="secondary"
+                              size="sm"
+                              iconOnly
+                              tone="danger"
                               onClick={() => removeExample(index)}
                               aria-label={t('common.delete')}
-                              style={{
-                                width: 32,
-                                height: 32,
-                                flexShrink: 0,
-                                border: '0.5px solid var(--ol-line-strong)',
-                                borderRadius: 'var(--ol-control-radius)',
-                                background: 'transparent',
-                                color: 'var(--ol-ink-2)',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                cursor: 'pointer',
-                                transition:
-                                  'background 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
-                              }}
                             >
                               <Icon name="trash" size={15} />
-                            </button>
+                            </Btn>
                           </div>
 
                           <div

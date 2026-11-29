@@ -372,15 +372,17 @@ export function ChannelEditor({
       >
         <header className="ol-channel-dialog-header">
           {embedded ? (
-            <button
-              type="button"
+            <Btn
+              variant="tertiary"
+              size="sm"
+              iconOnly
               className="ol-settings-back"
               onClick={requestClose}
               aria-label={t('settings.channels.backToList')}
               title={t('settings.channels.backToList')}
             >
               <Icon name="chevLeft" size={19} />
-            </button>
+            </Btn>
           ) : null}
           <div className="ol-channel-dialog-heading">
             <div className="ol-channel-dialog-title">
@@ -392,14 +394,16 @@ export function ChannelEditor({
             <p>{t('settings.channels.autoSaveHint')}</p>
           </div>
           {!embedded && (
-            <button
-              type="button"
+            <Btn
+              variant="ghost"
+              size="sm"
+              iconOnly
               className="ol-dialog-icon-close"
               onClick={requestClose}
               aria-label={t('common.close')}
             >
               <Icon name="close" size={18} />
-            </button>
+            </Btn>
           )}
         </header>
 
@@ -463,15 +467,17 @@ export function ChannelEditor({
         </div>
 
         <footer className="ol-channel-dialog-footer">
-          <button
-            type="button"
+          <Btn
+            variant="secondary"
+            size="sm"
+            tone="danger"
             className="ol-channel-delete-button"
-            aria-disabled={deleting || form.leaving}
+            disabled={deleting || form.leaving}
             onClick={() => void remove()}
           >
             <Icon name="trash" size={15} />
             {t('settings.channels.delete')}
-          </button>
+          </Btn>
           <div className="ol-channel-dialog-footer-end">
             <span className="ol-channel-autosave-hint">{t('modal.autoSaveHint')}</span>
             <Btn

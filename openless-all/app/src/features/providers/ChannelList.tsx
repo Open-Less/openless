@@ -536,15 +536,16 @@ export function ChannelList({
                   </span>
                   {t('settings.channels.enabled')}
                 </button>
-                <button
-                  type="button"
+                <Btn
+                  variant="secondary"
+                  size="sm"
                   className="ol-channel-edit-button"
                   onClick={() => setEditingId(channel.id)}
                 >
                   <Icon name="pencil" size={14} />
                   {t('settings.channels.edit')}
                   <Icon name="chevRight" size={14} />
-                </button>
+                </Btn>
               </div>
             </div>
           );

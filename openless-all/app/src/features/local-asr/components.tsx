@@ -876,14 +876,16 @@ export function DownloadDialog({
               </label>
             )}
           </div>
-          <button
-            type="button"
+          <Btn
+            variant="tertiary"
+            size="sm"
+            iconOnly
             className="ol-model-close"
             aria-label={t('common.close')}
             onClick={onClose}
           >
             <Icon name="close" size={18} />
-          </button>
+          </Btn>
         </header>
         <div className={`ol-model-dialog-body${entries.length === 0 ? ' is-empty' : ''}`}>
           {(!stackLayout || !showDetails || !selected) && (
@@ -943,9 +945,9 @@ export function DownloadDialog({
             <section className="ol-model-catalog-detail">
               <div className="ol-model-catalog-content">
                 {stackLayout && (
-                  <button type="button" className="ol-model-back" onClick={showCatalog}>
+                  <Btn variant="ghost" size="sm" className="ol-model-back" onClick={showCatalog}>
                     ← {t('localAsr.backToCatalog')}
-                  </button>
+                  </Btn>
                 )}
                 {selected ? (
                   <>

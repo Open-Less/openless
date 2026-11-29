@@ -16,7 +16,9 @@ export const motionDuration = {
   exitSm: 150,
   exitMd: 250,
   exitLg: 350,
-  reduced: 150,
+  pageEnter: 150,
+  pageExit: 120,
+  reduced: 120,
 } as const;
 
 export function motionEasing(role: keyof typeof motionCurve) {

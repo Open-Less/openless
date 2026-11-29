@@ -38,6 +38,7 @@ import type {
 } from '../../api/contracts';
 import { useHotkeySettings } from '../../data/preferences';
 import { supportsSkipAutoStyleHotkey } from './skipAutoStyleSettings';
+import { Button } from '../../ui/controls/Button';
 
 export function ShortcutsSection({ platform }: { platform: PlatformCapabilities }) {
   const { t } = useTranslation();
@@ -375,8 +376,10 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                   )
                 }
               />
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
                 className="ol-shortcut-remove"
                 aria-label={t('settings.shortcuts.stylePackRemove')}
                 onClick={() =>
@@ -386,7 +389,7 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                 }
               >
                 <Icon name="close" size={16} />
-              </button>
+              </Button>
             </div>
           ))}
           {!count && (
@@ -414,19 +417,21 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                       setDraftPackId('');
                     }}
                   />
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
                     className="ol-shortcut-remove"
                     onClick={() => setDraftOpen(false)}
                     aria-label={t('common.cancel')}
                   >
                     <Icon name="close" size={16} />
-                  </button>
+                  </Button>
                 </div>
               ) : (
-                <button className="ol-text-action" type="button" onClick={() => setDraftOpen(true)}>
+                <Button variant="ghost" size="sm" className="ol-text-action" onClick={() => setDraftOpen(true)}>
                   + {t('settings.shortcuts.stylePackAdd')}
-                </button>
+                </Button>
               )}
             </div>
           )}

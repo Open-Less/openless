@@ -12,7 +12,7 @@
   --ol-primary-solid-ink: var(--ol-on-accent);
   --ol-danger-solid-bg: var(--ol-err);
   --ol-danger-solid-ink: #ffffff;
-  --ol-control-radius: var(--ol-button-radius);
+  --ol-control-radius: calc(var(--ol-radius) - var(--ol-inset-unit));
   --ol-bubble-radius: var(--ol-radius);
   --ol-input-ink: var(--ol-ink);
   --ol-field-bg: var(--ol-select-trigger-bg);
@@ -80,7 +80,6 @@
   --ol-radius: 16px;
   --ol-inset-unit: 4px;
   --ol-radius-min: var(--ol-inset-unit);
-  --ol-button-radius: calc(var(--ol-radius) - var(--ol-inset-unit));
   --ol-dialog-radius: 32px;
   --ol-dialog-inset: 24px;
   --ol-card-inset: 16px;

@@ -1,5 +1,7 @@
 import { TextField } from '../../ui/controls/TextField';
 import { Segmented } from '../../ui/controls/Segmented';
+import { Button } from '../../ui/controls/Button';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import {
   ArrowRight,
   Check,
@@ -14,8 +16,8 @@ import { getHotkeyUsageHint, setDictationHotkey } from '../../api/hotkeys';
 import { getCredentials } from '../../api/providers';
 import { CloudSyncWelcome } from '../../components/CloudSyncSetupPrompt';
 import { ModelSetupDialog } from './ModelSetupDialog';
+import { GuideFeaturesStep } from './GuideFeaturesStep';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
-import { RevealText } from '../../components/ui/RevealText';
 import { TransitionViewport } from '../../components/ui/TransitionViewport';
 import { setLocalePreference } from '../../i18n';
 import { InterfaceLanguagePicker } from '../../ui/controls/InterfaceLanguagePicker';
@@ -74,15 +76,15 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
             <img src="/AppIcon.png" width="25" height="25" alt="" />
             <span>OpenLess</span>
           </div>
-          <button
+          <Button
             className="ol-guide-text-button"
-            type="button"
+            variant="text"
+            size="sm"
             onClick={() => void exploreFirst()}
             disabled={busy}
           >
             {t('desktopGuide.skipAll')}
-            <ArrowRight size={14} />
-          </button>
+          </Button>
         </header>
         <main className="ol-guide-center" aria-label={t('onboarding.welcome')}>
           <div className="ol-guide-history" aria-hidden="true">
@@ -96,7 +98,6 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
           <div className="ol-guide-stage" ref={stageRef}>
             <TransitionViewport
               contentKey={step}
-              pace="gentle"
               className="ol-guide-reading ol-thinscroll"
               style={{ overflowY: 'auto' }}
               onEntered={() =>
@@ -118,15 +119,15 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                   >
                     {id === 'welcome' ? (
                       <h1 id={`guide-${id}`} tabIndex={-1}>
-                        <RevealText text={title(id)} active={active} heading />
+                        <HeadingText>{title(id)}</HeadingText>
                       </h1>
                     ) : (
                       <h2 id={`guide-${id}`} tabIndex={-1}>
-                        <RevealText text={title(id)} active={active} heading />
+                        <HeadingText>{title(id)}</HeadingText>
                       </h2>
                     )}
                     <p className="ol-guide-description">
-                      <RevealText text={body(id)} active={active} delay={650} />
+                      {body(id)}
                     </p>
                     {!active && (
                       <div className="ol-guide-reply">
@@ -138,14 +139,8 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                         {id === 'welcome' && (
                           <>
                             <p className="ol-guide-description">
-                              <RevealText text={t('desktopGuide.welcomeBody')} delay={1500} />
+                              {t('desktopGuide.welcomeBody')}
                             </p>
-                            <div className="ol-guide-description">
-                              <strong>{t('desktopGuide.autoStyleTitle')}</strong>
-                              <p className="ol-text-prose">{t('desktopGuide.autoStyleBody')}</p>
-                              <strong>{t('desktopGuide.materialsTitle')}</strong>
-                              <p className="ol-text-prose">{t('desktopGuide.materialsBody')}</p>
-                            </div>
                             <form
                               className="ol-guide-welcome-form"
                               onSubmit={(event) => {
@@ -221,14 +216,14 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                                   `desktopGuide.${serviceConfigured ? 'configured' : 'notConfigured'}`,
                                 )}
                               </span>
-                              <button
-                                type="button"
+                              <Button
+                                variant="secondary"
                                 className="ol-guide-secondary"
                                 onClick={() => void run(() => setEditing((value) => !value))}
                                 disabled={busy}
                               >
                                 {t(`desktopGuide.${editing ? 'edit' : 'configure'}`)}
-                              </button>
+                              </Button>
                             </div>
                           </>
                         )}
@@ -261,11 +256,12 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                             )}
                           </>
                         )}
+                        {id === 'features' && <GuideFeaturesStep />}
                         {id === 'finish' && (
                           <>
                             <div className="ol-guide-summary">
                               {steps
-                                .filter((item) => !['welcome', 'mode', 'finish'].includes(item))
+                                .filter((item) => !['welcome', 'mode', 'features', 'finish'].includes(item))
                                 .map((item) => (
                                   <div key={item}>
                                     <span>{title(item)}</span>
@@ -289,14 +285,16 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                         {(error || preferencesError) && (
                           <div className="ol-guide-error" role="alert">
                             {error || t('desktopGuide.saveError')}
-                            <button
-                              type="button"
+                            <Button
+                              variant="text"
+                              size="sm"
+                              trailingIcon={null}
                               className="ol-guide-text-button"
                               onClick={() => void run(refreshPreferences)}
                               disabled={busy}
                             >
                               {t('common.retry')}
-                            </button>
+                            </Button>
                           </div>
                         )}
                         {storageError && (
@@ -313,47 +311,53 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
           </div>
           <div className="ol-guide-interaction">
             <div className="ol-guide-actions">
-              {step !== 'welcome' && step !== 'finish' && (
-                <button
-                  type="button"
+              {step !== 'welcome' && step !== 'features' && step !== 'finish' && (
+                <Button
+                  variant="text"
+                  size="sm"
+                  trailingIcon={null}
                   className="ol-guide-text-button"
                   disabled={busy}
                   onClick={() => void run(() => advance('later'))}
                 >
                   {t('desktopGuide.later')}
-                </button>
+                </Button>
               )}
               {isPermission && !preview && !granted(permission) && (
-                <button
-                  type="button"
+                <Button
+                  variant="text"
+                  size="sm"
+                  trailingIcon={null}
                   className="ol-guide-text-button"
                   disabled={busy}
                   onClick={() => void run(refreshPermissions)}
                 >
                   {t('desktopGuide.recheck')}
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                trailingIcon={<ArrowRight size={16} aria-hidden="true" />}
                 className="ol-guide-primary"
                 disabled={primaryDisabled}
                 onClick={() => void primaryAction()}
               >
                 {primaryLabel}
-                <ArrowRight size={16} />
-              </button>
+              </Button>
             </div>
             <div className="ol-guide-step-footer">
               {index > 0 && (
-                <button
-                  type="button"
+                <Button
+                  variant="text"
+                  size="sm"
+                  trailingIcon={null}
                   className="ol-guide-text-button"
                   disabled={busy}
                   onClick={() => void back()}
                 >
                   <ChevronLeft size={14} />
                   {t('desktopGuide.back')}
-                </button>
+                </Button>
               )}
               <span className="ol-text-numeric">{t('desktopGuide.step', { current: index + 1, total: steps.length })}</span>
             </div>

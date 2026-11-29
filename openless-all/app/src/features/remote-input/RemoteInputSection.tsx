@@ -5,7 +5,7 @@ import { TextField } from '../../ui/controls/TextField';
 // start/stop switch, listening port, access URLs (one-click copy, with pairing
 // code), pairing code (resettable), default recording mode, and certificate/security notes.
 
-import { useState, type CSSProperties } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../data/preferences';
 import { Segmented } from '../../components/ui/Segmented';
@@ -18,6 +18,7 @@ import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { regenerateRemotePin } from '../../api/input';
 import { useRemoteInputStatus } from './useRemoteInputStatus';
 import { getRemoteInputViewState } from './remoteInputViewState';
+import { Button } from '../../ui/controls/Button';
 
 export function RemoteInputSection() {
   const { t, i18n } = useTranslation();
@@ -58,18 +59,6 @@ export function RemoteInputSection() {
       void updatePrefs((current) => ({ ...current, remoteInputPort: port })).catch(() => {});
     }
   };
-
-  const smallBtn: CSSProperties = {
-    padding: '4px 10px',
-    borderRadius: 'var(--ol-control-radius)',
-    fontSize: 12,
-    cursor: 'pointer',
-    border: '0.5px solid var(--ol-line-strong)',
-    background: 'var(--ol-surface-2)',
-    color: 'var(--ol-ink)',
-    flexShrink: 0,
-  };
-
   return (
     <Card>
       <SectionTitle>{t('settings.remoteInput.title')}</SectionTitle>
@@ -136,15 +125,16 @@ export function RemoteInputSection() {
                   >
                     {formattedFingerprint}
                   </code>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => void copy('ca-fingerprint', formattedFingerprint)}
-                    style={{ ...smallBtn, marginTop: 6 }}
+                    style={{ marginTop: 6 }}
                   >
                     {copied === 'ca-fingerprint'
                       ? t('settings.remoteInput.certFingerprintCopied')
                       : t('settings.remoteInput.certFingerprintCopy')}
-                  </button>
+                  </Button>
                 </>
               ) : (
                 <p role="alert" style={{ color: 'var(--ol-red)', margin: 0 }}>
@@ -184,27 +174,30 @@ export function RemoteInputSection() {
                     >
                       {u}
                     </span>
-                    <button
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      iconOnly
                       onClick={() =>
                         void copy(u, `${u}\n${t('settings.remoteInput.pinLabel')}：${status.pin}`)
                       }
                       title={t('settings.remoteInput.urlLabel')}
-                      style={smallBtn}
                     >
                       {copied === u ? '✓' : '⧉'}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       disabled={!canVerifyCertificate}
                       onClick={() => {
                         const link = `${u}/cert.mobileconfig`;
                         void copy(link, link);
                       }}
-                      style={smallBtn}
                     >
                       {copied === `${u}/cert.mobileconfig`
                         ? '✓'
                         : t('settings.remoteInput.certSetupLink')}
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
@@ -222,7 +215,9 @@ export function RemoteInputSection() {
               >
                 {status.pin}
               </code>
-              <button
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={async () => {
                   try {
                     // Update local state directly from the command's returned new PIN; the
@@ -235,10 +230,9 @@ export function RemoteInputSection() {
                     console.warn('regenerateRemotePin failed', e);
                   }
                 }}
-                style={smallBtn}
               >
                 {t('settings.remoteInput.regeneratePin')}
-              </button>
+              </Button>
             </div>
           </SettingRow>
           {viewState === 'stale' && (

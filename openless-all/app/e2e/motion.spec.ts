@@ -13,6 +13,33 @@ test.afterEach(async ({ page }) => {
   expect(errors.get(page)).toEqual([]);
 });
 
+test('page navigation uses a 120 ms exit and a 150 ms entrance', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      const animation = animate.call(this, frames, options);
+      const duration = String(animation.effect!.getTiming().duration);
+      if (this.matches('main [data-ol-page="overview"][data-transition-phase="exit"]')) {
+        document.body.dataset.testPageExit = duration;
+      }
+      if (this.matches('main [data-ol-page="history"][data-transition-phase="enter"]')) {
+        document.body.dataset.testPageEnter = duration;
+        Element.prototype.animate = animate;
+      }
+      return animation;
+    };
+  });
+  await page.getByRole('button', { name: '历史', exact: true }).click();
+  await expect(page.locator('main [data-ol-page="history"]')).toHaveAttribute(
+    'data-transition-phase',
+    'settled',
+  );
+  const body = page.locator('body');
+  await expect(body).toHaveAttribute('data-test-page-exit', '120');
+  await expect(body).toHaveAttribute('data-test-page-enter', '150');
+});
+
 test('settings entrance exposes its starting pose, interpolates and releases its layer', async ({
   page,
 }) => {
@@ -327,7 +354,7 @@ test('reduced motion keeps model gates and uses an opacity-only exit', async ({ 
     };
   });
   await dialog.getByRole('button', { name: '返回应用', exact: true }).click();
-  const exiting = page.locator('.ol-settings-workspace[data-test-exit-duration="150"][data-test-exit-fades-only="true"]');
+  const exiting = page.locator('.ol-settings-workspace[data-test-exit-duration="120"][data-test-exit-fades-only="true"]');
   await expect(exiting).toHaveCount(1);
   await expect(page.locator('.ol-settings-workspace')).toHaveCount(0);
 });

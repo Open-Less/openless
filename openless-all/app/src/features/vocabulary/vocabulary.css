@@ -56,7 +56,8 @@
 
 .ol-vocab-select-slot > .ol-vocab-select-mode {
   --ol-vocab-select-transition:
-    inline-size var(--duration-sm) var(--ease-in-out), border-radius var(--duration-sm) var(--ease-in-out);
+    inline-size var(--duration-sm) var(--ease-in-out), border-radius var(--duration-sm) var(--ease-in-out),
+    transform 100ms var(--ease-out), background-color 100ms var(--ease-out);
   position: relative;
   min-block-size: var(--ol-field-icon-size);
   inline-size: 100%;
@@ -90,10 +91,6 @@
   .ol-vocab-select-mode > span {
     transition: none;
   }
-}
-
-.ol-vocab-select-slot > .ol-vocab-select-mode:active:not(:disabled) {
-  transform: none;
 }
 
 .ol-vocab-selection-footer {
@@ -370,23 +367,7 @@
   translate: 0 -50%;
 }
 
-.ol-word-card-action {
-  display: grid;
-  place-items: center;
-  inline-size: 22px;
-  block-size: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--ol-control-radius);
-  background: transparent;
-  color: var(--ol-ink-3);
-  cursor: default;
-}
 
-.ol-word-card-action:hover {
-  background: var(--ol-control-muted-strong);
-  color: var(--ol-ink);
-}
 
 .ol-vocab-word-menu {
   inline-size: max-content;
@@ -402,14 +383,8 @@
 }
 
 .ol-vocab-word-menu-delete {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: var(--ol-control-radius);
-  color: var(--ol-err);
-  outline: none;
-  cursor: pointer;
+  width: 100%;
+  justify-content: flex-start;
 }
 
 .ol-vocab-word-menu-delete[data-highlighted] {

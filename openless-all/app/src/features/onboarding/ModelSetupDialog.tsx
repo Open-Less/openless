@@ -7,6 +7,7 @@ import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { ProviderLeaveContext, useProviderForm } from '../providers/ProviderForm';
 import { ChannelEditorHostContext } from '../settings/shell/ChannelEditorHostContext';
 import { useSmoothWheelScroll } from '../../lib/useSmoothWheelScroll';
+import { Button } from '../../ui/controls/Button';
 
 const ProvidersSection = lazy(() =>
   import('../providers/ChannelList').then((module) => ({ default: module.ProvidersSection })),
@@ -79,15 +80,17 @@ export function ModelSetupDialog({
                     </h2>
                     <p>{t('settings.channels.autoSaveHint')}</p>
                   </div>
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
                     className="ol-guide-secondary"
                     aria-label={t('common.close')}
                     disabled={form.leaving}
                     onClick={() => void close()}
                   >
                     <X size={18} />
-                  </button>
+                  </Button>
                 </header>
                 <div className="ol-model-setup-body ol-thinscroll" ref={scroll}>
                   <Suspense fallback={<PageSkeleton rows={3} />}>
@@ -96,14 +99,14 @@ export function ModelSetupDialog({
                 </div>
                 <footer className="ol-model-setup-footer">
                   <span role={error ? 'alert' : undefined}>{error || t('modal.autoSaveHint')}</span>
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
                     className="ol-guide-primary"
                     onClick={() => void close()}
                     disabled={form.leaving}
                   >
                     {t('settings.channels.done')}
-                  </button>
+                  </Button>
                 </footer>
               </div>
               <div ref={setContainer} className="ol-model-setup-editor" />

@@ -39,7 +39,7 @@
   isolation: isolate;
   background-image: none;
 }
-.ol-dialog-card :is(button, input, textarea, select):focus-visible {
+.ol-dialog-card :is(button:where(:not(.ol-button)), input, textarea, select):focus-visible {
   outline: 2px solid var(--ol-blue);
   outline-offset: 3px;
 }
@@ -117,30 +117,8 @@
   pointer-events: none;
 }
 .ol-tool-close {
-  display: grid;
-  place-items: center;
-  flex: 0 0 30px;
-  height: 30px;
   align-self: flex-start;
   margin: -3px -5px 0 0;
-  border-radius: var(--ol-r-md);
-  color: var(--ol-ink-3);
-  cursor: pointer;
-  transition:
-    background var(--duration-hover) var(--ease-out),
-    color var(--duration-hover) var(--ease-out),
-    transform var(--duration-hover) var(--ease-out);
-}
-.ol-tool-close:hover {
-  color: var(--ol-ink);
-  background: var(--ol-control-muted);
-}
-.ol-tool-close:active {
-  transform: scale(0.94);
-}
-.ol-tool-close:focus-visible {
-  outline: 2px solid var(--ol-blue);
-  outline-offset: 2px;
 }
 .ol-tool-close svg {
   pointer-events: none;
@@ -202,54 +180,12 @@
 .ol-tool-footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 14px 20px;
   flex-shrink: 0;
   border-top: 1px solid var(--ol-line-soft);
   background: var(--ol-dialog-wash);
-}
-.ol-tool-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 36px;
-  padding: 8px 15px;
-  border: 1px solid var(--ol-line);
-  border-radius: var(--ol-r-md);
-  background: var(--ol-surface);
-  color: var(--ol-ink-2);
-  font: 550 12.5px/1.4 var(--ol-font-sans);
-  transition:
-    background var(--duration-hover) var(--ease-out),
-    border-color var(--duration-hover) var(--ease-out),
-    transform var(--duration-hover) var(--ease-out);
-}
-.ol-tool-button:hover:not(:disabled) {
-  background: var(--ol-surface-2);
-  border-color: var(--ol-line-strong);
-}
-.ol-tool-button:active:not(:disabled) {
-  transform: translateY(1px);
-}
-.ol-tool-button:focus-visible {
-  outline: 2px solid var(--ol-blue);
-  outline-offset: 3px;
-}
-.ol-tool-button.is-primary {
-  background: var(--ol-blue);
-  border-color: var(--ol-blue);
-  color: #fff;
-  box-shadow: 0 3px 7px rgba(37, 99, 235, 0.14);
-}
-.ol-tool-button.is-primary:hover:not(:disabled) {
-  background: var(--ol-blue-hover);
-  border-color: var(--ol-blue-hover);
-}
-.ol-tool-button:disabled,
-.ol-tool-close:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 .ol-intent-instruction {
   padding: 16px;
@@ -279,11 +215,6 @@
     grid-column: 1 / -1;
   }
 }
-.ol-intent-options .ol-tool-button {
-  min-height: 38px;
-  gap: 8px;
-  padding: 8px 10px;
-}
 .ol-intent-window .ol-tool-header {
   min-height: 64px;
   padding: 12px 16px;
@@ -307,10 +238,6 @@
 }
 .ol-intent-cancel {
   align-self: center;
-  border: 0;
-  min-height: 28px;
-  background: transparent;
-  color: var(--ol-ink-3);
 }
 
 /* Embedded settings/model editors retain their own focus, scrolling and mobile layouts. */
@@ -327,8 +254,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .ol-tool-window,
-  .ol-tool-close,
-  .ol-tool-button,
   .ol-dialog-overlay,
   .ol-dialog-card {
     animation: none !important;

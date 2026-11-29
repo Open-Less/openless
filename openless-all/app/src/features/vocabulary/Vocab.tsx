@@ -422,28 +422,15 @@ function ModalShell({ title, desc, closing = false, onClose, children }: ModalSh
             </div>
           )}
         </div>
-        <button
-          type="button"
-          className="ol-pressable"
+        <Btn
+          variant="ghost"
+          size="sm"
+          iconOnly
           aria-label={t('common.close')}
           onClick={onClose}
-          style={{
-            width: 26,
-            height: 26,
-            flexShrink: 0,
-            border: 0,
-            borderRadius: 'var(--ol-control-radius)',
-            background: 'transparent',
-            color: 'var(--ol-ink-4)',
-            cursor: 'default',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            transition: 'transform var(--duration-hover) var(--ease-out)',
-          }}
         >
           <Icon name="close" size={14} />
-        </button>
+        </Btn>
       </div>
       <div style={{ marginTop: 12 }}>{children}</div>
     </Modal>

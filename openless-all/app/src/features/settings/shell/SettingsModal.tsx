@@ -33,6 +33,7 @@ import {
 } from '../../local-asr/ExperimentalAsrSection';
 import { ProviderLeaveContext, useProviderForm } from '../../providers/ProviderForm';
 import { TransitionViewport } from '../../../ui/layout/TransitionViewport';
+import { Button } from '../../../ui/controls/Button';
 
 export type { SettingsSectionId } from './navigation';
 
@@ -147,17 +148,19 @@ export function SettingsModal({
       className="ol-settings-search-field"
       searchAction={
         query && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
             aria-label={t('modal.clearSearch')}
             onClick={() => {
               setQuery('');
               searchRef.current?.focus();
             }}
-            style={{ ...iconButtonStyle, width: 22, height: 22, flexShrink: 0 }}
+            style={{ flexShrink: 0 }}
           >
             <Icon name="close" size={12} />
-          </button>
+          </Button>
         )
       }
     />
@@ -231,15 +234,17 @@ export function SettingsModal({
                   >
                     {t('shell.footer.settings')}
                   </div>
-                  <button
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
                     ref={closeRef}
-                    type="button"
                     onClick={closeSettings}
                     aria-label={t('common.close')}
-                    style={{ ...iconButtonStyle, order: 1 }}
+                    style={{ order: 1 }}
                   >
                     <Icon name="close" size={17} />
-                  </button>
+                  </Button>
                   <div style={{ order: 2, flex: '1 0 100%', minWidth: 0 }}>{searchBox}</div>
                 </header>
               )}
@@ -606,21 +611,6 @@ function HelpLinks() {
     </div>
   );
 }
-
-const iconButtonStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  flexShrink: 0,
-  width: 30,
-  height: 30,
-  padding: 0,
-  border: 0,
-  borderRadius: 'var(--ol-control-radius)',
-  background: 'transparent',
-  color: 'var(--ol-ink-3)',
-  cursor: 'pointer',
-};
 const navButtonStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',

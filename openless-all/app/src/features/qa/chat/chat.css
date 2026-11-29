@@ -167,7 +167,7 @@
   }
 }
 .olchat-enter {
-  animation: olchat-enter var(--duration-md) var(--ease-out) both;
+  animation: olchat-enter var(--duration-page-enter) var(--ease-out) both;
 }
 
 /* ─── 输入组环形跑光（语音状态唯一指示位 —— 用户拍板：录音/思考不进面板上部）──

@@ -218,25 +218,16 @@ export function GithubLoginModal({
         >
           <HeadingText>{t('marketplace.oauth.title')}</HeadingText>
         </h2>
-        <button
-          type="button"
+        <Btn
+          variant="secondary"
+          size="sm"
+          iconOnly
           aria-label={t('common.close')}
           title={t('common.close')}
           onClick={close}
-          style={{
-            width: 28,
-            height: 28,
-            borderRadius: 'var(--ol-radius)',
-            display: 'inline-grid',
-            placeItems: 'center',
-            border: '0.5px solid var(--ol-line-strong)',
-            background: 'var(--ol-surface)',
-            color: 'var(--ol-ink-2)',
-            cursor: 'pointer',
-          }}
         >
           <XIcon size={15} strokeWidth={2} aria-hidden />
-        </button>
+        </Btn>
       </div>
 
       {/* Fixed min height — shared by all phases, keeping the window size constant. */}

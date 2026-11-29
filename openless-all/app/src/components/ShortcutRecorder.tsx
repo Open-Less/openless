@@ -19,6 +19,7 @@ import {
 import { KbdGroup } from './Kbd';
 import { setShortcutRecordingActive, validateShortcutBinding } from '../lib/ipc';
 import type { ShortcutBinding } from '../lib/types';
+import { Button } from '../ui/controls/Button';
 
 export function ShortcutRecorder({
   value,
@@ -286,21 +287,6 @@ export function ShortcutRecorder({
     width: 'fit-content',
     maxWidth: '100%',
   };
-  const menuButtonStyle: CSSProperties = {
-    display: 'inline-grid',
-    placeItems: 'center',
-    fontSize: 12,
-    padding: '5px 12px',
-    border: '0.5px solid var(--ol-line-strong)',
-    borderRadius: 'var(--ol-r-sm)',
-    background: 'transparent',
-    color: 'var(--ol-ink-2)',
-    fontFamily: 'inherit',
-    fontWeight: 'var(--ol-font-weight-medium)',
-    cursor: 'pointer',
-    transition: 'background 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick)',
-  };
-
   return (
     <div style={rootStyle} className="ol-shortcut-recorder">
       <Popover.Root
@@ -316,6 +302,7 @@ export function ShortcutRecorder({
       >
         <div style={recorderRowStyle}>
           <Popover.Trigger
+            render={<Button variant="ghost" size="sm" />}
             className="ol-shortcut-binding"
             disabled={disabled}
             onClick={startRecording}
@@ -329,28 +316,30 @@ export function ShortcutRecorder({
             )}
           </Popover.Trigger>
           {onReset && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
               onClick={() => void doReset()}
               disabled={disabled || recording}
-              style={menuButtonStyle}
               aria-label={resetLabel ?? t('settings.recording.comboResetBtn')}
               title={resetLabel ?? t('settings.recording.comboResetBtn')}
             >
               <Icon name="refresh" size={13} />
-            </button>
+            </Button>
           )}
           {onDisable && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnly
               onClick={() => void doDisable()}
               disabled={disabled || recording}
               title={disableLabel ?? t('common.clear')}
               aria-label={disableLabel ?? t('common.clear')}
-              style={menuButtonStyle}
             >
               <Icon name="close" size={13} />
-            </button>
+            </Button>
           )}
         </div>
         <Popover.Portal container={container} className="ol-popup-portal">

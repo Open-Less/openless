@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { acceptPendingCorrection, rejectPendingCorrection } from '../../api/vocabulary';
 import type { PendingCorrection } from '../../api/contracts';
+import { Button } from '../../ui/controls/Button';
 
 interface VocabSuggestionCardProps {
   suggestions: PendingCorrection[];
@@ -196,8 +197,10 @@ function CardButton({
   disabled?: boolean;
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant={kind === 'accept' ? 'primary' : 'secondary'}
+      size="sm"
+      iconOnly
       onClick={onClick}
       disabled={disabled}
       // The card floats over another app; pressing must not steal focus from where
@@ -208,26 +211,8 @@ function CardButton({
       }}
       aria-label={label}
       title={label}
-      style={{
-        width: 28,
-        height: 28,
-        borderRadius: 'var(--ol-radius)',
-        flexShrink: 0,
-        padding: 0,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background:
-          kind === 'accept' ? 'var(--ol-capsule-btn-bg-confirm)' : 'var(--ol-capsule-btn-bg)',
-        color: 'var(--ol-capsule-btn-ink)',
-        border: '0.8px solid var(--ol-capsule-btn-border)',
-        boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)',
-        cursor: 'default',
-        transition:
-          'background 0.16s var(--ol-motion-quick), transform 0.12s var(--ol-motion-quick)',
-      }}
     >
       <Icon name={kind === 'accept' ? 'check' : 'close'} size={13} strokeWidth={2.2} />
-    </button>
+    </Button>
   );
 }

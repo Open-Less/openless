@@ -137,8 +137,18 @@ assert.deepEqual(guideSteps(true, false), [
   'recognition',
   'polish',
   'shortcut',
+  'features',
   'finish',
 ]);
 assert.equal(guideSteps(false, false).includes('accessibility'), false);
 assert.equal(guideSteps(true, true).includes('polish'), false);
+for (const mac of [true, false]) {
+  for (const multimodal of [true, false]) {
+    assert.deepEqual(guideSteps(mac, multimodal).slice(-3), ['shortcut', 'features', 'finish']);
+  }
+}
+assert.equal(
+  parseGuideProgress(JSON.stringify({ ...newGuideProgress(), step: 'features' }))?.step,
+  'features',
+);
 console.log('Desktop onboarding progress and eligibility checks passed');

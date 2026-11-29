@@ -782,24 +782,13 @@ export function RecordingInputSection({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Toggle on={prefs.audioCueOnRecord} onToggle={onAudioCueChange} />
-              <button
-                type="button"
+              <Btn
+                variant="secondary"
+                size="sm"
                 onClick={() => playRecordStartCue()}
-                style={{
-                  padding: '5px 12px',
-                  fontSize: 12,
-                  fontWeight: 'var(--ol-font-weight-medium)',
-                  fontFamily: 'inherit',
-                  border: '0.5px solid var(--ol-line-strong)',
-                  borderRadius: 'var(--ol-control-radius)',
-                  background: 'var(--ol-surface-2)',
-                  color: 'var(--ol-ink-2)',
-                  cursor: 'default',
-                  transition: 'background 0.16s var(--ol-motion-quick)',
-                }}
               >
                 {t('settings.recording.audioCuePreview')}
-              </button>
+              </Btn>
             </div>
           </SettingRow>
         </Card>

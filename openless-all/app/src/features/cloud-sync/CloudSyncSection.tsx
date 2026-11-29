@@ -943,11 +943,18 @@ export function CloudSyncSection() {
           </div>
           <span className="ol-sync-task-slot">
             {sectionHeaderTask ? (
-              <button type="button" className="ol-settings-back"
+              <Btn
+                variant="tertiary"
+                size="sm"
+                iconOnly
+                className="ol-settings-back"
                 onClick={() => void cancelTask(sectionHeaderTask)}
-                disabled={cancelRequested} aria-label={sectionHeaderAction} title={sectionHeaderAction}>
+                disabled={cancelRequested}
+                aria-label={sectionHeaderAction}
+                title={sectionHeaderAction}
+              >
                 <Icon name="close" size={16} />
-              </button>
+              </Btn>
             ) : (loading || working) ? (
               <Icon name="refresh" size={16} className="ol-loading-spinner" />
             ) : null}
@@ -1093,8 +1100,10 @@ export function CloudSyncSection() {
                 </Btn>
               </>
             )}
-            <button
-              type="button"
+            <Btn
+              variant="secondary"
+              size="sm"
+              tone="danger"
               className="ol-vocab-delete-selected"
               disabled={
                 !status?.hasCloudSnapshot ||
@@ -1141,7 +1150,7 @@ export function CloudSyncSection() {
             >
               <Icon name="trash" size={14} />
               {t('cloudSyncE2ee.delete')}
-            </button>
+            </Btn>
           </div>
         )}
         <p className="ol-cloud-sync-scope">{t('cloudSyncE2ee.passwordWarning')}</p>
@@ -1615,8 +1624,10 @@ function SyncDialog({
       <DialogHeader>
         <h3 id={titleId}><HeadingText>{title}</HeadingText></h3>
         {taskAction ?? (
-          <button
-            type="button"
+          <Btn
+            variant="ghost"
+            size="sm"
+            iconOnly
             ref={cancelRef}
             disabled={busy}
             onClick={onClose}
@@ -1624,7 +1635,7 @@ function SyncDialog({
             className="ol-dialog-icon-close"
           >
             <Icon name="close" size={16} />
-          </button>
+          </Btn>
         )}
       </DialogHeader>
       {children}

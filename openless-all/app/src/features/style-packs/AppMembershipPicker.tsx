@@ -1,18 +1,10 @@
-import { useId, useState, type CSSProperties } from 'react';
+import { useId, useState } from 'react';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../ui/controls/Button';
 import { TextField } from '../../ui/controls/TextField';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../../ui/overlays/Dialog';
-
-const iconButtonStyle: CSSProperties = {
-  display: 'grid',
-  placeItems: 'center',
-  padding: 0,
-  width: 30,
-  height: 30,
-};
 
 export interface AppMemberOption {
   id: string;
@@ -83,7 +75,8 @@ export function AppMembershipPicker({
               <span>{categoryName}</span>
               <Button
                 icon="close"
-                style={{ ...iconButtonStyle, borderRadius: '50%' }}
+                size="sm"
+                iconOnly
                 ariaLabel={t('common.close')}
                 disabled={busy}
                 onClick={() => setOpen(false)}

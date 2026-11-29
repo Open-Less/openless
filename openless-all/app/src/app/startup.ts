@@ -169,7 +169,7 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
 
   useEffect(() => {
     if (!onboardingHandoff) return;
-    const duration = reducedMotion ? motionDuration.reduced : motionDuration.exitLg;
+    const duration = reducedMotion ? motionDuration.reduced : motionDuration.pageExit;
     const timer = window.setTimeout(() => setOnboardingHandoff(false), duration + 32);
     return () => window.clearTimeout(timer);
   }, [onboardingHandoff, reducedMotion]);

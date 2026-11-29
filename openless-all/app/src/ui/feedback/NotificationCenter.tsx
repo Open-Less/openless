@@ -4,9 +4,8 @@ import {
   motion,
   useIsPresent,
   usePresence,
-  type HTMLMotionProps,
 } from 'framer-motion';
-import { forwardRef, useSyncExternalStore } from 'react';
+import { forwardRef, useSyncExternalStore, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { useReducedMotion } from '../../lib/motion';
@@ -17,12 +16,15 @@ import { ToastIcon, ToastPanel } from './ToastPanel';
 import { toastVariant } from './toast';
 import { ViewportPortal, useAppViewport } from '../layout/AppViewport';
 import type { InteractionController, NotificationItem } from '../overlays/interactionController';
+import { Button } from '../controls/Button';
 
-function NotificationAction({ disabled, onClick, ...props }: HTMLMotionProps<'button'>) {
+const MotionButton = motion.create(Button);
+
+function NotificationAction({ disabled, onClick, ...props }: ComponentProps<typeof MotionButton>) {
   const present = useIsPresent();
   const reduced = useReducedMotion();
   return (
-    <motion.button
+    <MotionButton
       {...props}
       disabled={!present || disabled}
       data-action-disabled={disabled || undefined}
@@ -57,7 +59,9 @@ const NotificationCard = forwardRef<
   const action = item.actionLabel && item.onAction && (
     <NotificationAction
       key="action"
-      type="button"
+      variant="secondary"
+      size="sm"
+      iconOnly={usesIcon}
       data-slot="toast-action"
       className="ol-notification-action"
       data-action-style={item.actionStyle}
@@ -147,8 +151,10 @@ const NotificationCard = forwardRef<
           </div>
         </ToastPanel>
         {variant !== 'loading' && !item.progress && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            iconOnly
             className="ol-notification-close"
             data-slot="toast-close"
             aria-label={t('common.close')}
@@ -161,7 +167,7 @@ const NotificationCard = forwardRef<
             onClick={dismiss}
           >
             <Icon name="close" size={10} />
-          </button>
+          </Button>
         )}
       </StatusNotice>
     </div>

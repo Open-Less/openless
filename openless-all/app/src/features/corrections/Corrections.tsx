@@ -149,20 +149,15 @@ function CorrectionRuleChip({ rule, onToggle, onRemove }: CorrectionRuleChipProp
         fontFamily: 'var(--ol-font-mono)',
       }}
     >
-      <button
+      <Btn
+        variant="ghost"
+        size="sm"
         onClick={onToggle}
         title={enabled ? t('vocab.corrections.tipDisabled') : t('vocab.corrections.tipEnabled')}
-        style={{
-          background: 'transparent',
-          border: 0,
-          padding: 0,
-          color: 'inherit',
-          fontFamily: 'inherit',
-          cursor: 'default',
-        }}
+        style={{ fontFamily: 'inherit', paddingInline: 6 }}
       >
         {rule.pattern} → {rule.replacement}
-      </button>
+      </Btn>
       {rule.source === 'learned' && (
         <span
           title={t('vocab.corrections.learnedTip')}
@@ -179,25 +174,15 @@ function CorrectionRuleChip({ rule, onToggle, onRemove }: CorrectionRuleChipProp
           {t('vocab.corrections.learnedBadge')}
         </span>
       )}
-      <button
+      <Btn
+        variant="ghost"
+        size="sm"
+        iconOnly
         onClick={onRemove}
         aria-label={t('vocab.corrections.removeAria')}
-        style={{
-          display: 'inline-grid',
-          placeItems: 'center',
-          flex: '0 0 18px',
-          width: 18,
-          height: 18,
-          padding: 0,
-          borderRadius: 'var(--ol-radius)',
-          border: 0,
-          background: 'var(--ol-control-muted)',
-          color: 'var(--ol-ink-4)',
-          cursor: 'default',
-        }}
       >
         <Icon name="close" size={12} />
-      </button>
+      </Btn>
     </span>
   );
 }

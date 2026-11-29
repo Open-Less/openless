@@ -327,22 +327,13 @@ html[data-ol-main-content-covered]
 }
 .ol-overview-service-icon {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  cursor: pointer;
-  color: var(--ol-ok);
+  --ol-button-ink: var(--ol-ok);
 }
 .ol-overview-service[data-status='missing'] .ol-overview-service-icon {
-  color: var(--ol-warn);
+  --ol-button-ink: var(--ol-warn);
 }
 .ol-overview-service[data-status='failed'] .ol-overview-service-icon {
-  color: var(--ol-err);
-}
-.ol-overview-service-icon:disabled {
-  cursor: default;
-  opacity: 0.45;
+  --ol-button-ink: var(--ol-err);
 }
 .ol-overview-service-badge {
   position: absolute;

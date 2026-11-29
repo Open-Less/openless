@@ -163,7 +163,7 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
         : { opacity: 0, transform: 'translate3d(0, 6px, 0)' };
     interrupted.current = null;
     const motion = animate(element, reduced ? { ...from, transform: 'none' } : from,
-      VISIBLE, reduced ? motionDuration.reduced : motionDuration.sm, false);
+      VISIBLE, reduced ? motionDuration.reduced : motionDuration.pageEnter, false);
     void motion.animation.finished.then(motion.cancel).catch(() => {});
     return () => {
       interrupted.current =

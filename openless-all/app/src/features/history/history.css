@@ -1,15 +1,3 @@
-.ol-history-menu-trigger {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 36px;
-  min-height: 28px;
-  padding: 4px;
-  border: 0;
-  border-radius: var(--ol-button-radius);
-  color: var(--ol-ink-2);
-  background: var(--ol-surface-2);
-}
 
 .ol-history-menu-positioner {
   z-index: 30;

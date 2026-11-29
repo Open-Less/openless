@@ -8,6 +8,7 @@ import { PageHeader } from '../../ui/layout/PageHeader';
 import { SelectLite } from '../../ui/controls/SelectLite';
 import './Translation.css';
 import { useTranslationSettings } from './useTranslationSettings';
+import { Button } from '../../ui/controls/Button';
 
 export function Translation() {
   const {
@@ -35,27 +36,17 @@ export function Translation() {
               <div style={{ fontSize: 12, color: 'var(--ol-red, #ef4444)', lineHeight: 1.5 }}>
                 {t('common.settingsLoadFailed')}：{error}
               </div>
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="sm"
                 onClick={() => {
                   void refresh();
                 }}
                 disabled={loading}
-                style={{
-                  alignSelf: 'flex-start',
-                  padding: '6px 12px',
-                  borderRadius: 'var(--ol-radius)',
-                  border: 0,
-                  background: 'var(--ol-blue)',
-                  color: '#fff',
-                  fontSize: 12,
-                  fontWeight: 'var(--ol-font-weight-semibold)',
-                  cursor: loading ? 'not-allowed' : 'default',
-                  opacity: loading ? 0.64 : 1,
-                }}
+                style={{ alignSelf: 'flex-start' }}
               >
                 {loading ? t('common.loading') : t('common.retry')}
-              </button>
+              </Button>
             </div>
           ) : (
             <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
@@ -120,27 +111,18 @@ export function Translation() {
             <span>
               {t('common.settingsLoadFailed')}：{error}
             </span>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
+              tone="danger"
               onClick={() => {
                 void refresh();
               }}
               disabled={loading}
-              style={{
-                flex: '0 0 auto',
-                border: 0,
-                borderRadius: 'var(--ol-radius)',
-                background: 'rgba(239,68,68,0.12)',
-                color: 'inherit',
-                padding: '4px 10px',
-                fontSize: 11,
-                fontWeight: 'var(--ol-font-weight-semibold)',
-                cursor: loading ? 'not-allowed' : 'default',
-                opacity: loading ? 0.64 : 1,
-              }}
+              style={{ flexShrink: 0 }}
             >
               {loading ? t('common.loading') : t('common.retry')}
-            </button>
+            </Button>
           </div>
         )}
 

@@ -105,6 +105,8 @@ test('settings switches, segmented indicators and popups keep their full outline
   await expect(select).toHaveCSS('outline-style', 'solid');
   const theme = dialog.getByRole('group', { name: '主题' });
   await expect(theme).toHaveCSS('clip-path', 'none');
+  await expect(theme).toHaveCSS('border-radius', '24px');
+  await expect(theme.locator('.ol-segmented-option').first()).toHaveCSS('border-radius', '20px');
   await expect(theme.locator('.ol-segmented-indicator')).toHaveCSS('clip-path', 'none');
   await page.screenshot({ path: test.info().outputPath('appearance-controls.png') });
   await dialog.getByRole('button', { name: '通用', exact: true }).click();
@@ -112,6 +114,8 @@ test('settings switches, segmented indicators and popups keep their full outline
   const capsuleGroup = dialog.locator('.ol-capsule-style-segmented');
   await expect(capsuleGroup).toBeVisible();
   await expect(capsuleGroup).toHaveCSS('clip-path', 'none');
+  await expect(capsuleGroup).toHaveCSS('border-radius', '24px');
+  await expect(capsuleGroup.locator('.ol-segmented-indicator')).toHaveCSS('border-radius', '20px');
   await expect(capsuleGroup.locator('.ol-segmented-indicator')).toHaveCSS('clip-path', 'none');
   await expect(dialog.locator('.ol-default-capsule')).toHaveCSS('border-radius', '999px');
   await page.screenshot({ path: test.info().outputPath('capsule-settings.png') });
@@ -168,70 +172,26 @@ test('correction add uses the compact button material', async ({ page }) => {
   await settleNavigation(page);
   const add = page.getByRole('button', { name: '添加', exact: true });
   await expect(add).toBeVisible();
-  await expect(add).toHaveCSS('border-radius', '9.28571px');
+  expect(await add.evaluate((el) => parseFloat(getComputedStyle(el).borderRadius))).toBeCloseTo(20 * 13 / 14, 2);
   await expect(add).toHaveCSS('clip-path', 'none');
   await page.screenshot({ path: test.info().outputPath('correction-add.png') });
   await expect(add).toHaveAttribute('data-button-variant', 'primary');
 });
 
-test('the WebKit fallback preserves capsule, switch and popup exceptions', async ({ page }) => {
+test('fallback border radii keep shared controls rounded without clipping', async ({ page }) => {
   await page.goto(`${fixtureOrigin}/e2e/fixtures/refinements.html`);
-  const result = await page.evaluate(async () => {
-    const css = await (await fetch('/src/styles/continuous-corners.css?direct')).text();
-    const source = document.createElement('style');
-    source.textContent = css;
-    document.head.append(source);
-    const rules = Array.from(source.sheet!.cssRules);
-    const fallback = rules.find(
-      (rule) => rule instanceof CSSSupportsRule && rule.conditionText.includes('not (corner-shape'),
-    ) as CSSSupportsRule | undefined;
-    if (!fallback) throw new Error('continuous-corner fallback missing');
-    const exceptions = rules.filter(
-      (rule): rule is CSSStyleRule =>
-        rule instanceof CSSStyleRule &&
-        rule.style.getPropertyValue('clip-path') === 'none' &&
-        (rule.selectorText.includes('.ol-default-capsule') ||
-          rule.selectorText.includes('.ol-default-action') ||
-          rule.selectorText.includes('.ol-select-popup') ||
-          rule.selectorText.includes('.ol-correction-add')),
-    );
-    if (exceptions.length !== 4)
-      throw new Error(`expected four fallback exceptions, got ${exceptions.length}`);
-    const force = document.createElement('style');
-    force.textContent =
-      Array.from(fallback.cssRules)
-        .map((rule) => rule.cssText)
-        .join('\n') +
-      '\n' +
-      exceptions.map((rule) => rule.cssText).join('\n');
-    document.head.append(force);
-    const holder = document.createElement('div');
-    holder.innerHTML =
-      '<div class="ol-default-capsule"></div><button class="ol-default-action"></button><button class="ol-switch"></button><div class="ol-switch-thumb"></div><div class="ol-select-popup"></div><button class="ol-correction-add"></button>';
-    document.body.append(holder);
-    const read = (selector: string) => {
-      const style = getComputedStyle(holder.querySelector(selector)!);
-      return { radius: style.borderRadius, clip: style.clipPath };
-    };
-    const values = {
-      capsule: read('.ol-default-capsule'),
-      action: read('.ol-default-action'),
-      toggle: read('.ol-switch'),
-      thumb: read('.ol-switch-thumb'),
-      popup: read('.ol-select-popup'),
-      add: read('.ol-correction-add'),
-    };
-    holder.remove();
-    force.remove();
-    source.remove();
-    return values;
-  });
-  expect(result).toEqual({
-    capsule: { radius: '999px', clip: 'none' },
-    action: { radius: '50%', clip: 'none' },
-    toggle: { radius: '999px', clip: 'none' },
-    thumb: { radius: '999px', clip: 'none' },
-    popup: { radius: '16px', clip: 'none' },
-    add: { radius: '12px', clip: 'none' },
-  });
+  // Suppress native corner shaping to exercise the plain border-radius geometry on both engines.
+  await page.addStyleTag({ content: '* { corner-shape: round !important; }' });
+  const cases = [
+    [page.getByRole('button', { name: 'Material primary' }), '20px'],
+    [page.getByRole('group', { name: 'Choices' }), '24px'],
+    [page.getByRole('button', { name: 'One', exact: true }), '20px'],
+    [page.locator('.ol-choice-chips .ol-segmented-indicator'), '20px'],
+    [page.getByRole('switch', { name: 'Switch 0' }), '999px'],
+    [page.getByRole('combobox', { name: 'Long menu' }), '16px'],
+  ] as const;
+  for (const [control, radius] of cases) {
+    await expect(control).toHaveCSS('border-radius', radius);
+    await expect(control).toHaveCSS('clip-path', 'none');
+  }
 });

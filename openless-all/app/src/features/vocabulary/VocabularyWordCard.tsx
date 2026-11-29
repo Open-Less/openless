@@ -7,6 +7,7 @@ import { useReducedMotion } from '../../lib/motion';
 import { useVocabularyLongPress } from './useVocabularyLongPress';
 import { VocabularyWordHalo } from './VocabularyWordHalo';
 import { VocabularyWordMenu } from './VocabularyWordMenu';
+import { Button } from '../../ui/controls/Button';
 
 interface WordCardProps {
   entry: DictionaryEntry;
@@ -172,15 +173,17 @@ export function VocabularyWordCard({
           </button>
           {!selecting && (
             <Tooltip content={t('vocab.edit')} placement="top" className="ol-word-card-edit">
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
                 className="ol-word-card-action"
                 aria-label={t('vocab.edit')}
                 disabled={removing}
                 onClick={onEdit}
               >
                 <Icon name="pencil" size={14} />
-              </button>
+              </Button>
             </Tooltip>
           )}
           {selected && (

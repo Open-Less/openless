@@ -46,33 +46,6 @@
   border: 0;
   background: transparent;
 }
-.ol-dialog-action {
-  min-height: 36px;
-  max-width: 100%;
-  padding: 8px 16px;
-  border-radius: var(--ol-inset-control-radius, var(--ol-button-radius));
-  font-size: 13.5px;
-  font-weight: var(--ol-font-weight-medium);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-.ol-dialog-action--primary {
-  color: var(--ol-accent-solid-ink);
-  background: var(--ol-accent-solid-bg);
-}
-.ol-dialog-action--danger {
-  color: var(--ol-danger-solid-ink);
-  background: var(--ol-danger-solid-bg);
-}
-.ol-dialog-action--neutral {
-  color: var(--ol-ink-2);
-  background: var(--ol-control-solid);
-  border: 1px solid var(--ol-line-strong);
-}
-.ol-dialog-action:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 .ol-dialog-flow {
   display: flex;
   flex-direction: column;
@@ -152,23 +125,7 @@
   box-shadow: 0 10px 22px rgb(0 0 0 / 10%);
 }
 .ol-dialog-icon-close {
-  display: grid;
-  place-items: center;
-  flex: 0 0 28px;
-  width: 28px;
-  height: 28px;
   margin-block: -4px;
-  border: 0;
-  border-radius: var(--ol-inset-control-radius, var(--ol-control-radius));
-  color: var(--ol-ink-3);
-  background: transparent;
-}
-.ol-dialog-icon-close:hover:not(:disabled) {
-  color: var(--ol-ink);
-  background: var(--ol-choice-hover-bg);
-}
-.ol-dialog-icon-close:disabled {
-  opacity: 0.5;
 }
 
 /* Terms panels keep both separators fixed while a single middle pane scrolls. */

@@ -4,19 +4,22 @@
   }
 }
 
+@supports (corner-shape: superellipse(1.5)) {
+  :where(button, .ol-segmented, .ol-segmented-option, .ol-segmented-indicator,
+    .ol-service-view-indicator, .ol-service-views, .ol-seg, .ol-seg-item) {
+    corner-shape: superellipse(1.5);
+  }
+}
+
 /* Components share the radius of their own tier. Insets belong to the parent. */
 :where(
   .ol-card, .ol-dialog-card, .ol-settings-category-list, .ol-advanced-settings-list,
   .ol-settings-category-entry, .ol-advanced-settings-entry, .ol-settings-category-icon,
   .ol-advanced-entry-icon, .ol-select-popup, .ol-select-item, .ol-segmented,
   .ol-segmented-option, .ol-segmented-indicator, .ol-service-view-indicator,
-  .ol-settings-rail-btn, .ol-settings-return, .ol-settings-back, .ol-action-button,
+  .ol-settings-rail-btn, .ol-settings-return, .ol-settings-back,
   .ol-field, .ol-select-trigger, .ol-guide-permission, .ol-guide-shortcut,
-  .ol-guide-primary, .ol-guide-secondary, .ol-guide-text-button, .ol-guide-choice,
-  .ol-seg, .ol-seg-item, .ol-correction-add, .ol-channel-edit-button,
-  .ol-channel-delete-button, .ol-channel-verify, .ol-channel-fetch-models,
-  .ol-word-card-action, .ol-vocab-delete-selected, .ol-shortcut-recording,
-  .ol-nav-btn, .ol-language-choice, .ol-startup-retry, .ol-tool-button
+  .ol-seg, .ol-seg-item, .ol-shortcut-recording, .ol-nav-btn, .ol-language-choice
 ) {
   border-radius: var(--ol-corner-radius, var(--ol-radius));
 }
@@ -39,7 +42,7 @@
   --ol-inset-control-radius: max(var(--ol-radius-min), calc(var(--ol-dialog-radius) - var(--ol-dialog-inset)));
 }
 
-:is(.ol-action-button, .ol-settings-back, .ol-select-trigger, .ol-field, .ol-segmented, .ol-correction-add) {
+:is(.ol-settings-back:where(:not(.ol-button)), .ol-select-trigger, .ol-field) {
   --ol-corner-radius: var(--ol-inset-control-radius, var(--ol-control-radius));
   border-radius: var(--ol-corner-radius);
 }
@@ -52,12 +55,13 @@
   border-radius: var(--ol-corner-radius);
 }
 
-.ol-segmented {
-  --ol-segmented-radius: var(--ol-inset-control-radius, var(--ol-control-radius));
+:is(.ol-segmented, .ol-service-views) {
+  --ol-segmented-radius: 24px;
+  --ol-segmented-inner-radius: max(var(--ol-radius-min), calc(var(--ol-segmented-radius) - var(--ol-inset-unit)));
+  border-radius: var(--ol-segmented-radius);
 }
-.ol-segmented > :is(.ol-segmented-option, .ol-segmented-indicator, .ol-service-view-indicator) {
-  --ol-corner-radius: max(var(--ol-radius-min), calc(var(--ol-segmented-radius) - var(--ol-inset-unit)));
-  border-radius: var(--ol-corner-radius);
+:is(.ol-segmented-option, .ol-segmented-indicator, .ol-service-view-indicator, .ol-service-views button) {
+  border-radius: var(--ol-segmented-inner-radius);
 }
 
 :is(.ol-settings-category-list, .ol-advanced-settings-list) {

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { ExitPresence, Modal } from '../../ui/overlays/Modal';
 import type { AppTab } from './navigation';
+import { Button } from '../../ui/controls/Button';
 import './navigation.css';
 
 export function MobileNavigationSheet({
@@ -33,9 +34,9 @@ export function MobileNavigationSheet({
         >
           <div className="ol-mobile-navigation-sheet-header">
             <span id={titleId}>{title}</span>
-            <button type="button" onClick={onClose} aria-label={t('common.close')}>
+            <Button variant="ghost" size="sm" iconOnly onClick={onClose} aria-label={t('common.close')}>
               <Icon name="close" size={16} />
-            </button>
+            </Button>
           </div>
           <div className="ol-mobile-navigation-sheet-items">{children}</div>
         </Modal>

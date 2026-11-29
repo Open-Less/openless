@@ -134,15 +134,17 @@ export function ExperimentalAsrSection({
               </div>
               <div className="ol-model-action">
                 {status.phase === 'ready' && (
-                  <button
-                    type="button"
+                  <Btn
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
                     className="ol-model-channel-link"
                     title={t('experimentalAsr.openChannels')}
                     aria-label={t('experimentalAsr.openChannels')}
                     onClick={() => void onOpenAsr().catch((e) => setNavigationError(String(e)))}
                   >
                     <Icon name="chevRight" size={17} />
-                  </button>
+                  </Btn>
                 )}
               </div>
               <div className="ol-experimental-model-actions">

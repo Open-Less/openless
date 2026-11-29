@@ -1,112 +1,113 @@
-@property --ol-button-painted-top {
-  syntax: '<color>';
-  inherits: false;
-  initial-value: transparent;
-}
-
-@property --ol-button-painted-bottom {
-  syntax: '<color>';
-  inherits: false;
-  initial-value: transparent;
-}
-
 .ol-button {
   /* One unit equals 1px at 14px, including when a caller overrides font-size. */
   --ol-button-unit: calc(1em / 14);
-  --ol-button-painted-top: var(--ol-button-face-top, transparent);
-  --ol-button-painted-bottom: var(--ol-button-face-bottom, transparent);
-  --ol-button-inset-top: inset 0 var(--ol-button-unit) 0 0 var(--ol-button-highlight, transparent);
-  --ol-button-inset-bottom: inset 0 calc(-1 * var(--ol-button-unit)) 0 0 var(--ol-button-shade, transparent);
-  --ol-button-contact-shadow: 0 var(--ol-button-unit) calc(2 * var(--ol-button-unit)) 0 var(--ol-button-contact, transparent);
-  --ol-button-lift-shadow: 0 calc(4 * var(--ol-button-unit)) calc(10 * var(--ol-button-unit)) calc(-3 * var(--ol-button-unit)) var(--ol-button-lift, transparent);
-  --ol-button-press-shadow: inset 0 var(--ol-button-unit) calc(2 * var(--ol-button-unit)) 0 var(--ol-button-recess, transparent);
-  --ol-button-shadow: var(--ol-button-inset-top), var(--ol-button-inset-bottom), var(--ol-button-contact-shadow), var(--ol-button-lift-shadow);
+  --ol-button-radius: calc(20 * var(--ol-button-unit));
+  --ol-button-hover-bg: var(--ol-surface-2);
+  --ol-button-press-bg: color-mix(in srgb, var(--ol-button-hover-bg) 92%, var(--ol-ink));
 
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: calc(4 * var(--ol-button-unit));
   min-block-size: calc(40 * var(--ol-button-unit));
-  padding: 0 calc(18 * var(--ol-button-unit));
-  border: var(--ol-button-unit) solid var(--ol-button-edge, transparent);
-  background: linear-gradient(180deg, var(--ol-button-painted-top), var(--ol-button-painted-bottom));
-  box-shadow: var(--ol-button-shadow);
+  max-inline-size: 100%;
+  padding: calc(6 * var(--ol-button-unit)) calc(18 * var(--ol-button-unit));
+  border: 1px solid var(--ol-button-edge, transparent);
+  background: var(--ol-button-bg, transparent);
+  box-shadow: none;
   color: var(--ol-button-ink, var(--ol-ink-2));
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: var(--ol-font-weight-semibold);
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
   transition:
-    transform 120ms var(--ease-out),
-    box-shadow 140ms var(--ease-out),
-    --ol-button-painted-top 160ms var(--ease-out),
-    --ol-button-painted-bottom 160ms var(--ease-out),
-    background-color 160ms var(--ease-out),
-    border-color 160ms var(--ease-out),
-    color 160ms var(--ease-out);
+    transform 100ms var(--ease-out),
+    background-color 100ms var(--ease-out),
+    border-color 100ms var(--ease-out),
+    color 100ms var(--ease-out);
 }
 
 .ol-action-button.ol-button {
-  --ol-corner-radius: var(--ol-button-radius-override, calc(10 * var(--ol-button-unit)));
+  --ol-corner-radius: var(--ol-button-radius-override, var(--ol-button-radius));
   border-radius: var(--ol-corner-radius);
 }
 
-.ol-button[data-button-size='lg'] { font-size: 16px; }
+.ol-button[data-button-size='lg'] { font-size: 1rem; }
 
-/* Compact controls are part of the original API and its dense layouts. */
 .ol-button[data-button-size='sm'] {
   min-block-size: calc(28 * var(--ol-button-unit));
   padding: calc(4 * var(--ol-button-unit)) calc(12 * var(--ol-button-unit));
-  font-size: 13px;
+  font-size: 0.8125rem;
+}
+
+.ol-button[data-button-icon-only] {
+  inline-size: calc(40 * var(--ol-button-unit));
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.ol-button[data-button-icon-only][data-button-size='sm'] {
+  inline-size: calc(28 * var(--ol-button-unit));
 }
 
 .ol-button[data-button-variant='primary'] {
-  --ol-button-face-top: #404859;
-  --ol-button-face-bottom: #273042;
-  --ol-button-edge: #12161f;
-  --ol-button-ink: var(--ol-white);
-  --ol-button-highlight: rgb(255 255 255 / 18%);
-  --ol-button-shade: rgb(0 0 0 / 22%);
-  --ol-button-contact: rgb(0 0 0 / 18%);
-  --ol-button-lift: rgb(0 0 0 / 28%);
-  --ol-button-recess: rgb(0 0 0 / 40%);
-  text-shadow: 0 calc(-1 * var(--ol-button-unit)) 0 rgb(0 0 0 / 28%);
-}
-
-.ol-button:is([data-button-variant='secondary'], [data-button-variant='tertiary']) {
-  --ol-button-ink: #343434;
-  --ol-button-shade: rgb(0 0 0 / 6%);
-  --ol-button-contact: rgb(0 0 0 / 6%);
-  --ol-button-lift: rgb(0 0 0 / 9%);
-  --ol-button-underside: rgb(255 255 255 / 90%);
+  --ol-button-bg: var(--ol-primary-solid-bg);
+  --ol-button-ink: var(--ol-primary-solid-ink);
+  --ol-button-hover-bg: color-mix(in srgb, var(--ol-primary-solid-bg) 88%, var(--ol-primary-solid-ink));
+  --ol-button-press-bg: color-mix(in srgb, var(--ol-primary-solid-bg) 80%, black);
 }
 
 .ol-button[data-button-variant='secondary'] {
-  --ol-button-face-top: #ffffff;
-  --ol-button-face-bottom: #f4f5f7;
-  --ol-button-edge: rgb(15 23 42 / 14%);
-  --ol-button-highlight: #ffffff;
-  --ol-button-recess: rgb(0 0 0 / 12%);
+  --ol-button-bg: var(--ol-surface);
+  --ol-button-edge: var(--ol-line-strong);
+  --ol-button-ink: var(--ol-ink);
 }
 
 .ol-button[data-button-variant='tertiary'] {
-  --ol-button-face-top: #f3f4f6;
-  --ol-button-face-bottom: #e7e9ec;
-  --ol-button-edge: rgb(15 23 42 / 10%);
-  --ol-button-highlight: rgb(255 255 255 / 85%);
-  --ol-button-recess: rgb(0 0 0 / 16%);
+  --ol-button-bg: var(--ol-surface-2);
+  --ol-button-edge: var(--ol-line);
+  --ol-button-ink: var(--ol-ink);
+  --ol-button-hover-bg: color-mix(in srgb, var(--ol-surface-2) 95%, var(--ol-ink));
 }
 
-.ol-button:is([data-button-variant='ghost'], [data-button-variant='text']) {
-  background: transparent;
+[data-ol-theme='dark'] .ol-button[data-button-variant='primary'] {
+  --ol-button-hover-bg: color-mix(in srgb, var(--ol-primary-solid-bg) 92%, black);
 }
 
-.ol-button[data-button-variant='ghost'] {
-  --ol-button-recess: rgb(0 0 0 / 16%);
+[data-ol-theme='dark'] .ol-button[data-button-variant='secondary'] {
+  --ol-button-bg: var(--ol-surface-2);
+  --ol-button-hover-bg: var(--ol-control-muted-strong);
+  --ol-button-press-bg: color-mix(in srgb, var(--ol-button-hover-bg) 92%, var(--ol-ink));
+}
+
+[data-ol-theme='dark'] .ol-button[data-button-variant='tertiary'] {
+  --ol-button-bg: var(--ol-control-muted-strong);
+  --ol-button-hover-bg: color-mix(in srgb, var(--ol-button-bg) 94%, var(--ol-ink));
 }
 
 .ol-button[data-button-variant='text'] {
   --ol-button-ink: var(--ol-ink-3);
+  --ol-button-hover-bg: transparent;
+  --ol-button-press-bg: var(--ol-surface-2);
+}
+
+.ol-button[data-button-tone='danger'] {
+  --ol-button-ink: var(--ol-err);
+}
+
+.ol-button[data-button-tone='danger'][data-button-variant='primary'] {
+  --ol-button-bg: var(--ol-danger-solid-bg);
+  --ol-button-ink: var(--ol-danger-solid-ink);
+  --ol-button-hover-bg: color-mix(in srgb, var(--ol-danger-solid-bg) 90%, black);
+  --ol-button-press-bg: color-mix(in srgb, var(--ol-danger-solid-bg) 80%, black);
+}
+
+.ol-button[aria-pressed='true'] {
+  --ol-button-bg: var(--ol-blue-soft);
+  --ol-button-ink: var(--ol-blue);
 }
 
 .ol-button[data-button-variant='text'] .ol-button-label {
@@ -115,45 +116,37 @@
   text-underline-offset: calc(2 * var(--ol-button-unit));
 }
 
+.ol-button-label { min-inline-size: 0; }
+
+.ol-button > svg { flex: none; }
+
 .ol-button .ol-button-icon {
   inline-size: calc(16 * var(--ol-button-unit));
   block-size: calc(16 * var(--ol-button-unit));
 }
 
-.ol-button-arrow { transition: transform 120ms var(--ease-out); }
+.ol-button-arrow { transition: transform 100ms var(--ease-out); }
 
 @media (hover: hover) {
-  .ol-button:is([data-button-variant='primary'], [data-button-variant='secondary'], [data-button-variant='tertiary']):hover:enabled {
-    --ol-button-painted-top: color-mix(in srgb, var(--ol-button-face-top) 93%, white);
-    --ol-button-painted-bottom: color-mix(in srgb, var(--ol-button-face-bottom) 86%, white);
-    --ol-button-lift-shadow: 0 calc(8 * var(--ol-button-unit)) calc(16 * var(--ol-button-unit)) calc(-5 * var(--ol-button-unit)) var(--ol-button-lift);
-  }
-
-  .ol-button[data-button-variant='ghost']:hover:enabled { background-color: var(--ol-surface-2); }
+  .ol-button:hover:enabled { background-color: var(--ol-button-hover-bg); }
+  .ol-button[data-button-variant='text']:hover:enabled { color: var(--ol-ink); }
   .ol-button[data-button-variant='text']:hover:enabled .ol-button-arrow {
     transform: translateX(calc(2 * var(--ol-button-unit)));
   }
 }
 
-.ol-button:is([data-button-variant='primary'], [data-button-variant='secondary'], [data-button-variant='tertiary']):active:enabled {
-  --ol-button-painted-top: var(--ol-button-face-bottom);
-  --ol-button-painted-bottom: var(--ol-button-face-top);
-  --ol-button-inset-top: var(--ol-button-press-shadow);
-  --ol-button-inset-bottom: inset 0 0 0 0 transparent;
-  --ol-button-contact-shadow: 0 var(--ol-button-unit) var(--ol-button-unit) 0 var(--ol-button-contact);
-  --ol-button-lift-shadow: 0 var(--ol-button-unit) 0 0 var(--ol-button-underside, transparent);
+.ol-button:active:enabled {
+  background-color: var(--ol-button-press-bg);
+  transform: translateY(1px) scale(1.018, 0.97);
 }
 
-.ol-button[data-button-variant='ghost']:active:enabled {
-  --ol-button-inset-top: var(--ol-button-press-shadow);
-  background-color: var(--ol-surface-2);
+.ol-button:focus-visible {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 2px;
 }
-
-.ol-button:active:enabled { transform: translateY(var(--ol-button-unit)); }
 
 .ol-button:disabled {
   cursor: not-allowed;
-  box-shadow: none;
   opacity: 0.55;
 }
 
@@ -161,7 +154,6 @@
   background: var(--ol-control-muted);
   color: var(--ol-ink-3);
   opacity: 1;
-  text-shadow: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -176,7 +168,6 @@
     background: ButtonFace;
     border-color: ButtonText;
     color: ButtonText;
-    text-shadow: none;
   }
   .ol-action-button.ol-button:disabled {
     color: GrayText;

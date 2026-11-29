@@ -12,10 +12,10 @@ import type { PlatformCapabilities } from '../../../api/contracts';
 import { APP_VERSION_LABEL, IS_DEV_BUILD } from '../../../lib/appVersion';
 import { Card } from '../../../ui/layout/Card';
 import { useConservativeLayout, useLayoutStack } from '../../../lib/useMobileLayout';
-import { btnGhostStyle } from '../../../ui/controls/settingsFieldStyles';
 import { SectionTitle } from '../../../ui/layout/SectionTitle';
 import { officialLinks } from '../../../lib/officialLinks';
 import { CheckUpdateButton } from './CheckUpdateButton';
+import { Button } from '../../../ui/controls/Button';
 
 const RELEASE_NOTES_URL = 'https://github.com/Open-Less/openless/releases';
 
@@ -103,72 +103,78 @@ export function AboutSection() {
       <Card>
         <SectionTitle>{t('settings.about.linksTitle')}</SectionTitle>
         <Row label={t('modal.about.source')}>
-          <button
-            style={btnGhostStyle}
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => openExternal('https://github.com/Open-Less/openless')}
           >
             GitHub
-          </button>
+          </Button>
         </Row>
         <Row label={t('modal.about.docs')}>
-          <button style={btnGhostStyle} onClick={() => openExternal(links.docs)}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
             {t('modal.about.docs')}
-          </button>
+          </Button>
         </Row>
         <Row label={t('modal.sections.helpCenter')}>
-          <button style={btnGhostStyle} onClick={() => openExternal(links.docs)}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
             {t('modal.sections.helpCenter')}
-          </button>
+          </Button>
         </Row>
         <Row label={t('modal.sections.releaseNotes')}>
-          <button style={btnGhostStyle} onClick={() => openExternal(RELEASE_NOTES_URL)}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(RELEASE_NOTES_URL)}>
             {t('modal.sections.releaseNotes')}
-          </button>
+          </Button>
         </Row>
         <Row label={t('shell.footer.helpPopover.credits')}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <button
-              style={btnGhostStyle}
+            <Button
+              variant="secondary"
+              size="sm"
               title="Rare UI GitHub Activity — MIT License + Commons Clause"
               onClick={() => void openExternal('https://rareui.com/components/githubactivity')}
             >
               Rare UI · GitHub Activity
-            </button>
-            <button
-              style={btnGhostStyle}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               title="Rare UI Password Input — MIT License + Commons Clause"
               onClick={() => void openExternal('https://www.rareui.com/components/passwordinput')}
             >
               Rare UI · Password Input
-            </button>
-            <button
-              style={btnGhostStyle}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               title="Rare UI Toast — MIT License + Commons Clause"
               onClick={() => void openExternal('https://www.rareui.com/components/toast')}
             >
               Rare UI · Toast
-            </button>
-            <button
-              style={btnGhostStyle}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               title="Rare UI Prompt Box — MIT License + Commons Clause"
               onClick={() => void openExternal('https://rareui.com/components/promptbox')}
             >
               Rare UI · Prompt Box
-            </button>
+            </Button>
           </div>
         </Row>
         <Row label={t('modal.about.feedback')}>
-          <button
-            style={btnGhostStyle}
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => openExternal('https://github.com/Open-Less/openless/issues')}
           >
             {t('modal.about.feedbackBtn')}
-          </button>
+          </Button>
         </Row>
         <Row label={t('modal.about.qq')}>
-          <button style={btnGhostStyle} onClick={() => void openExternal(links.community)}>
+          <Button variant="secondary" size="sm" onClick={() => void openExternal(links.community)}>
             {t('modal.about.qq')} ↗
-          </button>
+          </Button>
         </Row>
       </Card>
     </>

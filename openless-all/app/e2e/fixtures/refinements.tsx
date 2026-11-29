@@ -129,7 +129,7 @@ function Fixture() {
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 16 }}>
         <Button variant="primary" icon="plus">Material primary</Button>
         <Button variant="secondary" size="lg" icon="plus">Material secondary</Button>
-        <Button variant="tertiary">Material tertiary</Button>
+        <Button variant="tertiary" size="sm">Material tertiary</Button>
         <Button variant="ghost">Material ghost</Button>
         <Button variant="text">Material text</Button>
         <Button variant="primary" disabled>Material disabled</Button>

@@ -1,57 +1,58 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Icon } from '../../components/Icon';
 import './button.css';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'tertiary' | 'ghost' | 'text' | 'blue' | 'soft';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
-export interface ButtonProps {
-  children?: ReactNode;
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  iconOnly?: boolean;
+  tone?: 'danger';
   icon?: string;
+  trailingIcon?: ReactNode;
   ariaLabel?: string;
-  className?: string;
   ariaExpanded?: boolean;
-  title?: string;
-  style?: CSSProperties;
-  onClick?: () => void;
-  disabled?: boolean;
 }
 
-export function Button({
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({
   children,
   variant = 'ghost',
   size = 'md',
+  iconOnly,
+  tone,
   icon,
-  ariaLabel,
+  trailingIcon,
+  ariaLabel: label,
+  'aria-label': ariaLabel = label,
   className,
-  ariaExpanded,
-  title,
-  style,
-  onClick,
-  disabled = false,
-}: ButtonProps) {
-  // Keep callers of the original API on the equivalent material tiers.
+  ariaExpanded: expanded,
+  'aria-expanded': ariaExpanded = expanded,
+  type = 'button',
+  ...props
+}, ref) {
   const material = variant === 'blue' ? 'primary' : variant === 'soft' ? 'tertiary' : variant;
   return (
     <button
-      type="button"
+      {...props}
+      ref={ref}
+      type={type}
       className={['ol-button', 'ol-action-button', className].filter(Boolean).join(' ')}
       data-button-variant={material}
       data-button-size={size}
-      onClick={disabled ? undefined : onClick}
-      disabled={disabled}
+      data-button-icon-only={iconOnly || undefined}
+      data-button-tone={tone}
       aria-label={ariaLabel}
       aria-expanded={ariaExpanded}
-      title={title}
-      style={style}
     >
       {icon && <Icon name={icon} className="ol-button-icon" />}
       {typeof children === 'string' || material === 'text' ? (
-        <span className="ol-text-ellipsis ol-button-label">{children}</span>
+        <span className="ol-button-label">{children}</span>
       ) : children}
-      {material === 'text' && <Icon name="arrowRight" className="ol-button-icon ol-button-arrow" />}
+      {trailingIcon !== undefined ? trailingIcon : material === 'text' && (
+        <Icon name="arrowRight" className="ol-button-icon ol-button-arrow" />
+      )}
     </button>
   );
-}
+});

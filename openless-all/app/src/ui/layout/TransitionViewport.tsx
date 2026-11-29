@@ -14,7 +14,7 @@ import { useSmoothWheelScroll } from '../../lib/useSmoothWheelScroll';
 import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import './viewport.css';
 
-const PAGE_READY_WAIT_MS = 32;
+const PAGE_READY_WAIT_MS = 16;
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
 const blurred = { ...hidden, filter: 'blur(3px)' };
@@ -27,7 +27,6 @@ interface Props {
   style?: CSSProperties;
   scrollRef?: RefObject<HTMLDivElement>;
   page?: string;
-  pace?: 'default' | 'gentle';
   mode?: 'crossfade' | 'page';
   onEntered?: () => void;
 }
@@ -47,7 +46,6 @@ export function TransitionViewport({
   style,
   scrollRef,
   page,
-  pace = 'default',
   mode = 'crossfade',
   onEntered,
 }: Props) {
@@ -115,7 +113,6 @@ export function TransitionViewport({
             surfaceKey={surface.key}
             phase={phase}
             reduced={reduced}
-            pace={pace}
             mode={mode}
             className={surface.className}
             style={surface.style}
@@ -162,7 +159,6 @@ function TransitionSurface({
   surfaceKey,
   phase,
   reduced,
-  pace,
   mode,
   children,
   header,
@@ -177,7 +173,6 @@ function TransitionSurface({
   surfaceKey: string;
   phase: Phase;
   reduced: boolean;
-  pace: 'default' | 'gentle';
   mode: 'crossfade' | 'page';
   children: ReactNode;
   header?: ReactNode;
@@ -240,10 +235,11 @@ function TransitionSurface({
     node.style.willChange = pageMotion && !reduced ? 'opacity, filter' : 'opacity';
     const leaving = phase === 'exit';
     const animation = node.animate([from, pageMotion && leaving && !reduced ? blurred : target], {
-      duration: reduced ? motionDuration.reduced
-        : pageMotion ? leaving ? motionDuration.exitLg : motionDuration.lg
-          : pace === 'gentle' ? leaving ? motionDuration.exitMd : motionDuration.md
-            : leaving ? motionDuration.exitSm : motionDuration.sm,
+      duration: reduced
+        ? motionDuration.reduced
+        : leaving
+          ? motionDuration.pageExit
+          : motionDuration.pageEnter,
       easing: motionEasing(leaving ? 'in' : 'out'),
       fill: 'both',
     });
@@ -269,7 +265,7 @@ function TransitionSurface({
       animation.cancel();
       node.style.willChange = '';
     };
-  }, [phase, reduced, pace, mode]);
+  }, [phase, reduced, mode]);
   const contentRef = header ? scrollerRef : ref;
   useSmoothWheelScroll(contentRef, surfaceKey);
   useEffect(() => {
@@ -305,9 +301,8 @@ function TransitionSurface({
     <>
       <Suspense fallback={interactive || mode === 'page' ? <PageSkeleton /> : null}>
         {children}
-        {mode === 'crossfade' && ready}
       </Suspense>
-      {mode === 'page' && ready}
+      {ready}
     </>
   );
   return (
@@ -391,10 +386,8 @@ function ReadyFrame({
       attributeFilter: ['aria-busy', 'class'],
     });
     // A slow module or local request can show its loading state on the new page.
-    const deadline = window.setTimeout(finish, pageMotion ? PAGE_READY_WAIT_MS : 1200);
-    // Ready page content has committed its layout before this effect runs.
-    if (pageMotion) check();
-    else scheduleCheck();
+    const deadline = window.setTimeout(finish, PAGE_READY_WAIT_MS);
+    check();
     return () => {
       finished = true;
       observer.disconnect();

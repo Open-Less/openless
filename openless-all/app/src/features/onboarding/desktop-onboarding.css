@@ -1,5 +1,4 @@
 .ol-guide {
-  --ol-reveal-duration: 380ms;
   position: relative;
   height: 100%;
   min-height: 0;
@@ -82,56 +81,21 @@
   flex: 1;
   height: 42px;
 }
-.ol-guide button,
+.ol-guide button:not(.ol-button),
 .ol-guide select {
   font-family: inherit;
 }
-.ol-guide button {
+.ol-guide button:not(.ol-button) {
   cursor: pointer;
 }
-.ol-guide button:disabled {
+.ol-guide button:not(.ol-button):disabled {
   opacity: 0.45;
   cursor: default;
 }
-.ol-guide button:focus-visible,
+.ol-guide button:not(.ol-button):focus-visible,
 .ol-guide select:focus-visible {
   outline: 2px solid var(--ol-ink-3);
   outline-offset: 4px;
-}
-.ol-guide-primary,
-.ol-guide-secondary,
-.ol-guide-text-button {
-  display: inline-flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  padding: 8px 16px;
-  border-radius: var(--ol-inset-control-radius, var(--ol-control-radius));
-  border: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  transition:
-    background-color var(--duration-hover) var(--ease-out),
-    opacity var(--duration-hover) var(--ease-out);
-}
-.ol-guide-primary {
-  color: var(--ol-primary-solid-ink);
-  background: var(--ol-primary-solid-bg);
-  font-weight: calc(550 + var(--ol-font-weight-offset));
-  white-space: nowrap;
-}
-.ol-guide-secondary {
-  color: var(--ol-ink);
-  background: var(--ol-surface-2);
-}
-.ol-guide-text-button {
-  color: var(--ol-ink-3);
-  background: transparent;
-}
-.ol-guide-text-button:hover {
-  background: var(--ol-surface-2);
-  color: var(--ol-ink);
 }
 .ol-guide-actions {
   display: flex;
@@ -173,9 +137,6 @@
   z-index: 2;
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--ol-ink-3);
-}
-.ol-guide-choices > :is(.ol-guide-choice, .ol-segmented-indicator) {
-  border-radius: var(--ol-card-radius);
 }
 .ol-guide-choices > .ol-guide-choice {
   grid-column: span 6;
@@ -223,6 +184,45 @@
 .ol-guide-summary {
   border-top: 1px solid var(--ol-line-soft);
   margin-top: 24px;
+}
+.ol-guide-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15em), 1fr));
+  gap: 12px;
+  margin-block-start: 16px;
+  font-size: 0.875rem;
+}
+.ol-guide-feature {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-inline-size: 0;
+  padding: 16px;
+  border: 1px solid var(--ol-line);
+  border-radius: var(--ol-card-radius);
+  background: var(--ol-surface-2);
+  overflow-wrap: anywhere;
+}
+.ol-guide-feature > svg {
+  color: var(--ol-blue);
+}
+.ol-guide-feature h3,
+.ol-guide-feature p {
+  margin: 0;
+}
+.ol-guide-feature h3 {
+  font-size: 1em;
+  font-weight: var(--ol-font-weight-semibold);
+  line-height: 1.35;
+}
+.ol-guide-feature p {
+  color: var(--ol-ink-2);
+  line-height: 1.55;
+}
+.ol-guide-tutorial-media {
+  display: block;
+  inline-size: 100%;
+  border-radius: var(--ol-control-radius);
 }
 .ol-guide-summary > div {
   display: flex;
@@ -282,19 +282,7 @@
 }
 .ol-onboarding-layer[data-leaving='true'] {
   pointer-events: none;
-  animation: ol-guide-handoff var(--duration-exit-lg) var(--ease-in) both;
-}
-@keyframes ol-guide-turn-enter {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.97);
-    filter: blur(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-    filter: blur(0px);
-  }
+  animation: ol-guide-handoff var(--duration-page-exit) var(--ease-in) both;
 }
 @keyframes ol-guide-handoff {
   from {
@@ -357,7 +345,7 @@
 
 .ol-guide-reply > span {
   transform-origin: right center;
-  animation: ol-guide-reply-enter var(--duration-sm) var(--ease-out);
+  animation: ol-guide-reply-enter var(--duration-page-enter) var(--ease-out);
 }
 .ol-guide-restore {
   margin-top: 22px;
@@ -409,8 +397,6 @@
 
 .ol-guide-welcome-form {
   margin-top: 32px;
-}
-@media (max-width: 700px) {
 }
 
 .ol-guide-center {
@@ -475,7 +461,7 @@
   min-height: 42px;
 }
 .ol-guide-interaction .ol-guide-primary {
-  width: 150px;
+  min-width: min(150px, 100%);
   min-height: 42px;
   flex-shrink: 0;
 }

@@ -12,7 +12,9 @@
   --duration-exit-sm: 150ms;
   --duration-exit-md: 250ms;
   --duration-exit-lg: 350ms;
-  --duration-reduced: 150ms;
+  --duration-page-enter: 150ms;
+  --duration-page-exit: 120ms;
+  --duration-reduced: 120ms;
 }
 
 @supports (animation-timing-function: linear(0, 1)) {

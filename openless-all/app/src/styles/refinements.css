@@ -54,11 +54,6 @@ button:disabled {
   font-size: 12.5px;
   line-height: 1.65;
 }
-.ol-text-action {
-  color: var(--ol-blue);
-  font-size: 13px;
-  padding: 8px 0;
-}
 
 .ol-scroll-fade {
   mask-image: none !important;
@@ -146,9 +141,6 @@ button:disabled {
   padding: 60px 32px 32px 254px;
 }
 
-.ol-expression-clear {
-  --ol-corner-radius: var(--ol-button-radius);
-}
 .ol-shortcuts-toolbar {
   display: flex;
   gap: 12px;
@@ -205,7 +197,6 @@ button:disabled {
   width: 100%;
   padding: 8px 10px;
   margin: 2px 0;
-  border-radius: var(--ol-control-radius);
   font-size: 13px;
   font-weight: var(--ol-font-weight-medium);
   text-align: left;
@@ -271,16 +262,8 @@ button:disabled {
   max-width: 100%;
 }
 .ol-shortcut-binding {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
   flex: 0 0 auto;
   width: fit-content;
-  max-width: 100%;
-  min-height: 32px;
-  padding: 4px 8px;
-  border-radius: var(--ol-control-radius);
-  text-align: center;
 }
 .ol-shortcut-binding > span {
   flex-wrap: wrap;
@@ -314,12 +297,6 @@ button:disabled {
 }
 .ol-shortcut-empty {
   padding: 24px 0;
-  color: var(--ol-ink-3);
-}
-.ol-shortcut-remove {
-  display: inline-grid;
-  place-items: center;
-  padding: 0;
   color: var(--ol-ink-3);
 }
 .ol-shortcut-pack-add {
@@ -514,8 +491,7 @@ button:disabled {
   z-index: auto;
   padding: 7px 12px;
   font-size: 12.5px;
-  white-space: nowrap;
-  border-radius: var(--ol-control-radius);
+  white-space: normal;
   border: 1px solid var(--ol-line);
   background: transparent;
   color: var(--ol-ink-2);
@@ -598,14 +574,6 @@ button:disabled {
   width: 28px;
   flex-shrink: 0;
 }
-.ol-model-channel-link {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--ol-r-sm);
-  color: var(--ol-blue);
-}
 .ol-experimental-model-status {
   display: block;
   line-height: 18px;
@@ -675,10 +643,6 @@ button:disabled {
   color: var(--ol-err);
 }
 .ol-startup-retry {
-  padding: 8px 14px;
-  background: var(--ol-primary-solid-bg);
-  color: var(--ol-primary-solid-ink);
-  border-radius: var(--ol-control-radius);
   margin: 10px;
 }
 .ol-startup details {
@@ -766,10 +730,6 @@ button:disabled {
   .ol-shortcuts-filters button:not([aria-pressed='true']):hover {
     color: var(--ol-choice-hover-ink);
     background: var(--ol-choice-hover-bg);
-  }
-  .ol-shortcut-binding:hover {
-    background: var(--ol-surface-2);
-    border-radius: var(--ol-r-sm);
   }
 }
 @media (max-width: 840px) {
@@ -889,7 +849,7 @@ html[data-ol-input='keyboard'] .ol-switch-thumb {
 .ol-main-arrival {
   width: 100%;
   height: 100%;
-  animation: ol-main-arrive var(--duration-lg) var(--ease-out);
+  animation: ol-main-arrive var(--duration-page-enter) var(--ease-out);
 }
 @keyframes ol-main-arrive {
   from {

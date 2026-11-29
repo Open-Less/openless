@@ -167,7 +167,7 @@ for (const theme of [
     await expect(beta).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await expect(beta).toHaveCSS('box-shadow', 'none');
     await expect(check).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-    await expect(check).toHaveCSS('border-style', 'none');
+    await expect(check).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
     await expect(check).toHaveCSS('box-shadow', 'none');
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
     await expect(toggle).toHaveCSS('box-shadow', 'none');

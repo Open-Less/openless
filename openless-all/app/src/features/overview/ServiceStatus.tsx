@@ -18,6 +18,7 @@ import { isDesktop } from '../../runtime/platform';
 import { isPreviewHost } from '../../runtime/environment';
 import { readOverviewStatusCache, rememberOverviewStatus } from '../../lib/overviewStatusCache';
 import { Icon } from '../../components/Icon';
+import { Button } from '../../ui/controls/Button';
 import { Tooltip } from '../../ui/overlays/Tooltip';
 
 type RefreshOutcome = 'ok' | 'stale' | 'error';
@@ -133,8 +134,9 @@ export function OverviewServiceStatus({
               placement="bottom"
               className="ol-overview-service-icon"
               trigger={
-                <button
-                  type="button"
+                <Button
+                  size="sm"
+                  iconOnly
                   disabled={!onOpenSettings}
                   aria-label={`${t(`overview.${kind}Kind`)} ${statusLabel}`}
                   onClick={() => onOpenSettings?.('services', kind)}

@@ -109,29 +109,15 @@ export function Marketplace() {
               justifyContent: 'flex-end',
             }}
           >
-            <button
-              type="button"
+            <Btn
+              variant="secondary"
+              size="sm"
               onClick={() => setShowMyPacks(true)}
               title={
                 authorizedLogin
                   ? t('marketplace.myPacks.buttonTitle', { login: authorizedLogin })
                   : t('marketplace.myPacks.buttonTitleEmpty')
               }
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                height: 30,
-                padding: '0 12px',
-                borderRadius: 'var(--ol-r-md)',
-                border: '0.5px solid var(--ol-line-strong)',
-                background: 'var(--ol-surface)',
-                color: 'var(--ol-ink-2)',
-                fontSize: 12,
-                fontWeight: 'var(--ol-font-weight-demibold)',
-                cursor: 'pointer',
-                boxShadow: '0 1px 2px rgba(15,17,22,0.04)',
-              }}
             >
               <span
                 style={{
@@ -148,7 +134,7 @@ export function Marketplace() {
                 {(authorizedLogin || '?').slice(0, 1).toUpperCase()}
               </span>
               <span>{t('marketplace.myPacks.buttonLabel')}</span>
-            </button>
+            </Btn>
           </div>
         }
       />
@@ -273,19 +259,16 @@ export function Marketplace() {
                       overflow: 'hidden',
                     }}
                   >
-                    <button
-                      type="button"
+                    <Btn
                       onClick={() => void openDetail(p.id)}
                       style={{
                         width: '100%',
                         flex: 1,
                         textAlign: 'left',
                         padding: 14,
-                        border: 'none',
-                        background: 'transparent',
-                        cursor: 'pointer',
-                        display: 'flex',
                         flexDirection: 'column',
+                        alignItems: 'stretch',
+                        justifyContent: 'flex-start',
                         gap: 6,
                       }}
                     >
@@ -352,7 +335,7 @@ export function Marketplace() {
                           </Pill>
                         ))}
                       </div>
-                    </button>
+                    </Btn>
                     <div
                       style={{
                         display: 'flex',
@@ -384,33 +367,19 @@ export function Marketplace() {
                           />
                           <span>↓ {p.downloadCount}</span>
                         </span>
-                        <button
-                          type="button"
+                        <Btn
+                          variant="secondary"
+                          size="sm"
                           disabled={downloadingPackId !== null}
                           aria-label={t('marketplace.downloadAria', { name: p.name })}
                           title={t('marketplace.downloadAria', { name: p.name })}
                           onClick={() => void onDownload(p)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            padding: '4px 7px',
-                            borderRadius: 'var(--ol-control-radius)',
-                            border: '0.5px solid var(--ol-line-strong)',
-                            background: 'var(--ol-surface-2)',
-                            color: 'var(--ol-ink-2)',
-                            cursor: downloadingPackId === null ? 'pointer' : 'not-allowed',
-                            opacity: downloadingPackId !== null && !isDownloading ? 0.5 : 1,
-                            fontSize: 10,
-                            fontWeight: 'var(--ol-font-weight-semibold)',
-                            whiteSpace: 'nowrap',
-                          }}
                         >
                           <Icon name="download" size={12} />
                           {isDownloading
                             ? t('marketplace.downloadingZipBtn')
                             : t('marketplace.downloadZipBtn')}
-                        </button>
+                        </Btn>
                       </div>
                     </div>
                   </motion.article>
@@ -726,28 +695,15 @@ export function Marketplace() {
                 />
                 {/* Username + login chip. Click → GitHub OAuth Device Flow.
                 Clicking again while signed in restarts the flow (account switch). */}
-                <button
-                  type="button"
+                <Btn
+                  variant="secondary"
+                  size="sm"
                   title={
                     authorizedLogin
                       ? t('marketplace.oauth.reloginTooltip', { login: authorizedLogin })
                       : t('marketplace.oauth.loginTooltip')
                   }
                   onClick={() => setShowLogin(true)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '5px 10px',
-                    borderRadius: 'var(--ol-r-md)',
-                    border: '0.5px solid var(--ol-line-strong)',
-                    background: authorizedLogin ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
-                    color: authorizedLogin ? 'var(--ol-blue)' : 'var(--ol-ink-3)',
-                    fontSize: 12,
-                    fontWeight: 'var(--ol-font-weight-demibold)',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
                 >
                   <span
                     style={{
@@ -766,29 +722,18 @@ export function Marketplace() {
                   <span>
                     {authorizedLogin ? `@${authorizedLogin}` : t('marketplace.oauth.loginBtn')}
                   </span>
-                </button>
+                </Btn>
                 {/* Close × */}
-                <button
-                  type="button"
+                <Btn
+                  variant="secondary"
+                  size="sm"
+                  iconOnly
                   aria-label={t('common.close')}
                   title={t('common.close')}
                   onClick={() => setShowMyPacks(false)}
-                  style={{
-                    flex: '0 0 30px',
-                    width: 30,
-                    height: 30,
-                    padding: 0,
-                    borderRadius: 'var(--ol-r-md)',
-                    display: 'inline-grid',
-                    placeItems: 'center',
-                    border: '0.5px solid var(--ol-line-strong)',
-                    background: 'var(--ol-surface)',
-                    color: 'var(--ol-ink-2)',
-                    cursor: 'pointer',
-                  }}
                 >
                   <Icon name="close" size={16} />
-                </button>
+                </Btn>
               </div>
 
               {/* Second row: count info (left) + refresh + upload (right). Counts use visibleMyPacks (withdrawn /

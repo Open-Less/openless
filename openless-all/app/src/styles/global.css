@@ -372,7 +372,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 .ol-settings-content-pane[data-ol-advanced='true'] {
   background: var(--ol-settings-content-bg);
 }
-.ol-settings-back {
+.ol-settings-back:not(.ol-button) {
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -389,14 +389,14 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
     background var(--duration-hover) var(--ease-out),
     color var(--duration-hover) var(--ease-out);
 }
-.ol-settings-back:hover {
+.ol-settings-back:not(.ol-button):hover {
   background: var(--ol-surface-2);
   color: var(--ol-ink);
 }
-.ol-settings-back:active {
+.ol-settings-back:not(.ol-button):active {
   transform: scale(0.9);
 }
-.ol-settings-back:focus-visible {
+.ol-settings-back:not(.ol-button):focus-visible {
   outline: 2px solid var(--ol-blue);
   outline-offset: 3px;
 }
@@ -644,9 +644,9 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 
 /* ── 词典页────────────────────────────────────────────── */
 
-/* A circular track and inset chip keep a constant gap around the end corners. */
+/* The inset item follows the curvature of the track. */
 .ol-seg {
-  --ol-seg-radius: var(--ol-radius);
+  --ol-seg-radius: 32px;
   --ol-seg-inset: 3.5px;
   --ol-corner-radius: var(--ol-seg-radius);
   display: inline-flex;
@@ -768,43 +768,12 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   transform: scale(0.94);
 }
 
-.ol-like {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px 0 10px;
-  border: 0;
-  border-radius: var(--ol-radius);
-  background: var(--ol-surface-2);
-  color: var(--ol-ink-2);
-  font: inherit;
-  font-size: 13px;
-  font-weight: var(--ol-font-weight-medium);
-  cursor: pointer;
-  transition:
-    scale var(--duration-hover) var(--ease-out),
-    background 0.16s var(--ol-motion-quick);
-}
-.ol-like:hover {
-  background: var(--ol-control-muted, var(--ol-surface));
-}
-.ol-like:active {
-  scale: 0.96;
-}
-.ol-like[data-on='true'] {
-  color: #e5484d;
-  background: rgba(229, 72, 77, 0.08);
+.ol-button.ol-like[data-on='true'] {
+  --ol-button-ink: var(--ol-err);
+  --ol-button-bg: color-mix(in srgb, var(--ol-err) 8%, transparent);
 }
 .ol-like-compact {
-  height: 24px;
-  padding: 0 2px;
-  gap: 4px;
-  background: transparent;
-}
-.ol-like-compact:hover,
-.ol-like-compact[data-on='true'] {
-  background: transparent;
+  padding-inline: 4px;
 }
 .ol-like-heart {
   position: relative;
@@ -931,8 +900,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   .ol-search:not(.ol-search-open):hover,
   .ol-search:not(.ol-search-open):active,
   .ol-pressable:active:not(:disabled),
-  .ol-channel-dialog-close:active,
-  .ol-settings-back:active {
+  .ol-settings-back:not(.ol-button):active {
     transform: none;
   }
 }
@@ -978,32 +946,8 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   border: 0;
   box-shadow: inset 0 0 0 0.5px var(--ol-line-strong);
 }
-:is(
-  .ol-channel-delete-button,
-  .ol-channel-edit-button,
-  .ol-channel-verify,
-  .ol-channel-fetch-models,
-  .ol-settings-back-button,
-  .ol-tool-button,
-  .ol-startup-retry,
-  .ol-vocab-delete-selected,
-  .ol-word-card-action,
-  .ol-language-choice,
-  .ol-guide-primary,
-  .ol-guide-secondary,
-  .ol-guide-text-button,
-  .ol-guide-choice,
-  .ol-shortcuts-filters button,
-  .ol-choice-chips button,
-  .ol-like,
-  .ol-chip,
-  .ol-nav-btn,
-  .ol-settings-rail-btn,
-  .ol-settings-return,
-  .ol-service-views button,
-  .ol-model-filters button
-) {
-  --ol-corner-radius: var(--ol-inset-control-radius, var(--ol-button-radius));
+:is(.ol-language-choice, .ol-chip, .ol-nav-btn, .ol-settings-rail-btn, .ol-settings-return) {
+  --ol-corner-radius: var(--ol-inset-control-radius, var(--ol-control-radius));
 }
 .ol-segmented-indicator,
 .ol-service-view-indicator {
@@ -1017,12 +961,10 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 }
 .ol-segmented-indicator {
   z-index: 0;
-  border-radius: var(--ol-r-sm);
   background: var(--ol-surface-2);
 }
 .ol-service-view-indicator {
   z-index: 1;
-  border-radius: var(--ol-radius);
   background: var(--ol-choice-active-ink);
 }
 .ol-segmented-option {
@@ -1034,7 +976,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   z-index: 1;
   padding: 4px 12px;
   border: 0;
-  border-radius: var(--ol-r-sm);
   background: transparent;
   color: var(--ol-choice-idle-ink);
   font: inherit;
@@ -1105,7 +1046,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   padding: 16px 8px 8px;
   min-height: 48px;
   border: 0;
-  border-radius: 0;
   background: transparent;
   box-shadow: none;
   font: inherit;
@@ -1115,7 +1055,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   color: var(--ol-choice-idle-ink);
   cursor: pointer;
   clip-path: none;
-  corner-shape: unset;
   transition: color var(--ol-choice-motion);
 }
 
@@ -1298,18 +1237,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
     transform: none;
   }
 }
-.ol-omni-tools-actions > button {
-  flex: none;
-  white-space: nowrap;
-  transition:
-    color 140ms var(--ol-motion-quick),
-    background 140ms var(--ol-motion-quick),
-    transform 140ms var(--ol-motion-quick);
-}
-.ol-service-views button:active:not(:disabled),
-.ol-omni-tools-actions > button:active:not(:disabled) {
-  transform: scale(0.97);
-}
 @media (max-width: 720px) {
   /* Avoid inflated grid intrinsic heights when WebKit resizes the six-tab row. */
   .ol-service-views {
@@ -1432,22 +1359,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
 }
 
 /* 渠道表单：中间区域容纳动态字段，标题与操作始终可见。 */
-.ol-channel-edit-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 10px;
-  border: 1px solid var(--ol-line);
-  border-radius: var(--ol-control-radius);
-  background: var(--ol-surface);
-  color: var(--ol-ink-2);
-  font: 500 12.5px var(--ol-font-sans);
-  cursor: pointer;
-}
-.ol-channel-edit-button:hover {
-  background: var(--ol-surface-2);
-  border-color: var(--ol-line-strong);
-}
 .ol-channel-dialog.ol-channel-dialog-embedded {
   position: absolute;
   inset: 0;
@@ -1494,35 +1405,9 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
 }
 .ol-style-icon-button {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--ol-line-strong);
-  border-radius: var(--ol-radius);
-  background: var(--ol-style-card-icon-bg);
-  color: var(--ol-ink-2);
-  cursor: pointer;
-}
-.ol-style-icon-button:hover {
-  background: var(--ol-style-card-icon-bg-active);
-}
-.ol-style-icon-button[data-custom='true'] {
-  background: #f0f0f1;
 }
 .ol-style-icon-button img {
   object-fit: contain;
-}
-.ol-style-icon-button:focus-visible,
-.ol-style-icon-reset:focus-visible,
-.ol-channel-edit-button:focus-visible {
-  outline: 2px solid var(--ol-blue);
-  outline-offset: 3px;
-}
-.ol-style-icon-button:disabled,
-.ol-style-icon-reset:disabled {
-  cursor: wait;
-  opacity: 0.6;
 }
 .ol-style-icon-edit {
   position: absolute;
@@ -1541,31 +1426,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   position: absolute;
   right: -5px;
   top: -5px;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 1px solid var(--ol-line-strong);
-  border-radius: var(--ol-radius);
-  background: var(--ol-surface);
-  color: var(--ol-ink-3);
-  cursor: pointer;
-}
-.ol-style-pack-delete {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 5px 8px;
-  border: 1px solid var(--ol-line-strong);
-  border-radius: var(--ol-control-radius);
-  background: transparent;
-  color: var(--ol-ink-3);
-  cursor: pointer;
-}
-.ol-style-pack-delete:hover {
-  color: var(--ol-err);
-  border-color: var(--ol-err);
 }
 @media (max-width: 600px) {
   .ol-channel-dialog-embedded .ol-channel-dialog-header {
@@ -1676,13 +1536,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   flex-shrink: 0;
   margin-top: 2px;
 }
-.ol-channel-fetch-models,
-.ol-channel-verify {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-}
 
 .ol-channel-dialog {
   display: flex;
@@ -1693,11 +1546,11 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   color: var(--ol-ink);
   outline: none;
 }
-.ol-channel-dialog :is(input, button, [role='combobox']):focus-visible {
+.ol-channel-dialog :is(input, button:not(.ol-button), [role='combobox']):focus-visible {
   outline: 2px solid var(--ol-ink-3);
   outline-offset: 2px;
 }
-.ol-channel-dialog button:disabled {
+.ol-channel-dialog button:not(.ol-button):disabled {
   opacity: 0.55;
 }
 .ol-channel-dialog-header {
@@ -1749,31 +1602,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   color: var(--ol-ink-3);
   font-size: 12px;
   line-height: 1.65;
-}
-.ol-channel-dialog-close {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 1px solid var(--ol-line);
-  border-radius: var(--ol-control-radius);
-  background: var(--ol-surface);
-  color: var(--ol-ink-3);
-  cursor: pointer;
-  transition:
-    transform var(--duration-hover) var(--ease-out),
-    background var(--duration-hover) var(--ease-out),
-    color var(--duration-hover) var(--ease-out);
-}
-.ol-channel-dialog-close:hover {
-  color: var(--ol-ink);
-  background: var(--ol-surface-2);
-  transform: scale(1.06);
-}
-.ol-channel-dialog-close:active {
-  transform: scale(0.88);
 }
 .ol-channel-dialog-body {
   flex: 1;
@@ -1852,31 +1680,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   color: var(--ol-ink-3);
   font-size: 11.5px;
 }
-.ol-channel-delete-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 34px;
-  padding: 6px 12px;
-  border: 1px solid rgba(220, 38, 38, 0.3);
-  border-radius: var(--ol-control-radius);
-  background: rgba(220, 38, 38, 0.05);
-  color: var(--ol-err);
-  font: 500 12.5px / 1.5 var(--ol-font-sans);
-  cursor: pointer;
-}
-.ol-channel-delete-button:hover {
-  background: rgba(220, 38, 38, 0.11);
-  border-color: var(--ol-err);
-}
-.ol-channel-delete-button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.ol-channel-delete-button svg {
-  flex-shrink: 0;
-}
 @media (max-width: 600px) {
   .ol-channel-dialog-header {
     padding: 20px 18px;
@@ -1928,31 +1731,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   }
 }
 
-.ol-vocab-delete-selected {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 8px 12px;
-  border-radius: var(--ol-r-md);
-  border: 1px solid var(--ol-line-strong);
-  background: var(--ol-surface);
-  color: var(--ol-err);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.ol-vocab-delete-selected:hover {
-  background: var(--ol-surface-2);
-}
-.ol-vocab-delete-selected:disabled {
-  opacity: 0.5;
-  cursor: wait;
-}
-.ol-vocab-delete-selected:focus-visible {
-  outline: 2px solid var(--ol-blue);
-  outline-offset: 3px;
-}
 .ol-settings-rail-btn {
   white-space: normal;
   line-height: 1.4;
