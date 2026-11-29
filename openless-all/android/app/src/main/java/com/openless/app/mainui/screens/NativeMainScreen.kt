@@ -109,6 +109,13 @@ class NativeMainScreen(
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
     }
     private fun unavailable(zh: String, en: String) { line(t(zh, en)) }
+    private fun formatBytes(bytes:Long):String {
+        require(bytes>=0)
+        if(bytes<1024) return "$bytes B"
+        val units=arrayOf("KiB","MiB","GiB"); var value=bytes.toDouble(); var index=0
+        while(value>=1024 && index<units.lastIndex){ value/=1024; index++ }
+        return String.format(Locale.US,"%.1f %s",value,units[index])
+    }
     private fun <T> load(command: String, args: JSONObject = JSONObject(), decode: (Any) -> T,
                          result: (T) -> Unit) {
         if (command !in capabilities.commands) {
@@ -534,7 +541,9 @@ class NativeMainScreen(
             if(models.isEmpty()) line(t("暂无模型目录条目", "No model catalog entries"))
             models.forEach { model ->
                 val state=if(model.installed)t("已安装","Installed") else if(model.downloadedBytes>0)t("下载未完成","Partial download") else t("未安装","Not installed")
-                card(model.displayName, listOf(model.runtime,model.modelId,state).joinToString(" · "))
+                val size=model.sizeBytes?.let{formatBytes(it)}
+                val downloaded=model.downloadedBytes.takeIf{it>0}?.let{formatBytes(it)}
+                card(model.displayName, listOf(model.runtime,model.modelId,state,size?.let{t("大小 $it","Size $it")},downloaded?.let{t("已下载 $it","Downloaded $it")}).filterNotNull().joinToString(" · "))
             }
             line(t("模型下载、删除和激活尚未开放；此页不会伪造成功或修改模型文件。", "Model download, deletion and activation are not enabled; this page never fakes success or modifies model files."))
         }
