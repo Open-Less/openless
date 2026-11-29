@@ -20,18 +20,21 @@ if ($previous -and ($previous.ProbeOwner -ne $product -or $previous.InstallLocat
 Get-Process -Name openless-iced-probe -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $exe } | ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit() }
 
-$shell = New-Object -ComObject WScript.Shell
+$shell = New-Object -ComObject Shell.Application
+function Get-ProbeShortcut([string]$path) {
+    return $shell.NameSpace((Split-Path -Parent $path)).ParseName((Split-Path -Leaf $path)).GetLink
+}
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'OpenLess Iced Probe'
 foreach ($path in @((Join-Path $menu 'OpenLess Iced Probe.lnk'),
                     (Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenLess Iced Probe.lnk'))) {
-    if ((Test-Path -LiteralPath $path) -and $shell.CreateShortcut($path).TargetPath -eq $exe) {
+    if ((Test-Path -LiteralPath $path) -and (Get-ProbeShortcut $path).Path -eq $exe) {
         Remove-Item -LiteralPath $path -Force
     }
 }
 $uninstallShortcut = Join-Path $menu 'Uninstall OpenLess Iced Probe.lnk'
 if (Test-Path -LiteralPath $uninstallShortcut) {
     $expectedArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $InstallDir 'uninstall.ps1') + '"'
-    if ($shell.CreateShortcut($uninstallShortcut).Arguments -eq $expectedArgs) { Remove-Item -LiteralPath $uninstallShortcut -Force }
+    if ((Get-ProbeShortcut $uninstallShortcut).Arguments -eq $expectedArgs) { Remove-Item -LiteralPath $uninstallShortcut -Force }
 }
 if ((Test-Path -LiteralPath $menu) -and !(Get-ChildItem -LiteralPath $menu -Force)) { Remove-Item -LiteralPath $menu }
 if ($previous) { Remove-Item -LiteralPath $registryPath }

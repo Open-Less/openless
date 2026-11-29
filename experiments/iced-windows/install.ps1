@@ -44,24 +44,27 @@ foreach ($file in $files) {
 @{product=$product; directory=$InstallDir; source=(Get-Content (Join-Path $sourceDir 'source-sha.txt') -Raw).Trim()} |
     ConvertTo-Json | Set-Content -LiteralPath $markerPath -Encoding UTF8
 
-$shell = New-Object -ComObject WScript.Shell
+# WScript.Shell uses the system ANSI code page and rejects some Unicode paths.
+$shell = New-Object -ComObject Shell.Application
+function New-ProbeShortcut([string]$path, [string]$target, [string]$arguments = '') {
+    if (!(Test-Path -LiteralPath $path)) { New-Item -ItemType File -Path $path | Out-Null }
+    $folder = $shell.NameSpace((Split-Path -Parent $path))
+    $shortcut = $folder.ParseName((Split-Path -Leaf $path)).GetLink
+    $shortcut.Path = $target
+    $shortcut.Arguments = $arguments
+    $shortcut.WorkingDirectory = $InstallDir
+    [void]$shortcut.SetIconLocation($exe, 0)
+    $shortcut.Save($path)
+}
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'OpenLess Iced Probe'
 New-Item -ItemType Directory -Path $menu -Force | Out-Null
 foreach ($path in @((Join-Path $menu 'OpenLess Iced Probe.lnk'),
                     (Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenLess Iced Probe.lnk'))) {
-    $shortcut = $shell.CreateShortcut($path)
-    $shortcut.TargetPath = $exe
-    $shortcut.WorkingDirectory = $InstallDir
-    $shortcut.IconLocation = "$exe,0"
-    $shortcut.Save()
+    New-ProbeShortcut $path $exe
 }
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $uninstallArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $InstallDir 'uninstall.ps1') + '"'
-$shortcut = $shell.CreateShortcut((Join-Path $menu 'Uninstall OpenLess Iced Probe.lnk'))
-$shortcut.TargetPath = $powershell
-$shortcut.Arguments = $uninstallArgs
-$shortcut.WorkingDirectory = $InstallDir
-$shortcut.Save()
+New-ProbeShortcut (Join-Path $menu 'Uninstall OpenLess Iced Probe.lnk') $powershell $uninstallArgs
 New-Item -Path $registryPath -Force | Out-Null
 @{DisplayName='OpenLess Iced Probe'; DisplayVersion='0.1.0'; Publisher='OpenLess';
     InstallLocation=$InstallDir; DisplayIcon=$exe; ProbeOwner=$product;
