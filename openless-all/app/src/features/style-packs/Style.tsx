@@ -15,6 +15,7 @@ import { PageHeader } from '../../ui/layout/PageHeader';
 import { Pill } from '../../ui/controls/Pill';
 import { Segmented } from '../../ui/controls/Segmented';
 import { useStylePackWorkspace } from './useStylePackWorkspace';
+import './style-editor.css';
 
 function modeTone(mode: PolishMode): 'default' | 'blue' | 'ok' | 'outline' | 'dark' {
   return mode === 'raw' ? 'outline' : 'default';
@@ -443,16 +444,14 @@ export function Style() {
             >
               <Card
                 padding={0}
+                className="ol-style-editor-card"
+                data-mobile={mobile ? 'true' : undefined}
                 style={{
-                  height: '100%',
-                  display: 'grid',
-                  gridTemplateRows: 'auto minmax(0, 1fr)',
-                  overflow: 'hidden',
                   boxShadow: mobile ? 'none' : 'var(--ol-dialog-shadow)',
                   borderRadius: mobile ? 0 : 'var(--ol-dialog-radius)',
                 }}
               >
-                <div style={{ padding: 18, borderBottom: '0.5px solid var(--ol-line)' }}>
+                <div className="ol-style-editor-header">
                   <div
                     style={{
                       display: 'flex',
@@ -464,12 +463,43 @@ export function Style() {
                     <div style={{ minWidth: 0 }}>
                       <div
                         style={{
-                          fontSize: 15,
-                          fontWeight: 'var(--ol-font-weight-semibold)',
-                          color: 'var(--ol-ink)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          flexWrap: 'wrap',
                         }}
                       >
-                        {t('style.pack.editorTitle')}
+                        <div
+                          style={{
+                            fontSize: 15,
+                            fontWeight: 'var(--ol-font-weight-semibold)',
+                            color: 'var(--ol-ink)',
+                          }}
+                        >
+                          {t('style.pack.editorTitle')}
+                        </div>
+                        {draft && (
+                          <>
+                            <Pill tone={draft.kind === 'builtin' ? 'outline' : 'blue'} size="sm">
+                              {draft.kind === 'builtin'
+                                ? t('style.pack.builtin')
+                                : t('style.pack.imported')}
+                            </Pill>
+                            <Pill tone={modeTone(draft.baseMode)} size="sm">
+                              {t(`style.modes.${draft.baseMode}.name`)}
+                            </Pill>
+                            {draft.active && (
+                              <Pill tone="dark" size="sm">
+                                {t('style.pack.active')}
+                              </Pill>
+                            )}
+                            {dirty && (
+                              <Pill tone="outline" size="sm">
+                                {t('style.pack.unsaved')}
+                              </Pill>
+                            )}
+                          </>
+                        )}
                       </div>
                       <div
                         style={{
@@ -484,15 +514,35 @@ export function Style() {
                           : t('style.pack.selectionPromptEditorDesc')}
                       </div>
                     </div>
-                    <Btn
-                      variant="ghost"
-                      size="sm"
-                      iconOnly
-                      onClick={closeEditor}
-                      aria-label={t('style.pack.closeEditor')}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexShrink: 0,
+                      }}
                     >
-                      <Icon name="close" size={14} />
-                    </Btn>
+                      {draft && (
+                        <Btn
+                          variant={draft.active ? 'soft' : 'blue'}
+                          size="sm"
+                          icon="check"
+                          disabled={draft.active || busy === 'activating'}
+                          onClick={() => void handleActivate(draft)}
+                        >
+                          {draft.active ? t('style.pack.active') : t('style.pack.activate')}
+                        </Btn>
+                      )}
+                      <Btn
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        onClick={closeEditor}
+                        aria-label={t('style.pack.closeEditor')}
+                      >
+                        <Icon name="close" size={14} />
+                      </Btn>
+                    </div>
                   </div>
                 </div>
 
@@ -503,80 +553,7 @@ export function Style() {
                     {busy === 'loading' ? t('common.loading') : t('style.pack.summaryCurrentEmpty')}
                   </div>
                 ) : (
-                  <div
-                    className="ol-thinscroll"
-                    style={{
-                      overflow: 'auto',
-                      padding: 18,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 16,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 12,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div
-                        style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
-                      >
-                        <Pill tone={draft.kind === 'builtin' ? 'outline' : 'blue'}>
-                          {draft.kind === 'builtin'
-                            ? t('style.pack.builtin')
-                            : t('style.pack.imported')}
-                        </Pill>
-                        <Pill tone={modeTone(draft.baseMode)}>
-                          {t(`style.modes.${draft.baseMode}.name`)}
-                        </Pill>
-                        {draft.active && <Pill tone="dark">{t('style.pack.active')}</Pill>}
-                        {dirty && <Pill tone="outline">{t('style.pack.unsaved')}</Pill>}
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <Btn
-                          variant="ghost"
-                          icon="archive"
-                          onClick={() => void handleExportZip()}
-                          disabled={busy === 'exporting'}
-                        >
-                          {t('style.pack.exportZip')}
-                        </Btn>
-                        <span
-                          title={
-                            draft?.kind === 'builtin'
-                              ? t('style.pack.publishBuiltinRejected')
-                              : !canPublish
-                                ? t('style.pack.publishDisabledHint')
-                                : ''
-                          }
-                        >
-                          <Btn
-                            variant="ghost"
-                            icon="cloud"
-                            onClick={() => void handlePublishToMarketplace()}
-                            disabled={
-                              !canPublish || draft?.kind === 'builtin' || busy === 'exporting'
-                            }
-                          >
-                            {draft?.originPackId
-                              ? t('style.pack.updateMarketplace')
-                              : t('style.pack.publishMarketplace')}
-                          </Btn>
-                        </span>
-                        <Btn
-                          variant={draft.active ? 'soft' : 'blue'}
-                          icon="check"
-                          disabled={draft.active || busy === 'activating'}
-                          onClick={() => void handleActivate(draft)}
-                        >
-                          {draft.active ? t('style.pack.active') : t('style.pack.activate')}
-                        </Btn>
-                      </div>
-                    </div>
+                  <div className="ol-thinscroll ol-style-editor-body">
 
                     <div
                       className="ol-grid-12 ol-grid-fields"
@@ -807,56 +784,6 @@ export function Style() {
 
                     <div
                       style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 12,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <Btn
-                          variant={dirty ? 'blue' : 'ghost'}
-                          icon="check"
-                          onClick={() => void handleSave()}
-                          disabled={!dirty || busy === 'saving'}
-                        >
-                          {busy === 'saving' ? t('common.saving') : t('style.pack.save')}
-                        </Btn>
-                        <Btn
-                          variant="ghost"
-                          icon="refresh"
-                          onClick={discardDraftChanges}
-                          disabled={!dirty}
-                        >
-                          {t('style.pack.revert')}
-                        </Btn>
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {draft.kind === 'builtin' ? (
-                          <Btn
-                            variant="soft"
-                            icon="refresh"
-                            onClick={() => void handleResetBuiltin()}
-                            disabled={busy === 'resetting'}
-                          >
-                            {t('style.pack.resetBuiltin')}
-                          </Btn>
-                        ) : (
-                          <Btn
-                            variant="soft"
-                            icon="trash"
-                            onClick={() => void handleDeleteImported()}
-                            disabled={busy === 'deleting'}
-                          >
-                            {t('style.pack.deleteImported')}
-                          </Btn>
-                        )}
-                      </div>
-                    </div>
-
-                    <div
-                      style={{
                         padding: 14,
                         borderRadius: 'var(--ol-r-lg)',
                         background: 'var(--ol-style-subtle-bg)',
@@ -1054,6 +981,89 @@ export function Style() {
                           </div>
                         </Card>
                       ))}
+                    </div>
+                  </div>
+                )}
+
+                {draft && (
+                  <div className="ol-style-editor-dock">
+                    <div className="ol-style-editor-pill">
+                      <Btn
+                        variant="ghost"
+                        size="sm"
+                        icon="archive"
+                        onClick={() => void handleExportZip()}
+                        disabled={busy === 'exporting'}
+                      >
+                        {t('style.pack.exportZip')}
+                      </Btn>
+                      <span
+                        title={
+                          draft.kind === 'builtin'
+                            ? t('style.pack.publishBuiltinRejected')
+                            : !canPublish
+                              ? t('style.pack.publishDisabledHint')
+                              : ''
+                        }
+                      >
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          icon="cloud"
+                          onClick={() => void handlePublishToMarketplace()}
+                          disabled={
+                            !canPublish || draft.kind === 'builtin' || busy === 'exporting'
+                          }
+                        >
+                          {draft.originPackId
+                            ? t('style.pack.updateMarketplace')
+                            : t('style.pack.publishMarketplace')}
+                        </Btn>
+                      </span>
+                    </div>
+
+                    <div className="ol-style-editor-pill ol-style-editor-pill--end">
+                      {dirty && (
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          icon="refresh"
+                          onClick={discardDraftChanges}
+                        >
+                          {t('style.pack.revert')}
+                        </Btn>
+                      )}
+                      {draft.kind === 'builtin' ? (
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          icon="refresh"
+                          onClick={() => void handleResetBuiltin()}
+                          disabled={busy === 'resetting'}
+                        >
+                          {t('style.pack.resetBuiltin')}
+                        </Btn>
+                      ) : (
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          tone="danger"
+                          icon="trash"
+                          onClick={() => void handleDeleteImported()}
+                          disabled={busy === 'deleting'}
+                        >
+                          {t('style.pack.deleteImported')}
+                        </Btn>
+                      )}
+                      <Btn
+                        variant={dirty ? 'blue' : 'soft'}
+                        size="sm"
+                        icon="check"
+                        onClick={() => void handleSave()}
+                        disabled={!dirty || busy === 'saving'}
+                      >
+                        {busy === 'saving' ? t('common.saving') : t('style.pack.save')}
+                      </Btn>
                     </div>
                   </div>
                 )}
