@@ -185,16 +185,20 @@ class NativeMainScreen(
     private fun history() {
         var loaded = 0
         var more: View? = null
+        val paged = "get_history_page" in capabilities.commands
         fun request(offset: Int) {
             more?.let { content.removeView(it) }; more = null
-            load("get_history_page", JSONObject().put("offset", offset).put("limit", 50), NativeScreenData::historyPage) { page ->
+            val command = if (paged) "get_history_page" else "get_history"
+            val args = if (paged) JSONObject().put("offset", offset).put("limit", 50) else JSONObject()
+            val decode: (Any) -> NativeListPage<NativeHistoryRecord> = if (paged) NativeScreenData::historyPage else NativeScreenData::history
+            load(command, args, decode) { page ->
                 loaded = offset + page.items.size
                 line(t("已显示 $loaded / ${page.total} 项", "Showing $loaded of ${page.total} items"))
                 if (offset == 0 && page.items.isEmpty()) line(t("暂无保留记录", "No retained records"))
                 page.items.forEach { row ->
                     card(NativeScreenData.preview(row.finalText.ifBlank { row.raw }.ifBlank { t("空记录", "Empty record") }), row.createdAt) { historyDetail(row) }
                 }
-                if (loaded < page.total) {
+                if (paged && loaded < page.total) {
                     val button=MainUiViews.action(activity,t("加载更多", "Load more"),theme,false){request(loaded)}
                     more=button
                     content.addView(button,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=activity.dp(12)})
