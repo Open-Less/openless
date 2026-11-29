@@ -368,6 +368,22 @@ class NativeMainScreen(
             mutate(owner,status,request.command,request.args,NativeScreenData::completedMutation)
         }
     }
+    private fun editTheme(snapshot:NativeSettingsSnapshot) {
+        if(disposed||hasModal||mutationBusy)return
+        val values=arrayOf("system","light","dark")
+        val labels=values.map{when(it){"system"->t("跟随系统","System");"light"->t("浅色","Light");else->t("深色","Dark")}}.toTypedArray()
+        var selected=values.indexOf(snapshot.preferences.theme).coerceAtLeast(0)
+        val status=MainUiViews.text(activity,"",14f,theme.danger)
+        val dialog=AlertDialog.Builder(activity).setTitle(t("外观主题","Appearance theme"))
+            .setSingleChoiceItems(labels,selected){_,which->selected=which}
+            .setView(status).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("保存","Save"),null).create()
+        showDialog(dialog)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val args=NativeScreenData.themePatch(snapshot,values[selected])
+            if(args.getJSONObject("edits").length()==0){dialog.dismiss();return@setOnClickListener}
+            mutate(dialog,status,"update_setting_fields",args){reply->check(NativeScreenData.settingsSnapshot(reply).revision>snapshot.revision);true}
+        }
+    }
     private fun editRetention(snapshot:NativeSettingsSnapshot) {
         if(disposed||hasModal||mutationBusy)return
         val body=MainUiViews.column(activity,20)
@@ -399,7 +415,7 @@ class NativeMainScreen(
         line(t("读取真实设置，不改变权限或后台服务。", "Reads actual settings without changing permissions or background services."))
         load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot) { snapshot ->
             val prefs=snapshot.preferences
-            card(t("外观", "Appearance"), prefs.theme)
+            card(t("外观", "Appearance"), prefs.theme) {editTheme(snapshot)}
             card(t("历史保留天数", "History retention days"), prefs.retentionDays.toString()) {editRetention(snapshot)}
             card(t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off")) {editRetention(snapshot)}
         }

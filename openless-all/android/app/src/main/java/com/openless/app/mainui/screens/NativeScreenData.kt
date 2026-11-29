@@ -114,6 +114,12 @@ object NativeScreenData {
         check(preferences.retentionDays>=0){"Invalid history retention"}
         return NativeSettingsSnapshot(preferences,version)
     }
+    fun themePatch(snapshot:NativeSettingsSnapshot,theme:String):JSONObject {
+        require(theme in setOf("system","light","dark"))
+        val edits=JSONObject()
+        if(theme!=snapshot.preferences.theme)edits.put("/themeMode",theme)
+        return JSONObject().put("edits",edits).put("expectedRevision",snapshot.revision)
+    }
     fun retentionPatch(snapshot:NativeSettingsSnapshot,days:Int,debugAudio:Boolean):JSONObject {
         require(days>=0)
         val edits=JSONObject()
