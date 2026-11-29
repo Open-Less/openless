@@ -6,8 +6,12 @@ import { VoiceClient } from './VoiceClient';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
+import { ImeSecurityPolicy, IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 
 class InputPanelState {
+  securityMode: number = IME_SECURITY_UNKNOWN;
+  fullAccess: boolean = false;
+  securityStatus: string = ImeSecurityPolicy.status(IME_SECURITY_UNKNOWN);
   connected: boolean = false;
   status: string = '等待输入框';
   enterLabel: string = '换行';
@@ -44,6 +48,20 @@ class InputPanelState {
 
 export const imeStorage: LocalStorage = new LocalStorage(new InputPanelState());
 
+/**
+ * Authority for one restricted (clipboard-sourced) edit. It pins the security
+ * mode epoch, the input connection, the session generation and the edit queue
+ * epoch captured when the user asked; every await and the final write must
+ * still match it, otherwise the edit is dropped (never retried or undone).
+ * Ordinary local typing carries no grant and keeps working in BASIC.
+ */
+interface RestrictedEditGrant {
+  modeEpoch: number;
+  generation: number;
+  queueEpoch: number;
+  client: inputMethodEngine.InputClient;
+}
+
 // Only the system-provided client may edit the target app. Never retain a
 // queued operation across inputStop/inputStart or inspect another app's text.
 class InputSession {
@@ -53,6 +71,12 @@ class InputSession {
   private action: number = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
   private queue: Promise<void> = Promise.resolve();
   private generation: number = 0;
+  // Security mode from IME Kit (BASIC=0 / FULL=1 / UNKNOWN=-1). Every
+  // restricted capability reads this single fail-closed source.
+  private securityMode: number = IME_SECURITY_UNKNOWN;
+  // Bumped on every mode change; async results capture it so a result started
+  // under one mode cannot land after a later switch (FULL -> BASIC -> FULL).
+  private modeEpoch: number = 0;
   private rimeSession: string = '';
   private encoding: string = '';
   private candidateRevision: number = 0;
@@ -85,12 +109,91 @@ class InputSession {
   private clipboardChanged: () => void = () => { this.refreshClipboard(); };
   private clipboardRead: number = 0;
 
+  /** Single source of capability gating; OpenLessInputMethod calls this on create and change. */
+  setSecurityMode(mode: number): void {
+    const normalized = ImeSecurityPolicy.normalize(mode);
+    const wasFullAccess = this.fullAccess();
+    this.modeEpoch++;
+    this.securityMode = normalized;
+    imeStorage.setOrCreate('securityMode', normalized);
+    imeStorage.setOrCreate('fullAccess', ImeSecurityPolicy.isFullAccess(normalized));
+    imeStorage.setOrCreate('securityStatus', ImeSecurityPolicy.status(normalized));
+    if (!this.fullAccess()) {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：基础模式不可用');
+    } else if (imeStorage.get<boolean>('dictionaryAuto') === false) {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：已关闭');
+    } else {
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：自动更新');
+    }
+    if (wasFullAccess && !this.fullAccess()) this.applyRestrictedMode();
+  }
+
+  private fullAccess(): boolean {
+    return ImeSecurityPolicy.isFullAccess(this.securityMode);
+  }
+
+  /** Captures the authority for a restricted edit; null in BASIC/unknown or without a connection. */
+  private restrictedGrant(): RestrictedEditGrant | null {
+    const client = this.client;
+    if (!client || !this.fullAccess()) return null;
+    return {
+      modeEpoch: this.modeEpoch,
+      generation: this.generation,
+      queueEpoch: this.queueEpoch,
+      client: client,
+    };
+  }
+
+  /** The grant is still valid only on the same mode epoch, target, session and queue. */
+  private grantValid(grant: RestrictedEditGrant): boolean {
+    return this.fullAccess() && grant.modeEpoch === this.modeEpoch &&
+      grant.generation === this.generation && grant.queueEpoch === this.queueEpoch &&
+      grant.client === this.client;
+  }
+
+  /** User-triggered restricted action: returns false and explains why. */
+  private requireFullAccess(subject: string): boolean {
+    if (this.fullAccess()) return true;
+    imeStorage.setOrCreate('status', subject + '：基础模式不可用');
+    return false;
+  }
+
+  private releaseKeySound(): void {
+    const sound = this.sound;
+    this.sound = undefined;
+    if (sound) sound.dispose().catch(() => {});
+  }
+
+  private stopClipboardWatch(): void {
+    this.clipboardRead++;
+    try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
+    this.clipboardBoard = undefined;
+  }
+
+  /** FULL -> BASIC: stop every live restricted action without touching user prefs. */
+  private applyRestrictedMode(): void {
+    clearTimeout(this.cloudTimer);
+    this.cloudEpoch++;
+    this.cloudChoices = [];
+    imeStorage.setOrCreate('candidates', this.localCandidates);
+    this.stopClipboardWatch();
+    this.releaseKeySound();
+    // Cancelling releases recorder/ASR resources; it must never start capture.
+    this.cancelVoice();
+    imeStorage.setOrCreate('clipboardStatus', '基础模式：系统剪贴板不可用');
+  }
+
   attach(context: InputMethodExtensionContext, keyboard: inputMethodEngine.KeyboardController,
     client: inputMethodEngine.InputClient): void {
     if (this.client) this.detach();
     this.generation++;
     const generation = this.generation;
     this.context = context;
+    const storedMode = imeStorage.get<number>('securityMode');
+    this.securityMode = storedMode === undefined ? IME_SECURITY_UNKNOWN : ImeSecurityPolicy.normalize(storedMode);
+    imeStorage.setOrCreate('securityMode', this.securityMode);
+    imeStorage.setOrCreate('fullAccess', this.fullAccess());
+    imeStorage.setOrCreate('securityStatus', ImeSecurityPolicy.status(this.securityMode));
     this.keyboard = keyboard;
     this.client = client;
     this.cloudSettings = undefined;
@@ -195,11 +298,12 @@ class InputSession {
       imeStorage.setOrCreate('rimeReady', true);
       this.publish(state);
       console.info('[OpenLess IME] editor ready learning=' + learning);
-      this.checkPublicDictionary(false);
+      if (this.fullAccess()) this.checkPublicDictionary(false);
     }).catch(() => { if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '中文引擎加载失败，可切换英文'); });
   }
 
   detach(): void {
+    this.releaseKeySound();
     this.clipboardRead++;
     try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
     this.clipboardBoard = undefined;
@@ -225,22 +329,29 @@ class InputSession {
     imeStorage.setOrCreate('status', '等待输入框');
   }
 
-  private perform(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<boolean>): void {
+  private perform(kind: string,
+    operation: (client: inputMethodEngine.InputClient) => Promise<boolean>,
+    grant?: RestrictedEditGrant): void {
     const client = this.client;
     const generation = this.generation;
     const epoch = this.queueEpoch;
     if (!client) return;
+    if (grant && !this.grantValid(grant)) return;
     const task = this.queue.then(async (): Promise<void> => {
       if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+      // A restricted edit must not run once its authority is gone.
+      if (grant && !this.grantValid(grant)) return;
       try {
         const ok = await operation(client);
         console.info('[OpenLess IME] ' + kind + ' result=' + ok);
-        if (this.client === client && this.generation === generation && epoch === this.queueEpoch) {
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          (!grant || this.grantValid(grant))) {
           if (!ok && imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
           imeStorage.setOrCreate('status', ok ? '可输入' : '输入未成功，请重新选择输入框');
         }
       } catch (error) {
-        if (this.client === client && this.generation === generation && epoch === this.queueEpoch) {
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          (!grant || this.grantValid(grant))) {
           if (imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
           imeStorage.setOrCreate('status', '输入未成功，请重新选择输入框');
         }
@@ -248,6 +359,50 @@ class InputSession {
       }
     });
     this.queue = task.catch(() => {});
+  }
+
+  private editorCommand(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<void>, requiresFull: boolean = false): void {
+    if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation')) {
+      imeStorage.setOrCreate('status', '请先确认待写入的候选词');
+      return;
+    }
+    if (requiresFull && !this.requireFullAccess(kind)) return;
+    this.perform(kind, async (client: inputMethodEngine.InputClient): Promise<boolean> => {
+      await operation(client);
+      return true;
+    });
+  }
+
+  moveCursor(direction: number): void {
+    if (direction < 1 || direction > 4) return;
+    this.editorCommand('移动光标', (client: inputMethodEngine.InputClient) => client.moveCursor(direction));
+  }
+
+  selectByMovement(direction: number): void {
+    if (direction < 1 || direction > 4) return;
+    this.editorCommand('扩展选区', (client: inputMethodEngine.InputClient) =>
+      client.selectByMovement({ direction: direction }));
+  }
+
+  selectAll(): void {
+    this.editorCommand('全选', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(0 as inputMethodEngine.ExtendAction));
+  }
+
+  copySelection(): void {
+    this.editorCommand('复制选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(4 as inputMethodEngine.ExtendAction), true);
+  }
+
+  cutSelection(): void {
+    this.editorCommand('剪切选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(3 as inputMethodEngine.ExtendAction), true);
+  }
+
+  pasteSelection(): void {
+    this.editorCommand('粘贴选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(5 as inputMethodEngine.ExtendAction), true);
   }
 
   private resetObservation(): void {
@@ -272,12 +427,15 @@ class InputSession {
     this.observedText = text.length <= 4096 ? text : undefined;
   }
 
-  private async writeText(client: inputMethodEngine.InputClient, text: string): Promise<boolean> {
+  private async writeText(client: inputMethodEngine.InputClient, text: string,
+    grant?: RestrictedEditGrant): Promise<boolean> {
+    if (grant && !this.grantValid(grant)) return false;
     if (this.compatibilityEditor &&
       imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
       // Advancing Rime means the commit was dispatched, not that the host
       // acknowledged it. A missing bridge reply must not lock composition.
       // Dispatch once and never replay a late or failed operation.
+      if (grant && !this.grantValid(grant)) return false;
       this.observeDispatched(client, client.insertText(text), 'write');
       console.info('[OpenLess IME] compatibility write dispatched without acknowledgement');
       return true;
@@ -297,8 +455,14 @@ class InputSession {
     try {
       // Send once. The bridge may apply the edit without returning its IPC
       // acknowledgement. Exact text notifications can independently confirm it.
-      const sent = Promise.resolve().then(() => client.insertText(text)).then((ok: boolean) => {
-        if (ok) return true;
+      const sent = Promise.resolve().then(() => {
+        // Final microtask recheck: revocation between capture and dispatch must
+        // prevent the clipboard payload from reaching the editor at all.
+        if (grant && !this.grantValid(grant)) return null;
+        return client.insertText(text);
+      }).then((dispatch: boolean | null) => {
+        if (dispatch === null) return false;
+        if (dispatch) return true;
         return observed;
       }).catch(() => observed);
       const ok = await Promise.race([sent, observed, deadline]);
@@ -357,6 +521,27 @@ class InputSession {
       return true;
     }
     return client.sendKeyFunction(action);
+  }
+
+  /**
+   * Clipboard payloads are opaque literal data, never pinyin keys. Chinese
+   * input first settles its existing typed composition, while the clipboard
+   * payload stays outside Rime and needs the original grant at dispatch.
+   */
+  private insertRestrictedClipboard(text: string, grant: RestrictedEditGrant): void {
+    if (!text || !this.grantValid(grant)) return;
+    this.playKeySound();
+    if (imeStorage.get<boolean>('chinese')) {
+      // Preserve the normal Chinese order: confirm the current typed
+      // composition, write that commit, then insert the clipboard payload as a
+      // literal. Single ASCII letters also stay literal (never a pinyin key).
+      // The bridge confirm ignores its argument, so the payload never enters
+      // the engine and cannot be revived by a later ordinary space.
+      this.rimeOperation('literal', text, false, grant);
+      return;
+    }
+    this.perform('clipboard insert',
+      (client: inputMethodEngine.InputClient) => this.writeText(client, text, grant), grant);
   }
 
   insert(text: string): void {
@@ -447,27 +632,28 @@ class InputSession {
     const generation = this.generation;
     const epoch = this.cloudEpoch;
     const input = this.encoding;
-    if (context && input.length >= 2 && this.candidateBase === 0 && !imeStorage.get<boolean>('pendingCommit') &&
+    if (context && this.fullAccess() && input.length >= 2 && this.candidateBase === 0 && !imeStorage.get<boolean>('pendingCommit') &&
       imeStorage.get<boolean>('chinese') &&
       imeStorage.get<boolean>('cloudEnabled') && imeStorage.get<boolean>('editorVerified') &&
       !imeStorage.get<boolean>('password') && /^[a-z']{2,64}$/.test(input)) {
       this.cloudTimer = setTimeout(() => {
-        if (this.cloudInFlight || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
+        if (this.cloudInFlight || !this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
         this.cloudInFlight = true;
         cloudCandidates(context.filesDir, context.cacheDir, input).then((rows: string[]) => {
           console.info('[OpenLess IME] cloud response candidates=' + rows.length);
-          if (epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
+          if (!this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
           this.cloudChoices = rows.filter((text: string) => !this.localCandidates.includes(text));
           imeStorage.setOrCreate('candidates', this.localCandidates.slice(0, 1).concat(this.cloudChoices).concat(this.localCandidates.slice(1)));
         }).catch(() => {}).finally(() => {
           this.cloudInFlight = false;
-          if (epoch !== this.cloudEpoch) this.scheduleCloud();
+          if (epoch !== this.cloudEpoch && this.fullAccess()) this.scheduleCloud();
         });
       }, 180);
     }
   }
 
   toggleCloudCandidates(): void {
+    if (!this.requireFullAccess('云候选')) return;
     if (!this.cloudSettings) { imeStorage.setOrCreate('status', '云候选设置暂不可用'); return; }
     const enabled = !imeStorage.get<boolean>('cloudEnabled');
     imeStorage.setOrCreate('cloudEnabled', enabled);
@@ -481,17 +667,29 @@ class InputSession {
   }
 
   checkPublicDictionary(force: boolean = true): void {
+    if (!this.fullAccess()) { imeStorage.setOrCreate('dictionaryStatus', '公共词库：基础模式不可用'); return; }
     if (!force && (!this.cloudSettings || !imeStorage.get<boolean>('dictionaryAuto'))) return;
     const context = this.context;
     if (!context) return;
+    const generation = this.generation;
+    const modeEpoch = this.modeEpoch;
     imeStorage.setOrCreate('dictionaryStatus', '公共词库：正在检查');
     refreshPublicDictionary(context.filesDir, context.cacheDir, force).then((info: PublicDictionaryInfo | undefined) => {
+      // A result started before a mode flip (or target change) must not claim
+      // success afterwards; the fullAccess check alone would miss FULL->BASIC->FULL.
+      if (!this.fullAccess() || this.modeEpoch !== modeEpoch || this.generation !== generation ||
+        this.context !== context) return;
       imeStorage.setOrCreate('dictionaryStatus', !info ? '公共词库：离线可用，稍后重试' : info.pending ?
         '公共词库：已更新，下次启动生效' : '公共词库：已检查');
-    }).catch(() => { imeStorage.setOrCreate('dictionaryStatus', '公共词库：离线可用，稍后重试'); });
+    }).catch(() => {
+      if (!this.fullAccess() || this.modeEpoch !== modeEpoch || this.generation !== generation ||
+        this.context !== context) return;
+      imeStorage.setOrCreate('dictionaryStatus', '公共词库：离线可用，稍后重试');
+    });
   }
 
   togglePublicDictionaryUpdates(): void {
+    if (!this.requireFullAccess('公共词库更新')) return;
     const settings = this.cloudSettings;
     if (!settings) return;
     const enabled = !imeStorage.get<boolean>('dictionaryAuto');
@@ -523,38 +721,46 @@ class InputSession {
 
   toggleKeyOption(option: string): void {
     if (option !== 'swipeSymbols' && option !== 'keySound') return;
+    if (option === 'keySound' && !imeStorage.get<boolean>('keySound') && !this.requireFullAccess('按键音')) return;
     const enabled = !imeStorage.get<boolean>(option);
     imeStorage.setOrCreate(option, enabled);
     this.cloudSettings?.put(option === 'swipeSymbols' ? 'swipe_symbols' : 'key_sound', enabled)
       .then(() => this.cloudSettings?.flush()).catch(() => {});
-    if (option === 'keySound' && enabled) this.playKeySound();
+    if (option === 'keySound' && enabled && this.fullAccess()) this.playKeySound();
   }
 
   private playKeySound(): void {
+    if (!this.fullAccess()) return;
     if (!imeStorage.get<boolean>('keySound') || !this.context) return;
     if (!this.sound) this.sound = new KeySound();
-    this.sound.play(this.context);
+    this.sound.play(this.context, () => this.fullAccess());
   }
 
   pasteClipboard(): void {
+    if (!this.requireFullAccess('剪贴板')) return;
     if (!this.client || imeStorage.get<boolean>('pendingCommit')) return;
-    const generation = this.generation;
+    const grant = this.restrictedGrant();
+    if (!grant) return;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (generation !== this.generation) return;
+      // The read itself is part of the restricted action: no queueing across a
+      // mode change, field change or queue reset may revive it later.
+      if (!this.grantValid(grant)) return;
       const text = data.getPrimaryText();
       if (text) {
         if (imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
           this.clipboard?.add(text);
           this.saveClipboard();
         }
-        this.insert(text);
+        this.insertRestrictedClipboard(text, grant);
       } else imeStorage.setOrCreate('status', '剪贴板中没有文字');
     }).catch(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
+      // A late rejection must not rewrite status after revocation either.
+      if (this.grantValid(grant)) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
     });
   }
 
   private watchClipboard(): void {
+    if (!this.fullAccess()) { this.stopClipboardWatch(); return; }
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     if (!this.clipboardBoard) {
       try {
@@ -566,17 +772,21 @@ class InputSession {
   }
 
   refreshClipboard(): void {
+    if (!this.fullAccess()) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead') || !this.client || !this.clipboard || !imeStorage.get<boolean>('editorVerified') ||
       imeStorage.get<boolean>('password')) return;
     const generation = this.generation;
+    const modeEpoch = this.modeEpoch;
     const read = ++this.clipboardRead;
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
-      if (generation !== this.generation || read !== this.clipboardRead) return;
+      if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
+        read !== this.clipboardRead) return;
       const text = data.getPrimaryText();
       if (text) { this.clipboard?.add(text); this.saveClipboard(); }
       imeStorage.setOrCreate('clipboardStatus', text ? '已读取系统剪贴板，复制新文字后自动更新' : '系统剪贴板中没有文字');
     }).catch((error: BusinessError) => {
-      if (generation !== this.generation || read !== this.clipboardRead) return;
+      if (!this.fullAccess() || modeEpoch !== this.modeEpoch || generation !== this.generation ||
+        read !== this.clipboardRead) return;
       imeStorage.setOrCreate('clipboardStatus', error.code === 201 ?
         '请先授权读取剪贴板，再返回输入框' : '暂时无法读取系统剪贴板，请刷新重试');
       console.warn('[OpenLess IME] clipboard read failed code=' + error.code);
@@ -584,6 +794,7 @@ class InputSession {
   }
 
   authorizeClipboard(): void {
+    if (!this.requireFullAccess('剪贴板授权')) return;
     if (!imeStorage.get<boolean>('clipboardAutoRead')) return;
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility',
       parameters: { requestClipboardPermission: true } }).catch(() => {
@@ -604,19 +815,25 @@ class InputSession {
   }
 
   pasteClipboardItem(id: string): void {
+    if (!this.requireFullAccess('剪贴板')) return;
     const text = this.clipboard?.get(id);
     if (!text || !this.client || imeStorage.get<boolean>('pendingCommit')) return;
-    this.clipboard?.add(text); this.saveClipboard(); this.insert(text);
+    const grant = this.restrictedGrant();
+    if (!grant) return;
+    this.clipboard?.add(text); this.saveClipboard();
+    this.insertRestrictedClipboard(text, grant);
   }
 
   copyClipboardItem(id: string): void {
+    if (!this.requireFullAccess('剪贴板')) return;
     const text = this.clipboard?.get(id);
     if (!text) return;
-    const generation = this.generation;
+    const grant = this.restrictedGrant();
+    if (!grant) return;
     pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text)).then(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('status', '已复制到系统剪贴板');
+      if (this.grantValid(grant)) imeStorage.setOrCreate('status', '已复制到系统剪贴板');
     }).catch(() => {
-      if (generation === this.generation) imeStorage.setOrCreate('status', '复制失败，请重试');
+      if (this.grantValid(grant)) imeStorage.setOrCreate('status', '复制失败，请重试');
     });
   }
 
@@ -634,13 +851,67 @@ class InputSession {
     });
   }
 
-  private rimeOperation(operation: string, argument: string, feedback: boolean = false): void {
+  /**
+   * Presents an issued-but-unwritten typed commit for explicit recovery.
+   * The payload is never kept: only the user's original composition is shown,
+   * and its ack/clear waits for a deliberate user action.
+   */
+  private preserveRevokedTypedCommit(state: RimeState, client: inputMethodEngine.InputClient,
+    generation: number, epoch: number): void {
+    if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+    this.publish(state);
+    // The panel's recovery bar keys on commitNeedsConfirmation.
+    imeStorage.setOrCreate('commitNeedsConfirmation', true);
+    imeStorage.setOrCreate('status', '原输入待确认；剪贴板粘贴已取消');
+  }
+
+  /** These are local editor actions, available in BASIC as well as FULL. */
+  clearPreedit(expectedPreedit: string): void {
+    const revision = this.preeditActionRevision(expectedPreedit);
+    if (revision < 0) return;
+    this.rimeOperation('clear', '', false, undefined, revision);
+  }
+
+  commitRawPreedit(expectedPreedit: string): void {
+    const revision = this.preeditActionRevision(expectedPreedit);
+    if (revision < 0) return;
+    // Existing external operation atomically checks revision, clears composition,
+    // and retains the exact raw input as pending until host write/ack succeeds.
+    // Never assume a schema's Return key means raw input; never use confirm,
+    // which commits the selected Chinese candidate rather than the raw encoding.
+    if (this.encoding.length > 512) {
+      imeStorage.setOrCreate('status', '编码过长，请分段输入');
+      return;
+    }
+    this.rimeOperation('external', revision.toString() + '@' + this.encoding, false, undefined, revision);
+  }
+
+  private preeditActionRevision(expectedPreedit: string): number {
+    if (!this.client || !this.rimeSession || !this.encoding || !expectedPreedit ||
+      expectedPreedit !== imeStorage.get<string>('preedit') ||
+      !imeStorage.get<boolean>('chinese') || imeStorage.get<boolean>('password') ||
+      !imeStorage.get<boolean>('rimeReady') || imeStorage.get<boolean>('pendingCommit') ||
+      imeStorage.get<boolean>('commitNeedsConfirmation') || imeStorage.get<boolean>('writeInFlight') ||
+      imeStorage.get<string>('voicePhase') !== 'idle') return -1;
+    return this.candidateRevision;
+  }
+
+  private rimeOperation(operation: string, argument: string, feedback: boolean = false,
+    grant?: RestrictedEditGrant, expectedRevision?: number): void {
     const generation = this.generation;
     const epoch = this.queueEpoch;
     const client = this.client;
     if (!client) return;
+    if (grant && !this.grantValid(grant)) return;
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
+      // Explicit preedit actions only affect the encoding the user saw. Earlier
+      // queued keys/commits may already have replaced it; do not clear/replay them.
+      if (expectedRevision !== undefined &&
+        (expectedRevision !== this.candidateRevision ||
+          this.preeditActionRevision(imeStorage.get<string>('preedit') || '') < 0)) return;
+      // The grant only gates new writes; the queue itself is never cleared.
+      if (grant && !this.grantValid(grant)) return;
       if (operation === 'backspace' && (!this.rimeSession || !this.encoding)) {
         const ok = await this.deleteText(client);
         console.info('[OpenLess IME] backspace ' + (this.compatibilityEditor ? 'dispatched=' : 'result=') + ok);
@@ -648,27 +919,54 @@ class InputSession {
       }
       if (operation === 'space' && !this.encoding) { await this.writeText(client, ' '); return; }
       if (!this.rimeSession) throw new Error('中文引擎未就绪');
-      const delimiter = operation === 'literal' && argument === "'" && this.encoding.length > 0;
+      const delimiter = !grant && operation === 'literal' && argument === "'" && this.encoding.length > 0;
       const key = delimiter ? '39' : operation === 'backspace' ? '65288' : operation === 'space' ? '32' : argument;
       let state = await rimeRequest(operation === 'backspace' || operation === 'space' ? 'key' : delimiter ? 'key' : operation === 'literal' ? 'confirm' : operation, this.rimeSession, key);
       if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
       if (state.commit) {
         this.publish(state);
-        if (!await this.writeText(client, state.commit)) throw new Error('文字写入未确认，请重试或取消待提交');
-        if (generation !== this.generation || epoch !== this.queueEpoch) return;
+        const wrote = await this.writeText(client, state.commit, grant);
+        // A revoked grant only prevents a not-yet-dispatched write. Once the
+        // host write was issued, its result is authoritative: a late true must
+        // still settle the commit (ack is bookkeeping, not a new edit).
+        if (!wrote) {
+          if (grant && !this.grantValid(grant)) {
+            this.preserveRevokedTypedCommit(state, client, generation, epoch);
+            return;
+          }
+          throw new Error('文字写入未确认，请重试或取消待提交');
+        }
+        if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
         state = await rimeRequest('ack', this.rimeSession);
-        if (generation !== this.generation || epoch !== this.queueEpoch) return;
+        if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
         this.publish(state);
+        if (grant && !this.grantValid(grant)) return;
       }
-      if (operation === 'literal' && !delimiter && argument && !await this.writeText(client, argument)) {
-        throw new Error('标点写入失败，请重新选择输入框');
+      if (operation === 'literal' && !delimiter && argument) {
+        const payloadWritten = await this.writeText(client, argument, grant);
+        if (!payloadWritten) {
+          // Revoked before the payload was dispatched: drop it silently and
+          // never replay it later. Genuine failures keep the existing error.
+          if (grant && !this.grantValid(grant)) return;
+          throw new Error('标点写入失败，请重新选择输入框');
+        }
       }
-      if (generation === this.generation && client === this.client && epoch === this.queueEpoch) {
+      if ((!grant || this.grantValid(grant)) && generation === this.generation && client === this.client &&
+        epoch === this.queueEpoch) {
         this.publish(state);
         if (feedback) this.symbolMessage((delimiter ? '已加入拼音「' : this.compatibilityEditor ? '已发送「' : '已输入「') + argument + '」');
       }
     }).catch((error: Error) => {
       console.error('[OpenLess IME] operation=' + operation + ' failed code=' + (error as BusinessError).code);
+      if (grant && !this.grantValid(grant)) {
+        // Keep the original typed commit recoverable; never retry the payload.
+        if (this.client === client && this.generation === generation && epoch === this.queueEpoch &&
+          imeStorage.get<boolean>('pendingCommit')) {
+          imeStorage.setOrCreate('commitNeedsConfirmation', true);
+          imeStorage.setOrCreate('status', '原输入待确认；剪贴板粘贴已取消');
+        }
+        return;
+      }
       if (generation === this.generation && epoch === this.queueEpoch) {
         if (imeStorage.get<boolean>('pendingCommit')) imeStorage.setOrCreate('commitNeedsConfirmation', true);
         imeStorage.setOrCreate('status', error.message);
@@ -783,7 +1081,13 @@ class InputSession {
       return;
     }
     if (imeStorage.get<boolean>('pendingCommit')) { imeStorage.setOrCreate('status', '请先重新确认待写入的候选词'); return; }
+    if (this.encoding || imeStorage.get<string>('preedit')) {
+      imeStorage.setOrCreate('status', '请先确认当前拼音编码，再开始语音');
+      return;
+    }
+    if (!this.requireFullAccess('语音输入')) return;
     const generation = this.generation;
+    const queueEpoch = this.queueEpoch;
     const voiceGeneration = ++this.voiceGeneration;
     this.voiceReleaseRequested = false;
     imeStorage.setOrCreate('voiceHolding', holdToTalk);
@@ -793,9 +1097,20 @@ class InputSession {
     try {
       // Clear the composition in the same queue as normal keyboard operations.
       await this.queue;
-      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
-      if (this.rimeSession) this.publish(await rimeRequest('clear', this.rimeSession));
-      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
+      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+        client !== this.client || queueEpoch !== this.queueEpoch) return;
+      const session = this.rimeSession;
+      if (session) {
+        const cleared = await rimeRequest('clear', session);
+        // Validate before publishing: a late native clear must not erase a new
+        // editor's preedit/status after detach, cancellation or mode revocation.
+        if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+          client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
+        this.publish(cleared);
+      }
+      if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
+        client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
+      if (!this.requireFullAccess('语音输入')) { this.cancelVoice(); return; }
       await this.voice.start(context, (level: number) => {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) imeStorage.setOrCreate('voiceLevel', level);
       }, (message: string) => {
@@ -839,6 +1154,11 @@ class InputSession {
     try {
       const result = await this.voice.stop();
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
+      if (!this.requireFullAccess('语音输入')) {
+        imeStorage.setOrCreate('voicePhase', 'idle');
+        imeStorage.setOrCreate('voiceText', '');
+        return;
+      }
       const text = result.polishedText || result.rawText;
       imeStorage.setOrCreate('voiceText', text);
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
@@ -854,6 +1174,11 @@ class InputSession {
 
   confirmVoice(): void {
     if (imeStorage.get<string>('voicePhase') !== 'review') return;
+    if (!this.requireFullAccess('语音输入')) {
+      imeStorage.setOrCreate('voicePhase', 'idle');
+      imeStorage.setOrCreate('voiceText', '');
+      return;
+    }
     const text = imeStorage.get<string>('voiceText') || '';
     const generation = this.generation;
     const voiceGeneration = this.voiceGeneration;
@@ -889,6 +1214,7 @@ class InputSession {
 
   settings(): void {
     this.cancelVoice();
+    if (!this.requireFullAccess('应用设置')) return;
     this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility' })
       .catch(() => { imeStorage.setOrCreate('status', '无法打开设置'); });
   }

@@ -2,6 +2,7 @@ import { inputMethod } from '@kit.IMEKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
+import { KeyHoldGesture } from '../inputmethod/KeyHoldGesture';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
 
 const BACKGROUND: Resource = $r('app.color.ime_panel_background');
@@ -11,19 +12,68 @@ const INK: Resource = $r('app.color.ime_foreground');
 const MUTED: Resource = $r('app.color.ime_secondary');
 const ACCENT: Resource = $r('app.color.ime_accent');
 const KEY_SHADOW: Resource = $r('app.color.ime_key_shadow');
+const SEPARATOR: Resource = $r('app.color.ime_separator');
+
+// ---------------------------------------------------------------------------
+// 头部固定分区与字形尺寸（纯函数，无 ArkUI 依赖；app/scripts/harmony-ime-header-layout.test.mjs
+// 直接抽取本标记块在 Node 中执行，确保测试验证的是真实 policy 而非复制品）。
+// Android typing chrome: 40vp navigation/encoding + 42vp candidates + 1vp
+// separator. Composition replaces navigation, never the candidate strip.
+// ---------------------------------------------------------------------------
+// @harmony-header-geometry begin
+const HEADER_BODY_HEIGHT: number = 40;
+const CANDIDATE_HEIGHT: number = 42;
+const HEADER_SEPARATOR_HEIGHT: number = 1;
+const HEADER_HEIGHT: number = HEADER_BODY_HEIGHT + CANDIDATE_HEIGHT + HEADER_SEPARATOR_HEIGHT;
+
+export function headerPartition(): number[] {
+  return [HEADER_HEIGHT, CANDIDATE_HEIGHT, HEADER_BODY_HEIGHT];
+}
+
+export function modeControlWidth(keyboardWidth: number): number {
+  // Brand/tools and dismiss remain visible. The optional voice-polish entry
+  // uses 112vp (104vp capsule + 8vp gap); narrow windows keep it in Tools.
+  const sideButtons = keyboardWidth >= 360 ? 200 : keyboardWidth >= 300 ? 88 : 68;
+  return Math.max(0, Math.min(144, keyboardWidth - sideButtons));
+}
+
+export function rawPreeditWidth(keyboardWidth: number): number {
+  // The encoding owns the top row; only its 42vp clear action shares its width.
+  return Math.max(0, keyboardWidth - 42);
+}
+
+/** 主标签字号：下限 12，上限 min(用户字号(+符号 2), 行高*0.46)。 */
+export function glyphPrimarySize(configuredFontSize: number, keyHeight: number, symbol: boolean): number {
+  const requested = symbol ? configuredFontSize + 2 : configuredFontSize;
+  return Math.max(12, Math.min(requested, keyHeight * 0.46));
+}
+
+/** 右上角提示字号：min 8，上限 min(10, 行高*0.21)。 */
+export function glyphSecondarySize(keyHeight: number): number {
+  return Math.max(8, Math.min(10, keyHeight * 0.21));
+}
+
+/** Shift/Del/Enter 等功能文字：按行高封顶，上限 25。 */
+export function glyphFunctionSize(keyHeight: number): number {
+  return Math.max(11, Math.min(25, keyHeight * 0.48));
+}
+// @harmony-header-geometry end
 
 @Entry(imeStorage)
 @Component
 struct InputMethodPanel {
-  @LocalStorageLink('connected') connected: boolean = false;
-  @LocalStorageLink('status') status: string = '等待输入框';
+  @LocalStorageLink('connected') @Watch('onKeyHoldContextChanged') connected: boolean = false;
+  @LocalStorageLink('status') @Watch('onHeaderNoticeChanged') status: string = '等待输入框';
   @LocalStorageLink('enterLabel') enterLabel: string = '换行';
-  @LocalStorageLink('chinese') chinese: boolean = true;
+  @LocalStorageLink('chinese') @Watch('onKeyHoldContextChanged') chinese: boolean = true;
   @LocalStorageLink('preedit') @Watch('resetCandidateScroll') preedit: string = '';
   @LocalStorageLink('candidates') candidates: string[] = [];
   @LocalStorageLink('candidatesLoading') candidatesLoading: boolean = false;
   @LocalStorageLink('toolbarActions') toolbarActions: string[] = ['layout', 'emoji', 'voice', 'settings'];
   @LocalStorageLink('keyFontSize') keyFontSize: number = 22;
+  @LocalStorageLink('keyboardPanelHeight') keyboardPanelHeight: number = 300;
+  @LocalStorageLink('keyboardPanelDefaultHeight') keyboardPanelDefaultHeight: number = 300;
+  @LocalStorageLink('keyboardPanelActualHeight') keyboardPanelActualHeight: number = 300;
   @LocalStorageLink('swipeSymbols') swipeSymbols: boolean = true;
   @LocalStorageLink('keySound') keySound: boolean = false;
   @LocalStorageLink('clipboardItems') clipboardItems: ClipboardEntry[] = [];
@@ -36,7 +86,7 @@ struct InputMethodPanel {
   @LocalStorageLink('rimeReady') rimeReady: boolean = false;
   @LocalStorageLink('page') page: number = 0;
   @LocalStorageLink('hasNext') hasNext: boolean = false;
-  @LocalStorageLink('password') password: boolean = false;
+  @LocalStorageLink('password') @Watch('onKeyHoldContextChanged') password: boolean = false;
   @LocalStorageLink('editorVerified') editorVerified: boolean = false;
   @LocalStorageLink('voicePhase') voicePhase: string = 'idle';
   @LocalStorageLink('voiceHolding') voiceHolding: boolean = false;
@@ -45,14 +95,19 @@ struct InputMethodPanel {
   @LocalStorageLink('pendingCommit') pendingCommit: boolean = false;
   @LocalStorageLink('writeInFlight') writeInFlight: boolean = false;
   @LocalStorageLink('commitNeedsConfirmation') commitNeedsConfirmation: boolean = false;
-  @LocalStorageLink('keyboardLayout') keyboardLayout: string = 'standard';
-  @LocalStorageLink('keyHeight') keyHeight: number = 52;
-  @LocalStorageLink('keyWidth') keyWidth: number = 52;
-  @LocalStorageLink('keyboardWidth') keyboardWidth: number = 574;
-  @LocalStorageLink('showNumberRow') showNumberRow: boolean = true;
+  @LocalStorageLink('keyboardLayout') @Watch('onKeyHoldContextChanged') keyboardLayout: string = 'standard';
+  @LocalStorageLink('keyHeight') @Watch('onKeyHoldContextChanged') keyHeight: number = 52;
+  @LocalStorageLink('keyWidth') @Watch('onKeyHoldContextChanged') keyWidth: number = 52;
+  @LocalStorageLink('keyboardWidth') @Watch('onKeyHoldContextChanged') keyboardWidth: number = 574;
+  @LocalStorageLink('showNumberRow') @Watch('onKeyHoldContextChanged') showNumberRow: boolean = false;
+  // IME Kit security mode is supplied by the extension; it never grants system permissions.
+  @LocalStorageLink('securityMode') securityMode: number = -1;
+  @LocalStorageLink('fullAccess') @Watch('onKeyHoldContextChanged') fullAccess: boolean = false;
+  @LocalStorageLink('securityStatus') securityStatus: string = '安全模式确认中';
+  @State dismissedHeaderNotice: string = '';
   @State uppercase: boolean = false;
   @State capsLock: boolean = false;
-  @State layer: number = 0;
+  @State @Watch('onKeyHoldContextChanged') layer: number = 0;
   @State utility: number = 0;
   @State toolTab: number = 0;
   @State toolPosition: number = 0;
@@ -63,6 +118,8 @@ struct InputMethodPanel {
   @State previewSymbol: string = '';
   @State previewArmed: boolean = false;
   private symbolGesture: SymbolGesture = new SymbolGesture();
+  // 空格语音/退格连删的按住边界；纯策略，无计时器。
+  private keyHold: KeyHoldGesture = new KeyHoldGesture();
   private toolSwiper: SwiperController = new SwiperController();
   private candidateScroller: Scroller = new Scroller();
   private expandedScroller: Scroller = new Scroller();
@@ -74,8 +131,8 @@ struct InputMethodPanel {
 
   @Styles
   keySurface() {
-    .borderRadius(10)
-    .shadow({ radius: 1.25, color: KEY_SHADOW, offsetX: 0, offsetY: 2 })
+    .borderRadius(6)
+    .shadow({ radius: 0.5, color: KEY_SHADOW, offsetX: 0, offsetY: 1.2 })
   }
 
   @Styles
@@ -125,7 +182,118 @@ struct InputMethodPanel {
 
   private swipeDistance(): number { return Math.max(22, Math.min(30, this.keyHeight * 0.48)); }
 
-  private keyGap(): number { return this.keyboardLayout === 'standard' ? 7 : 5; }
+  private keyGap(): number { return 5; }
+
+  private keyHoldContext(): string {
+    // keyContext() 含 inputSession.bindingVersion()/generation/layer/语言/layout/utility/symbolPage，
+    // 可挡住 A→B 连接切换但 connected 仍为 true 时旧触摸的迟到动作。
+    // 几何字段单独纳入：分屏/floating/悬浮/大字设置可能只改尺寸、layout 名不变，
+    // 旧 press 复制旧 bounds 会造成迟到重复/错误释放。
+    return this.keyContext() + ':' + this.connected + ':' + this.fullAccess + ':' + this.password +
+      ':' + this.keyHeight + ':' + this.keyWidth + ':' + this.keyboardWidth + ':' +
+      (this.showNumberRow ? '1' : '0');
+  }
+
+  private syncKeyHoldContext(): void {
+    if (this.keyHold.setContext(this.keyHoldContext())) inputSession.cancelVoiceHold();
+  }
+
+  private invalidateKeyHold(): void {
+    if (this.keyHold.invalidate()) inputSession.cancelVoiceHold();
+  }
+
+  private onKeyHoldContextChanged(): void {
+    this.invalidateKeyHold();
+  }
+
+  /** onAreaChange 的 Length 在 vp 上是 number；非数值/资源一律视为未知几何（fail-safe）。 */
+  private areaSize(value: Length): number {
+    if (typeof value === 'number') return value > 0 ? value : 0;
+    if (typeof value === 'string') {
+      const parsed = Number.parseFloat(value);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+    return 0;
+  }
+
+  private applyHoldResult(keyId: string, result: string): void {
+    if (result === 'release') inputSession.releaseVoiceHold();
+    else if (result === 'cancel') inputSession.cancelVoiceHold();
+  }
+
+  /**
+   * 无障碍单击的显式分发路径（onAccessibilityActionIntercept，API20+；兼容基线 23）。
+   * 由可信无障碍操作触发，不读取会拦截迟到旧回调的 keyHold 失效状态；按当前 enabled 条件
+   * 分发一次并 INTERCEPT 默认行为，避免默认 click 再补一次；不重置全局状态去复活旧键。
+   * 官方文档：https://developer.huawei.com/consumer/cn/doc/doccenter-references/api/ts-universal-accessibility-event
+   */
+  private handleKeyAccessibilityAction(keyId: string, action: AccessibilityAction): AccessibilityActionInterceptResult {
+    if (action !== AccessibilityAction.ACCESSIBILITY_CLICK) {
+      return AccessibilityActionInterceptResult.ACTION_CONTINUE;
+    }
+    const editable = this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady);
+    if (!editable) return AccessibilityActionInterceptResult.ACTION_CONTINUE;
+    if (keyId === 'backspace:letters' || keyId === 'backspace:numpad') {
+      inputSession.backspace();
+      return AccessibilityActionInterceptResult.ACTION_INTERCEPT;
+    }
+    if (keyId === 'space:main' || keyId === 'space:left' || keyId === 'space:right') {
+      if (this.voicePhase === 'idle') {
+        inputSession.space();
+        return AccessibilityActionInterceptResult.ACTION_INTERCEPT;
+      }
+    }
+    return AccessibilityActionInterceptResult.ACTION_CONTINUE;
+  }
+
+  /** 仅观察触摸流，不 stopPropagation / 不消费事件，保证原有 tap 与无障碍点击不变。 */
+  private handleKeyTouch(keyId: string, event: TouchEvent): void {
+    this.syncKeyHoldContext();
+    if (event.type === TouchType.Down) {
+      // 任意第二指按下：统一 invalidate 全部键（split 右键新 Down 也必须取消左键 owned hold），
+      // 并拒绝本事件的新 begin；两键的 late Up/tap 都由 keyHold 失效状态封住。
+      if (event.touches.length > 1) {
+        this.invalidateKeyHold();
+        return;
+      }
+      if (event.changedTouches.length > 0) {
+        const touch = event.changedTouches[0];
+        this.keyHold.begin(keyId, touch.id, touch.x, touch.y);
+      } else if (event.touches.length > 0) {
+        const touch = event.touches[0];
+        this.keyHold.begin(keyId, touch.id, touch.x, touch.y);
+      }
+      return;
+    }
+    const pointerId = this.keyHold.pointerId(keyId);
+    if (pointerId < 0) return;
+    if (event.type === TouchType.Move) {
+      for (let index = 0; index < event.changedTouches.length; index++) {
+        const touch = event.changedTouches[index];
+        if (touch.id === pointerId) {
+          if (this.keyHold.move(keyId, touch.id, touch.x, touch.y)) {
+            // 出界即取消（InputSession 同步清 voiceHolding，UI 不会继续显示“松开输入”）；
+            // 之后 Up/GestureEnd 由 policy 幂等返回 none，无需额外视觉状态。
+            this.applyHoldResult(keyId, this.keyHold.cancelHeld(keyId));
+          }
+          return;
+        }
+      }
+      return;
+    }
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      const cancelled = event.type === TouchType.Cancel;
+      for (let index = 0; index < event.changedTouches.length; index++) {
+        const touch = event.changedTouches[index];
+        if (touch.id === pointerId) {
+          this.applyHoldResult(keyId, this.keyHold.finishTouch(keyId, touch.id, cancelled));
+          return;
+        }
+      }
+      // TouchCancel 可能不带本触点：按 fail-safe 取消本键 hold。
+      if (cancelled) this.applyHoldResult(keyId, this.keyHold.finishTouch(keyId, pointerId, true));
+    }
+  }
 
   private finishSymbol(id: string, mode: string): void {
     const symbol = this.symbolGesture.finish(id, this.keyContext(), mode, this.liveSwipeEnabled());
@@ -149,22 +317,23 @@ struct InputMethodPanel {
   }
 
   @Builder
-  characterKey(key: string, hint: string, id: string, weight: number, letter: boolean) {
+  characterKey(key: string, hint: string, id: string, weight: number, letter: boolean, auxiliary: boolean = false) {
     Stack({ alignContent: Alignment.Top }) {
       Button({ type: ButtonType.Normal }) {
         Stack({ alignContent: Alignment.Center }) {
-          Text(letter ? (this.chinese ? key.toUpperCase() : key) : localizedSymbol(key, this.chinese)).fontSize(letter ? this.keyFontSize : this.keyFontSize + 2)
+          Text(letter ? key : localizedSymbol(key, this.chinese))
+            .fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, !letter))
             .fontColor(this.previewId === id && this.previewArmed ? '#FFFFFF' : INK)
           if (hint) {
             Column() {
-              Text(liveSymbolHint(id, hint, this.chinese)).fontSize(10).fontColor(this.previewId === id && this.previewArmed ? '#FFFFFF' : MUTED)
+              Text(liveSymbolHint(id, hint, this.chinese)).fontSize(glyphSecondarySize(this.keyHeight)).fontColor(this.previewId === id && this.previewArmed ? '#FFFFFF' : MUTED)
                 .height(13).width('100%').textAlign(TextAlign.End)
             }.width('100%').height('100%').padding({ top: 3, right: 6 })
               .hitTestBehavior(HitTestMode.None)
           }
         }.width('100%').height('100%')
       }.width('100%').height('100%').keySurface().padding(0)
-        .backgroundColor(this.previewId === id && this.previewArmed ? ACCENT : KEY)
+        .backgroundColor(this.previewId === id && this.previewArmed ? ACCENT : (auxiliary ? FUNCTION_KEY : KEY))
         .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).pressMotion().focusable(false)
         .accessibilityText(hint ? localizedSymbol(key, this.chinese) + (this.swipeSymbols ? '，长按或上滑输入' : '，长按输入') + liveSymbolHint(id, hint, this.chinese) : localizedSymbol(key, this.chinese))
         .onTouch((event: TouchEvent) => {
@@ -204,6 +373,7 @@ struct InputMethodPanel {
   }
 
   private language(): void {
+    this.invalidateKeyHold();
     inputSession.toggleLanguage();
     this.uppercase = false;
     this.capsLock = false;
@@ -225,7 +395,29 @@ struct InputMethodPanel {
   private voice(): void {
     this.utility = 0;
     this.expanded = false;
+    if (!this.fullAccess) return; // BASIC：不启动语音（入口已 disabled，此处兜底）
     inputSession.startVoice();
+  }
+
+  private selectVoicePage(): void {
+    // Navigation alone must not start the microphone or clear typed composition.
+    this.invalidateKeyHold();
+    this.utility = 9;
+    this.expanded = false;
+  }
+
+  @Builder
+  voiceStartPanel() {
+    Column({ space: 14 }) {
+      Text('语音输入').fontSize(21).fontColor(INK)
+      Text(this.preedit ? '请先确认当前拼音编码，再开始录音' : '点击开始，说完后确认写入')
+        .fontSize(13).fontColor(MUTED).maxLines(2)
+      Button('开始录音', { type: ButtonType.Normal }).height(48).width(160)
+        .fontSize(16).fontColor('#FFFFFF').backgroundColor(ACCENT).borderRadius(24)
+        .pressMotion().focusable(false)
+        .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle')
+        .accessibilityText('开始录音').onClick(() => { this.voice(); })
+    }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(12)
   }
 
   private openTools(tab: number): void {
@@ -234,6 +426,7 @@ struct InputMethodPanel {
   }
 
   private inputMode(chinese: boolean): void {
+    this.invalidateKeyHold();
     if (this.chinese !== chinese) this.language();
     this.layer = 0; this.utility = 0; this.expanded = false;
   }
@@ -242,35 +435,96 @@ struct InputMethodPanel {
   toolbarButton(icon: Resource, description: string, action: () => void) {
     Button({ type: ButtonType.Normal }) {
       Image(icon).width(25).height(25).objectFit(ImageFit.Contain)
-    }.height(34).layoutWeight(1)
+    }.height(HEADER_BODY_HEIGHT).layoutWeight(1)
       .backgroundColor(Color.Transparent).borderRadius(12).padding(0).pressMotion().focusable(false)
       .accessibilityText(description).onClick(() => { action(); })
   }
 
+  private typingModeSelected(mode: number): boolean {
+    if (this.utility === 9 || this.voicePhase !== 'idle' || this.voiceHolding) return mode === 0;
+    return mode === (this.chinese ? 2 : 1);
+  }
+
+  // Primary navigation follows the iOS voice / English / Pinyin control.
+  // User-customized shortcuts remain available in the tools page below.
   @Builder
   keyboardToolbar() {
-    Row({ space: 6 }) {
+    Row({ space: 0 }) {
       Button({ type: ButtonType.Normal }) {
-        Image($r('app.media.ime_tools')).width(25).height(25)
-      }.width(38).height(34).padding(0).borderRadius(999)
+        Image($r('app.media.openless_icon')).width(28).height(28).objectFit(ImageFit.Contain)
+      }.width(this.keyboardWidth >= 300 ? 44 : 34).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(10)
         .backgroundColor(Color.Transparent).pressMotion().focusable(false)
-        .accessibilityText('输入法工具').onClick(() => { this.openTools(0); })
+        .accessibilityText('OpenLess 工具与设置').onClick(() => { this.openTools(0); })
+      Blank().layoutWeight(1)
+      if (this.keyboardWidth >= 360) {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            Text(this.fullAccess ? '语音润色' : '基础模式').fontSize(13).fontColor(INK)
+            Image($r('app.media.ime_chevron_down')).width(12).height(12)
+          }.justifyContent(FlexAlign.Center)
+        }.width(104).height(34).padding(0).borderRadius(999).backgroundColor(KEY)
+          .pressMotion().focusable(false).accessibilityText(this.fullAccess ? '选择语音输入的润色模式' : this.securityStatus)
+          .onClick(() => {
+            if (this.fullAccess) { this.utility = 6; this.expanded = false; }
+            else this.openTools(0);
+          })
+        Blank().width(8)
+      }
+      Row({ space: 2 }) {
+        ForEach([0, 1, 2], (mode: number) => {
+          Button({ type: ButtonType.Normal }) {
+            if (mode === 0) {
+              if (this.fullAccess) { Image($r('app.media.ime_microphone')).width(20).height(20) }
+              else { Text('基础').fontSize(10).fontColor(MUTED) }
+            } else {
+              Text(mode === 1 ? 'EN' : '拼').fontSize(15)
+                .fontWeight(this.typingModeSelected(mode) ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.typingModeSelected(mode) ? INK : MUTED)
+            }
+          }.height(HEADER_BODY_HEIGHT - 6).layoutWeight(1).padding(0).borderRadius(999)
+            .backgroundColor(this.typingModeSelected(mode) ? FUNCTION_KEY : Color.Transparent)
+            .pressMotion().focusable(false)
+            .accessibilityText(mode === 0 ? (this.fullAccess ? '语音输入页面' : this.securityStatus + '，语音不可用') : mode === 1 ? '英文输入' : '拼音输入')
+            .accessibilitySelected(this.typingModeSelected(mode))
+            .enabled(mode === 0 ?
+              (this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle') :
+              (this.connected && !this.pendingCommit && this.voicePhase === 'idle' && (mode === 1 || !this.password)))
+            .onClick(() => {
+              if (mode === 0) this.selectVoicePage();
+              else this.inputMode(mode === 2);
+            })
+        }, (mode: number) => mode.toString())
+      }.width(modeControlWidth(this.keyboardWidth)).height(HEADER_BODY_HEIGHT)
+        .padding(3).borderRadius(999).backgroundColor(KEY)
+      Blank().layoutWeight(1)
+      Button({ type: ButtonType.Normal }) {
+        Image($r('app.media.ime_chevron_down')).width(23).height(23)
+      }.width(this.keyboardWidth >= 300 ? 44 : 34).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999)
+        .backgroundColor(Color.Transparent).pressMotion().focusable(false)
+        .accessibilityText('收起键盘').onClick(() => { inputSession.hide(); })
+    }.width('100%').height(HEADER_BODY_HEIGHT)
+  }
+
+  @Builder
+  toolbarShortcuts() {
+    Row({ space: 6 }) {
       ForEach([0, 1, 2, 3], (slot: number) => {
         Button({ type: ButtonType.Normal }) {
           Image(this.shortcutIcon(this.toolbarActions[slot])).width(25).height(25).objectFit(ImageFit.Contain)
-        }.height(34).layoutWeight(1).borderRadius(999).padding(0).backgroundColor(Color.Transparent)
+        }.height(HEADER_BODY_HEIGHT).layoutWeight(1).borderRadius(999).padding(0).backgroundColor(Color.Transparent)
           .pressMotion().focusable(false).accessibilityText(this.shortcutLabel(this.toolbarActions[slot]) + '，长按编辑')
-          .enabled(this.toolbarActions[slot] !== 'voice' ||
-            (this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle'))
+          .enabled((this.toolbarActions[slot] !== 'voice' ||
+            (this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle')) &&
+            (this.toolbarActions[slot] !== 'settings' || this.fullAccess))
           .gesture(GestureGroup(GestureMode.Exclusive,
             LongPressGesture({ duration: 450 }).onAction(() => { this.shortcutSlot = slot; this.utility = 3; }),
             TapGesture().onAction(() => { this.runShortcut(this.toolbarActions[slot]); })))
       }, (slot: number) => slot.toString())
       Button({ type: ButtonType.Normal }) {
         Image($r('app.media.ime_chevron_down')).width(25).height(25)
-      }.width(38).height(34).padding(0).borderRadius(999).backgroundColor(Color.Transparent)
+      }.width(38).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999).backgroundColor(Color.Transparent)
         .pressMotion().focusable(false).accessibilityText('收起键盘').onClick(() => { inputSession.hide(); })
-    }.width('100%').height(34)
+    }.width('100%').height(HEADER_BODY_HEIGHT)
   }
 
   private shortcutIcon(action: string): Resource {
@@ -344,11 +598,11 @@ struct InputMethodPanel {
     Row() {
       Button({ type: ButtonType.Normal }) {
         Image($r('app.media.ime_chevron_down')).width(22).height(22).rotate({ angle: 90 })
-      }.width(38).height(34).padding(0).borderRadius(999).backgroundColor(KEY).pressMotion().focusable(false)
+      }.width(38).height(HEADER_BODY_HEIGHT).padding(0).borderRadius(999).backgroundColor(KEY).pressMotion().focusable(false)
         .accessibilityText('返回键盘').onClick(() => { this.utility = 0; })
       Text(this.utilityTitle()).layoutWeight(1).textAlign(TextAlign.Center).fontSize(14).fontColor(INK)
       Blank().width(38)
-    }.width('100%').height(34)
+    }.width('100%').height(HEADER_BODY_HEIGHT)
   }
 
   private utilityTitle(): string {
@@ -356,8 +610,9 @@ struct InputMethodPanel {
       case 4: return '词库与云候选';
       case 5: return '剪贴板';
       case 6: return '润色模式';
-      case 7: return '字体大小';
+      case 7: return '字号与高度';
       case 8: return '常用语';
+      case 10: return '编辑';
       default: return '编辑快捷入口';
     }
   }
@@ -366,15 +621,20 @@ struct InputMethodPanel {
   keyboardSettings() {
     Scroll() {
       Column({ space: 10 }) {
+        Text(this.securityStatus).fontSize(12).fontColor(MUTED)
+        if (!this.fullAccess) {
+          Text('本地输入可用。语音、系统剪贴板、联网和按键音需在系统设置中选择完整体验模式；应用不会代你开启。')
+            .fontSize(12).fontColor(MUTED)
+        }
         Button('打开应用设置').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
-          .pressMotion().focusable(false).onClick(() => { inputSession.settings(); })
+          .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.settings(); })
         Button(this.cloudEnabled ? '云候选：开（Google）' : '云候选：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
-          .pressMotion().focusable(false).onClick(() => { inputSession.toggleCloudCandidates(); })
+          .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.toggleCloudCandidates(); })
         Text('开启后将当前拼音发送给 Google，密码框不查询').fontSize(12).fontColor(MUTED)
         Button(this.dictionaryAuto ? '公共词库自动更新：开' : '公共词库自动更新：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
-          .pressMotion().focusable(false).onClick(() => { inputSession.togglePublicDictionaryUpdates(); })
+          .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.togglePublicDictionaryUpdates(); })
         Button(this.dictionaryStatus).width('100%').height(40).backgroundColor(KEY).fontColor(INK)
-          .pressMotion().focusable(false).onClick(() => { inputSession.checkPublicDictionary(); })
+          .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.checkPublicDictionary(); })
         Text('公共词库每周检查；学习词仅保存在本机。按键音跟随媒体音量。').fontSize(12).fontColor(MUTED)
         Button('切换系统输入法').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
           .pressMotion().focusable(false).onClick(() => { this.inputMethods(); })
@@ -386,7 +646,9 @@ struct InputMethodPanel {
   clipboardPanel() {
     Column({ space: 6 }) {
       Row({ space: 10 }) {
-        if (this.clipboardAutoRead) {
+        if (!this.fullAccess) {
+          Text(this.securityStatus + '：系统剪贴板不可用').fontSize(12).fontColor(MUTED)
+        } else if (this.clipboardAutoRead) {
         Button('粘贴当前内容').height(32).fontSize(13).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit).onClick(() => { inputSession.pasteClipboard(); })
         Button('刷新').height(32).fontSize(13).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
@@ -418,10 +680,10 @@ struct InputMethodPanel {
                   Text(item.text).fontSize(15).fontColor(INK).maxLines(3).textAlign(TextAlign.Start)
                     .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
                 }.layoutWeight(1).height(76).padding(8).backgroundColor(Color.Transparent).pressMotion().focusable(false)
-                  .enabled(this.connected && !this.pendingCommit).onClick(() => { inputSession.pasteClipboardItem(item.id); })
+                  .enabled(this.fullAccess && this.connected && !this.pendingCommit).onClick(() => { inputSession.pasteClipboardItem(item.id); })
                 this.clipboardAction($r('app.media.ime_pin'), item.pinned ? '取消固定' : '固定记录',
                   () => { inputSession.pinClipboardItem(item.id); }, item.pinned)
-                this.clipboardAction($r('app.media.ime_clipboard'), '复制记录', () => { inputSession.copyClipboardItem(item.id); })
+                this.clipboardAction($r('app.media.ime_clipboard'), '复制记录', () => { inputSession.copyClipboardItem(item.id); }, false, this.fullAccess)
                 this.clipboardAction($r('app.media.ime_trash'), '删除记录', () => { inputSession.deleteClipboardItem(item.id); })
               }.width('100%').backgroundColor(KEY).borderRadius(12).padding({ left: 4, right: 4 })
             }, (item: ClipboardEntry) => item.id + ':' + item.pinned + ':' + item.usedAt)
@@ -432,10 +694,10 @@ struct InputMethodPanel {
   }
 
   @Builder
-  clipboardAction(icon: Resource, label: string, action: () => void, active: boolean = false) {
+  clipboardAction(icon: Resource, label: string, action: () => void, active: boolean = false, available: boolean = true) {
     Button({ type: ButtonType.Normal }) { Image(icon).width(20).height(20) }
       .width(32).height(32).padding(0).borderRadius(999).backgroundColor(active ? FUNCTION_KEY : Color.Transparent)
-      .pressMotion().focusable(false).accessibilityText(label).onClick(() => { action(); })
+      .pressMotion().focusable(false).enabled(available).accessibilityText(label).onClick(() => { action(); })
   }
 
   @Builder
@@ -452,17 +714,74 @@ struct InputMethodPanel {
   }
 
   @Builder
-  fontPanel() {
-    Column({ space: 16 }) {
-      Text('中英文 Aa').fontSize(this.keyFontSize).fontColor(INK)
-      Row() {
-        ForEach([20, 22, 24, 26], (size: number, index: number) => {
-          Button(['小', '标准', '大', '特大'][index]).layoutWeight(1).height(48)
-            .fontColor(INK).backgroundColor(this.keyFontSize === size ? FUNCTION_KEY : KEY).pressMotion().focusable(false)
-            .onClick(() => { inputSession.setKeyFontSize(size); })
-        }, (size: number) => size.toString())
+  editorPanel() {
+    Column({ space: 10 }) {
+      Text('编辑当前输入框').fontSize(15).fontColor(INK)
+      Text(this.fullAccess ? '光标、选区和剪贴板动作会发送给当前输入框。' : '基础模式可移动光标和选择文本；系统剪贴板动作需要完整体验模式。')
+        .fontSize(12).fontColor(MUTED).maxLines(2)
+      Row({ space: 8 }) {
+        ForEach([
+          ['↑', 1], ['↓', 2], ['←', 3], ['→', 4]
+        ], (item: (string | number)[]) => {
+          Button(item[0] as string).layoutWeight(1).height(42).fontSize(18).fontColor(INK).backgroundColor(KEY)
+            .pressMotion().focusable(false).enabled(this.connected && this.editorVerified && !this.password && !this.pendingCommit)
+            .accessibilityText('向' + (item[0] as string) + '移动光标')
+            .onClick(() => { inputSession.moveCursor(item[1] as number); })
+        }, (item: (string | number)[]) => item[0] as string)
       }.width('100%')
-    }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(10)
+      Row({ space: 8 }) {
+        Button('全选').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
+          .enabled(this.connected && this.editorVerified && !this.password && !this.pendingCommit).onClick(() => { inputSession.selectAll(); })
+        Button('复制').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation).onClick(() => { inputSession.copySelection(); })
+        Button('剪切').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation).onClick(() => { inputSession.cutSelection(); })
+        Button('粘贴').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation).onClick(() => { inputSession.pasteSelection(); })
+      }.width('100%')
+      Row({ space: 8 }) {
+        ForEach([
+          ['扩展←', 3], ['扩展→', 4]
+        ], (item: (string | number)[]) => {
+          Button(item[0] as string).layoutWeight(1).height(42).fontColor(INK).backgroundColor(FUNCTION_KEY)
+            .pressMotion().focusable(false).enabled(this.connected && this.editorVerified && !this.password && !this.pendingCommit)
+            .onClick(() => { inputSession.selectByMovement(item[1] as number); })
+        }, (item: (string | number)[]) => item[0] as string)
+      }.width('100%')
+    }.width('100%').layoutWeight(1).padding(10)
+  }
+
+  @Builder
+  fontPanel() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Text('中英文 Aa').fontSize(this.keyFontSize).fontColor(INK)
+        Row() {
+          ForEach([20, 22, 24, 26], (size: number, index: number) => {
+            Button(['小', '标准', '大', '特大'][index]).layoutWeight(1).height(40)
+              .fontColor(INK).backgroundColor(this.keyFontSize === size ? FUNCTION_KEY : KEY).pressMotion().focusable(false)
+              .onClick(() => { inputSession.setKeyFontSize(size); })
+          }, (size: number) => size.toString())
+        }.width('100%')
+        Text('键盘高度 ' + this.keyboardPanelHeight.toString() + '（220–420）').fontSize(14).fontColor(INK)
+        Row({ space: 8 }) {
+          Button('−20').height(40).layoutWeight(1).fontColor(INK).backgroundColor(KEY)
+            .focusable(false).pressMotion().enabled(this.keyboardPanelHeight > 220 && this.keyboardLayout !== 'floating' && this.keyboardLayout !== 'voice')
+            .onClick(() => { panelLayout.resizePanel(-20); })
+          Button('恢复 ' + this.keyboardPanelDefaultHeight.toString()).height(40).layoutWeight(1).fontColor(INK).backgroundColor(KEY)
+            .focusable(false).pressMotion().enabled(this.keyboardLayout !== 'floating' && this.keyboardLayout !== 'voice')
+            .onClick(() => { panelLayout.resizePanel(this.keyboardPanelDefaultHeight - this.keyboardPanelHeight); })
+          Button('+20').height(40).layoutWeight(1).fontColor(INK).backgroundColor(KEY)
+            .focusable(false).pressMotion().enabled(this.keyboardPanelHeight < 420 && this.keyboardLayout !== 'floating' && this.keyboardLayout !== 'voice')
+            .onClick(() => { panelLayout.resizePanel(20); })
+        }.width('100%')
+        if (this.keyboardLayout === 'floating' || this.keyboardLayout === 'voice') {
+          Text('固定键盘高度在普通、分离和单手布局中生效；悬浮布局保留独立尺寸。').fontSize(12).fontColor(MUTED)
+        } else if (Math.abs(this.keyboardPanelActualHeight - this.keyboardPanelHeight) > 1) {
+          Text('受当前屏幕空间限制，实际高度 ' + Math.round(this.keyboardPanelActualHeight).toString()).fontSize(12).fontColor(MUTED)
+        }
+      }.width('100%').padding(10)
+    }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
   }
 
   @Builder
@@ -491,41 +810,71 @@ struct InputMethodPanel {
       Button('取消待提交', { type: ButtonType.Normal }).height(32).layoutWeight(1).fontSize(14)
         .fontColor(INK).backgroundColor(KEY).padding(0).pressMotion().focusable(false)
         .onClick(() => { inputSession.cancelPendingCommit(); })
-    }.height(34).width('100%')
+    }.height(HEADER_BODY_HEIGHT).width('100%')
+  }
+
+  private preeditActionsEnabled(): boolean {
+    return this.connected && this.chinese && this.rimeReady && !this.password &&
+      !!this.preedit && !this.pendingCommit && !this.commitNeedsConfirmation &&
+      !this.writeInFlight && this.voicePhase === 'idle';
+  }
+
+  @Builder
+  rawPreeditButton() {
+    Button({ type: ButtonType.Normal }) {
+      Text(this.preedit).fontSize(15).fontWeight(FontWeight.Bold).fontColor(ACCENT).maxLines(1)
+        .width('100%').textAlign(TextAlign.Start).textOverflow({ overflow: TextOverflow.Ellipsis })
+    }.width(rawPreeditWidth(this.keyboardWidth)).height(HEADER_BODY_HEIGHT)
+      .padding({ left: 12, right: 12, top: 0, bottom: 0 }).backgroundColor(Color.Transparent)
+      .pressMotion().focusable(false).enabled(this.preeditActionsEnabled())
+      .accessibilityText('原样提交当前拼音编码：' + this.preedit)
+      .onClick(() => { inputSession.commitRawPreedit(this.preedit); this.expanded = false; })
+  }
+
+  @Builder
+  preeditBar() {
+    Row({ space: 0 }) {
+      this.rawPreeditButton()
+      Button('×', { type: ButtonType.Normal }).width(42).height(HEADER_BODY_HEIGHT)
+        .fontSize(14).fontColor(MUTED).padding(0).backgroundColor(Color.Transparent)
+        .pressMotion().focusable(false).enabled(this.preeditActionsEnabled())
+        .accessibilityText('清除当前拼音编码')
+        .onClick(() => { inputSession.clearPreedit(this.preedit); this.expanded = false; })
+    }.width('100%').height(HEADER_BODY_HEIGHT)
   }
 
   @Builder
   candidateBar() {
-    Row({ space: 4 }) {
-      Button({ type: ButtonType.Normal }) {
-        Image($r('app.media.ime_tools')).width(25).height(25)
-      }.width(38).height(34).padding(0).borderRadius(999)
-        .backgroundColor(Color.Transparent).pressMotion().focusable(false)
-        .accessibilityText('输入法工具').onClick(() => { this.openTools(0); })
+    Row({ space: 0 }) {
       Scroll(this.candidateScroller) {
         Row({ space: 2 }) {
+          if (this.candidates.length === 0) {
+            Text(this.fullAccess && !this.password ? '按住空格说话' : '本地输入')
+              .fontSize(14).fontColor(MUTED).padding({ left: 12, right: 12 })
+          }
           ForEach(this.candidates, (candidate: string, index: number) => {
-            Button(candidate, { type: ButtonType.Normal }).height(32).fontSize(21)
+            Button(candidate, { type: ButtonType.Normal }).height(CANDIDATE_HEIGHT).fontSize(21)
               .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)
               .fontColor(index === 0 ? ACCENT : INK).backgroundColor(Color.Transparent)
-              .padding({ left: 12, right: 12 }).pressMotion().focusable(false)
-              .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && (!this.chinese || this.rimeReady))
+              .padding({ left: 12, right: 12, top: 0, bottom: 0 }).pressMotion().focusable(false)
+              .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && this.voicePhase === 'idle' && !this.voiceHolding && (!this.chinese || this.rimeReady))
               .onClick(() => { inputSession.selectCandidate(index, candidate); this.expanded = false; this.utility = 0; })
           }, (candidate: string, index: number) => index.toString() + ':' + candidate)
-        }.justifyContent(FlexAlign.Start)
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(34)
+        }.justifyContent(FlexAlign.Start).height(CANDIDATE_HEIGHT)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(CANDIDATE_HEIGHT)
         .align(Alignment.Start).onReachEnd(() => { inputSession.loadMoreCandidates(); })
         .onScrollStop(() => { if (this.candidateScroller.isAtEnd()) inputSession.loadMoreCandidates(); })
       Button({ type: ButtonType.Normal }) {
         Image(this.expanded ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down')).width(25).height(25)
-      }.width(38).height(32).padding(0).borderRadius(12)
+      }.width(44).height(CANDIDATE_HEIGHT).padding(0).borderRadius(12)
         .backgroundColor(Color.Transparent).pressMotion().focusable(false)
+        .enabled(this.candidates.length > 0 && this.voicePhase === 'idle' && !this.voiceHolding)
         .accessibilityText(this.expanded ? '收起候选词' : '展开候选词')
         .onClick(() => {
           this.expanded = !this.expanded; this.utility = 0;
           if (this.expanded) inputSession.loadMoreCandidates();
         })
-    }.width('100%').height(34)
+    }.width('100%').height(CANDIDATE_HEIGHT)
   }
 
   @Builder
@@ -534,7 +883,7 @@ struct InputMethodPanel {
       if (index === 1 && this.layer === 0 && this.keyboardLayout !== 'split') { Blank().layoutWeight(0.5) }
       if (index === 2) {
         Button(this.layer === 2 ? (this.symbolPage === 0 ? '更多' : '常用') : this.capsLock ? '⇪' : '⇧', { type: ButtonType.Normal })
-          .height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(this.layer > 0 ? 15 : 25)
+          .height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(Math.min(this.layer > 0 ? 15 : glyphFunctionSize(this.keyHeight), glyphFunctionSize(this.keyHeight)))
           .fontColor(this.uppercase && this.layer === 0 ? ACCENT : INK)
           .backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false).enabled(this.connected)
           .accessibilityText(this.layer > 0 ? '切换符号页' : '切换大写')
@@ -552,11 +901,23 @@ struct InputMethodPanel {
       }, (key: string, position: number) => position.toString() + ':' + key)
       if (index === 1 && this.layer === 0 && this.keyboardLayout !== 'split') { Blank().layoutWeight(0.5) }
       if (index === 2) {
-        Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(25)
+        Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(glyphFunctionSize(this.keyHeight))
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字')
-          .onClick(() => { inputSession.backspace(); })
-          .gesture(LongPressGesture({ repeat: true }).onAction(() => { inputSession.backspace(); }))
+          .onAreaChange((_oldValue: Area, newValue: Area) => {
+            this.keyHold.setBounds('backspace:letters', this.areaSize(newValue.width), this.areaSize(newValue.height));
+          })
+          .onTouch((event: TouchEvent) => { this.handleKeyTouch('backspace:letters', event); })
+          .onAccessibilityActionIntercept((action: AccessibilityAction) =>
+            this.handleKeyAccessibilityAction('backspace:letters', action))
+          .onClick(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.tapAllowed('backspace:letters')) inputSession.backspace();
+          })
+          .gesture(LongPressGesture({ repeat: true }).onAction(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.repeatAllowed('backspace:letters')) inputSession.backspace();
+          }))
       }
     }.width('100%').height(this.keyHeight).justifyContent(FlexAlign.Center)
   }
@@ -572,60 +933,89 @@ struct InputMethodPanel {
   punctuation(comma: boolean) {
     this.characterKey(comma ? (this.chinese ? '，' : ',') : (this.chinese ? '。' : '.'),
       comma ? (this.chinese ? '！' : '!') : (this.chinese ? '？' : '?'),
-      comma ? 'comma' : 'period', 0.85, false)
+      comma ? 'comma' : 'period', this.keyboardLayout === 'split' ? 0.85 : 0.9, false, true)
   }
 
   @Builder
-  spaceKey(weight: number) {
+  spaceKey(weight: number, keyId: string) {
     Button({ type: ButtonType.Normal }) {
       if (this.keyboardLayout === 'split') {
         Column({ space: 0 }) {
-          Text(this.voiceHolding ? '松开输入' : '语音').fontSize(10).fontColor(MUTED)
+          Text(this.voiceHolding ? '松开输入' : (this.fullAccess ? '语音' : '空格')).fontSize(10).fontColor(MUTED)
           Text('⎵').fontSize(28).fontColor(INK)
         }.width('100%').height('100%').justifyContent(FlexAlign.Center)
       } else {
-        Column({ space: 1 }) {
-          Text(this.chinese ? '空格' : 'space').fontSize(15).fontColor(MUTED)
-          if (!this.password) { Text(this.voiceHolding ? '松开输入' : '长按语音').fontSize(9).fontColor(MUTED) }
-        }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+        Text(this.voiceHolding ? '松开输入' : (this.chinese ? '空格' : 'space'))
+          .fontSize(Math.min(16, glyphFunctionSize(this.keyHeight))).fontWeight(FontWeight.Medium).fontColor(INK)
+          .width('100%').height('100%').textAlign(TextAlign.Center)
       }
     }.height(this.keyHeight).layoutWeight(weight).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
-      .accessibilityText('空格，长按语音输入')
+      .accessibilityText(this.fullAccess && !this.password ? '空格，长按语音输入' : '空格')
       .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady))
+      .onAreaChange((_oldValue: Area, newValue: Area) => {
+        this.keyHold.setBounds(keyId, this.areaSize(newValue.width), this.areaSize(newValue.height));
+      })
+      .onTouch((event: TouchEvent) => { this.handleKeyTouch(keyId, event); })
+      .onAccessibilityActionIntercept((action: AccessibilityAction) =>
+        this.handleKeyAccessibilityAction(keyId, action))
       .gesture(GestureGroup(GestureMode.Exclusive,
         LongPressGesture({ duration: 450, repeat: false })
-          .onAction(() => { if (!this.password && this.voicePhase === 'idle') inputSession.startVoice(true); })
-          .onActionEnd(() => { inputSession.releaseVoiceHold(); })
-          .onActionCancel(() => { inputSession.cancelVoiceHold(); }),
-        TapGesture().onAction(() => { if (this.voicePhase === 'idle') inputSession.space(); })
+          .onAction(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.isCancelled(keyId)) return;
+            // 只有真正认领到本键 hold owner 才允许启动；认领失败则仅标记长按以拦补发 tap。
+            if (!this.keyHold.claimHoldVoice(keyId)) {
+              this.keyHold.markLongPress(keyId);
+              return;
+            }
+            if (this.fullAccess && !this.password && this.voicePhase === 'idle') inputSession.startVoice(true);
+            else this.keyHold.cancelHeld(keyId); // BASIC/密码/非空闲：释放 claim，不启动语音
+          })
+          .onActionEnd(() => {
+            this.syncKeyHoldContext();
+            this.applyHoldResult(keyId, this.keyHold.finishGesture(keyId));
+          })
+          .onActionCancel(() => {
+            this.syncKeyHoldContext();
+            this.applyHoldResult(keyId, this.keyHold.cancelGesture(keyId));
+          }),
+        TapGesture().onAction(() => {
+          this.syncKeyHoldContext();
+          if (this.keyHold.tapAllowed(keyId) && this.voicePhase === 'idle') inputSession.space();
+        })
       ))
   }
 
   @Builder
   bottomRow() {
     Row({ space: this.keyGap() }) {
-      this.bottomKey(this.layer > 0 ? '返回' : '符号', this.keyboardLayout === 'split' ? 1.2 : 1.1,
-        () => { this.layer = this.layer > 0 ? 0 : 2; this.symbolPage = 0; })
-      Button(this.chinese ? '中/英' : '英/中', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(0.95)
+      if (this.keyboardLayout === 'split') {
+        this.bottomKey(this.layer > 0 ? '返回' : '符号', 1.2,
+          () => { this.layer = this.layer > 0 ? 0 : 2; this.symbolPage = 0; })
+      } else {
+        this.bottomKey(this.layer > 0 ? 'ABC' : '123', 1.3,
+          () => { this.layer = this.layer > 0 ? 0 : 1; })
+      }
+      Button(this.chinese ? '中' : 'EN', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 0.95 : 1.1)
         .fontSize(14).fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
-        .enabled(this.connected && !this.password).onClick(() => { this.language(); })
+        .accessibilityText(this.chinese ? '当前中文，点击切换英文，长按切换输入法' : '当前英文，点击切换中文，长按切换输入法')
+        .enabled(this.connected && !this.password && !this.pendingCommit).onClick(() => { this.language(); })
         .gesture(LongPressGesture().onAction(() => { this.inputMethods(); }))
       if (this.keyboardLayout === 'split') { this.bottomKey('◎', 0.8, () => { this.inputMethods(); }) }
-      else { this.bottomKey('123', 0.9, () => { this.layer = this.layer === 1 ? 0 : 1; }) }
       this.punctuation(true)
       if (this.keyboardLayout === 'split') {
-        this.spaceKey(1.2)
+        this.spaceKey(1.2, 'space:left')
         Blank().layoutWeight(2)
-        this.spaceKey(1.2)
-      } else { this.spaceKey(3) }
+        this.spaceKey(1.2, 'space:right')
+      } else { this.spaceKey(3.5, 'space:main') }
       this.punctuation(false)
       if (this.keyboardLayout === 'split') {
         this.bottomKey('☺', 0.8, () => { this.utility = this.utility === 2 ? 0 : 2; })
         this.bottomKey('123', 0.9, () => { this.layer = this.layer === 1 ? 0 : 1; })
       }
-      Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1.25)
-        .fontSize(16).fontColor(INK)
-        .backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
+      Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1.25 : 1.8)
+        .fontSize(Math.min(16, glyphFunctionSize(this.keyHeight))).fontColor('#FFFFFF')
+        .backgroundColor(ACCENT).keySurface().padding(0).pressMotion().focusable(false)
         .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { inputSession.enter(); })
     }.width('100%').height(this.keyHeight)
   }
@@ -644,10 +1034,10 @@ struct InputMethodPanel {
   layoutOptions() {
     Column({ space: 0 }) {
       Row() {
-        ForEach([0, 1, 2, 3].slice(0, this.menuSplit(4)), (index: number) => { this.layoutTool(index) }, (index: number) => index.toString())
+        ForEach([0, 1, 2, 3, 4].slice(0, this.menuSplit(5)), (index: number) => { this.layoutTool(index) }, (index: number) => index.toString())
       }
-      if (this.menuSplit(4) < 4) {
-        Row() { ForEach([0, 1, 2, 3].slice(this.menuSplit(4)), (index: number) => { this.layoutTool(index) }, (index: number) => index.toString()) }
+      if (this.menuSplit(5) < 5) {
+        Row() { ForEach([0, 1, 2, 3, 4].slice(this.menuSplit(5)), (index: number) => { this.layoutTool(index) }, (index: number) => index.toString()) }
       }
     }.width('100%').padding({ top: 8, bottom: 8 })
   }
@@ -655,16 +1045,29 @@ struct InputMethodPanel {
   @Builder
   layoutTool(index: number) {
     if (index === 0) { this.menuTile($r('app.media.ime_split'), '拇指模式', () => { this.selectLayout('split'); }) }
-    else if (index === 1) { this.menuTile($r('app.media.ime_standard'), '普通模式', () => { this.selectLayout('standard'); }) }
+    else if (index === 1) { this.menuTile($r('app.media.ime_standard'), '自动适配', () => { this.selectLayout('standard'); }) }
     else if (index === 2) { this.menuTile($r('app.media.ime_floating'), '悬浮模式', () => { this.selectLayout('floating'); }) }
-    else { this.menuTile($r('app.media.ime_onehand'), '单手模式', () => { this.selectLayout('onehand'); }) }
+    else if (index === 3) { this.menuTile($r('app.media.ime_onehand'), '单手模式', () => { this.selectLayout('onehand'); }) }
+    else { this.menuTile($r('app.media.ime_microphone'), '悬浮语音', () => { this.floatingVoice(); }, this.fullAccess) }
   }
 
   private menuSplit(count: number): number {
     return count * (this.menuTileSize() + 24) <= this.keyboardWidth ? count : Math.ceil(count / 2);
   }
 
+  /** 悬浮语音键盘：缩成小窗并直接开麦，说完自动回关注入。 */
+  private floatingVoice(): void {
+    this.layer = 0;
+    this.expanded = false;
+    this.utility = 0;
+    panelLayout.select('voice');
+    if (this.fullAccess && this.voicePhase === 'idle' && this.connected && !this.password) {
+      inputSession.startVoice();
+    }
+  }
+
   private selectLayout(mode: string): void {
+    this.invalidateKeyHold();
     this.layer = 0; this.expanded = false; this.utility = 0; panelLayout.select(mode);
   }
 
@@ -691,38 +1094,38 @@ struct InputMethodPanel {
 
   @Builder
   commonTool(index: number) {
-    if (index === 0) { this.menuTile($r('app.media.ime_settings'), '设置', () => { inputSession.settings(); }) }
+    if (index === 0) { this.menuTile($r('app.media.ime_settings'), '设置', () => { inputSession.settings(); }, this.fullAccess) }
     else if (index === 1) { this.menuTile($r('app.media.ime_clipboard'), '剪贴板', () => { this.utility = 5; }) }
     else if (index === 2) { this.menuTile($r('app.media.ime_polish'), '润色模式', () => { this.utility = 6; }) }
-    else if (index === 3) { this.menuTile($r('app.media.ime_font'), '字体大小', () => { this.utility = 7; }) }
-    else if (index === 4) { this.menuTile($r('app.media.ime_sound'), '按键音', () => { inputSession.toggleKeyOption('keySound'); }, true, '状态') }
+    else if (index === 3) { this.menuTile($r('app.media.ime_font'), '字号与高度', () => { this.utility = 7; }) }
+    else if (index === 4) { this.menuTile($r('app.media.ime_sound'), '按键音', () => { inputSession.toggleKeyOption('keySound'); }, this.fullAccess, '状态') }
     else if (index === 5) { this.menuTile($r('app.media.ime_tools'), '定制工具栏', () => { this.shortcutSlot = 0; this.utility = 3; }) }
     else if (index === 6) { this.menuTile($r('app.media.ime_phrase'), '常用语', () => { this.utility = 8; }) }
     else if (index === 7) { this.menuTile($r('app.media.ime_emoji'), '表情', () => { this.utility = 2; }) }
-    else if (index === 8) { this.menuTile($r('app.media.ime_camera'), '拍照输入', () => {}, false, '待接入') }
-    else if (index === 9) { this.menuTile($r('app.media.ime_language'), '繁体输入', () => {}, false, '待接入') }
-    else if (index === 10) { this.menuTile($r('app.media.ime_swipe'), '上滑输入', () => { inputSession.toggleKeyOption('swipeSymbols'); }, true, '状态') }
-    else { this.menuTile($r('app.media.ime_language'), '英文联想', () => {}, false, '待接入') }
+    else if (index === 8) { this.menuTile($r('app.media.ime_swipe'), '上滑输入', () => { inputSession.toggleKeyOption('swipeSymbols'); }, true, '状态') }
+    else { this.menuTile($r('app.media.ime_tools'), '编辑', () => { this.utility = 10; }, this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation) }
   }
 
   @Builder
   commonTools() {
     Scroll() {
       Column({ space: 0 }) {
-        Row() { ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].slice(0, this.menuSplit(12)), (index: number) => { this.commonTool(index) }, (index: number) => index.toString()) }
-        if (this.menuSplit(12) < 12) {
-          Row() { ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].slice(this.menuSplit(12)), (index: number) => { this.commonTool(index) }, (index: number) => index.toString()) }
+        Row() { ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].slice(0, this.menuSplit(10)), (index: number) => { this.commonTool(index) }, (index: number) => index.toString()) }
+        if (this.menuSplit(10) < 10) {
+          Row() { ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].slice(this.menuSplit(10)), (index: number) => { this.commonTool(index) }, (index: number) => index.toString()) }
         }
-      }.width(Math.max(this.keyboardWidth, (this.menuTileSize() + 24) * this.menuSplit(12)))
-    }.width('100%').height((this.menuTileSize() + 12) * (this.menuSplit(12) === 12 ? 1 : 2)).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      }.width(Math.max(this.keyboardWidth, (this.menuTileSize() + 24) * this.menuSplit(10)))
+    }.width('100%').height((this.menuTileSize() + 12) * (this.menuSplit(10) === 10 ? 1 : 2)).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
       .align(Alignment.TopStart)
   }
 
   @Builder
   inputTool(index: number) {
-    if (index === 0) { this.menuTile($r('app.media.ime_keyboard'), '26键', () => { this.inputMode(true); }, this.connected && !this.password && !this.pendingCommit) }
-    else if (index === 1) { this.menuTile($r('app.media.ime_number'), '9键', () => {}, false, '待接入') }
-    else { this.menuTile($r('app.media.ime_handwrite'), '手写输入法', () => {}, false, '待接入') }
+    if (index === 0) { this.menuTile($r('app.media.ime_keyboard'), '26键拼音', () => { this.inputMode(true); }, this.connected && !this.password && !this.pendingCommit) }
+    else if (index === 1) { this.menuTile($r('app.media.ime_language'), '英文输入', () => { this.inputMode(false); }, this.connected && !this.pendingCommit) }
+    else if (index === 2) { this.menuTile($r('app.media.ime_microphone'), '语音输入', () => { this.selectVoicePage(); }, this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && this.voicePhase === 'idle') }
+    else if (index === 3) { this.menuTile($r('app.media.ime_symbols'), '符号键盘', () => { this.layer = 2; this.symbolPage = 0; this.utility = 0; }) }
+    else { this.menuTile($r('app.media.ime_number'), '数字键盘', () => { this.layer = 1; this.utility = 0; }) }
   }
 
   @Builder
@@ -751,7 +1154,7 @@ struct InputMethodPanel {
     Row({ space: 6 }) {
       Column({ space: 6 }) {
         ForEach(['+', '-', '×', '÷'], (value: string) => {
-          Button(value, { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(22)
+          Button(value, { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, true))
             .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
             .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { this.insert(value); })
         }, (value: string) => value)
@@ -760,7 +1163,7 @@ struct InputMethodPanel {
         ForEach([['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9']], (row: string[], index: number) => {
           Row({ space: 6 }) {
             ForEach(row, (value: string) => {
-              Button(value, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1).fontSize(25)
+              Button(value, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1).fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, true))
                 .fontColor(INK).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
                 .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { this.insert(value); })
             }, (value: string) => value)
@@ -770,24 +1173,36 @@ struct InputMethodPanel {
           Button('返回', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1).fontSize(14)
             .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
             .onClick(() => { this.layer = 0; })
-          Button('0', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1).fontSize(25)
+          Button('0', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1).fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, true))
             .fontColor(INK).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
             .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { this.insert('0'); })
-          Button('00', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1).fontSize(22)
+          Button('00', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(1).fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, true))
             .fontColor(INK).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
             .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { this.insert('00'); })
         }.height(this.keyHeight).width('100%')
       }.layoutWeight(3.6)
       Column({ space: 6 }) {
-        Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(25)
+        Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(glyphFunctionSize(this.keyHeight))
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字')
-          .onClick(() => { inputSession.backspace(); })
-          .gesture(LongPressGesture({ repeat: true }).onAction(() => { inputSession.backspace(); }))
-        Button('.', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(25)
+          .onAreaChange((_oldValue: Area, newValue: Area) => {
+            this.keyHold.setBounds('backspace:numpad', this.areaSize(newValue.width), this.areaSize(newValue.height));
+          })
+          .onTouch((event: TouchEvent) => { this.handleKeyTouch('backspace:numpad', event); })
+          .onAccessibilityActionIntercept((action: AccessibilityAction) =>
+            this.handleKeyAccessibilityAction('backspace:numpad', action))
+          .onClick(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.tapAllowed('backspace:numpad')) inputSession.backspace();
+          })
+          .gesture(LongPressGesture({ repeat: true }).onAction(() => {
+            this.syncKeyHoldContext();
+            if (this.keyHold.repeatAllowed('backspace:numpad')) inputSession.backspace();
+          }))
+        Button('.', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(glyphPrimarySize(this.keyFontSize, this.keyHeight, true))
           .fontColor(INK).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { this.insert('.'); })
-        Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight * 2 + 6).width('100%').fontSize(17)
+        Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight * 2 + 6).width('100%').fontSize(Math.min(17, glyphFunctionSize(this.keyHeight)))
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { inputSession.enter(); })
       }.layoutWeight(1.2)
@@ -805,7 +1220,7 @@ struct InputMethodPanel {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }.height(54).width('100%').backgroundColor(KEY).keySurface()
               .padding({ left: 8, right: 8 }).pressMotion().focusable(false).accessibilityText(candidate)
-              .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && (!this.chinese || this.rimeReady))
+              .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && this.voicePhase === 'idle' && !this.voiceHolding && (!this.chinese || this.rimeReady))
               .onClick(() => { inputSession.selectCandidate(index, candidate); this.expanded = false; this.utility = 0; })
           }
         }, (candidate: string, index: number) => index.toString() + ':' + candidate)
@@ -823,7 +1238,7 @@ struct InputMethodPanel {
     Row() {
       Button({ type: ButtonType.Normal }) {
         Image($r('app.media.ime_chevron_down')).width(22).height(22).rotate({ angle: 90 })
-      }.width(38).height(34).borderRadius(999).padding(0)
+      }.width(38).height(HEADER_BODY_HEIGHT).borderRadius(999).padding(0)
         .backgroundColor(KEY).pressMotion().focusable(false).accessibilityText('返回键盘')
         .onClick(() => { this.utility = 0; })
       Blank().layoutWeight(1)
@@ -831,21 +1246,21 @@ struct InputMethodPanel {
         Row() {
           Blank().width(this.toolTabWidth()).height(28).backgroundColor(KEY).borderRadius(999)
             .translate({ x: this.toolPosition * (this.toolTabWidth() + 6) })
-        }.width('100%').height(34).padding({ left: 4, right: 4 })
+        }.width('100%').height(HEADER_BODY_HEIGHT).padding({ left: 4, right: 4 })
         Row({ space: 6 }) {
           ForEach(['常用功能', '输入方式', '键盘模式'], (label: string, index: number) => {
-            Button(label, { type: ButtonType.Normal }).height(34).width(this.toolTabWidth()).fontSize(14)
+            Button(label, { type: ButtonType.Normal }).height(HEADER_BODY_HEIGHT).width(this.toolTabWidth()).fontSize(14)
               .fontWeight(this.toolTab === index ? FontWeight.Medium : FontWeight.Regular)
               .fontColor(this.toolTab === index ? INK : MUTED).backgroundColor(Color.Transparent)
               .borderRadius(999).padding(0).pressMotion().focusable(false)
               .accessibilityText(label).onClick(() => { this.toolSwiper.changeIndex(index, true); })
           }, (label: string) => label)
         }.padding({ left: 4, right: 4 })
-      }.width(this.toolTabWidth() * 3 + 20).height(34).backgroundColor(FUNCTION_KEY).borderRadius(999)
+      }.width(this.toolTabWidth() * 3 + 20).height(HEADER_BODY_HEIGHT).backgroundColor(FUNCTION_KEY).borderRadius(999)
         .shadow({ radius: 1.25, color: KEY_SHADOW, offsetX: 0, offsetY: 2 })
       Blank().layoutWeight(1)
       Blank().width(38)
-    }.width('100%').height(34)
+    }.width('100%').height(HEADER_BODY_HEIGHT)
   }
 
   private toolTabWidth(): number {
@@ -858,14 +1273,15 @@ struct InputMethodPanel {
       Scroll() {
         Column({ space: 10 }) {
           if (tab === 0) {
+            this.toolbarShortcuts()
             this.commonTools()
           } else if (tab === 1) {
             Column({ space: 0 }) {
               Row() {
-                ForEach([0, 1, 2].slice(0, this.menuSplit(3)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString())
+                ForEach([0, 1, 2, 3, 4].slice(0, this.menuSplit(5)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString())
               }
-              if (this.menuSplit(3) < 3) {
-                Row() { ForEach([0, 1, 2].slice(this.menuSplit(3)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString()) }
+              if (this.menuSplit(5) < 5) {
+                Row() { ForEach([0, 1, 2, 3, 4].slice(this.menuSplit(5)), (index: number) => { this.inputTool(index) }, (index: number) => index.toString()) }
               }
               Button('词库与云候选').height(32).backgroundColor(Color.Transparent).fontColor(MUTED)
                 .pressMotion().focusable(false).onClick(() => { this.utility = 4; })
@@ -919,8 +1335,8 @@ struct InputMethodPanel {
           Button('重新输入').pressMotion().focusable(false).enabled(this.voicePhase === 'review')
             .fontColor(INK).backgroundColor(KEY).onClick(() => { inputSession.cancelVoice(); })
           Button(this.voicePhase === 'inserting' ? '正在写入' : '确认写入').pressMotion().focusable(false)
-            .enabled(this.voicePhase === 'review').fontColor('#FFFFFF').backgroundColor(ACCENT)
-            .onClick(() => { inputSession.confirmVoice(); })
+            .enabled(this.fullAccess && this.voicePhase === 'review').fontColor('#FFFFFF').backgroundColor(ACCENT)
+            .onClick(() => { if (this.fullAccess) inputSession.confirmVoice(); })
         }
       } else {
         Text(this.voicePhase === 'recording' ? '正在听你说' : this.voicePhase === 'processing' ? '正在识别…' : '正在准备…')
@@ -937,45 +1353,133 @@ struct InputMethodPanel {
     }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(12)
   }
 
+  private onHeaderNoticeChanged(): void { this.dismissedHeaderNotice = ''; }
+
+  private headerNoticeIdentity(): string {
+    return inputSession.bindingVersion().toString() + ':' + this.status + ':' + this.symbolFeedback +
+      ':' + this.rimeReady + ':' + this.securityMode + ':' + this.preedit;
+  }
+
+  private headerHintVisible(): boolean {
+    if (this.previewId !== '') return true;
+    if (this.dismissedHeaderNotice === this.headerNoticeIdentity()) return false;
+    return this.symbolFeedback !== '' ||
+      (this.voicePhase === 'idle' && this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') ||
+      (this.connected && this.chinese && !this.rimeReady);
+  }
+
   private headerHint(): string {
     if (this.previewId) return (this.previewArmed ? '松开输入「' : '松开取消「') + this.previewSymbol + '」';
     if (this.symbolFeedback) return this.symbolFeedback;
+    if (this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') return this.status;
     if (this.preedit) return this.preedit;
+    // 安全模式提示只在正常状态出现：不覆盖 pinyin preedit/preview/符号反馈，也不掩盖错误 status。
+    if (!this.fullAccess && (this.status === '可输入' || this.status === 'Rime 拼音' || this.status === '等待输入框')) {
+      return this.securityStatus;
+    }
     if (this.connected && this.chinese && !this.rimeReady && this.status === '可输入') return '正在准备中文输入…';
-    if (this.status === '可输入' || this.status === 'Rime 拼音') return this.swipeSymbols ? '长按或上滑按键，输入上方符号' : '长按按键，输入上方符号';
+    // Idle chrome stays quiet; symbol hints are already shown on the keys.
+    if (this.status === '可输入' || this.status === 'Rime 拼音') return '';
     return this.status;
+  }
+
+  @Builder
+  headerNotice() {
+    Row({ space: 4 }) {
+      Button({ type: ButtonType.Normal }) {
+        Image($r('app.media.ime_tools')).width(22).height(22)
+      }.width(44).height(HEADER_BODY_HEIGHT).padding(0).backgroundColor(Color.Transparent)
+        .pressMotion().focusable(false).accessibilityText('输入法工具')
+        .onClick(() => { this.openTools(0); })
+      Text(this.headerHint()).fontSize(12).fontColor(MUTED).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      if (!this.previewId) {
+        Button('×', { type: ButtonType.Normal }).width(44).height(HEADER_BODY_HEIGHT)
+          .fontSize(22).fontColor(MUTED).padding(0).backgroundColor(Color.Transparent)
+          .pressMotion().focusable(false).accessibilityText('关闭提示，返回键盘工具栏')
+          .onClick(() => { this.dismissedHeaderNotice = this.headerNoticeIdentity(); })
+      }
+    }.height(HEADER_BODY_HEIGHT).width('100%')
+  }
+
+  /** Capsule shown in the floating voice layout: mic, level, live text, back to keyboard. */
+  @Builder
+  voiceCapsule() {
+    Column({ space: 10 }) {
+      Row({ space: 12 }) {
+        Button(this.voicePhase === 'recording' ? '■' : '🎙', { type: ButtonType.Circle })
+          .width(56).height(56).fontColor('#FFFFFF')
+          .backgroundColor(this.voicePhase === 'recording' ? ACCENT : KEY)
+          .focusable(false).enabled(this.fullAccess)
+          .onClick(() => {
+            if (!this.fullAccess) return; // BASIC 不允许开始/继续语音采集
+            if (this.voicePhase === 'idle') inputSession.startVoice();
+            else if (this.voicePhase === 'recording') inputSession.stopVoice();
+          })
+        Column({ space: 4 }) {
+          Text(this.voicePhase === 'recording' ? '正在听你说' :
+            this.voicePhase === 'processing' ? '正在识别…' :
+              this.voicePhase === 'review' ? '确认写入' : '点麦克风开始')
+            .fontSize(15).fontColor(INK).maxLines(1)
+          Text(this.voiceText.length > 0 ? this.voiceText : (this.voiceLevel > 0 ? '音量 ' + Math.round(this.voiceLevel * 100) + '%' : '悬浮语音'))
+            .fontSize(12).fontColor(MUTED).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Button('键盘').focusable(false).fontSize(12).fontColor(ACCENT).backgroundColor(KEY)
+          .onClick(() => { this.selectLayout('standard'); })
+      }.width('100%').padding({ left: 12, right: 12 })
+      if (this.voicePhase === 'review' || this.voicePhase === 'inserting') {
+        Row({ space: 10 }) {
+          Button('重新输入').focusable(false).fontSize(13).fontColor(INK).backgroundColor(KEY)
+            .enabled(this.voicePhase === 'review')
+            .onClick(() => { inputSession.cancelVoice(); })
+          Button('写入').focusable(false).fontSize(13).fontColor('#FFFFFF').backgroundColor(ACCENT)
+            .enabled(this.fullAccess && this.voicePhase === 'review')
+            .onClick(() => { if (this.fullAccess) inputSession.confirmVoice(); })
+        }
+      }
+    }
+    .width('100%').height('100%').justifyContent(FlexAlign.Center)
+    .backgroundColor(BACKGROUND).borderRadius(16).clip(true)
+  }
+
+  aboutToDisappear(): void {
+    this.invalidateKeyHold();
   }
 
   build() {
     Column({ space: 6 }) {
+      if (this.keyboardLayout === 'voice') {
+        this.voiceCapsule()
+      } else {
       if (this.keyboardLayout === 'floating') { this.floatingHandle() }
       Column({ space: 6 }) {
       Column({ space: 0 }) {
-        if (this.previewId || this.symbolFeedback || this.preedit || this.pendingCommit ||
-          (this.connected && this.voicePhase === 'idle' && this.utility === 0 && this.layer === 0 && this.rimeReady) ||
-          (this.status !== '可输入' && this.status !== 'Rime 拼音' && this.status !== '等待输入框') ||
-          (this.connected && this.chinese && !this.rimeReady)) {
-          Row() {
-            Text(this.headerHint())
-              .fontSize(12).fontColor(MUTED).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-          }.height(14).width('100%').padding({ left: 8, right: 8 })
-        }
-        if (this.utility >= 3) { this.shortcutEditorHeader() }
-        else if (this.utility === 1) { this.toolTabs() }
-        else if (this.commitNeedsConfirmation) { this.pendingBar() }
-        else if (this.candidates.length > 0 && this.voicePhase === 'idle') { this.candidateBar() }
-        else { this.keyboardToolbar() }
-      }.height(48).width(this.keyboardWidth)
+        // Android keeps encoding/navigation above an independent candidate row.
+        // Recovery remains highest priority; switching to composition never
+        // steals candidate width or changes the total 83vp chrome height.
+        Column({ space: 0 }) {
+          if (this.commitNeedsConfirmation) { this.pendingBar() }
+          else if (this.utility >= 3 && this.utility !== 9) { this.shortcutEditorHeader() }
+          else if (this.utility === 1) { this.toolTabs() }
+          else if (this.headerHintVisible()) { this.headerNotice() }
+          else if (this.utility === 9) { this.keyboardToolbar() }
+          else if (this.preedit.length > 0 && this.voicePhase === 'idle') { this.preeditBar() }
+          else { this.keyboardToolbar() }
+        }.height(HEADER_BODY_HEIGHT).width('100%')
+        this.candidateBar()
+        Row() {}.width('100%').height(HEADER_SEPARATOR_HEIGHT).backgroundColor(SEPARATOR)
+      }.height(HEADER_HEIGHT).width(this.keyboardWidth)
         .justifyContent(FlexAlign.End)
       if (this.voicePhase !== 'idle' && !this.voiceHolding) { this.voicePanel() }
+      else if (this.utility === 9) { this.voiceStartPanel() }
       else if (this.utility === 3) { this.shortcutEditor() }
       else if (this.utility === 4) { this.keyboardSettings() }
       else if (this.utility === 5) { this.clipboardPanel() }
       else if (this.utility === 6) { this.polishPanel() }
       else if (this.utility === 7) { this.fontPanel() }
       else if (this.utility === 8) { this.phrasePanel() }
-      else if (this.utility === 1) { this.tools() }
+      else if (this.utility === 10) { this.editorPanel() }
+       else if (this.utility === 1) { this.tools() }
       else if (this.utility === 2) { this.emoji() }
       else if (this.expanded && this.candidates.length > 0) { this.expandedCandidates() }
       else if (this.layer === 1) { this.numberPad() }
@@ -990,6 +1494,7 @@ struct InputMethodPanel {
           .layoutWeight(1).justifyContent(FlexAlign.End)
       }
       }.width(this.keyboardWidth).layoutWeight(1)
+      }
     }.width('100%').height('100%').padding({ left: 6, right: 6, top: 4, bottom: 8 }).backgroundColor(BACKGROUND)
       .alignItems(this.keyboardLayout === 'onehand' ? HorizontalAlign.End : HorizontalAlign.Center)
       .borderRadius(this.keyboardLayout === 'floating' ? 12 : 0).clip(true)

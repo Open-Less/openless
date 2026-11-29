@@ -13,6 +13,21 @@ const compiled = ts.transpileModule(stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
+const securityExports = {};
+vm.runInNewContext(
+  ts.transpileModule(
+    readFileSync(
+      new URL(
+        '../../harmony/entry/src/main/ets/inputmethod/ImeSecurityPolicy.ets',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+  ).outputText,
+  { exports: securityExports },
+);
+
 const clipboardExports = {};
 vm.runInNewContext(
   ts.transpileModule(
@@ -40,6 +55,7 @@ function host(
     operations = [];
   let pending = '',
     acknowledgements = 0;
+  let beforeRimeRequest = async () => {};
   let timer,
     recordings = 0;
   let voiceStartup = Promise.resolve(),
@@ -89,6 +105,7 @@ function host(
   vm.runInNewContext(compiled, {
     exports,
     console,
+    ...securityExports,
     LocalStorage: Storage,
     VoiceClient: Voice,
     ClipboardHistory: clipboardExports.ClipboardHistory,
@@ -134,6 +151,7 @@ function host(
     },
     rimeRequest: async (operation, session, argument) => {
       operations.push([operation, argument]);
+      await beforeRimeRequest(operation);
       if (candidatePages.length) {
         if (operation === 'select_absolute')
           pending = candidatePages.flat()[Number(argument.split('@')[0])];
@@ -192,6 +210,9 @@ function host(
   };
   const session = exports.inputSession,
     state = exports.imeStorage;
+  // These legacy editor fixtures exercise FULL-mode features. BASIC/unknown
+  // restrictions are exercised separately with the same production policy.
+  session.setSecurityMode(securityExports.IME_SECURITY_FULL);
   session.attach(
     { filesDir: '/test', resourceManager: { getBooleanByName: () => autoClipboard } },
     {},
@@ -222,6 +243,9 @@ function host(
     voiceStops: () => voiceStops,
     cloudTimers,
     operations,
+    beforeRime: (callback) => {
+      beforeRimeRequest = callback;
+    },
     copy: (text) => {
       clipboardText = text;
       clipboardListener?.();
@@ -1024,6 +1048,44 @@ assert.equal(
 
 const voiceEditor = () =>
   host(async () => ({ inputPattern: 0, enterKeyType: 2, bundleName: 'com.huawei.hmos.settings' }));
+for (const boundary of ['editor', 'cancel', 'security', 'recovery']) {
+  const delayed = voiceEditor();
+  await delayed.drain();
+  let releaseClear;
+  let clearStarted = false;
+  const clearReply = new Promise((resolve) => {
+    releaseClear = resolve;
+  });
+  delayed.beforeRime(async (operation) => {
+    if (operation === 'clear') {
+      clearStarted = true;
+      await clearReply;
+    }
+  });
+  const start = delayed.session.startVoice();
+  for (let i = 0; i < 100 && !clearStarted; i++) await Promise.resolve();
+  assert.equal(clearStarted, true);
+  if (boundary === 'editor') delayed.session.detach();
+  else if (boundary === 'cancel') delayed.session.cancelVoice();
+  else if (boundary === 'recovery') delayed.session.queueEpoch++;
+  else delayed.session.setSecurityMode(securityExports.IME_SECURITY_BASIC);
+  delayed.state.setOrCreate('preedit', 'new encoding');
+  delayed.state.setOrCreate('status', 'new state');
+  releaseClear();
+  await start;
+  assert.equal(delayed.recordings(), 0, `${boundary}: stale clear cannot start microphone`);
+  assert.equal(
+    delayed.state.get('preedit'),
+    'new encoding',
+    `${boundary}: stale clear cannot publish`,
+  );
+  assert.equal(
+    delayed.state.get('status'),
+    'new state',
+    `${boundary}: stale clear cannot replace status`,
+  );
+}
+
 const held = voiceEditor();
 await held.drain();
 await held.session.startVoice(true);
