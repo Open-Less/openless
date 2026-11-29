@@ -11,6 +11,11 @@ class NativeChannelActionsTest {
         assertTrue(runCatching{NativeScreenData.createChannelCommand("omni","openai","x")}.isFailure)
         assertTrue(runCatching{NativeScreenData.createChannelCommand("llm","chatgpt_siwc","x")}.isFailure)
     }
+    @Test fun apiKeyMutationBindsTheChannelAndNeverUsesAnActiveGlobalProvider(){
+        val request=NativeScreenData.channelCommand("llm",row,NativeChannelAction.SET_API_KEY," secret ")
+        assertEquals("set_credential",request.command);assertEquals("ark.api_key",request.args.getString("account"));assertEquals(row.id,request.args.getString("provider"));assertEquals("secret",request.args.getString("value"))
+        assertTrue(runCatching{NativeScreenData.channelCommand("llm",row,NativeChannelAction.SET_API_KEY," ")}.isFailure)
+    }
     @Test fun preferPassesOnlyTheChosenIdentityAndLetsCoreRetainAllOthers(){
         val request=NativeScreenData.channelCommand("llm",row,NativeChannelAction.PREFER)
         assertEquals("reorder_channels",request.command)

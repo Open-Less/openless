@@ -12,7 +12,7 @@ data class NativeVocabulary(val id: String, val phrase: String, val note: String
 data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean)
 data class NativeActivityDay(val date: String, val count: Long, val chars: Long, val durationMs: Long)
 data class NativeChannel(val id: String, val name: String, val provider: String, val enabled: Boolean)
-enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE }
+enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE, SET_API_KEY }
 data class NativeChannelCommand(val command:String,val args:JSONObject)
 data class NativeSettings(val theme: String, val retentionDays: Int, val debugAudio: Boolean)
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
@@ -92,6 +92,10 @@ object NativeScreenData {
             NativeChannelAction.TOGGLE_ENABLED->NativeChannelCommand("set_channel_enabled",args.put("enabled",!channel.enabled))
             NativeChannelAction.RENAME->{val value=name?.trim().orEmpty();require(value.isNotEmpty());NativeChannelCommand("rename_channel",args.put("name",value))}
             NativeChannelAction.DELETE->NativeChannelCommand("delete_channel",args)
+            NativeChannelAction.SET_API_KEY->{
+                val account=if(kind=="asr")"asr.api_key" else "ark.api_key"
+                NativeChannelCommand("set_credential",JSONObject().put("account",account).put("provider",channel.id).put("value",name?.trim().orEmpty()).also{require(name?.trim().orEmpty().isNotEmpty())})
+            }
         }
     }
     fun settings(value: Any): NativeSettings {

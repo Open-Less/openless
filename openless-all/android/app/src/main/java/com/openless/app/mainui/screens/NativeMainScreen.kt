@@ -357,17 +357,31 @@ class NativeMainScreen(
         if(row.enabled){actions+=NativeChannelAction.PREFER;labels+=t("设为首选渠道", "Use as preferred channel")}
         actions+=NativeChannelAction.TOGGLE_ENABLED;labels+=if(row.enabled)t("停用渠道", "Disable channel") else t("启用渠道", "Enable channel")
         actions+=NativeChannelAction.RENAME;labels+=t("修改名称", "Rename")
+        actions+=NativeChannelAction.SET_API_KEY;labels+=t("配置 API Key", "Set API key")
         actions+=NativeChannelAction.DELETE;labels+=t("删除渠道及其凭据", "Delete channel and credentials")
         val choose=AlertDialog.Builder(activity).setTitle(row.name).setItems(labels.toTypedArray()){_,index ->
             if(disposed)return@setItems
             val action=actions[index]
             if(action==NativeChannelAction.RENAME){renameChannel(kind,row);return@setItems}
+            if(action==NativeChannelAction.SET_API_KEY){setChannelApiKey(kind,row);return@setItems}
             val request=NativeScreenData.channelCommand(kind,row,action)
             confirmMutation(if(action==NativeChannelAction.DELETE)t("删除该渠道及保存的凭据？", "Delete this channel and its saved credentials?")
                 else if(action==NativeChannelAction.PREFER)t("设为首选？其他渠道和凭据将保留。", "Use as preferred? Other channels and credentials are retained.")
                 else if(row.enabled)t("停用该渠道？", "Disable this channel?") else t("启用该渠道？", "Enable this channel?"),request.command,request.args)
         }.setNegativeButton(t("取消", "Cancel"),null).create()
         showDialog(choose)
+    }
+    private fun setChannelApiKey(kind:String,row:NativeChannel) {
+        val body=MainUiViews.column(activity,20)
+        body.addView(MainUiViews.text(activity,t("仅保存到加密凭据保险库；不会回显旧密钥。","Saved only to the encrypted credential vault; the old key is never shown."),14f,theme.secondaryText))
+        val key=EditText(activity).apply{inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;hint=t("API Key","API key")};body.addView(key)
+        val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)
+        val dialog=AlertDialog.Builder(activity).setTitle(t("配置渠道凭据","Configure channel credential")).setView(body).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("保存","Save"),null).create()
+        showDialog(dialog)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val request=runCatching{NativeScreenData.channelCommand(kind,row,NativeChannelAction.SET_API_KEY,key.text.toString())}.getOrElse{key.error=t("请输入 API Key","Enter an API key");return@setOnClickListener}
+            mutate(dialog,status,request.command,request.args){value->value is JSONObject}
+        }
     }
     private fun renameChannel(kind:String,row:NativeChannel) {
         val body=MainUiViews.column(activity,20)
