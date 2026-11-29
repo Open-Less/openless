@@ -400,11 +400,11 @@ fn resolve_apps_path(activity_path: &Path, apps_file: &str) -> Result<PathBuf, B
     let mut components = Path::new(apps_file).components();
     let single_normal =
         matches!((components.next(), components.next()), (Some(Component::Normal(_)), None));
-    if apps_file.is_empty()
-        || !single_normal
-        || apps_file.contains('/')
-        || apps_file.contains('\\')
-    {
+    let safe_ascii = !apps_file.is_empty()
+        && apps_file
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    if !safe_ascii || !single_normal {
         return Err(persistence_error("invalid application activity filename"));
     }
     let Some(activity_name) = activity_path.file_name() else {
@@ -486,6 +486,7 @@ mod tests {
             "nested/activity-apps.json",
             "nested\\activity-apps.json",
             "/tmp/activity-apps.json",
+            "activite\u{0301}.json",
         ] {
             assert!(
                 ActivityStore::at_data_dir_with_apps_file(&dir, invalid).is_err(),
