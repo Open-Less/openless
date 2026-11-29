@@ -87,7 +87,7 @@ export function VoiceOrbStage({
             // Keep the wave visible while it collapses; fade out once it becomes the
             // center orb, overlapping the dot ring's fade-in.
             opacity: isOrb ? 0 : 1,
-            transition: isOrb ? 'opacity .6s ease-out .55s' : 'opacity .25s ease-out',
+            transition: isOrb ? 'opacity var(--duration-lg) var(--ease-in) .55s' : 'opacity var(--duration-exit-md) var(--ease-out)',
           }}
         />
       )}
@@ -107,7 +107,7 @@ export function VoiceOrbStage({
             height: 170,
             marginLeft: -85,
             marginTop: -85,
-            animation: 'siri-orb-in .7s ease-out .3s both',
+            animation: 'siri-orb-in var(--duration-lg) var(--ease-out) .3s both',
           }}
         />
       )}

@@ -69,14 +69,13 @@ body,
   background: var(--ol-canvas);
   border-radius: 24px;
   pointer-events: none;
-  animation: ask-grow 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ask-grow var(--duration-lg) var(--ease-out) both;
+  transform-origin: center bottom;
 }
 
 @keyframes ask-grow {
   from {
-    bottom: var(--ask-start-bottom);
-    width: min(100%, var(--ask-start-width));
-    height: var(--ask-start-height);
+    transform: translate(-50%, calc(-1 * var(--ask-start-bottom))) scale(var(--ask-start-scale-x), var(--ask-start-scale-y));
     background: var(--ol-surface);
   }
 }
@@ -90,14 +89,14 @@ body,
 
 .ask-thread,
 .ask-presentation[data-expanded='true'] .window-bar {
-  animation: ask-reveal-chat 270ms 190ms ease-out both;
+  animation: ask-reveal-chat var(--duration-md) 190ms var(--ease-out-strong) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ask-expansion-backdrop,
+  .ask-expansion-backdrop { animation: none; }
   .ask-thread,
   .ask-presentation[data-expanded='true'] .window-bar {
-    animation: none;
+    animation: ol-opacity-in var(--duration-reduced) var(--ease-out) both;
   }
 }
 
@@ -449,11 +448,11 @@ button:focus-visible {
 
 @media (prefers-reduced-motion: no-preference) {
   .attachment-frame[data-measured='true'] {
-    transition: height 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: height var(--duration-md) var(--ease-in-out);
   }
 
   .attachment-card img {
-    transition: opacity 160ms ease-out;
+    transition: opacity var(--duration-sm) var(--ease-out);
   }
 }
 

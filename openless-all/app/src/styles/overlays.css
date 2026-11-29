@@ -127,9 +127,9 @@
   color: var(--ol-ink-3);
   cursor: pointer;
   transition:
-    background 0.15s ease,
-    color 0.15s ease,
-    transform 0.15s ease;
+    background var(--duration-hover) var(--ease-out),
+    color var(--duration-hover) var(--ease-out),
+    transform var(--duration-hover) var(--ease-out);
 }
 .ol-tool-close:hover {
   color: var(--ol-ink);
@@ -169,8 +169,8 @@
   font: 14px/1.8 var(--ol-font-sans);
   outline: none;
   transition:
-    border-color 0.18s ease,
-    box-shadow 0.18s ease;
+    border-color var(--duration-hover) var(--ease-out),
+    box-shadow var(--duration-hover) var(--ease-out);
 }
 .ol-tool-editor:focus {
   border-color: var(--ol-blue);
@@ -221,9 +221,9 @@
   color: var(--ol-ink-2);
   font: 550 12.5px/1.4 var(--ol-font-sans);
   transition:
-    background 0.15s ease,
-    border-color 0.15s ease,
-    transform 0.15s ease;
+    background var(--duration-hover) var(--ease-out),
+    border-color var(--duration-hover) var(--ease-out),
+    transform var(--duration-hover) var(--ease-out);
 }
 .ol-tool-button:hover:not(:disabled) {
   background: var(--ol-surface-2);

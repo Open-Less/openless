@@ -385,9 +385,9 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   color: var(--ol-ink-2);
   cursor: pointer;
   transition:
-    transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1),
-    background 0.16s var(--ol-motion-quick),
-    color 0.16s var(--ol-motion-quick);
+    transform var(--duration-hover) var(--ease-out),
+    background var(--duration-hover) var(--ease-out),
+    color var(--duration-hover) var(--ease-out);
 }
 .ol-settings-back:hover {
   background: var(--ol-surface-2);
@@ -419,7 +419,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   text-align: left;
   font: inherit;
   cursor: pointer;
-  transition: background 160ms ease;
+  transition: background var(--duration-hover) var(--ease-out);
 }
 .ol-settings-category-list > .ol-settings-category-entry + .ol-settings-category-entry {
   border-top: 0;
@@ -478,8 +478,8 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   font-family: inherit;
   cursor: pointer;
   transition:
-    background 160ms ease,
-    transform 0.28s cubic-bezier(0.34, 1.45, 0.64, 1);
+    background var(--duration-hover) var(--ease-out),
+    transform var(--duration-hover) var(--ease-out);
 }
 .ol-advanced-settings-entry:active {
   transform: scale(0.985);
@@ -701,8 +701,8 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   border: 0;
   transform-origin: right center;
   transition:
-    width 0.34s cubic-bezier(0.34, 1.35, 0.64, 1),
-    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    width var(--duration-md) var(--ease-in-out),
+    transform var(--duration-sm) var(--ease-out-strong),
     background 0.16s var(--ol-motion-quick),
     border-color 0.16s var(--ol-motion-quick);
 }
@@ -715,8 +715,8 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 .ol-search:not(.ol-search-open):active {
   transform: scale(0.93);
   transition:
-    width 0.34s cubic-bezier(0.34, 1.35, 0.64, 1),
-    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    width var(--duration-md) var(--ease-in-out),
+    transform var(--duration-sm) var(--ease-out-strong),
     background 0.16s var(--ol-motion-quick),
     border-color 0.16s var(--ol-motion-quick);
 }
@@ -819,7 +819,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   z-index: 1;
 }
 .ol-like-glyph[data-pop='true'] {
-  animation: ol-like-pop 0.52s cubic-bezier(0.3, 1.5, 0.4, 1) both;
+  animation: ol-like-pop calc(var(--duration-sm) * 1.5) var(--ease-overshoot) both;
 }
 .ol-like-bloom {
   position: absolute;
@@ -832,7 +832,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   border-radius: var(--ol-radius);
   box-sizing: border-box;
   pointer-events: none;
-  animation: ol-like-bloom 0.56s cubic-bezier(0.25, 0.8, 0.35, 1) both;
+  animation: ol-like-bloom calc(var(--duration-sm) * 1.5) var(--ease-out) both;
 }
 .ol-like-count {
   font-variant-numeric: tabular-nums;
@@ -903,7 +903,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   background: var(--ol-surface);
   border: 0.5px solid var(--ol-line-strong);
   box-shadow: 0 1px 3px rgba(15, 17, 22, 0.16);
-  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform var(--duration-sm) var(--ease-out-strong);
 }
 .ol-range:active::-webkit-slider-thumb {
   transform: scale(1.12);
@@ -1286,7 +1286,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 }
 .ol-service-inactive-tag,
 .ol-provider-result {
-  animation: ol-feedback-in 200ms var(--ol-motion-spring) both;
+  animation: ol-feedback-in var(--duration-sm) var(--ease-out) both;
 }
 @keyframes ol-feedback-in {
   from {
@@ -1763,9 +1763,9 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   color: var(--ol-ink-3);
   cursor: pointer;
   transition:
-    transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1),
-    background 0.16s var(--ol-motion-quick),
-    color 0.16s var(--ol-motion-quick);
+    transform var(--duration-hover) var(--ease-out),
+    background var(--duration-hover) var(--ease-out),
+    color var(--duration-hover) var(--ease-out);
 }
 .ol-channel-dialog-close:hover {
   color: var(--ol-ink);
@@ -2098,6 +2098,14 @@ html:lang(de) {
     transition-duration: 0ms !important;
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
+  }
+  [style*='ol-opacity-'],
+  .ol-onboarding-layer[data-leaving='true'],
+  .ol-history-content-pane,
+  .olchat-shell-in,
+  .olchat-shell-out,
+  .olchat-enter {
+    animation-duration: var(--duration-reduced) !important;
   }
 }
 

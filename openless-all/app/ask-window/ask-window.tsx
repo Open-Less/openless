@@ -1,4 +1,5 @@
 import { AppViewport } from '../src/ui/layout/AppViewport';
+import { motionDuration, motionEasing } from '../src/lib/motionTiming';
 import { InteractionProvider } from '../src/ui/overlays/InteractionProvider';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { PromptBox } from '@/components/ui/prompt-box';
@@ -474,7 +475,7 @@ function AskScreen({ client }: { client: AskClient }) {
     const surface = presentation.current?.querySelector('[data-slot="prompt-box"]');
     const animation = surface?.animate(
       [0, -4, 4, -3, 3, 0].map((x) => ({ transform: `translateX(${x}px)` })),
-      { duration: 320, easing: 'ease-in-out' },
+      { duration: motionDuration.md, easing: motionEasing('move') },
     );
     return () => animation?.cancel();
   }, [currentNotice?.id, expansion]);
@@ -482,8 +483,8 @@ function AskScreen({ client }: { client: AskClient }) {
   const expansionStyle =
     expansion &&
     ({
-      '--ask-start-width': `${expansion.width}px`,
-      '--ask-start-height': `${expansion.height}px`,
+      '--ask-start-scale-x': Math.min(1, expansion.width / (presentation.current?.clientWidth || expansion.width || 1)),
+      '--ask-start-scale-y': expansion.height / (presentation.current?.clientHeight || expansion.height || 1),
       '--ask-start-bottom': `${Math.max(0, expansion.bottom)}px`,
     } as CSSProperties);
   const manual = manualReference?.conversationId === snapshot?.conversationId ? manualReference : undefined;

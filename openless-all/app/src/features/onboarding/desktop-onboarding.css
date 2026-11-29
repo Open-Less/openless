@@ -282,7 +282,7 @@
 }
 .ol-onboarding-layer[data-leaving='true'] {
   pointer-events: none;
-  animation: ol-guide-handoff 260ms var(--ol-motion-soft) both;
+  animation: ol-guide-handoff var(--duration-exit-lg) var(--ease-in) both;
 }
 @keyframes ol-guide-turn-enter {
   from {
@@ -350,11 +350,14 @@
     transition: none !important;
     scroll-behavior: auto !important;
   }
+  .ol-onboarding-layer[data-leaving='true'] {
+    animation: ol-opacity-out var(--duration-reduced) var(--ease-in) both !important;
+  }
 }
 
 .ol-guide-reply > span {
   transform-origin: right center;
-  animation: ol-guide-reply-enter 280ms var(--ol-motion-soft);
+  animation: ol-guide-reply-enter var(--duration-sm) var(--ease-out);
 }
 .ol-guide-restore {
   margin-top: 22px;
@@ -365,7 +368,7 @@
 }
 .ol-reveal-glyph {
   display: inline-block;
-  animation: ol-glyph-reveal var(--ol-reveal-duration, 260ms) var(--ol-motion-soft) both;
+  animation: ol-glyph-reveal var(--ol-reveal-duration, var(--duration-sm)) var(--ease-out-strong) both;
   animation-delay: var(--ol-reveal-delay, 0ms);
 }
 .ol-reveal-inline .ol-reveal-glyph {

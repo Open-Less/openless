@@ -1,6 +1,8 @@
 import { TextField } from '../../ui/controls/TextField';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { AnimatePresence, motion } from 'framer-motion';
+import { useReducedMotion } from '../../lib/motion';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import { useId } from 'react';
 import { ExpandingSearch } from '../../components/ExpandingSearch';
 import { GithubLoginModal } from '../../components/GithubLoginModal';
@@ -21,6 +23,7 @@ import { useMarketplaceWorkspace } from './useMarketplaceWorkspace';
 import './marketplace.css';
 
 export function Marketplace() {
+  const reducedMotion = useReducedMotion();
   const uploadTitleId = useId();
   const {
     t,
@@ -251,14 +254,14 @@ export function Marketplace() {
                 const isDownloading = downloadingPackId === p.id;
                 return (
                   <motion.article
-                    layout
-                    initial={{ opacity: 0, scale: 0.85 }}
+                    layout={!reducedMotion}
+                    initial={{ opacity: 0, scale: reducedMotion ? 1 : 0.85 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.85 }}
+                    exit={{ opacity: 0, scale: reducedMotion ? 1 : 0.85, transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
                     transition={{
-                      layout: { type: 'spring', damping: 32, stiffness: 220 },
-                      opacity: { duration: 0.2 },
-                      scale: { duration: 0.2 },
+                      layout: { duration: motionDuration.md / 1000, ease: motionCurve.move },
+                      duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
+                      ease: motionCurve.out,
                     }}
                     key={p.id}
                     style={{

@@ -145,7 +145,6 @@ export function useSpringReorder<T extends { id: string }>(
     let liftAtRelease = 0;
     let activeX = 0;
     let velocityX = 0;
-    let cursorY = active.y;
     const destinationFor = (y: number) => Math.max(first, Math.min(last, insertionSlot(y, slots)));
     const topFor = (y: number) => (y - container.getBoundingClientRect().top) / scale - grabY;
     const updateHint = (visible: boolean) => {
@@ -207,8 +206,7 @@ export function useSpringReorder<T extends { id: string }>(
         if (!reduced) {
           const lift = liftAt(now);
           activeX = (pointer.x - grabX) / scale + Math.min(56, active.width * 0.13) * lift;
-          cursorY += (top - cursorY) * (1 - Math.exp(-45 * dt));
-          active.y = cursorY;
+          active.y = top;
           active.row.style.transform = translate(activeX, active.y - active.initial, 1 - 0.1 * lift);
         }
       }

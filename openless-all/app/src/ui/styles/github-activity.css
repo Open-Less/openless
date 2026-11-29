@@ -168,8 +168,8 @@
   opacity: 1;
   transform: translateY(0);
   transition:
-    opacity 360ms var(--ol-motion-soft),
-    transform 360ms var(--ol-motion-soft);
+    opacity var(--duration-exit-md) var(--ease-out),
+    transform var(--duration-md) var(--ease-out);
 }
 .ol-gha-app-preview[data-hidden='true'] {
   opacity: 0;
@@ -255,8 +255,8 @@
   opacity: 1;
   transform: translateY(0);
   transition:
-    opacity 360ms var(--ol-motion-soft),
-    transform 360ms var(--ol-motion-soft);
+    opacity var(--duration-exit-md) var(--ease-out),
+    transform var(--duration-md) var(--ease-out);
 }
 .ol-gha-panel[data-state='closed'] .ol-gha-app-list {
   opacity: 0;
@@ -275,7 +275,7 @@
   margin: 0 8px;
   padding: 8px;
   border-radius: 12px;
-  transition: background 0.14s var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 .ol-gha-app-row:hover {
   background: color-mix(in srgb, var(--ol-ink) 5%, transparent);
@@ -311,7 +311,7 @@
   flex: none;
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows 360ms var(--ol-motion-soft);
+  transition: grid-template-rows var(--duration-lg) var(--ease-in-out);
 }
 .ol-gha[data-in-flow] .ol-gha-panel[data-state='closed'] .ol-gha-app-list-wrap {
   grid-template-rows: 0fr;

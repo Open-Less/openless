@@ -73,7 +73,7 @@
   display: grid;
   place-items: center;
   white-space: nowrap;
-  transition: opacity 140ms ease-out;
+  transition: opacity var(--duration-exit-sm) var(--ease-out);
 }
 
 .ol-vocab-select-slot:not([data-selecting]) .ol-vocab-select-close,
@@ -192,7 +192,7 @@
   pointer-events: none;
   -webkit-mask-image: var(--ol-word-blur-mask);
   mask-image: var(--ol-word-blur-mask);
-  transition: opacity 170ms ease-out;
+  transition: opacity var(--duration-sm) var(--ease-out);
 }
 
 @starting-style {

@@ -317,7 +317,7 @@ export function GithubLoginModal({
                   height: 8,
                   borderRadius: 'var(--ol-radius)',
                   background: 'var(--ol-blue)',
-                  animation: 'ol-pulse 1.4s ease-in-out infinite',
+                  animation: 'ol-pulse 1.4s var(--ease-in-out) infinite',
                 }}
               />
               {t('marketplace.oauth.waiting')}

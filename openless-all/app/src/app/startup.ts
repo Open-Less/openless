@@ -168,7 +168,8 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
 
   useEffect(() => {
     if (!onboardingHandoff) return;
-    const timer = window.setTimeout(() => setOnboardingHandoff(false), reducedMotion ? 0 : 280);
+    const duration = reducedMotion ? motionDuration.reduced : motionDuration.exitLg;
+    const timer = window.setTimeout(() => setOnboardingHandoff(false), duration + 32);
     return () => window.clearTimeout(timer);
   }, [onboardingHandoff, reducedMotion]);
 
@@ -181,10 +182,11 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
     }
     if (generation !== destinationGeneration.current) return;
     startTransition(() => {
-      setOnboardingHandoff(caps?.platform !== 'android' && !reducedMotion);
+      setOnboardingHandoff(caps?.platform !== 'android');
       setGate('ready');
     });
   };
 
   return { gate, caps, error, onboardingHandoff, completeOnboarding };
 }
+import { motionDuration } from '../lib/motionTiming';

@@ -1,4 +1,4 @@
-name: OpenLess channel reorder verification
+name: OpenLess motion verification
 on: workflow_dispatch
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-reorder-browsers
         run: |
-          npx playwright test e2e/channel-reorder.spec.ts e2e/refinements.spec.ts e2e/resource-lifecycle.spec.ts --project=chromium --grep 'traditional (speech recognition|language models)|dragging closes the old slot|pointer cancellation restores the list' --reporter=list --output="$RUNNER_TEMP/openless-reorder-results"
+          npx playwright test e2e/motion.spec.ts e2e/settings-regressions.spec.ts e2e/channel-reorder.spec.ts --project=chromium --grep 'settings entrance|vocabulary popup scales|rapid return|retained page|reduced motion mid-fade|closing during entry|reduced motion keeps model gates|traditional (speech recognition|language models)|shared modal Escape' --reporter=list --output="$RUNNER_TEMP/openless-reorder-results"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -6,18 +6,17 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import type { ToastVariant } from '../../api/interaction';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 
-const POP = { type: 'spring', stiffness: 520, damping: 30 } as const;
-// critically damped, so the tile eases in without the glyph's bounce
-const SETTLE = { type: 'spring', stiffness: 320, damping: 36 } as const;
-const ARRIVAL = 0.07;
+const POP = { duration: motionDuration.sm / 1000, ease: motionCurve.strong };
+const ARRIVAL = 0.1;
 const INSTANT = { duration: 0 } as const;
 // a promise result waits for the spinner to leave, then the tile gives one small bump
-const LEAVE = { duration: 0.14, ease: 'easeIn' } as const;
+const LEAVE = { duration: motionDuration.exitSm / 1000, ease: motionCurve.in };
 const BUMP = {
-  duration: 0.4,
+  duration: (motionDuration.sm * 1.5) / 1000,
   delay: LEAVE.duration,
-  ease: 'easeOut' as const,
+  ease: motionCurve.strong,
   times: [0, 0.4, 1],
 };
 
@@ -105,21 +104,21 @@ export function ToastIcon({ type }: { type: Exclude<ToastVariant, 'default'> }) 
       data-slot="toast-icon"
       initial={reduced || stable ? false : { scale: 0.85, opacity: 0 }}
       animate={{ scale: bump ? [1, 1.08, 1] : 1, opacity: 1 }}
-      transition={reduced ? INSTANT : bump ? { scale: BUMP } : { ...SETTLE }}
+      transition={reduced ? INSTANT : bump ? { scale: BUMP } : POP}
       className="ol-notification-icon"
       data-tone={type}
     >
       <AnimatePresence initial={!reduced} mode="sync">
         <motion.span
           key={type}
-          initial={{ scale: stable ? 1 : 0.4, opacity: 0 }}
+          initial={{ scale: reduced || stable ? 1 : 0.4, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           exit={{
-            scale: stable ? 1 : 0.5,
+            scale: reduced || stable ? 1 : 0.5,
             opacity: 0,
-            transition: reduced || type === 'loading' ? INSTANT : LEAVE,
+            transition: type === 'loading' ? INSTANT : LEAVE,
           }}
-          transition={reduced ? INSTANT : stable ? { duration: 0.14, delay } : { ...POP, delay }}
+          transition={reduced ? { ...POP, duration: motionDuration.reduced / 1000 } : { ...POP, delay }}
           className="ol-toast-glyph"
         >
           <Glyph type={type} delay={delay} />

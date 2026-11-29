@@ -80,7 +80,7 @@ export function VocabSuggestionCard({ suggestions }: VocabSuggestionCardProps) {
         // pointerEvents:none at all times.
         pointerEvents: 'auto',
         boxSizing: 'border-box',
-        animation: 'capsule-in .28s cubic-bezier(.3,1.1,.4,1) both',
+        animation: 'capsule-in var(--duration-md) var(--ease-out) both',
       }}
     >
       <div

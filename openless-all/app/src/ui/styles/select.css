@@ -59,13 +59,17 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   outline: none;
   transform-origin: var(--transform-origin);
   transition:
-    opacity 140ms ease-out,
-    transform 140ms var(--ol-motion-quick);
+    opacity var(--duration-exit-sm) var(--ease-out),
+    transform var(--duration-sm) var(--ease-out);
 }
 .ol-select-popup[data-starting-style],
 .ol-select-popup[data-ending-style] {
   opacity: 0;
   transform: scale(0.98);
+}
+.ol-select-popup[data-ending-style] {
+  transition: opacity var(--duration-exit-sm) var(--ease-in),
+    transform var(--duration-exit-sm) var(--ease-in);
 }
 .ol-select-list {
   /* Bound the first measurement too: positioning variables do not exist until
@@ -156,7 +160,11 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .ol-select-popup {
-    transition: none;
+    transition: opacity var(--duration-reduced) var(--ease-out) !important;
+    transform: none;
+  }
+  .ol-select-popup[data-ending-style] {
+    transition-timing-function: var(--ease-in) !important;
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

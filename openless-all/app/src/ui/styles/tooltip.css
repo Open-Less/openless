@@ -49,8 +49,8 @@
   text-wrap: pretty;
   transform-origin: var(--transform-origin);
   transition:
-    opacity 125ms ease-out,
-    transform 125ms ease-out;
+    opacity var(--duration-exit-sm) var(--ease-out),
+    transform var(--duration-sm) var(--ease-out);
 }
 .ol-tooltip-bubble[data-wrap] {
   max-width: min(320px, calc(var(--available-width) / var(--ol-interface-scale, 1)));
@@ -72,13 +72,21 @@
   opacity: 0;
   transform: scale(0.97);
 }
+.ol-tooltip-bubble[data-ending-style] {
+  transition: opacity var(--duration-exit-sm) var(--ease-in),
+    transform var(--duration-exit-sm) var(--ease-in);
+}
 .ol-tooltip-bubble[data-instant],
 html[data-ol-input='keyboard'] .ol-tooltip-bubble {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .ol-tooltip-bubble {
-    transition: none;
+  .ol-tooltip-bubble:not([data-instant]) {
+    transition: opacity var(--duration-reduced) var(--ease-out) !important;
+    transform: none;
+  }
+  .ol-tooltip-bubble[data-ending-style]:not([data-instant]) {
+    transition-timing-function: var(--ease-in) !important;
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

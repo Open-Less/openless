@@ -314,7 +314,7 @@ export function Vocab() {
                     background: checked ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
                     cursor: 'default',
                     transition:
-                      'background 0.14s var(--ol-motion-quick), border-color 0.14s var(--ol-motion-quick), transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1)',
+                      'background var(--duration-hover) var(--ease-out), border-color var(--duration-hover) var(--ease-out), transform var(--duration-hover) var(--ease-out)',
                   }}
                 >
                   <span style={{ minWidth: 0, flex: 1 }}>
@@ -439,7 +439,7 @@ function ModalShell({ title, desc, closing = false, onClose, children }: ModalSh
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            transition: 'transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1)',
+            transition: 'transform var(--duration-hover) var(--ease-out)',
           }}
         >
           <Icon name="close" size={14} />

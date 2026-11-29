@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import type { referenceBadgeView } from './referenceBadgeView';
 
 export function CapsuleReferenceBadge({ view, reducedMotion }: {
@@ -16,7 +17,7 @@ export function CapsuleReferenceBadge({ view, reducedMotion }: {
     if (!visible || reducedMotion || typeof badge.current?.animate !== 'function') return;
     const animation = badge.current.animate(
       [{ transform: 'scale(.94)' }, { transform: 'scale(1.035)', offset: 0.58 }, { transform: 'scale(1)' }],
-      { duration: 160, easing: 'ease-out' },
+      { duration: motionDuration.sm, easing: motionEasing('strong') },
     );
     return () => animation.cancel();
   }, [count, reducedMotion, visible]);

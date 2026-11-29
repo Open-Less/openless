@@ -88,7 +88,7 @@
   position: relative;
   flex: none;
   color: white;
-  transition: background-color 200ms ease;
+  transition: background-color var(--duration-sm) var(--ease-out-strong);
 }
 .ol-notification-icon[data-tone='success'] {
   background: #34c759;
@@ -128,7 +128,7 @@
 @media (prefers-reduced-motion: no-preference) {
   .ol-toast-stroke {
     stroke-dasharray: var(--ol-toast-stroke-dashes);
-    animation: ol-toast-draw 240ms ease-out both;
+    animation: ol-toast-draw var(--duration-sm) var(--ease-out-strong) both;
   }
 }
 @keyframes ol-toast-draw {
@@ -216,7 +216,7 @@
 }
 .ol-notification-progress-value[data-determinate='false'] {
   width: 34%;
-  animation: ol-notification-indeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: ol-notification-indeterminate 1.15s linear infinite;
 }
 @keyframes ol-notification-indeterminate {
   from {
@@ -276,7 +276,7 @@
 @media (hover: hover) {
   .ol-notification-close {
     opacity: 0;
-    transition: opacity 150ms ease;
+    transition: opacity var(--duration-hover) var(--ease-out);
   }
   .ol-notification-card:is(:hover, :focus-within) .ol-notification-close {
     opacity: 1;

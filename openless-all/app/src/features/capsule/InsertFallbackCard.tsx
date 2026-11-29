@@ -181,7 +181,7 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
           display: 'flex',
           flexDirection: 'column',
           minHeight: 0,
-          animation: waiting || reduced ? 'none' : 'capsule-in .28s cubic-bezier(.3,1.1,.4,1) both',
+          animation: waiting ? 'none' : reduced ? 'ol-opacity-in var(--duration-reduced) var(--ease-out) both' : 'capsule-in var(--duration-md) var(--ease-out) both',
         }}
       >
         <div

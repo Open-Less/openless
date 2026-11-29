@@ -1,5 +1,7 @@
 /* OpenLess design tokens. */
 
+@import './motion.css';
+
 :root {
   /* QaPanel（划词追问）保留新代码引用的 6 个 solid/radius token —— 旧 UI 回退后
      补回这几个，避免该页元素丢色。用 var() 间接引用基础色，深浅模式自动跟随。 */
@@ -57,10 +59,10 @@
   --ol-frost-grain: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='100'%20height='100'%3E%3Cfilter%20id='g'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.95'%20numOctaves='1'%20stitchTiles='stitch'/%3E%3CfeColorMatrix%20type='matrix'%20values='0.34%200.34%200.34%200%200%200.34%200.34%200.34%200%200%200.34%200.34%200.34%200%200%200%200%200%200%201'/%3E%3C/filter%3E%3Crect%20width='100'%20height='100'%20filter='url(%23g)'/%3E%3C/svg%3E");
 
   /* Motion */
-  --ol-motion-spring: cubic-bezier(0.23, 1, 0.32, 1);
-  --ol-motion-soft: cubic-bezier(0.32, 0.72, 0, 1);
-  --ol-motion-quick: cubic-bezier(0.23, 1, 0.32, 1);
-  --ol-motion-exit: cubic-bezier(0.23, 1, 0.32, 1);
+  --ol-motion-spring: var(--ease-in-out);
+  --ol-motion-soft: var(--ease-out);
+  --ol-motion-quick: var(--ease-out);
+  --ol-motion-exit: var(--ease-in);
 
   /* Shadows（shadcn 弱阴影：模糊与 alpha 约砍半） */
   --ol-shadow-sm: 0 1px 1px rgba(15, 17, 22, 0.02), 0 0 0 0.5px rgba(0, 0, 0, 0.02);
@@ -192,7 +194,7 @@
   --ol-choice-disabled-ink: #b4b4bb;
   --ol-choice-hover-bg: rgba(0, 0, 0, 0.04);
   --ol-choice-active-bg: rgba(0, 0, 0, 0.075);
-  --ol-choice-motion: 160ms var(--ol-motion-quick);
+  --ol-choice-motion: var(--duration-hover) var(--ease-out);
 
   --ol-settings-rail-bg: #f0f0f1;
   --ol-settings-rail-border: rgba(255, 255, 255, 0.52);
