@@ -175,7 +175,7 @@ struct InputMethodPanel {
 
   private swipeDistance(): number { return Math.max(22, Math.min(30, this.keyHeight * 0.48)); }
 
-  private keyGap(): number { return this.keyboardLayout === 'standard' ? 7 : 5; }
+  private keyGap(): number { return 5; }
 
   private keyHoldContext(): string {
     // keyContext() 含 inputSession.bindingVersion()/generation/layer/语言/layout/utility/symbolPage，
@@ -310,7 +310,7 @@ struct InputMethodPanel {
   }
 
   @Builder
-  characterKey(key: string, hint: string, id: string, weight: number, letter: boolean) {
+  characterKey(key: string, hint: string, id: string, weight: number, letter: boolean, auxiliary: boolean = false) {
     Stack({ alignContent: Alignment.Top }) {
       Button({ type: ButtonType.Normal }) {
         Stack({ alignContent: Alignment.Center }) {
@@ -326,7 +326,7 @@ struct InputMethodPanel {
           }
         }.width('100%').height('100%')
       }.width('100%').height('100%').keySurface().padding(0)
-        .backgroundColor(this.previewId === id && this.previewArmed ? ACCENT : KEY)
+        .backgroundColor(this.previewId === id && this.previewArmed ? ACCENT : (auxiliary ? FUNCTION_KEY : KEY))
         .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).pressMotion().focusable(false)
         .accessibilityText(hint ? localizedSymbol(key, this.chinese) + (this.swipeSymbols ? '，长按或上滑输入' : '，长按输入') + liveSymbolHint(id, hint, this.chinese) : localizedSymbol(key, this.chinese))
         .onTouch((event: TouchEvent) => {
@@ -870,7 +870,7 @@ struct InputMethodPanel {
   punctuation(comma: boolean) {
     this.characterKey(comma ? (this.chinese ? '，' : ',') : (this.chinese ? '。' : '.'),
       comma ? (this.chinese ? '！' : '!') : (this.chinese ? '？' : '?'),
-      comma ? 'comma' : 'period', this.keyboardLayout === 'split' ? 0.85 : 0.9, false)
+      comma ? 'comma' : 'period', this.keyboardLayout === 'split' ? 0.85 : 0.9, false, true)
   }
 
   @Builder
@@ -882,10 +882,9 @@ struct InputMethodPanel {
           Text('⎵').fontSize(28).fontColor(INK)
         }.width('100%').height('100%').justifyContent(FlexAlign.Center)
       } else {
-        Column({ space: 1 }) {
-          Text(this.chinese ? '空格' : 'space').fontSize(15).fontColor(MUTED)
-          if (!this.password && this.fullAccess) { Text(this.voiceHolding ? '松开输入' : '长按语音').fontSize(9).fontColor(MUTED) }
-        }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+        Text(this.voiceHolding ? '松开输入' : (this.chinese ? '空格' : 'space'))
+          .fontSize(Math.min(16, glyphFunctionSize(this.keyHeight))).fontWeight(FontWeight.Medium).fontColor(INK)
+          .width('100%').height('100%').textAlign(TextAlign.Center)
       }
     }.height(this.keyHeight).layoutWeight(weight).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
       .accessibilityText(this.fullAccess && !this.password ? '空格，长按语音输入' : '空格')
@@ -952,8 +951,8 @@ struct InputMethodPanel {
         this.bottomKey('123', 0.9, () => { this.layer = this.layer === 1 ? 0 : 1; })
       }
       Button(this.enterLabel, { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1.25 : 1.8)
-        .fontSize(Math.min(16, glyphFunctionSize(this.keyHeight))).fontColor(INK)
-        .backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
+        .fontSize(Math.min(16, glyphFunctionSize(this.keyHeight))).fontColor('#FFFFFF')
+        .backgroundColor(ACCENT).keySurface().padding(0).pressMotion().focusable(false)
         .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { inputSession.enter(); })
     }.width('100%').height(this.keyHeight)
   }

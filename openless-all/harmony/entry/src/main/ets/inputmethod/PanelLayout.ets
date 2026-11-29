@@ -117,7 +117,7 @@ class PanelLayout {
     const rows = 4;
     this.width = floating ? Math.round(Math.min(screen.width * 0.9, 400 * this.scale * density)) : screen.width;
     const split = layout === 'split';
-    const gap = layout === 'standard' ? 7 : 5;
+    const gap = 5;
     const columns = split ? 12 : 10;
     const gaps = split ? 10 : 9;
     // Fill the panel width, but keep a compact row height. On a wide tablet

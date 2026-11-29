@@ -604,4 +604,19 @@ assert.ok(
   'expansion remains reachable in compact mode',
 );
 
+// Screenshot review: keep the iOS navigation contract, while sharing the
+// Android keycap palette and semantic action colors (presentation only).
+const palette = JSON.parse(readFileSync(new URL('../../harmony/entry/src/main/resources/base/element/color.json', import.meta.url), 'utf8'));
+assert.equal(palette.color.find((entry) => entry.name === 'ime_panel_background').value, '#D5D8DE');
+assert.ok(builderBody('keyGap').includes('return 5;'), 'standard horizontal gutters match Android; vertical row gaps stay unchanged');
+assert.ok(builderBody('characterKey').includes('auxiliary ? FUNCTION_KEY : KEY'));
+assert.ok(builderBody('punctuation').includes("this.keyboardLayout === 'split' ? 0.85 : 0.9, false, true"));
+assert.ok(bottom.includes(".fontColor('#FFFFFF')"), 'primary action label has contrast on the accent key');
+assert.ok(bottom.includes('.backgroundColor(ACCENT).keySurface()'), 'primary action is distinct from auxiliary keys');
+assert.ok(bottom.includes('inputSession.enter()'), 'visual changes keep the existing enter action');
+assert.ok(spaceKey.includes("this.voiceHolding ? '松开输入' : (this.chinese ? '空格' : 'space')"));
+assert.ok(!spaceKey.includes(".fontSize(9)"), 'standard space uses one centered legend, not a second idle hint line');
+assert.ok(spaceKey.includes('inputSession.startVoice(true)'), 'space hold-to-talk behavior is not removed');
+assert.ok(spaceKey.includes('inputSession.space()'), 'ordinary space dispatch is unchanged');
+
 console.log('harmony-ime-header-layout: OK');

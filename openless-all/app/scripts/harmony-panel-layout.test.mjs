@@ -140,7 +140,7 @@ function adaptiveGeometry(h) {
   const size = h.state.get('keyHeight');
   const keyWidth = h.state.get('keyWidth');
   const split = h.state.get('keyboardLayout') === 'split';
-  const gap = h.state.get('keyboardLayout') === 'standard' ? 7 : 5;
+  const gap = 5; // Match the shared Android keycap gutter, including standard.
   const width = h.state.get('keyboardWidth');
   assert.equal(width, (split ? 12 : 10) * keyWidth + (split ? 10 : 9) * gap);
   const expectedWidth =
