@@ -230,6 +230,10 @@ class NativeMainScreen(
             }, 13f, theme.secondaryText))
         val viewport = ScrollView(activity).apply { addView(body) }
         val copyable=row.finalText.ifBlank { row.raw }
+        val shareable=buildString {
+            if(row.finalText.isNotBlank()) append(t("结果","Result")).append("\n").append(row.finalText)
+            if(row.raw.isNotBlank()) { if(isNotEmpty()) append("\n\n"); append(t("原文","Original")).append("\n").append(row.raw) }
+        }
         showDialog(AlertDialog.Builder(activity).setTitle(row.createdAt).setView(viewport)
             .setNeutralButton(t("复制结果", "Copy result")) { _, _ ->
                 if (copyable.isNotEmpty()) {
@@ -240,7 +244,7 @@ class NativeMainScreen(
             }
             .setNegativeButton(t("分享文本", "Share text")) { _, _ ->
                 if (copyable.isNotEmpty()) {
-                    val share=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_SUBJECT,"OpenLess ${row.createdAt}"); putExtra(Intent.EXTRA_TEXT,copyable) }
+                    val share=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_SUBJECT,"OpenLess ${row.createdAt}"); putExtra(Intent.EXTRA_TEXT,shareable) }
                     activity.startActivity(Intent.createChooser(share,t("分享到…","Share via…")))
                 }
             }
