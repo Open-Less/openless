@@ -42,6 +42,10 @@ class NativeScreenDataTest {
         val status=NativeScreenData.credentials(JSONObject().put("activeAsrProvider","cloud").put("activeLlmProvider","llm").put("pipelineMode","traditional").put("asrConfigured",true).put("llmConfigured",false).put("omniConfigured",false))
         assertEquals("cloud",status.activeAsrProvider);assertTrue(status.asrConfigured);assertFalse(status.llmConfigured)
     }
+    @Test fun localModelsDecodeInstalledAndPartialStatesWithoutMutation() {
+        val models=NativeScreenData.localModels(JSONArray().put(JSONObject().put("target",JSONObject().put("runtime","sherpa_onnx").put("modelId","sense-voice-small-zh")).put("displayName","SenseVoice").put("family","sense_voice").put("mode","offline").put("installed",true).put("downloadedBytes",12).put("sizeBytes",100)))
+        assertEquals(1,models.size);assertTrue(models.single().installed);assertEquals("sense-voice-small-zh",models.single().modelId);assertEquals(100L,models.single().sizeBytes)
+    }
     @Test fun providerDescriptorsRemainMetadataOnlyAndDecodeNullableEndpoint() {
         val descriptors=NativeScreenData.providerDescriptors(JSONArray().put(JSONObject().put("providerType","openai").put("labelKey","OpenAI").put("authRequirement","apiKey").put("defaultEndpoint",JSONObject.NULL)))
         assertEquals(1,descriptors.size);assertEquals("openai",descriptors.single().providerType);assertNull(descriptors.single().defaultEndpoint)

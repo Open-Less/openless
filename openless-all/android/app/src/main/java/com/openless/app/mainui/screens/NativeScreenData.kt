@@ -18,6 +18,7 @@ data class NativeSettings(val theme: String, val retentionDays: Int, val debugAu
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
 data class NativeCredentialsStatus(val activeAsrProvider:String,val activeLlmProvider:String,val pipelineMode:String,val asrConfigured:Boolean,val llmConfigured:Boolean,val omniConfigured:Boolean)
 data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?)
+data class NativeLocalModel(val runtime:String,val modelId:String,val displayName:String,val family:String,val mode:String?,val installed:Boolean,val downloadedBytes:Long,val sizeBytes:Long?)
 data class NativeCredentialField(val account:String,val label:String)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
 
@@ -126,6 +127,13 @@ object NativeScreenData {
         return (0 until a.length()).map { index ->
             val o=a.getJSONObject(index)
             NativeProviderDescriptor(o.getString("providerType"),o.getString("labelKey"),o.getString("authRequirement"),if(o.isNull("defaultEndpoint"))null else o.getString("defaultEndpoint"))
+        }
+    }
+    fun localModels(value:Any): List<NativeLocalModel> {
+        val a=value as? JSONArray ?: error("Invalid local models")
+        return (0 until a.length()).map { index ->
+            val o=a.getJSONObject(index); val target=o.getJSONObject("target")
+            NativeLocalModel(target.getString("runtime"),target.getString("modelId"),o.getString("displayName"),o.getString("family"),if(o.isNull("mode"))null else o.getString("mode"),o.getBoolean("installed"),o.getLong("downloadedBytes"),if(o.isNull("sizeBytes"))null else o.getLong("sizeBytes"))
         }
     }
     fun settingsSnapshot(value:Any):NativeSettingsSnapshot {

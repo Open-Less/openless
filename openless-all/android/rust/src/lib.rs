@@ -229,6 +229,7 @@ const SUPPORTED: &[&str] = &[
     "list_style_packs",
     "list_channels",
     "list_provider_descriptors",
+    "list_local_models",
     "update_setting_fields",
     "get_credentials",
     "set_credential",
@@ -460,6 +461,18 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 _ => return Err("invalid provider kind".into()),
             };
             json!(openless_core::provider_rules::provider_descriptors(kind))
+        }
+        "list_local_models" => {
+            let runtimes = [
+                openless_core::LocalAsrRuntime::Generic,
+                openless_core::LocalAsrRuntime::Foundry,
+                openless_core::LocalAsrRuntime::SherpaOnnx,
+            ];
+            let mut models = Vec::new();
+            for runtime in runtimes {
+                models.extend(host.runtime.block_on(b.services().local_asr.list_models(runtime)).map_err(|e| e.to_string())?);
+            }
+            json!(models)
         }
         "get_credentials" => json!(host
             .runtime
@@ -1135,6 +1148,9 @@ mod tests {
                     .is_array()
             );
             assert!(dispatch(&host, "list_channels", json!({"kind":"llm"}))
+                .unwrap()
+                .is_array());
+            assert!(dispatch(&host, "list_local_models", json!({}))
                 .unwrap()
                 .is_array());
         }

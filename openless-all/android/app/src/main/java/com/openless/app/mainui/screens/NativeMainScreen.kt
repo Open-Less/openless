@@ -510,7 +510,16 @@ class NativeMainScreen(
             line(if(kind=="asr")t("可用转写渠道类型", "Available ASR channel types") else t("可用润色渠道类型", "Available LLM channel types"),true)
             descriptors.take(20).forEach { descriptor -> card(descriptor.providerType,descriptor.labelKey+" · "+descriptor.authRequirement) }
         }
-        unavailable("渠道凭据编辑与测试、语音、本地模型、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, local models, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
+        load("list_local_models", decode=NativeScreenData::localModels) { models ->
+            line(t("本地模型（只读状态）", "Local models (read-only status)"), true)
+            if(models.isEmpty()) line(t("暂无模型目录条目", "No model catalog entries"))
+            models.forEach { model ->
+                val state=if(model.installed)t("已安装","Installed") else if(model.downloadedBytes>0)t("下载未完成","Partial download") else t("未安装","Not installed")
+                card(model.displayName, listOf(model.runtime,model.modelId,state).joinToString(" · "))
+            }
+            line(t("模型下载、删除和激活尚未开放；此页不会伪造成功或修改模型文件。", "Model download, deletion and activation are not enabled; this page never fakes success or modifies model files."))
+        }
+        unavailable("渠道凭据编辑与测试、语音、模型下载/删除/激活、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, model download/deletion/activation, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
         val overlayGranted=android.provider.Settings.canDrawOverlays(activity)
         card(t("悬浮窗权限", "Overlay permission"), if(overlayGranted)t("系统权限已允许", "System permission allowed") else t("尚未允许", "Not allowed")) {
             if(!overlayGranted){
