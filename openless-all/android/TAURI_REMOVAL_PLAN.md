@@ -16,7 +16,7 @@ The standalone path has no direct Tauri, Wry, Tao, WebKit, Material or AppCompat
 - `openless-all/android/kotlin`, `aidl`, `manifests`, `assets`, and the legacy scaffolding copy source.
 - `openless-all/android/frontend` and the Android permissions panel.
 - `openless-all/app/src-tauri/src/android/**` and shared desktop Tauri/React sources.
-- Android Tauri init/merge scripts and `android-apk.yml` while CI/release still invokes them.
+- Android Tauri init/merge scripts and legacy release scaffolding until deletion gate is met; standalone `android-apk.yml` no longer invokes the init/copy/merge path, but the scripts remain needed by the legacy build path during transition.
 
 ## Safe deletion order after parity
 
