@@ -465,28 +465,38 @@ fn spawn_device_watcher(host: std::sync::Arc<Host>) {
                         let mut buffer = [0u8; 4096];
                         loop {
                             // 阻塞读：没有事件时内核把线程挂住，等价于 hook。
-                            let ready = libc::poll(
-                                &mut libc::pollfd {
-                                    fd,
-                                    events: libc::POLLIN,
-                                    revents: 0,
-                                },
-                                1,
-                                -1,
-                            );
-                            if ready <= 0 {
+                            let mut pollfd = libc::pollfd {
+                                fd,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            };
+                            // /dev/snd does not change when a PipeWire virtual
+                            // source, default source, Bluetooth profile, or
+                            // WirePlumber policy changes. Keep the kernel hook,
+                            // but wake periodically for a bounded reconciliation.
+                            let ready = libc::poll(&mut pollfd, 1, 5_000);
+                            if ready < 0 {
                                 continue;
                             }
-                            let read =
-                                libc::read(fd, buffer.as_mut_ptr() as *mut libc::c_void, buffer.len());
+                            if ready == 0 {
+                                refresh(&host, false);
+                                continue;
+                            }
+                            let read = libc::read(
+                                fd,
+                                buffer.as_mut_ptr() as *mut libc::c_void,
+                                buffer.len(),
+                            );
                             if read <= 0 {
                                 continue;
                             }
                             // 内核可能一次给多个事件；合并去抖后刷一次。
                             std::thread::sleep(std::time::Duration::from_millis(300));
-                            while libc::read(fd, buffer.as_mut_ptr() as *mut libc::c_void, buffer.len())
-                                > 0
-                            {}
+                            while libc::read(
+                                fd,
+                                buffer.as_mut_ptr() as *mut libc::c_void,
+                                buffer.len(),
+                            ) > 0 {}
                             refresh(&host, false);
                         }
                     }
