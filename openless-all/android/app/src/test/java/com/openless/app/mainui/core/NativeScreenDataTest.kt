@@ -42,6 +42,10 @@ class NativeScreenDataTest {
         val status=NativeScreenData.credentials(JSONObject().put("activeAsrProvider","cloud").put("activeLlmProvider","llm").put("pipelineMode","traditional").put("asrConfigured",true).put("llmConfigured",false).put("omniConfigured",false))
         assertEquals("cloud",status.activeAsrProvider);assertTrue(status.asrConfigured);assertFalse(status.llmConfigured)
     }
+    @Test fun providerDescriptorsRemainMetadataOnlyAndDecodeNullableEndpoint() {
+        val descriptors=NativeScreenData.providerDescriptors(JSONArray().put(JSONObject().put("providerType","openai").put("labelKey","OpenAI").put("authRequirement","apiKey").put("defaultEndpoint",JSONObject.NULL)))
+        assertEquals(1,descriptors.size);assertEquals("openai",descriptors.single().providerType);assertNull(descriptors.single().defaultEndpoint)
+    }
     @Test fun preferencesAndMutationsFollowTheRealWireShape() {
         val prefs = JSONObject().put("themeMode", "dark").put("historyRetentionDays", 30).put("recordAudioForDebug", false)
         assertEquals("dark", NativeScreenData.settings(prefs).theme)

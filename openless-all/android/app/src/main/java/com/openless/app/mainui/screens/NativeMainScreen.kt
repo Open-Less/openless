@@ -422,6 +422,10 @@ class NativeMainScreen(
             card(t("润色渠道", "LLM channel"), listOf(status.activeLlmProvider.ifBlank { t("未选择", "Not selected") }, if(status.llmConfigured)t("已配置", "Configured") else t("未配置", "Not configured")).joinToString(" · "))
             if(status.pipelineMode=="multimodal") card(t("多模态渠道", "Omni channel"), if(status.omniConfigured)t("已配置", "Configured") else t("未配置", "Not configured"))
         }
+        for(kind in listOf("asr","llm")) load("list_provider_descriptors",JSONObject().put("kind",kind),NativeScreenData::providerDescriptors) { descriptors ->
+            line(if(kind=="asr")t("可用转写渠道类型", "Available ASR channel types") else t("可用润色渠道类型", "Available LLM channel types"),true)
+            descriptors.take(20).forEach { descriptor -> card(descriptor.providerType,descriptor.labelKey+" · "+descriptor.authRequirement) }
+        }
         unavailable("渠道凭据编辑与测试、语音、本地模型、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, local models, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
         val overlayGranted=android.provider.Settings.canDrawOverlays(activity)
         card(t("悬浮窗权限", "Overlay permission"), if(overlayGranted)t("系统权限已允许", "System permission allowed") else t("尚未允许", "Not allowed")) {
