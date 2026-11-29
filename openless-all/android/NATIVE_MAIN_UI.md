@@ -23,9 +23,10 @@ being migrated. Keeping their classes/JNI names is not proof they work.
 
 - Native five-destination shell, floating two-platter Dock, route/style/scroll
   restoration, system/IME insets and native modal controls.
-- Real retained-history/activity reads, history details, vocabulary CRUD,
-  read-only styles/settings/channel metadata. First previews are bounded to 100
-  entries and explicitly show the retained total; full paging is not finished.
+- Real retained-history/activity reads, paged history details, vocabulary CRUD,
+  read-only styles/settings/channel metadata. History pages are bounded to 50
+  records per request and expose the retained total; the UI loads more explicitly
+  without silently assuming the first preview is the whole history.
 - JNI startup and commands execute on workers. JSON DTO decoding also stays off
   the UI thread; closed screen scopes clear callbacks without stopping the
   process-wide IME/overlay host or pretending to roll back dispatched operations.

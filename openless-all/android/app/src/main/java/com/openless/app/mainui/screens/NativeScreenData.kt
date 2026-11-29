@@ -52,6 +52,13 @@ object NativeScreenData {
         NativeHistoryRecord(o.getString("id"), o.getString("createdAt"), o.getString("rawTranscript"),
             o.getString("finalText"), if (o.isNull("hasAudioRecording")) null else o.getBoolean("hasAudioRecording"))
     }
+    fun historyPage(value: Any): NativeListPage<NativeHistoryRecord> {
+        val o=value as? JSONObject ?: error("Invalid native history page")
+        val total=o.getInt("total");check(total>=0){"Invalid history total"}
+        val items=history(o.getJSONArray("items"))
+        check(items.items.size<=100 && items.items.size<=total){"Invalid history page size"}
+        return NativeListPage(total,items.items)
+    }
     fun vocabulary(value: Any): NativeListPage<NativeVocabulary> = bounded(value) { o ->
         NativeVocabulary(o.getString("id"), o.getString("phrase"), optional(o, "note"), o.getBoolean("enabled"))
     }

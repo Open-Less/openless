@@ -183,12 +183,25 @@ class NativeMainScreen(
         if (shown < total) line(t("此数据预览只展示前100项，后续分页尚未接入。", "This data preview shows the first 100 items; further paging is not yet connected."))
     }
     private fun history() {
-        load("get_history", decode = NativeScreenData::history) { page ->
-            pageSummary(page.total, page.items.size)
-            val rows = page.items
-            if (rows.isEmpty()) line(t("暂无保留记录", "No retained records"))
-            rows.forEach { row -> card(NativeScreenData.preview(row.finalText.ifBlank { row.raw }.ifBlank { t("空记录", "Empty record") }), row.createdAt) { historyDetail(row) } }
+        var loaded = 0
+        var more: View? = null
+        fun request(offset: Int) {
+            more?.let { content.removeView(it) }; more = null
+            load("get_history_page", JSONObject().put("offset", offset).put("limit", 50), NativeScreenData::historyPage) { page ->
+                loaded = offset + page.items.size
+                line(t("已显示 $loaded / ${page.total} 项", "Showing $loaded of ${page.total} items"))
+                if (offset == 0 && page.items.isEmpty()) line(t("暂无保留记录", "No retained records"))
+                page.items.forEach { row ->
+                    card(NativeScreenData.preview(row.finalText.ifBlank { row.raw }.ifBlank { t("空记录", "Empty record") }), row.createdAt) { historyDetail(row) }
+                }
+                if (loaded < page.total) {
+                    val button=MainUiViews.action(activity,t("加载更多", "Load more"),theme,false){request(loaded)}
+                    more=button
+                    content.addView(button,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=activity.dp(12)})
+                }
+            }
         }
+        request(0)
     }
     private fun historyDetail(row: NativeHistoryRecord) {
         val body = MainUiViews.column(activity, 20)

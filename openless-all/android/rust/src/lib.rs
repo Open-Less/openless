@@ -216,6 +216,7 @@ const SUPPORTED: &[&str] = &[
     "get_settings",
     "get_settings_snapshot",
     "get_history",
+    "get_history_page",
     "list_history",
     "get_activity_stats",
     "get_history_count",
@@ -366,6 +367,14 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             json!({"preferences":b.get_preferences(),"revision":b.snapshot().preferences_revision})
         }
         "get_history" | "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
+        "get_history_page" => {
+            let offset = args["offset"].as_u64().ok_or("offset must be an unsigned integer")? as usize;
+            let limit = args["limit"].as_u64().ok_or("limit must be an unsigned integer")? as usize;
+            if limit == 0 || limit > 100 { return Err("limit must be between 1 and 100".into()); }
+            let records = b.list_history().map_err(|e| e.to_string())?;
+            let items = records.iter().skip(offset).take(limit).collect::<Vec<_>>();
+            json!({"total":records.len(),"items":items})
+        }
         "get_history_count" => json!(b.list_history().map_err(|e| e.to_string())?.len()),
         "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),
         "list_vocab" => json!(b.list_vocabulary().map_err(|e| e.to_string())?),

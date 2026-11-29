@@ -24,6 +24,12 @@ class NativeScreenDataTest {
         assertEquals(137, page.total); assertEquals(100, page.items.size)
         assertEquals("id-99", page.items.last().id)
     }
+    @Test fun historyPagePreservesTotalAndRejectsImpossiblePages() {
+        val rows=JSONArray().put(history().put("id","page-1")).put(history().put("id","page-2"))
+        val page=NativeScreenData.historyPage(JSONObject().put("total",7).put("items",rows))
+        assertEquals(7,page.total);assertEquals(listOf("page-1","page-2"),page.items.map{it.id})
+        assertThrows(IllegalStateException::class.java){NativeScreenData.historyPage(JSONObject().put("total",1).put("items",rows))}
+    }
     @Test fun previewDoesNotSplitSurrogatePairsOrMutateFullText() {
         val original = "a".repeat(199) + "😀" + "suffix"
         val preview = NativeScreenData.preview(original)
