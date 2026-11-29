@@ -395,10 +395,10 @@ fn parse_pulse_sources(text: &str, default_name: Option<&str>) -> PulseSources {
 /// * 合成节点（`default_input` / `default_sink` / `unknown`）——界面里已经有
 ///   「系统默认」这一项；
 /// * PulseAudio/PipeWire 的 sink 与 monitor 命名；
-/// * 声道数 > 2 的节点（HDMI 与环绕监听），真实麦克风是 1 或 2 声道。取不到配置时
-///   保留（0 声道），宁可多列也不误删用户真正的麦克风。
+/// * 不使用声道数判断输入类型：真实的 USB/阵列麦克风可以是多通道；只有
+///   已由 PulseAudio/PipeWire metadata 证明是 monitor 的节点才会被过滤。
 #[cfg(target_os = "linux")]
-fn selectable_microphone(name: &str, channels: u16) -> bool {
+fn selectable_microphone(name: &str, _channels: u16) -> bool {
     let lowered = name.trim().to_ascii_lowercase();
     if lowered.is_empty() || lowered == "unknown" {
         return false;
@@ -410,7 +410,10 @@ fn selectable_microphone(name: &str, channels: u16) -> bool {
     {
         return false;
     }
-    channels <= 2
+    // Channel count is not a microphone/monitor discriminator. USB interfaces
+    // and multichannel capture devices are valid microphones; monitor/source
+    // identity is filtered above through Pulse/PipeWire metadata when available.
+    true
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -474,12 +477,14 @@ Source #5208\n\
             2,
             "alsa_output.pci-0000_01_00.1.pro-output-3",
         ));
-        assert!(!keep(
+        // Unknown identities are retained even when they have many channels;
+        // channel count alone cannot prove that these are monitor nodes.
+        assert!(keep(
             "TU116 High Definition Audio Controller Pro 7",
             8,
             "hdmi7"
         ));
-        assert!(!keep(
+        assert!(keep(
             "TU116 High Definition Audio Controller Pro 9",
             8,
             "hdmi9"
@@ -489,7 +494,8 @@ Source #5208\n\
             2,
             "alsa_output.pci-0000_00_1f.3.pro-output-0.monitor",
         ));
-        // 只有真麦克风留下来。
+        // Metadata-confirmed monitor nodes are removed; a verified capture
+        // source remains available.
         assert!(keep(
             "\u{5185}\u{7f6e}\u{97f3}\u{9891} Pro 2",
             2,
@@ -590,12 +596,13 @@ Source #2\n\
                 "{junk} is not a selectable microphone"
             );
         }
-        // HDMI/环绕监听是 6/8 声道。
-        assert!(!selectable_microphone(
+        // 声道数不能单独证明设备是监听；没有稳定的 source metadata 时，
+        // 多通道 USB/HDMI 输入必须保留，避免误删真实多通道麦克风。
+        assert!(selectable_microphone(
             "TU116 High Definition Audio Controller Pro 9",
             8
         ));
-        assert!(!selectable_microphone(
+        assert!(selectable_microphone(
             "TU116 High Definition Audio Controller Pro",
             6
         ));
