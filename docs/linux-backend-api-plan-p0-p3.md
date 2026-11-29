@@ -103,7 +103,7 @@
 
 ### 3.1 CPAL/PipeWire 设备与录音状态机
 
-**源码位置（当前路径须以 W0 复核）**：`openless-all/linux/host/src/audio.rs`、`audio_cue.rs`、`terminal_vad.rs`，以及 `openless-all/linux/web/src/main.rs` / `system.rs` 的设备监控。旧 PR 中的 `audio_mute.rs`、`capabilities.rs` 不能直接视为当前文件。
+**源码位置（当前实现需以 W0 标注行号）**：`openless-all/linux/host/src/audio.rs`、`audio_mute.rs`、`audio_cue.rs`、`capabilities.rs`、`terminal_vad.rs`，以及 `openless-all/linux/web/src/main.rs` / `system.rs` 的设备监控。
 
 - **不要重复升级 CPAL**：当前 Host 已使用 `cpal = 0.18.2`，显式启用 `pipewire` 和 `pulseaudio`。不要据此宣称 ALSA-only 已实现；ALSA 路径必须以当前 Cargo feature、实际枚举结果和实机证据为准。
 - #1446 快照仅用 `/dev/snd` inotify 检测设备变化，无法覆盖蓝牙音频、虚拟 PipeWire 节点、默认音频源变更、PipeWire/WirePlumber 重启。引入 PipeWire registry/metadata 监听或 Pulse 兼容层订阅，保留 `/dev/snd` 和低频轮询作为兜底；避免新增常驻高频扫描。
@@ -252,7 +252,7 @@ openless ctl mic default
 
 - Linux PR #1446：<https://github.com/Open-Less/openless/pull/1446>（head: `d47443a26f98d4712b2b14bb784e28029a1c521c`）
 - 平台抽取 PR #1495（已关闭、未合并）：<https://github.com/Open-Less/openless/pull/1495>
-- Linux Host 音频与状态：`openless-all/linux/host/src/audio.rs`、`audio_cue.rs`、`terminal_vad.rs`
+- Linux Host 音频与状态：`openless-all/linux/host/src/audio.rs`、`audio_mute.rs`、`audio_cue.rs`、`capabilities.rs`、`terminal_vad.rs`
 - Linux Host 能力与上下文：`openless-all/linux/host/src/host_context.rs`、`settings.rs`、`backend.rs`
 - Fcitx5 Rust 适配：`openless-all/linux/host/src/fcitx5.rs`、`hotkeys.rs`、`global_shortcuts.rs`
 - Fcitx5 插件：`openless-all/linux/fcitx5-plugin/openless.cpp`
@@ -579,6 +579,6 @@ Agent 必须以原始清单为准在工作树查询下列真实命令/API；不�
 1. 本文件第 0–12 章：整合此前 Linux 后端范围、S01–S12 / B01–B09，以及 CLI/安全/音频测试。
 2. 用户提供的本地 Agent 原始能力清单（2026-11-29）：本地声称具备 CLI、Unix socket、Fcitx5、Portal、AT-SPI、TUI/TTY、密钥库、配置/风格、部分 Voice Edit 及音频；需本地逐项证实。
 3. 公开源码：<https://github.com/Open-Less/openless/pull/1446>，已核查 head `d47443a26f98d4712b2b14bb784e28029a1c521c`；#1495 <https://github.com/Open-Less/openless/pull/1495> 已关闭未合并。
-4. 推荐 Agent 阅读：`openless-all/linux/host/src/{fcitx5.rs,host_context.rs,audio.rs,audio_cue.rs,terminal_vad.rs,hotkeys.rs,global_shortcuts.rs}`、`openless-all/linux/fcitx5-plugin/openless.cpp`、`openless-all/linux/web/src/{main.rs,host.rs,ctl.rs,ctl_transport.rs,system.rs,request_origin.rs}`、`openless-all/app/crates/openless-core/src/{domains.rs,api.rs,dictation_engine.rs}`；本地实际文件与 API 以 W0 审计为准。
+4. 推荐 Agent 阅读：`openless-all/linux/host/src/{fcitx5.rs,host_context.rs,audio.rs,audio_mute.rs,audio_cue.rs,capabilities.rs,terminal_vad.rs,hotkeys.rs,global_shortcuts.rs}`、`openless-all/linux/fcitx5-plugin/openless.cpp`、`openless-all/linux/web/src/{main.rs,host.rs,ctl.rs,ctl_transport.rs,system.rs,request_origin.rs}`、`openless-all/app/crates/openless-core/src/{domains.rs,api.rs,dictation_engine.rs}`；本地实际 API 与行号以 W0 审计为准。
 5. **证据级别**：`GitHub 静态已核查` / `Agent 清单所述未独立验证` / `建议新增设计` / `待真实环境验证`；任何一项都不得跨级虚报。
 
