@@ -439,7 +439,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 }
 .ol-settings-category-copy {
   display: grid;
-  gap: 3px;
+  gap: 4px;
   flex: 1;
   min-width: 0;
 }
@@ -465,7 +465,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 }
 
 .ol-advanced-settings-entry {
-  --ol-settings-entry-inset: 20px;
+  --ol-settings-entry-inset: 16px;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -1060,7 +1060,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   flex-wrap: nowrap;
 }
 .ol-segmented[data-compact] > .ol-segmented-option {
-  padding-inline: 9px;
+  padding-inline: 8px;
   font-weight: var(--ol-font-weight-medium);
 }
 @media (hover: hover) and (pointer: fine) {

@@ -181,7 +181,9 @@ function SettingsCategoryEntry({
           <span>{t(title)}</span>
           {beta && <span className="ol-beta-tag">Beta</span>}
         </strong>
-        {description && <span id={descriptionId}>{t(description)}</span>}
+        {description && (
+          <span id={descriptionId} className="ol-text-description">{t(description)}</span>
+        )}
       </span>
       <Icon name="chevRight" size={17} />
     </button>
