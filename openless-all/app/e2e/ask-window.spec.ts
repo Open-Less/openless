@@ -99,7 +99,9 @@ test('a recovered question route expands one frame without replacing the editor'
   await expect(frame).toHaveAttribute('data-expanded', 'true');
   await expect(backdrop).toHaveCSS('border-radius', '24px');
   expect(
-    await frame.evaluate((e) => parseFloat(e.style.getPropertyValue('--ask-start-width'))),
+    await frame.evaluate((e) =>
+      parseFloat(e.style.getPropertyValue('--ask-start-scale-x')) * e.getBoundingClientRect().width,
+    ),
   ).toBeCloseTo(collapsed.width);
   await expect(page.locator('.user-bubble')).toHaveText('hi');
   await expect(page.locator('.effort-label')).toHaveCount(0);

@@ -1,6 +1,7 @@
 import { TextField } from '../../ui/controls/TextField';
 import { AnimatePresence, motion } from 'framer-motion';
 import { type CSSProperties } from 'react';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import type { PolishMode } from '../../api/contracts';
 import { Icon } from '../../components/Icon';
 import { StylePackIconPicker } from './StylePackIconPicker';
@@ -1394,4 +1395,3 @@ const textareaStyle: CSSProperties = {
   lineHeight: 1.65,
   resize: 'vertical',
 };
-import { motionCurve, motionDuration } from '../../lib/motionTiming';

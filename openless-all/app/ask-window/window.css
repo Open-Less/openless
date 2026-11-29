@@ -78,6 +78,9 @@ body,
     transform: translate(-50%, calc(-1 * var(--ask-start-bottom))) scale(var(--ask-start-scale-x), var(--ask-start-scale-y));
     background: var(--ol-surface);
   }
+  to {
+    transform: translate(-50%, 0) scale(1, 1);
+  }
 }
 
 @keyframes ask-reveal-chat {
