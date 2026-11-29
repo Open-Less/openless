@@ -31,7 +31,7 @@ The standalone path has no direct Tauri, Wry, Tao, WebKit, Material or AppCompat
 
 The standalone app already uses `NativeBackendWarmupActivity`, which is a pure `Activity → NativeRuntime.ensureStarted → NativeEntryPoints` path. The copied legacy `OpenLessBackendWarmupActivity` remains required by the generated Tauri build and must not be deleted from the shared source directory yet.
 
-The next safe extraction is source-set isolation: compile the standalone app against the native warmup class while keeping the legacy warmup class in the generated build. Preserve `OpenLessRuntimeService` demand locks, JNI context registration, foreground-service promotion and IME authorization. Only after locale/theme mirroring moves to native preferences may the WebView-only `watchWebViewMirroredState`, `evaluateJavascript`, locale polling and WebView reattach/recovery branches be removed.
+Source-set isolation is now in place: the standalone staging task excludes both legacy `OpenLessApplication.kt` and `OpenLessBackendWarmupActivity.kt`, while the native replacements under `app/src/main/java` are compiled. The legacy copy chain remains available for the generated build. Preserve `OpenLessRuntimeService` demand locks, JNI context registration, foreground-service promotion and IME authorization. Only after locale/theme mirroring moves to native preferences may the WebView-only `watchWebViewMirroredState`, `evaluateJavascript`, locale polling and WebView reattach/recovery branches be removed.
 
 ## Current safety gate
 
