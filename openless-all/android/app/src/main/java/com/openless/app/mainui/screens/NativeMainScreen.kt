@@ -236,6 +236,12 @@ class NativeMainScreen(
                     android.widget.Toast.makeText(activity,t("已复制", "Copied"),android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
+            .setNegativeButton(t("分享文本", "Share text")) { _, _ ->
+                if (copyable.isNotEmpty()) {
+                    val share=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_SUBJECT,"OpenLess ${row.createdAt}"); putExtra(Intent.EXTRA_TEXT,copyable) }
+                    activity.startActivity(Intent.createChooser(share,t("分享到…","Share via…")))
+                }
+            }
             .setPositiveButton(t("完成", "Done"), null).create())
     }
     private fun vocabulary() {
