@@ -2,6 +2,21 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
+## Windows Iced 框架 Demo（2026-11-29，独立实验）
+
+- 独立分支 `experiment/iced-windows-probe`，目录 `experiments/iced-windows`。这是首份 Windows Iced mock 迁移实验，与下方 macOS Tauri 开发包分别记录。
+- 实际系统能力：Iced 原生多窗口、Win32 全局快捷键、非激活语音浮窗、Unicode SendInput、取消、目标窗口/原生输入控件保护、选区替换、问答窗口与退出清理。识别/润色/回答与历史数据为 mock；未连接生产配置或账户。
+- [首轮 34ae9b56](https://github.com/Open-Less/openless/actions/runs/46236064076) 编译及两项状态机测试通过；烟测按标题查找浮窗失败。随后改用应用记录的实际 HWND，不将首轮记作通过。
+- [第二轮 9b9d4ada](https://github.com/Open-Less/openless/actions/runs/46236415843) 七组桌面检查通过，在问答窗口主动取得前台焦点处失败。
+- [aaf7a973](https://github.com/Open-Less/openless/actions/runs/46236960442) 修复问答窗口焦点后，两项状态机测试及九组真实桌面烟测全部通过。安装复制和两种快捷方式通过；安装检查在比较正反斜杠不同的路径时失败，不将该轮记作全部通过。
+- [d101bed4](https://github.com/Open-Less/openless/actions/runs/46237577434) 修正路径比较与自定义安装目录的卸载默认路径；桌面烟测仍通过。在英文 Windows 的中文安装目录下，`WScript.Shell` 创建快捷方式失败，未记作可交付安装包。
+- 实际交付源码 `7c18ce5377781e1d0712f36dcc6d530626a3b085`：[最终云端运行](https://github.com/Open-Less/openless/actions/runs/46238069303)成功；格式检查、两项状态机测试、九组真实桌面烟测、九项安装/卸载检查全部通过，云端临时编译/下载目录清理成功。安装检查使用 Windows PowerShell 5.1，覆盖含空格/中文的目录、重装、从实际快捷方式启动、卸载正在运行的 Demo 与额外文件保留。
+- 此包已包含当前用户安装/卸载、桌面/开始菜单快捷方式和 Windows 应用卸载条目；使用支持 Unicode 的 `Shell.Application` 快捷方式接口，已修复早期制品中的问答窗口未主动聚焦和中文安装路径错误。
+- 文件：`/Users/lvbaiqing/Downloads/OpenLess-Iced-Windows-x64-7c18ce53.zip`，1,991,630 字节；[云端 Demo 压缩包](https://github.com/Open-Less/openless/actions/runs/46238069303/artifacts/15300484833)。ZIP SHA256：`cdc0c84708b69fb03e4009b645f163b228307fc844068b5e53db6628c6fb36ba`。
+- 包内 exe：4,761,600 字节，Windows x64；SHA256：`846610aa47078d90a25eceed2f73e50eebdbbf28b84526480697abc9f6cb2fae`。下载后 ZIP 完整性、包内十个文件、源码 SHA、exe 哈希及 PE 架构均已核对。本机没有构建或运行 Windows exe。
+- [逐项结果、JSONL、截图与构建证据](https://github.com/Open-Less/openless/actions/runs/46238069303/artifacts/15300777910)保存在对应云端制品中，保留期 14 天。本机只保留最终 ZIP 与本简明记录，本轮下载/监视临时文件已清理。
+- 边界：Windows 云端 WinForms 外部文本框的实际文字消费不等于所有编辑器兼容。浏览器 DOM 焦点/同 HWND 光标位置、输入法、混合 DPI、管理员目标与生产并发队列等，见 `experiments/iced-windows/TEST-MATRIX.md`。未做 Tauri 同机同场景资源对照，不据单次内存样本声称迁移收益。
+
 ## 最新开发包：883836da（2026-11-29）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Dev.1-883836da-macOS-arm64.dmg`，38,585,161 字节。
