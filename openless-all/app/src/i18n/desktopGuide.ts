@@ -151,11 +151,11 @@ export const desktopGuideZhCN: typeof desktopGuideEn = {
   reopenHint: '按自己的节奏检查权限、服务和听写快捷键。',
 };
 export const desktopGuideZhTW: typeof desktopGuideEn = {
+  ...desktopGuideZhCN,
   autoStyleTitle: '自動風格',
   autoStyleBody: '在「風格」中為應用程式或分類指定風格。聽寫時依序使用應用程式風格、分類風格、手動選擇的風格。',
   materialsTitle: '自動插入素材',
   materialsBody: '預設開啟。聽寫時複製文字或將截圖複製到剪貼簿，文字素材會傳給潤色模型，依語意和擷取時機判斷素材位置。可在「設定 → 聽寫素材」關閉。',
-  ...desktopGuideZhCN,
   title: 'Hi，這裡是 OpenLess',
   intro: '把想法說出來，OpenLess 會把它變成文字，送到你正在使用的應用程式裡。',
   welcomeBody: '開始之前，我們一起做幾個小設定。一步一步來，每一步都可以稍後再說。',
@@ -225,11 +225,11 @@ export const desktopGuideZhTW: typeof desktopGuideEn = {
   reopenHint: '按自己的節奏檢查權限、服務和聽寫快捷鍵。',
 };
 export const desktopGuideJa: typeof desktopGuideEn = {
+  ...desktopGuideEn,
   autoStyleTitle: '自動スタイル',
   autoStyleBody: '「スタイル」でアプリやカテゴリに割り当てます。アプリ、カテゴリ、手動選択の順にスタイルを使います。',
   materialsTitle: '素材の自動挿入',
   materialsBody: '初期設定はオンです。音声入力中に文字やスクリーンショットをコピーすると、文字素材を推敲モデルに送り、意味と取得時点から挿入位置を判断します。「設定 → 音声入力の素材」でオフにできます。',
-  ...desktopGuideEn,
   title: 'こんにちは、OpenLess です',
   intro: '思いついたことを話してください。OpenLess が声を文字に変え、使用中のアプリに入力します。',
   welcomeBody: 'いくつかの設定を一つずつ進めましょう。どの手順も後回しにできます。',
@@ -303,11 +303,11 @@ export const desktopGuideJa: typeof desktopGuideEn = {
   reopenHint: '権限、サービス、ショートカットを自分のペースで確認します。',
 };
 export const desktopGuideKo: typeof desktopGuideEn = {
+  ...desktopGuideEn,
   autoStyleTitle: '자동 스타일',
   autoStyleBody: '스타일에서 앱이나 카테고리에 스타일을 지정하세요. 앱 스타일, 카테고리 스타일, 수동 선택 순으로 적용됩니다.',
   materialsTitle: '자료 자동 삽입',
   materialsBody: '기본으로 켜져 있습니다. 받아쓰기 중 텍스트나 스크린샷을 복사하면 텍스트 자료가 다듬기 모델로 전달되며, 의미와 수집 시점을 바탕으로 위치를 정합니다. 설정 → 받아쓰기 자료에서 끌 수 있습니다.',
-  ...desktopGuideEn,
   title: '안녕하세요, OpenLess입니다',
   intro: '생각을 말해 보세요. OpenLess가 음성을 글로 바꾸어 사용 중인 앱에 입력합니다.',
   welcomeBody: '몇 가지 설정을 하나씩 준비해 볼까요? 모든 단계는 나중에 해도 됩니다.',
@@ -380,11 +380,11 @@ export const desktopGuideKo: typeof desktopGuideEn = {
   reopenHint: '권한, 서비스, 단축키를 자신의 속도로 확인하세요.',
 };
 export const desktopGuideEs: typeof desktopGuideEn = {
+  ...desktopGuideEn,
   autoStyleTitle: 'Estilos automáticos',
   autoStyleBody: 'Asigna estilos a aplicaciones o categorías en Estilos. Se usa primero el estilo de la aplicación, después el de su categoría y finalmente el seleccionado.',
   materialsTitle: 'Insertar material automáticamente',
   materialsBody: 'Activado por defecto. Copia texto o capturas al dictar. El texto se envía al modelo de redacción, que elige la posición según el significado y el momento de captura. Puedes desactivarlo en Ajustes → Material de dictado.',
-  ...desktopGuideEn,
   title: 'Hola, esto es OpenLess',
   intro:
     'Di lo que piensas. OpenLess convierte tu voz en texto, directamente en la aplicación que usas.',
@@ -463,11 +463,11 @@ export const desktopGuideEs: typeof desktopGuideEn = {
   reopenHint: 'Revisa permisos, servicios y el atajo de dictado a tu ritmo.',
 };
 export const desktopGuideFr: typeof desktopGuideEn = {
+  ...desktopGuideEn,
   autoStyleTitle: 'Styles automatiques',
   autoStyleBody: 'Attribuez des styles aux applications ou catégories dans Styles. Le style de l’application prime sur sa catégorie, puis sur votre sélection.',
   materialsTitle: 'Insérer les documents automatiquement',
   materialsBody: 'Activé par défaut. Copiez du texte ou des captures pendant la dictée. Le texte est envoyé au modèle de reformulation, qui choisit la position selon le sens et le moment de capture. Désactivez cette option dans Réglages → Documents de dictée.',
-  ...desktopGuideEn,
   title: 'Bonjour, voici OpenLess',
   intro:
     'Exprimez vos idées. OpenLess transforme votre voix en texte, dans l’application que vous utilisez.',
@@ -547,11 +547,11 @@ export const desktopGuideFr: typeof desktopGuideEn = {
   reopenHint: 'Vérifiez les autorisations, les services et le raccourci de dictée à votre rythme.',
 };
 export const desktopGuideDe: typeof desktopGuideEn = {
+  ...desktopGuideEn,
   autoStyleTitle: 'Automatische Stile',
   autoStyleBody: 'Weise unter Stile Apps oder Kategorien einen Stil zu. Der App-Stil hat Vorrang vor dem Kategoriestil und der manuellen Auswahl.',
   materialsTitle: 'Material automatisch einfügen',
   materialsBody: 'Standardmäßig aktiviert. Kopiere beim Diktieren Text oder Screenshots. Textmaterial wird an das Schreibmodell gesendet, das die Position anhand von Bedeutung und Aufnahmezeit wählt. Abschaltbar unter Einstellungen → Diktatmaterial.',
-  ...desktopGuideEn,
   title: 'Hallo, das ist OpenLess',
   intro:
     'Sprich deine Gedanken aus. OpenLess verwandelt deine Stimme in Text, direkt in der gerade verwendeten App.',
