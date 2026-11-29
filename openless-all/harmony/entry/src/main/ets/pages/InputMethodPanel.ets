@@ -724,27 +724,27 @@ struct InputMethodPanel {
           ['↑', 1], ['↓', 2], ['←', 3], ['→', 4]
         ], (item: (string | number)[]) => {
           Button(item[0] as string).layoutWeight(1).height(42).fontSize(18).fontColor(INK).backgroundColor(KEY)
-            .pressMotion().focusable(false).enabled(this.connected && this.editorVerified && !this.password)
+            .pressMotion().focusable(false).enabled(this.connected && this.editorVerified && !this.password && !this.pendingCommit)
             .accessibilityText('向' + (item[0] as string) + '移动光标')
             .onClick(() => { inputSession.moveCursor(item[1] as number); })
         }, (item: (string | number)[]) => item[0] as string)
       }.width('100%')
       Row({ space: 8 }) {
         Button('全选').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
-          .enabled(this.connected && this.editorVerified && !this.password).onClick(() => { inputSession.selectAll(); })
+          .enabled(this.connected && this.editorVerified && !this.password && !this.pendingCommit).onClick(() => { inputSession.selectAll(); })
         Button('复制').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
-          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password).onClick(() => { inputSession.copySelection(); })
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation).onClick(() => { inputSession.copySelection(); })
         Button('剪切').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
-          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password).onClick(() => { inputSession.cutSelection(); })
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation).onClick(() => { inputSession.cutSelection(); })
         Button('粘贴').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
-          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password).onClick(() => { inputSession.pasteSelection(); })
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation).onClick(() => { inputSession.pasteSelection(); })
       }.width('100%')
       Row({ space: 8 }) {
         ForEach([
           ['扩展←', 3], ['扩展→', 4]
         ], (item: (string | number)[]) => {
           Button(item[0] as string).layoutWeight(1).height(42).fontColor(INK).backgroundColor(FUNCTION_KEY)
-            .pressMotion().focusable(false).enabled(this.connected && this.editorVerified && !this.password)
+            .pressMotion().focusable(false).enabled(this.connected && this.editorVerified && !this.password && !this.pendingCommit)
             .onClick(() => { inputSession.selectByMovement(item[1] as number); })
         }, (item: (string | number)[]) => item[0] as string)
       }.width('100%')
@@ -1103,7 +1103,7 @@ struct InputMethodPanel {
     else if (index === 6) { this.menuTile($r('app.media.ime_phrase'), '常用语', () => { this.utility = 8; }) }
     else if (index === 7) { this.menuTile($r('app.media.ime_emoji'), '表情', () => { this.utility = 2; }) }
     else if (index === 8) { this.menuTile($r('app.media.ime_swipe'), '上滑输入', () => { inputSession.toggleKeyOption('swipeSymbols'); }, true, '状态') }
-    else { this.menuTile($r('app.media.ime_tools'), '编辑', () => { this.utility = 10; }, this.connected && this.editorVerified && !this.password) }
+    else { this.menuTile($r('app.media.ime_tools'), '编辑', () => { this.utility = 10; }, this.connected && this.editorVerified && !this.password && !this.pendingCommit && !this.commitNeedsConfirmation) }
   }
 
   @Builder

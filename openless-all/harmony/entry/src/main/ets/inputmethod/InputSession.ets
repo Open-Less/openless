@@ -363,6 +363,10 @@ class InputSession {
 
   private editorCommand(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<void>, requiresFull: boolean = false): void {
     if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation')) {
+      imeStorage.setOrCreate('status', '请先确认待写入的候选词');
+      return;
+    }
     if (requiresFull && !this.requireFullAccess(kind)) return;
     this.perform(kind, async (client: inputMethodEngine.InputClient): Promise<boolean> => {
       await operation(client);
@@ -1077,7 +1081,7 @@ class InputSession {
       return;
     }
     if (imeStorage.get<boolean>('pendingCommit')) { imeStorage.setOrCreate('status', '请先重新确认待写入的候选词'); return; }
-    if (this.encoding || this.preedit) {
+    if (this.encoding || imeStorage.get<string>('preedit')) {
       imeStorage.setOrCreate('status', '请先确认当前拼音编码，再开始语音');
       return;
     }

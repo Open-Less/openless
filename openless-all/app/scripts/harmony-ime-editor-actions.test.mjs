@@ -15,6 +15,7 @@ for (const action of ['0 as inputMethodEngine.ExtendAction', '4 as inputMethodEn
 }
 assert.ok(session.includes('private editorCommand('), 'editor actions share the serialized owner queue');
 assert.ok(session.includes('imeStorage.get<boolean>(\'editorVerified\')'), 'editor actions require verified owner');
+assert.ok(session.includes("imeStorage.get<boolean>('pendingCommit')"), 'editor actions wait for pending commit recovery');
 assert.ok(panel.includes("this.utility = 10"), 'edit panel has a real navigation entry');
 assert.ok(panel.includes('editorPanel()'), 'edit panel is rendered');
 for (const label of ['全选', '复制', '剪切', '粘贴']) {
