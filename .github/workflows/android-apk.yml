@@ -359,6 +359,7 @@ jobs:
           OPENLESS_NATIVE_STAGE: ${{ runner.temp }}/openless-native-stage/${{ matrix.gradle_abi }}
           OPENLESS_NATIVE_BUILD_ROOT: ${{ runner.temp }}/openless-gradle-build
           OPENLESS_MODE: ${{ needs.plan.outputs.mode }}
+          OPENLESS_SIGNING: ${{ needs.plan.outputs.signing }}
         run: |
           set -euo pipefail
           cd openless-all/android
@@ -372,6 +373,14 @@ jobs:
           test -n "$apk"
           out="$RUNNER_TEMP/openless-android-${OPENLESS_MODE}-${{ matrix.gradle_abi }}.apk"
           cp "$apk" "$out"
+          if [ "$OPENLESS_SIGNING" = "signed-debug" ]; then
+            apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+            test -x "$apksigner"
+            "$apksigner" sign --ks "$ANDROID_KEYSTORE_PATH" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass env:ANDROID_KEY_PASSWORD --out "$out.signed" "$out"
+            mv "$out.signed" "$out"
+          fi
           echo "OPENLESS_APK_PATH=$out" >> "$GITHUB_ENV"
 
       - name: Record cache / standalone compile notes
