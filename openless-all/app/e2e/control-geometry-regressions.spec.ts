@@ -117,7 +117,7 @@ test('settings switches, segmented indicators and popups keep their full outline
   await page.screenshot({ path: test.info().outputPath('capsule-settings.png') });
 });
 
-test('history list keeps its rounded surface and native trackpad scrolling; correction add uses the compact button material', async ({
+test('history list keeps its rounded surface and native trackpad scrolling', async ({
   page,
 }) => {
   await page.goto('/');
@@ -144,6 +144,10 @@ test('history list keeps its rounded surface and native trackpad scrolling; corr
   });
   expect(wheelPrevented).toBe(false);
   await page.screenshot({ path: test.info().outputPath('history-list.png') });
+});
+
+test('correction add uses the compact button material', async ({ page }) => {
+  await page.goto('/');
   const tools = page.getByRole('button', { name: '工具', exact: true });
   await tools.click();
   await tools.evaluate(async (node) => {
