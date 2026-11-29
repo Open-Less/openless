@@ -657,9 +657,9 @@ impl Fcitx5InsertionSession {
                     format!("fcitx5 insertion task failed: {error}"),
                 )
             })?;
-            let written = if result.is_ok() { expected } else { 0 };
+            result?;
             Ok(InsertWriteResult {
-                written_chars: written,
+                written_chars: expected,
             })
         }
         #[cfg(not(target_os = "linux"))]
@@ -689,22 +689,21 @@ impl Fcitx5InsertionSession {
                         format!("fcitx5 insertion task failed: {error}"),
                     )
                 })?;
-                if result.is_ok() {
-                    return Ok(InsertOutcome::Inserted);
+                match result {
+                    Ok(()) => Ok(InsertOutcome::Inserted),
+                    Err(error) if error.code == BackendErrorCode::Cancelled && clipboard_fallback => {
+                        tokio::task::spawn_blocking(move || copy_to_clipboard(&text))
+                            .await
+                            .map_err(|error| {
+                                BackendError::new(
+                                    BackendErrorCode::Platform,
+                                    format!("clipboard fallback task failed: {error}"),
+                                )
+                            })??;
+                        Ok(InsertOutcome::CopiedFallback)
+                    }
+                    Err(error) => Err(error),
                 }
-                if clipboard_fallback {
-                    tokio::task::spawn_blocking(move || copy_to_clipboard(&text))
-                        .await
-                        .map_err(|error| {
-                            BackendError::new(
-                                BackendErrorCode::Platform,
-                                format!("clipboard fallback task failed: {error}"),
-                            )
-                        })??;
-                    return Ok(InsertOutcome::CopiedFallback);
-                }
-                result?;
-                unreachable!()
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -814,16 +813,25 @@ impl Fcitx5InsertionSession {
 
 #[cfg(target_os = "linux")]
 fn commit_dictation_target(ticket: &str, text: &str) -> Result<(), BackendError> {
-    if send_bool_message("CommitDictationTarget", |message| {
+    match send_bool_message("CommitDictationTarget", |message| {
         message.append2(ticket, text)
-    })? {
-        Ok(())
-    } else {
-        Err(BackendError::new(
+    }) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(BackendError::new(
             BackendErrorCode::Cancelled,
             "the captured dictation target is unavailable",
-        ))
+        )),
+        Err(error) => Err(BackendError::new(
+            BackendErrorCode::OutcomeUnknown,
+            format!("fcitx5 commit result is unknown; do not retry automatically: {error}"),
+        )),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn without_activation(mut message: dbus::Message) -> dbus::Message {
+    message.set_auto_start(false);
+    message
 }
 
 #[cfg(target_os = "linux")]
@@ -838,7 +846,7 @@ fn send_message(
             platform_error(format!("failed to build fcitx5 {method} call: {error}"))
         })?;
     connection
-        .send_with_reply_and_block(append(message), TIMEOUT)
+        .send_with_reply_and_block(without_activation(append(message)), TIMEOUT)
         .map_err(dbus_error)?;
     Ok(())
 }
@@ -855,7 +863,7 @@ fn send_bool_message(
             platform_error(format!("failed to build fcitx5 {method} call: {error}"))
         })?;
     let reply = connection
-        .send_with_reply_and_block(append(message), TIMEOUT)
+        .send_with_reply_and_block(without_activation(append(message)), TIMEOUT)
         .map_err(dbus_error)?;
     reply
         .read1::<bool>()
@@ -874,7 +882,7 @@ fn send_string_message(
             platform_error(format!("failed to build fcitx5 {method} call: {error}"))
         })?;
     connection
-        .send_with_reply_and_block(append(message), TIMEOUT)
+        .send_with_reply_and_block(without_activation(append(message)), TIMEOUT)
         .map_err(dbus_error)?
         .read1::<String>()
         .map_err(|error| platform_error(format!("invalid fcitx5 {method} reply: {error}")))
@@ -1495,6 +1503,12 @@ fn platform_error(message: String) -> BackendError {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn addon_calls_never_activate_an_absent_input_method() {
+        let message = dbus::Message::new_method_call(super::DESTINATION, super::OBJECT_PATH, super::INTERFACE, "SetHotkeyRaw").unwrap();
+        assert!(!super::without_activation(message).get_auto_start());
+    }
     #[test]
     fn linux_app_identity_is_stable_and_never_accepts_a_path_or_command() {
         assert_eq!(super::linux_input_app("google-chrome").unwrap().id, "linux:google-chrome");
