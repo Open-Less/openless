@@ -197,10 +197,7 @@ function TransitionSurface({
     const node = ref.current;
     if (!node) return;
     let cancelled = false;
-    let startFrame = 0;
-    let startTimer = 0;
     let settleTimer = 0;
-    let launched = false;
     let animation: Animation | null = null;
     const useBlur = mode === 'page' && !reduced;
     const target = phase === 'exit' || phase === 'waiting' ? hidden : settled;
@@ -219,8 +216,6 @@ function TransitionSurface({
       interruptedPose.current = null;
       apply();
       if (phase === 'waiting' && useBlur) {
-        // Pre-promote the incoming page layer before the blur-in animation begins so
-        // mount/layout/paint finishes before frame 0 of the GPU transition.
         node.style.filter = PAGE_BLUR_FILTER;
         node.style.willChange = 'opacity, filter';
       }
@@ -239,7 +234,7 @@ function TransitionSurface({
       return;
     }
     const leaving = phase === 'exit';
-    // Fresh incoming surfaces start hidden and deeply blurred in page mode; skip
+    // Fresh incoming surfaces start hidden and blurred in page mode; skip
     // getComputedStyle on mount to avoid forcing a layout flush over the new page.
     let from: { opacity: string; transform: string; filter: string };
     const freshEnter = phase === 'enter' && !interruptedPose.current && node.style.opacity === '0';
@@ -269,63 +264,34 @@ function TransitionSurface({
         ? { ...settled, filter: PAGE_SHARP_FILTER }
         : settled;
     node.style.willChange = useBlur ? 'opacity, filter' : 'opacity';
-    if (freshEnter) {
-      // Pin the blurred start pose for the first paint so React mount + layout + GPU texture
-      // upload never eat into the first frames of the transition.
-      node.style.opacity = from.opacity;
-      node.style.transform = from.transform;
-      node.style.filter = from.filter;
-    }
     let done = false;
-    const launch = () => {
-      if (cancelled || launched) return;
-      launched = true;
-      if (startFrame) {
-        cancelAnimationFrame(startFrame);
-        startFrame = 0;
-      }
-      if (startTimer) {
-        window.clearTimeout(startTimer);
-        startTimer = 0;
-      }
-      const anim = node.animate([from, to], {
-        duration: reduced
-          ? motionDuration.reduced
-          : leaving
-            ? motionDuration.pageExit
-            : motionDuration.pageEnter,
-        easing: motionEasing(leaving ? 'in' : 'strong'),
-        fill: 'both',
-      });
-      animation = anim;
-      anim.id = `ol-page-${phase}`;
-      void anim.finished
-        .then(() => {
-          if (cancelled) return;
-          done = true;
-          apply();
-          anim.cancel();
-          if (phase === 'enter' || phase === 'restore') {
-            // Defer outgoing unmount by one macrotask so the final sharp frame presents
-            // cleanly without ever stalling in background/occluded tabs.
-            settleTimer = window.setTimeout(() => {
-              if (!cancelled) completed.current();
-            }, 0);
-          }
-          if (phase === 'exit') exited.current();
-        })
-        .catch(() => {});
-    };
-    if (freshEnter && typeof requestAnimationFrame === 'function' && !document.hidden) {
-      startFrame = requestAnimationFrame(launch);
-      startTimer = window.setTimeout(launch, 24);
-    } else {
-      launch();
-    }
+    const anim = node.animate([from, to], {
+      duration: reduced
+        ? motionDuration.reduced
+        : leaving
+          ? motionDuration.pageExit
+          : motionDuration.pageEnter,
+      easing: motionEasing(leaving ? 'in' : 'strong'),
+      fill: 'both',
+    });
+    animation = anim;
+    anim.id = `ol-page-${phase}`;
+    void anim.finished
+      .then(() => {
+        if (cancelled) return;
+        done = true;
+        apply();
+        anim.cancel();
+        if (phase === 'enter' || phase === 'restore') {
+          settleTimer = window.setTimeout(() => {
+            if (!cancelled) completed.current();
+          }, 0);
+        }
+        if (phase === 'exit') exited.current();
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
-      if (startFrame) cancelAnimationFrame(startFrame);
-      if (startTimer) window.clearTimeout(startTimer);
       if (settleTimer) window.clearTimeout(settleTimer);
       if (done) return;
       const painted = getComputedStyle(node);
