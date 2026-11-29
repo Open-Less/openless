@@ -313,6 +313,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var latinInputMode = LatinInputMode.ENGLISH
     private val rimePinyinController by lazy { RimePinyinController(this) }
     private var pinyinComposingActive = false
+    /**
+     * The connection that owns the live pinyin composing span (null when none).
+     * A composing span belongs to exactly one text target: clearing it through
+     * whatever `currentInputConnection` happens to be after a target flip
+     * (draft -> host field, or field A -> field B) writes an empty composing
+     * span into the *new* editor and wipes its selection/composing (PR1508 P1).
+     */
+    private var pinyinComposingConnection: android.view.inputmethod.InputConnection? = null
     private var quickChipPayload: String? = null
     private var quickChipLabel: String? = null
     private var quickChipExpiresAtMs: Long = 0L
@@ -1282,18 +1290,32 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (allowed && !preedit.isNullOrEmpty()) {
             connection.setComposingText(preedit, 1)
             pinyinComposingActive = true
+            pinyinComposingConnection = connection
         } else {
             clearPinyinComposingInEditor()
         }
     }
 
+    /**
+     * Clears the composing span, but only on the connection that owns it and
+     * only while that connection is still the current target. When the target
+     * has already flipped we drop the bookkeeping instead of writing an empty
+     * span into the new connection: that is what used to delete the host
+     * field's selected text when a pinyin draft was closed (PR1508 P1).
+     */
     private fun clearPinyinComposingInEditor() {
         if (!pinyinComposingActive) return
+        val owner = pinyinComposingConnection
+        dropPinyinComposingState()
+        if (owner == null || owner !== currentInputConnection) return
+        owner.setComposingText("", 1)
+        owner.finishComposingText()
+    }
+
+    /** Forgets the composition without touching any editor (e.g. after commitText already resolved it). */
+    private fun dropPinyinComposingState() {
         pinyinComposingActive = false
-        currentInputConnection?.let { connection ->
-            connection.setComposingText("", 1)
-            connection.finishComposingText()
-        }
+        pinyinComposingConnection = null
     }
 
     private fun clearPinyinEncoding() {
@@ -1958,7 +1980,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         rimePinyinController.bindCommit { text ->
             if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) false
             else if (currentInputConnection?.commitText(text, 1) == true) {
-                pinyinComposingActive = false
+                dropPinyinComposingState()
                 // Typing an offered association out by hand counts as picking it.
                 if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
                     strokeController.phraseRepository.recordTypedContinuation(
@@ -2866,6 +2888,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return
         }
         currentInputConnection?.finishComposingText()
+        dropPinyinComposingState()
         val text = edit.text.toString()
         if (text.isBlank()) {
             showDraftMessage(ui("内容为空，无法确认", "Nothing to confirm"), isError = true)
@@ -2988,6 +3011,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** Takes the bar down and hands the keys back to the host field. Never submits or writes anything. */
     private fun closeDraft() {
         if (draftEdit == null) return
+        // A pinyin composition belongs to the draft's connection: clear it while
+        // that connection is still the current target, before the target flips
+        // back to the host field (clearing afterwards would hit the host).
+        clearPinyinComposingInEditor()
         draftToken++
         draftEdit = null
         draftConnection = null
