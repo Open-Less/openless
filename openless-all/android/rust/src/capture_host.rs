@@ -626,7 +626,7 @@ impl CaptureHost {
                     .ok()
                     .and_then(|r| r.as_ref().and_then(Weak::upgrade))
                 {
-                    recorder.acknowledge_host_settled(sid);
+                    let _ = recorder.acknowledge_host_settled(sid);
                 }
             }
         }

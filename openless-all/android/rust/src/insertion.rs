@@ -142,7 +142,7 @@ impl Drop for TokenLease {
             return;
         };
         if CLEANUPS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < 64).then_some(n + 1)
             })
             .is_err()

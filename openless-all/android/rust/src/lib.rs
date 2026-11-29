@@ -14,7 +14,7 @@ use jni::{
     sys::{jboolean, jlong, jstring},
     JNIEnv,
 };
-use openless_core::{BackendConfig, BackendDependencies, BackendEventKind, OpenLessBackend};
+use openless_core::{BackendConfig, BackendEventKind, OpenLessBackend};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
