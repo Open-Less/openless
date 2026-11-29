@@ -430,6 +430,9 @@ class NativeMainScreen(
                     .onFailure { activity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
             }
         }
+        card(t("无障碍服务", "Accessibility service"), t("用于严格绑定外部编辑器目标；不会自动启用。", "Used for strict external-editor targeting; never enabled automatically.")) {
+            runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }
         line(if (capabilities.overlay) t("宿主报告悬浮窗能力；本页尚未接入控制。", "Host reports overlay support; this page has no overlay controls yet.")
             else t("当前原生宿主尚未实现悬浮窗端口，原有源码保留。", "The native host overlay port is not implemented; existing source is retained."))
     }
