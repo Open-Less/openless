@@ -562,6 +562,13 @@ class NativeMainScreen(
                 }.setNegativeButton(t("取消","Cancel"),null).create())
             }
         }
+        val powerManager=activity.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        val batteryExempt=runCatching{powerManager.isIgnoringBatteryOptimizations(activity.packageName)}.getOrDefault(true)
+        card(t("后台电池限制", "Background battery restriction"), if(batteryExempt)t("已豁免","Exempt") else t("受限制","Restricted")) {
+            if(!batteryExempt){
+                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.net.Uri.parse("package:${activity.packageName}"))) }
+            }
+        }
         val notificationsEnabled=runCatching{(activity.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).areNotificationsEnabled()}.getOrDefault(true)
         card(t("通知权限", "Notification permission"), if(notificationsEnabled)t("已允许","Allowed") else t("未允许","Not allowed")) {
             if(!notificationsEnabled){
