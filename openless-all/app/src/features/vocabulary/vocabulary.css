@@ -232,13 +232,23 @@
     border-color var(--duration-hover) var(--ease-out);
 }
 
-:is(.ol-word-card, .ol-word-card-replica):is(:hover, :focus-within, [data-disabled='true'])
+:is(.ol-word-card, .ol-word-card-replica):is(:focus-within, [data-disabled='true'])
   > .ol-word-card-face {
   background: var(--ol-surface-2);
 }
 
-.ol-word-card:is(:hover, :focus-within) > .ol-word-card-face {
+.ol-word-card:focus-within > .ol-word-card-face {
   border-color: var(--ol-line-strong);
+}
+
+@media (hover: hover) {
+  :is(.ol-word-card, .ol-word-card-replica):hover > .ol-word-card-face {
+    background: var(--ol-surface-2);
+  }
+
+  .ol-word-card:hover > .ol-word-card-face {
+    border-color: var(--ol-line-strong);
+  }
 }
 
 :is(.ol-word-card, .ol-word-card-replica)[data-selected='true'] > .ol-word-card-face {

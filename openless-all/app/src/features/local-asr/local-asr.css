@@ -102,8 +102,10 @@
   text-align: left;
   cursor: pointer;
 }
-.ol-model-choice:hover {
-  background: var(--ol-surface-2);
+@media (hover: hover) {
+  .ol-model-choice:hover {
+    background: var(--ol-surface-2);
+  }
 }
 .ol-model-choice[aria-pressed='true'] {
   background: var(--ol-surface);

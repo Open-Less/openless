@@ -240,9 +240,11 @@
 @media (hover: hover) {
   .ol-notification-close {
     opacity: 0;
+    transition: opacity 60ms var(--ease-in);
   }
   .ol-notification-card:is(:hover, :focus-within) .ol-notification-close {
     opacity: 1;
+    transition: opacity 140ms var(--ease-out);
   }
 }
 @media (prefers-reduced-motion: reduce) {

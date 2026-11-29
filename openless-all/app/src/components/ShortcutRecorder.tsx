@@ -20,6 +20,7 @@ import { KbdGroup } from './Kbd';
 import { setShortcutRecordingActive, validateShortcutBinding } from '../lib/ipc';
 import type { ShortcutBinding } from '../lib/types';
 import { Button } from '../ui/controls/Button';
+import { Tooltip } from '../ui/overlays/Tooltip';
 
 export function ShortcutRecorder({
   value,
@@ -316,17 +317,22 @@ export function ShortcutRecorder({
             )}
           </Popover.Trigger>
           {onReset && (
-            <Button
-              variant="secondary"
-              size="sm"
-              iconOnly
-              onClick={() => void doReset()}
-              disabled={disabled || recording}
-              aria-label={resetLabel ?? t('settings.recording.comboResetBtn')}
-              title={resetLabel ?? t('settings.recording.comboResetBtn')}
+            <Tooltip
+              content={resetLabel ?? t('settings.recording.comboResetBtn')}
+              placement="top"
+              trigger={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  iconOnly
+                  onClick={() => void doReset()}
+                  disabled={disabled || recording}
+                  aria-label={resetLabel ?? t('settings.recording.comboResetBtn')}
+                />
+              }
             >
               <Icon name="refresh" size={13} />
-            </Button>
+            </Tooltip>
           )}
           {onDisable && (
             <Button

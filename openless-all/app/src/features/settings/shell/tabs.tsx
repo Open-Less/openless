@@ -56,6 +56,7 @@ import { ExperimentalSectionTitle } from '../../../ui/layout/ExperimentalSection
 import { Segmented } from '../../../components/ui/Segmented';
 import { Card } from '../../../ui/layout/Card';
 import { TransitionViewport } from '../../../components/ui/TransitionViewport';
+import { Tooltip } from '../../../ui/overlays/Tooltip';
 import {
   availableServiceViews,
   isServiceViewInactive,
@@ -241,19 +242,25 @@ function UnavailableServiceView({
 }) {
   return (
     <span className="ol-service-view-slot">
-      <button
-        type="button"
-        disabled
-        data-retired-local-models={retired || undefined}
-        aria-label={`${label}。${hint}`}
+      <Tooltip
+        content={hint}
+        placement="bottom"
+        wrap
+        focusable
+        trigger={
+          <button
+            type="button"
+            aria-disabled="true"
+            data-retired-local-models={retired || undefined}
+            aria-label={`${label}。${hint}`}
+            onClick={(event) => event.preventDefault()}
+          />
+        }
       >
         <span className="ol-service-view-label">
           <span>{label}</span>
         </span>
-      </button>
-      <span className="ol-service-unavailable" aria-hidden>
-        {hint}
-      </span>
+      </Tooltip>
     </span>
   );
 }

@@ -10,6 +10,7 @@ import { formatLocaleDate, formatLocaleNumber } from '../../lib/localeFormat';
 import { Button } from '../../ui/controls/Button';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
+import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 
 /**
  * Period metrics card: last 7 / 30 days × count / chars / duration.
@@ -145,7 +146,8 @@ function PeriodChart({
   // as a percentage of the container instead of a fixed 100px.
   return (
     <div className="ol-overview-period-chart">
-      <div
+      <TooltipGroup
+        placement="top"
         style={{
           display: 'flex',
           alignItems: 'stretch',
@@ -156,20 +158,29 @@ function PeriodChart({
       >
         {buckets.map((bucket, i) => {
           const isToday = i === lastIndex;
+          const barLabel = `${formatLocaleDate(bucket.date, locale, { dateStyle: 'medium' })} · ${formatMetricValue(bucket.value, metric, t, locale)}`;
           return (
-            <div
+            <Tooltip
               key={bucket.date}
-              title={`${formatLocaleDate(bucket.date, locale, { dateStyle: 'medium' })} · ${formatMetricValue(bucket.value, metric, t, locale)}`}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                height: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                gap: 4,
-              }}
+              content={barLabel}
+              placement="top"
+              trigger={
+                <div
+                  tabIndex={0}
+                  role="img"
+                  aria-label={barLabel}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'flex-end',
+                    gap: 4,
+                  }}
+                />
+              }
             >
               {!dense && (
                 <div
@@ -195,10 +206,10 @@ function PeriodChart({
                     'height 0.18s var(--ol-motion-soft), opacity 0.18s var(--ol-motion-soft)',
                 }}
               />
-            </div>
+            </Tooltip>
           );
         })}
-      </div>
+      </TooltipGroup>
       <div
         className="ol-overview-period-dates"
         style={{

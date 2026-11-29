@@ -1,6 +1,6 @@
 import { createContext, useContext, useId, type CSSProperties, type ReactNode } from 'react';
 import { Switch } from '@base-ui/react/switch';
-import { Hint } from '../overlays/Tooltip';
+import { Hint, HintPopover } from '../overlays/Tooltip';
 import './setting-row.css';
 
 const SettingLabel = createContext<string | undefined>(undefined);
@@ -11,7 +11,7 @@ export interface SettingRowProps {
   children: ReactNode;
   controlWidth?: number | string;
   className?: string;
-  descriptionPlacement?: 'hint' | 'inline';
+  descriptionPlacement?: 'hint' | 'inline' | 'popover';
 }
 
 export function SettingRow({
@@ -35,7 +35,11 @@ export function SettingRow({
       }
     >
       <div className="ol-setting-row-label">
-        {desc && descriptionPlacement === 'hint' ? (
+        {desc && descriptionPlacement === 'popover' ? (
+          <HintPopover id={labelId} content={desc}>
+            {label}
+          </HintPopover>
+        ) : desc && descriptionPlacement === 'hint' ? (
           <Hint id={labelId} content={desc}>
             {label}
           </Hint>

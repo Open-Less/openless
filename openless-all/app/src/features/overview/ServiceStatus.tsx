@@ -19,7 +19,7 @@ import { isPreviewHost } from '../../runtime/environment';
 import { readOverviewStatusCache, rememberOverviewStatus } from '../../lib/overviewStatusCache';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../ui/controls/Button';
-import { Tooltip } from '../../ui/overlays/Tooltip';
+import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 
 type RefreshOutcome = 'ok' | 'stale' | 'error';
 type Details = Partial<Record<ProviderKind, OverviewServiceDetails>>;
@@ -116,7 +116,7 @@ export function OverviewServiceStatus({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="ol-overview-services">
+    <TooltipGroup className="ol-overview-services" placement="bottom">
       {services.setup.providers.map(({ kind, configured }) => {
         const failed = services.error || services.serviceDetails[kind]?.error;
         const status = failed ? 'failed' : configured ? 'configured' : 'missing';
@@ -149,6 +149,6 @@ export function OverviewServiceStatus({
           </div>
         );
       })}
-    </div>
+    </TooltipGroup>
   );
 }

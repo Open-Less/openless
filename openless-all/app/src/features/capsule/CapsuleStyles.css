@@ -480,12 +480,14 @@
   background: var(--ol-typeless-confirm-bg);
   color: var(--ol-typeless-confirm-ink);
 }
-.ol-typeless-action:hover {
-  background: var(--ol-typeless-button-hover);
-}
-.ol-typeless-confirm:hover {
-  background: var(--ol-typeless-confirm-bg);
-  opacity: 0.85;
+@media (hover: hover) {
+  .ol-typeless-action:hover {
+    background: var(--ol-typeless-button-hover);
+  }
+  .ol-typeless-confirm:hover {
+    background: var(--ol-typeless-confirm-bg);
+    opacity: 0.85;
+  }
 }
 .ol-typeless-action:focus-visible,
 .ol-typeless-stop:focus-visible {

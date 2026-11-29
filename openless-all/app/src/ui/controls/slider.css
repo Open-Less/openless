@@ -117,14 +117,35 @@
   background: var(--ol-ink, #202820);
   color: var(--ol-bg-base, #fff);
   white-space: nowrap;
+  opacity: 0;
   visibility: hidden;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+  transition:
+    opacity 60ms var(--ease-in) 0ms,
+    visibility 0s linear 60ms;
 }
 .ol-slider-thumb:has(:focus-visible) .ol-slider-tooltip,
-.ol-slider[data-dragging] .ol-slider-tooltip,
-.ol-slider-thumb:hover .ol-slider-tooltip {
+.ol-slider[data-dragging] .ol-slider-tooltip {
+  opacity: 1;
   visibility: visible;
+  transition:
+    opacity 140ms var(--ease-out) 0ms,
+    visibility 0s linear 0ms;
+}
+@media (hover: hover) {
+  .ol-slider-thumb:hover .ol-slider-tooltip {
+    opacity: 1;
+    visibility: visible;
+    transition:
+      opacity 140ms var(--ease-out) 500ms,
+      visibility 0s linear 500ms;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-slider-tooltip {
+    transition: none;
+  }
 }
 .ol-slider[data-orientation='vertical'] {
   width: 32px;

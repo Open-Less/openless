@@ -152,9 +152,11 @@
   color: var(--ol-ink);
 }
 .ol-guide-choices > .ol-guide-choice[aria-pressed='true'],
-.ol-guide-choices > .ol-guide-choice:not(:disabled):hover {
-  background: var(--ol-surface-2);
-  color: var(--ol-ink);
+@media (hover: hover) {
+  .ol-guide-choices > .ol-guide-choice:not(:disabled):hover {
+    background: var(--ol-surface-2);
+    color: var(--ol-ink);
+  }
 }
 .ol-guide-choice > .ol-segmented-label {
   font-size: 14px;

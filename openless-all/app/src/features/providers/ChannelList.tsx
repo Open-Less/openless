@@ -389,7 +389,7 @@ export function ChannelList({
               data-channel-id={channel.id}
               data-channel-provider={channel.providerType}
               data-channel-active={isActive}
-              ref={retired ? undefined : (element) => {
+              ref={(element) => {
                 if (element) reorder.rows.current.set(channel.id, element);
                 else reorder.rows.current.delete(channel.id);
               }}
@@ -514,28 +514,45 @@ export function ChannelList({
                     )}
                   </Btn>
                 )}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={!retired && channel.enabled}
-                  disabled={retired}
-                  aria-label={t('settings.channels.enabledFor', { name: label })}
-                  onClick={(event) => {
-                    void onToggle(channel, event.currentTarget);
-                  }}
-                  style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
-                >
-                  {/* Same track, knob and timing as the settings Toggle, in its small size. */}
-                  <span
-                    aria-hidden="true"
-                    className="ol-switch"
-                    data-size="sm"
-                    data-checked={channel.enabled && !retired ? '' : undefined}
+                {retired ? (
+                  <Tooltip content={t('experimentalAsr.retiredHint')} placement="bottom" wrap>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={false}
+                      disabled
+                      aria-label={t('settings.channels.enabledFor', { name: label })}
+                      style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
+                    >
+                      <span aria-hidden="true" className="ol-switch" data-size="sm">
+                        <span className="ol-switch-thumb" />
+                      </span>
+                      {t('settings.channels.enabled')}
+                    </button>
+                  </Tooltip>
+                ) : (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={channel.enabled}
+                    aria-label={t('settings.channels.enabledFor', { name: label })}
+                    onClick={(event) => {
+                      void onToggle(channel, event.currentTarget);
+                    }}
+                    style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
                   >
-                    <span className="ol-switch-thumb" />
-                  </span>
-                  {t('settings.channels.enabled')}
-                </button>
+                    {/* Same track, knob and timing as the settings Toggle, in its small size. */}
+                    <span
+                      aria-hidden="true"
+                      className="ol-switch"
+                      data-size="sm"
+                      data-checked={channel.enabled ? '' : undefined}
+                    >
+                      <span className="ol-switch-thumb" />
+                    </span>
+                    {t('settings.channels.enabled')}
+                  </button>
+                )}
                 <Btn
                   variant="secondary"
                   size="sm"
@@ -549,21 +566,7 @@ export function ChannelList({
               </div>
             </div>
           );
-          return retired ? (
-            <div
-              key={channel.id}
-              ref={(element) => {
-                if (element) reorder.rows.current.set(channel.id, element);
-                else reorder.rows.current.delete(channel.id);
-              }}
-            >
-              <Tooltip content={t('experimentalAsr.retiredHint')} placement="bottom" wrap focusable trigger={<span />}>
-                {content}
-              </Tooltip>
-            </div>
-          ) : (
-            content
-          );
+          return content;
         })}
       </div>
 

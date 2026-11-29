@@ -52,11 +52,18 @@
   cursor: pointer;
 }
 
-.ol-language-choice:hover,
 .ol-language-choice[data-selected='true'] {
   border-color: var(--ol-line-strong);
   background: var(--ol-control-elevated);
   color: var(--ol-ink);
+}
+
+@media (hover: hover) {
+  .ol-language-choice:hover {
+    border-color: var(--ol-line-strong);
+    background: var(--ol-control-elevated);
+    color: var(--ol-ink);
+  }
 }
 
 .ol-language-choice:focus-visible {

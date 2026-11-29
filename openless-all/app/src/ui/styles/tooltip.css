@@ -48,9 +48,7 @@
   overflow-wrap: anywhere;
   text-wrap: pretty;
   transform-origin: var(--transform-origin);
-  transition:
-    opacity var(--duration-exit-sm) var(--ease-out),
-    transform var(--duration-sm) var(--ease-out);
+  transition: opacity 140ms var(--ease-out);
 }
 .ol-tooltip-bubble[data-wrap] {
   max-width: min(320px, calc(var(--available-width) / var(--ol-interface-scale, 1)));
@@ -70,23 +68,38 @@
 .ol-tooltip-bubble[data-starting-style],
 .ol-tooltip-bubble[data-ending-style] {
   opacity: 0;
-  transform: scale(0.97);
 }
 .ol-tooltip-bubble[data-ending-style] {
-  transition: opacity var(--duration-exit-sm) var(--ease-in),
-    transform var(--duration-exit-sm) var(--ease-in);
+  transition: opacity 60ms var(--ease-in);
+}
+.ol-hint-popover {
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
+}
+.ol-hint-popover[data-starting-style],
+.ol-hint-popover[data-ending-style] {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+.ol-hint-popover[data-ending-style] {
+  transition:
+    opacity 120ms var(--ease-in),
+    transform 120ms var(--ease-in);
 }
 .ol-tooltip-bubble[data-instant],
 html[data-ol-input='keyboard'] .ol-tooltip-bubble {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .ol-tooltip-bubble:not([data-instant]) {
+  .ol-tooltip-bubble:not([data-instant]),
+  .ol-hint-popover {
     transition: opacity var(--duration-reduced) var(--ease-out) !important;
     transform: none !important;
   }
-  .ol-tooltip-bubble[data-ending-style]:not([data-instant]) {
-    transition-timing-function: var(--ease-in) !important;
+  .ol-tooltip-bubble[data-ending-style]:not([data-instant]),
+  .ol-hint-popover[data-ending-style] {
+    transition: opacity 60ms var(--ease-in) !important;
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

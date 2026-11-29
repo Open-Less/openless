@@ -73,6 +73,7 @@ export function ExperimentalAsrSection({
           >
             <SettingRow
               className="ol-experimental-model-row"
+              descriptionPlacement="popover"
               label={
                 status.model === 'text-stream'
                   ? `${name} · ${t('experimentalAsr.recommended')}`

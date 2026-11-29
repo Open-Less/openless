@@ -80,9 +80,11 @@
   opacity: 0.45;
   cursor: default;
 }
-.ol-sidebar-nav-btn:not(.ol-nav-btn-active):enabled:hover {
-  --ol-sidebar-item-ink: var(--ol-choice-hover-ink);
-  background-color: var(--ol-sidebar-hover-bg);
+@media (hover: hover) {
+  .ol-sidebar-nav-btn:not(.ol-nav-btn-active):enabled:hover {
+    --ol-sidebar-item-ink: var(--ol-choice-hover-ink);
+    background-color: var(--ol-sidebar-hover-bg);
+  }
 }
 .ol-sidebar-nav-btn:focus-visible {
   outline: 2px solid var(--ol-blue);

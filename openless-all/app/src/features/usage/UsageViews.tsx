@@ -4,6 +4,7 @@ import { useUsageLabels } from './labels';
 import { Icon } from '../../components/Icon';
 import { Pill, type PillTone } from '../../ui/controls/Pill';
 import { Card } from '../../ui/layout/Card';
+import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 import { formatUsageNumber } from '../../lib/serviceUsageMetrics';
 
 type Dashboard = ReturnType<typeof buildUsageDashboard>;
@@ -71,15 +72,24 @@ export function UsageOverview({ dashboard }: { dashboard: Dashboard }) {
               </span>
             )}
           </div>
-          <div className="ol-usage-chart" data-dense={dense || undefined}>
+          <TooltipGroup className="ol-usage-chart" data-dense={dense || undefined} placement="top">
             {daily.map(({ date, count }, index) => {
               const isToday = index === lastIndex;
               const pct = count === 0 ? 0 : Math.max(6, (count / maxDaily) * 100);
+              const barLabel = `${date.toLocaleDateString()}: ${count}`;
               return (
-                <div
+                <Tooltip
                   key={date.toISOString()}
-                  className="ol-usage-chart-col"
-                  title={`${date.toLocaleDateString()}: ${count}`}
+                  content={barLabel}
+                  placement="top"
+                  trigger={
+                    <div
+                      className="ol-usage-chart-col"
+                      tabIndex={0}
+                      role="img"
+                      aria-label={barLabel}
+                    />
+                  }
                 >
                   {!dense && (
                     <span
@@ -96,10 +106,10 @@ export function UsageOverview({ dashboard }: { dashboard: Dashboard }) {
                     data-active={count > 0 || undefined}
                     style={{ height: count > 0 ? `${pct}%` : '3px' }}
                   />
-                </div>
+                </Tooltip>
               );
             })}
-          </div>
+          </TooltipGroup>
           <div className="ol-usage-chart-dates">
             {dense ? (
               <>
