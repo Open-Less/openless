@@ -1,8 +1,9 @@
 import { TextField } from '../../ui/controls/TextField';
 import { AnimatePresence, motion } from 'framer-motion';
-import { type CSSProperties } from 'react';
+import type { TFunction } from 'i18next';
+import { memo, useCallback, useRef, type CSSProperties } from 'react';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';
-import type { PolishMode } from '../../api/contracts';
+import type { PolishMode, StylePack } from '../../api/contracts';
 import { Icon } from '../../components/Icon';
 import { StylePackIconPicker } from './StylePackIconPicker';
 import { ExpandableText } from '../../components/ui/Disclosure';
@@ -174,7 +175,58 @@ export function Style() {
     </label>
   );
 
-  const packLayout = { duration: reducedMotion ? 0 : motionDuration.sm / 1000, ease: motionCurve.move };
+  const packActionsRef = useRef({
+    setPacks,
+    showSaveStatus,
+    handleActivate,
+    handleActivateSelectionStyle,
+    handleExportZip,
+    openEditorForPack,
+    handleDeleteImportedPack,
+    handleCreateFromTemplate,
+  });
+  packActionsRef.current = {
+    setPacks,
+    showSaveStatus,
+    handleActivate,
+    handleActivateSelectionStyle,
+    handleExportZip,
+    openEditorForPack,
+    handleDeleteImportedPack,
+    handleCreateFromTemplate,
+  };
+  const onSavedIcon = useCallback((saved: StylePack) => {
+    packActionsRef.current.setPacks((current) =>
+      current.map((item) =>
+        item.id === saved.id
+          ? { ...item, iconPath: saved.iconPath, updatedAt: saved.updatedAt }
+          : item,
+      ),
+    );
+  }, []);
+  const onIconStatus = useCallback((failed: boolean, message: string) => {
+    packActionsRef.current.showSaveStatus(failed ? 'failed' : 'saved', message, true);
+  }, []);
+  const onActivatePack = useCallback(
+    (pack: StylePack, selection: boolean) => {
+      void (selection
+        ? packActionsRef.current.handleActivateSelectionStyle(pack)
+        : packActionsRef.current.handleActivate(pack));
+    },
+    [],
+  );
+  const onExportPack = useCallback((pack: StylePack) => {
+    void packActionsRef.current.handleExportZip(pack);
+  }, []);
+  const onEditPack = useCallback((pack: StylePack) => {
+    void packActionsRef.current.openEditorForPack(pack);
+  }, []);
+  const onDeletePack = useCallback((pack: StylePack) => {
+    void packActionsRef.current.handleDeleteImportedPack(pack);
+  }, []);
+  const onCreatePack = useCallback(() => {
+    void packActionsRef.current.handleCreateFromTemplate();
+  }, []);
 
   return (
     <>
@@ -304,275 +356,24 @@ export function Style() {
             </div>
           </div>
         </div>
-        <motion.div
-          layoutScroll
-          className="ol-thinscroll"
-          style={{ padding: 18, overflow: 'auto', flex: '1 1 0', minHeight: 0 }}
-        >
-          <div
-            className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
-            data-columns={stackLayout ? '1' : undefined}
-            style={{ position: 'relative' }}
-          >
-            <AnimatePresence mode="popLayout" initial={false}>
-              {bodyPacks.map((pack) => {
-                const isBuiltin = pack.kind === 'builtin';
-                const presentation = getStylePackPresentation(pack, t);
-                const isCurrentForView =
-                  workflowView === 'selection' ? pack.id === selectionPolishPackId : pack.active;
-                return (
-                  <DismissibleCard
-                    key={pack.id}
-                    dismissible={!isBuiltin && busy !== 'deleting'}
-                    resetOnDismiss
-                    onDismiss={() => void handleDeleteImportedPack(pack)}
-                    data-ol-style-pack={pack.id}
-                    data-active={isCurrentForView ? 'true' : undefined}
-                    layout={reducedMotion ? false : 'position'}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0, transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
-                    transition={{
-                      layout: packLayout,
-                      opacity: {
-                        duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
-                        ease: motionCurve.out,
-                      },
-                    }}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      textAlign: 'left',
-                      position: 'relative',
-                      border: 0,
-                      background: isCurrentForView ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
-                      borderRadius: 'var(--ol-r-lg)',
-                      padding: 16,
-                      boxShadow: 'none',
-                      cursor: 'default',
-                      minHeight: 204,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                        marginBottom: 10,
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            flexWrap: 'wrap',
-                          }}
-                        >
-                          <div
-                            style={{
-                              fontSize: 15,
-                              fontWeight: 'var(--ol-font-weight-semibold)',
-                              color: 'var(--ol-style-card-ink)',
-                            }}
-                          >
-                            {presentation.name}
-                          </div>
-                          <Pill tone="outline" size="sm">
-                            {isBuiltin ? t('style.pack.builtin') : t('style.pack.imported')}
-                          </Pill>
-                          {pack.originAuthorLogin &&
-                            pack.originAuthorLogin !==
-                              (marketplacePrefs?.marketplaceDevLogin ?? '').trim() && (
-                              <span
-                                title={t('style.pack.derivativeBadge', {
-                                  login: pack.originAuthorLogin,
-                                })}
-                              >
-                                <Pill tone="ok" size="sm">
-                                  {t('style.pack.derivativeBadge', {
-                                    login: pack.originAuthorLogin,
-                                  })}
-                                </Pill>
-                              </span>
-                            )}
-                          {isCurrentForView && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 4,
-                                color: 'var(--ol-blue)',
-                              }}
-                            >
-                              <Icon name="check" size={14} />
-                              <Pill tone="outline" size="sm">
-                                {t('style.pack.current')}
-                              </Pill>
-                            </span>
-                          )}
-                        </div>
-                        <ExpandableText text={presentation.description || presentation.name} />
-                      </div>
-                      <StylePackIconPicker
-                        pack={pack}
-                        onSaved={(saved) =>
-                          setPacks((current) =>
-                            current.map((item) =>
-                              item.id === saved.id
-                                ? { ...item, iconPath: saved.iconPath, updatedAt: saved.updatedAt }
-                                : item,
-                            ),
-                          )
-                        }
-                        onStatus={(failed, message) =>
-                          showSaveStatus(failed ? 'failed' : 'saved', message, true)
-                        }
-                      />
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        flexWrap: 'wrap',
-                        minHeight: 24,
-                        marginBottom: 12,
-                      }}
-                    >
-                      <Pill tone="default" size="sm">
-                        {workflowView === 'selection'
-                          ? t('style.pack.writtenPolish')
-                          : t(`style.modes.${pack.baseMode}.name`)}
-                      </Pill>
-                      {presentation.tags
-                        .filter(
-                          (tag) =>
-                            tag !== presentation.name &&
-                            tag !==
-                              (workflowView === 'selection'
-                                ? t('style.pack.writtenPolish')
-                                : t(`style.modes.${pack.baseMode}.name`)),
-                        )
-                        .slice(0, 1)
-                        .map((tag) => (
-                          <Pill key={`${pack.id}-${tag}`} tone="default" size="sm">
-                            {tag}
-                          </Pill>
-                        ))}
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'auto' }}>
-                      <Btn
-                        size="sm"
-                        variant={isCurrentForView ? 'soft' : 'blue'}
-                        disabled={isCurrentForView || busy === 'activating'}
-                        onClick={() =>
-                          void (workflowView === 'selection'
-                            ? handleActivateSelectionStyle(pack)
-                            : handleActivate(pack))
-                        }
-                      >
-                        {isCurrentForView
-                          ? t('style.pack.current')
-                          : workflowView === 'selection'
-                            ? t('style.pack.useForSelection')
-                            : t('style.pack.activate')}
-                      </Btn>
-                      <Btn
-                        size="sm"
-                        variant="ghost"
-                        icon="archive"
-                        disabled={busy === 'exporting'}
-                        onClick={() => void handleExportZip(pack)}
-                      >
-                        {t('style.pack.exportShort')}
-                      </Btn>
-                      <Btn
-                        size="sm"
-                        variant="ghost"
-                        icon="pencil"
-                        disabled={isBuiltin}
-                        onClick={() => openEditorForPack(pack)}
-                      >
-                        {t('style.pack.edit')}
-                      </Btn>
-                      {!isBuiltin && (
-                        <Btn
-                          variant="ghost"
-                          size="sm"
-                          iconOnly
-                          tone="danger"
-                          className="ol-style-pack-delete"
-                          onClick={() => void handleDeleteImportedPack(pack)}
-                          disabled={busy === 'deleting'}
-                          aria-label={t('style.pack.deleteImported')}
-                          title={t('style.pack.deleteImported')}
-                        >
-                          <Icon name="trash" size={14} />
-                        </Btn>
-                      )}
-                    </div>
-                  </DismissibleCard>
-                );
-              })}
-              <MotionButton
-                key="add-new-pack-btn"
-                layout={reducedMotion ? false : 'position'}
-                initial={false}
-                transition={{
-                  layout: packLayout,
-                }}
-                variant="secondary"
-                disabled={busy === 'creating'}
-                aria-label={t('style.pack.addPackTileTitle')}
-                onClick={() => void handleCreateFromTemplate()}
-                style={{
-                  flexDirection: 'column',
-                  gap: 8,
-                  minHeight: 204,
-                }}
-              >
-                <div
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: 'var(--ol-radius)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    background: 'var(--ol-surface-2)',
-                    color: 'var(--ol-ink-2)',
-                  }}
-                >
-                  <Icon name="plus" size={22} />
-                </div>
-                <div
-                  style={{
-                    fontSize: 14,
-                    fontWeight: 'var(--ol-font-weight-semibold)',
-                    color: 'var(--ol-ink-2)',
-                  }}
-                >
-                  {t('style.pack.addPackTileTitle')}
-                </div>
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: 'var(--ol-ink-4)',
-                    lineHeight: 1.55,
-                    maxWidth: 220,
-                  }}
-                >
-                  {t('style.pack.addPackTileHint')}
-                </div>
-              </MotionButton>
-            </AnimatePresence>
-          </div>
-        </motion.div>
+        <StylePackGrid
+          bodyPacks={bodyPacks}
+          workflowView={workflowView}
+          selectionPolishPackId={selectionPolishPackId}
+          marketplaceDevLogin={(marketplacePrefs?.marketplaceDevLogin ?? '').trim()}
+          busy={busy}
+          stackLayout={stackLayout}
+          reducedMotion={Boolean(reducedMotion)}
+          editorOpen={editorOpen}
+          t={t}
+          onSavedIcon={onSavedIcon}
+          onIconStatus={onIconStatus}
+          onActivatePack={onActivatePack}
+          onExportPack={onExportPack}
+          onEditPack={onEditPack}
+          onDeletePack={onDeletePack}
+          onCreatePack={onCreatePack}
+        />
       </Card>
 
       <AnimatePresence>
@@ -584,18 +385,19 @@ export function Style() {
               onClick={closeEditor}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              exit={{ opacity: 0, transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
-              transition={{ duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000, ease: motionCurve.out }}
+              exit={{
+                opacity: 0,
+                transition: { duration: (reducedMotion ? motionDuration.reduced : 110) / 1000, ease: motionCurve.in },
+              }}
+              transition={{
+                duration: (reducedMotion ? motionDuration.reduced : 140) / 1000,
+                ease: motionCurve.strong,
+              }}
               style={{
                 position: 'fixed',
                 inset: 0,
                 background: 'var(--ol-dialog-backdrop)',
-                ...(mobile
-                  ? {}
-                  : {
-                      backdropFilter: 'blur(8px) saturate(140%)',
-                      WebkitBackdropFilter: 'blur(8px) saturate(140%)',
-                    }),
+                willChange: 'opacity',
                 zIndex: mobile ? 70 : 40,
               }}
             />
@@ -603,16 +405,27 @@ export function Style() {
               role="dialog"
               aria-modal="true"
               aria-label={t('style.pack.editorTitle')}
-              initial={{ x: reducedMotion ? 0 : '100%', opacity: 0 }}
+              initial={{ x: reducedMotion ? 0 : mobile ? 40 : 28, opacity: 0 }}
               animate={{ x: 0, opacity: 1 }}
-              exit={{ x: reducedMotion ? 0 : '100%', opacity: 0, transition: { duration: (reducedMotion ? motionDuration.reduced : mobile ? motionDuration.exitLg : motionDuration.exitMd) / 1000, ease: motionCurve.in } }}
-              transition={{ duration: (reducedMotion ? motionDuration.reduced : mobile ? motionDuration.lg : motionDuration.md) / 1000, ease: motionCurve.out }}
+              exit={{
+                x: reducedMotion ? 0 : mobile ? 32 : 20,
+                opacity: 0,
+                transition: {
+                  duration: (reducedMotion ? motionDuration.reduced : 120) / 1000,
+                  ease: motionCurve.in,
+                },
+              }}
+              transition={{
+                duration: (reducedMotion ? motionDuration.reduced : 160) / 1000,
+                ease: motionCurve.strong,
+              }}
               style={
                 mobile
                   ? {
                       position: 'fixed',
                       inset: 0,
                       width: '100%',
+                      willChange: 'transform, opacity',
                       zIndex: 71,
                     }
                   : {
@@ -621,6 +434,7 @@ export function Style() {
                       right: 16,
                       bottom: 16,
                       width: 'min(760px, calc(100vw - 32px))',
+                      willChange: 'transform, opacity',
                       zIndex: 41,
                     }
               }
@@ -1249,6 +1063,303 @@ export function Style() {
     </>
   );
 }
+
+const StylePackGrid = memo(function StylePackGrid({
+  bodyPacks,
+  workflowView,
+  selectionPolishPackId,
+  marketplaceDevLogin,
+  busy,
+  stackLayout,
+  reducedMotion,
+  editorOpen,
+  t,
+  onSavedIcon,
+  onIconStatus,
+  onActivatePack,
+  onExportPack,
+  onEditPack,
+  onDeletePack,
+  onCreatePack,
+}: {
+  bodyPacks: StylePack[];
+  workflowView: 'dictation' | 'selection';
+  selectionPolishPackId: string;
+  marketplaceDevLogin: string;
+  busy: string | null;
+  stackLayout: boolean;
+  reducedMotion: boolean;
+  editorOpen: boolean;
+  t: TFunction;
+  onSavedIcon: (saved: StylePack) => void;
+  onIconStatus: (failed: boolean, message: string) => void;
+  onActivatePack: (pack: StylePack, selection: boolean) => void;
+  onExportPack: (pack: StylePack) => void;
+  onEditPack: (pack: StylePack) => void;
+  onDeletePack: (pack: StylePack) => void;
+  onCreatePack: () => void;
+}) {
+  const animateLayout = !reducedMotion && !editorOpen;
+  const packLayout = {
+    duration: animateLayout ? motionDuration.sm / 1000 : 0,
+    ease: motionCurve.move,
+  };
+  return (
+    <motion.div
+      layoutScroll
+      className="ol-thinscroll"
+      style={{ padding: 18, overflow: 'auto', flex: '1 1 0', minHeight: 0 }}
+    >
+      <div
+        className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
+        data-columns={stackLayout ? '1' : undefined}
+        style={{ position: 'relative' }}
+      >
+        <AnimatePresence mode="popLayout" initial={false}>
+          {bodyPacks.map((pack) => {
+            const isBuiltin = pack.kind === 'builtin';
+            const presentation = getStylePackPresentation(pack, t);
+            const isCurrentForView =
+              workflowView === 'selection' ? pack.id === selectionPolishPackId : pack.active;
+            return (
+              <DismissibleCard
+                key={pack.id}
+                dismissible={!isBuiltin && busy !== 'deleting'}
+                resetOnDismiss
+                onDismiss={() => onDeletePack(pack)}
+                data-ol-style-pack={pack.id}
+                data-active={isCurrentForView ? 'true' : undefined}
+                layout={animateLayout ? 'position' : false}
+                initial={editorOpen ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{
+                  opacity: 0,
+                  transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in },
+                }}
+                transition={{
+                  layout: packLayout,
+                  opacity: {
+                    duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
+                    ease: motionCurve.out,
+                  },
+                }}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  textAlign: 'left',
+                  position: 'relative',
+                  border: 0,
+                  background: isCurrentForView ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
+                  borderRadius: 'var(--ol-r-lg)',
+                  padding: 16,
+                  boxShadow: 'none',
+                  cursor: 'default',
+                  minHeight: 204,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    marginBottom: 10,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: 15,
+                          fontWeight: 'var(--ol-font-weight-semibold)',
+                          color: 'var(--ol-style-card-ink)',
+                        }}
+                      >
+                        {presentation.name}
+                      </div>
+                      <Pill tone="outline" size="sm">
+                        {isBuiltin ? t('style.pack.builtin') : t('style.pack.imported')}
+                      </Pill>
+                      {pack.originAuthorLogin &&
+                        pack.originAuthorLogin !== marketplaceDevLogin && (
+                          <span
+                            title={t('style.pack.derivativeBadge', {
+                              login: pack.originAuthorLogin,
+                            })}
+                          >
+                            <Pill tone="ok" size="sm">
+                              {t('style.pack.derivativeBadge', {
+                                login: pack.originAuthorLogin,
+                              })}
+                            </Pill>
+                          </span>
+                        )}
+                      {isCurrentForView && (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            color: 'var(--ol-blue)',
+                          }}
+                        >
+                          <Icon name="check" size={14} />
+                          <Pill tone="outline" size="sm">
+                            {t('style.pack.current')}
+                          </Pill>
+                        </span>
+                      )}
+                    </div>
+                    <ExpandableText text={presentation.description || presentation.name} />
+                  </div>
+                  <StylePackIconPicker pack={pack} onSaved={onSavedIcon} onStatus={onIconStatus} />
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    minHeight: 24,
+                    marginBottom: 12,
+                  }}
+                >
+                  <Pill tone="default" size="sm">
+                    {workflowView === 'selection'
+                      ? t('style.pack.writtenPolish')
+                      : t(`style.modes.${pack.baseMode}.name`)}
+                  </Pill>
+                  {presentation.tags
+                    .filter(
+                      (tag) =>
+                        tag !== presentation.name &&
+                        tag !==
+                          (workflowView === 'selection'
+                            ? t('style.pack.writtenPolish')
+                            : t(`style.modes.${pack.baseMode}.name`)),
+                    )
+                    .slice(0, 1)
+                    .map((tag) => (
+                      <Pill key={`${pack.id}-${tag}`} tone="default" size="sm">
+                        {tag}
+                      </Pill>
+                    ))}
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'auto' }}>
+                  <Btn
+                    size="sm"
+                    variant={isCurrentForView ? 'soft' : 'blue'}
+                    disabled={isCurrentForView || busy === 'activating'}
+                    onClick={() => onActivatePack(pack, workflowView === 'selection')}
+                  >
+                    {isCurrentForView
+                      ? t('style.pack.current')
+                      : workflowView === 'selection'
+                        ? t('style.pack.useForSelection')
+                        : t('style.pack.activate')}
+                  </Btn>
+                  <Btn
+                    size="sm"
+                    variant="ghost"
+                    icon="archive"
+                    disabled={busy === 'exporting'}
+                    onClick={() => onExportPack(pack)}
+                  >
+                    {t('style.pack.exportShort')}
+                  </Btn>
+                  <Btn
+                    size="sm"
+                    variant="ghost"
+                    icon="pencil"
+                    disabled={isBuiltin}
+                    onClick={() => onEditPack(pack)}
+                  >
+                    {t('style.pack.edit')}
+                  </Btn>
+                  {!isBuiltin && (
+                    <Btn
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      tone="danger"
+                      className="ol-style-pack-delete"
+                      onClick={() => onDeletePack(pack)}
+                      disabled={busy === 'deleting'}
+                      aria-label={t('style.pack.deleteImported')}
+                      title={t('style.pack.deleteImported')}
+                    >
+                      <Icon name="trash" size={14} />
+                    </Btn>
+                  )}
+                </div>
+              </DismissibleCard>
+            );
+          })}
+          <MotionButton
+            key="add-new-pack-btn"
+            layout={animateLayout ? 'position' : false}
+            initial={false}
+            transition={{
+              layout: packLayout,
+            }}
+            variant="secondary"
+            disabled={busy === 'creating'}
+            aria-label={t('style.pack.addPackTileTitle')}
+            onClick={onCreatePack}
+            style={{
+              flexDirection: 'column',
+              gap: 8,
+              minHeight: 204,
+            }}
+          >
+            <div
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 'var(--ol-radius)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'var(--ol-surface-2)',
+                color: 'var(--ol-ink-2)',
+              }}
+            >
+              <Icon name="plus" size={22} />
+            </div>
+            <div
+              style={{
+                fontSize: 14,
+                fontWeight: 'var(--ol-font-weight-semibold)',
+                color: 'var(--ol-ink-2)',
+              }}
+            >
+              {t('style.pack.addPackTileTitle')}
+            </div>
+            <div
+              style={{
+                fontSize: 12,
+                color: 'var(--ol-ink-4)',
+                lineHeight: 1.55,
+                maxWidth: 220,
+              }}
+            >
+              {t('style.pack.addPackTileHint')}
+            </div>
+          </MotionButton>
+        </AnimatePresence>
+      </div>
+    </motion.div>
+  );
+});
 
 function MetaItem({ label, value }: { label: string; value: string }) {
   return (

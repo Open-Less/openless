@@ -1,5 +1,5 @@
 import { useReducedMotion } from 'framer-motion';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { StylePack, StylePackExample, StylePackRuntimeDiagnostics } from '../../api/contracts';
 import type { NotificationState } from '../../api/interaction';
@@ -220,13 +220,21 @@ export function useStylePackWorkspace() {
     };
   }, []);
 
-  const selectedPack = packs.find((pack) => pack.id === selectedId) ?? null;
-  const rawPack = packs.find((pack) => pack.id === BUILTIN_RAW_ID) ?? null;
-  const otherBuiltinPacks = packs
-    .filter((pack) => pack.kind === 'builtin' && pack.id !== BUILTIN_RAW_ID)
-    .sort((a, b) => BUILTIN_BODY_ORDER.indexOf(a.id) - BUILTIN_BODY_ORDER.indexOf(b.id));
-  const importedPacks = packs.filter((pack) => pack.kind === 'imported');
-  const bodyPacks = [...otherBuiltinPacks, ...importedPacks];
+  const selectedPack = useMemo(
+    () => packs.find((pack) => pack.id === selectedId) ?? null,
+    [packs, selectedId],
+  );
+  const rawPack = useMemo(
+    () => packs.find((pack) => pack.id === BUILTIN_RAW_ID) ?? null,
+    [packs],
+  );
+  const bodyPacks = useMemo(() => {
+    const otherBuiltinPacks = packs
+      .filter((pack) => pack.kind === 'builtin' && pack.id !== BUILTIN_RAW_ID)
+      .sort((a, b) => BUILTIN_BODY_ORDER.indexOf(a.id) - BUILTIN_BODY_ORDER.indexOf(b.id));
+    const importedPacks = packs.filter((pack) => pack.kind === 'imported');
+    return [...otherBuiltinPacks, ...importedPacks];
+  }, [packs]);
   const selectionPolishPackId = marketplacePrefs?.selectionPolishStylePackId ?? 'builtin.light';
 
   useEffect(() => {
@@ -243,21 +251,30 @@ export function useStylePackWorkspace() {
       setRuntimePreviewError(null);
       return;
     }
+    let cancelled = false;
+    // Wait until after the editor entrance finishes before running runtime preview IPC.
     const timer = window.setTimeout(() => {
       void previewStylePackRuntime(draft)
         .then((preview) => {
+          if (cancelled) return;
           setRuntimePreview(preview);
           setRuntimePreviewError(null);
         })
         .catch((previewError) => {
+          if (cancelled) return;
           setRuntimePreview(null);
           setRuntimePreviewError(String(previewError));
         });
-    }, 140);
-    return () => window.clearTimeout(timer);
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [editorOpen, draft]);
 
-  const dirty = editableFingerprint(selectedPack) !== editableFingerprint(draft);
+  const selectedFingerprint = useMemo(() => editableFingerprint(selectedPack), [selectedPack]);
+  const draftFingerprint = useMemo(() => editableFingerprint(draft), [draft]);
+  const dirty = selectedFingerprint !== draftFingerprint;
 
   const focusPack = (packId: string) => {
     selectedIdRef.current = packId;
@@ -271,14 +288,12 @@ export function useStylePackWorkspace() {
   };
 
   const startEditorClose = () => {
-    if (editorClosing) return;
-    setEditorClosing(true);
-    if (editorCloseTimer.current !== null) window.clearTimeout(editorCloseTimer.current);
-    editorCloseTimer.current = window.setTimeout(() => {
-      setEditorOpen(false);
-      setEditorClosing(false);
+    if (editorCloseTimer.current !== null) {
+      window.clearTimeout(editorCloseTimer.current);
       editorCloseTimer.current = null;
-    }, 200);
+    }
+    setEditorClosing(false);
+    setEditorOpen(false);
   };
 
   const discard = (description: string) =>
