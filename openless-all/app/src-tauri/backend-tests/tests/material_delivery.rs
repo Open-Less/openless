@@ -139,6 +139,37 @@ fn physical_navigation_cannot_masquerade_as_a_one_unit_image_advance() {
     assert_eq!(board.value, " speech after");
 }
 #[test]
+fn unobservable_browser_caret_delivers_image_without_extra_text_and_respects_input_activity() {
+    let short_parts = vec![
+        DeliveryPart::Text("看这张图".into()),
+        DeliveryPart::Image {
+            path: "/Users/demo/openless/copy/copy1.png".into(),
+            fallback: " file:///Users/demo/openless/copy/copy1.png".into(),
+        },
+        DeliveryPart::Text(" 谢谢".into()),
+    ];
+    let mut board = Board::default();
+    let continuity = TargetContinuity::new(None, || true, || None, || Some(0));
+    assert_eq!(material_delivery::deliver(&mut board, &short_parts, true, continuity), InsertStatus::PasteSent);
+    assert_eq!(board.sent, ["看这张图", "image:/Users/demo/openless/copy/copy1.png", " 谢谢"]);
+    assert!(!board.sent.iter().any(|s| s.contains("file:///")));
+
+    // When image paste fails, emit only the short link.
+    let mut rejected = Board { image_not_sent: true, ..Default::default() };
+    let continuity = TargetContinuity::new(None, || true, || None, || Some(0));
+    assert_eq!(material_delivery::deliver(&mut rejected, &short_parts, false, continuity), InsertStatus::PasteSent);
+    assert_eq!(rejected.sent, ["看这张图", " file:///Users/demo/openless/copy/copy1.png", " 谢谢"]);
+
+    // Physical input activity mid-delivery still aborts safely.
+    let mut navigated = Board { navigate_after: Some(2), ..Default::default() };
+    let activity = navigated.activity.clone();
+    let continuity = TargetContinuity::new(None, || true, || None, || Some(activity.load(Ordering::Acquire)));
+    assert_eq!(material_delivery::deliver(&mut navigated, &short_parts, false, continuity), InsertStatus::PasteSent);
+    assert_eq!(navigated.sent, ["看这张图", "image:/Users/demo/openless/copy/copy1.png"]);
+    assert_eq!(navigated.value, " 谢谢");
+}
+
+#[test]
 fn missing_monitor_uses_path_only_and_unknown_text_recovers_only_following_segments() {
     let mut board = Board::default();
     let cursor = board.cursor.clone();

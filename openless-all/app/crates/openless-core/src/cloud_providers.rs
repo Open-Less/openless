@@ -3130,8 +3130,12 @@ impl DictationEngine for SharedOmniDictationEngine {
             }
             let speech = request_materials.speech_only(&output);
             let materials = crate::dictation_references::PreparedMaterials::new(&speech, references, duration_ms);
-            let polish_failed = sends_materials && !materials.accepts(&output);
-            let output = materials.validated_output(output);
+            let (polish_failed, output) = if sends_materials {
+                let failed = !materials.accepts(&output);
+                (failed, materials.validated_output(output))
+            } else {
+                (false, materials.raw_fallback_text())
+            };
             progress
                 .publish(
                     session_id,

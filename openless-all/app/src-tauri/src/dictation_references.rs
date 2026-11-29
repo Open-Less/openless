@@ -64,10 +64,20 @@ pub(crate) fn bind_target(id: SessionId) {
     targets.push_back(id);
     while targets.len() > 256 { targets.pop_front(); }
 }
+fn copy_root_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
+        return Some(home.join("openless").join("copy"));
+    }
+    crate::persistence::data_dir().ok().map(|dir| dir.join("copy"))
+}
 fn store() -> Option<ReferenceStore> {
     static STORE: OnceLock<Option<ReferenceStore>> = OnceLock::new();
     STORE.get_or_init(|| {
-        let root = crate::persistence::data_dir().ok()?.join("dictation-references");
+        let root = copy_root_dir()?;
         ReferenceStore::for_process(root).map_err(|e| log::warn!("[references] startup: {e}")).ok()
     }).clone()
 }
@@ -383,7 +393,7 @@ mod tests {
         assert_eq!(session.data.lock().collector.references.len(), 1);
         assert!(existing.exists());
         assert!(!authorized(&session));
-        assert!(!session.data.lock().dir.join("reference-2.txt").exists());
+        assert!(!session.data.lock().dir.join("copy2.txt").exists());
         sessions().lock().remove(&id);
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();

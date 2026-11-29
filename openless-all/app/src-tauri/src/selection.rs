@@ -870,10 +870,47 @@ pub(crate) fn capture_capsule_menu_input_target() -> Option<SelectionInsertionTa
     native_input_target_is_current(&target).then_some(target)
 }
 
+pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertionTarget) -> bool {
+    target.cancelled.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Target guard for ordered material dictation delivery after the user may have
+/// switched tabs/pages within the same app (e.g. taking a screenshot in another
+/// browser tab and returning to the original tab). Still fences explicit
+/// cancellation and app/window switches without rejecting recreated webview AX
+/// elements or shifted caret offsets.
+pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    if selection_insertion_target_is_cancelled(target) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return target.windows.is_some_and(|captured| {
+            capture_windows_selection_target()
+                .is_some_and(|current| current.foreground_window == captured.foreground_window)
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return target.macos.as_ref().is_some_and(|captured| {
+            captured.front_app_pid.is_some_and(|pid| {
+                current_front_app_pid() == Some(pid)
+                    && captured
+                        .dictation_window
+                        .is_none_or(|window| macos_front_window_id(pid) == Some(window))
+            })
+        });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = target;
+        true
+    }
+}
+
 pub(crate) fn capsule_menu_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
     native_input_target_is_current(target)
 }
-pub(crate) fn captured_insertion_position(target: &SelectionInsertionTarget) -> Option<(u64, u64)> { *target.dictation_position.lock() }
 
 fn native_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire) { return false; }

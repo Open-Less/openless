@@ -7,7 +7,11 @@ fn backend_slot() -> &'static Mutex<std::sync::Weak<openless_core::OpenLessBacke
 }
 pub(crate) fn bind_backend(backend: &Arc<openless_core::OpenLessBackend>) { *backend_slot().lock().unwrap() = Arc::downgrade(backend); }
 pub fn initialize(data: &Path) {
-    STORE.get_or_init(|| ReferenceStore::for_process(data.join("dictation-references"))
+    let root = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join("openless").join("copy"))
+        .unwrap_or_else(|| data.join("copy"));
+    STORE.get_or_init(|| ReferenceStore::for_process(root)
         .map_err(|e| log::warn!("[references] startup: {e}")).ok());
 }
 struct Session { backend: std::sync::Weak<openless_core::OpenLessBackend>, collecting: AtomicBool, data: Mutex<Data>, feedback: Mutex<(u32, Option<String>)>, notice_clock: Mutex<NoticeTimer> }

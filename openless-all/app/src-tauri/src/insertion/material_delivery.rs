@@ -33,10 +33,21 @@ impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<
 }
 impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<u64>> MaterialTarget for TargetContinuity<I, P, E> {
     fn can_paste_image(&mut self) -> bool { self.epoch.is_some() && (self.activity)() == self.epoch }
-    fn before(&mut self) -> bool { (self.activity)() == self.epoch && (self.identity)() && self.expected.is_some() && (self.position)() == self.expected }
+    fn before(&mut self) -> bool {
+        if (self.activity)() != self.epoch || !(self.identity)() { return false; }
+        match self.expected {
+            Some(expected) => (self.position)() == Some(expected),
+            None => true,
+        }
+    }
     fn after(&mut self, part: &DeliveryPart) -> bool {
         if (self.activity)() != self.epoch || !(self.identity)() { return false; }
-        let Some(before) = self.expected else { return false; };
+        let Some(before) = self.expected else {
+            return match part {
+                DeliveryPart::Text(_) => true,
+                DeliveryPart::Image { .. } => self.epoch.is_some(),
+            };
+        };
         let observed = (self.position)();
         let valid = match part {
             DeliveryPart::Text(text) => before.0.checked_add(text.encode_utf16().count() as u64).is_some_and(|end| observed == Some((end, 0))),

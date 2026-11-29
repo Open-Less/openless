@@ -1218,8 +1218,10 @@ impl DictationEngine for PipelineDictationEngine {
             let materials = crate::dictation_references::PreparedMaterials::new(
                 &transcript.text, progress.dictation_references(session_id), transcript.duration_ms,
             );
-            // Issue #1032: short transcripts skip polish (user-configured threshold).
-            let skips_polish_for_short_text = context.skips_polish_for_short_text(&transcript.text);
+            // Issue #1032: short transcripts skip polish (user-configured threshold),
+            // except when copied text materials were captured for model optimization.
+            let skips_polish_for_short_text =
+                !materials.has_text_materials() && context.skips_polish_for_short_text(&transcript.text);
             // Optional polish may be skipped after fallback; an explicit translation is still required.
             let translation_active = context.polish.translation_active;
             let uses_polisher = !strategy_skips
@@ -1242,7 +1244,7 @@ impl DictationEngine for PipelineDictationEngine {
             let local_asr_used = local_fallback_used
                 || local_won_race
                 || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type);
-            let (polish_output, mut polish_failed, polish_ms) = if uses_polisher {
+            let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher {
                 publish_progress(
                     &session,
                     session_id,
@@ -1301,12 +1303,13 @@ impl DictationEngine for PipelineDictationEngine {
                         .await
                 };
                 let result = match output {
-                    Ok(text) => (text, false),
+                    Ok(text) => (text, false, true),
                     // Offline after local recognition: the raw transcript is the
                     // expected output. A rejected key or quota is still reported.
                     Err(error) if can_fallback_to_raw(policy, &error) => (
-                        crate::ports::PolishOutput::text(materials.marked_text.clone()),
+                        crate::ports::PolishOutput::text(materials.raw_fallback_text()),
                         !(local_asr_used && error.retryable && !translation_active),
+                        false,
                     ),
                     Err(error) => {
                         let polish_ms = Some(polish_started.elapsed().as_millis() as u64);
@@ -1319,7 +1322,7 @@ impl DictationEngine for PipelineDictationEngine {
                             error
                         };
                         let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);
-                        failure.raw_text = Some(materials.display(&materials.marked_text));
+                        failure.raw_text = Some(materials.display(&materials.raw_fallback_text()));
                         failure.duration_ms = Some(transcript.duration_ms);
                         failure.asr_ms = asr_ms;
                         failure.polish_ms = polish_ms;
@@ -1330,18 +1333,21 @@ impl DictationEngine for PipelineDictationEngine {
                 };
                 let polish_ms = Some(polish_started.elapsed().as_millis() as u64);
                 session.polishing.store(false, Ordering::Release);
-                (result.0, result.1, polish_ms)
+                (result.0, result.1, polish_ms, result.2)
             } else {
                 (
-                    crate::ports::PolishOutput::text(materials.marked_text.clone()),
+                    crate::ports::PolishOutput::text(materials.raw_fallback_text()),
                     false,
                     None,
+                    false,
                 )
             };
             let mut polish_output = polish_output;
-            if uses_polisher && !materials.accepts(&polish_output.text) { polish_failed = true; }
-            polish_output.text = materials.validated_output(polish_output.text);
-            polish_output.source_text = polish_output.source_text.map(|text| materials.display(&materials.validated_output(text)));
+            if polish_returned_ok {
+                if !materials.accepts(&polish_output.text) { polish_failed = true; }
+                polish_output.text = materials.validated_output(polish_output.text);
+                polish_output.source_text = polish_output.source_text.map(|text| materials.display(&materials.validated_output(text)));
+            }
             if session.cancelled.load(Ordering::Acquire) {
                 remove_session(&sessions, session_id, &session);
                 return Err(
@@ -3529,8 +3535,8 @@ mod tests {
                     partials.publish(TextStreamChunk { text: "[OPENLESS_MATERIAL_".into(), offset: 0 })?;
                     match outcome {
                         1 => Err(BackendError::new(BackendErrorCode::Provider, "offline").retryable(true)),
-                        2 => Ok(crate::ports::PolishOutput::text("model dropped material")),
-                        _ => Ok(crate::ports::PolishOutput::text(raw.split("\n\n<openless_copied_materials>").next().unwrap().replace("text", "TEXT"))),
+                        2 => Ok(crate::ports::PolishOutput::text(format!("leaked {raw}"))),
+                        _ => Ok(crate::ports::PolishOutput::text("Optimized: fix E0425 at main.rs:9".into())),
                     }
                 })
             }
@@ -3551,8 +3557,12 @@ mod tests {
             let result = fixture.engine.finish(id, progress).await.unwrap();
             assert_eq!(result.raw_text, "raw text");
             let text = crate::dictation_references::enrich(&result.polished_text, &[reference], result.duration_ms);
-            assert!(text.starts_with("raw error E0425\r\n  main.rs:9"), "{text}");
-            assert!(text.ends_with(if outcome == 0 { " TEXT" } else { " text" }), "{text}");
+            if outcome == 0 {
+                assert_eq!(text, "Optimized: fix E0425 at main.rs:9");
+            } else {
+                assert!(text.starts_with("raw error E0425\r\n  main.rs:9"), "{text}");
+                assert!(text.ends_with(" text"), "{text}");
+            }
             assert_eq!(text.matches("E0425").count(), 1);
             assert_eq!(calls.load(Ordering::SeqCst), usize::from(outcome != 3));
             assert!(!fixture.progress.events.lock().unwrap().iter().any(|event| matches!(event, EngineProgress::PolishDelta(delta) if delta.text.contains("OPENLESS_MATERIAL"))));

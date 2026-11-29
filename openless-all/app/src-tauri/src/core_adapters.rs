@@ -5267,10 +5267,15 @@ impl TauriTextInsertionSession {
                 let restore = self.context.insertion.restore_clipboard_after_paste;
                 let shortcut = self.context.insertion.paste_shortcut;
                 return tauri::async_runtime::spawn_blocking(move || {
-                    if !crate::selection::selection_insertion_target_is_current(&target) { return Err(BackendError::new(BackendErrorCode::Cancelled, "original material target changed")); }
+                    if crate::selection::selection_insertion_target_is_cancelled(&target) {
+                        return Err(BackendError::new(BackendErrorCode::Cancelled, "dictation was cancelled before material delivery"));
+                    }
+                    if !crate::selection::material_insertion_target_is_current(&target) {
+                        return Err(BackendError::new(BackendErrorCode::InvalidState, "original material target changed").target_unavailable());
+                    }
                     let continuity = crate::insertion::material_delivery::TargetContinuity::new(
-                        crate::selection::captured_insertion_position(&target),
-                        || crate::selection::capsule_menu_input_target_is_current(&target),
+                        crate::host_document::focused_input_position(),
+                        || crate::selection::material_insertion_target_is_current(&target),
                         crate::host_document::focused_input_position,
                         openless_core::dictation_references::observed_input_epoch,
                     );
