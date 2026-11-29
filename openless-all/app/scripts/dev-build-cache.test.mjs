@@ -100,34 +100,26 @@ try {
         return [line.slice(0, i), line.slice(i + 1)];
       }),
   );
-  for (const official of ['true', 'false']) {
-    const capture = join(sandbox, `npm-${official}`);
-    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', build], {
-      cwd: join(root, 'openless-all/app'),
-      env: {
-        ...process.env,
-        ...buildEnv,
-        ...persisted,
-        PATH: `${bin}:${process.env.PATH}`,
-        OFFICIAL_IDENTITY: official,
-        CAPTURE: capture,
-      },
-      encoding: 'utf8',
-    });
-    assert.equal(result.status, 0, result.stderr);
-    const calls = readFileSync(capture, 'utf8');
-    assert.match(calls, /--locked --timings/);
-    assert.match(calls, /2:false:16:debuginfo/);
-    assert.ok(calls.includes(persisted.RUSTC_WRAPPER));
-    if (official === 'true') {
-      assert.match(calls, /tauri\.trial\.conf\.json/);
-      assert.doesNotMatch(calls, /--features dev-build/);
-    } else {
-      assert.match(calls, /--features dev-build/);
-      assert.match(calls, /tauri\.dev\.conf\.json/);
-    }
-  }
+  const capture = join(sandbox, 'npm-official');
+  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', build], {
+    cwd: join(root, 'openless-all/app'),
+    env: {
+      ...process.env,
+      ...buildEnv,
+      ...persisted,
+      PATH: `${bin}:${process.env.PATH}`,
+      CAPTURE: capture,
+    },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const calls = readFileSync(capture, 'utf8');
+  assert.match(calls, /--locked --timings/);
+  assert.match(calls, /2:false:16:debuginfo/);
+  assert.ok(calls.includes(persisted.RUSTC_WRAPPER));
+  assert.match(calls, /tauri\.trial\.conf\.json/);
+  assert.doesNotMatch(calls, /--features dev-build|tauri\.dev\.conf\.json/);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
-console.log('Dev cache workflow, profile propagation and both trial identities passed');
+console.log('Dev cache workflow, profile propagation and official OpenLess identity passed');

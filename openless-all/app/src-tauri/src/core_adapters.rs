@@ -130,7 +130,7 @@ pub(crate) fn backend_dependencies(
     #[cfg(target_os = "macos")]
     {
         // File-only, idempotent retirement. Do this before Core migrates old roots.
-        if let Some(store) = model_store.as_ref().filter(|_| !crate::build_identity::DEV) {
+        if let Some(store) = model_store.as_ref() {
             let mut roots = vec![store.models_root_dir()];
             if let Ok(root) = crate::persistence::default_models_root() {
                 roots.push(root);

@@ -1,7 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { HotkeySettingsProvider } from '../data/preferences';
 import { useReducedMotion } from '../lib/motion';
-import { IS_DEV_BUILD } from '../lib/appVersion';
 import { isTauriHost, type OS } from '../runtime/environment';
 import { CoreStartupScreen } from './CoreStartupScreen';
 import { MainWindowFirstFrame } from './MainWindowFirstFrame';
@@ -74,7 +73,7 @@ export function MainWindow({ os, previewOnboarding }: { os: OS; previewOnboardin
           </div>
         )}
       </Suspense>
-      {gate === 'ready' && !IS_DEV_BUILD && caps?.supportsAutoUpdate === true && (
+      {gate === 'ready' && caps?.supportsAutoUpdate === true && (
         <Suspense fallback={null}>
           <AutoUpdateGate />
         </Suspense>

@@ -2,23 +2,6 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：3ee1f598（2026-11-30）
-
-- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Dev.1-3ee1f598-macOS-arm64.dmg`，38,640,731 字节。
-- 构建提交 `3ee1f59881c26986cb9dfe85d3e19419f7fdd293`，分支 `beta`（由 `appergb/unified-dev` fast-forward 合并）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46286349089)
-- SHA256 `d8f7d10ddc9f9f3225bd5764d44935522a7e5523043b4c41c3a5b855416ecec7`。`hdiutil verify` 校验通过，下载文件与交付文件逐字节一致，专用临时下载目录已清理。安装和应用内验收未执行。
-
-相对上一份 `883836da` 开发包：
-
-- **剪贴板读取与素材插入修复**：
-  - 同应用切换标签页（如在浏览器录音期间切到另一标签页截图再切回）改用同应用/同窗口与实时光标连续性护栏，不再误报“已取消”；仅在真实取消时返回 `Cancelled`，窗口切换时提示输入位置已变化。
-  - 图片原生粘贴成功时不再附带冗长文件路径文本；无法直接贴图时改为输出极短 `file://` 链接，指向用户根目录下的 `~/openless/copy/copy1.<ext>`、`copy2.<ext>`……，在下次重启 App 或默认 7 天后重新打开时自动清空自有文件并重置编号。
-  - 复制的文字改以上下文模式交给模型理解其用途并直接润色整合，不再在模型输出之外重复拼接生肉原文；口述较短但包含复制文字时不再跳过润色。
-- **桌面界面、排版与交互收口**：
-  - 统一 40 处空状态与错误态（引入 MIT `kubai-icons/duotone` 并对齐官方 zinc/blue 配色），重构 GitHub OAuth 登录与已登录弹窗，修复二级设置菜单与风格市场卡片悬停高亮，补齐全局中英文排版 CSS 规则与统一悬停意图计时。
-  - 合并分支上已有的 Android 原生主界面/输入法与实验性目录整理；对齐 5 项前端契约测试、`dictation_target_capture` 1.6 提示词断言及 iOS 隔离 Core 补丁。
-- 验证：macOS CI [46284873590](https://github.com/Open-Less/openless/actions/runs/46284873590) 全绿（含 Rust 1.99 MSRV、Native capsule、前端构建与契约测试、全部后端与素材交付回归）；前序提交 `f6760572` 的全平台 CI [46282739682](https://github.com/Open-Less/openless/actions/runs/46282739682) 中 Harmony、Android、Windows（Stable + MSRV）均已通过。
-
 ## Windows Iced 框架 Demo（2026-11-29，独立实验）
 
 - 独立分支 `experiment/iced-windows-probe`，目录 `experiments/iced-windows`。这是首份 Windows Iced mock 迁移实验，与下方 macOS Tauri 开发包分别记录。

@@ -31,12 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       dev_build:
-        description: Isolated Apple Silicon Dev artifact only (no publishing or updater)
-        type: boolean
-        required: false
-        default: false
-      official_identity:
-        description: With dev_build, package under the official OpenLess name, identifier and data (replaces the installed app)
+        description: Apple Silicon OpenLess.app development DMG only (official OpenLess identity, no publishing)
         type: boolean
         required: false
         default: false
@@ -123,15 +118,9 @@ jobs:
           node openless-all/app/scripts/ci-cache-sharing.test.mjs
       - name: Compile and package Dev
         working-directory: openless-all/app
-        env:
-          OFFICIAL_IDENTITY: ${{ inputs.official_identity }}
         run: |
           npm ci
-          if [ "$OFFICIAL_IDENTITY" = "true" ]; then
-            npm run tauri -- build --ci --bundles dmg --config src-tauri/tauri.trial.conf.json -- --locked --timings
-          else
-            npm run tauri -- build --ci --features dev-build --bundles dmg --config src-tauri/tauri.dev.conf.json -- --locked --timings
-          fi
+          npm run tauri -- build --ci --bundles dmg --config src-tauri/tauri.trial.conf.json -- --locked --timings
       - name: Upload Dev Cargo timings
         if: always()
         uses: actions/upload-artifact@v4
@@ -143,7 +132,7 @@ jobs:
       - name: Upload Dev package
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.official_identity && 'openless-trial-macos-aarch64' || 'openless-dev-macos-aarch64' }}
+          name: openless-trial-macos-aarch64
           path: openless-all/app/src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14

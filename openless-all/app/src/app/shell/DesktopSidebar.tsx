@@ -1,7 +1,7 @@
 import type { ComponentPropsWithoutRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
-import { IS_BETA_BUILD, IS_DEV_BUILD } from '../../lib/appVersion';
+import { IS_BETA_BUILD } from '../../lib/appVersion';
 import type { OS } from '../../runtime/environment';
 import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 import { NAV_TREE, isTabAvailable, subItemLabelKey, type AppTab } from './navigation';
@@ -75,9 +75,7 @@ export function DesktopSidebar({
         aria-label={t('shell.homeLabel')}
       >
         <strong>OpenLess</strong>
-        {(IS_BETA_BUILD || IS_DEV_BUILD) && (
-          <span className="ol-version-badge">{IS_DEV_BUILD ? 'DEV' : t('shell.betaTag')}</span>
-        )}
+        {IS_BETA_BUILD && <span className="ol-version-badge">{t('shell.betaTag')}</span>}
       </button>
 
       <TooltipGroup as="nav" className="ol-sidebar-nav" placement="right">
