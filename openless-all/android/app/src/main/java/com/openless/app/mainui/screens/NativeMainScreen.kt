@@ -359,8 +359,8 @@ class NativeMainScreen(
         if(row.enabled){actions+=NativeChannelAction.PREFER;labels+=t("设为首选渠道", "Use as preferred channel")}
         actions+=NativeChannelAction.TOGGLE_ENABLED;labels+=if(row.enabled)t("停用渠道", "Disable channel") else t("启用渠道", "Enable channel")
         actions+=NativeChannelAction.RENAME;labels+=t("修改名称", "Rename")
-        if(kind=="llm" || row.provider in setOf("whisper","bailian")) {
-            actions+=NativeChannelAction.SET_API_KEY;labels+=t("配置 API Key", "Set API key")
+        if(runCatching{NativeScreenData.credentialFields(kind,row)}.getOrDefault(emptyList()).isNotEmpty()) {
+            actions+=NativeChannelAction.SET_API_KEY;labels+=t("配置凭据", "Configure credentials")
         }
         actions+=NativeChannelAction.DELETE;labels+=t("删除渠道及其凭据", "Delete channel and credentials")
         val choose=AlertDialog.Builder(activity).setTitle(row.name).setItems(labels.toTypedArray()){_,index ->
@@ -376,15 +376,34 @@ class NativeMainScreen(
         showDialog(choose)
     }
     private fun setChannelApiKey(kind:String,row:NativeChannel) {
+        val fields=runCatching{NativeScreenData.credentialFields(kind,row)}.getOrElse{emptyList()}
+        if(fields.isEmpty()) { showDialog(AlertDialog.Builder(activity).setMessage(t("此渠道需要 OAuth、系统登录或 endpoint/model 配置，不能用 API Key 编辑。","This provider requires OAuth, system login, or endpoint/model configuration; API key editing is unavailable.")).setPositiveButton(t("关闭","Close"),null).create()); return }
         val body=MainUiViews.column(activity,20)
-        body.addView(MainUiViews.text(activity,t("仅保存到加密凭据保险库；不会回显旧密钥。","Saved only to the encrypted credential vault; the old key is never shown."),14f,theme.secondaryText))
-        val key=EditText(activity).apply{inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;hint=t("API Key","API key")};body.addView(key)
+        body.addView(MainUiViews.text(activity,t("逐字段保存到加密凭据保险库；不会回显旧密钥。若中途失败，已成功字段会保留并明确提示。","Fields are saved one by one to the encrypted vault; old secrets are never shown. If a later field fails, earlier successful fields remain and the dialog reports partial completion."),14f,theme.secondaryText))
+        val inputs=fields.map { field ->
+            val input=EditText(activity).apply{inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;hint=field.label;contentDescription=field.label}
+            body.addView(input);field to input
+        }
         val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)
-        val dialog=AlertDialog.Builder(activity).setTitle(t("配置渠道凭据","Configure channel credential")).setView(body).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("保存","Save"),null).create()
+        val dialog=AlertDialog.Builder(activity).setTitle(t("配置渠道凭据","Configure channel credentials")).setView(body).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("逐字段保存","Save fields"),null).create()
         showDialog(dialog)
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-            val request=runCatching{NativeScreenData.channelCommand(kind,row,NativeChannelAction.SET_API_KEY,key.text.toString())}.getOrElse{key.error=t("请输入 API Key","Enter an API key");return@setOnClickListener}
-            mutate(dialog,status,request.command,request.args){value->value is JSONObject}
+            val values=inputs.map{it.first to it.second.text.toString().trim()}
+            val empty=values.firstOrNull{it.second.isEmpty()}
+            if(empty!=null){inputs.first{it.first==empty.first}.second.error=t("请输入此字段","Enter this field");return@setOnClickListener}
+            val commands=values.map{NativeScreenData.credentialCommand(kind,row,it.first,it.second)}
+            if(commands.any{it.command !in capabilities.commands}){status.text=t("凭据写入命令尚未迁移，未发送任何字段。","Credential write is not supported by this host; no field was sent.");return@setOnClickListener}
+            mutationBusy=true;dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled=false;dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled=false
+            fun submit(index:Int) {
+                if(index==commands.size){mutationBusy=false;dialog.dismiss();render();return}
+                gateway.invoke(scope,commands[index].command,commands[index].args,{value->value is JSONObject}) { result ->
+                    if(disposed)return@invoke
+                    result.fold(onSuccess={submit(index+1)},onFailure={
+                        mutationBusy=false;dialog.setCancelable(true);dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled=true;status.text=t("第 ${index+1} 个字段保存失败；之前成功的字段已保留，请修正后重试剩余字段。","Field ${index+1} failed; earlier successful fields remain. Correct it and retry the remaining fields.")
+                    })
+                }
+            }
+            submit(0)
         }
     }
     private fun renameChannel(kind:String,row:NativeChannel) {

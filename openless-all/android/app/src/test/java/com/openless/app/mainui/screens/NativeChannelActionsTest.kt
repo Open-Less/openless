@@ -18,6 +18,20 @@ class NativeChannelActionsTest {
         val volc=row.copy(provider="volcengine")
         assertTrue(runCatching{NativeScreenData.channelCommand("asr",volc,NativeChannelAction.SET_API_KEY,"secret")}.isFailure)
     }
+    @Test fun providerSpecificCredentialFieldsUseCoreAccountNames(){
+        assertEquals(listOf("volcengine.app_key","volcengine.access_key"),NativeScreenData.credentialFields("asr",row.copy(provider="volcengine")).map{it.account})
+        assertEquals(listOf("xfyun.app_id","xfyun.api_key"),NativeScreenData.credentialFields("asr",row.copy(provider="iflytek")).map{it.account})
+        assertEquals(listOf("tencent_cloud.app_id","tencent_cloud.secret_id","tencent_cloud.secret_key"),NativeScreenData.credentialFields("asr",row.copy(provider="tencent-cloud")).map{it.account})
+        val fields=NativeScreenData.credentialFields("asr",row.copy(provider="iflytek"))
+        val command=NativeScreenData.credentialCommand("asr",row.copy(provider="iflytek"),fields[1]," secret ")
+        assertEquals("xfyun.api_key",command.args.getString("account"));assertEquals(row.id,command.args.getString("provider"));assertEquals("secret",command.args.getString("value"))
+    }
+    @Test fun oauthSiwcAndEndpointOnlyProvidersCannotUseApiKeyEditor(){
+        assertTrue(runCatching{NativeScreenData.credentialFields("llm",row.copy(provider="codex_oauth"))}.isFailure)
+        assertTrue(runCatching{NativeScreenData.credentialFields("llm",row.copy(provider="chatgpt_siwc"))}.isFailure)
+        assertTrue(NativeScreenData.credentialFields("llm",row.copy(provider="lmstudio")).isEmpty())
+        assertTrue(runCatching{NativeScreenData.credentialCommand("asr",row.copy(provider="volcengine"),NativeCredentialField("asr.api_key","API Key"),"x")}.isFailure)
+    }
     @Test fun preferPassesOnlyTheChosenIdentityAndLetsCoreRetainAllOthers(){
         val request=NativeScreenData.channelCommand("llm",row,NativeChannelAction.PREFER)
         assertEquals("reorder_channels",request.command)

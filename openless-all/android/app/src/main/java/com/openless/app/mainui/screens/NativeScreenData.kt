@@ -18,6 +18,7 @@ data class NativeSettings(val theme: String, val retentionDays: Int, val debugAu
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
 data class NativeCredentialsStatus(val activeAsrProvider:String,val activeLlmProvider:String,val pipelineMode:String,val asrConfigured:Boolean,val llmConfigured:Boolean,val omniConfigured:Boolean)
 data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?)
+data class NativeCredentialField(val account:String,val label:String)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
 
 object NativeScreenData {
@@ -77,6 +78,20 @@ object NativeScreenData {
         require(kind in setOf("asr","llm"));val provider=providerType.trim();require(provider.isNotEmpty());check(provider!="chatgpt_siwc")
         return NativeChannelCommand("create_channel",JSONObject().put("kind",kind).put("providerType",provider).put("name",name.trim()).also{require(name.trim().isNotEmpty())})
     }
+    fun credentialFields(kind:String,channel:NativeChannel):List<NativeCredentialField> {
+        require(kind in setOf("asr","llm"));check(channel.provider!="chatgpt_siwc" && channel.provider!="codex_oauth")
+        return if(kind=="asr") when(channel.provider){
+            "volcengine"->listOf(NativeCredentialField("volcengine.app_key","App Key"),NativeCredentialField("volcengine.access_key","Access Key"))
+            "iflytek"->listOf(NativeCredentialField("xfyun.app_id","App ID"),NativeCredentialField("xfyun.api_key","API Key"))
+            "tencent-cloud"->listOf(NativeCredentialField("tencent_cloud.app_id","App ID"),NativeCredentialField("tencent_cloud.secret_id","Secret ID"),NativeCredentialField("tencent_cloud.secret_key","Secret Key"))
+            "whisper","bailian"->listOf(NativeCredentialField("asr.api_key","API Key"))
+            else->emptyList()
+        } else if(channel.provider=="lmstudio") emptyList() else listOf(NativeCredentialField("ark.api_key","API Key"))
+    }
+    fun credentialCommand(kind:String,channel:NativeChannel,field:NativeCredentialField,value:String):NativeChannelCommand {
+        val allowed=credentialFields(kind,channel);check(allowed.any{it.account==field.account});val secret=value.trim();require(secret.isNotEmpty())
+        return NativeChannelCommand("set_credential",JSONObject().put("account",field.account).put("provider",channel.id).put("value",secret))
+    }
     fun channelCommand(kind:String,channel:NativeChannel,action:NativeChannelAction,name:String?=null):NativeChannelCommand {
         require(kind in setOf("asr","llm")){"Unsupported channel kind"}
         require(channel.id.isNotBlank()){ "Missing channel identity" }
@@ -93,9 +108,8 @@ object NativeScreenData {
             NativeChannelAction.RENAME->{val value=name?.trim().orEmpty();require(value.isNotEmpty());NativeChannelCommand("rename_channel",args.put("name",value))}
             NativeChannelAction.DELETE->NativeChannelCommand("delete_channel",args)
             NativeChannelAction.SET_API_KEY->{
-                check(kind=="llm" || channel.provider in setOf("whisper","bailian"))
-                val account=if(kind=="asr")"asr.api_key" else "ark.api_key"
-                NativeChannelCommand("set_credential",JSONObject().put("account",account).put("provider",channel.id).put("value",name?.trim().orEmpty()).also{require(name?.trim().orEmpty().isNotEmpty())})
+                val field=credentialFields(kind,channel).singleOrNull() ?: error("Provider requires multiple or non-API-key credentials")
+                credentialCommand(kind,channel,field,name?.trim().orEmpty())
             }
         }
     }
