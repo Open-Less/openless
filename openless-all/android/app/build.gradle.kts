@@ -17,6 +17,21 @@ val stageSharedKotlin by tasks.registering(Sync::class) {
     }
     into(stagedKotlin)
 }
+val verifyNativeSourceIsolation by tasks.registering {
+    dependsOn(stageSharedKotlin)
+    doLast {
+        val forbidden = listOf("android.webkit", "nativeEnsureMainWebviewWindow", "WryActivity")
+        val violations = fileTree(stagedKotlin).matching { include("*.kt") }.files.flatMap { file ->
+            val text = file.readText()
+            forbidden.filter(text::contains).map { token -> "${file.name}:$token" }
+        }
+        check(violations.isEmpty()) { "Standalone source contains legacy WebView symbols: ${violations.joinToString()}" }
+    }
+}
+
+tasks.matching { it.name.startsWith("compile") && it.name.contains("Kotlin") }.configureEach {
+    dependsOn(verifyNativeSourceIsolation)
+}
 
 // Both targets are explicit: a missing native payload may permit compilation of
 // UI/host tests, never an apparently successful installable application package.
