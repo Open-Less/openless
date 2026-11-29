@@ -66,6 +66,10 @@
   :where(*) {
     corner-shape: superellipse(1.25);
   }
+  :where(.record-btn, .record-btn-ring, .level-wrap, .level-bar, .status-bar, .dots i, .insert-track),
+  .insert-track::after {
+    corner-shape: round;
+  }
 }
 
 :where(h1, h2, h3) {

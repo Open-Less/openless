@@ -14,7 +14,7 @@
   white-space: normal;
 }
 
-:where(td, time, output, .ol-text-numeric) {
+:where(td, time, output, [data-numeric], .ol-text-numeric, .ol-shortcuts-count) {
   font-variant-numeric: tabular-nums;
 }
 
@@ -34,7 +34,11 @@
   text-spacing-trim: trim-start;
 }
 
-:where([lang]:not(:lang(zh)), pre, code, kbd, samp, input, select, textarea, [contenteditable], .ol-text-mono) {
+:where([lang]:not(:lang(zh)), pre, code, kbd, samp, input, select, textarea, [contenteditable],
+  .ol-text-mono, [style*='font-family: var(--ol-font-mono)'], [style*='font-family: monospace'],
+  .ol-word-card-text, .ol-percent-loader-label, .ol-polish-strategy-field,
+  .ol-usage-model-name, .ol-usage-time, .ol-usage-report-target, .ol-usage-service-target, .ol-usage-provider-tag,
+  .ol-history-detail-time, .ol-history-pipeline-duration, .ol-history-pipeline-snippet) {
   text-autospace: no-autospace;
   text-spacing-trim: initial;
 }
