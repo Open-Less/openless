@@ -342,6 +342,10 @@ impl App {
                     "ask_ready"
                 };
                 self.record(event, &raw.to_string());
+                if Some(id) == self.popups.ask {
+                    return window::gain_focus(id)
+                        .chain(iced::widget::operation::focus("ask-question"));
+                }
             }
             Message::WindowReady(_, Err(error)) => self.record("error", &error),
         }

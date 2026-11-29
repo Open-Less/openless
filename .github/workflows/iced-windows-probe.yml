@@ -49,15 +49,23 @@ jobs:
           cargo test --release --locked 2>&1 | Tee-Object "$env:PROBE_SCRATCH/reports/tests.log"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build standalone Windows executable
+        id: build
         run: |
           cargo build --release --locked 2>&1 | Tee-Object "$env:PROBE_SCRATCH/reports/build.log"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item "$env:CARGO_TARGET_DIR/release/openless-iced-probe.exe" "$env:PROBE_SCRATCH/package/"
-          Copy-Item README.md, TEST-MATRIX.md, run.ps1 "$env:PROBE_SCRATCH/package/"
+          Copy-Item README.md, TEST-MATRIX.md, run.ps1, install.ps1, uninstall.ps1, install.cmd, uninstall.cmd "$env:PROBE_SCRATCH/package/"
           Copy-Item Cargo.lock "$env:PROBE_SCRATCH/reports/"
+          Copy-Item "$env:PROBE_SCRATCH/reports/source-sha.txt" "$env:PROBE_SCRATCH/package/"
           $hash = Get-FileHash "$env:PROBE_SCRATCH/package/openless-iced-probe.exe" -Algorithm SHA256
           $hash.Hash | Set-Content "$env:PROBE_SCRATCH/reports/exe-sha256.txt"
+          Copy-Item "$env:PROBE_SCRATCH/reports/exe-sha256.txt" "$env:PROBE_SCRATCH/package/"
+      - name: Test install, shortcuts, uninstall and user file preservation
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          ./scripts/installation-smoke.ps1 -PackageDir "$env:PROBE_SCRATCH/package" -InstallDir "$env:PROBE_SCRATCH/installed" -ReportDir "$env:PROBE_SCRATCH/reports"
       - name: Test real windows, focus, hotkeys and text consumption
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: |
           ./scripts/smoke.ps1 -Exe "$env:PROBE_SCRATCH/package/openless-iced-probe.exe" -ReportDir "$env:PROBE_SCRATCH/reports"
       - uses: actions/upload-artifact@v4
