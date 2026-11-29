@@ -14,6 +14,8 @@ import com.openless.app.mainui.capture.MainRecordingPort
 import com.openless.app.mainui.capture.MainRecordingCard
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeUiGateway
+import com.openless.app.mainui.core.NativeRuntime
+import com.openless.app.OpenLessOverlayService
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -441,6 +443,18 @@ class NativeMainScreen(
             }
         }
     }
+    private fun overlayActions() {
+        val allowed=NativeRuntime.canRunOverlay()
+        val labels=arrayOf(t("显示悬浮球","Show overlay"),t("隐藏悬浮球","Hide overlay"))
+        showDialog(AlertDialog.Builder(activity).setTitle(t("悬浮窗控制","Overlay controls"))
+            .setMessage(if(allowed)t("命令将交给现有悬浮窗服务；不会自动请求权限。","Commands are sent to the existing overlay service; permissions are never requested automatically.") else t("宿主能力或分发状态尚未允许运行；不会发送命令。","Host capability or distribution readiness is not enabled; no command will be sent."))
+            .setItems(labels){_,which->
+                if(!allowed)return@setItems
+                val action=if(which==0)OpenLessOverlayService.ACTION_SHOW else OpenLessOverlayService.ACTION_HIDE
+                runCatching{activity.startService(Intent(activity,OpenLessOverlayService::class.java).setAction(action))}
+                    .onFailure{showDialog(AlertDialog.Builder(activity).setMessage(t("悬浮窗命令未被接受。","Overlay command was not accepted.")).setPositiveButton(t("关闭","Close"),null).create())}
+            }.setNegativeButton(t("取消","Cancel"),null).create())
+    }
     private fun settings() {
         line(t("读取真实设置，不改变权限或后台服务。", "Reads actual settings without changing permissions or background services."))
         load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot) { snapshot ->
@@ -484,6 +498,8 @@ class NativeMainScreen(
         card(t("无障碍服务", "Accessibility service"), t("用于严格绑定外部编辑器目标；不会自动启用。", "Used for strict external-editor targeting; never enabled automatically.")) {
             runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
+        val overlayState=listOf(if(NativeRuntime.canRunOverlay())t("宿主已允许","Host allowed") else t("宿主未允许","Host not allowed"),if(overlayGranted)t("权限已允许","Permission allowed") else t("权限未允许","Permission not allowed"),if(OpenLessOverlayService.instance!=null)t("服务运行中","Service running") else t("服务未运行","Service stopped")).joinToString(" · ")
+        card(t("悬浮窗运行状态", "Overlay runtime status"), overlayState){overlayActions()}
         line(if (capabilities.overlay) t("宿主报告悬浮窗能力；本页尚未接入控制。", "Host reports overlay support; this page has no overlay controls yet.")
             else t("当前原生宿主尚未实现悬浮窗端口，原有源码保留。", "The native host overlay port is not implemented; existing source is retained."))
     }
