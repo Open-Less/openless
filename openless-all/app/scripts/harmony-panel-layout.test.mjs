@@ -102,10 +102,10 @@ function makePanel(screen) {
   };
 }
 
-async function host(saved = {}) {
+async function host(saved = {}, deviceType = 'tablet', viewport = {}, initialContext = {}) {
   const state = new Map();
   const values = new Map(Object.entries(saved));
-  const screen = { width: 1600, height: 2560, densityPixels: 2.25 };
+  const screen = { width: 1600, height: 2560, densityPixels: 2.25, ...viewport };
   const panel = makePanel(screen);
   const exports = {};
   vm.runInNewContext(compiled, {

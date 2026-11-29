@@ -72,6 +72,7 @@ struct InputMethodPanel {
   @LocalStorageLink('toolbarActions') toolbarActions: string[] = ['layout', 'emoji', 'voice', 'settings'];
   @LocalStorageLink('keyFontSize') keyFontSize: number = 22;
   @LocalStorageLink('keyboardPanelHeight') keyboardPanelHeight: number = 300;
+  @LocalStorageLink('keyboardPanelDefaultHeight') keyboardPanelDefaultHeight: number = 300;
   @LocalStorageLink('keyboardPanelActualHeight') keyboardPanelActualHeight: number = 300;
   @LocalStorageLink('swipeSymbols') swipeSymbols: boolean = true;
   @LocalStorageLink('keySound') keySound: boolean = false;
@@ -728,9 +729,9 @@ struct InputMethodPanel {
           Button('−20').height(40).layoutWeight(1).fontColor(INK).backgroundColor(KEY)
             .focusable(false).pressMotion().enabled(this.keyboardPanelHeight > 220 && this.keyboardLayout !== 'floating' && this.keyboardLayout !== 'voice')
             .onClick(() => { panelLayout.resizePanel(-20); })
-          Button('恢复 300').height(40).layoutWeight(1).fontColor(INK).backgroundColor(KEY)
+          Button('恢复 ' + this.keyboardPanelDefaultHeight.toString()).height(40).layoutWeight(1).fontColor(INK).backgroundColor(KEY)
             .focusable(false).pressMotion().enabled(this.keyboardLayout !== 'floating' && this.keyboardLayout !== 'voice')
-            .onClick(() => { panelLayout.resizePanel(300 - this.keyboardPanelHeight); })
+            .onClick(() => { panelLayout.resizePanel(this.keyboardPanelDefaultHeight - this.keyboardPanelHeight); })
           Button('+20').height(40).layoutWeight(1).fontColor(INK).backgroundColor(KEY)
             .focusable(false).pressMotion().enabled(this.keyboardPanelHeight < 420 && this.keyboardLayout !== 'floating' && this.keyboardLayout !== 'voice')
             .onClick(() => { panelLayout.resizePanel(20); })

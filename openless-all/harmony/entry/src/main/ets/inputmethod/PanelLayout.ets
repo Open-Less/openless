@@ -1,5 +1,6 @@
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import { imeStorage } from './InputSession';
 
@@ -10,6 +11,17 @@ export function resolveTypingLayout(requested: string, widthVp: number, heightVp
   if (requested === 'standard' && Number.isFinite(widthVp) && Number.isFinite(heightVp) &&
     widthVp > heightVp && heightVp >= 600 && widthVp >= 900) return 'split';
   return requested;
+}
+
+// Device class sets the initial height without shrinking a tablet's typing
+// rows beneath the full header. Unknown classes use a conservative viewport
+// fallback; saved user heights always take priority over this default.
+export function defaultPanelHeight(deviceType: string, widthVp: number, heightVp: number): number {
+  if (deviceType === 'tablet') return 360;
+  if (deviceType === 'phone') return 300;
+  if (Number.isFinite(widthVp) && Number.isFinite(heightVp) &&
+    Math.min(widthVp, heightVp) >= 600 && Math.max(widthVp, heightVp) >= 900) return 360;
+  return 300;
 }
 
 // These are IME panel modes, not application overlay windows.
@@ -37,13 +49,16 @@ class PanelLayout {
     this.geometry = '';
     this.flag = inputMethodEngine.PanelFlag.FLG_FIXED;
     this.settings = undefined;
+    let fallbackHeight = this.resolveDefaultHeight(Number.NaN, Number.NaN);
     try {
+      const screen = display.getDefaultDisplaySync();
+      fallbackHeight = this.resolveDefaultHeight(screen.width / screen.densityPixels, screen.height / screen.densityPixels);
       // Read into locals: preference IO can finish after a newer panel attaches.
       // An old attach must not publish its settings or apply to that new owner.
       const settings = await preferences.getPreferences(context, { name: 'ime_panel_layout' });
       const saved = await settings.get('mode', 'standard');
       const scale = this.clamp(Number(await settings.get('scale', 1)), 0.8, 1.2);
-      const panelHeight = this.clamp(Number(await settings.get('height', 300)), 220, 420);
+      const panelHeight = this.clamp(Number(await settings.get('height', fallbackHeight)), 220, 420);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
       if (this.panel !== panel) return;
@@ -56,6 +71,7 @@ class PanelLayout {
       this.y = y;
     } catch (_) {
       if (this.panel !== panel) return;
+      this.panelHeight = fallbackHeight;
       console.warn('[OpenLess IME] layout preferences unavailable');
     }
     try { await this.apply(); }
@@ -66,6 +82,13 @@ class PanelLayout {
   }
 
   detach(): void { this.panel = undefined; }
+
+  private resolveDefaultHeight(widthVp: number, heightVp: number): number {
+    let deviceType = '';
+    // Only the non-identifying device class is read; failures use dimensions.
+    try { deviceType = deviceInfo.deviceType; } catch (_) {}
+    return defaultPanelHeight(deviceType, widthVp, heightVp);
+  }
 
   private clamp(value: number, min: number, max: number): number {
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min;
@@ -98,6 +121,7 @@ class PanelLayout {
         Math.round(this.y * (screen.height - capHeight)));
       if (this.panel !== panel) return;
       imeStorage.setOrCreate('keyboardLayout', 'voice');
+      imeStorage.setOrCreate('keyboardPanelDefaultHeight', this.resolveDefaultHeight(screen.width / density, screen.height / density));
       imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
       imeStorage.setOrCreate('keyboardPanelActualHeight', this.height / density);
       return;
@@ -154,6 +178,7 @@ class PanelLayout {
     imeStorage.setOrCreate('keyWidth', keyWidth);
     imeStorage.setOrCreate('keyboardWidth', keyboardWidth);
     imeStorage.setOrCreate('showNumberRow', showNumberRow);
+    imeStorage.setOrCreate('keyboardPanelDefaultHeight', this.resolveDefaultHeight(screen.width / density, screen.height / density));
     imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
     imeStorage.setOrCreate('keyboardPanelActualHeight', this.height / density);
     console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + this.width + ' height=' + this.height);
