@@ -40,6 +40,8 @@ internal class StrokeInputRepository(context: Context) {
     private var session = ""
     private var sessionGeneration = -1L
     private val loading = Any()
+    private val wildcardLoading = Any()
+    private var strokeEntries: List<Pair<String, String>>? = null
     private val queryEpoch = AtomicInteger(0)
 
     /** Warm the Rime session so the first stroke key does not pay session creation. */
@@ -101,16 +103,46 @@ internal class StrokeInputRepository(context: Context) {
         }
     }
 
-    private fun queryRime(pattern: String): List<String> = RimeTaskQueue.run {
-        // Serialized with maintenance for the same reason as session creation:
-        // a redeploy landing mid-query would close the session under us.
-        ensureSession()
-        val merged = LinkedHashSet<String>()
-        for (code in expandStrokePattern(pattern)) {
-            if (merged.size >= MAX_CANDIDATES) break
-            merged += queryCode(code)
+    private fun queryRime(pattern: String): List<String> {
+        // Wildcards are host-side by design. Read the same generated Rime table
+        // that is packaged into assets and filter its entries directly; trying
+        // to enumerate 5^n native sessions cannot preserve wildcard semantics
+        // once a user types more than four wildcards.
+        if ('*' in pattern) return wildcardCandidates(pattern)
+        return RimeTaskQueue.run {
+            // Serialized with maintenance for the same reason as session
+            // creation: a redeploy landing mid-query would close the session.
+            ensureSession()
+            queryCode(pattern)
         }
-        merged.toList()
+    }
+
+    private fun wildcardCandidates(pattern: String): List<String> = synchronized(wildcardLoading) {
+        if (strokeEntries == null) {
+            strokeEntries = runCatching {
+                appContext.assets.open("rime/stroke.dict.yaml").bufferedReader().useLines { lines ->
+                    lines.mapNotNull { line ->
+                        val fields = line.split('	', limit = 2)
+                        val code = fields.getOrNull(1)
+                        if (fields.size == 2 && fields[0].isNotEmpty() &&
+                            !fields[0].startsWith("#") && code != null &&
+                            code.isNotEmpty() && code.all { it in STROKE_KEYS }) {
+                            fields[0] to code
+                        } else null
+                    }.toList()
+                }
+            }.getOrDefault(emptyList())
+        }
+        val entries = strokeEntries.orEmpty()
+        if (entries.isEmpty()) {
+            return@synchronized RimeTaskQueue.run {
+                ensureSession()
+                val merged = LinkedHashSet<String>()
+                for (code in expandStrokePattern(pattern)) merged += queryCode(code)
+                merged.take(MAX_CANDIDATES)
+            }
+        }
+        filterStrokeEntries(pattern, entries, MAX_CANDIDATES)
     }
 
     /** Types one concrete code into the stroke session and reads its candidates. */
@@ -149,6 +181,22 @@ internal class StrokeInputRepository(context: Context) {
     private companion object {
         const val MAX_CANDIDATES = 36
     }
+}
+
+/** Exact wildcard filtering over the generated Rime stroke table. */
+internal fun filterStrokeEntries(
+    pattern: String,
+    entries: List<Pair<String, String>>,
+    limit: Int,
+): List<String> {
+    val merged = LinkedHashSet<String>()
+    for ((character, code) in entries) {
+        if (strokeCodeMatches(pattern, code)) {
+            merged += character
+            if (merged.size >= limit) break
+        }
+    }
+    return merged.toList()
 }
 
 /** The five stroke keys, in Rime's table order. */

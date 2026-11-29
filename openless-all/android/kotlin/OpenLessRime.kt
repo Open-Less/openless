@@ -22,10 +22,18 @@ internal object OpenLessRime {
         require(files.isNotEmpty())
         val assetMarker = "openless-mobile-assets-v2"
         val upgradeAssets = assetMarker in files && !File(shared, assetMarker).exists()
+        if (upgradeAssets) {
+            // The shared directory is generated data, not user state. Rebuild it
+            // as one unit so an older installation cannot retain stale pinyin
+            // schemas or Ice dictionaries that have the same names as the new
+            // assets. The user profile remains in the separate rime-user dir.
+            check(shared.deleteRecursively()) { "Failed to reset stale Rime assets" }
+            check(shared.mkdirs() || shared.isDirectory) { "Failed to recreate Rime assets" }
+        }
         for (name in files.sortedBy { it == assetMarker }) {
             require(!name.contains('/') && !name.contains(".."))
             val target = File(shared, name)
-            if (!target.exists() || (upgradeAssets && name in setOf("stroke.schema.yaml", "melt_eng.dict.yaml", "default.custom.yaml"))) {
+            if (!target.exists()) {
                 val temporary = File(shared, "$name.tmp")
                 context.assets.open("rime/$name").use { input -> temporary.outputStream().use { input.copyTo(it) } }
                 check(temporary.renameTo(target))

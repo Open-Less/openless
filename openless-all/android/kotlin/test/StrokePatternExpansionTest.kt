@@ -61,4 +61,16 @@ class StrokePatternExpansionTest {
             }
         }
     }
+
+    @Test fun wildcardFilteringCoversCodesBeyondTheExpansionSample() {
+        val entries = listOf(
+            "first" to "hhhhhhhh",
+            "later" to "sshhhhhh",
+            "exact" to "nhnphhspnpphs",
+        )
+        assertEquals(
+            listOf("first", "later", "exact"),
+            filterStrokeEntries("********", entries, 36),
+        )
+    }
 }
