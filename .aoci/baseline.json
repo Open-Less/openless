@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-21T04:46:16Z",
-  "updated_at": "2026-11-27T08:38:30Z",
+  "updated_at": "2026-11-27T14:28:36Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -65,9 +65,9 @@
     },
     ".github/workflows/ci.yml": {
       "role": "index",
-      "sha256": "e3038a0cf15f3713cd7d1a68fa0db1ca0565e4c2d6be9d2e81c0f94362c1408c",
-      "size": 62345,
-      "normalized_sha256": "e3038a0cf15f3713cd7d1a68fa0db1ca0565e4c2d6be9d2e81c0f94362c1408c"
+      "sha256": "9751ef50af436c033670b81bfd7c766623f86a0eb7d469f3d0aee155c9458de9",
+      "size": 62472,
+      "normalized_sha256": "9751ef50af436c033670b81bfd7c766623f86a0eb7d469f3d0aee155c9458de9"
     },
     ".github/workflows/mirror-release.yml": {
       "role": "index",
@@ -77,9 +77,9 @@
     },
     ".github/workflows/release-harmony.yml": {
       "role": "index",
-      "sha256": "1ca061f1453ec71e08224fb66682052764b8caea96484d748f3cecc10ea3c6bb",
-      "size": 19900,
-      "normalized_sha256": "1ca061f1453ec71e08224fb66682052764b8caea96484d748f3cecc10ea3c6bb"
+      "sha256": "370a224295799474a9793a1001b8cec94f696503cea11d2c3e14b5519c844637",
+      "size": 19989,
+      "normalized_sha256": "370a224295799474a9793a1001b8cec94f696503cea11d2c3e14b5519c844637"
     },
     ".github/workflows/release-tauri.yml": {
       "role": "index",
@@ -101,9 +101,14 @@
     },
     ".gitignore": {
       "role": "index",
-      "sha256": "21b69dc58a35d2491c9a9a718cbf8ab67ceefff2a3885ae3bf4443c2f8562bbc",
-      "size": 4031,
-      "normalized_sha256": "21b69dc58a35d2491c9a9a718cbf8ab67ceefff2a3885ae3bf4443c2f8562bbc"
+      "sha256": "919ca78ce0883d05356a9b43058a52ba7a9088c6ad614ffda6a2138ec653c3c8",
+      "size": 4109,
+      "normalized_sha256": "919ca78ce0883d05356a9b43058a52ba7a9088c6ad614ffda6a2138ec653c3c8"
+    },
+    "AGENTS.md": {
+      "sha256": "8484f0f198917ef25ad420ccaee45cb317b863905c1fe603498b187e01048490",
+      "size": 15598,
+      "normalized_sha256": "8484f0f198917ef25ad420ccaee45cb317b863905c1fe603498b187e01048490"
     },
     "Casks/openless.rb": {
       "role": "index",
@@ -155,9 +160,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "32c42a038f922553cb72763a7901759129dcaad70995586c5324be170a937a2d",
-      "size": 691492,
-      "normalized_sha256": "32c42a038f922553cb72763a7901759129dcaad70995586c5324be170a937a2d"
+      "sha256": "813ca66c49124a777f1c7893663bc26999e0f0611d2794a2d4a8ed13ba2d19d3",
+      "size": 694651,
+      "normalized_sha256": "813ca66c49124a777f1c7893663bc26999e0f0611d2794a2d4a8ed13ba2d19d3"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -330,6 +335,12 @@
       "size": 3213,
       "normalized_sha256": "19413ec58a3655d8e6c862412d7624a5e560898d0cfd6b6b5af9a5231c2a1342"
     },
+    "docs/intent-style-evaluation.md": {
+      "role": "index",
+      "sha256": "b2bc11d30b1458ec40f6db855db99149610f10d739c1de95178baf4a1f1474d5",
+      "size": 7042,
+      "normalized_sha256": "b2bc11d30b1458ec40f6db855db99149610f10d739c1de95178baf4a1f1474d5"
+    },
     "docs/linux-egui-command-event-baseline.json": {
       "role": "index",
       "sha256": "ccbb050eb5a547a5df251eb540660fea691e633f4a2734839c89e0ed7997e11f",
@@ -342,17 +353,29 @@
       "size": 2935,
       "normalized_sha256": "bdd41a6575c886f381487fef84ef25470353979fb09d26f4fd5e4fe06e3e61cf"
     },
+    "docs/reviews/2026-10-20-cloud-sync-password/optimization_test.py": {
+      "role": "observe",
+      "sha256": "74c1b516e657260031c8279a0353feb1313ca4baa4fe169d80f68928827496c2",
+      "size": 1524,
+      "normalized_sha256": "74c1b516e657260031c8279a0353feb1313ca4baa4fe169d80f68928827496c2"
+    },
+    "docs/reviews/2026-10-20-cloud-sync-password/structure_test.py": {
+      "role": "observe",
+      "sha256": "19e712275aee8aaf0e5d9aedc2f2ada50be47dab587177f550a0541c64a3d11e",
+      "size": 3401,
+      "normalized_sha256": "19e712275aee8aaf0e5d9aedc2f2ada50be47dab587177f550a0541c64a3d11e"
+    },
     "openless-all/README.md": {
       "role": "index",
-      "sha256": "1a976ff351f87145d31ff70cfd381125b845c1fa2a27e6c3eafcb536a1722103",
-      "size": 8866,
-      "normalized_sha256": "1a976ff351f87145d31ff70cfd381125b845c1fa2a27e6c3eafcb536a1722103"
+      "sha256": "d5a3dee03264530adbb13458a6d2ad0fcfd4336806e30fb34826669483dd35ca",
+      "size": 8216,
+      "normalized_sha256": "d5a3dee03264530adbb13458a6d2ad0fcfd4336806e30fb34826669483dd35ca"
     },
     "openless-all/README.zh.md": {
       "role": "index",
-      "sha256": "8b48759d16232ae935eacc8a5c48d9c574d2c3be17165c2907671049e2839470",
-      "size": 8719,
-      "normalized_sha256": "8b48759d16232ae935eacc8a5c48d9c574d2c3be17165c2907671049e2839470"
+      "sha256": "e723b80fd4e8cc26fa49f513fd14d2643f2fd1b1cc683e337b940f7898a4759c",
+      "size": 8091,
+      "normalized_sha256": "e723b80fd4e8cc26fa49f513fd14d2643f2fd1b1cc683e337b940f7898a4759c"
     },
     "openless-all/android/README.md": {
       "role": "index",
@@ -1777,15 +1800,27 @@
     },
     "openless-all/app/crates/openless-core/src/builtin_styles/intent-reconstruction-shared-v1.md": {
       "role": "index",
-      "sha256": "24ca7b3ca7a721060b51edbce697be5667a094a5e7e960753f8e03aa8b162fa2",
-      "size": 10621,
-      "normalized_sha256": "24ca7b3ca7a721060b51edbce697be5667a094a5e7e960753f8e03aa8b162fa2"
+      "sha256": "2cf219c56d005b70104659e11588978622ea695cc5e6a289dfe4a8c55ea1dec1",
+      "size": 6366,
+      "normalized_sha256": "2cf219c56d005b70104659e11588978622ea695cc5e6a289dfe4a8c55ea1dec1"
     },
     "openless-all/app/crates/openless-core/src/builtin_styles/intent-reconstruction-v1.json": {
+      "role": "index",
+      "sha256": "3ca0ca79564c54cc3fd91635f3cf7b47722f679c19d82b974cf012f0dfa3b62c",
+      "size": 13503,
+      "normalized_sha256": "3ca0ca79564c54cc3fd91635f3cf7b47722f679c19d82b974cf012f0dfa3b62c"
+    },
+    "openless-all/app/crates/openless-core/src/builtin_styles/releases/intent-reconstruction-1.0.0.json": {
       "role": "index",
       "sha256": "95c70378b19b5a0f49fabd759867cdc2fd04d8b112aa7b151ee3f3a93641190b",
       "size": 26700,
       "normalized_sha256": "95c70378b19b5a0f49fabd759867cdc2fd04d8b112aa7b151ee3f3a93641190b"
+    },
+    "openless-all/app/crates/openless-core/src/builtin_styles/releases/intent-reconstruction-1.3.0.md": {
+      "role": "index",
+      "sha256": "24ca7b3ca7a721060b51edbce697be5667a094a5e7e960753f8e03aa8b162fa2",
+      "size": 10621,
+      "normalized_sha256": "24ca7b3ca7a721060b51edbce697be5667a094a5e7e960753f8e03aa8b162fa2"
     },
     "openless-all/app/crates/openless-core/src/cli.rs": {
       "role": "index",
@@ -2243,6 +2278,12 @@
       "size": 16610,
       "normalized_sha256": "461028f574b2868dcc62d2023f997467fbf62ce1c2bd0a9e0462c8f88ab8cc6e"
     },
+    "openless-all/app/crates/openless-core/src/intent_style_tests.rs": {
+      "role": "index",
+      "sha256": "9f1bb050abc988d68cb8d86b10d8a723d86e7cbae4b05a34998d944c0b80be56",
+      "size": 14553,
+      "normalized_sha256": "9f1bb050abc988d68cb8d86b10d8a723d86e7cbae4b05a34998d944c0b80be56"
+    },
     "openless-all/app/crates/openless-core/src/language_catalog.rs": {
       "role": "index",
       "sha256": "946379bf5ba83eb21ed7ebeea5329e018284079e69dc09746fd19f72e7f49130",
@@ -2257,9 +2298,9 @@
     },
     "openless-all/app/crates/openless-core/src/lib.rs": {
       "role": "index",
-      "sha256": "728d4e28fb5fd70b4708ccef8ba85b541bad86890317b3820a45422f0bde6576",
-      "size": 20917,
-      "normalized_sha256": "728d4e28fb5fd70b4708ccef8ba85b541bad86890317b3820a45422f0bde6576"
+      "sha256": "95ae43beca414f63162fe7393d3e89c7e84bdbb2062575dcbd977e2b04277c28",
+      "size": 20954,
+      "normalized_sha256": "95ae43beca414f63162fe7393d3e89c7e84bdbb2062575dcbd977e2b04277c28"
     },
     "openless-all/app/crates/openless-core/src/llm_gemini.rs": {
       "role": "index",
@@ -2749,9 +2790,9 @@
     },
     "openless-all/app/crates/openless-core/tests/dictation_target_capture.rs": {
       "role": "observe",
-      "sha256": "866235a04f2c3e6d7baf1f2e80ad6f7a134c45ca50a419fff79d51fbd61c503b",
-      "size": 57930,
-      "normalized_sha256": "866235a04f2c3e6d7baf1f2e80ad6f7a134c45ca50a419fff79d51fbd61c503b"
+      "sha256": "1b00f46d07798400e9cbf38425a7cf2712af36325d92cb197c4a525abfe5b7b9",
+      "size": 57912,
+      "normalized_sha256": "1b00f46d07798400e9cbf38425a7cf2712af36325d92cb197c4a525abfe5b7b9"
     },
     "openless-all/app/crates/openless-core/tests/gemini_live_dictation.rs": {
       "role": "observe",
@@ -2839,9 +2880,9 @@
     },
     "openless-all/app/crates/openless-core/tests/selection_contract.rs": {
       "role": "observe",
-      "sha256": "f198918269cfe9deb2068a44c0a77857ed02df446926931387ddc47b1ae401d4",
-      "size": 54166,
-      "normalized_sha256": "f198918269cfe9deb2068a44c0a77857ed02df446926931387ddc47b1ae401d4"
+      "sha256": "4cc66cb5f3aefa060cd3fa56672dbf31c6fd7af261c56f521a350ec2e368129b",
+      "size": 54148,
+      "normalized_sha256": "4cc66cb5f3aefa060cd3fa56672dbf31c6fd7af261c56f521a350ec2e368129b"
     },
     "openless-all/app/crates/openless-core/tests/selection_voice_contract.rs": {
       "role": "observe",
