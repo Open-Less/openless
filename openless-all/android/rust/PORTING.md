@@ -83,6 +83,10 @@ com.openless.app.mainui.core.NativeCoreEvents
 - Existing `OpenLessOverlayBridge.onCapsuleStateChangedWithSession(String,String,float,String)` and `onImeSessionEvent(String)` remain callback paths. Old command failures return/throw `Unsupported`, including an IME request/session-bound error event when applicable.
 - Native callbacks occur on a runtime thread; Kotlin must post to main and use independent observers, not steal `OverlayBridge.listener`/`imeListener` slots.
 
+## Native settings permission diagnostics
+
+The Kotlin native settings screen reports current IME, microphone, notification, battery-optimization, accessibility, Shizuku, and overlay states from Android APIs/bridges. Tapping a card only opens the corresponding system settings or an explicit Shizuku action; it never grants permissions, switches the default IME, starts the overlay, or installs a device package. These diagnostics are informational and do not change the host's `readyForDistribution` gate.
+
 ## Persistent identity / vault boundary
 
 - Core data stays `Context.filesDir/OpenLess` and Core cache stays its `cache/` child. No hardcoded `/data/user/0/...`, `/data/local/tmp`, or new storage root.
