@@ -235,6 +235,14 @@ class NativeMainScreen(
                 false -> t("此记录没有录音。", "This record has no recording.")
                 null -> t("录音状态尚未确认；未将旧记录判定为无录音。", "Recording availability is unknown for this record.")
             }, 13f, theme.secondaryText))
+        val copyOriginal=MainUiViews.action(activity,t("复制原文","Copy original"),theme,false){
+            if(row.raw.isNotEmpty()){
+                val clipboard=activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OpenLess original",row.raw))
+                android.widget.Toast.makeText(activity,t("原文已复制","Original copied"),android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        copyOriginal.isEnabled=row.raw.isNotEmpty(); body.addView(copyOriginal)
         val viewport = ScrollView(activity).apply { addView(body) }
         val copyable=row.finalText.ifBlank { row.raw }
         val shareable=buildString {
