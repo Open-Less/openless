@@ -31,7 +31,7 @@ export function useReducedMotion() {
 type Frame = { opacity: string | number; transform: string; filter?: string };
 const VISIBLE: Frame = { opacity: 1, transform: 'none', filter: 'none' };
 const FADED: Frame = { opacity: 0, transform: 'none', filter: 'none' };
-const SETTINGS_HIDDEN: Frame = { opacity: 0, transform: 'none', filter: 'blur(4px)' };
+const SETTINGS_HIDDEN: Frame = { opacity: 0, transform: 'none', filter: 'blur(2px)' };
 const POP_HIDDEN: Frame = { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.94)' };
 
 function currentFrame(element: HTMLElement): Frame {
@@ -118,7 +118,7 @@ export function useOverlayMotion(
                     : settingsEntrance
                       ? 'none'
                       : 'translate3d(0, 10px, 0) scale(0.95)',
-              ...(settingsEntrance ? { filter: 'blur(4px)' } : undefined),
+              ...(settingsEntrance ? { filter: 'blur(2px)' } : undefined),
             };
     const painted =
       interrupted.current?.element === element
@@ -140,7 +140,7 @@ export function useOverlayMotion(
               ? closing ? motionDuration.exitSm : motionDuration.sm
               : closing ? motionDuration.exitMd : motionDuration.md,
       closing,
-      settingsEntrance ? motionEasing(closing ? 'in' : 'strong') : undefined,
+      motionEasing(closing ? 'in' : 'strong'),
     );
     let cancelled = false;
     void motion.animation.finished

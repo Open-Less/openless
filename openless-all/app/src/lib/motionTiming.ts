@@ -2,25 +2,25 @@
 // functions below are also accepted by Framer Motion when supplied as tuples.
 export const motionCurve = {
   out: [0, 0, 0.58, 1],
-  strong: [0.22, 1, 0.36, 1],
+  strong: [0.16, 1, 0.3, 1],
   in: [0.42, 0, 1, 1],
   move: [0.42, 0, 0.58, 1],
   overshoot: [0.34, 1.56, 0.64, 1],
 } satisfies Record<string, [number, number, number, number]>;
 
 export const motionDuration = {
-  sm: 200,
-  md: 300,
-  lg: 400,
-  hover: 125,
-  exitSm: 150,
-  exitMd: 250,
-  exitLg: 350,
-  pageEnter: 140,
-  pageExit: 90,
-  settingsEnter: 160,
-  settingsExit: 120,
-  reduced: 120,
+  sm: 170,
+  md: 240,
+  lg: 320,
+  hover: 120,
+  exitSm: 130,
+  exitMd: 180,
+  exitLg: 240,
+  pageEnter: 95,
+  pageExit: 65,
+  settingsEnter: 190,
+  settingsExit: 140,
+  reduced: 100,
 } as const;
 
 export function motionEasing(role: keyof typeof motionCurve) {

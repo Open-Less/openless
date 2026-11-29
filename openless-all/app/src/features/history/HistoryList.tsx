@@ -94,8 +94,20 @@ export function HistoryList({
       <div className="ol-thinscroll ol-history-list-scroll">
         <div className="ol-history-list-records">
           {loading && (
-            <div style={{ padding: 16, fontSize: 12, color: 'var(--ol-ink-4)' }}>
-              {t('common.loading')}
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 4px' }}
+            >
+              {Array.from({ length: 5 }, (_, index) => (
+                <div
+                  key={index}
+                  className="ol-skeleton"
+                  aria-hidden="true"
+                  style={{ height: 58, borderRadius: 'var(--ol-r-md)' }}
+                />
+              ))}
             </div>
           )}
           {!loading && loadError && (

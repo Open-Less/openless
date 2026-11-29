@@ -16,8 +16,6 @@ import { Pill } from '../../ui/controls/Pill';
 import { Segmented } from '../../ui/controls/Segmented';
 import { useStylePackWorkspace } from './useStylePackWorkspace';
 
-const MotionButton = motion.create(Btn);
-
 function modeTone(mode: PolishMode): 'default' | 'blue' | 'ok' | 'outline' | 'dark' {
   return mode === 'raw' ? 'outline' : 'default';
 }
@@ -358,6 +356,7 @@ export function Style() {
         </div>
         <StylePackGrid
           bodyPacks={bodyPacks}
+          loading={busy === 'loading' && bodyPacks.length === 0}
           workflowView={workflowView}
           selectionPolishPackId={selectionPolishPackId}
           marketplaceDevLogin={(marketplacePrefs?.marketplaceDevLogin ?? '').trim()}
@@ -387,10 +386,13 @@ export function Style() {
               animate={{ opacity: 1 }}
               exit={{
                 opacity: 0,
-                transition: { duration: (reducedMotion ? motionDuration.reduced : 110) / 1000, ease: motionCurve.in },
+                transition: {
+                  duration: (reducedMotion ? motionDuration.reduced : motionDuration.exitSm) / 1000,
+                  ease: motionCurve.in,
+                },
               }}
               transition={{
-                duration: (reducedMotion ? motionDuration.reduced : 140) / 1000,
+                duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
                 ease: motionCurve.strong,
               }}
               style={{
@@ -411,12 +413,12 @@ export function Style() {
                 x: reducedMotion ? 0 : mobile ? 32 : 20,
                 opacity: 0,
                 transition: {
-                  duration: (reducedMotion ? motionDuration.reduced : 120) / 1000,
+                  duration: (reducedMotion ? motionDuration.reduced : motionDuration.exitMd) / 1000,
                   ease: motionCurve.in,
                 },
               }}
               transition={{
-                duration: (reducedMotion ? motionDuration.reduced : 160) / 1000,
+                duration: (reducedMotion ? motionDuration.reduced : motionDuration.md) / 1000,
                 ease: motionCurve.strong,
               }}
               style={
@@ -1066,6 +1068,7 @@ export function Style() {
 
 const StylePackGrid = memo(function StylePackGrid({
   bodyPacks,
+  loading,
   workflowView,
   selectionPolishPackId,
   marketplaceDevLogin,
@@ -1083,6 +1086,7 @@ const StylePackGrid = memo(function StylePackGrid({
   onCreatePack,
 }: {
   bodyPacks: StylePack[];
+  loading: boolean;
   workflowView: 'dictation' | 'selection';
   selectionPolishPackId: string;
   marketplaceDevLogin: string;
@@ -1099,50 +1103,61 @@ const StylePackGrid = memo(function StylePackGrid({
   onDeletePack: (pack: StylePack) => void;
   onCreatePack: () => void;
 }) {
-  const animateLayout = !reducedMotion && !editorOpen;
-  const packLayout = {
-    duration: animateLayout ? motionDuration.sm / 1000 : 0,
-    ease: motionCurve.move,
-  };
   return (
-    <motion.div
-      layoutScroll
+    <div
       className="ol-thinscroll"
       style={{ padding: 18, overflow: 'auto', flex: '1 1 0', minHeight: 0 }}
     >
-      <div
-        className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
-        data-columns={stackLayout ? '1' : undefined}
-        style={{ position: 'relative' }}
-      >
-        <AnimatePresence mode="popLayout" initial={false}>
-          {bodyPacks.map((pack) => {
-            const isBuiltin = pack.kind === 'builtin';
-            const presentation = getStylePackPresentation(pack, t);
-            const isCurrentForView =
-              workflowView === 'selection' ? pack.id === selectionPolishPackId : pack.active;
-            return (
-              <DismissibleCard
-                key={pack.id}
-                dismissible={!isBuiltin && busy !== 'deleting'}
-                resetOnDismiss
-                onDismiss={() => onDeletePack(pack)}
-                data-ol-style-pack={pack.id}
-                data-active={isCurrentForView ? 'true' : undefined}
-                layout={animateLayout ? 'position' : false}
-                initial={editorOpen ? false : { opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{
-                  opacity: 0,
-                  transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in },
-                }}
-                transition={{
-                  layout: packLayout,
-                  opacity: {
-                    duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
-                    ease: motionCurve.out,
-                  },
-                }}
+      {loading ? (
+        <div
+          className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
+          data-columns={stackLayout ? '1' : undefined}
+          role="status"
+          aria-busy="true"
+          aria-label={t('common.loading')}
+        >
+          {Array.from({ length: 4 }, (_, index) => (
+            <div
+              key={index}
+              className="ol-skeleton"
+              aria-hidden="true"
+              style={{ minHeight: 204, borderRadius: 'var(--ol-r-lg)' }}
+            />
+          ))}
+        </div>
+      ) : (
+        <div
+          className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
+          data-columns={stackLayout ? '1' : undefined}
+          style={{ position: 'relative' }}
+        >
+          <AnimatePresence initial={false}>
+            {bodyPacks.map((pack) => {
+              const isBuiltin = pack.kind === 'builtin';
+              const presentation = getStylePackPresentation(pack, t);
+              const isCurrentForView =
+                workflowView === 'selection' ? pack.id === selectionPolishPackId : pack.active;
+              return (
+                <DismissibleCard
+                  key={pack.id}
+                  dismissible={!isBuiltin && busy !== 'deleting'}
+                  resetOnDismiss
+                  onDismiss={() => onDeletePack(pack)}
+                  data-ol-style-pack={pack.id}
+                  data-active={isCurrentForView ? 'true' : undefined}
+                  layout={false}
+                  initial={editorOpen ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{
+                    opacity: 0,
+                    transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in },
+                  }}
+                  transition={{
+                    opacity: {
+                      duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
+                      ease: motionCurve.strong,
+                    },
+                  }}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
@@ -1304,13 +1319,9 @@ const StylePackGrid = memo(function StylePackGrid({
               </DismissibleCard>
             );
           })}
-          <MotionButton
+          </AnimatePresence>
+          <Btn
             key="add-new-pack-btn"
-            layout={animateLayout ? 'position' : false}
-            initial={false}
-            transition={{
-              layout: packLayout,
-            }}
             variant="secondary"
             disabled={busy === 'creating'}
             aria-label={t('style.pack.addPackTileTitle')}
@@ -1354,10 +1365,10 @@ const StylePackGrid = memo(function StylePackGrid({
             >
               {t('style.pack.addPackTileHint')}
             </div>
-          </MotionButton>
-        </AnimatePresence>
-      </div>
-    </motion.div>
+          </Btn>
+        </div>
+      )}
+    </div>
   );
 });
 

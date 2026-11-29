@@ -204,20 +204,22 @@ export function Marketplace() {
       {/* Card list / my packs */}
       <div style={{ flex: 1, overflow: 'auto' }} className="ol-thinscroll ol-scroll-fade">
         {(loading && items.length === 0) || (sort === 'liked' && !likesSettled) ? (
-          // Show loading only when there's no cached data; with a cache, render it directly and let the background refresh correct it
+          // Show card-grid skeleton immediately while remote marketplace data loads.
           <div
-            style={{
-              padding: 32,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 10,
-              color: 'var(--ol-ink-4)',
-              fontSize: 13,
-            }}
+            className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
+            data-columns={stackLayout ? '1' : undefined}
+            role="status"
+            aria-busy="true"
+            aria-label={t('common.loading')}
           >
-            <ThinkingDots size={18} />
-            {t('common.loading')}
+            {Array.from({ length: 6 }, (_, index) => (
+              <div
+                key={index}
+                className="ol-skeleton"
+                aria-hidden="true"
+                style={{ minHeight: 148, borderRadius: 'var(--ol-r-lg)' }}
+              />
+            ))}
           </div>
         ) : visibleItems.length === 0 ? (
           <Card padding={28} style={{ textAlign: 'center' }}>
@@ -240,14 +242,16 @@ export function Marketplace() {
                 const isDownloading = downloadingPackId === p.id;
                 return (
                   <motion.article
-                    layout={!reducedMotion}
-                    initial={{ opacity: 0, scale: reducedMotion ? 1 : 0.85 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: reducedMotion ? 1 : 0.85, transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
+                    layout={false}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{
+                      opacity: 0,
+                      transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in },
+                    }}
                     transition={{
-                      layout: { duration: motionDuration.md / 1000, ease: motionCurve.move },
                       duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
-                      ease: motionCurve.out,
+                      ease: motionCurve.strong,
                     }}
                     key={p.id}
                     style={{

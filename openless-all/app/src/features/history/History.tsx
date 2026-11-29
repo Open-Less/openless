@@ -4,6 +4,7 @@ import type { DictationSession, StylePack } from '../../api/contracts';
 import { clearHistory } from '../../api/history';
 import { formatComboLabel } from '../../api/hotkeys';
 import { listStylePacks } from '../../api/style-packs';
+import { readCachedStylePacks } from '../../data/style-packs';
 import { historyStore, useHistoryRecords } from '../../data/history';
 import { useHotkeySettings } from '../../data/preferences';
 import { getRuntimeEnvironment, getShortcutPlatform } from '../../runtime/environment';
@@ -45,7 +46,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
   const searchInputRef = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const [mobile, setMobile] = useState(mobileHost);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(!mobileHost);
   const selectRecord = useCallback((id: string) => {
     setSelectedId(id);
     setMobileDetailOpen(true);
@@ -68,7 +69,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
     return () => observer.disconnect();
   }, [mobileHost]);
 
-  const [allPacks, setAllPacks] = useState<StylePack[] | null>(null);
+  const [allPacks, setAllPacks] = useState<StylePack[] | null>(() => readCachedStylePacks());
   const [packsError, setPacksError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -239,15 +240,26 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
                   {t('history.backToList')}
                 </Btn>
               )}
-              <p
-                style={{ padding: 40, textAlign: 'center', fontSize: 13, color: 'var(--ol-ink-4)' }}
-              >
-                {loading
-                  ? t('common.loading')
-                  : loadError
+              {loading ? (
+                <div
+                  role="status"
+                  aria-busy="true"
+                  aria-label={t('common.loading')}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 8 }}
+                >
+                  <div className="ol-skeleton" aria-hidden="true" style={{ width: '36%', height: 20 }} />
+                  <div className="ol-skeleton" aria-hidden="true" style={{ height: 92 }} />
+                  <div className="ol-skeleton" aria-hidden="true" style={{ height: 64 }} />
+                </div>
+              ) : (
+                <p
+                  style={{ padding: 40, textAlign: 'center', fontSize: 13, color: 'var(--ol-ink-4)' }}
+                >
+                  {loadError
                     ? t('history.loadFailed', { err: loadError })
                     : t('history.selectHint')}
-              </p>
+                </p>
+              )}
             </Card>
           ))}
       </div>

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DictionaryEntry, VocabPreset } from '../../api/contracts';
 import { createDeletionBatch, IncompleteDeletion } from '../../api/deletion-batch';
@@ -10,6 +10,7 @@ import {
   updateVocab,
 } from '../../api/vocabulary';
 import { listenVocabularyChanges } from '../../api/vocabulary-events';
+import { readCachedVocabEntries, writeCachedVocabEntries } from '../../data/vocabulary';
 import { useExitMount } from '../../lib/useExitMount';
 import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import { DEFAULT_VOCAB_PRESETS, loadVocabPresets } from '../../lib/vocabPresets';
@@ -22,8 +23,16 @@ type SourceFilter = 'all' | 'auto' | 'manual';
 
 export function useVocabularyWorkspace() {
   const { t } = useTranslation();
-  const [entries, setEntries] = useState<DictionaryEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialEntries = readCachedVocabEntries();
+  const [entries, setEntriesRaw] = useState<DictionaryEntry[]>(() => initialEntries ?? []);
+  const setEntries: typeof setEntriesRaw = useCallback((value) => {
+    setEntriesRaw((current) => {
+      const next = typeof value === 'function' ? value(current) : value;
+      writeCachedVocabEntries(next);
+      return next;
+    });
+  }, []);
+  const [loading, setLoading] = useState(() => initialEntries === null);
 
   const [error, setError] = useState<string | null>(null);
   const [presets, setPresets] = useState<VocabPreset[]>(DEFAULT_VOCAB_PRESETS);
@@ -80,6 +89,7 @@ export function useVocabularyWorkspace() {
       .catch((error) => {
         if (!cancelled) setError(error instanceof Error ? error.message : String(error));
       });
+    void refresh();
     void listenVocabularyChanges(() => {
       if (!cancelled && !deleting.current) void refresh();
     })
@@ -87,10 +97,7 @@ export function useVocabularyWorkspace() {
         if (cancelled) stop();
         else unlisten = stop;
       })
-      .catch((error) => console.warn('[vocabulary] could not subscribe to changes', error))
-      .finally(() => {
-        if (!cancelled) void refresh();
-      });
+      .catch((error) => console.warn('[vocabulary] could not subscribe to changes', error));
     return () => {
       cancelled = true;
       readRequest.current++;

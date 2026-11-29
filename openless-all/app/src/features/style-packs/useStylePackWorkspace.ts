@@ -1,5 +1,5 @@
 import { useReducedMotion } from 'framer-motion';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { StylePack, StylePackExample, StylePackRuntimeDiagnostics } from '../../api/contracts';
 import type { NotificationState } from '../../api/interaction';
@@ -16,6 +16,7 @@ import {
   setActiveStylePack,
 } from '../../api/style-packs';
 import { useHotkeySettings } from '../../data/preferences';
+import { readCachedStylePacks, writeCachedStylePacks } from '../../data/style-packs';
 import { getStylePackPresentation } from '../../lib/stylePackPresentation';
 import { useConservativeLayout, useLayoutStack, useMobileLayout } from '../../lib/useMobileLayout';
 import { useModalActive } from '../../ui/layout/AppViewport';
@@ -100,7 +101,8 @@ export function useStylePackWorkspace() {
   const mobile = useMobileLayout();
   const reducedMotion = useReducedMotion();
   const loadSequence = useRef(0);
-  const packsLoaded = useRef(false);
+  const initialPacks = readCachedStylePacks();
+  const packsLoaded = useRef(initialPacks !== null);
   const baseLayoutStack = useLayoutStack();
   const conservative = useConservativeLayout();
   const stackLayout = conservative || baseLayoutStack;
@@ -109,7 +111,14 @@ export function useStylePackWorkspace() {
   const [marketplaceSignedIn, setMarketplaceSignedIn] = useState(false);
   const canPublish = marketplaceSignedIn;
 
-  const [packs, setPacks] = useState<StylePack[]>([]);
+  const [packs, setPacksRaw] = useState<StylePack[]>(() => initialPacks ?? []);
+  const setPacks: typeof setPacksRaw = useCallback((value) => {
+    setPacksRaw((current) => {
+      const next = typeof value === 'function' ? value(current) : value;
+      writeCachedStylePacks(next);
+      return next;
+    });
+  }, []);
   const mounted = useRef(true);
   const [workflowView, setWorkflowView] = useState<'dictation' | 'selection'>('dictation');
 
@@ -120,7 +129,7 @@ export function useStylePackWorkspace() {
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const [draft, setDraft] = useState<StylePack | null>(null);
-  const [busy, setBusy] = useState<BusyAction>('loading');
+  const [busy, setBusy] = useState<BusyAction>(() => (initialPacks !== null ? null : 'loading'));
   const deleteRequest = useRef(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorClosing, setEditorClosing] = useState(false);
@@ -204,6 +213,8 @@ export function useStylePackWorkspace() {
       if (cancelled) stop();
       else unlistens.push(stop);
     };
+    // Fetch immediately without waiting for event listener subscriptions to round-trip.
+    reload();
     void Promise.allSettled([
       keep(listenPreferenceChanges(reload)),
       keep(listenStylePackChanges(reload)),
@@ -211,7 +222,6 @@ export function useStylePackWorkspace() {
       for (const result of results)
         if (result.status === 'rejected')
           console.warn('[styles] change listener failed', result.reason);
-      reload();
     });
     return () => {
       cancelled = true;

@@ -165,7 +165,26 @@ export function Vocab() {
       >
         <div className="ol-grid-12 ol-vocab-grid">
           {loading && (
-            <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              style={{
+                gridColumn: '1 / -1',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
+                gap: 10,
+              }}
+            >
+              {Array.from({ length: 6 }, (_, index) => (
+                <div
+                  key={index}
+                  className="ol-skeleton"
+                  aria-hidden="true"
+                  style={{ height: 52, borderRadius: 'var(--ol-r-md)' }}
+                />
+              ))}
+            </div>
           )}
           {!loading && !error && visibleEntries.length === 0 && (
             <div style={{ fontSize: 12, color: 'var(--ol-ink-4)', gridColumn: '1 / -1' }}>

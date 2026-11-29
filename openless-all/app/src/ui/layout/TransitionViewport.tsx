@@ -17,7 +17,7 @@ import './viewport.css';
 const PAGE_READY_WAIT_MS = 16;
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
-const blurred = { ...hidden, filter: 'blur(4px)' };
+const blurred = { ...hidden, filter: 'blur(2px)' };
 
 interface Props {
   contentKey: string;
@@ -232,7 +232,7 @@ function TransitionSurface({
       from = interruptedPose.current;
       interruptedPose.current = null;
     } else if (phase === 'enter' && node.style.opacity === '0') {
-      from = { opacity: '0', transform: 'none', filter: useBlur ? 'blur(4px)' : 'none' };
+      from = { opacity: '0', transform: 'none', filter: useBlur ? 'blur(2px)' : 'none' };
     } else if (leaving && node.style.opacity === '1') {
       from = { opacity: '1', transform: 'none', filter: 'none' };
     } else {
