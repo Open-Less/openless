@@ -361,6 +361,46 @@ class InputSession {
     this.queue = task.catch(() => {});
   }
 
+  private editorCommand(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<void>, requiresFull: boolean = false): void {
+    if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    if (requiresFull && !this.requireFullAccess(kind)) return;
+    this.perform(kind, async (client: inputMethodEngine.InputClient): Promise<boolean> => {
+      await operation(client);
+      return true;
+    });
+  }
+
+  moveCursor(direction: number): void {
+    if (direction < 1 || direction > 4) return;
+    this.editorCommand('移动光标', (client: inputMethodEngine.InputClient) => client.moveCursor(direction));
+  }
+
+  selectByMovement(direction: number): void {
+    if (direction < 1 || direction > 4) return;
+    this.editorCommand('扩展选区', (client: inputMethodEngine.InputClient) =>
+      client.selectByMovement({ direction: direction }));
+  }
+
+  selectAll(): void {
+    this.editorCommand('全选', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(0 as inputMethodEngine.ExtendAction));
+  }
+
+  copySelection(): void {
+    this.editorCommand('复制选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(4 as inputMethodEngine.ExtendAction), true);
+  }
+
+  cutSelection(): void {
+    this.editorCommand('剪切选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(3 as inputMethodEngine.ExtendAction), true);
+  }
+
+  pasteSelection(): void {
+    this.editorCommand('粘贴选区', (client: inputMethodEngine.InputClient) =>
+      client.sendExtendAction(5 as inputMethodEngine.ExtendAction), true);
+  }
+
   private resetObservation(): void {
     this.observedText = undefined;
     this.selectionBegin = -1;

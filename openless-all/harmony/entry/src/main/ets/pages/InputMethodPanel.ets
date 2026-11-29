@@ -612,6 +612,7 @@ struct InputMethodPanel {
       case 6: return '润色模式';
       case 7: return '字号与高度';
       case 8: return '常用语';
+      case 10: return '编辑';
       default: return '编辑快捷入口';
     }
   }
@@ -710,6 +711,44 @@ struct InputMethodPanel {
         this.menuTile($r('app.media.ime_polish'), '正式表达', () => { inputSession.setPolishMode('formal'); this.utility = 0; })
       }.width('100%')
     }.width('100%').layoutWeight(1)
+  }
+
+  @Builder
+  editorPanel() {
+    Column({ space: 10 }) {
+      Text('编辑当前输入框').fontSize(15).fontColor(INK)
+      Text(this.fullAccess ? '光标、选区和剪贴板动作会发送给当前输入框。' : '基础模式可移动光标和选择文本；系统剪贴板动作需要完整体验模式。')
+        .fontSize(12).fontColor(MUTED).maxLines(2)
+      Row({ space: 8 }) {
+        ForEach([
+          ['↑', 1], ['↓', 2], ['←', 3], ['→', 4]
+        ], (item: (string | number)[]) => {
+          Button(item[0] as string).layoutWeight(1).height(42).fontSize(18).fontColor(INK).backgroundColor(KEY)
+            .pressMotion().focusable(false).enabled(this.connected && this.editorVerified && !this.password)
+            .accessibilityText('向' + (item[0] as string) + '移动光标')
+            .onClick(() => { inputSession.moveCursor(item[1] as number); })
+        }, (item: (string | number)[]) => item[0] as string)
+      }.width('100%')
+      Row({ space: 8 }) {
+        Button('全选').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
+          .enabled(this.connected && this.editorVerified && !this.password).onClick(() => { inputSession.selectAll(); })
+        Button('复制').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password).onClick(() => { inputSession.copySelection(); })
+        Button('剪切').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password).onClick(() => { inputSession.cutSelection(); })
+        Button('粘贴').layoutWeight(1).height(42).fontColor(INK).backgroundColor(KEY).pressMotion().focusable(false)
+          .enabled(this.fullAccess && this.connected && this.editorVerified && !this.password).onClick(() => { inputSession.pasteSelection(); })
+      }.width('100%')
+      Row({ space: 8 }) {
+        ForEach([
+          ['扩展←', 3], ['扩展→', 4]
+        ], (item: (string | number)[]) => {
+          Button(item[0] as string).layoutWeight(1).height(42).fontColor(INK).backgroundColor(FUNCTION_KEY)
+            .pressMotion().focusable(false).enabled(this.connected && this.editorVerified && !this.password)
+            .onClick(() => { inputSession.selectByMovement(item[1] as number); })
+        }, (item: (string | number)[]) => item[0] as string)
+      }.width('100%')
+    }.width('100%').layoutWeight(1).padding(10)
   }
 
   @Builder
@@ -1063,19 +1102,20 @@ struct InputMethodPanel {
     else if (index === 5) { this.menuTile($r('app.media.ime_tools'), '定制工具栏', () => { this.shortcutSlot = 0; this.utility = 3; }) }
     else if (index === 6) { this.menuTile($r('app.media.ime_phrase'), '常用语', () => { this.utility = 8; }) }
     else if (index === 7) { this.menuTile($r('app.media.ime_emoji'), '表情', () => { this.utility = 2; }) }
-    else { this.menuTile($r('app.media.ime_swipe'), '上滑输入', () => { inputSession.toggleKeyOption('swipeSymbols'); }, true, '状态') }
+    else if (index === 8) { this.menuTile($r('app.media.ime_swipe'), '上滑输入', () => { inputSession.toggleKeyOption('swipeSymbols'); }, true, '状态') }
+    else { this.menuTile($r('app.media.ime_tools'), '编辑', () => { this.utility = 10; }, this.connected && this.editorVerified && !this.password) }
   }
 
   @Builder
   commonTools() {
     Scroll() {
       Column({ space: 0 }) {
-        Row() { ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8].slice(0, this.menuSplit(9)), (index: number) => { this.commonTool(index) }, (index: number) => index.toString()) }
-        if (this.menuSplit(9) < 9) {
-          Row() { ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8].slice(this.menuSplit(9)), (index: number) => { this.commonTool(index) }, (index: number) => index.toString()) }
+        Row() { ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].slice(0, this.menuSplit(10)), (index: number) => { this.commonTool(index) }, (index: number) => index.toString()) }
+        if (this.menuSplit(10) < 10) {
+          Row() { ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].slice(this.menuSplit(10)), (index: number) => { this.commonTool(index) }, (index: number) => index.toString()) }
         }
-      }.width(Math.max(this.keyboardWidth, (this.menuTileSize() + 24) * this.menuSplit(9)))
-    }.width('100%').height((this.menuTileSize() + 12) * (this.menuSplit(9) === 9 ? 1 : 2)).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      }.width(Math.max(this.keyboardWidth, (this.menuTileSize() + 24) * this.menuSplit(10)))
+    }.width('100%').height((this.menuTileSize() + 12) * (this.menuSplit(10) === 10 ? 1 : 2)).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
       .align(Alignment.TopStart)
   }
 
@@ -1438,7 +1478,8 @@ struct InputMethodPanel {
       else if (this.utility === 6) { this.polishPanel() }
       else if (this.utility === 7) { this.fontPanel() }
       else if (this.utility === 8) { this.phrasePanel() }
-      else if (this.utility === 1) { this.tools() }
+      else if (this.utility === 10) { this.editorPanel() }
+       else if (this.utility === 1) { this.tools() }
       else if (this.utility === 2) { this.emoji() }
       else if (this.expanded && this.candidates.length > 0) { this.expandedCandidates() }
       else if (this.layer === 1) { this.numberPad() }
