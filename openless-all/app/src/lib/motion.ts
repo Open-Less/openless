@@ -31,7 +31,7 @@ export function useReducedMotion() {
 type Frame = { opacity: string | number; transform: string; filter?: string };
 const VISIBLE: Frame = { opacity: 1, transform: 'none', filter: 'none' };
 const FADED: Frame = { opacity: 0, transform: 'none', filter: 'none' };
-const SETTINGS_HIDDEN: Frame = { opacity: 0, transform: 'none', filter: 'blur(2px)' };
+const SETTINGS_HIDDEN: Frame = { opacity: 0, transform: 'none', filter: 'blur(10px)' };
 const POP_HIDDEN: Frame = { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.94)' };
 
 function currentFrame(element: HTMLElement): Frame {
@@ -62,7 +62,11 @@ function animate(
     .join(', ');
   const keyframe = (frame: Frame): Keyframe =>
     usesFilter
-      ? { opacity: frame.opacity, transform: frame.transform, filter: frame.filter ?? 'none' }
+      ? {
+          opacity: frame.opacity,
+          transform: frame.transform,
+          filter: !frame.filter || frame.filter === 'none' ? 'blur(0px)' : frame.filter,
+        }
       : { opacity: frame.opacity, transform: frame.transform };
   const animation = element.animate([keyframe(from), keyframe(to)], { duration, easing, fill: 'both' });
   animation.id = exiting ? 'ol-surface-exit' : 'ol-surface-enter';
@@ -118,7 +122,7 @@ export function useOverlayMotion(
                     : settingsEntrance
                       ? 'none'
                       : 'translate3d(0, 10px, 0) scale(0.95)',
-              ...(settingsEntrance ? { filter: 'blur(2px)' } : undefined),
+              ...(settingsEntrance ? { filter: 'blur(10px)' } : undefined),
             };
     const painted =
       interrupted.current?.element === element

@@ -15,9 +15,12 @@ import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import './viewport.css';
 
 const PAGE_READY_WAIT_MS = 16;
+const PAGE_BLUR_FILTER = 'blur(12px)';
+const PAGE_SHARP_FILTER = 'blur(0px)';
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
-const blurred = { ...hidden, filter: 'blur(2px)' };
+const blurred = { ...hidden, filter: PAGE_BLUR_FILTER };
+const normalizeBlurFilter = (value: string) => (!value || value === 'none' ? PAGE_SHARP_FILTER : value);
 
 interface Props {
   contentKey: string;
@@ -194,6 +197,12 @@ function TransitionSurface({
     const node = ref.current;
     if (!node) return;
     let cancelled = false;
+    let startFrame = 0;
+    let startTimer = 0;
+    let settleTimer = 0;
+    let launched = false;
+    let animation: Animation | null = null;
+    const useBlur = mode === 'page' && !reduced;
     const target = phase === 'exit' || phase === 'waiting' ? hidden : settled;
     const apply = () => {
       node.style.opacity = String(target.opacity);
@@ -209,6 +218,12 @@ function TransitionSurface({
     ) {
       interruptedPose.current = null;
       apply();
+      if (phase === 'waiting' && useBlur) {
+        // Pre-promote the incoming page layer before the blur-in animation begins so
+        // mount/layout/paint finishes before frame 0 of the GPU transition.
+        node.style.filter = PAGE_BLUR_FILTER;
+        node.style.willChange = 'opacity, filter';
+      }
       if (phase === 'enter' || phase === 'restore' || phase === 'exit') {
         // The parent records the accepted request in its own layout effect.
         queueMicrotask(() => {
@@ -224,50 +239,94 @@ function TransitionSurface({
       return;
     }
     const leaving = phase === 'exit';
-    const useBlur = mode === 'page' && !reduced;
-    // Fresh incoming surfaces start hidden (and softly blurred in page mode); skip
+    // Fresh incoming surfaces start hidden and deeply blurred in page mode; skip
     // getComputedStyle on mount to avoid forcing a layout flush over the new page.
     let from: { opacity: string; transform: string; filter: string };
+    const freshEnter = phase === 'enter' && !interruptedPose.current && node.style.opacity === '0';
     if (interruptedPose.current) {
-      from = interruptedPose.current;
+      from = {
+        ...interruptedPose.current,
+        filter: useBlur ? normalizeBlurFilter(interruptedPose.current.filter) : 'none',
+      };
       interruptedPose.current = null;
-    } else if (phase === 'enter' && node.style.opacity === '0') {
-      from = { opacity: '0', transform: 'none', filter: useBlur ? 'blur(2px)' : 'none' };
+    } else if (freshEnter) {
+      from = { opacity: '0', transform: 'none', filter: useBlur ? PAGE_BLUR_FILTER : 'none' };
     } else if (leaving && node.style.opacity === '1') {
-      from = { opacity: '1', transform: 'none', filter: 'none' };
+      from = { opacity: '1', transform: 'none', filter: useBlur ? PAGE_SHARP_FILTER : 'none' };
     } else {
       const current = getComputedStyle(node);
       from = {
         opacity: current.opacity,
         transform: reduced ? 'none' : current.transform,
-        filter: useBlur ? current.filter : 'none',
+        filter: useBlur ? normalizeBlurFilter(current.filter) : 'none',
       };
     }
-    const to = leaving && useBlur ? blurred : target;
+    const to = leaving
+      ? useBlur
+        ? blurred
+        : hidden
+      : useBlur
+        ? { ...settled, filter: PAGE_SHARP_FILTER }
+        : settled;
     node.style.willChange = useBlur ? 'opacity, filter' : 'opacity';
-    const animation = node.animate([from, to], {
-      duration: reduced
-        ? motionDuration.reduced
-        : leaving
-          ? motionDuration.pageExit
-          : motionDuration.pageEnter,
-      easing: motionEasing(leaving ? 'in' : 'strong'),
-      fill: 'both',
-    });
-    animation.id = `ol-page-${phase}`;
+    if (freshEnter) {
+      // Pin the blurred start pose for the first paint so React mount + layout + GPU texture
+      // upload never eat into the first frames of the transition.
+      node.style.opacity = from.opacity;
+      node.style.transform = from.transform;
+      node.style.filter = from.filter;
+    }
     let done = false;
-    void animation.finished
-      .then(() => {
-        if (cancelled) return;
-        done = true;
-        apply();
-        animation.cancel();
-        if (phase === 'enter' || phase === 'restore') completed.current();
-        if (phase === 'exit') exited.current();
-      })
-      .catch(() => {});
+    const launch = () => {
+      if (cancelled || launched) return;
+      launched = true;
+      if (startFrame) {
+        cancelAnimationFrame(startFrame);
+        startFrame = 0;
+      }
+      if (startTimer) {
+        window.clearTimeout(startTimer);
+        startTimer = 0;
+      }
+      const anim = node.animate([from, to], {
+        duration: reduced
+          ? motionDuration.reduced
+          : leaving
+            ? motionDuration.pageExit
+            : motionDuration.pageEnter,
+        easing: motionEasing(leaving ? 'in' : 'strong'),
+        fill: 'both',
+      });
+      animation = anim;
+      anim.id = `ol-page-${phase}`;
+      void anim.finished
+        .then(() => {
+          if (cancelled) return;
+          done = true;
+          apply();
+          anim.cancel();
+          if (phase === 'enter' || phase === 'restore') {
+            // Defer outgoing unmount by one macrotask so the final sharp frame presents
+            // cleanly without ever stalling in background/occluded tabs.
+            settleTimer = window.setTimeout(() => {
+              if (!cancelled) completed.current();
+            }, 0);
+          }
+          if (phase === 'exit') exited.current();
+        })
+        .catch(() => {});
+    };
+    if (freshEnter && typeof requestAnimationFrame === 'function' && !document.hidden) {
+      startFrame = requestAnimationFrame(launch);
+      startTimer = window.setTimeout(launch, 24);
+    } else {
+      launch();
+    }
     return () => {
       cancelled = true;
+      if (startFrame) cancelAnimationFrame(startFrame);
+      if (startTimer) window.clearTimeout(startTimer);
+      if (settleTimer) window.clearTimeout(settleTimer);
       if (done) return;
       const painted = getComputedStyle(node);
       const pose = {
@@ -277,7 +336,7 @@ function TransitionSurface({
       };
       interruptedPose.current = pose;
       Object.assign(node.style, pose);
-      animation.cancel();
+      animation?.cancel();
       node.style.willChange = '';
     };
   }, [phase, reduced, mode]);
