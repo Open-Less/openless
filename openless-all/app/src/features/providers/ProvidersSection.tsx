@@ -572,6 +572,11 @@ export function ChannelCredentialFields({
                 })
               : t('settings.providers.volcengineMappingNote')}
         </div>
+        <AsrAdvancedOptions
+          provider={channelId}
+          providerType={providerType}
+          onUserMutation={onAsrMutation}
+        />
         <ProviderTools
           key={configRevision}
           disabled={blocked}
@@ -852,9 +857,7 @@ export function ChannelCredentialFields({
           {t('settings.providers.zenmuxVocabularyNote')}
         </div>
       )}
-      {(providerType === 'openai-compatible' ||
-        providerType === 'zenmux' ||
-        providerType === 'volcengine') && (
+      {(providerType === 'openai-compatible' || providerType === 'zenmux') && (
         <AsrAdvancedOptions
           provider={channelId}
           providerType={providerType}
