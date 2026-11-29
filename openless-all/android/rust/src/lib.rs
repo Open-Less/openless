@@ -242,7 +242,7 @@ const SUPPORTED: &[&str] = &[
 ];
 fn port_status() -> Value {
     let mut status = host_metadata();
-    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"unported","localAsr":"unported","textInsertion":"unported","overlayControl":"unported","voiceEdit":"unported","providerNetwork":"unported","migration":"unported"});
+    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"metadata-and-credential-status-only; provider-runtime-partial","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
     status
         .as_object_mut()
         .expect("metadata object")
@@ -903,6 +903,15 @@ mod tests {
                 assert_eq!(status[key], meta[key], "metadata drift: {key}");
             }
         }
+        assert!(port_status()["recorder"]
+            .as_str()
+            .unwrap()
+            .contains("implemented"));
+        assert!(port_status()["textInsertion"]
+            .as_str()
+            .unwrap()
+            .contains("implemented"));
+        assert_eq!(port_status()["voiceEdit"], "unsupported");
     }
     #[test]
     fn unknown_commands_are_not_success() {
