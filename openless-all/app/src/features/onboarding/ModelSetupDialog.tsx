@@ -1,4 +1,5 @@
 import { lazy, Suspense, useRef, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import { PresenceModal } from '../../ui/overlays/Modal';
@@ -72,9 +73,9 @@ export function ModelSetupDialog({
                 <header className="ol-model-setup-header">
                   <div>
                     <h2 id="guide-model-dialog-title">
-                      {t(
+                      <HeadingText>{t(
                         `desktopGuide.${kind === 'asr' ? 'recognitionTitle' : kind === 'llm' ? 'polishTitle' : 'omniTitle'}`,
-                      )}
+                      )}</HeadingText>
                     </h2>
                     <p>{t('settings.channels.autoSaveHint')}</p>
                   </div>

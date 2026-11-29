@@ -117,7 +117,7 @@ export function HistoryDetail({
           <span className="ol-history-detail-time">
             {formatHistoryTime(item.createdAt, locale)}
           </span>
-          <span style={{ display: 'flex', minWidth: 0 }} title={styleLabel(item)}>
+          <span style={{ display: 'flex', minWidth: 0 }}>
             <Pill size="sm" tone="outline" style={TRUNCATED_PILL_STYLE}>
               {styleLabel(item)}
             </Pill>
@@ -223,7 +223,7 @@ export function HistoryDetail({
               ]}
             />
           ) : (
-            <span style={{ display: 'flex', minWidth: 0 }} title={styleLabel(item)}>
+            <span style={{ display: 'flex', minWidth: 0 }}>
               <Pill size="sm" tone="blue" style={TRUNCATED_PILL_STYLE}>
                 {polishSummaryLabel}
               </Pill>

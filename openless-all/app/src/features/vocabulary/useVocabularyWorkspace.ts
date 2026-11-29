@@ -11,6 +11,7 @@ import {
 } from '../../api/vocabulary';
 import { listenVocabularyChanges } from '../../api/vocabulary-events';
 import { useExitMount } from '../../lib/useExitMount';
+import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import { DEFAULT_VOCAB_PRESETS, loadVocabPresets } from '../../lib/vocabPresets';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 
@@ -279,7 +280,7 @@ export function useVocabularyWorkspace() {
           { opacity: 1, transform: 'scale(1)' },
           { opacity: 0, transform: 'scale(0.92)' },
         ],
-        { duration: 140, easing: 'ease-out', fill: 'forwards' },
+        { duration: motionDuration.exitSm, easing: motionEasing('in'), fill: 'forwards' },
       ).finished;
     } catch {
       /* Reconcile the view even if the card animation is interrupted. */
@@ -341,7 +342,7 @@ export function useVocabularyWorkspace() {
       if (previous != null && Math.abs(previous - current) > 1) {
         element.animate(
           [{ transform: `translateY(${previous - current}px)` }, { transform: 'translateY(0)' }],
-          { duration: 280, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+          { duration: motionDuration.md, easing: motionEasing('move') },
         );
       }
     });

@@ -11,6 +11,7 @@ import * as React from 'react';
 import { AppWindow } from 'lucide-react';
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
 import { usePopupViewport } from '../layout/AppViewport';
+import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
 import { motion, useReducedMotion, type Transition } from 'framer-motion';
 import '../styles/github-activity.css';
 
@@ -42,12 +43,10 @@ const gapFor = (cellSize: number) => Math.max(2, Math.round(cellSize / 4));
 // never zero: weeks.slice(-0) would hand back the whole history instead of nothing
 const weeksFor = (months: number) => Math.max(1, Math.ceil(months * WEEKS_PER_MONTH));
 
-const PANEL_CURVE = [0.32, 0.72, 0, 1] as const;
-const PANEL_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
-const PANEL_DURATION_MS = 360;
+const PANEL_DURATION_MS = motionDuration.lg;
 const PANEL_TRANSITION: Transition = {
   duration: PANEL_DURATION_MS / 1000,
-  ease: PANEL_CURVE,
+  ease: motionCurve.move,
 };
 const TOOLTIP_EDGE = 8;
 
@@ -280,7 +279,7 @@ const AppPreview = ({ app }: { app: ActivityApp }) => (
     name={app.name}
     className="ol-gha-app-avatar"
     fallback={
-      <span className="ol-gha-app-preview-name" title={app.name}>
+      <span className="ol-gha-app-preview-name">
         {app.name}
       </span>
     }
@@ -452,7 +451,7 @@ const GitHubActivity = ({
       }
       const animation = panel.animate([{ height: `${from}px` }, { height: `${target}px` }], {
         duration: PANEL_DURATION_MS,
-        easing: PANEL_EASING,
+        easing: motionEasing('move'),
       });
       panelMotion.current = animation;
       animation.onfinish = () => {

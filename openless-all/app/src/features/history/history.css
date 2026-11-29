@@ -324,7 +324,7 @@
   font-size: 13.5px;
   line-height: 1.72;
   color: var(--ol-ink);
-  animation: ol-history-pane-in 220ms var(--ol-motion-soft);
+  animation: ol-history-pane-in var(--duration-md) var(--ease-out);
 }
 
 .ol-history-content-pane--raw {
@@ -383,7 +383,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ol-history-content-pane {
-    animation: none;
+    animation: ol-opacity-in var(--duration-reduced) var(--ease-out) both !important;
   }
 }
 .ol-history-learning,

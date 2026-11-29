@@ -8,6 +8,7 @@ import { warmUpSiriShaders } from './SiriGL';
 import { useReducedMotion } from '../../lib/motion';
 import { VoiceOrbStage } from './VoiceOrbStage';
 import { DEFAULT_CAPSULE_EXIT_MS, OpenLessPill } from './OpenLessCapsule';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import { CapsuleTranscriptRail, CapsuleTranslationBadge } from './LiveTranscriptPill';
 import { CapsulePickerMenu } from './capsulePickerMenu';
 import { CapsuleStyleBadge } from './CapsuleStyleBadge';
@@ -274,7 +275,7 @@ function ClassicCapsule({
 // Must stay in sync with the @keyframes capsule-out duration — otherwise the timer
 // unmounts before the animation ends and the user sees it cut off mid-flight. Both
 // The spectral renderer exits in 520ms; the default capsule contracts in 180ms.
-const EXIT_ANIM_MS_SIRI = 520;
+const EXIT_ANIM_MS_SIRI = motionDuration.exitMd;
 const EXIT_ANIM_MS_CLASSIC = DEFAULT_CAPSULE_EXIT_MS;
 
 // Average capsule warm→ready duration (ms), driving the predicted pace of the entry
@@ -971,15 +972,15 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
         background: preview.insertDemo
           ? 'radial-gradient(ellipse at 50% 35%, #4d9a4a 0%, #1a4a22 42%, #0e2414 100%)'
           : 'transparent',
-        animation: reducedMotion
-          ? 'none'
-          : isClassic
+        animation: isClassic
             ? 'none'
+            : reducedMotion
+              ? leaving
+                ? 'ol-opacity-out var(--duration-reduced) var(--ease-in) forwards'
+                : 'ol-opacity-in var(--duration-reduced) var(--ease-out) both'
             : leaving
-              ? `capsule-out ${exitMs}ms cubic-bezier(.55,.06,.68,.19) forwards`
-              : // The .68s entry got "delay after keypress" feedback: cut to .38s with the
-                // curve keeping a slight bounce, so the orb appears almost immediately.
-                'capsule-in .38s cubic-bezier(.3,1.2,.4,1) both',
+              ? `capsule-out ${exitMs}ms var(--ease-in) forwards`
+              : 'capsule-in var(--duration-md) var(--ease-out) both',
         transformOrigin: 'center',
         willChange: isClassic ? 'auto' : 'transform, opacity',
       }}
@@ -1016,7 +1017,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
           data-translating={translating}
           initial={false}
           animate={{ bottom: badgeOffset }}
-          transition={{ duration: reducedMotion || !isClassic ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: reducedMotion || !isClassic ? 0 : motionDuration.sm / 1000, ease: motionCurve.move }}
         >
           {isClassic ? (
             <CapsuleTranslationBadge

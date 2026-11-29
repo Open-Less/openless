@@ -48,7 +48,7 @@ export function PeriodMetricsCard({
   return (
     <Card
       className="ol-overview-period ol-col-5"
-      padding={18}
+      padding={16}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -100,6 +100,7 @@ export function PeriodMetricsCard({
         <>
           <div className="ol-overview-period-summary">
             <div
+              className="ol-text-numeric"
               style={{
                 fontSize: 26,
                 fontWeight: 'var(--ol-font-weight-semibold)',

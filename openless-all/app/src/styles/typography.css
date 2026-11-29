@@ -1,0 +1,62 @@
+:where(h1, h2, h3, .ol-text-heading) {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+:where(p, li, .ol-text-description, [data-slot='empty-description'],
+  .ol-tool-description, .ol-guide-description, .ol-segmented-description,
+  .ol-advanced-entry-description, .ol-setting-row-description,
+  .ol-notification-description, .ol-model-description, .ol-confirm-dialog-description) {
+  text-wrap: pretty;
+}
+
+.ol-text-description {
+  white-space: normal;
+}
+
+:where(td, time, output, [data-numeric], .ol-text-numeric, .ol-shortcuts-count) {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(button, [role='button'], .ol-text-label) {
+  white-space: nowrap;
+}
+
+.ol-text-ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:where([lang]:lang(zh)) {
+  text-autospace: normal;
+  text-spacing-trim: trim-start;
+}
+
+:where([lang]:not(:lang(zh)), pre, code, kbd, samp, input, select, textarea, [contenteditable],
+  .ol-text-mono, [style*='font-family: var(--ol-font-mono)'], [style*='font-family: monospace'],
+  .ol-word-card-text, .ol-percent-loader-label, .ol-polish-strategy-field,
+  .ol-usage-model-name, .ol-usage-time, .ol-usage-report-target, .ol-usage-service-target, .ol-usage-provider-tag,
+  .ol-history-detail-time, .ol-history-pipeline-duration, .ol-history-pipeline-snippet) {
+  text-autospace: no-autospace;
+  text-spacing-trim: initial;
+}
+
+:where(p[data-first-line-indent]):lang(zh) {
+  text-spacing-trim: space-first;
+}
+
+.ol-heading-words:lang(zh) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* Opt in only for full-width prose, under a container with a known usable measure. */
+@container ol-prose (min-width: 15em) {
+  p.ol-text-prose:lang(zh) {
+    max-inline-size: 26em;
+    max-inline-size: round(down, min(100%, 26em), 1em);
+    text-align: justify;
+  }
+}

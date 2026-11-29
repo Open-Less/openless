@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { VoiceOrbStage } from './VoiceOrbStage';
 import { useReducedMotion } from '../../lib/motion';
+import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
 import type { OS } from '../../components/WindowChrome';
 import type { CapsuleState, CapsuleStyle } from '../../lib/types';
 import './CapsuleStyles.css';
@@ -11,8 +12,8 @@ import './OpenLessCapsule.css';
 
 // Measured from the 60 fps reference: 232×64 physical pixels at 2×.
 const ENVELOPE = [0.22, 0.34, 0.48, 0.65, 0.82, 1, 0.82, 0.65, 0.48, 0.34, 0.22];
-const MORPH = { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const };
-export const DEFAULT_CAPSULE_EXIT_MS = 240;
+const MORPH = { duration: motionDuration.sm / 1000, ease: motionCurve.move };
+export const DEFAULT_CAPSULE_EXIT_MS = motionDuration.exitSm;
 /** Duration of the rightward water-wave fill before revealing the slow-connection marquee. */
 const PROCESSING_WAVE_DURATION_MS = 4200;
 
@@ -107,23 +108,24 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
     const visible = { opacity: 1, transform: 'translate3d(0, 0px, 0) scale(1)' };
     const hidden = {
       opacity: 0,
-      transform: 'translate3d(0, 44px, 0) scale(0.94)',
+      transform: reduced ? visible.transform : 'translate3d(0, 44px, 0) scale(0.94)',
     };
     const target = leaving ? hidden : visible;
     const apply = () => {
       Object.assign(node.style, target, { willChange: '' });
     };
-    if (preview || reduced || typeof node.animate !== 'function') {
+    if (preview || typeof node.animate !== 'function') {
       interrupted.current = null;
       apply();
       return;
     }
-    const from = interrupted.current ?? (leaving ? visible : hidden);
+    const painted = interrupted.current ?? (leaving ? visible : hidden);
+    const from = reduced ? { ...painted, transform: visible.transform } : painted;
     interrupted.current = null;
     node.style.willChange = 'opacity, transform';
     const animation = node.animate([from, target], {
-      duration: leaving ? DEFAULT_CAPSULE_EXIT_MS : 320,
-      easing: leaving ? 'cubic-bezier(0.4, 0, 0.85, 0.6)' : 'cubic-bezier(0.22, 1, 0.36, 1)',
+      duration: reduced ? motionDuration.reduced : leaving ? DEFAULT_CAPSULE_EXIT_MS : motionDuration.sm,
+      easing: motionEasing(leaving ? 'in' : 'out'),
       fill: 'both',
     });
     animation.id = 'ol-capsule-presence';

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { ToastVariant } from '../../api/interaction';
 import { useReducedMotion } from '../../lib/motion';
+import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import { useAppViewport } from '../layout/AppViewport';
 import './toast.css';
 
@@ -50,7 +51,7 @@ export function StatusNotice({
   useLayoutEffect(() => {
     const card = ref.current;
     if (!card) return;
-    if (reduced || typeof card.animate !== 'function') {
+    if (typeof card.animate !== 'function') {
       interrupted.current = null;
       if (present) return;
       let cancelled = false;
@@ -81,15 +82,15 @@ export function StatusNotice({
       const scale = box.height / parseFloat(style.height) || 1;
       const top = boundary?.getBoundingClientRect().top ?? 0;
       const hidden: NoticeFrame = {
-        transform: `translate3d(0, ${Math.min(-2, (top - box.bottom - 2) / scale)}px, 0)`,
-        opacity: present ? '1' : '0',
+        transform: reduced ? 'none' : `translate3d(0, ${Math.min(-2, (top - box.bottom - 2) / scale)}px, 0)`,
+        opacity: present && !reduced ? '1' : '0',
       };
       previousSize = `${box.width}:${box.height}:${boundary?.clientHeight}`;
       animation = card.animate(
-        [from ?? (initial && present ? hidden : visible), present ? visible : hidden],
+        [from && reduced ? { ...from, transform: 'none' } : from ?? (initial && present ? hidden : visible), present ? visible : hidden],
         {
-          duration: present ? 220 : 230,
-          easing: present ? 'cubic-bezier(0.16, 1, 0.3, 1)' : 'cubic-bezier(0.28, 0.5, 0.57, 1)',
+          duration: reduced ? motionDuration.reduced : present ? motionDuration.sm : motionDuration.exitSm,
+          easing: motionEasing(present ? 'out' : 'in'),
           fill: 'both',
         },
       );

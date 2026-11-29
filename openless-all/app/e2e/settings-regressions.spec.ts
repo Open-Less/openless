@@ -161,7 +161,7 @@ test('settings retains the old title with its form and focuses a subpage after t
   expect(enteringOpacity).toBeGreaterThan(0);
   expect(enteringOpacity).toBeLessThan(1);
   expect(await outgoing.evaluate((el) => (el as HTMLElement).inert)).toBe(true);
-  expect(await incoming.evaluate((el) => (el as HTMLElement).inert)).toBe(true);
+  expect(await incoming.evaluate((el) => (el as HTMLElement).inert)).toBe(false);
   await incoming.evaluate((el) =>
     el
       .getAnimations()

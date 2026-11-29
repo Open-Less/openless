@@ -1697,7 +1697,7 @@ export const ko: typeof zhCN = {
       failureKeepsEnabled:
         '확인에 실패해도 이 서비스는 자동으로 꺼지지 않습니다. 요청은 켜진 목록의 첫 항목을 쓰며, 다음 항목으로 자동 전환되지 않습니다.',
       reverify: '다시 확인',
-      elapsed: '소요 시간 {{ms}} ms',
+      elapsed: '소요 시간 {{ms}}\u00a0ms',
       staleResult: '24시간이 지난 결과',
       connectionTitle: '서비스 연결',
       modelTitle: '모델 설정',

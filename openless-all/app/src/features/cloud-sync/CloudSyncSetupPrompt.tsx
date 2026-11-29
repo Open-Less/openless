@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { CloudIcon, XIcon } from 'lucide-react';
 import { isTauriHost } from '../../runtime/environment';
@@ -228,7 +229,7 @@ export function CloudSyncSetupPrompt({
             style={{ color: 'var(--ol-blue)', marginBottom: 16 }}
           />
           <h2 id="sync-setup-title" style={{ fontSize: 20, margin: '0 0 8px' }}>
-            {t('cloudSyncE2ee.setupPromptTitle')}
+            <HeadingText>{t('cloudSyncE2ee.setupPromptTitle')}</HeadingText>
           </h2>
           <p style={{ color: 'var(--ol-ink-3)', lineHeight: 1.65 }}>
             {t('cloudSyncE2ee.setupPromptBody')}

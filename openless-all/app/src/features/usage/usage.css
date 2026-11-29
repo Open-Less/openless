@@ -284,8 +284,8 @@
   background: var(--ol-ink-4);
   opacity: 0.14;
   transition:
-    height 180ms var(--ol-motion-soft),
-    opacity 160ms var(--ol-motion-quick);
+    height var(--duration-sm) var(--ease-in-out),
+    opacity var(--duration-exit-sm) var(--ease-out);
 }
 
 .ol-usage-chart[data-dense='true'] .ol-usage-chart-bar {
@@ -349,7 +349,7 @@
   gap: 16px;
   padding: 13px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-cache-row:last-child {
@@ -426,7 +426,7 @@
   border-radius: 99px;
   background: var(--ol-ink-4);
   opacity: 0.25;
-  transition: width 220ms var(--ol-motion-soft);
+  transition: width var(--duration-sm) linear;
 }
 
 .ol-usage-meter-fill[data-active='true'] {
@@ -440,7 +440,7 @@
   gap: 8px;
   padding: 12px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-service-row:last-child {
@@ -603,7 +603,7 @@
 .ol-usage-report-item {
   padding: 14px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
   container-type: inline-size;
 }
 
@@ -701,7 +701,7 @@
   gap: 12px;
   padding: 12px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-recent-row:last-child {

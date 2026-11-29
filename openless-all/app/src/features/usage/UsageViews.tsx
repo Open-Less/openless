@@ -1,4 +1,5 @@
 import type { buildUsageDashboard, UsageStageKind } from './model';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useUsageLabels } from './labels';
 import { Icon } from '../../components/Icon';
 import { Pill, type PillTone } from '../../ui/controls/Pill';
@@ -56,7 +57,7 @@ export function UsageOverview({ dashboard }: { dashboard: Dashboard }) {
         <Card className="ol-usage-chart-card" padding={18}>
           <div className="ol-usage-chart-header">
             <div className="ol-usage-chart-title-group">
-              <h2 className="ol-usage-card-title">{text('每日记录', 'Daily records')}</h2>
+              <h2 className="ol-usage-card-title"><HeadingText>{text('每日记录', 'Daily records')}</HeadingText></h2>
               <span className="ol-usage-chart-summary">
                 {text(
                   `共 ${totalDaily} 条 · 日均 ${avgDisplay}`,
@@ -139,7 +140,7 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
     <div className="ol-grid-12 ol-usage-services-grid">
       <Card className="ol-usage-panel-card" padding={14}>
         <div className="ol-usage-card-header">
-          <h2 className="ol-usage-card-title">{text('模型缓存报告', 'Model cache reports')}</h2>
+          <h2 className="ol-usage-card-title"><HeadingText>{text('模型缓存报告', 'Model cache reports')}</HeadingText></h2>
           {!ledgerUnavailable && cacheGroups.length > 0 && (
             <span className="ol-usage-count-chip">
               {text(`${cacheGroups.length} 个模型`, `${cacheGroups.length} models`)}
@@ -224,7 +225,7 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
 
       <Card className="ol-usage-panel-card" padding={14}>
         <div className="ol-usage-card-header">
-          <h2 className="ol-usage-card-title">{text('服务与用途', 'Services and purposes')}</h2>
+          <h2 className="ol-usage-card-title"><HeadingText>{text('服务与用途', 'Services and purposes')}</HeadingText></h2>
           {!historyUnavailable && totalServiceCalls > 0 && (
             <span className="ol-usage-count-chip">
               {text(`${totalServiceCalls} 次调用`, `${totalServiceCalls} calls`)}
@@ -308,7 +309,7 @@ export function UsagePurpose({ dashboard }: { dashboard: Dashboard }) {
       <div className="ol-grid-12 ol-grid-stats ol-usage-metrics ol-usage-model-purposes">
         {modelPurposes.map(({ purpose, totalRecords, input, output, reads, writes, hitRate }) => (
           <Card key={purpose} className="ol-usage-metric-card" padding={14}>
-            <h2 className="ol-usage-card-title">{purposeName(purpose)}</h2>
+            <h2 className="ol-usage-card-title"><HeadingText>{purposeName(purpose)}</HeadingText></h2>
             <dl>
               {[
                 { label: text('输入 Token', 'Input tokens'), ...input },

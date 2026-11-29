@@ -1,6 +1,7 @@
 import { TextField } from '../../ui/controls/TextField';
 import { AnimatePresence, motion } from 'framer-motion';
 import { type CSSProperties } from 'react';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import type { PolishMode } from '../../api/contracts';
 import { Icon } from '../../components/Icon';
 import { StylePackIconPicker } from './StylePackIconPicker';
@@ -171,8 +172,7 @@ export function Style() {
     </label>
   );
 
-  const packLayoutEase =
-    busy === 'deleting' ? ([0.3, 0.72, 0.4, 1] as const) : ([0.22, 1, 0.36, 1] as const);
+  const packLayout = { duration: reducedMotion ? 0 : motionDuration.sm / 1000, ease: motionCurve.move };
 
   return (
     <>
@@ -347,12 +347,12 @@ export function Style() {
                     layout={reducedMotion ? false : 'position'}
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
+                    exit={{ opacity: 0, transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
                     transition={{
-                      layout: { duration: reducedMotion ? 0 : 0.22, ease: packLayoutEase },
+                      layout: packLayout,
                       opacity: {
-                        duration: reducedMotion ? 0 : 0.12,
-                        ease: busy === 'deleting' ? 'easeIn' : undefined,
+                        duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
+                        ease: motionCurve.out,
                       },
                     }}
                     style={{
@@ -537,7 +537,7 @@ export function Style() {
                 layout={reducedMotion ? false : 'position'}
                 initial={false}
                 transition={{
-                  layout: { duration: reducedMotion ? 0 : 0.22, ease: packLayoutEase },
+                  layout: packLayout,
                 }}
                 type="button"
                 disabled={busy === 'creating'}
@@ -610,8 +610,8 @@ export function Style() {
               onClick={closeEditor}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
+              exit={{ opacity: 0, transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
+              transition={{ duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000, ease: motionCurve.out }}
               style={{
                 position: 'fixed',
                 inset: 0,
@@ -629,10 +629,10 @@ export function Style() {
               role="dialog"
               aria-modal="true"
               aria-label={t('style.pack.editorTitle')}
-              initial={{ x: '100%', opacity: 0 }}
+              initial={{ x: reducedMotion ? 0 : '100%', opacity: 0 }}
               animate={{ x: 0, opacity: 1 }}
-              exit={{ x: '100%', opacity: 0 }}
-              transition={{ type: 'spring', damping: 36, stiffness: 280 }}
+              exit={{ x: reducedMotion ? 0 : '100%', opacity: 0, transition: { duration: (reducedMotion ? motionDuration.reduced : mobile ? motionDuration.exitLg : motionDuration.exitMd) / 1000, ease: motionCurve.in } }}
+              transition={{ duration: (reducedMotion ? motionDuration.reduced : mobile ? motionDuration.lg : motionDuration.md) / 1000, ease: motionCurve.out }}
               style={
                 mobile
                   ? {

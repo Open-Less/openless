@@ -118,11 +118,11 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                   >
                     {id === 'welcome' ? (
                       <h1 id={`guide-${id}`} tabIndex={-1}>
-                        <RevealText text={title(id)} active={active} />
+                        <RevealText text={title(id)} active={active} heading />
                       </h1>
                     ) : (
                       <h2 id={`guide-${id}`} tabIndex={-1}>
-                        <RevealText text={title(id)} active={active} />
+                        <RevealText text={title(id)} active={active} heading />
                       </h2>
                     )}
                     <p className="ol-guide-description">
@@ -142,9 +142,9 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                             </p>
                             <div className="ol-guide-description">
                               <strong>{t('desktopGuide.autoStyleTitle')}</strong>
-                              <p>{t('desktopGuide.autoStyleBody')}</p>
+                              <p className="ol-text-prose">{t('desktopGuide.autoStyleBody')}</p>
                               <strong>{t('desktopGuide.materialsTitle')}</strong>
-                              <p>{t('desktopGuide.materialsBody')}</p>
+                              <p className="ol-text-prose">{t('desktopGuide.materialsBody')}</p>
                             </div>
                             <form
                               className="ol-guide-welcome-form"
@@ -355,7 +355,7 @@ export function DesktopOnboarding({ onComplete }: { onComplete: () => void | Pro
                   {t('desktopGuide.back')}
                 </button>
               )}
-              <span>{t('desktopGuide.step', { current: index + 1, total: steps.length })}</span>
+              <span className="ol-text-numeric">{t('desktopGuide.step', { current: index + 1, total: steps.length })}</span>
             </div>
           </div>
         </main>

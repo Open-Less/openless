@@ -1,4 +1,5 @@
 import { officialLinks } from '../../../lib/officialLinks';
+import { HeadingText } from '../../../ui/layout/HeadingText';
 import { TextField } from '../../../ui/controls/TextField';
 // Settings categories reuse the existing consumers; complex experiments open in the right pane.
 import { useId, useRef, useState, type CSSProperties } from 'react';
@@ -196,7 +197,7 @@ export function SettingsModal({
                 maxHeight: '100%',
                 minHeight: 0,
                 background: 'var(--ol-settings-content-bg)',
-                borderRadius: 0,
+                borderRadius: mobile ? undefined : 0,
                 border: 'none',
                 boxShadow: 'none',
                 display: 'flex',
@@ -300,7 +301,7 @@ export function SettingsModal({
                           className="ol-settings-rail-btn"
                           style={{
                             ...railButtonStyle,
-                            padding: mobile ? '8px 10px' : '10px',
+                            padding: mobile ? '8px 12px' : '12px',
                           }}
                         >
                           {!mobile && <Icon name={item.icon} size={16} />}
@@ -370,7 +371,7 @@ export function SettingsModal({
                                     </button>
                                   )}
                                   <h2 className="ol-settings-page-title" tabIndex={-1}>
-                                    {contentTitle}
+                                    <HeadingText>{contentTitle}</HeadingText>
                                     {activeAdvancedPage &&
                                       'beta' in activeAdvancedPage &&
                                       activeAdvancedPage.beta && (
@@ -387,7 +388,7 @@ export function SettingsModal({
                             )}
                             <div
                               style={{
-                                padding: mobile ? '18px 16px 12px' : '8px 28px 12px',
+                                padding: mobile ? '16px 16px 12px' : '8px 28px 12px',
                                 flexShrink: 0,
                               }}
                             >
@@ -396,7 +397,7 @@ export function SettingsModal({
                                   className="ol-settings-page-title ol-settings-page-title--compact"
                                   tabIndex={-1}
                                 >
-                                  {contentTitle}
+                                  <HeadingText>{contentTitle}</HeadingText>
                                 </h2>
                               )}
                               {activeAdvancedPage?.id !== 'localModels' &&

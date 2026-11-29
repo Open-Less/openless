@@ -224,6 +224,7 @@ const HistoryRow = memo(function HistoryRow({
         </span>
       </div>
       <div
+        className="ol-text-description"
         style={{
           fontSize: 12,
           color: 'var(--ol-ink-2)',
@@ -237,7 +238,7 @@ const HistoryRow = memo(function HistoryRow({
         {historyTitle(session, t)}
       </div>
       {/* Keep the base-mode color and use the style pack's name as the label. */}
-      <div style={{ display: 'flex', minWidth: 0 }} title={styleLabel}>
+      <div style={{ display: 'flex', minWidth: 0 }}>
         <Pill
           size="sm"
           tone={session.mode === 'raw' ? 'outline' : 'default'}

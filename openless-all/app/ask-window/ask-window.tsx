@@ -1,6 +1,7 @@
 import { AppViewport } from '../src/ui/layout/AppViewport';
+import { motionDuration, motionEasing } from '../src/lib/motionTiming';
 import { InteractionProvider } from '../src/ui/overlays/InteractionProvider';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PromptBox } from '@/components/ui/prompt-box';
 import { askErrorLabel, askLocale, isAskReferenceUnavailable, type AskClient, type AskFocus, type AskSnapshot } from './client';
 import { askReferenceLabels } from '../src/i18n/askTurnReference';
@@ -474,25 +475,36 @@ function AskScreen({ client }: { client: AskClient }) {
     const surface = presentation.current?.querySelector('[data-slot="prompt-box"]');
     const animation = surface?.animate(
       [0, -4, 4, -3, 3, 0].map((x) => ({ transform: `translateX(${x}px)` })),
-      { duration: 320, easing: 'ease-in-out' },
+      { duration: motionDuration.md, easing: motionEasing('move') },
     );
     return () => animation?.cancel();
   }, [currentNotice?.id, expansion]);
 
-  const expansionStyle =
-    expansion &&
-    ({
-      '--ask-start-width': `${expansion.width}px`,
-      '--ask-start-height': `${expansion.height}px`,
-      '--ask-start-bottom': `${Math.max(0, expansion.bottom)}px`,
-    } as CSSProperties);
+  useLayoutEffect(() => {
+    const frame = presentation.current;
+    if (!frame || !expansion) return;
+    const measure = () => {
+      const { width, height } = frame.getBoundingClientRect();
+      frame.style.setProperty('--ask-start-scale-x', String(Math.min(1, expansion.width / (width || 1))));
+      frame.style.setProperty('--ask-start-scale-y', String(expansion.height / (height || 1)));
+      frame.style.setProperty('--ask-start-bottom', `${Math.max(0, expansion.bottom)}px`);
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(frame);
+    return () => {
+      observer?.disconnect();
+      frame.style.removeProperty('--ask-start-scale-x');
+      frame.style.removeProperty('--ask-start-scale-y');
+      frame.style.removeProperty('--ask-start-bottom');
+    };
+  }, [expansion]);
   const manual = manualReference?.conversationId === snapshot?.conversationId ? manualReference : undefined;
   return (
     <div
       className="ask-presentation"
       ref={presentation}
       data-expanded={Boolean(expansion)}
-      style={expansionStyle}
     >
       <AskNoticePopup expanded={Boolean(expansion)} />
       {expansion && <div className="ask-expansion-backdrop" aria-hidden="true" />}

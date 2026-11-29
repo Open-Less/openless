@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Icon } from '../../components/Icon';
+import { HeadingText } from '../layout/HeadingText';
 
 interface CollapsibleProps {
   /// Title row content (short text, left-aligned).
@@ -37,7 +38,7 @@ export function Collapsible({
       style={{
         borderBottom: embedded ? '0.5px solid var(--ol-line)' : undefined,
         border: embedded ? undefined : '0.5px solid var(--ol-line)',
-        borderRadius: embedded ? 0 : 'var(--ol-r-lg)',
+        borderRadius: embedded ? 0 : 'var(--ol-card-radius)',
         background: embedded ? 'transparent' : 'var(--ol-surface)',
         boxShadow: embedded ? 'none' : 'var(--ol-shadow-sm)',
         overflow: 'hidden',
@@ -54,7 +55,7 @@ export function Collapsible({
         // instead of outline: 'none' so Tab navigation keeps a visual focus indicator (pr-agent #407).
         style={{
           width: '100%',
-          padding: '14px 18px',
+          padding: '16px',
           background: 'transparent',
           border: 0,
           textAlign: 'left',
@@ -68,9 +69,12 @@ export function Collapsible({
         }}
       >
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontSize: 13, fontWeight: 'var(--ol-font-weight-semibold)' }}>{title}</div>
+          <div className="ol-text-heading" style={{ fontSize: 13, fontWeight: 'var(--ol-font-weight-semibold)' }}>
+            <HeadingText>{title}</HeadingText>
+          </div>
           {desc && (
             <div
+              className="ol-text-description"
               style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginTop: 3, lineHeight: 1.5 }}
             >
               {desc}

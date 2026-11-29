@@ -385,7 +385,7 @@ function BrandHeader({
         style={{
           width: compact ? 48 : 52,
           height: compact ? 48 : 52,
-          borderRadius: compact ? 12 : 13,
+          borderRadius: 'var(--ol-control-radius)',
           flexShrink: 0,
         }}
       />

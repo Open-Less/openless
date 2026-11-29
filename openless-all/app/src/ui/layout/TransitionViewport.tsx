@@ -9,14 +9,11 @@ import {
   type RefObject,
 } from 'react';
 import { useReducedMotion } from '../../lib/motion';
+import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import { useSmoothWheelScroll } from '../../lib/useSmoothWheelScroll';
 import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import './viewport.css';
 
-const crossfadeEasing = 'cubic-bezier(0.22, 1, 0.36, 1)';
-const pageExitEasing = 'cubic-bezier(0.4, 0, 0.73, 0.55)';
-const PAGE_EXIT_MS = 54;
-const PAGE_ENTER_MS = 96;
 const PAGE_READY_WAIT_MS = 32;
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
@@ -65,7 +62,7 @@ export function TransitionViewport({
   const entered = useRef(onEntered);
   entered.current = onEntered;
   const lastRequested = useRef(contentKey);
-  const pendingEntry = useRef(reduced);
+  const pendingEntry = useRef(false);
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const switching = committed.key !== contentKey;
   const revealing = switching && handoff?.requestId === target.id;
@@ -75,8 +72,6 @@ export function TransitionViewport({
   useLayoutEffect(() => {
     latest.current = { request, id: target.id };
     if (!switching) retained.current = request;
-    if (reduced && switching) setCommitted(request);
-    if (reduced && handoff !== null) setHandoff(null);
   });
   useLayoutEffect(() => {
     if (lastRequested.current !== contentKey) {
@@ -92,26 +87,26 @@ export function TransitionViewport({
   // An animation can queue a commit just as navigation returns to the retained page.
   // Only reuse the cached children when their key still belongs to the outgoing state.
   const outgoing = retained.current.key === committed.key ? retained.current : committed;
-  const surfaces = switching && !reduced ? [outgoing, request] : [request];
+  const surfaces = switching ? [outgoing, request] : [request];
 
   return (
     <div
       className="ol-transition-viewport"
       data-ol-transition={mode}
-      aria-busy={(!reduced && (switching || restoring)) || undefined}
+      aria-busy={(switching && !entering) || undefined}
     >
       {surfaces.map((surface) => {
-        const incoming = !reduced && switching && surface.key === contentKey;
-        const leaving = !reduced && revealing && !incoming;
+        const incoming = switching && surface.key === contentKey;
+        const leaving = revealing && !incoming;
         const phase = incoming
           ? entering
             ? 'enter'
             : 'waiting'
           : leaving
             ? mode === 'page' ? 'retained' : 'exit'
-            : !reduced && restoring
+            : restoring
               ? 'restore'
-              : !reduced && switching && mode === 'page'
+              : switching && mode === 'page'
                 ? 'retained'
                 : 'settled';
         return (
@@ -201,7 +196,7 @@ function TransitionSurface({
   const exited = useRef(onExited);
   exited.current = onExited;
   const initialPose = useRef(phase === 'waiting' ? hidden : settled);
-  const interactive = phase === 'settled';
+  const interactive = phase === 'settled' || phase === 'enter' || phase === 'restore';
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
@@ -215,7 +210,6 @@ function TransitionSurface({
       node.style.willChange = '';
     };
     if (
-      reduced ||
       phase === 'waiting' ||
       phase === 'settled' ||
       phase === 'retained' ||
@@ -239,20 +233,18 @@ function TransitionSurface({
     const current = getComputedStyle(node);
     const from = {
       opacity: current.opacity,
-      transform: current.transform,
-      filter: current.filter,
+      transform: reduced ? 'none' : current.transform,
+      filter: reduced ? 'none' : current.filter,
     };
     // Filter only this bounded page, never the window or its portal layers.
-    node.style.willChange = pageMotion ? 'opacity, filter' : 'opacity';
-    const animation = node.animate([from, pageMotion && phase === 'exit' ? blurred : target], {
-      duration: pageMotion
-        ? phase === 'exit'
-          ? PAGE_EXIT_MS
-          : PAGE_ENTER_MS
-        : pace === 'gentle'
-          ? 160
-          : 120,
-      easing: pageMotion && phase === 'exit' ? pageExitEasing : crossfadeEasing,
+    node.style.willChange = pageMotion && !reduced ? 'opacity, filter' : 'opacity';
+    const leaving = phase === 'exit';
+    const animation = node.animate([from, pageMotion && leaving && !reduced ? blurred : target], {
+      duration: reduced ? motionDuration.reduced
+        : pageMotion ? leaving ? motionDuration.exitLg : motionDuration.lg
+          : pace === 'gentle' ? leaving ? motionDuration.exitMd : motionDuration.md
+            : leaving ? motionDuration.exitSm : motionDuration.sm,
+      easing: motionEasing(leaving ? 'in' : 'out'),
       fill: 'both',
     });
     animation.id = `ol-page-${phase}`;

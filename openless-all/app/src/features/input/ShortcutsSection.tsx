@@ -1,4 +1,5 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Fragment, useDeferredValue, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -271,7 +272,7 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
       <div className="ol-shortcuts-layout">
         <aside className="ol-shortcuts-filters">
           <nav aria-label={tr('category')}>
-            <h3>{tr('category')}</h3>
+            <h3><HeadingText>{tr('category')}</HeadingText></h3>
             <Segmented
               className="ol-shortcut-filter-options"
               label={tr('category')}
@@ -284,7 +285,7 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
             />
           </nav>
           <nav aria-label={tr('status')}>
-            <h3>{tr('status')}</h3>
+            <h3><HeadingText>{tr('status')}</HeadingText></h3>
             <Segmented
               className="ol-shortcut-filter-options"
               label={tr('status')}

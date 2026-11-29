@@ -5,19 +5,58 @@ import { ASK_ANYTHING_AVAILABLE } from '../src/lib/appVersion';
 
 const fixture = `${fixtureOrigin}/e2e/fixtures/refinements.html`;
 
-test('style and dictionary action buttons share the 12px button radius', async ({ page }) => {
+test('button material scales with type and responds to hover, press, and keyboard', async ({ page }) => {
+  await page.goto(fixture);
+  const button = (variant: string) => page.getByRole('button', { name: `Material ${variant}`, exact: true });
+  const primary = button('primary');
+  const secondary = button('secondary');
+  await primary.scrollIntoViewIfNeeded();
+  await expect(primary).toHaveCSS('font-size', '14px');
+  await expect(primary).toHaveCSS('height', '40px');
+  await expect(primary).toHaveCSS('border-radius', '10px');
+  await expect(primary).toHaveCSS('padding-inline-start', '18px');
+  await expect(primary.locator('svg')).toHaveCSS('width', '16px');
+  await expect(primary).toHaveCSS('background-image', /rgb\(64, 72, 89\), rgb\(39, 48, 66\)/);
+  await expect(secondary).toHaveCSS('font-size', '16px');
+  expect(await secondary.evaluate((el) => el.getBoundingClientRect().height)).toBeCloseTo(40 * 16 / 14, 1);
+  expect(await secondary.evaluate((el) => parseFloat(getComputedStyle(el).borderRadius))).toBeCloseTo(10 * 16 / 14, 2);
+  await expect(button('tertiary')).toHaveCSS('background-image', /rgb\(243, 244, 246\), rgb\(231, 233, 236\)/);
+  await expect(button('ghost')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await primary.hover();
+  await expect(primary).toHaveCSS('box-shadow', /0px 8px 16px -5px/);
+  await page.mouse.down();
+  await expect(primary).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 1)');
+  await expect(primary).toHaveCSS('background-image', /rgb\(39, 48, 66\), rgb\(64, 72, 89\)/);
+  await expect(primary).toHaveCSS('box-shadow', /0px 1px 2px 0px inset/);
+  await page.mouse.up();
+  await button('text').hover();
+  await expect(button('text').locator('.ol-button-arrow')).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 2, 0)');
+  await expect(button('text').locator('.ol-button-label')).toHaveCSS('text-decoration-line', 'underline');
+  await primary.focus();
+  await page.keyboard.press('Tab');
+  await expect(secondary).toBeFocused();
+  await expect(secondary).toHaveCSS('outline-width', '2px');
+  await expect(button('disabled')).toBeDisabled();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await primary.hover();
+  await page.mouse.down();
+  await expect(primary).toHaveCSS('transform', 'none');
+  await page.mouse.up();
+});
+
+test('style and dictionary action buttons use the shared size-scaled material', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '风格', exact: true }).click();
   await page.getByRole('button', { name: '润色模式', exact: true }).click();
-  await expect(page.getByRole('button', { name: '导入 ZIP' })).toHaveCSS('border-radius', '12px');
-  await expect(page.getByRole('button', { name: '激活', exact: true }).first()).toHaveCSS(
-    'border-radius',
-    '12px',
-  );
+  const importZip = page.getByRole('button', { name: '导入 ZIP' });
+  await expect(importZip).toHaveAttribute('data-button-variant', 'primary');
+  await expect(importZip).toHaveCSS('border-radius', '10px');
+  await expect(importZip).toHaveCSS('height', '40px');
+  await expect(page.getByRole('button', { name: '激活', exact: true }).first()).toHaveAttribute('data-button-size', 'sm');
   await page.getByRole('button', { name: '词典', exact: true }).click();
   const dictionary = page.locator('[data-ol-page="vocab"]');
   await expect(dictionary).toHaveAttribute('data-transition-phase', 'settled');
-  await expect(dictionary.locator('.ol-action-button').first()).toHaveCSS('border-radius', '12px');
+  await expect(dictionary.locator('.ol-button').first()).toHaveCSS('border-radius', '9.28571px');
 });
 
 async function openShortcuts(page: Page) {
@@ -324,7 +363,7 @@ for (const layout of ['desktop', 'narrow'] as const) {
   });
 }
 
-test('dragging makes a fractional gap, follows the pointer, reverses, cancels and keyboard reorders', async ({
+test('dragging closes the old slot, ripples around the landing line, and cancels or keyboard reorders', async ({
   page,
 }) => {
   await page.goto(fixture);
@@ -332,17 +371,24 @@ test('dragging makes a fractional gap, follows the pointer, reverses, cancels an
   const handle = page.getByRole('button', { name: 'Beta', exact: true });
   const rect = (await handle.boundingBox())!;
   const rowTop = (await row.boundingBox())!.y;
+  const rowWidth = (await row.boundingBox())!.width;
+  const line = page.locator('.ol-reorder-line[data-visible]');
   const third = page.locator('[data-row="Gamma"]');
   const initial = (await third.boundingBox())!.y;
+  await handle.hover();
+  await expect(handle).toHaveCSS('cursor', 'pointer');
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
   await page.mouse.down();
-  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2 + 36, { steps: 4 });
-  await page.waitForTimeout(200);
-  const half = (await third.boundingBox())!.y;
-  expect(initial - half).toBeGreaterThan(12);
-  expect(initial - half).toBeLessThan(62);
-  expect(Math.abs((await row.boundingBox())!.y - rowTop - 36)).toBeLessThan(1);
+  await expect(line).toHaveCount(0);
+  await expect(row).toHaveAttribute('data-reordering', 'active');
+  await expect(page.locator('body')).toHaveCSS('cursor', 'grabbing');
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2 + 60, { steps: 4 });
+  await expect(line).toBeVisible();
+  await expect.poll(async () => Math.abs((await row.boundingBox())!.width - rowWidth * 0.9)).toBeLessThan(1);
+  await expect.poll(async () => Math.abs((await row.boundingBox())!.y - rowTop - 60)).toBeLessThan(1);
+  await expect.poll(async () => initial - (await third.boundingBox())!.y).toBeGreaterThan(77);
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2, { steps: 4 });
+  await expect(line).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await expect(page.locator('[data-reordering]')).toHaveCount(0);
@@ -359,6 +405,7 @@ test('dragging makes a fractional gap, follows the pointer, reverses, cancels an
       .locator('[data-row]')
       .evaluateAll((elements) => elements.map((el) => el.getAttribute('data-row'))),
   ).toEqual(['Alpha', 'Gamma', 'Beta', 'Delta']);
+  await expect(handle).toBeFocused();
 });
 
 test('switch ripple never changes sibling state; keyboard and reduced motion suppress it', async ({

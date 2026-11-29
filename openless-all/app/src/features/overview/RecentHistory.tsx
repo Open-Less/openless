@@ -7,6 +7,7 @@ import { useInitialListRows } from '../../lib/useInitialListRows';
 import { Button } from '../../ui/controls/Button';
 import { Pill } from '../../ui/controls/Pill';
 import { Card } from '../../ui/layout/Card';
+import { HeadingText } from '../../ui/layout/HeadingText';
 
 export function RecentHistory({
   history,
@@ -53,13 +54,14 @@ export function RecentHistory({
         }}
       >
         <span
+          className="ol-text-heading"
           style={{
             fontSize: 13,
             fontWeight: 'var(--ol-font-weight-semibold)',
             color: 'var(--ol-ink-2)',
           }}
         >
-          {t('overview.recentTitle')}
+          <HeadingText>{t('overview.recentTitle')}</HeadingText>
         </span>
         <Button size="sm" variant="ghost" disabled={!onOpenHistory} onClick={onOpenHistory}>
           {t('overview.recentAll')}
@@ -143,7 +145,7 @@ const RecentRow = memo(function RecentRow({
     <div
       data-overview-record={session.id}
       style={{
-        padding: '12px 18px',
+        padding: '12px 16px',
         borderBottom: '0.5px solid var(--ol-line-soft)',
         display: 'flex',
         gap: 12,
@@ -197,7 +199,7 @@ const RecentRow = memo(function RecentRow({
           variant="ghost"
           icon={copied ? 'check' : 'copy'}
           onClick={() => void onCopy()}
-          style={{ padding: '3px 8px' }}
+          style={{ padding: '4px 8px' }}
         >
           {copied ? t('common.copied') : t('common.copy')}
         </Button>

@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { Hint } from '../overlays/Tooltip';
+import { HeadingText } from './HeadingText';
 
 export function SectionTitle({
   children,
@@ -20,11 +21,11 @@ export function SectionTitle({
     ...style,
   };
   if (!hint) {
-    return <div style={titleStyle}>{children}</div>;
+    return <div className="ol-text-heading" style={titleStyle}><HeadingText>{children}</HeadingText></div>;
   }
   return (
-    <div style={titleStyle}>
-      <Hint content={hint}>{children}</Hint>
+    <div className="ol-text-heading" style={titleStyle}>
+      <Hint content={hint}><HeadingText>{children}</HeadingText></Hint>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { Icon } from '../../components/Icon';
 import { useLayoutStack, useConservativeLayout } from '../../lib/useMobileLayout';
 
@@ -41,7 +42,7 @@ export function ChannelSectionHeading({
         }}
       >
         {icon && <Icon name={icon} size={15} />}
-        {title}
+        <HeadingText>{title}</HeadingText>
       </h3>
       {description && (
         <p style={{ margin: '6px 0 0', color: 'var(--ol-ink-3)', fontSize: 12, lineHeight: 1.65 }}>

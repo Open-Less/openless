@@ -117,7 +117,7 @@ test('settings switches, segmented indicators and popups keep their full outline
   await page.screenshot({ path: test.info().outputPath('capsule-settings.png') });
 });
 
-test('history list keeps its rounded surface and native trackpad scrolling; correction add uses the 12px button radius', async ({
+test('history list keeps its rounded surface and native trackpad scrolling', async ({
   page,
 }) => {
   await page.goto('/');
@@ -144,6 +144,10 @@ test('history list keeps its rounded surface and native trackpad scrolling; corr
   });
   expect(wheelPrevented).toBe(false);
   await page.screenshot({ path: test.info().outputPath('history-list.png') });
+});
+
+test('correction add uses the compact button material', async ({ page }) => {
+  await page.goto('/');
   const tools = page.getByRole('button', { name: '工具', exact: true });
   await tools.click();
   await tools.evaluate(async (node) => {
@@ -164,14 +168,10 @@ test('history list keeps its rounded surface and native trackpad scrolling; corr
   await settleNavigation(page);
   const add = page.getByRole('button', { name: '添加', exact: true });
   await expect(add).toBeVisible();
-  await expect(add).toHaveCSS('border-radius', '12px');
+  await expect(add).toHaveCSS('border-radius', '9.28571px');
   await expect(add).toHaveCSS('clip-path', 'none');
   await page.screenshot({ path: test.info().outputPath('correction-add.png') });
-  expect(
-    await add.evaluate((node) =>
-      getComputedStyle(node).getPropertyValue('--ol-corner-radius').trim(),
-    ),
-  ).toBe('12px');
+  await expect(add).toHaveAttribute('data-button-variant', 'primary');
 });
 
 test('the WebKit fallback preserves capsule, switch and popup exceptions', async ({ page }) => {

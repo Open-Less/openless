@@ -4,6 +4,7 @@
 // container so the window size stays constant — no more small-then-larger jump.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { CircleCheckIcon, XIcon } from 'lucide-react';
 import {
@@ -215,7 +216,7 @@ export function GithubLoginModal({
           id={titleId}
           style={{ margin: 0, fontSize: 16, fontWeight: 'var(--ol-font-weight-demibold)' }}
         >
-          {t('marketplace.oauth.title')}
+          <HeadingText>{t('marketplace.oauth.title')}</HeadingText>
         </h2>
         <button
           type="button"
@@ -316,7 +317,7 @@ export function GithubLoginModal({
                   height: 8,
                   borderRadius: 'var(--ol-radius)',
                   background: 'var(--ol-blue)',
-                  animation: 'ol-pulse 1.4s ease-in-out infinite',
+                  animation: 'ol-pulse 1.4s var(--ease-in-out) infinite',
                 }}
               />
               {t('marketplace.oauth.waiting')}

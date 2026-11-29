@@ -13,7 +13,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 48px 30px 12px;
+  padding: 48px 32px 12px;
   flex-shrink: 0;
 }
 .ol-guide[data-os='win'] .ol-guide-header {
@@ -22,7 +22,7 @@
 .ol-guide-brand {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   font-size: 17px;
   font-weight: var(--ol-font-weight-semibold);
   letter-spacing: -0.03em;
@@ -63,8 +63,9 @@
   margin-top: 24px;
 }
 .ol-guide-reply > span {
-  padding: 8px 15px;
-  border-radius: var(--ol-surface-radius);
+  padding: 8px 16px;
+  border-radius: var(--ol-pill-radius);
+  corner-shape: round;
   font-size: 13px;
   line-height: 1.5;
   background: var(--ol-surface-2);
@@ -105,14 +106,14 @@
   align-items: center;
   justify-content: center;
   min-height: 36px;
-  padding: 8px 15px;
-  border-radius: var(--ol-surface-radius);
+  padding: 8px 16px;
+  border-radius: var(--ol-inset-control-radius, var(--ol-control-radius));
   border: 0;
   font-size: 12px;
   line-height: 1.5;
   transition:
-    background-color 140ms var(--ol-motion-quick),
-    opacity 140ms var(--ol-motion-quick);
+    background-color var(--duration-hover) var(--ease-out),
+    opacity var(--duration-hover) var(--ease-out);
 }
 .ol-guide-primary {
   color: var(--ol-primary-solid-ink);
@@ -142,12 +143,14 @@
 }
 .ol-guide-permission,
 .ol-guide-shortcut {
+  --ol-guide-card-inset: 20px;
+  --ol-inset-control-radius: max(var(--ol-radius-min), calc(var(--ol-card-radius) - var(--ol-guide-card-inset)));
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 16px;
   margin-top: 24px;
-  padding: 20px;
-  border-radius: var(--ol-r-lg);
+  padding: var(--ol-guide-card-inset);
+  border-radius: var(--ol-card-radius);
   background: var(--ol-surface-2);
   font-size: 14px;
 }
@@ -172,12 +175,12 @@
   box-shadow: inset 0 0 0 1px var(--ol-ink-3);
 }
 .ol-guide-choices > :is(.ol-guide-choice, .ol-segmented-indicator) {
-  border-radius: var(--ol-r-xl);
+  border-radius: var(--ol-card-radius);
 }
 .ol-guide-choices > .ol-guide-choice {
   grid-column: span 6;
   text-align: left;
-  padding: 22px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -225,7 +228,7 @@
   display: flex;
   justify-content: space-between;
   gap: 20px;
-  padding: 14px 0;
+  padding: 16px 0;
   border-bottom: 1px solid var(--ol-line-soft);
   font-size: 12px;
   color: var(--ol-ink-3);
@@ -252,8 +255,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  padding: 16px 30px 22px;
+  gap: 16px;
+  padding: 16px 32px 24px;
   color: var(--ol-ink-4);
   font-size: 11px;
   flex-shrink: 0;
@@ -279,7 +282,7 @@
 }
 .ol-onboarding-layer[data-leaving='true'] {
   pointer-events: none;
-  animation: ol-guide-handoff 260ms var(--ol-motion-soft) both;
+  animation: ol-guide-handoff var(--duration-exit-lg) var(--ease-in) both;
 }
 @keyframes ol-guide-turn-enter {
   from {
@@ -332,7 +335,7 @@
     margin-left: auto;
   }
   .ol-guide-footer {
-    padding: 12px 20px 18px;
+    padding: 12px 20px 20px;
     align-items: flex-end;
   }
   .ol-guide-footer > span {
@@ -347,11 +350,14 @@
     transition: none !important;
     scroll-behavior: auto !important;
   }
+  .ol-onboarding-layer[data-leaving='true'] {
+    animation: ol-opacity-out var(--duration-reduced) var(--ease-in) both !important;
+  }
 }
 
 .ol-guide-reply > span {
   transform-origin: right center;
-  animation: ol-guide-reply-enter 280ms var(--ol-motion-soft);
+  animation: ol-guide-reply-enter var(--duration-sm) var(--ease-out);
 }
 .ol-guide-restore {
   margin-top: 22px;
@@ -362,8 +368,11 @@
 }
 .ol-reveal-glyph {
   display: inline-block;
-  animation: ol-glyph-reveal var(--ol-reveal-duration, 260ms) var(--ol-motion-soft) both;
+  animation: ol-glyph-reveal var(--ol-reveal-duration, var(--duration-sm)) var(--ease-out-strong) both;
   animation-delay: var(--ol-reveal-delay, 0ms);
+}
+.ol-reveal-inline .ol-reveal-glyph {
+  display: inline;
 }
 @keyframes ol-glyph-reveal {
   from {
@@ -418,20 +427,22 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
+  gap: 16px;
   overflow: hidden;
   color: var(--ol-ink-4);
   font-size: 11px;
 }
 .ol-guide-history > span {
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .ol-guide-history-answer {
   max-width: 50%;
-  padding: 5px 10px;
-  border-radius: var(--ol-r-lg);
+  padding: 4px 12px;
+  border-radius: var(--ol-pill-radius);
+  corner-shape: round;
   background: var(--ol-surface-2);
 }
 .ol-guide-stage {
@@ -448,6 +459,7 @@
 }
 .ol-guide-turn {
   width: 100%;
+  container: ol-prose / inline-size;
   padding: 8px 6px;
   flex-shrink: 0;
 }

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useMobileLayout } from '../../lib/useMobileLayout';
+import { HeadingText } from './HeadingText';
 
 interface PageHeaderProps {
   kicker?: string;
@@ -57,7 +58,7 @@ export function PageHeader({
               color: 'var(--ol-ink)',
             }}
           >
-            {title}
+            <HeadingText>{title}</HeadingText>
           </h1>
           {titleRight}
         </div>

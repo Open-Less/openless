@@ -15,7 +15,7 @@ export function useModeLabel(): Record<PolishMode, string> {
 
 // Pill defaults to nowrap + flexShrink: 0; a long pack name would squeeze the buttons on the same
 // row out of shape (the "Copy" text wrapping vertically). Anywhere a pack name is shown, use a
-// shrinkable + ellipsis style, with the full name in the outer container's title for hover.
+// shrinkable + ellipsis style so the shared hover handler can expose the full name.
 export const TRUNCATED_PILL_STYLE = {
   minWidth: 0,
   maxWidth: '100%',

@@ -115,15 +115,15 @@ for (const theme of [
     const group = styleGroup.locator('..').locator('.ol-sidebar-nav-group');
     const chevron = styleGroup.locator('.ol-sidebar-nav-chevron');
     const polish = group.locator('.ol-nav-btn.ol-nav-subitem').filter({ hasText: '润色模式' });
-    const spring = 'cubic-bezier(0.23, 1, 0.32, 1)';
+    const moveCurve = 'cubic-bezier(0.42, 0, 0.58, 1)';
     await expect(styleGroup).toHaveAttribute('aria-expanded', 'false');
     await expect(polish).toHaveAttribute('tabindex', '-1');
     await expect(group).toHaveCSS('transition-property', 'grid-template-rows');
-    await expect(group).toHaveCSS('transition-duration', '0.24s');
-    await expect(group).toHaveCSS('transition-timing-function', spring);
+    await expect(group).toHaveCSS('transition-duration', '0.3s');
+    await expect(group).toHaveCSS('transition-timing-function', moveCurve);
     await expect(chevron).toHaveCSS('transition-property', 'transform');
     await expect(chevron).toHaveCSS('transition-duration', '0.2s');
-    await expect(chevron).toHaveCSS('transition-timing-function', spring);
+    await expect(chevron).toHaveCSS('transition-timing-function', moveCurve);
 
     await styleGroup.click();
     await expect(styleGroup).toHaveAttribute('aria-expanded', 'true');

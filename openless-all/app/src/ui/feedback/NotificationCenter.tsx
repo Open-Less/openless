@@ -10,6 +10,7 @@ import { forwardRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { useReducedMotion } from '../../lib/motion';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import { StatusNotice } from './StatusNotice';
 import { DownloadStatusText } from './DownloadStatusText';
 import { ToastIcon, ToastPanel } from './ToastPanel';
@@ -27,7 +28,7 @@ function NotificationAction({ disabled, onClick, ...props }: HTMLMotionProps<'bu
       data-action-disabled={disabled || undefined}
       aria-hidden={!present || undefined}
       exit={{ opacity: 0, x: reduced ? 0 : 4 }}
-      transition={{ duration: reduced ? 0 : 0.12, ease: 'easeOut' }}
+      transition={{ duration: (reduced ? motionDuration.reduced : motionDuration.exitSm) / 1000, ease: motionCurve.in }}
       onClick={present ? onClick : undefined}
     />
   );
@@ -110,9 +111,8 @@ const NotificationCard = forwardRef<
                     <motion.div
                       key={JSON.stringify([item.message, item.description])}
                       initial={{ opacity: 0, filter: reduced ? 'none' : 'blur(4px)' }}
-                      animate={{ opacity: 1, filter: 'none' }}
-                      exit={{ opacity: 0, filter: reduced ? 'none' : 'blur(4px)' }}
-                      transition={{ duration: reduced ? 0 : 0.12 }}
+                      animate={{ opacity: 1, filter: 'none', transition: { duration: (reduced ? motionDuration.reduced : motionDuration.sm) / 1000, ease: motionCurve.strong } }}
+                      exit={{ opacity: 0, filter: reduced ? 'none' : 'blur(4px)', transition: { duration: (reduced ? motionDuration.reduced : motionDuration.exitSm) / 1000, ease: motionCurve.in } }}
                     >
                       <span className="ol-notification-message" data-slot="toast-title">
                         {item.message}

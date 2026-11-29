@@ -1,4 +1,5 @@
 import { useId, useState, type CSSProperties } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../ui/controls/Button';
@@ -77,7 +78,7 @@ export function AppMembershipPicker({
           cardClassName="ol-app-members-dialog"
         >
           <DialogHeader>
-            <h2 id={title}>{t('appStyles.chooseApps')}</h2>
+            <h2 id={title}><HeadingText>{t('appStyles.chooseApps')}</HeadingText></h2>
             <div className="ol-app-members-heading">
               <span>{categoryName}</span>
               <Button

@@ -1,4 +1,5 @@
 import { motion, useReducedMotion } from 'framer-motion';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SelectLite } from '../../ui/controls/SelectLite';
@@ -180,8 +181,8 @@ export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
         reduced
           ? { duration: 0 }
           : visible
-            ? { duration: 0.3, delay: 0.02, ease: [0.22, 1, 0.36, 1] }
-            : { duration: 0.24, delay: 0.18, ease: [0.4, 0, 0.2, 1] }
+            ? { duration: motionDuration.sm / 1000, delay: 0.02, ease: motionCurve.out }
+            : { duration: motionDuration.exitSm / 1000, delay: 0.18, ease: motionCurve.in }
       }
     >
       <span className="ol-classic-translation-label">{t('capsule.translating')}</span>

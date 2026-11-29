@@ -1,5 +1,8 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { AnimatePresence, motion } from 'framer-motion';
+import { useReducedMotion } from '../../lib/motion';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import { useId } from 'react';
 import { ExpandingSearch } from '../../components/ExpandingSearch';
 import { GithubLoginModal } from '../../components/GithubLoginModal';
@@ -20,6 +23,7 @@ import { useMarketplaceWorkspace } from './useMarketplaceWorkspace';
 import './marketplace.css';
 
 export function Marketplace() {
+  const reducedMotion = useReducedMotion();
   const uploadTitleId = useId();
   const {
     t,
@@ -250,14 +254,14 @@ export function Marketplace() {
                 const isDownloading = downloadingPackId === p.id;
                 return (
                   <motion.article
-                    layout
-                    initial={{ opacity: 0, scale: 0.85 }}
+                    layout={!reducedMotion}
+                    initial={{ opacity: 0, scale: reducedMotion ? 1 : 0.85 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.85 }}
+                    exit={{ opacity: 0, scale: reducedMotion ? 1 : 0.85, transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
                     transition={{
-                      layout: { type: 'spring', damping: 32, stiffness: 220 },
-                      opacity: { duration: 0.2 },
-                      scale: { duration: 0.2 },
+                      layout: { duration: motionDuration.md / 1000, ease: motionCurve.move },
+                      duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
+                      ease: motionCurve.out,
                     }}
                     key={p.id}
                     style={{
@@ -294,15 +298,17 @@ export function Marketplace() {
                         }}
                       >
                         <span
+                          className="ol-text-heading"
                           style={{
                             fontSize: 14,
                             fontWeight: 'var(--ol-font-weight-semibold)',
                             color: 'var(--ol-ink-1)',
                           }}
                         >
-                          {p.name}
+                          <HeadingText>{p.name}</HeadingText>
                         </span>
                         <span
+                          className="ol-text-mono"
                           style={{
                             fontSize: 10,
                             color: 'var(--ol-ink-4)',
@@ -313,6 +319,7 @@ export function Marketplace() {
                         </span>
                       </div>
                       <div
+                        className="ol-text-description"
                         style={{
                           fontSize: 12,
                           color: 'var(--ol-ink-3)',
@@ -455,7 +462,7 @@ export function Marketplace() {
                         fontWeight: 'var(--ol-font-weight-demibold)',
                       }}
                     >
-                      {detail.name}
+                      <HeadingText>{detail.name}</HeadingText>
                     </h2>
                     <Pill size="sm" tone="outline">
                       {detail.baseMode}
@@ -611,11 +618,11 @@ export function Marketplace() {
                   fontWeight: 'var(--ol-font-weight-demibold)',
                 }}
               >
-                {uploadOriginPackId
+                <HeadingText>{uploadOriginPackId
                   ? t('marketplace.upload.updateTitle', {
                       name: uploadTargetName ?? t('style.pack.title'),
                     })
-                  : t('marketplace.uploadTitle')}
+                  : t('marketplace.uploadTitle')}</HeadingText>
               </h2>
               <div style={{ fontSize: 12, color: 'var(--ol-ink-3)', marginBottom: 12 }}>
                 {uploadOriginPackId
@@ -654,7 +661,7 @@ export function Marketplace() {
                         <span className="ol-marketplace-upload-check" aria-hidden="true">
                           {selected && <Icon name="check" size={12} />}
                         </span>
-                        <strong className="ol-marketplace-upload-name" title={p.name}>
+                        <strong className="ol-marketplace-upload-name">
                           {p.name}
                         </strong>
                         {recommended && (

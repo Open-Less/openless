@@ -767,7 +767,7 @@ export const es: typeof zhCN = {
       last30Days: 'Últimos 30 días',
       dailyAverage: '{{value}} / día',
       minutes: '{{value}} min',
-      hoursMinutes: '{{hours}} h {{minutes}} min',
+      hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
       ariaLabel: 'Métrica',
@@ -1749,7 +1749,7 @@ export const es: typeof zhCN = {
       failureKeepsEnabled:
         'Un fallo no desactiva este servicio. Las solicitudes siguen usando el primer servicio activado y no cambian solas al siguiente.',
       reverify: 'Comprobar de nuevo',
-      elapsed: 'Duración: {{ms}} ms',
+      elapsed: 'Duración: {{ms}}\u00a0ms',
       staleResult: 'El resultado tiene más de 24 horas',
       connectionTitle: 'Conexión al servicio',
       modelTitle: 'Ajustes del modelo',

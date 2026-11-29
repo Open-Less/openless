@@ -115,7 +115,7 @@ test('settings entrance exposes its starting pose, interpolates and releases its
       copy.cancel();
     }
   });
-  expect(duration).toBeLessThanOrEqual(200);
+  expect(duration).toBe(400);
   expect(initial.opacity).toBeLessThan(0.1);
   // Settings enters as a surface, then releases its transform at rest for crisp text.
   expect(initial.y).toBeCloseTo(10, 1);
@@ -236,7 +236,7 @@ for (const [frame, fraction] of [['first frame', 0], ['mid-fade', 0.5]] as const
   });
 }
 
-test('enabling reduced motion mid-fade immediately settles the latest page', async ({
+test('enabling reduced motion mid-fade settles the latest page without movement', async ({
   page,
 }) => {
   const surface = await pauseHistoryEntrance(page, 0.5);
@@ -297,7 +297,7 @@ test('closing during entry preserves the painted opacity and releases the dialog
   await expect(page.getByRole('button', { name: '设置', exact: true })).toBeEnabled();
 });
 
-test('reduced motion keeps model gates and removes the closing delay', async ({ page }) => {
+test('reduced motion keeps model gates and uses an opacity-only exit', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.getByRole('button', { name: '设置', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '设置', exact: true });
@@ -316,17 +316,20 @@ test('reduced motion keeps model gates and removes the closing delay', async ({ 
     'aria-pressed',
     'true',
   );
-  expect(
-    await dialog.evaluate(
-      (element) =>
-        element
-          .getAnimations({ subtree: true })
-          .filter((animation) => animation.id.startsWith('ol-surface')).length,
-    ),
-  ).toBe(0);
+  await dialog.evaluate((element) => {
+    const workspace = element.closest('.ol-settings-workspace')!;
+    const original = workspace.animate.bind(workspace);
+    workspace.animate = (frames, options) => {
+      const animation = original(frames, options);
+      workspace.setAttribute('data-test-exit-duration', String(animation.effect?.getTiming().duration));
+      workspace.setAttribute('data-test-exit-fades-only', String((animation.effect as KeyframeEffect).getKeyframes().every((frame) => 'opacity' in frame && (!frame.transform || frame.transform === 'none'))));
+      return animation;
+    };
+  });
   await dialog.getByRole('button', { name: '返回应用', exact: true }).click();
-  // React commits the effect-driven unmount asynchronously, even without an exit timer.
-  await expect(dialog).toHaveCount(0, { timeout: 100 });
+  const exiting = page.locator('.ol-settings-workspace[data-test-exit-duration="150"][data-test-exit-fades-only="true"]');
+  await expect(exiting).toHaveCount(1);
+  await expect(page.locator('.ol-settings-workspace')).toHaveCount(0);
 });
 
 test('mobile drawers retain their exit and can be opened again', async ({ page }) => {
