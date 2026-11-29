@@ -27,6 +27,12 @@ The standalone path has no direct Tauri, Wry, Tao, WebKit, Material or AppCompat
 5. Delete only Android-specific Tauri generated/scripts/frontend resources. Preserve desktop `app/src-tauri`, React and shared Tauri dependencies.
 6. Re-run legacy contract tests, standalone Gradle/JVM/Rust tests, instrumentation and signed install-upgrade tests without clearing user data.
 
+## Runtime extraction boundary
+
+The standalone app already uses `NativeBackendWarmupActivity`, which is a pure `Activity → NativeRuntime.ensureStarted → NativeEntryPoints` path. The copied legacy `OpenLessBackendWarmupActivity` remains required by the generated Tauri build and must not be deleted from the shared source directory yet.
+
+The next safe extraction is source-set isolation: compile the standalone app against the native warmup class while keeping the legacy warmup class in the generated build. Preserve `OpenLessRuntimeService` demand locks, JNI context registration, foreground-service promotion and IME authorization. Only after locale/theme mirroring moves to native preferences may the WebView-only `watchWebViewMirroredState`, `evaluateJavascript`, locale polling and WebView reattach/recovery branches be removed.
+
 ## Current safety gate
 
 The native host embeds `readyForDistribution=false` while parity is incomplete. `verifyNativePayload` must continue rejecting an installable APK until the above evidence exists. No device install, permission grant, default-IME switch or data reset is implied by this document.
