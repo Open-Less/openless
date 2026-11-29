@@ -2049,7 +2049,7 @@ async fn routed_dictation_keeps_the_frozen_pack_and_restores_captured_app() {
         let serialized = payload.to_string();
         let system = payload["messages"][0]["content"].as_str().unwrap();
         assert!(system.contains("保留每个仍然有效的否定"));
-        assert!(system.contains("已被用户明确改口或撤回的旧表达"));
+        assert!(system.contains("只替换被明确撤回或修正的部分"));
         let user = payload["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
         assert!(user.contains(USER_EXAMPLE)); // Includes current “我也不确定”.
         assert!(user.contains("不再因为录音开始时输入框或光标发生变化而拒绝写入"));
