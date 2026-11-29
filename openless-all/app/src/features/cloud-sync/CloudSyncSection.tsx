@@ -1,4 +1,5 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { NotificationHandle } from '../../api/interaction';
@@ -937,7 +938,7 @@ export function CloudSyncSection() {
             <Icon name="cloud" size={21} />
           </span>
           <div>
-            <h3 id="cloud-sync-e2ee-title">{t('cloudSyncE2ee.title')}</h3>
+            <h3 id="cloud-sync-e2ee-title"><HeadingText>{t('cloudSyncE2ee.title')}</HeadingText></h3>
             <p>{t('cloudSyncE2ee.description')}</p>
           </div>
           <span className="ol-sync-task-slot">
@@ -1612,7 +1613,7 @@ function SyncDialog({
       closing={closing}
     >
       <DialogHeader>
-        <h3 id={titleId}>{title}</h3>
+        <h3 id={titleId}><HeadingText>{title}</HeadingText></h3>
         {taskAction ?? (
           <button
             type="button"

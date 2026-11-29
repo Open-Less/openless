@@ -8,6 +8,7 @@ import DOMPurify from 'dompurify';
 import { useRafThrottle } from '../../../lib/useRafThrottle';
 import { renderQaMarkdown, renderQaPlainText } from '../../../lib/qaMarkdown';
 import { useReducedMotion } from '../../../lib/motion';
+import { chineseHeadingParts } from '../../../lib/chineseHeading';
 import {
   keepProseTailsTogether,
   mountTextReveals,
@@ -48,6 +49,25 @@ export function AssistantMarkdown({ markdown, streaming = false }: AssistantMark
     if (!element) return;
     // This subtree is deliberately DOM-owned. Never decorate unsanitized markdown.
     element.innerHTML = html;
+    for (const heading of element.querySelectorAll('h1, h2, h3')) {
+      const lang = heading.closest('[lang]')?.getAttribute('lang') ?? '';
+      if (!/^zh(?:-|$)/i.test(lang)) continue;
+      const walker = document.createTreeWalker(heading, NodeFilter.SHOW_TEXT);
+      const nodes: Text[] = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+      for (const node of nodes) {
+        if (node.parentElement?.closest('code')) continue;
+        const parts = chineseHeadingParts(node.data, lang);
+        if (parts.length < 2) continue;
+        const words = document.createElement('span');
+        words.className = 'ol-heading-words';
+        parts.forEach((part, index) => {
+          if (index > 0) words.append(document.createElement('wbr'));
+          words.append(part);
+        });
+        node.replaceWith(words);
+      }
+    }
     keepProseTailsTogether(element);
     const now = performance.now();
     reveal.current = planTextReveal(

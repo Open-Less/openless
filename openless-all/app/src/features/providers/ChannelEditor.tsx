@@ -1,4 +1,5 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import {
   useContext,
   useEffect,
@@ -384,7 +385,7 @@ export function ChannelEditor({
           <div className="ol-channel-dialog-heading">
             <div className="ol-channel-dialog-title">
               <h2 id={headingId}>
-                {t(isDraft ? 'settings.channels.createTitle' : 'settings.channels.editTitle')}
+                <HeadingText>{t(isDraft ? 'settings.channels.createTitle' : 'settings.channels.editTitle')}</HeadingText>
               </h2>
               <span>{t(`settings.channels.${kind}Title`)}</span>
             </div>

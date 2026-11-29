@@ -1,4 +1,5 @@
 import { selectDirectory } from '../../api/files';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 // LocalAsr.tsx — local ASR model management page.
 //
@@ -1838,7 +1839,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
             <>
               <div className="ol-model-manager-heading">
                 <div>
-                  <h3>{t('localAsr.modelSelectTitle')}</h3>
+                  <h3><HeadingText>{t('localAsr.modelSelectTitle')}</HeadingText></h3>
                   <p>{t('localAsr.modelSelectDesc')}</p>
                 </div>
                 <Btn
@@ -1928,7 +1929,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
               <span className="ol-model-empty-icon">
                 <Icon name="download" size={25} />
               </span>
-              <h3>{modelLoadPending ? t('common.loading') : t('localAsr.libraryEmptyTitle')}</h3>
+              <h3><HeadingText>{modelLoadPending ? t('common.loading') : t('localAsr.libraryEmptyTitle')}</HeadingText></h3>
               <p className="ol-model-muted">{t('localAsr.libraryEmptyDesc')}</p>
               <div className="ol-model-actions">
                 <Btn

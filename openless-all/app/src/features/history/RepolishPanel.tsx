@@ -313,7 +313,7 @@ export function HistoryResultCard({
           marginBottom: 10,
         }}
       >
-        <span style={{ display: 'flex', minWidth: 0 }} title={title}>
+        <span style={{ display: 'flex', minWidth: 0 }}>
           <Pill size="sm" tone="default" style={TRUNCATED_PILL_STYLE}>
             {title}
           </Pill>

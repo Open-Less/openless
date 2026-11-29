@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 import type { EditPlanFormat, UserPreferences } from '../../api/contracts';
@@ -60,7 +61,7 @@ export function SelectionWorkspaceExtraControlsDialog({
                 id="selection-extra-controls-title"
                 style={{ margin: 0, fontSize: 18, color: 'var(--ol-ink)' }}
               >
-                {t('settings.selectionWorkspace.extraControls')}
+                <HeadingText>{t('settings.selectionWorkspace.extraControls')}</HeadingText>
               </h2>
               <p
                 style={{

@@ -1,4 +1,5 @@
 import { useId, useRef, useState, useSyncExternalStore } from 'react';
+import { HeadingText } from '../layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { Dialog, DialogAction, DialogBody, DialogFooter, DialogHeader } from './Dialog';
@@ -74,7 +75,7 @@ export function ConfirmDialogHost({ controller }: { controller: InteractionContr
             {custom ? (
               <>
                 <DialogHeader>
-                  <h2 id={titleId}>{request.options.title}</h2>
+                  <h2 id={titleId}><HeadingText>{request.options.title}</HeadingText></h2>
                 </DialogHeader>
                 <DialogBody>
                   {request.options.description != null && (
@@ -104,7 +105,7 @@ export function ConfirmDialogHost({ controller }: { controller: InteractionContr
                       />
                     </span>
                     <h2 id={titleId} className="ol-confirm-dialog-title">
-                      {request.options.title}
+                      <HeadingText>{request.options.title}</HeadingText>
                     </h2>
                   </div>
                   {danger && (

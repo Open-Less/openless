@@ -1,4 +1,5 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useId } from 'react';
 import { ExpandingSearch } from '../../components/ExpandingSearch';
@@ -294,15 +295,17 @@ export function Marketplace() {
                         }}
                       >
                         <span
+                          className="ol-text-heading"
                           style={{
                             fontSize: 14,
                             fontWeight: 'var(--ol-font-weight-semibold)',
                             color: 'var(--ol-ink-1)',
                           }}
                         >
-                          {p.name}
+                          <HeadingText>{p.name}</HeadingText>
                         </span>
                         <span
+                          className="ol-text-mono"
                           style={{
                             fontSize: 10,
                             color: 'var(--ol-ink-4)',
@@ -313,6 +316,7 @@ export function Marketplace() {
                         </span>
                       </div>
                       <div
+                        className="ol-text-description"
                         style={{
                           fontSize: 12,
                           color: 'var(--ol-ink-3)',
@@ -455,7 +459,7 @@ export function Marketplace() {
                         fontWeight: 'var(--ol-font-weight-demibold)',
                       }}
                     >
-                      {detail.name}
+                      <HeadingText>{detail.name}</HeadingText>
                     </h2>
                     <Pill size="sm" tone="outline">
                       {detail.baseMode}
@@ -611,11 +615,11 @@ export function Marketplace() {
                   fontWeight: 'var(--ol-font-weight-demibold)',
                 }}
               >
-                {uploadOriginPackId
+                <HeadingText>{uploadOriginPackId
                   ? t('marketplace.upload.updateTitle', {
                       name: uploadTargetName ?? t('style.pack.title'),
                     })
-                  : t('marketplace.uploadTitle')}
+                  : t('marketplace.uploadTitle')}</HeadingText>
               </h2>
               <div style={{ fontSize: 12, color: 'var(--ol-ink-3)', marginBottom: 12 }}>
                 {uploadOriginPackId
@@ -654,7 +658,7 @@ export function Marketplace() {
                         <span className="ol-marketplace-upload-check" aria-hidden="true">
                           {selected && <Icon name="check" size={12} />}
                         </span>
-                        <strong className="ol-marketplace-upload-name" title={p.name}>
+                        <strong className="ol-marketplace-upload-name">
                           {p.name}
                         </strong>
                         {recommended && (

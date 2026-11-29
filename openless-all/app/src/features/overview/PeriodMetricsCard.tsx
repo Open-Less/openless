@@ -100,6 +100,7 @@ export function PeriodMetricsCard({
         <>
           <div className="ol-overview-period-summary">
             <div
+              className="ol-text-numeric"
               style={{
                 fontSize: 26,
                 fontWeight: 'var(--ol-font-weight-semibold)',

@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { restartApp } from '../../api/updates';
 import { openExternal } from '../../api/files';
@@ -122,7 +123,7 @@ export function UpdateDialog(props: UpdateDialogProps) {
       render={() => (
         <>
           <h2 id={titleId} className="ol-update-title">
-            {title}
+            <HeadingText>{title}</HeadingText>
           </h2>
           <p className="ol-update-detail">
             {androidInstalled

@@ -1,4 +1,5 @@
 import { SelectLite } from '../../ui/controls/SelectLite';
+import { HeadingText } from '../../ui/layout/HeadingText';
 // Presentational sub-components for the Local ASR page, extracted from
 // LocalAsr/index.tsx. Native state/actions stay in the parent; the catalog owns
 // only its engine filter, narrow-layout navigation and keyboard focus.
@@ -702,7 +703,7 @@ export function ModelDetailPanel({
     <div className="ol-model-detail">
       <div className="ol-model-detail-heading">
         <span className="ol-model-eyebrow">{t('localAsr.detailsTitle')}</span>
-        <h3>{entry.displayName || entry.name}</h3>
+        <h3><HeadingText>{entry.displayName || entry.name}</HeadingText></h3>
         <ModelStatus entry={entry} />
       </div>
       <ModelFacts entry={entry} fileCount={fileCount} mirrorLabel={mirrorLabel} />
@@ -860,7 +861,7 @@ export function DownloadDialog({
       <div ref={dialogRef} className={`ol-model-dialog${stackLayout ? ' is-stacked' : ''}`}>
         <header className="ol-model-dialog-header">
           <div>
-            <h2 id={titleId}>{t('localAsr.downloadDialogTitle')}</h2>
+            <h2 id={titleId}><HeadingText>{t('localAsr.downloadDialogTitle')}</HeadingText></h2>
             <p id={descriptionId}>{t('localAsr.downloadDialogDesc')}</p>
             {mirror && (
               <label className="ol-model-dialog-mirror">
@@ -951,7 +952,7 @@ export function DownloadDialog({
                     <div className="ol-model-detail-heading">
                       <span className="ol-model-eyebrow">{ENGINE_LABELS[selected.engine]}</span>
                       <h3 ref={detailRef} tabIndex={-1}>
-                        {selected.name}
+                        <HeadingText>{selected.name}</HeadingText>
                       </h3>
                       <ModelStatus entry={selected} />
                     </div>

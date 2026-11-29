@@ -7,6 +7,7 @@ import { useInitialListRows } from '../../lib/useInitialListRows';
 import { Button } from '../../ui/controls/Button';
 import { Pill } from '../../ui/controls/Pill';
 import { Card } from '../../ui/layout/Card';
+import { HeadingText } from '../../ui/layout/HeadingText';
 
 export function RecentHistory({
   history,
@@ -53,13 +54,14 @@ export function RecentHistory({
         }}
       >
         <span
+          className="ol-text-heading"
           style={{
             fontSize: 13,
             fontWeight: 'var(--ol-font-weight-semibold)',
             color: 'var(--ol-ink-2)',
           }}
         >
-          {t('overview.recentTitle')}
+          <HeadingText>{t('overview.recentTitle')}</HeadingText>
         </span>
         <Button size="sm" variant="ghost" disabled={!onOpenHistory} onClick={onOpenHistory}>
           {t('overview.recentAll')}

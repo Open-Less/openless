@@ -1,4 +1,5 @@
 import { officialLinks } from '../../../lib/officialLinks';
+import { HeadingText } from '../../../ui/layout/HeadingText';
 import { TextField } from '../../../ui/controls/TextField';
 // Settings categories reuse the existing consumers; complex experiments open in the right pane.
 import { useId, useRef, useState, type CSSProperties } from 'react';
@@ -370,7 +371,7 @@ export function SettingsModal({
                                     </button>
                                   )}
                                   <h2 className="ol-settings-page-title" tabIndex={-1}>
-                                    {contentTitle}
+                                    <HeadingText>{contentTitle}</HeadingText>
                                     {activeAdvancedPage &&
                                       'beta' in activeAdvancedPage &&
                                       activeAdvancedPage.beta && (
@@ -396,7 +397,7 @@ export function SettingsModal({
                                   className="ol-settings-page-title ol-settings-page-title--compact"
                                   tabIndex={-1}
                                 >
-                                  {contentTitle}
+                                  <HeadingText>{contentTitle}</HeadingText>
                                 </h2>
                               )}
                               {activeAdvancedPage?.id !== 'localModels' &&

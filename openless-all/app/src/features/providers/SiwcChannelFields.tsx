@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '../../components/ui/Modal';
 import { SelectLite } from '../../components/ui/SelectLite';
@@ -283,7 +284,7 @@ export function SiwcChannelFields({
       )}
       {status.welcomePending && (
         <Modal labelledBy={titleId} zIndex={100} onClose={() => void action('acknowledge')}>
-          <h2 id={titleId}>{t('siwc.welcome')}</h2>
+          <h2 id={titleId}><HeadingText>{t('siwc.welcome')}</HeadingText></h2>
           <p>{t('siwc.description')}</p>
           <Btn variant="primary" disabled={busy} onClick={() => void action('acknowledge')}>
             {t('siwc.gotIt')}

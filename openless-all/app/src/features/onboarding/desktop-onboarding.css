@@ -365,6 +365,9 @@
   animation: ol-glyph-reveal var(--ol-reveal-duration, 260ms) var(--ol-motion-soft) both;
   animation-delay: var(--ol-reveal-delay, 0ms);
 }
+.ol-reveal-inline .ol-reveal-glyph {
+  display: inline;
+}
 @keyframes ol-glyph-reveal {
   from {
     opacity: 0;
@@ -424,6 +427,7 @@
   font-size: 11px;
 }
 .ol-guide-history > span {
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -448,6 +452,7 @@
 }
 .ol-guide-turn {
   width: 100%;
+  container: ol-prose / inline-size;
   padding: 8px 6px;
   flex-shrink: 0;
 }

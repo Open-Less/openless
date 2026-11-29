@@ -1,4 +1,5 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -41,7 +42,7 @@ export function DeepSeekSuiteSection() {
   }, []);
   return (
     <Card>
-      <h3>{text('DeepSeek 大统一', 'DeepSeek suite')}</h3>
+      <h3><HeadingText>{text('DeepSeek 大统一', 'DeepSeek suite')}</HeadingText></h3>
       <p>
         {text(
           '使用 DeepSeek 进行语音识别、对话、联网搜索和朗读。录音会发送至 DeepSeek，联网与语音按官方标准计费。',

@@ -314,9 +314,9 @@ export const zhTW: typeof zhCN = {
     copied: '已複製',
     operationFailed: '操作失敗',
     add: '新增',
-    durationSeconds: '{{value}} 秒',
-    durationMillis: '{{value}} 毫秒',
-    durationMinutes: '{{value}} 分鐘',
+    durationSeconds: '{{value}}\u00a0秒',
+    durationMillis: '{{value}}\u00a0毫秒',
+    durationMinutes: '{{value}}\u00a0分鐘',
   },
   capsule: {
     references: '素材',
@@ -718,7 +718,7 @@ export const zhTW: typeof zhCN = {
       last30Days: '近 30 天',
       dailyAverage: '日均 {{value}}',
       minutes: '{{value}} 分鐘',
-      hoursMinutes: '{{hours}} 小時 {{minutes}} 分',
+      hoursMinutes: '{{hours}}\u00a0小時 {{minutes}}\u00a0分',
     },
     metricName: {
       ariaLabel: '統計指標',
@@ -1645,7 +1645,7 @@ export const zhTW: typeof zhCN = {
       failureKeepsEnabled:
         '驗證失敗不會自動停用。請求仍使用列表中第一個已啟用的渠道，不會自動改用下一個。',
       reverify: '重新驗證',
-      elapsed: '耗時 {{ms}} ms',
+      elapsed: '耗時 {{ms}}\u00a0ms',
       staleResult: '結果已超過 24 小時',
       connectionTitle: '服務連線',
       modelTitle: '模型設定',

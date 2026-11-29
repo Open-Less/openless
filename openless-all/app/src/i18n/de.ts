@@ -771,7 +771,7 @@ export const de: typeof zhCN = {
       last30Days: 'Letzte 30 Tage',
       dailyAverage: '{{value}} / Tag',
       minutes: '{{value}} Min.',
-      hoursMinutes: '{{hours}} Std. {{minutes}} Min.',
+      hoursMinutes: '{{hours}}\u00a0Std. {{minutes}}\u00a0Min.',
     },
     metricName: {
       ariaLabel: 'Kennzahl',
@@ -1758,7 +1758,7 @@ export const de: typeof zhCN = {
       failureKeepsEnabled:
         'Eine fehlgeschlagene Prüfung schaltet den Dienst nicht ab. Anfragen nutzen weiter den ersten aktivierten Dienst und wechseln nicht automatisch.',
       reverify: 'Erneut prüfen',
-      elapsed: 'Dauer: {{ms}} ms',
+      elapsed: 'Dauer: {{ms}}\u00a0ms',
       staleResult: 'Das Ergebnis ist älter als 24 Stunden',
       connectionTitle: 'Dienstverbindung',
       modelTitle: 'Modelleinstellungen',

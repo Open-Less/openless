@@ -2,6 +2,7 @@
 @import '../ui/styles/select.css';
 @import './continuous-corners.css';
 @import './grid.css';
+@import './typography.css';
 
 html,
 body,
@@ -117,12 +118,6 @@ textarea {
 a {
   color: inherit;
   text-decoration: none;
-}
-
-/* Prose, not controls/inputs: avoid short last lines where supported. Assistant
-   markdown also has a content-preserving tail group for older webviews and CJK. */
-p {
-  text-wrap: pretty;
 }
 
 /* 窗口入场 —— 纯 opacity / transform（无 blur）：WKWebView 对带 filter 的

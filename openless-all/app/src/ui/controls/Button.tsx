@@ -88,7 +88,7 @@ export function Button({
       }}
     >
       {icon && <Icon name={icon} size={13} />}
-      {children}
+      {typeof children === 'string' ? <span className="ol-text-ellipsis">{children}</span> : children}
     </button>
   );
 }

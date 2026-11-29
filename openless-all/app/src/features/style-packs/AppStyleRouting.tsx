@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import type {
   AppStyleAssignment,
@@ -277,7 +278,7 @@ export function AppStyleRouting() {
       </p>
       <div className="ol-app-style-panels">
         <Card className="ol-app-style-panel">
-          <h2>{t('appStyles.byCategory')}</h2>
+          <h2><HeadingText>{t('appStyles.byCategory')}</HeadingText></h2>
           <div
             className="ol-app-style-panel-body ol-app-style-categories"
             style={{
@@ -312,7 +313,7 @@ export function AppStyleRouting() {
           </div>
         </Card>
         <Card className="ol-app-style-panel">
-          <h2>{t('appStyles.byApp')}</h2>
+          <h2><HeadingText>{t('appStyles.byApp')}</HeadingText></h2>
           <div className="ol-app-style-app-search">
             <TextField
               aria-label={t('appStyles.searchApps')}

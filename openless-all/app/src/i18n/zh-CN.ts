@@ -313,9 +313,9 @@ export const zhCN = {
     copied: '已复制',
     operationFailed: '操作失败',
     add: '添加',
-    durationSeconds: '{{value}} 秒',
-    durationMillis: '{{value}} 毫秒',
-    durationMinutes: '{{value}} 分钟',
+    durationSeconds: '{{value}}\u00a0秒',
+    durationMillis: '{{value}}\u00a0毫秒',
+    durationMinutes: '{{value}}\u00a0分钟',
   },
   capsule: {
     references: '素材',
@@ -717,7 +717,7 @@ export const zhCN = {
       last30Days: '近 30 天',
       dailyAverage: '日均 {{value}}',
       minutes: '{{value}} 分钟',
-      hoursMinutes: '{{hours}} 小时 {{minutes}} 分',
+      hoursMinutes: '{{hours}}\u00a0小时 {{minutes}}\u00a0分',
     },
     metricName: {
       ariaLabel: '统计指标',
@@ -1642,7 +1642,7 @@ export const zhCN = {
       failureKeepsEnabled:
         '验证失败不会自动停用。请求仍使用列表中第一个已启用的渠道，不会自动改用下一个。',
       reverify: '重新验证',
-      elapsed: '耗时 {{ms}} ms',
+      elapsed: '耗时 {{ms}}\u00a0ms',
       staleResult: '结果已超过 24 小时',
       connectionTitle: '服务连接',
       modelTitle: '模型设置',

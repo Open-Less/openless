@@ -280,7 +280,7 @@ const AppPreview = ({ app }: { app: ActivityApp }) => (
     name={app.name}
     className="ol-gha-app-avatar"
     fallback={
-      <span className="ol-gha-app-preview-name" title={app.name}>
+      <span className="ol-gha-app-preview-name">
         {app.name}
       </span>
     }

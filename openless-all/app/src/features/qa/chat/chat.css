@@ -265,9 +265,6 @@
   user-select: text;
   -webkit-user-select: text;
 }
-.olchat-answer :is(p, li) {
-  text-wrap: pretty;
-}
 /* Move the final pair as a unit; exceptionally long words may still wrap inside it
    at the container width rather than causing horizontal overflow on narrow screens. */
 .olchat-answer .ol-prose-tail {

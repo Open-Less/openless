@@ -3,6 +3,7 @@
 // independently, supporting multiple accounts of the same provider.
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { testLocalAsrChannel } from '../../api/local-asr';
 import {
@@ -314,7 +315,7 @@ export function ChannelList({
               fontWeight: 'var(--ol-font-weight-semibold)',
             }}
           >
-            {t(`settings.channels.${kind}Title`)}
+            <HeadingText>{t(`settings.channels.${kind}Title`)}</HeadingText>
           </h2>
           <p
             style={{ margin: '7px 0 0', fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.65 }}

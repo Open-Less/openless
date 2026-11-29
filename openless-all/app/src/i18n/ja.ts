@@ -331,9 +331,9 @@ export const ja: typeof zhCN = {
     copied: 'コピーしました',
     operationFailed: '操作に失敗しました',
     add: '追加',
-    durationSeconds: '{{value}} 秒',
+    durationSeconds: '{{value}}\u00a0秒',
     durationMillis: '{{value}}ミリ秒',
-    durationMinutes: '{{value}} 分',
+    durationMinutes: '{{value}}\u00a0分',
   },
   capsule: {
     references: '素材',
@@ -745,7 +745,7 @@ export const ja: typeof zhCN = {
       last30Days: '直近 30 日',
       dailyAverage: '1 日平均 {{value}}',
       minutes: '{{value}} 分',
-      hoursMinutes: '{{hours}} 時間 {{minutes}} 分',
+      hoursMinutes: '{{hours}}\u00a0時間 {{minutes}}\u00a0分',
     },
     metricName: {
       ariaLabel: '指標',
@@ -1708,7 +1708,7 @@ export const ja: typeof zhCN = {
       failureKeepsEnabled:
         '確認に失敗しても、このサービスは自動では停止しません。リクエストは有効な一覧の先頭を使い、次へは自動で切り替わりません。',
       reverify: '再確認',
-      elapsed: '所要時間 {{ms}} ms',
+      elapsed: '所要時間 {{ms}}\u00a0ms',
       staleResult: '24 時間以上前の結果',
       connectionTitle: 'サービス接続',
       modelTitle: 'モデル設定',
