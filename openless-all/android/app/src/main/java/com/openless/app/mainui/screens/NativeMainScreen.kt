@@ -381,7 +381,10 @@ class NativeMainScreen(
         val body=MainUiViews.column(activity,20)
         body.addView(MainUiViews.text(activity,t("逐字段保存到加密凭据保险库；不会回显旧密钥。若中途失败，已成功字段会保留并明确提示。","Fields are saved one by one to the encrypted vault; old secrets are never shown. If a later field fails, earlier successful fields remain and the dialog reports partial completion."),14f,theme.secondaryText))
         val inputs=fields.map { field ->
-            val input=EditText(activity).apply{inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;hint=field.label;contentDescription=field.label}
+            val input=EditText(activity).apply{
+                inputType=if(field.secret) android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD else android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+                hint=field.label;contentDescription=field.label
+            }
             body.addView(input);field to input
         }
         val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)

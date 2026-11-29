@@ -12,9 +12,10 @@ class NativeChannelActionsTest {
         assertTrue(runCatching{NativeScreenData.createChannelCommand("llm","chatgpt_siwc","x")}.isFailure)
     }
     @Test fun apiKeyMutationBindsTheChannelAndNeverUsesAnActiveGlobalProvider(){
-        val request=NativeScreenData.channelCommand("llm",row,NativeChannelAction.SET_API_KEY," secret ")
-        assertEquals("set_credential",request.command);assertEquals("ark.api_key",request.args.getString("account"));assertEquals(row.id,request.args.getString("provider"));assertEquals("secret",request.args.getString("value"))
-        assertTrue(runCatching{NativeScreenData.channelCommand("llm",row,NativeChannelAction.SET_API_KEY," ")}.isFailure)
+        val apiRow=row.copy(provider="gemini")
+        val request=NativeScreenData.channelCommand("llm",apiRow,NativeChannelAction.SET_API_KEY," secret ")
+        assertEquals("set_credential",request.command);assertEquals("ark.api_key",request.args.getString("account"));assertEquals(apiRow.id,request.args.getString("provider"));assertEquals("secret",request.args.getString("value"))
+        assertTrue(runCatching{NativeScreenData.channelCommand("llm",apiRow,NativeChannelAction.SET_API_KEY," ")}.isFailure)
         val volc=row.copy(provider="volcengine")
         assertTrue(runCatching{NativeScreenData.channelCommand("asr",volc,NativeChannelAction.SET_API_KEY,"secret")}.isFailure)
     }
@@ -29,7 +30,14 @@ class NativeChannelActionsTest {
     @Test fun oauthSiwcAndEndpointOnlyProvidersCannotUseApiKeyEditor(){
         assertTrue(runCatching{NativeScreenData.credentialFields("llm",row.copy(provider="codex_oauth"))}.isFailure)
         assertTrue(runCatching{NativeScreenData.credentialFields("llm",row.copy(provider="chatgpt_siwc"))}.isFailure)
-        assertTrue(NativeScreenData.credentialFields("llm",row.copy(provider="lmstudio")).isEmpty())
+        val lmstudio=NativeScreenData.credentialFields("llm",row.copy(provider="lmstudio"))
+        assertEquals(listOf("ark.endpoint","ark.model_id"),lmstudio.map{it.account})
+        assertTrue(lmstudio.all{!it.secret})
+        val compatible=NativeScreenData.credentialFields("llm",row)
+        assertEquals(listOf("ark.api_key","ark.endpoint","ark.model_id"),compatible.map{it.account})
+        assertTrue(compatible[0].secret); assertFalse(compatible[1].secret); assertFalse(compatible[2].secret)
+        assertEquals("ark.endpoint",NativeScreenData.credentialCommand("llm",row,lmstudio[0]," https://example.test ").args.getString("account"))
+        assertEquals("ark.model_id",NativeScreenData.credentialCommand("llm",row,lmstudio[1]," model ").args.getString("account"))
         assertTrue(runCatching{NativeScreenData.credentialCommand("asr",row.copy(provider="volcengine"),NativeCredentialField("asr.api_key","API Key"),"x")}.isFailure)
     }
     @Test fun preferPassesOnlyTheChosenIdentityAndLetsCoreRetainAllOthers(){

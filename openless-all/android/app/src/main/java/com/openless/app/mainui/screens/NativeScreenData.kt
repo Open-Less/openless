@@ -19,7 +19,7 @@ data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Lo
 data class NativeCredentialsStatus(val activeAsrProvider:String,val activeLlmProvider:String,val pipelineMode:String,val asrConfigured:Boolean,val llmConfigured:Boolean,val omniConfigured:Boolean)
 data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?)
 data class NativeLocalModel(val runtime:String,val modelId:String,val displayName:String,val family:String,val mode:String?,val installed:Boolean,val downloadedBytes:Long,val sizeBytes:Long?)
-data class NativeCredentialField(val account:String,val label:String)
+data class NativeCredentialField(val account:String,val label:String,val secret:Boolean=true)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
 
 object NativeScreenData {
@@ -87,7 +87,12 @@ object NativeScreenData {
             "tencent-cloud"->listOf(NativeCredentialField("tencent_cloud.app_id","App ID"),NativeCredentialField("tencent_cloud.secret_id","Secret ID"),NativeCredentialField("tencent_cloud.secret_key","Secret Key"))
             "whisper","bailian"->listOf(NativeCredentialField("asr.api_key","API Key"))
             else->emptyList()
-        } else if(channel.provider=="lmstudio") emptyList() else listOf(NativeCredentialField("ark.api_key","API Key"))
+        } else when(channel.provider) {
+            "codex_oauth","chatgpt_siwc"->error("OAuth or login-bound provider credentials are not editable here")
+            "lmstudio"->listOf(NativeCredentialField("ark.endpoint","Endpoint",false),NativeCredentialField("ark.model_id","Model",false))
+            "gemini"->listOf(NativeCredentialField("ark.api_key","API Key"))
+            else->listOf(NativeCredentialField("ark.api_key","API Key"),NativeCredentialField("ark.endpoint","Endpoint",false),NativeCredentialField("ark.model_id","Model",false))
+        }
     }
     fun credentialCommand(kind:String,channel:NativeChannel,field:NativeCredentialField,value:String):NativeChannelCommand {
         val allowed=credentialFields(kind,channel);check(allowed.any{it.account==field.account});val secret=value.trim();require(secret.isNotEmpty())
