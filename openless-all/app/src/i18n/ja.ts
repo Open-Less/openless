@@ -1270,7 +1270,7 @@ export const ja: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: '音声入力中に添付',
-      enabledDesc: '録音中にクリップボードを読み取り、コピー時点のテキスト位置に挿入します。文字素材は推敲モデルに送信されます。',
+      enabledDesc: '録音中にクリップボードの素材を収集します。文字素材を推敲モデルに送り、意味と取得時点から挿入位置を判断します。',
     },
     advancedPages: {
       polishStrategyTitle: '推敲ルール',

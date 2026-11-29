@@ -2,7 +2,7 @@
   "contractVersion": "2.0.0",
   "dictationReferences": {
     "hosts": ["macos", "windows"],
-    "preferences": { "dictationReferencesEnabled": false },
+    "preferences": { "dictationReferencesEnabled": true },
     "capsule": { "referenceCount": 0, "referenceNotice": [null, "tooLarge", "captureFailed"] },
     "commands": {
       "get_dictation_references_status": { "scope": "desktop", "args": {}, "result": { "supported": "boolean" } }

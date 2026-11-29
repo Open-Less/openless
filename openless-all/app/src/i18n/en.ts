@@ -1340,7 +1340,7 @@ export const en: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Insert attachments while dictating',
-      enabledDesc: 'Reads the clipboard while recording and inserts copied items at the current stream position. Text materials are shared with the polishing model.',
+      enabledDesc: 'Collects clipboard materials while recording. Text is shared with the writing model, which chooses insertion positions from meaning and capture time.',
     },
     advancedPages: {
       polishStrategyTitle: 'Polish strategy',

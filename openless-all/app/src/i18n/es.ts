@@ -1301,7 +1301,7 @@ export const es: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Insertar adjuntos al dictar',
-      enabledDesc: 'Lee el portapapeles durante la grabación e inserta las copias en la posición actual del texto. El material de texto se comparte con el modelo de redacción.',
+      enabledDesc: 'Recoge material del portapapeles al grabar. El texto se comparte con el modelo de redacción, que elige la posición según el significado y el momento de captura.',
     },
     advancedPages: {
       polishStrategyTitle: 'Estrategia de mejora',

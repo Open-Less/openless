@@ -527,6 +527,15 @@ pub fn builtin_intent_pack() -> StylePack {
     pack
 }
 
+pub(crate) fn released_intent_v1_5_pack() -> StylePack {
+    let mut pack: StylePack = serde_json::from_str(include_str!("builtin_styles/releases/intent-reconstruction-1.5.0.json"))
+        .expect("bundled shipped 1.5 style pack");
+    pack.kind = StylePackKind::Builtin;
+    pack.prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack.selection_prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack
+}
+
 // Retain the shipped 1.1.0 transformation solely as a trusted migration baseline.
 pub(crate) fn released_intent_v1_1_pack() -> StylePack {
     let mut pack = original_intent_pack();
@@ -607,6 +616,7 @@ pub(crate) fn is_known_intent_release(pack: &StylePack) -> bool {
         released_intent_v1_2_pack(),
         released_intent_v1_3_pack(),
         released_intent_v1_4_pack(),
+        released_intent_v1_5_pack(),
         builtin_intent_pack(),
     ]
     .iter()

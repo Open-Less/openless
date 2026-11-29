@@ -1262,7 +1262,7 @@ export const ko: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: '받아쓰는 중에 첨부',
-      enabledDesc: '녹음 중 클립보드를 읽어 복사한 시점의 텍스트 위치에 삽입합니다. 텍스트 자료는 다듬기 모델에 전달됩니다.',
+      enabledDesc: '녹음 중 클립보드 자료를 수집합니다. 텍스트 자료를 다듬기 모델에 전달하고 의미와 수집 시점을 바탕으로 삽입 위치를 정합니다.',
     },
     advancedPages: {
       polishStrategyTitle: '다듬기 전략',

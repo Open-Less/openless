@@ -5,7 +5,7 @@ import { comparisonTemplate, renderComparison } from './intent-style-comparison.
 const report = comparisonTemplate();
 assert.equal(report.cases.length, 16);
 assert.equal(report.baselineVersion, '1.3.0');
-assert.equal(report.candidateVersion, '1.5.0');
+assert.equal(report.candidateVersion, '1.6.0');
 const correction = report.cases.find((entry) => entry.id === 'partial-correction');
 assert.ok(correction.mustPreserve.includes('启用自动保存的最终肯定要求'));
 assert.ok(correction.mustRemove.includes('不要启用自动保存的已撤回禁止'));

@@ -34,7 +34,7 @@ export function DictationReferencesSection() {
         descriptionPlacement="inline"
       >
         <Toggle
-          on={prefs.dictationReferencesEnabled ?? false}
+          on={prefs.dictationReferencesEnabled ?? true}
           disabled={saving}
           onToggle={(next) => void save(next)}
         />

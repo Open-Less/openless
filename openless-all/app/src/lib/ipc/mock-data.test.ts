@@ -7,8 +7,8 @@ if (mockSettings.useSystemProxy !== true) {
   );
 }
 
-if (mockSettings.dictationReferencesEnabled !== false) {
-  throw new Error('Mock dictation attachments must default to off');
+if (mockSettings.dictationReferencesEnabled !== true) {
+  throw new Error('Mock dictation attachments must default to on');
 }
 
 console.log('mock-data.test.ts passed');

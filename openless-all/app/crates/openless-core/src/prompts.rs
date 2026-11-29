@@ -124,6 +124,16 @@ fn match_tag_at(chars: &[char], start: usize, lower_tag: &str) -> Option<usize> 
 /// delegated to `sanitize_for_xml_envelope`.
 pub fn user_prompt(raw_transcript: &str) -> String {
     let escaped = sanitize_for_xml_envelope(raw_transcript, "raw_transcript");
+    transcript_prompt(&escaped)
+}
+
+/// Collected materials have already passed the session byte/count limits.
+/// Keep their full text while retaining the same envelope boundary escaping.
+pub(crate) fn material_user_prompt(raw_transcript: &str) -> String {
+    transcript_prompt(&escape_xml_envelope(raw_transcript, "raw_transcript"))
+}
+
+fn transcript_prompt(escaped: &str) -> String {
     format!(
         "下面是本次语音输入的原始转写。\
          请按 system prompt 中当前 mode 的任务描述进行整理后输出，\

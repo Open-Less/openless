@@ -1287,7 +1287,7 @@ export const zhCN = {
     },
     dictationReferences: {
       enabledLabel: '听写中插入素材',
-      enabledDesc: '录音时读取剪贴板，在复制时的流式位置插入；文字素材会提供给润色模型',
+      enabledDesc: '录音时收集剪贴板素材，文字素材会提供给润色模型，结合语义和采集时机判断插入位置',
     },
     advancedPages: {
       polishStrategyTitle: '润色策略',

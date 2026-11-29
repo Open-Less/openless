@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const contract = JSON.parse(read('contract/backend-2.0.json')).dictationReferences;
-assert.deepEqual(contract.preferences, { dictationReferencesEnabled: false });
+assert.deepEqual(contract.preferences, { dictationReferencesEnabled: true });
 assert.deepEqual(contract.hosts, ['macos', 'windows']);
 assert.deepEqual(contract.capsule.referenceNotice, [null, 'tooLarge', 'captureFailed']);
 assert.deepEqual(Object.keys(contract.commands), ['get_dictation_references_status']);
@@ -13,7 +13,7 @@ for (const name of Object.keys(contract.commands)) {
   assert.ok(read('src-tauri/src/commands/dictation_references.rs').includes(`fn ${name}(`));
 }
 const prefs = read('crates/openless-core/src/shared_types.rs');
-assert.match(prefs, /#\[serde\(default\)\]\s+pub dictation_references_enabled: bool/);
+assert.match(prefs, /#\[serde\(default = "default_true"\)\]\s+pub dictation_references_enabled: bool/);
 assert.match(prefs, /#\[serde\(default\)\]\s+pub reference_count: u32/);
 assert.match(prefs, /#\[serde\(default\)\]\s+pub reference_notice: Option<String>/);
 const api = read('crates/openless-core/src/api.rs');

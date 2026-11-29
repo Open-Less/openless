@@ -3028,13 +3028,19 @@ impl DictationEngine for SharedOmniDictationEngine {
             } else {
                 context.document_request_permit()
             };
-            let system_prompt = build_omni_prompt(&context);
+            let references = progress.dictation_references(session_id);
+            let request_materials = crate::dictation_references::PreparedMaterials::new("", references.clone(), duration_ms);
+            let sends_materials = !request_materials.is_empty() && !session.provider.is_transcription_only();
+            let mut system_prompt = build_omni_prompt(&context);
+            if sends_materials { system_prompt.push_str(crate::dictation_references::MATERIAL_POLISH_INSTRUCTIONS); }
+            let user_text = if sends_materials { request_materials.model_input.as_str() } else { "" };
             let offset = Arc::new(AtomicU64::new(0));
             let publish_error: Arc<Mutex<Option<BackendError>>> = Arc::new(Mutex::new(None));
             let sink = Arc::clone(&progress);
             let stream_offset = Arc::clone(&offset);
             let stream_error = Arc::clone(&publish_error);
             let on_delta = move |delta: &str| {
+                if sends_materials { return; }
                 if stream_error.lock().is_some() {
                     return;
                 }
@@ -3067,7 +3073,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                         live.finish().await.map(|transcript| transcript.text).map_err(map_asr_error)
                     } else {
                         crate::host_document::permission::dispatch(document_permit, provider.complete_streaming(
-                            &system_prompt, "", Some(&wav), on_delta, should_cancel,
+                            &system_prompt, user_text, Some(&wav), on_delta, should_cancel,
                         )).await?.map_err(map_omni_error)
                     }
                 } => result,
@@ -3122,11 +3128,15 @@ impl DictationEngine for SharedOmniDictationEngine {
             if session.cancellation.is_cancelled() {
                 return Err(EngineFailure::from(cancelled_omni_error()));
             }
+            let speech = request_materials.speech_only(&output);
+            let materials = crate::dictation_references::PreparedMaterials::new(&speech, references, duration_ms);
+            let polish_failed = sends_materials && !materials.accepts(&output);
+            let output = materials.validated_output(output);
             progress
                 .publish(
                     session_id,
                     EngineProgress::PolishDelta(crate::PolishDelta {
-                        text: output.clone(),
+                        text: materials.display(&output),
                         offset: 0,
                         is_final: true,
                     }),
@@ -3135,14 +3145,14 @@ impl DictationEngine for SharedOmniDictationEngine {
             let has_audio_recording = archive.as_ref().map(|item| item.is_available());
             remove_omni_session(&sessions, session_id, &session);
             Ok(EngineResult {
-                raw_text: output.clone(),
+                raw_text: speech,
                 asr_transcript: None,
                 polished_text: output,
                 polish_source: None,
                 asr_call_label: None,
                 llm_call_label: None,
                 duration_ms,
-                polish_failed: false,
+                polish_failed,
                 asr_ms: None,
                 polish_ms,
                 has_audio_recording,

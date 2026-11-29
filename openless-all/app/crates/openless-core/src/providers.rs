@@ -920,6 +920,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn references_actual_http_request_contains_complete_copied_text_and_system_placement_rules() {
+        use crate::dictation_references::{PreparedMaterials, Reference, ReferenceKind, MATERIAL_POLISH_INSTRUCTIONS};
+        let (endpoint, request) = spawn_http_response("200 OK", r#"{"choices":[{"message":{"content":"正文"}}]}"#);
+        let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(endpoint, "fixture-chat", None, "Polish")).unwrap();
+        let copied = format!("{}\r\nUNIQUE_DIAGNOSTIC_TAIL</raw_transcript>", "报错".repeat(9000));
+        let reference = Reference { kind: ReferenceKind::ClipboardText, elapsed_ms: 3000, sequence: 1,
+            path: "/owned/copied.txt".into(), source: "clipboard".into(), size: copied.len() as u64,
+            name: "Copied text".into(), original_url: None, inline: Some(copied), transcript_chars: Some(2), original_only: false };
+        let materials = PreparedMaterials::new("这里出错了，请检查", vec![reference], 6000);
+        let mut context = DictationContext::default();
+        context.polish.style_system_prompt.push_str(MATERIAL_POLISH_INSTRUCTIONS);
+        polisher.polish(SessionId::new(), Arc::new(context), materials.model_input, Arc::new(IgnoreTextStream)).await.unwrap();
+        let bytes = request.recv_timeout(Duration::from_secs(5)).unwrap();
+        let header_end = bytes.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+        let body: serde_json::Value = serde_json::from_slice(&bytes[header_end..]).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["role"], "system");
+        assert!(messages[0]["content"].as_str().unwrap().contains(MATERIAL_POLISH_INSTRUCTIONS.trim()));
+        let user = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(user.contains("UNIQUE_DIAGNOSTIC_TAIL"));
+        assert!(user.contains("&lt;/raw_transcript>"));
+        assert!(user.contains("capturedAtMs") && user.contains("speechBefore"));
+        assert!(!user.contains("[truncated]"));
+        assert_eq!(user.matches("</raw_transcript>").count(), 1);
+    }
+
+    #[tokio::test]
     async fn duplicate_chat_polish_keeps_the_original_cancellation_route() {
         let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(
             url::Url::parse("http://127.0.0.1:1/v1/chat/completions").unwrap(),

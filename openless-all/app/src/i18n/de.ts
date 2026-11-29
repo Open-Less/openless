@@ -1308,7 +1308,7 @@ export const de: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Beim Diktieren Anhänge einfügen',
-      enabledDesc: 'Liest während der Aufnahme die Zwischenablage und fügt Kopiertes an der aktuellen Textposition ein. Textmaterial wird dem Überarbeitungsmodell bereitgestellt.',
+      enabledDesc: 'Sammelt beim Aufnehmen Material aus der Zwischenablage. Text wird dem Schreibmodell übergeben, das die Position nach Bedeutung und Aufnahmezeit wählt.',
     },
     advancedPages: {
       polishStrategyTitle: 'Überarbeitungsstrategie',

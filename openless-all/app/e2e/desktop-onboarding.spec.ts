@@ -48,6 +48,9 @@ for (const os of ['mac', 'win']) {
     await expect(active(page)).toHaveAttribute('data-guide-step', 'polish');
     await page.getByRole('button', { name: '稍后配置', exact: true }).click();
     await expect(active(page)).toHaveAttribute('data-guide-step', 'shortcut');
+    await expect(active(page)).toContainText('自动风格');
+    await expect(active(page)).toContainText('自动插入素材');
+    await expect(active(page)).toContainText('默认开启');
     if (os === 'win') await expect(active(page)).toContainText('鼠标侧键（Mouse4 / Mouse5）');
     const recorder = active(page).locator('.ol-shortcut-recorder');
     await recorder.getByRole('button').first().click();

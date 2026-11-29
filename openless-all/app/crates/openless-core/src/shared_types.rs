@@ -601,7 +601,7 @@ pub struct UserPreferences {
     /// Additional key held with the user-selected recording shortcut. Empty disables Ask.
     #[serde(default = "default_qa_companion_key")]
     pub qa_companion_key: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub dictation_references_enabled: bool,
     /// Kept in the device profile for compatibility with older Ask builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1164,7 +1164,7 @@ struct UserPreferencesWire {
     qa_hotkey: Option<ShortcutBinding>,
     #[serde(default = "default_qa_companion_key")]
     qa_companion_key: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     dictation_references_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     qa_shortcut_behavior: Option<QaShortcutBehavior>,
@@ -2136,7 +2136,7 @@ impl Default for UserPreferences {
             output_language_preference: OutputLanguagePreference::Auto,
             qa_hotkey: default_qa_hotkey(),
             qa_companion_key: default_qa_companion_key(),
-            dictation_references_enabled: false,
+            dictation_references_enabled: true,
             qa_shortcut_behavior: None,
             quick_note_hotkey: None,
             selection_polish_hotkey: default_selection_polish_hotkey(),

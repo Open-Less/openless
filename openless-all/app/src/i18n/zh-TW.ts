@@ -1234,7 +1234,7 @@ export const zhTW: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: '聽寫時插入素材',
-      enabledDesc: '錄音時讀取剪貼簿，在複製時的串流位置插入；文字素材會提供給潤色模型',
+      enabledDesc: '錄音時收集剪貼簿素材，文字素材會提供給潤色模型，依語意和擷取時機判斷插入位置',
     },
     advancedPages: {
       polishStrategyTitle: '潤飾策略',

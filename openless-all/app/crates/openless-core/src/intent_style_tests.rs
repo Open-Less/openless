@@ -135,7 +135,7 @@ fn intent_current_projection_and_authored_slots_match_the_shared_source() {
     let body = include_str!("builtin_styles/intent-reconstruction-shared-v1.md").trim_end();
     let authored: crate::StylePack =
         serde_json::from_str(include_str!("builtin_styles/intent-reconstruction-v1.json")).unwrap();
-    assert_eq!(authored.version, "1.5.0");
+    assert_eq!(authored.version, "1.6.0");
     assert_eq!(authored.prompt, body);
     assert_eq!(authored.selection_prompt, body);
     assert!(
@@ -150,33 +150,30 @@ fn intent_current_projection_and_authored_slots_match_the_shared_source() {
         "../tests/fixtures/intent-reconstruction-1.5-projection.json"
     ))
     .unwrap();
-    let mut projected = serde_json::to_value(&pack).unwrap();
+    let mut projected = serde_json::to_value(crate::style_packs::released_intent_v1_5_pack()).unwrap();
     let object = projected.as_object_mut().unwrap();
     object.remove("iconPath");
     object.remove("active");
     object.insert("kind".into(), json!("imported"));
     assert_eq!(fixture, json!({"pack": projected, "icon": null}));
-    let mut synced: crate::StylePack = serde_json::from_value(fixture["pack"].clone()).unwrap();
+    let mut synced = pack.clone();
+    synced.kind = crate::style_packs::StylePackKind::Imported;
     crate::style_packs::normalize_synced_builtin_pack(&mut synced);
     assert_eq!(synced, pack);
     for required in [
         "最终目标",
-        "不能改变的条件",
-        "期望交付物",
-        "改口后的有效说法",
-        "不强制五层，不留空标题",
-        "一项信息只在最合适的位置完整表达一次",
-        "不把“可能、担心、可以考虑”写成事实或用户要求",
+        "不能只加标点、切段或给原句编号",
+        "接收者能够理解、据此回应或行动",
+        "因果、转折、依赖和条件",
+        "只替换被明确撤回或修正的部分",
         "不代替接收者回答",
         "不要输出分析过程",
         "专名",
         "EditPlan",
-        "术语名词，如专名、项目名、CLI 工具名",
-        "准确理解和表达用户原意优先于排版、归类和精简",
-        "不得把意思表达相反",
+        "准确理解和表达用户原意优先于排版",
         "主体/对象",
         "保留每个仍然有效的否定",
-        "已被用户明确改口或撤回的旧表达",
+        "素材标记放到相应内容旁",
         "与当前口述冲突时以当前口述为准",
     ] {
         assert!(body.contains(required), "{required}");

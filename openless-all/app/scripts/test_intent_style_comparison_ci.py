@@ -156,7 +156,7 @@ class IntentComparisonCiTests(unittest.TestCase):
     def test_current_candidate_and_original_request_budget(self):
         report = ci.safe_report(self.evaluation)
         self.assertEqual(report["baselineVersion"], "1.3.0")
-        self.assertEqual(report["candidateVersion"], "1.5.0")
+        self.assertEqual(report["candidateVersion"], "1.6.0")
         self.assertEqual(len(report["cases"]), 16)
         self.assertEqual(report["primaryRequestLimit"], 32)
         self.assertEqual(report["totalRequestLimit"], 36)

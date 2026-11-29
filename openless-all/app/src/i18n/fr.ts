@@ -1318,7 +1318,7 @@ export const fr: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Joindre des éléments pendant la dictée',
-      enabledDesc: 'Lit le presse-papiers pendant l’enregistrement et insère les copies à la position courante du texte. Les textes copiés sont transmis au modèle de reformulation.',
+      enabledDesc: 'Collecte les copies pendant l’enregistrement. Le texte est transmis au modèle de reformulation, qui choisit la position selon le sens et le moment de capture.',
     },
     advancedPages: {
       polishStrategyTitle: 'Stratégie de reformulation',
