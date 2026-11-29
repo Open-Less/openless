@@ -112,8 +112,8 @@
   font-size: 12px;
   line-height: 1.5;
   transition:
-    background-color 140ms var(--ol-motion-quick),
-    opacity 140ms var(--ol-motion-quick);
+    background-color var(--duration-hover) var(--ease-out),
+    opacity var(--duration-hover) var(--ease-out);
 }
 .ol-guide-primary {
   color: var(--ol-primary-solid-ink);

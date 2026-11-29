@@ -83,7 +83,7 @@ html[data-ol-input='keyboard'] .ol-tooltip-bubble {
 @media (prefers-reduced-motion: reduce) {
   .ol-tooltip-bubble:not([data-instant]) {
     transition: opacity var(--duration-reduced) var(--ease-out) !important;
-    transform: none;
+    transform: none !important;
   }
   .ol-tooltip-bubble[data-ending-style]:not([data-instant]) {
     transition-timing-function: var(--ease-in) !important;

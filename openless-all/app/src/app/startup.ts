@@ -14,6 +14,7 @@ import {
   setDesktopOnboardingFinished,
 } from '../lib/desktopOnboarding';
 import { withStartupDeadline } from '../lib/startupProbe';
+import { motionDuration } from '../lib/motionTiming';
 import { isTauriHost, type OS } from '../runtime/environment';
 import { getPlatformCapabilities, type PlatformCapabilities } from '../runtime/platform';
 
@@ -189,4 +190,3 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
 
   return { gate, caps, error, onboardingHandoff, completeOnboarding };
 }
-import { motionDuration } from '../lib/motionTiming';

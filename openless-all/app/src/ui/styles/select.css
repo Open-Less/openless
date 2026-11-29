@@ -161,7 +161,7 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .ol-select-popup {
     transition: opacity var(--duration-reduced) var(--ease-out) !important;
-    transform: none;
+    transform: none !important;
   }
   .ol-select-popup[data-ending-style] {
     transition-timing-function: var(--ease-in) !important;

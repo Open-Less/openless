@@ -783,7 +783,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   font-weight: var(--ol-font-weight-medium);
   cursor: pointer;
   transition:
-    scale 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    scale var(--duration-hover) var(--ease-out),
     background 0.16s var(--ol-motion-quick);
 }
 .ol-like:hover {
