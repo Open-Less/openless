@@ -21,22 +21,30 @@ pub struct InputApp {
 }
 
 impl InputApp {
-    pub fn macos(bundle_id: &str, name: Option<&str>) -> Option<Self> {
-        let bundle_id = bundle_id.trim();
-        if bundle_id.is_empty() {
+    pub fn for_platform(platform: &str, id: &str, name: Option<&str>) -> Option<Self> {
+        let id = id.trim();
+        if id.is_empty() {
             return None;
         }
         Some(Self {
-            id: format!("macos:{bundle_id}"),
+            id: format!("{platform}:{id}"),
             name: name
                 .filter(|name| !name.is_empty())
-                .unwrap_or(bundle_id)
+                .unwrap_or(id)
                 .to_owned(),
         })
     }
 
+    pub fn platform_id(&self, platform: &str) -> Option<&str> {
+        self.id.strip_prefix(platform)?.strip_prefix(':')
+    }
+
+    pub fn macos(bundle_id: &str, name: Option<&str>) -> Option<Self> {
+        Self::for_platform("macos", bundle_id, name)
+    }
+
     pub fn macos_bundle_id(&self) -> Option<&str> {
-        self.id.strip_prefix("macos:")
+        self.platform_id("macos")
     }
 }
 
@@ -390,6 +398,29 @@ impl RoutingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_ids_preserve_wire_prefixes_and_macos_compatibility() {
+        let macos = InputApp::for_platform("macos", " com.example.Editor ", Some("")).unwrap();
+        assert_eq!(
+            macos,
+            InputApp::macos(" com.example.Editor ", Some("")).unwrap()
+        );
+        assert_eq!(macos.id, "macos:com.example.Editor");
+        assert_eq!(macos.name, "com.example.Editor");
+        assert_eq!(macos.platform_id("macos"), macos.macos_bundle_id());
+        assert_eq!(macos.platform_id("windows"), None);
+        assert_eq!(macos.platform_id("mac"), None);
+        let windows = InputApp::for_platform("windows", "editor.exe", Some("Editor")).unwrap();
+        assert_eq!(windows.id, "windows:editor.exe");
+        assert_eq!(windows.platform_id("windows"), Some("editor.exe"));
+        assert_eq!(windows.macos_bundle_id(), None);
+        assert_eq!(
+            serde_json::to_value(&windows).unwrap()["id"],
+            "windows:editor.exe"
+        );
+        assert!(InputApp::for_platform("windows", " \t", None).is_none());
+    }
 
     #[test]
     fn shipped_agent_scene_reaches_the_real_routing_prefix_without_changing_style() {

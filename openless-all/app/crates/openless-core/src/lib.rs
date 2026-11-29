@@ -51,6 +51,7 @@ pub mod events;
 pub mod expression_observation;
 pub mod experimental_asr;
 pub mod external_audio;
+pub(crate) mod fs_ops;
 pub mod history;
 pub mod host_document;
 mod hotkey_interpreter;

@@ -94,14 +94,7 @@ impl ExternalRecordingArchive {
         }
 
         let path = directory.join(file_name);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&path)?;
+        let mut file = crate::fs_ops::create_private_file(&path)?;
         file.write_all(&crate::audio::encode_dictation_wav(&[]).expect("empty PCM is valid"))?;
         Ok(Self {
             path,

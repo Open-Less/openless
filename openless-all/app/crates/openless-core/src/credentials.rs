@@ -185,12 +185,22 @@ pub enum ProviderSlot {
     Omni,
 }
 
+pub fn is_retired_asr_provider(provider: &str, retired_types: &[&str]) -> bool {
+    retired_types.contains(&provider)
+}
+
+const RETIRED_MACOS_ASR_TYPES: &[&str] = &[
+    "local-qwen3",
+    "local-qwen3-mlx",
+    "local-qwen3-c",
+    "local-whisper",
+    "apple-whisper",
+];
+
 /// Legacy macOS engines retained only as disabled channel metadata.
+// Step 5: remove this wrapper after the macOS host migrates.
 pub fn is_retired_macos_asr_provider(provider: &str) -> bool {
-    matches!(
-        provider,
-        "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | "local-whisper" | "apple-whisper"
-    )
+    is_retired_asr_provider(provider, RETIRED_MACOS_ASR_TYPES)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -584,20 +594,19 @@ impl CredentialMetadata {
         }
     }
 
-    /// Host-invoked macOS migration. Preserve channel identities/names for a
-    /// grey retired card, but never leave a retired local channel selected.
-    /// This is deliberately not a global rule: Windows hosts keep their catalog.
-    pub fn retire_macos_local_asr(&mut self) -> bool {
+    /// Host-selected migration preserving channel identities/names while disabling
+    /// retired types and moving the active ASR selection to an enabled channel.
+    pub fn retire_asr_providers(&mut self, retired_types: &[&str]) -> bool {
         let active = self.active_provider(ProviderSlot::Asr);
         let channels = self.channels.entry(ChannelKind::Asr).or_default();
-        let retiring_active = is_retired_macos_asr_provider(&active)
+        let retiring_active = is_retired_asr_provider(&active, retired_types)
             || channels
                 .iter()
-                .any(|c| c.id == active && is_retired_macos_asr_provider(&c.provider_type));
+                .any(|c| c.id == active && is_retired_asr_provider(&c.provider_type, retired_types));
         let mut changed = false;
         for channel in channels
             .iter_mut()
-            .filter(|c| is_retired_macos_asr_provider(&c.provider_type))
+            .filter(|c| is_retired_asr_provider(&c.provider_type, retired_types))
         {
             changed |= channel.enabled || channel.last_test.is_some();
             channel.enabled = false;
@@ -621,11 +630,20 @@ impl CredentialMetadata {
 
     /// Read-only host projection after sync/import, keeping the persisted revision
     /// so the next ordinary metadata transaction can still commit atomically.
-    pub fn retired_macos_view(mut self) -> Self {
+    pub fn retired_asr_view(mut self, retired_types: &[&str]) -> Self {
         let revision = self.revision;
-        self.retire_macos_local_asr();
+        self.retire_asr_providers(retired_types);
         self.revision = revision;
         self
+    }
+
+    // Step 5: remove these wrappers after the macOS host migrates.
+    pub fn retire_macos_local_asr(&mut self) -> bool {
+        self.retire_asr_providers(RETIRED_MACOS_ASR_TYPES)
+    }
+
+    pub fn retired_macos_view(self) -> Self {
+        self.retired_asr_view(RETIRED_MACOS_ASR_TYPES)
     }
 
     pub fn revision(&self) -> u64 {

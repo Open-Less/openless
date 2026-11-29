@@ -106,16 +106,30 @@ struct ActivityState {
 }
 pub struct ActivityStore {
     path: Option<PathBuf>,
+    apps_file: String,
     cache: Mutex<ActivityState>,
     apps: Mutex<Option<BTreeMap<String, BTreeMap<String, u32>>>>,
 }
 impl ActivityStore {
     pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
-        Self::at_path(data_dir.as_ref().join("activity.json"))
+        Self::at_data_dir_with_apps_file(data_dir, ACTIVITY_APPS_FILE)
+    }
+    pub fn at_data_dir_with_apps_file(
+        data_dir: impl AsRef<Path>,
+        apps_file: impl Into<String>,
+    ) -> Result<Self, BackendError> {
+        Self::at_path_with_apps_file(data_dir.as_ref().join("activity.json"), apps_file)
     }
     pub fn at_path(path: PathBuf) -> Result<Self, BackendError> {
+        Self::at_path_with_apps_file(path, ACTIVITY_APPS_FILE)
+    }
+    pub fn at_path_with_apps_file(
+        path: PathBuf,
+        apps_file: impl Into<String>,
+    ) -> Result<Self, BackendError> {
+        let apps_file = apps_file.into();
         let days = read_days(&path)?;
-        let apps_path = path.with_file_name(ACTIVITY_APPS_FILE);
+        let apps_path = path.with_file_name(&apps_file);
         let apps = match std::fs::read(&apps_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
@@ -123,6 +137,7 @@ impl ActivityStore {
         };
         Ok(Self {
             path: Some(path),
+            apps_file,
             apps: Mutex::new(apps),
             cache: Mutex::new(ActivityState {
                 days,
@@ -133,6 +148,7 @@ impl ActivityStore {
     pub fn in_memory() -> Self {
         Self {
             path: None,
+            apps_file: ACTIVITY_APPS_FILE.into(),
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
                 days: BTreeMap::new(),
@@ -171,7 +187,7 @@ impl ActivityStore {
         if let Some(path) = &self.path {
             let bytes = serde_json::to_vec_pretty(&next)
                 .map_err(|_| persistence_error("encode application activity"))?;
-            atomic_write(&path.with_file_name(ACTIVITY_APPS_FILE), &bytes)?;
+            atomic_write(&path.with_file_name(&self.apps_file), &bytes)?;
         }
         *state = Some(next);
         Ok(())
@@ -388,6 +404,40 @@ fn valid_date(date: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_apps_file_persists_independently_of_the_default_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-custom-app-activity-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let default_path = dir.join("activity-apps.json");
+        let default_bytes = br#"{"2026-01-01":{"Default":3}}"#;
+        std::fs::write(&default_path, default_bytes).unwrap();
+        let store = ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps-v2.json").unwrap();
+        assert!(store.app_counts("2026-").unwrap().is_empty());
+        store.bump_app("2026-01-01", Some("Custom")).unwrap();
+        drop(store);
+
+        let reopened =
+            ActivityStore::at_path_with_apps_file(dir.join("activity.json"), "activity-apps-v2.json")
+                .unwrap();
+        assert_eq!(
+            reopened.app_counts("2026-").unwrap(),
+            vec![("Custom".into(), 1)]
+        );
+        assert_eq!(std::fs::read(&default_path).unwrap(), default_bytes);
+        let default = ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps.json").unwrap();
+        assert_eq!(default.app_counts("2026-").unwrap(), vec![("Default".into(), 3)]);
+        default.bump_app("2026-01-01", Some("Default")).unwrap();
+        assert_eq!(
+            reopened.app_counts("2026-").unwrap(),
+            vec![("Custom".into(), 1)]
+        );
+        drop((default, reopened));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn app_counts_persist_by_year_without_history_or_content() {
