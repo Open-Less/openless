@@ -162,7 +162,7 @@
         "min_c": 5,
         "max_c": 7,
         "target_tokens": 45,
-        "max_tokens": 90
+        "max_tokens": 120
       },
       {
         "min_c": 8,
