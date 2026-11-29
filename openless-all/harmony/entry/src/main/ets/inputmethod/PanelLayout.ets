@@ -18,6 +18,7 @@ class PanelLayout {
   private settings?: preferences.Preferences;
   private mode: string = 'standard';
   private scale: number = 1;
+  private panelHeight: number = 300;
   private x: number = 0.5;
   private y: number = 0.7;
   private width: number = 0;
@@ -42,6 +43,7 @@ class PanelLayout {
       const settings = await preferences.getPreferences(context, { name: 'ime_panel_layout' });
       const saved = await settings.get('mode', 'standard');
       const scale = this.clamp(Number(await settings.get('scale', 1)), 0.8, 1.2);
+      const panelHeight = this.clamp(Number(await settings.get('height', 300)), 220, 420);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
       if (this.panel !== panel) return;
@@ -49,6 +51,7 @@ class PanelLayout {
       this.mode = saved === 'split' || saved === 'floating' || saved === 'onehand' || saved === 'voice'
         ? saved : 'standard';
       this.scale = scale;
+      this.panelHeight = panelHeight;
       this.x = x;
       this.y = y;
     } catch (_) {
@@ -95,11 +98,13 @@ class PanelLayout {
         Math.round(this.y * (screen.height - capHeight)));
       if (this.panel !== panel) return;
       imeStorage.setOrCreate('keyboardLayout', 'voice');
+      imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
+      imeStorage.setOrCreate('keyboardPanelActualHeight', this.height / density);
       return;
     }
     const layout = resolveTypingLayout(this.mode, screen.width / density, screen.height / density);
     const floating = layout === 'floating';
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale;
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight;
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
@@ -107,11 +112,14 @@ class PanelLayout {
     // Four typing rows, matching the iOS body and Android letter layout.
     // Digits remain on key hints and in the existing 123 layer; screen height
     // must not silently add a fifth row and change the keyboard's structure.
-    const requestedHeight = floating ? Math.round(304 * this.scale) : 328;
-    // 65% is a preferred cap, not permission to clip the minimum four-row UI.
-    // Below this budget retain 12vp rows by allowing the panel above that cap.
-    const minimumPanelVp = 62 + 4 * 12 + 3 * 7 + (floating ? 30 : 0);
-    const maxPanelVp = Math.min(requestedHeight,
+    const requestedHeight = floating ? Math.round(304 * this.scale) : this.panelHeight;
+    // Android header = 40 toolbar + 42 candidates + 1 separator = 83vp.
+    // Keep the existing 18vp outer chrome and 21vp row gaps: 122 + 4*h.
+    // 65% remains a preferred safety cap, not permission to compress the
+    // encoding/candidate header. Preserve 12vp rows on very short screens,
+    // but never ask the native panel to extend beyond the physical display.
+    const minimumPanelVp = 122 + 4 * 12 + (floating ? 30 : 0);
+    const maxPanelVp = Math.min(screen.height / density, requestedHeight,
       Math.max(minimumPanelVp, Math.floor(screen.height * 0.65 / density)));
     const showNumberRow = false;
     const rows = 4;
@@ -120,15 +128,16 @@ class PanelLayout {
     const gap = 5;
     const columns = split ? 12 : 10;
     const gaps = split ? 10 : 9;
-    // Fill the panel width, but keep a compact row height. On a wide tablet
-    // this deliberately produces wider keys instead of a taller keyboard.
+    // Width adaptation is independent of the user's fixed-panel height.
+    // Rotating a wide tablet changes the effective split, not its saved height.
     const keyboardWidth = this.mode === 'onehand' ? Math.min(420, this.width / density * 0.72) - 12 : this.width / density - 12;
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
-    // 62vp chrome = 44vp fixed header + 6vp body gap + 12vp outer padding.
-    // Header budget is mirrored by InputMethodPanel.headerPartition().
-    const keyHeight = Math.max(12, Math.floor(Math.min(floating ? keyWidth : 52,
-      (maxPanelVp - 62 - (floating ? 30 : 0) - (rows - 1) * 7) / rows)));
-    const fittedHeight = rows * keyHeight + (rows - 1) * 7 + 62 + (floating ? 30 : 0);
+    // 101vp chrome = 83vp full header + 6vp body gap + 12vp outer padding.
+    // Do not cap fixed rows at 52vp or round each row down: the selected total
+    // height must be used in full. Floating keeps its independent key-width cap.
+    const availableKeyHeight = (maxPanelVp - 101 - (floating ? 30 : 0) - (rows - 1) * 7) / rows;
+    const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
+    const fittedHeight = rows * keyHeight + (rows - 1) * 7 + 101 + (floating ? 30 : 0);
     this.height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
@@ -145,6 +154,8 @@ class PanelLayout {
     imeStorage.setOrCreate('keyWidth', keyWidth);
     imeStorage.setOrCreate('keyboardWidth', keyboardWidth);
     imeStorage.setOrCreate('showNumberRow', showNumberRow);
+    imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
+    imeStorage.setOrCreate('keyboardPanelActualHeight', this.height / density);
     console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + this.width + ' height=' + this.height);
   }
 
@@ -186,6 +197,29 @@ class PanelLayout {
       await this.save();
     }).catch(() => {
       if (this.panel === panel) imeStorage.setOrCreate('status', '布局切换失败，请重试');
+    });
+  }
+
+  // Fixed keyboard height matches Android's 300vp default / 220..420vp range.
+  // Floating keeps resize(delta)'s independent scale and voice its small window.
+  resizePanel(delta: number): void {
+    if (!Number.isFinite(delta)) return;
+    const panel = this.panel;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (!panel || this.panel !== panel || this.mode === 'floating' || this.mode === 'voice') return;
+      const previous = this.panelHeight;
+      this.panelHeight = this.clamp(this.panelHeight + delta, 220, 420);
+      try { await this.apply(); }
+      catch (_) {
+        if (this.panel !== panel) return;
+        this.panelHeight = previous;
+        await this.apply();
+        throw new Error('panel height failed');
+      }
+      if (this.panel !== panel) return;
+      await this.save();
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '键盘高度调整失败');
     });
   }
 
@@ -239,11 +273,14 @@ class PanelLayout {
       if (!settings || !panel) return;
       const mode = this.mode;
       const scale = this.scale;
+      const panelHeight = this.panelHeight;
       const x = this.x;
       const y = this.y;
       await settings.put('mode', mode);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('scale', scale);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('height', panelHeight);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('x', x);
       if (this.panel !== panel || this.settings !== settings) return;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 鸿蒙输入法：固定 44vp 头部 + 键字形按行高 clamp 的 Node 契约测试。
+ * 鸿蒙输入法：Android 40+42+1vp 分层头部 + 键字形按行高 clamp 的 Node 契约测试。
  *
  * 设计：不从测试里复制一份公式，而是从真实 Panel 源文件抽取
  * `// @harmony-header-geometry` 标记块（纯函数，无 ArkUI 依赖），在 Node 中执行；
@@ -37,14 +37,14 @@ const geometry = new Function(
   `${block}\nreturn { headerPartition, modeControlWidth, rawPreeditWidth, glyphPrimarySize, glyphSecondarySize, glyphFunctionSize };`,
 )();
 
-// 所有状态共用44vp，编码/状态内联，不预留额外空槽。
+// All states share the full Android chrome; encoding and candidates have separate rows.
 const partition = geometry.headerPartition();
 assert.equal(partition.length, 3);
-const [header, hint, body] = partition;
-assert.equal(header, 44, '所有状态共用固定44vp头部');
-assert.equal(hint, 0, '无额外预留编码/提示空槽');
-assert.equal(body, 44, '导航与候选主体固定44vp');
-assert.equal(hint + body, header, '头部总高不得双加/漏加');
+const [header, candidateHeight, body] = partition;
+assert.equal(header, 83, 'Android typing chrome is 40 + 42 + 1vp');
+assert.equal(candidateHeight, 42, 'candidate row owns its full independent height');
+assert.equal(body, 40, 'navigation and encoding share the 40vp top slot');
+assert.equal(candidateHeight + body + 1, header, 'separator is counted exactly once');
 assert.deepEqual(geometry.headerPartition(), partition, 'headerPartition 必须是纯函数（幂等）');
 for (let width = 160; width <= 1200; width++) {
   const sides = width >= 360 ? 200 : width >= 300 ? 88 : 68;
@@ -52,13 +52,12 @@ for (let width = 160; width <= 1200; width++) {
   assert.ok(geometry.modeControlWidth(width) >= 90, 'three mode labels retain usable width');
   for (const composing of [false, true])
     for (const expanded of [false, true]) {
-      const raw = composing && width >= 240 ? geometry.rawPreeditWidth(width) : 0;
+      const raw = geometry.rawPreeditWidth(width);
+      assert.equal(raw + 42, width, 'encoding uses the top row except its clear action');
+      assert.ok(raw >= 118, `encoding stays reachable at ${width}vp`);
       const expand = 44; // Expanded and collapsed states both retain this control.
-      const gaps = (2 + Number(raw > 0)) * 4;
-      assert.ok(
-        width - 44 - raw - expand - gaps >= 64,
-        `inline encoding/controls leave candidate scrolling space at ${width}vp`,
-      );
+      assert.ok(width - expand >= 116, `independent candidate scrolling space at ${width}vp`);
+      assert.equal(geometry.headerPartition()[0], 83, 'composition/expansion never changes total height');
     }
 }
 
@@ -133,7 +132,7 @@ assert.ok(geometry.glyphPrimarySize(26, 36, false) < 26 - 1e-9, '特大字号在
 assert.ok(geometry.glyphPrimarySize(20, 80, false) === 20, '高行高下不应无故放大用户字号');
 
 // ---------------------------------------------------------------------------
-// 3) 所有头部 builder 固定44，编码与状态内联，不渲染额外空槽。
+// 3) Top-slot builders share 40vp; candidates separately own 42vp, separator 1vp.
 // ---------------------------------------------------------------------------
 assert.ok(
   source.includes('.height(HEADER_HEIGHT).width(this.keyboardWidth)'),
@@ -163,7 +162,7 @@ function builderBody(name) {
   return source.slice(start, stop);
 }
 for (const builder of [
-  'candidateBar',
+  'preeditBar',
   'keyboardToolbar',
   'toolTabs',
   'shortcutEditorHeader',
@@ -412,7 +411,7 @@ assert.equal(hintText.call(idle), '');
 assert.equal(
   hintVisible.call({ ...idle, preedit: 'ni hao' }),
   false,
-  '编码内联候选行，不额外切提示',
+  '编码使用专用上层，不被正常状态提示替换',
 );
 assert.equal(hintText.call({ ...idle, preedit: 'ni hao' }), 'ni hao');
 assert.equal(hintVisible.call({ ...idle, fullAccess: false }), false, 'BASIC不阻挡本地模式导航');
@@ -485,10 +484,10 @@ for (const [key, value] of [
 ]) {
   assert.equal(preeditActionsEnabled.call({ ...composing, [key]: value }), false, key);
 }
-assert.ok(builderBody('candidateBar').includes('inputSession.clearPreedit(this.preedit)'));
+assert.ok(builderBody('preeditBar').includes('inputSession.clearPreedit(this.preedit)'));
 assert.ok(builderBody('rawPreeditButton').includes('inputSession.commitRawPreedit(this.preedit)'));
 assert.ok(
-  source.includes('(this.preedit.length > 0 || this.candidates.length > 0)'),
+  source.includes("this.preedit.length > 0 && this.voicePhase === 'idle') { this.preeditBar() }"),
   'encoding actions remain reachable even when no candidate is available',
 );
 
@@ -594,11 +593,12 @@ assert.ok(
   'closing notice must not rewrite authoritative state',
 );
 const candidates = builderBody('candidateBar');
-assert.ok(
-  candidates.includes('this.preedit && this.keyboardWidth < 240'),
-  'compact raw encoding stays reachable by scrolling',
-);
-assert.ok(candidates.includes('this.preedit && this.keyboardWidth >= 240'));
+assert.ok(!candidates.includes('this.rawPreeditButton()'), 'raw encoding never consumes candidate width');
+assert.ok(builderBody('preeditBar').includes('this.rawPreeditButton()'), 'all widths retain a dedicated encoding row');
+assert.ok(builderBody('rawPreeditButton').includes('.height(HEADER_BODY_HEIGHT)'), 'encoding has the full 40vp top slot');
+assert.ok(candidates.includes('.height(CANDIDATE_HEIGHT)'), 'candidates retain an independent 42vp row');
+assert.ok(candidates.includes("this.fullAccess && !this.password ? '按住空格说话' : '本地输入'"), 'idle strip has a mode-aware hint, not an empty spacer');
+assert.ok(candidates.includes("this.voicePhase === 'idle' && !this.voiceHolding"), 'persistent strip cannot dispatch selection during voice input');
 assert.ok(
   !candidates.includes('candidateExpandVisible'),
   'expansion remains reachable in compact mode',
@@ -618,5 +618,15 @@ assert.ok(spaceKey.includes("this.voiceHolding ? '松开输入' : (this.chinese 
 assert.ok(!spaceKey.includes(".fontSize(9)"), 'standard space uses one centered legend, not a second idle hint line');
 assert.ok(spaceKey.includes('inputSession.startVoice(true)'), 'space hold-to-talk behavior is not removed');
 assert.ok(spaceKey.includes('inputSession.space()'), 'ordinary space dispatch is unchanged');
+
+const fontPanel = builderBody('fontPanel');
+assert.ok(source.includes("@LocalStorageLink('keyboardPanelHeight')"));
+assert.ok(source.includes("@LocalStorageLink('keyboardPanelActualHeight')"));
+assert.ok(fontPanel.includes('panelLayout.resizePanel(-20)'));
+assert.ok(fontPanel.includes('panelLayout.resizePanel(20)'));
+assert.ok(fontPanel.includes('panelLayout.resizePanel(300 - this.keyboardPanelHeight)'));
+assert.ok(fontPanel.includes("this.keyboardLayout !== 'floating' && this.keyboardLayout !== 'voice'"));
+assert.ok(!fontPanel.includes('.enabled(this.fullAccess'), 'local height controls stay available in BASIC');
+assert.ok(fontPanel.includes('Scroll()'), 'short screens can still reach all height controls');
 
 console.log('harmony-ime-header-layout: OK');

@@ -29,6 +29,10 @@
       "value": "#0A59F7"
     },
     {
+      "name": "ime_separator",
+      "value": "#3A3A3C"
+    },
+    {
       "name": "ime_key_shadow",
       "value": "#66000000"
     },
