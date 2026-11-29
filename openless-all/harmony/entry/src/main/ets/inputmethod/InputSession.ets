@@ -1077,6 +1077,10 @@ class InputSession {
       return;
     }
     if (imeStorage.get<boolean>('pendingCommit')) { imeStorage.setOrCreate('status', '请先重新确认待写入的候选词'); return; }
+    if (this.encoding || this.preedit) {
+      imeStorage.setOrCreate('status', '请先确认当前拼音编码，再开始语音');
+      return;
+    }
     if (!this.requireFullAccess('语音输入')) return;
     const generation = this.generation;
     const queueEpoch = this.queueEpoch;

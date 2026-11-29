@@ -22,4 +22,5 @@ for (const label of ['全选', '复制', '剪切', '粘贴']) {
 }
 assert.ok(panel.includes("['扩展←', 3], ['扩展→', 4]"), 'directional selection actions are visible');
 assert.ok(panel.includes("this.fullAccess && this.connected && this.editorVerified"), 'clipboard editor actions remain FULL-gated');
+assert.ok(session.includes("请先确认当前拼音编码，再开始语音"), 'voice refuses to erase uncommitted pinyin');
 console.log('harmony-ime-editor-actions: OK');

@@ -410,7 +410,7 @@ struct InputMethodPanel {
   voiceStartPanel() {
     Column({ space: 14 }) {
       Text('语音输入').fontSize(21).fontColor(INK)
-      Text(this.preedit ? '开始录音将清除当前未提交的拼音编码' : '点击开始，说完后确认写入')
+      Text(this.preedit ? '请先确认当前拼音编码，再开始录音' : '点击开始，说完后确认写入')
         .fontSize(13).fontColor(MUTED).maxLines(2)
       Button('开始录音', { type: ButtonType.Normal }).height(48).width(160)
         .fontSize(16).fontColor('#FFFFFF').backgroundColor(ACCENT).borderRadius(24)
