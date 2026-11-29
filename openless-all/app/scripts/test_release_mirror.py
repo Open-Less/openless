@@ -92,7 +92,43 @@ class MirrorTests(unittest.TestCase):
             self.assertEqual(command[command.index('--stats-log-level') + 1], 'NOTICE')
             self.assertTrue(call.kwargs['check'])
             self.assertGreater(call.kwargs['timeout'], 0)
-            self.assertLessEqual(call.kwargs['timeout'], mirror.FILE_TRANSFER_SECONDS)
+            self.assertLessEqual(call.kwargs['timeout'], mirror.MIN_FILE_TRANSFER_SECONDS)
+            for flag, value in (('--s3-upload-cutoff', '16Mi'),
+                    ('--s3-chunk-size', '8Mi'), ('--s3-upload-concurrency', '4'),
+                    ('--transfers', '1')):
+                self.assertEqual(command[command.index(flag) + 1], value)
+            for unsafe in ('--s3-no-head', '--s3-disable-checksum', '--ignore-checksum', '--size-only'):
+                self.assertNotIn(unsafe, command)
+
+    def test_upload_timeout_scales_with_size_and_remains_bounded(self):
+        self.assertEqual(mirror.upload_timeout_seconds(0), 300)
+        self.assertEqual(mirror.upload_timeout_seconds(1024), 300)
+        self.assertEqual(mirror.upload_timeout_seconds(16 * 1024**2), 308)
+        self.assertEqual(mirror.upload_timeout_seconds(100 * 1024**2), 980)
+        # Beta.3's 147 MB APK must no longer be killed after five minutes.
+        self.assertEqual(mirror.upload_timeout_seconds(147390849), 1200)
+        self.assertEqual(mirror.upload_timeout_seconds(10 * 1024**3), 1200)
+
+    def test_upload_timeout_rounds_partial_transfer_seconds_up(self):
+        boundary = 200 * mirror.MIN_UPLOAD_BYTES_PER_SECOND
+        self.assertEqual(mirror.upload_timeout_seconds(boundary), 380)
+        self.assertEqual(mirror.upload_timeout_seconds(boundary + 1), 381)
+
+    def test_large_object_receives_size_based_timeout(self):
+        payload = self.directory / self.names[0]
+        with payload.open('wb') as stream:
+            stream.truncate(100 * 1024**2)  # Sparse file: no large fixture allocation.
+        with mock.patch.object(mirror.time, 'monotonic', return_value=0), \
+                mock.patch.object(mirror.subprocess, 'run') as run:
+            mirror.copy_files(self.directory, 'oss:fixture', 'public', 1200)
+        large_call = next(call for call in run.call_args_list if call.args[0][2] == str(payload))
+        self.assertEqual(large_call.kwargs['timeout'], 980)
+
+    def test_phase_remaining_time_clamps_the_per_file_timeout(self):
+        with mock.patch.object(mirror.time, 'monotonic', side_effect=[0] + [580] * len(self.names)), \
+                mock.patch.object(mirror.subprocess, 'run') as run:
+            mirror.copy_files(self.directory, 'oss:fixture', 'public', 600)
+        self.assertTrue(all(call.kwargs['timeout'] == 20 for call in run.call_args_list))
 
     def test_all_payloads_finish_before_any_rolling_manifest_upload(self):
         self.save_index()
@@ -104,6 +140,10 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(first_manifest, len(list(self.directory.iterdir())))
         self.assertTrue(all('/releases/' in name for name in destinations[:first_manifest]))
         self.assertTrue(all('/updates/beta/' in name for name in destinations[first_manifest:]))
+        for i, call in enumerate(run.call_args_list):
+            command = call.args[0]
+            expected = 'Cache-Control: public, max-age=31536000, immutable' if i < first_manifest else 'Cache-Control: public, max-age=60'
+            self.assertEqual(command[command.index('--header-upload') + 1], expected)
 
     def test_payload_timeout_never_starts_rolling_uploads(self):
         self.save_index()
@@ -111,6 +151,26 @@ class MirrorTests(unittest.TestCase):
         failure = mirror.subprocess.TimeoutExpired(['rclone', 'copyto'], 300)
         with mock.patch.object(mirror.subprocess, 'run', side_effect=failure) as run:
             with self.assertRaises(mirror.subprocess.TimeoutExpired):
+                mirror.publish_verified_release(self.directory, self.output, 'oss:fixture', self.tag, 'beta')
+        self.assertEqual(run.call_count, 1)
+        self.assertNotIn('/updates/', run.call_args.args[0][3])
+
+    def test_payload_upload_error_never_starts_rolling_uploads(self):
+        self.save_index()
+        self.generate()
+        failure = mirror.subprocess.CalledProcessError(1, ['rclone', 'copyto'])
+        with mock.patch.object(mirror.subprocess, 'run', side_effect=failure) as run:
+            with self.assertRaises(mirror.subprocess.CalledProcessError):
+                mirror.publish_verified_release(self.directory, self.output, 'oss:fixture', self.tag, 'beta')
+        self.assertEqual(run.call_count, 1)
+        self.assertNotIn('/updates/', run.call_args.args[0][3])
+
+    def test_expired_budget_after_first_payload_never_starts_rolling_uploads(self):
+        self.save_index()
+        self.generate()
+        with mock.patch.object(mirror.time, 'monotonic', side_effect=[0, 0, 1201]), \
+                mock.patch.object(mirror.subprocess, 'run') as run:
+            with self.assertRaises(TimeoutError):
                 mirror.publish_verified_release(self.directory, self.output, 'oss:fixture', self.tag, 'beta')
         self.assertEqual(run.call_count, 1)
         self.assertNotIn('/updates/', run.call_args.args[0][3])

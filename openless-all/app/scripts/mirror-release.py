@@ -30,7 +30,18 @@ TARGETS = {
     'android-x86_64': r'^OpenLess_\d.*_x86_64\.apk$',
 }
 
-FILE_TRANSFER_SECONDS = 300
+# Standard GitHub-hosted runners do not promise a fixed upload bandwidth.
+# Keep small requests bounded, but allow release packages time on a slow route.
+MIN_FILE_TRANSFER_SECONDS = 300
+MAX_FILE_TRANSFER_SECONDS = 1200
+MIN_UPLOAD_BYTES_PER_SECOND = 128 * 1024
+UPLOAD_STARTUP_SECONDS = 180
+
+
+def upload_timeout_seconds(size):
+    transfer_seconds = (size + MIN_UPLOAD_BYTES_PER_SECOND - 1) // MIN_UPLOAD_BYTES_PER_SECOND
+    return min(MAX_FILE_TRANSFER_SECONDS,
+        max(MIN_FILE_TRANSFER_SECONDS, transfer_seconds + UPLOAD_STARTUP_SECONDS))
 
 def select_releases(releases, requested_channel='all'):
     if requested_channel not in ('all', 'stable', 'beta'):
@@ -51,17 +62,23 @@ def copy_files(directory, destination, cache_control, budget_seconds):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError('Mirror upload phase exceeded its time budget')
-        print(f'Uploading {path.name}: {path.stat().st_size} bytes', flush=True)
+        size = path.stat().st_size
+        timeout = min(upload_timeout_seconds(size), remaining)
+        print(f'Uploading {path.name}: {size} bytes (timeout {timeout:.0f}s)', flush=True)
         # Use a fresh client for each object, avoiding a stuck multi-file copy
         # from occupying the entire job without identifying the blocked object.
         subprocess.run([
             'rclone', 'copyto', str(path), f'{destination}/{path.name}',
             '--checksum', '--transfers', '1', '--checkers', '1',
+            # Most release packages are below rclone's default 200 MiB cutoff.
+            # Enable multipart explicitly; keep small rolling JSONs single-part.
+            '--s3-upload-cutoff', '16Mi', '--s3-chunk-size', '8Mi',
+            '--s3-upload-concurrency', '4',
             '--retries', '2', '--retries-sleep', '5s', '--timeout', '60s',
             '--contimeout', '20s', '--stats', '30s', '--stats-one-line',
             '--stats-log-level', 'NOTICE', '--log-level', 'INFO',
             '--header-upload', f'Cache-Control: {cache_control}',
-        ], check=True, timeout=min(FILE_TRANSFER_SECONDS, remaining))
+        ], check=True, timeout=timeout)
         print(f'Upload completed: {path.name}', flush=True)
 
 def publish_verified_release(directory, channels, destination, tag, channel):
