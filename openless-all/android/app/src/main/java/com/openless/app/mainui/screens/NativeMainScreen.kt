@@ -519,7 +519,7 @@ class NativeMainScreen(
             }
             line(t("模型下载、删除和激活尚未开放；此页不会伪造成功或修改模型文件。", "Model download, deletion and activation are not enabled; this page never fakes success or modifies model files."))
         }
-        unavailable("渠道凭据编辑与测试、语音、模型下载/删除/激活、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, model download/deletion/activation, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
+        unavailable("渠道凭据基础写入已迁移；网络测试/激活、语音、模型下载/删除/激活、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Basic channel credential writes are ported; network testing/activation, voice, model download/deletion/activation, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
         val overlayGranted=android.provider.Settings.canDrawOverlays(activity)
         card(t("悬浮窗权限", "Overlay permission"), if(overlayGranted)t("系统权限已允许", "System permission allowed") else t("尚未允许", "Not allowed")) {
             if(!overlayGranted){
