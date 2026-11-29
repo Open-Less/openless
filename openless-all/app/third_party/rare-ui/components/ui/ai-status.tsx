@@ -1,6 +1,6 @@
 'use client'
 
-import { motionCurve, motionDuration } from '../../../../src/lib/motionTiming'
+import { motionCurve, motionDuration, reducedSwap } from '../../../../src/lib/motionTiming'
 
 import {
     AnimatePresence,
@@ -54,13 +54,13 @@ const INSTANT: Transition = { duration: 0 }
 const swapVariants: Variants = {
     enter: { y: 8, opacity: 0, filter: 'blur(4px)' },
     center: { y: 0, opacity: 1, filter: 'blur(0px)' },
-    exit: { y: -8, opacity: 0, filter: 'blur(4px)' },
+    exit: { y: -8, opacity: 0, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
 const iconVariants: Variants = {
     enter: { scale: 0.5, opacity: 0, rotate: -30, filter: 'blur(4px)' },
     center: { scale: 1, opacity: 1, rotate: 0, filter: 'blur(0px)' },
-    exit: { scale: 0.5, opacity: 0, rotate: 30, filter: 'blur(4px)' },
+    exit: { scale: 0.5, opacity: 0, rotate: 30, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
 // the highlight sits mid gradient and the size leaves room either side, so each sweep starts off screen
@@ -155,7 +155,7 @@ function AiStatus({
                     <motion.span
                         key={state}
                         aria-hidden
-                        variants={iconVariants}
+                        variants={reduced ? reducedSwap : iconVariants}
                         initial="enter"
                         animate="center"
                         exit="exit"
@@ -179,7 +179,7 @@ function AiStatus({
                         <AnimatePresence initial={false} mode="popLayout">
                             <motion.span
                                 key={text}
-                                variants={swapVariants}
+                                variants={reduced ? reducedSwap : swapVariants}
                                 initial="enter"
                                 animate="center"
                                 exit="exit"
@@ -196,7 +196,7 @@ function AiStatus({
                             <motion.span
                                 key={detail}
                                 data-slot="ai-status-detail"
-                                variants={swapVariants}
+                                variants={reduced ? reducedSwap : swapVariants}
                                 initial="enter"
                                 animate="center"
                                 exit="exit"

@@ -30,7 +30,7 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-reorder-browsers
         run: |
-          npx playwright test e2e/motion.spec.ts e2e/settings-regressions.spec.ts e2e/channel-reorder.spec.ts e2e/ask-window.spec.ts e2e/settings-feedback.spec.ts --project=chromium --grep 'settings entrance|vocabulary popup scales|rapid return|retained page|reduced motion mid-fade|closing during entry|reduced motion keeps model gates|traditional (speech recognition|language models)|shared modal Escape|mobile drawers retain|recovered question route expands|expanded errors use the shared top popup|Sync Now keeps one spinner-only notice' --reporter=list --output="$RUNNER_TEMP/openless-reorder-results"
+          npx playwright test e2e/motion.spec.ts e2e/settings-regressions.spec.ts e2e/channel-reorder.spec.ts e2e/ask-window.spec.ts e2e/settings-feedback.spec.ts e2e/openless-default.spec.ts e2e/navigation-polish.spec.ts --project=chromium --grep 'settings entrance|vocabulary popup scales|rapid return|retained page|reduced motion mid-fade|closing during entry|reduced motion keeps model gates|traditional (speech recognition|language models)|shared modal Escape|mobile drawers retain|recovered question route expands|expanded errors use the shared top popup|Sync Now keeps one spinner-only notice|coarse wheel scrolling|sidebar navigation' --reporter=list --output="$RUNNER_TEMP/openless-reorder-results"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -1,6 +1,6 @@
 'use client'
 
-import { motionCurve, motionDuration } from '../../../../src/lib/motionTiming'
+import { motionCurve, motionDuration, reducedSwap } from '../../../../src/lib/motionTiming'
 
 import {
     AnimatePresence,
@@ -398,7 +398,7 @@ function PromptBox({
                                 <AnimatePresence initial={false} mode="popLayout">
                                     <motion.span
                                         key={placeholderIndex % placeholders.length}
-                                        variants={swapVariants}
+                                        variants={reduced ? reducedSwap : swapVariants}
                                         initial="enter"
                                         animate="center"
                                         exit="exit"
@@ -489,7 +489,7 @@ function PromptBox({
                         {charging ? (
                             <motion.span
                                 key="effort"
-                                variants={swapVariants}
+                                variants={reduced ? reducedSwap : swapVariants}
                                 initial="enter"
                                 animate="center"
                                 exit="exit"
@@ -517,7 +517,7 @@ function PromptBox({
                                     <AnimatePresence initial={false} mode="popLayout">
                                         <motion.span
                                             key={effort.id}
-                                            variants={swapVariants}
+                                            variants={reduced ? reducedSwap : swapVariants}
                                             initial="enter"
                                             animate="center"
                                             exit="exit"
@@ -534,7 +534,7 @@ function PromptBox({
                             top > 0 && (
                                 <motion.span
                                     key="hint"
-                                    variants={swapVariants}
+                                    variants={reduced ? reducedSwap : swapVariants}
                                     initial="enter"
                                     animate="center"
                                     exit="exit"
@@ -667,7 +667,7 @@ function PromptBox({
                                     width={18}
                                     height={18}
                                     className="col-start-1 row-start-1 block"
-                                    variants={iconVariants}
+                                    variants={reduced ? reducedSwap : iconVariants}
                                     initial="enter"
                                     animate="center"
                                     exit="exit"

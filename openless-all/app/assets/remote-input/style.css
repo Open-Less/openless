@@ -713,6 +713,13 @@ body {
   outline: 2px solid var(--blue);
   outline-offset: 3px;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; }
+  .record-btn, .record-btn-ring, .dots i { animation: none !important; }
+  .screen, .result-wrap { animation: ol-opacity-in var(--duration-reduced) var(--ease-out) both; }
+  .level-wrap { transition: opacity var(--duration-reduced) var(--ease-out) !important; }
+}
 .wake-lock-hint {
   margin: 7px auto 0;
   max-width: 340px;
