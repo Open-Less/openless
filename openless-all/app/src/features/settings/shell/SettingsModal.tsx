@@ -197,7 +197,7 @@ export function SettingsModal({
                 maxHeight: '100%',
                 minHeight: 0,
                 background: 'var(--ol-settings-content-bg)',
-                borderRadius: 0,
+                borderRadius: mobile ? undefined : 0,
                 border: 'none',
                 boxShadow: 'none',
                 display: 'flex',
