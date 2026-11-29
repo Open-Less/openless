@@ -29,6 +29,7 @@ const pump = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
 function host() {
+  const sessionState = { client: undefined, detaches: 0, voiceCancels: 0 };
   const values = new Map(),
     displays = new Set(),
     panels = [],
@@ -62,6 +63,7 @@ function host() {
       uiCalls: 0,
       destroys: 0,
       uiWait: undefined,
+      destroyWait: undefined,
       async show() {
         this.shows++;
       },
@@ -89,7 +91,8 @@ function host() {
     },
     async destroyPanel(p) {
       p.destroys++;
-    },
+      await p.destroyWait?.promise;
+    }
   };
   const exports = {};
   vm.runInNewContext(compiled, {
@@ -110,7 +113,12 @@ function host() {
     },
     panelLayout: layout,
     imeStorage: { setOrCreate: (key, value) => values.set(key, value) },
-    inputSession: { setSecurityMode() {}, detach() {}, cancelVoice() {}, attach() {} },
+    inputSession: {
+      setSecurityMode() {},
+      detach() { sessionState.client = undefined; sessionState.detaches++; },
+      cancelVoice() { sessionState.voiceCancels++; },
+      attach(_context, _keyboard, client) { sessionState.client = client; },
+    },
     initializeRime: async () => {},
     IME_SECURITY_UNKNOWN: -1,
   });
@@ -119,7 +127,7 @@ function host() {
     a.onCreate();
     return a;
   };
-  return { values, displays, panels, requests, layout, panel, ability };
+  return { values, displays, panels, requests, layout, panel, ability, sessionState };
 }
 
 {
@@ -313,6 +321,29 @@ function host() {
   b.onDestroy();
 }
 {
+  // An old ability may still be active when the next one's native panel is
+  // ready. Completion order must not make the older request the shared owner.
+  const h = host(),
+    a = h.ability(),
+    old = h.panel('late-native-owner'),
+    create = deferred();
+  h.requests.push(create.promise);
+  a.onShow();
+  const b = h.ability(), current = h.panel('newer-native-owner');
+  h.requests.push(current);
+  b.onShow();
+  await settle(() => current.shows === 1, 'newer native request must show first');
+  create.resolve(old);
+  await pump();
+  assert.equal(h.layout.owner, current, 'late older native completion cannot reclaim layout');
+  assert.equal(old.uiCalls, 0, 'superseded native creation cannot set UI');
+  assert.equal(old.shows, 0);
+  assert.equal(old.destroys, 1);
+  a.onDestroy();
+  assert.equal(h.layout.owner, current);
+  b.onDestroy();
+}
+{
   const h = host(),
     a = h.ability(),
     create = deferred();
@@ -327,6 +358,50 @@ function host() {
   await settle(() => p.shows === 1, 'current creation failure can retry');
   a.onDestroy();
 }
+{
+  // Retry within the same ability generation while native destruction of the
+  // failed panel is still pending. Its rejection must not clear the new ready.
+  const h = host(), a = h.ability(), old = h.panel('failed-ui'),
+    ui = deferred(), destroyed = deferred();
+  old.uiWait = ui;
+  old.destroyWait = destroyed;
+  h.requests.push(old);
+  a.onShow();
+  await settle(() => old.uiCalls === 1, 'old UI must start');
+  ui.reject(Error('current UI failed'));
+  await settle(() => old.destroys === 1, 'old native destruction must start');
+  const current = h.panel('same-generation-retry');
+  h.requests.push(current);
+  a.onShow();
+  await settle(() => current.shows === 1, 'retry can finish while destruction waits');
+  const ready = a.ready;
+  destroyed.resolve();
+  await pump();
+  assert.equal(a.ready, ready, 'late same-generation rejection cannot clear retry ready');
+  assert.equal(a.panel, current);
+  a.onDestroy();
+}
+{
+  const h = host(), a = h.ability(), b = h.ability();
+  const oldClient = { name: 'old-editor' }, currentClient = { name: 'new-editor' };
+  a.onStart({}, oldClient);
+  b.onStart({}, currentClient);
+  a.onStop();
+  a.onHide();
+  a.onDestroy();
+  assert.equal(h.sessionState.client, currentClient, 'old stop/destroy cannot detach the new editor');
+  assert.equal(h.sessionState.detaches, 0);
+  assert.equal(h.sessionState.voiceCancels, 0, 'old hide cannot cancel the new editor voice');
+  b.onHide();
+  assert.equal(h.sessionState.voiceCancels, 1, 'current hide still cancels voice');
+  b.onStop();
+  assert.equal(h.sessionState.client, undefined);
+  assert.equal(h.sessionState.detaches, 1, 'current stop detaches its own editor');
+  b.onDestroy();
+  assert.equal(h.sessionState.detaches, 1, 'destroy after stop is idempotent');
+  a.onStart({}, oldClient);
+  assert.equal(h.sessionState.client, undefined, 'destroyed ability cannot reattach');
+}
 console.log(
-  'Harmony IME panel lifecycle: deferred creation/UI ownership, generation reuse, show revocation and no rotation force-show passed',
+  'Harmony IME panel lifecycle: creation order, input ownership, deferred UI, generation reuse, retry identity, show revocation and no rotation force-show passed',
 );
