@@ -1652,6 +1652,10 @@ export const es: typeof zhCN = {
       polishStrategySkillCopy: 'Copiar skill para el agente',
       polishStrategySkillCopied: 'Skill del agente copiado',
       polishStrategySkillCopyFailed: 'No se pudo copiar; comprueba los permisos del portapapeles',
+      polishContextMaxTurnsLabel: "Límite del historial de dictado",
+      polishContextMaxTurnsDesc: "Un entero entre 0 y 100. Usa 0 para desactivar el historial.",
+      multimodalHistoryLabel: "Historial en dictado multimodal",
+      multimodalHistoryDesc: "Envía resultados anteriores como texto junto con la grabación actual.",
       polishContextWindowLabel: 'Ventana de contexto para mejorar texto (minutos)',
       polishContextWindowDesc:
         'Usa las transcripciones mejoradas de los últimos N minutos como contexto de varias intervenciones. 0 = desactivado.',

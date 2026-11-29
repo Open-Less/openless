@@ -775,6 +775,20 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "portable_setting",
     },
     PreferenceField {
+        rust_name: "polish_context_max_turns",
+        key: "polishContextMaxTurns",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Unsigned32,
+        reason: "local_history_context_limit",
+    },
+    PreferenceField {
+        rust_name: "multimodal_history_enabled",
+        key: "multimodalHistoryEnabled",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Boolean,
+        reason: "local_history_transmission_preference",
+    },
+    PreferenceField {
         rust_name: "polish_skip_max_chars",
         key: "polishSkipMaxChars",
         class: PreferenceClass::Portable,

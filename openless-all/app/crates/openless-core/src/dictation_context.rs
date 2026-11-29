@@ -153,6 +153,7 @@ pub struct DictationPolishContext {
     pub cursor_context: Option<String>,
     /// Newest-first turns captured when the session starts.
     pub prior_turns: Vec<PolishHistoryTurn>,
+    pub multimodal_history_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,8 +355,16 @@ impl DictationContext {
                 .clone()
                 .and_then(non_blank_owned);
         }
-        let prior_turns =
-            eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
+        let prior_turns = eligible_polish_context_turns_with_limit(
+            recent_history,
+            &style_pack.id,
+            translation_active,
+            if preferences.polish_context_window_minutes == 0 {
+                0
+            } else {
+                preferences.polish_context_max_turns
+            },
+        );
         let asr_fallback = local_asr_fallback(
             preferences,
             &asr,
@@ -461,6 +470,7 @@ impl DictationContext {
                 front_app: options.front_app.clone().and_then(non_blank_owned),
                 cursor_context: options.cursor_context.clone().and_then(non_blank_owned),
                 prior_turns,
+                multimodal_history_enabled: preferences.multimodal_history_enabled,
             },
             insertion: DictationInsertionContext {
                 enabled: options.insert_text
@@ -829,8 +839,21 @@ pub fn eligible_polish_context_turns(
     active_style_pack_id: &str,
     current_translation_active: bool,
 ) -> Vec<PolishHistoryTurn> {
-    const MAX_POLISH_CONTEXT_TURNS: usize = 2;
+    eligible_polish_context_turns_with_limit(
+        sessions,
+        active_style_pack_id,
+        current_translation_active,
+        crate::shared_types::DEFAULT_POLISH_CONTEXT_MAX_TURNS,
+    )
+}
 
+fn eligible_polish_context_turns_with_limit(
+    sessions: Vec<DictationSession>,
+    active_style_pack_id: &str,
+    current_translation_active: bool,
+    limit: u32,
+) -> Vec<PolishHistoryTurn> {
+    let limit = limit.min(crate::shared_types::MAX_POLISH_CONTEXT_TURNS) as usize;
     sessions
         .into_iter()
         .filter(|session| session.error_code.is_none() && !session.final_text.trim().is_empty())
@@ -848,7 +871,7 @@ pub fn eligible_polish_context_turns(
                 polished_text,
             })
         })
-        .take(MAX_POLISH_CONTEXT_TURNS)
+        .take(limit)
         .collect()
 }
 
@@ -946,6 +969,30 @@ fn non_blank_owned(value: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::style_packs::builtin_style_pack_for_mode;
+
+    #[test]
+    fn dictation_history_limit_counts_only_eligible_turns() {
+        let sessions: Vec<DictationSession> = (0..24)
+            .map(|index| {
+                serde_json::from_value(serde_json::json!({
+                    "id": index.to_string(),
+                    "createdAt": "2026-11-29T00:00:00Z",
+                    "rawTranscript": "raw",
+                    "finalText": format!("result {index}"),
+                    "mode": "raw",
+                    "stylePackId": if index == 0 { "other" } else { "active" },
+                    "errorCode": if index == 1 { Some("polishFailed") } else { None },
+                    "insertStatus": "notRequested",
+                }))
+                .unwrap()
+            })
+            .collect();
+        let turns = eligible_polish_context_turns_with_limit(sessions.clone(), "active", false, 17);
+        assert_eq!(turns.len(), 17);
+        assert_eq!(turns[0].polished_text, "result 2");
+        assert_eq!(turns[16].polished_text, "result 18");
+        assert!(eligible_polish_context_turns_with_limit(sessions, "active", false, 0).is_empty());
+    }
 
     fn fallback_preferences() -> UserPreferences {
         UserPreferences {

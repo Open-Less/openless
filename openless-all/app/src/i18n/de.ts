@@ -1661,6 +1661,10 @@ export const de: typeof zhCN = {
       polishStrategySkillCopied: 'Agent-Anleitung kopiert',
       polishStrategySkillCopyFailed:
         'Kopieren fehlgeschlagen; überprüfe die Zwischenablage-Berechtigung',
+      polishContextMaxTurnsLabel: "Maximale Diktatverläufe",
+      polishContextMaxTurnsDesc: "Eine ganze Zahl von 0 bis 100. 0 deaktiviert den Verlauf.",
+      multimodalHistoryLabel: "Verlauf beim multimodalen Diktat",
+      multimodalHistoryDesc: "Frühere Diktatergebnisse als Text mit der aktuellen Aufnahme senden.",
       polishContextWindowLabel: 'Kontextfenster für Überarbeitung (Minuten)',
       polishContextWindowDesc:
         'Verwendet überarbeitete Transkripte der letzten N Minuten als Gesprächskontext. 0 = deaktiviert.',
