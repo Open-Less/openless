@@ -1345,5 +1345,9 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         @Volatile
         var instance: OpenLessOverlayService? = null
             private set
+
+        /** Read-only diagnostic: true only while an overlay root is attached. */
+        @JvmStatic
+        fun isOverlayVisible(): Boolean = synchronized(overlayRoots) { overlayRoots.isNotEmpty() }
     }
 }
