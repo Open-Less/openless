@@ -16,6 +16,7 @@ import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.core.NativeRuntime
 import com.openless.app.OpenLessOverlayService
+import com.openless.app.OpenLessAccessibilityService
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -540,7 +541,13 @@ class NativeMainScreen(
                     .onFailure { activity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
             }
         }
-        card(t("无障碍服务", "Accessibility service"), t("用于严格绑定外部编辑器目标；不会自动启用。", "Used for strict external-editor targeting; never enabled automatically.")) {
+        val accessibilityEnabled=runCatching {
+            val manager=activity.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+            manager.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { info ->
+                info.resolveInfo?.serviceInfo?.packageName==activity.packageName && info.resolveInfo?.serviceInfo?.name==OpenLessAccessibilityService::class.java.name
+            }
+        }.getOrDefault(false)
+        card(t("无障碍服务", "Accessibility service"), listOf(if(accessibilityEnabled)t("已启用","Enabled") else t("未启用","Not enabled"),t("用于严格绑定外部编辑器目标；不会自动启用。", "Used for strict external-editor targeting; never enabled automatically.")).joinToString(" · ")) {
             runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         val overlayState=listOf(if(NativeRuntime.canRunOverlay())t("宿主已允许","Host allowed") else t("宿主未允许","Host not allowed"),if(overlayGranted)t("权限已允许","Permission allowed") else t("权限未允许","Permission not allowed"),if(OpenLessOverlayService.instance!=null)t("服务运行中","Service running") else t("服务未运行","Service stopped")).joinToString(" · ")
