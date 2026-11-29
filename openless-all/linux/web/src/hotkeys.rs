@@ -67,6 +67,17 @@ pub fn spawn_headless(
                     &backend.get_preferences(),
                     fcitx5_ready,
                 );
+                // If X11 already owns the fallback, do not later reconnect Fcitx5
+                // and deliver every physical shortcut twice. On Wayland, or when
+                // Fcitx5 was the selected source at startup, a bounded retry is
+                // safe and lets a restarted addon recover without restarting Core.
+                let allow_fcitx_retry = x11_listener.is_none();
+                let mut next_fcitx_retry = std::time::Instant::now()
+                    + if listener.is_some() || !allow_fcitx_retry {
+                        std::time::Duration::from_secs(365 * 24 * 60 * 60)
+                    } else {
+                        std::time::Duration::from_secs(2)
+                    };
                 if let Some(x11) = &x11_listener {
                     x11.set_waker(std::thread::current());
                     x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
@@ -97,6 +108,25 @@ pub fn spawn_headless(
                 loop {
                     let prefs = backend.get_preferences();
                     global.check_preferences(&prefs);
+                    if allow_fcitx_retry
+                        && listener.is_none()
+                        && std::time::Instant::now() >= next_fcitx_retry
+                    {
+                        match Fcitx5HotkeyListener::start() {
+                            Ok(new_listener) => {
+                                new_listener.set_waker(std::thread::current());
+                                eprintln!("[linux-web] fcitx5 热键监听已重新连接");
+                                listener = Some(new_listener);
+                                next_fcitx_retry = std::time::Instant::now()
+                                    + std::time::Duration::from_secs(365 * 24 * 60 * 60);
+                            }
+                            Err(error) => {
+                                eprintln!("[linux-web] fcitx5 热键重连失败：{error}");
+                                next_fcitx_retry = std::time::Instant::now()
+                                    + std::time::Duration::from_secs(2);
+                            }
+                        }
+                    }
                     let mut events = global.drain();
                     if let Some(x11) = &x11_listener {
                         x11.sync_preferences(&prefs);
@@ -264,8 +294,22 @@ pub fn spawn_headless(
                     if listener.as_ref().is_some_and(|listener| listener.take_error().is_some()) {
                         eprintln!("[linux-web] fcitx5 热键监听断开，保留桌面快捷键服务");
                         listener = None;
+                        if allow_fcitx_retry {
+                            next_fcitx_retry = std::time::Instant::now()
+                                + std::time::Duration::from_secs(2);
+                        }
                     }
-                    std::thread::park();
+                    // A retry deadline must wake the worker even when no native
+                    // shortcut event arrives. This is deliberately bounded and
+                    // does not activate Fcitx5 or change the user's IME.
+                    let wake_after = if listener.is_none() && allow_fcitx_retry {
+                        next_fcitx_retry
+                            .saturating_duration_since(std::time::Instant::now())
+                            .min(std::time::Duration::from_millis(250))
+                    } else {
+                        std::time::Duration::from_millis(250)
+                    };
+                    std::thread::park_timeout(wake_after);
                 }
         })
         .ok();
