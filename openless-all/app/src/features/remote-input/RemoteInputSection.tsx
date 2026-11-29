@@ -172,7 +172,7 @@ export function RemoteInputSection() {
                         fontFamily: 'monospace',
                         fontSize: 12.5,
                         color: 'var(--ol-ink-2)',
-                        wordBreak: 'break-all',
+                        overflowWrap: 'anywhere',
                       }}
                     >
                       {u}

@@ -371,10 +371,10 @@ export function SettingsModal({
                                 className="ol-settings-page-toolbar"
                                 style={{
                                   padding: mobile
-                                    ? '18px var(--ol-grid-margin, 24px) 0'
+                                    ? '18px 16px 0'
                                     : os === 'mac'
-                                      ? '48px var(--ol-grid-margin, 28px) 0'
-                                      : '24px var(--ol-grid-margin, 28px) 0',
+                                      ? '48px 28px 0'
+                                      : '24px 28px 0',
                                 }}
                               >
                                 <div className="ol-settings-page-title-group">
@@ -409,9 +409,9 @@ export function SettingsModal({
                               </div>
                             )}
                             <div
+                              className="ol-settings-page-subtitle-wrap"
                               style={{
                                 padding: mobile ? '16px 16px 12px' : '8px 28px 12px',
-                                flexShrink: 0,
                               }}
                             >
                               {mobile && !activeAdvancedPage && !activeGeneralPage && (
@@ -425,14 +425,12 @@ export function SettingsModal({
                               {activeAdvancedPage?.id !== 'localModels' &&
                                 activeAdvancedPage?.id !== 'dictationReferences' && (
                                   <p
+                                    className="ol-settings-page-subtitle"
                                     style={{
                                       margin:
                                         mobile && !activeAdvancedPage && !activeGeneralPage
                                           ? '7px 0 0'
                                           : 0,
-                                      fontSize: 13,
-                                      lineHeight: 1.6,
-                                      color: 'var(--ol-ink-3)',
                                     }}
                                     aria-live="polite"
                                   >

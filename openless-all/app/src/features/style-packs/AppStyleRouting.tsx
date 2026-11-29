@@ -344,9 +344,9 @@ export function AppStyleRouting() {
                         }}
                       />
                     )}
-                    <span title={app.name}>
-                      {app.name}
-                      {category && <small>{categoryLabel(category)}</small>}
+                    <span style={{ minWidth: 0, display: 'grid' }}>
+                      <span className="ol-text-ellipsis">{app.name}</span>
+                      {category && <small className="ol-text-ellipsis">{categoryLabel(category)}</small>}
                     </span>
                   </span>
                   {picker({ target: 'app', appId: app.id, stylePackId }, app.name, inherited)}

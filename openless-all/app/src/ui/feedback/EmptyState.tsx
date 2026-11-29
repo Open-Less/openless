@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { HeadingText } from '../layout/HeadingText';
 import { Button, type ButtonVariant } from '../controls/Button';
 import {
   DuotoneIcon,
@@ -215,7 +216,9 @@ export function EmptyState({
           {pagePicture}
         </div>
       )}
-      <h3 className="ol-empty-title">{title}</h3>
+      <h3 className="ol-empty-title">
+        <HeadingText>{title}</HeadingText>
+      </h3>
       {description && (
         <p className="ol-empty-desc" data-slot="empty-description">
           {description}

@@ -122,6 +122,10 @@ function formatDuration(
 ): string {
   if (ms <= 0) return '—';
   const sec = ms / 1000;
-  if (sec < 60) return t('common.durationSeconds', { value: formatLocaleDecimal(sec, locale) });
+  if (sec < 60)
+    return t('common.durationSeconds', { value: formatLocaleDecimal(sec, locale) }).replace(
+      /(\d)\s+([^\d\s])/g,
+      '$1\u00A0$2',
+    );
   return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 }

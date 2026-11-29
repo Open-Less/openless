@@ -88,13 +88,21 @@ export function isUserCancelled(message: string): boolean {
   );
 }
 
+const NBSP = '\u00A0';
+
+function bindNumericUnit(text: string): string {
+  return text.replace(/(\d)\s+([^\d\s])/g, `$1${NBSP}$2`);
+}
+
 export function formatStepDuration(
   ms: number,
   t: ReturnType<typeof useTranslation>['t'],
   locale: string,
 ): string {
   if (ms < 1000)
-    return t('common.durationMillis', { value: formatLocaleNumber(Math.round(ms), locale) });
+    return bindNumericUnit(
+      t('common.durationMillis', { value: formatLocaleNumber(Math.round(ms), locale) }),
+    );
   return formatDuration(ms, t, locale);
 }
 
@@ -105,6 +113,11 @@ export function formatDuration(
 ): string {
   if (ms == null || ms <= 0) return '—';
   const sec = ms / 1000;
-  if (sec < 60) return t('common.durationSeconds', { value: formatLocaleDecimal(sec, locale) });
-  return t('common.durationMinutes', { value: formatLocaleDecimal(sec / 60, locale) });
+  if (sec < 60)
+    return bindNumericUnit(
+      t('common.durationSeconds', { value: formatLocaleDecimal(sec, locale) }),
+    );
+  return bindNumericUnit(
+    t('common.durationMinutes', { value: formatLocaleDecimal(sec / 60, locale) }),
+  );
 }

@@ -24,6 +24,17 @@
   outline: 2px solid var(--ol-blue);
   outline-offset: 4px;
 }
+.ol-section-title .ol-hint-trigger {
+  text-decoration: none;
+}
+@media (hover: hover) {
+  .ol-section-title .ol-hint-trigger:hover {
+    text-decoration: underline dotted var(--ol-ink-4);
+  }
+}
+.ol-section-title .ol-hint-trigger:focus-visible {
+  text-decoration: underline dotted var(--ol-ink-4);
+}
 .ol-tooltip-positioner {
   z-index: 10000;
 }

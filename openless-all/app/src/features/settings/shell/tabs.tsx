@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { AndroidPermissionsPanel } from '@android/components/AndroidPermissionsPanel';
 import { Icon } from '../../../components/Icon';
+import { HeadingText } from '../../../ui/layout/HeadingText';
 import { isRetiredMacAsrProvider } from '../../../lib/experimentalAsr';
 import { getRuntimeOS, isTauriHost } from '../../../runtime/environment';
 import {
@@ -179,7 +180,7 @@ function SettingsCategoryEntry({
       </span>
       <span className="ol-settings-category-copy">
         <strong>
-          <span>{t(title)}</span>
+          <span><HeadingText>{t(title)}</HeadingText></span>
           {beta && <span className="ol-beta-tag">Beta</span>}
         </strong>
         {description && (
@@ -583,7 +584,9 @@ function VoiceEnhancementSection() {
             <Icon name="mic" size={19} />
           </span>
           <span className="ol-advanced-entry-copy">
-            <span className="ol-advanced-entry-title">{t('settings.recording.dsp.title')}</span>
+            <span className="ol-advanced-entry-title">
+              <HeadingText>{t('settings.recording.dsp.title')}</HeadingText>
+            </span>
             <span className="ol-advanced-entry-description">
               {t('settings.recording.dsp.description')}
             </span>

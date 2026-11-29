@@ -113,6 +113,28 @@ button:disabled {
   margin-inline: auto;
   padding-top: 12px;
 }
+.ol-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding-bottom: 10px;
+  border-bottom: 0.5px solid var(--ol-line);
+  font-size: 13px;
+  font-weight: var(--ol-font-weight-semibold);
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--ol-ink-2);
+}
+.ol-section-title + .ol-setting-row {
+  border-top: 0;
+}
+.ol-advanced-settings-detail .ol-card {
+  padding: 18px 20px !important;
+}
+.ol-advanced-settings-detail .ol-card + .ol-card {
+  margin-top: 16px;
+}
 .ol-settings-sections > .ol-card {
   --ol-inset-control-radius: var(--ol-control-radius);
   border: 0 !important;

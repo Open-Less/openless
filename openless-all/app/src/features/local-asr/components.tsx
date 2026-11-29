@@ -310,7 +310,7 @@ export function ModelRow({
               fontSize: 11,
               color: 'var(--ol-ink-4)',
               marginTop: 4,
-              wordBreak: 'break-all',
+              overflowWrap: 'anywhere',
             }}
           >
             {t('localAsr.modelDir')}: <code>{modelDir || '—'}</code>
