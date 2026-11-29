@@ -93,6 +93,7 @@ object NativeScreenData {
             NativeChannelAction.RENAME->{val value=name?.trim().orEmpty();require(value.isNotEmpty());NativeChannelCommand("rename_channel",args.put("name",value))}
             NativeChannelAction.DELETE->NativeChannelCommand("delete_channel",args)
             NativeChannelAction.SET_API_KEY->{
+                check(kind=="llm" || channel.provider in setOf("whisper","bailian"))
                 val account=if(kind=="asr")"asr.api_key" else "ark.api_key"
                 NativeChannelCommand("set_credential",JSONObject().put("account",account).put("provider",channel.id).put("value",name?.trim().orEmpty()).also{require(name?.trim().orEmpty().isNotEmpty())})
             }

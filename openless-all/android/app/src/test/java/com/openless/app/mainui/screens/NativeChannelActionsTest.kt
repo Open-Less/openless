@@ -15,6 +15,8 @@ class NativeChannelActionsTest {
         val request=NativeScreenData.channelCommand("llm",row,NativeChannelAction.SET_API_KEY," secret ")
         assertEquals("set_credential",request.command);assertEquals("ark.api_key",request.args.getString("account"));assertEquals(row.id,request.args.getString("provider"));assertEquals("secret",request.args.getString("value"))
         assertTrue(runCatching{NativeScreenData.channelCommand("llm",row,NativeChannelAction.SET_API_KEY," ")}.isFailure)
+        val volc=row.copy(provider="volcengine")
+        assertTrue(runCatching{NativeScreenData.channelCommand("asr",volc,NativeChannelAction.SET_API_KEY,"secret")}.isFailure)
     }
     @Test fun preferPassesOnlyTheChosenIdentityAndLetsCoreRetainAllOthers(){
         val request=NativeScreenData.channelCommand("llm",row,NativeChannelAction.PREFER)

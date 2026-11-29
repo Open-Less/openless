@@ -357,7 +357,9 @@ class NativeMainScreen(
         if(row.enabled){actions+=NativeChannelAction.PREFER;labels+=t("设为首选渠道", "Use as preferred channel")}
         actions+=NativeChannelAction.TOGGLE_ENABLED;labels+=if(row.enabled)t("停用渠道", "Disable channel") else t("启用渠道", "Enable channel")
         actions+=NativeChannelAction.RENAME;labels+=t("修改名称", "Rename")
-        actions+=NativeChannelAction.SET_API_KEY;labels+=t("配置 API Key", "Set API key")
+        if(kind=="llm" || row.provider in setOf("whisper","bailian")) {
+            actions+=NativeChannelAction.SET_API_KEY;labels+=t("配置 API Key", "Set API key")
+        }
         actions+=NativeChannelAction.DELETE;labels+=t("删除渠道及其凭据", "Delete channel and credentials")
         val choose=AlertDialog.Builder(activity).setTitle(row.name).setItems(labels.toTypedArray()){_,index ->
             if(disposed)return@setItems
