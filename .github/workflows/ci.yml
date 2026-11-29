@@ -9,8 +9,6 @@ jobs:
     defaults:
       run:
         working-directory: openless-all/app
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-reorder-browsers
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,8 +23,12 @@ jobs:
           npm run build
           npx tsx src/lib/springReorder.test.ts
       - name: Install Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-reorder-browsers
         run: npx playwright install --with-deps chromium
       - name: Verify traditional channels and shared reorder behavior
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/openless-reorder-browsers
         run: |
           npx playwright test e2e/channel-reorder.spec.ts e2e/refinements.spec.ts e2e/resource-lifecycle.spec.ts --project=chromium --grep 'traditional (speech recognition|language models)|dragging closes the old slot|pointer cancellation restores the list' --reporter=list --output="$RUNNER_TEMP/openless-reorder-results"
       - uses: actions/upload-artifact@v4
