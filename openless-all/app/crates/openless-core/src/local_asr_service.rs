@@ -3,7 +3,7 @@
 //! Model/runtime policy and preference transactions live here. `ModelStore`
 //! owns downloads and model files; the host Adapter only supplies native engines.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -238,9 +238,14 @@ impl LocalAsrService {
 
     // Step 2: used when constructing the service with an injected PlatformProfile.
     #[allow(dead_code)]
-    pub(crate) fn with_storage_namespace(mut self, namespace: impl Into<String>) -> Self {
-        self.storage_namespace = namespace.into();
-        self
+    pub(crate) fn with_storage_namespace(
+        mut self,
+        namespace: impl Into<String>,
+    ) -> Result<Self, BackendError> {
+        let namespace = namespace.into();
+        validate_storage_namespace(&namespace)?;
+        self.storage_namespace = namespace;
+        Ok(self)
     }
 
     fn publish_preferences(
@@ -873,6 +878,7 @@ impl LocalAsrApi for LocalAsrService {
                     restart_required: false,
                 });
             }
+            validate_storage_namespace(&storage_namespace)?;
             let next_root = next
                 .as_ref()
                 .map(|path| path.join(&storage_namespace).join("models"))
@@ -1340,6 +1346,23 @@ fn default_storage_namespace() -> &'static str {
     }
 }
 
+fn validate_storage_namespace(namespace: &str) -> Result<(), BackendError> {
+    let mut components = Path::new(namespace).components();
+    let single_normal =
+        matches!((components.next(), components.next()), (Some(Component::Normal(_)), None));
+    if namespace.is_empty()
+        || !single_normal
+        || namespace.contains('/')
+        || namespace.contains('\\')
+    {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidArgument,
+            "local ASR storage namespace must be a single directory name",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1365,7 +1388,8 @@ mod tests {
                 crate::ModelStore::new(crate::ModelStoreConfig::new(default_root.clone()).unwrap())
                     .unwrap(),
             );
-            let preferences = Arc::new(PreferencesStore::in_memory());
+            let preferences =
+                Arc::new(PreferencesStore::open(directory.join("preferences.json")).unwrap());
             let service = LocalAsrService::new(
                 preferences.clone(),
                 Arc::new(StorageRuntime),
@@ -1375,7 +1399,8 @@ mod tests {
                 Arc::new(AtomicU64::new(0)),
                 Arc::new(crate::InMemoryCredentialStore::default()),
             )
-            .with_storage_namespace(namespace);
+            .with_storage_namespace(namespace)
+            .unwrap();
             let settings = service
                 .set_models_base_dir(Some(requested.clone()))
                 .await
@@ -1395,5 +1420,42 @@ mod tests {
             drop(service);
             std::fs::remove_dir_all(directory).unwrap();
         }
+    }
+
+    #[test]
+    fn rejects_invalid_storage_namespaces() {
+        let directory = std::env::temp_dir().join(format!(
+            "openless-invalid-storage-namespace-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let default_root = directory.join("models");
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "/tmp/escape",
+            "nested/namespace",
+            "nested\\namespace",
+        ] {
+            let model_store = Arc::new(
+                crate::ModelStore::new(crate::ModelStoreConfig::new(default_root.clone()).unwrap())
+                    .unwrap(),
+            );
+            let error = LocalAsrService::new(
+                Arc::new(PreferencesStore::in_memory()),
+                Arc::new(StorageRuntime),
+                model_store,
+                default_root.clone(),
+                BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(16))),
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(crate::InMemoryCredentialStore::default()),
+            )
+            .with_storage_namespace(invalid)
+            .err()
+            .unwrap_or_else(|| panic!("expected invalid namespace {invalid:?} to fail"));
+            assert_eq!(error.code, BackendErrorCode::InvalidArgument);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

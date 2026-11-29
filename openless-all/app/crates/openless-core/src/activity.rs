@@ -4,7 +4,7 @@ use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::{atomic_write, persistence_error};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 const ACTIVITY_RETENTION_DAYS: usize = 731;
@@ -128,8 +128,8 @@ impl ActivityStore {
         apps_file: impl Into<String>,
     ) -> Result<Self, BackendError> {
         let apps_file = apps_file.into();
+        let apps_path = resolve_apps_path(&path, &apps_file)?;
         let days = read_days(&path)?;
-        let apps_path = path.with_file_name(&apps_file);
         let apps = match std::fs::read(&apps_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
@@ -396,6 +396,33 @@ impl ActivityStore {
         })
     }
 }
+fn resolve_apps_path(activity_path: &Path, apps_file: &str) -> Result<PathBuf, BackendError> {
+    let mut components = Path::new(apps_file).components();
+    let single_normal =
+        matches!((components.next(), components.next()), (Some(Component::Normal(_)), None));
+    if apps_file.is_empty()
+        || !single_normal
+        || apps_file.contains('/')
+        || apps_file.contains('\\')
+    {
+        return Err(persistence_error("invalid application activity filename"));
+    }
+    let Some(activity_name) = activity_path.file_name() else {
+        return Err(persistence_error("invalid activity store path"));
+    };
+    let apps_path = activity_path.with_file_name(apps_file);
+    let collides = apps_path == activity_path
+        || activity_name
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(apps_file));
+    if collides {
+        return Err(persistence_error(
+            "application activity filename must differ from activity store filename",
+        ));
+    }
+    Ok(apps_path)
+}
+
 fn valid_date(date: &str) -> bool {
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .is_ok_and(|value| value.format("%Y-%m-%d").to_string() == date)
@@ -436,6 +463,41 @@ mod tests {
             vec![("Custom".into(), 1)]
         );
         drop((default, reopened));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_colliding_or_path_like_apps_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-invalid-app-activity-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ActivityStore::at_data_dir(&dir).unwrap();
+        store.bump("2026-01-01", 4, 250).unwrap();
+        drop(store);
+
+        for invalid in [
+            "activity.json",
+            "ACTIVITY.JSON",
+            "",
+            ".",
+            "..",
+            "nested/activity-apps.json",
+            "nested\\activity-apps.json",
+            "/tmp/activity-apps.json",
+        ] {
+            assert!(
+                ActivityStore::at_data_dir_with_apps_file(&dir, invalid).is_err(),
+                "expected invalid apps_file {invalid:?} to be rejected"
+            );
+        }
+
+        let reopened = ActivityStore::at_data_dir(&dir).unwrap();
+        let days = reopened.snapshot().unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].count, 1);
+        drop(reopened);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

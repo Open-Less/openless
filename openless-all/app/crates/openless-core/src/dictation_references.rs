@@ -233,10 +233,10 @@ fn clear_flat_owned_files(dir: &Path, manifest: &CopyManifest) -> io::Result<usi
     for name in &manifest.owned_files {
         if !is_safe_single_filename(name) { continue; }
         let path = dir.join(name);
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
-            if fs::remove_file(&path).is_ok() {
-                removed += 1;
-            }
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+            && fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
         }
     }
     let sessions_dir = dir.join(COPY_SESSIONS_DIR);
