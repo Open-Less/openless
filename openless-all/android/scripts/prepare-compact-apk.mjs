@@ -32,7 +32,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -256,6 +256,19 @@ function isSameOrInside(candidate, parent) {
   return candidate.startsWith(`${parent}${sep}`);
 }
 
+function resolveRealPath(targetAbs) {
+  const trailing = [];
+  let cursor = targetAbs;
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) return targetAbs;
+    trailing.push(basename(cursor));
+    cursor = parent;
+  }
+  const realBase = realpathSync(cursor);
+  return trailing.length === 0 ? realBase : join(realBase, ...trailing.reverse());
+}
+
 function assertPathArguments(sourceRoot, targetRoot, stripPath) {
   if (!sourceRoot || !targetRoot || !stripPath) {
     throw new Error('stageStrippedNativeLibs: sourceRoot, targetRoot and stripPath are required');
@@ -272,11 +285,11 @@ function assertPathArguments(sourceRoot, targetRoot, stripPath) {
   if (existsSync(targetAbs) && lstatSync(targetAbs).isSymbolicLink()) {
     throw new Error(`stageStrippedNativeLibs: target must not be a symlink: ${targetAbs}`);
   }
-  const targetReal = existsSync(targetAbs) ? realpathSync(targetAbs) : targetAbs;
+  const targetReal = resolveRealPath(targetAbs);
   if (targetReal === sourceReal) {
     throw new Error('stageStrippedNativeLibs: source and target resolve to the same directory');
   }
-  if (isSameOrInside(targetAbs, sourceReal) || isSameOrInside(sourceReal, targetAbs)) {
+  if (isSameOrInside(targetReal, sourceReal) || isSameOrInside(sourceReal, targetReal)) {
     throw new Error('stageStrippedNativeLibs: source and target must not contain each other');
   }
   return { sourceReal, stripReal, targetAbs };
