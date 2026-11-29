@@ -562,6 +562,14 @@ class NativeMainScreen(
                 }.setNegativeButton(t("取消","Cancel"),null).create())
             }
         }
+        val enabledImes=android.provider.Settings.Secure.getString(activity.contentResolver,android.provider.Settings.Secure.ENABLED_INPUT_METHODS).orEmpty()
+        val defaultIme=android.provider.Settings.Secure.getString(activity.contentResolver,android.provider.Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
+        val imeToken="${activity.packageName}/"
+        val imeEnabled=enabledImes.split(':').any{it.startsWith(imeToken)}
+        val imeDefault=defaultIme.startsWith(imeToken)
+        card(t("输入法状态", "IME status"), listOf(if(imeEnabled)t("已启用","Enabled") else t("未启用","Not enabled"),if(imeDefault)t("当前默认","Default") else t("非默认","Not default")).joinToString(" · ")) {
+            runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+        }
         val microphoneGranted=androidx.core.content.ContextCompat.checkSelfPermission(activity,android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED
         card(t("麦克风权限", "Microphone permission"), if(microphoneGranted)t("已允许","Allowed") else t("未允许","Not allowed")) {
             if(!microphoneGranted){
