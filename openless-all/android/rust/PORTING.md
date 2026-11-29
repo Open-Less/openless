@@ -112,7 +112,7 @@ The Kotlin native settings screen reports current IME, microphone, notification,
 | local Sherpa / model store / provider routing | real cloud/Omni/arm64 Sherpa ports use one repository/model graph and the same store/runtime in credential status/Core services; Android FFI compilation/link passes; **UI capability still false** | complete native user controls and admitted capture/result flow; real recognition/provider/device validation remains |
 | IME voice and overlay recording | native IME producer routes explicit actions through actual mic promotion and scoped Core binding/finish/cloud/cancel; legacy Application keeps original JNI fallback; **overlay recording still Unsupported** | actual device/IME validation and overlay producer, external insertion, Undecided output target and terminal gestures |
 | Overlay service show/hide/layout/settings effects | **unported / capability false** | real JNI Service actions and preference transition effects; Kotlin overlay source must not be deleted |
-| Accessibility/Shizuku/clipboard text insertion | **unported** | retain ordered fallback, truthful result and target binding |
+| Accessibility/Shizuku/clipboard text insertion | **diagnostics only; insertion unported** | retain ordered fallback, truthful result and target binding; device insertion validation remains |
 | Voice-edit from overlay / main Activity routing | **unported / capability false** | keep captured-session ownership and native route Intent; no hidden WebView |
 | secure restore / local migration / marketplace | **unported** | preserve exact Core/Kotlin portable state and transactional fences |
 | updater/signature/file services | **unported** | native Activity/SAF/installer adapters, existing signing policy |
