@@ -220,7 +220,15 @@ class NativeMainScreen(
                 null -> t("录音状态尚未确认；未将旧记录判定为无录音。", "Recording availability is unknown for this record.")
             }, 13f, theme.secondaryText))
         val viewport = ScrollView(activity).apply { addView(body) }
+        val copyable=row.finalText.ifBlank { row.raw }
         showDialog(AlertDialog.Builder(activity).setTitle(row.createdAt).setView(viewport)
+            .setNeutralButton(t("复制结果", "Copy result")) { _, _ ->
+                if (copyable.isNotEmpty()) {
+                    val clipboard=activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OpenLess", copyable))
+                    android.widget.Toast.makeText(activity,t("已复制", "Copied"),android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
             .setPositiveButton(t("完成", "Done"), null).create())
     }
     private fun vocabulary() {
