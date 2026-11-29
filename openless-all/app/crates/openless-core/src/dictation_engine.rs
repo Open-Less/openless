@@ -3536,7 +3536,7 @@ mod tests {
                     match outcome {
                         1 => Err(BackendError::new(BackendErrorCode::Provider, "offline").retryable(true)),
                         2 => Ok(crate::ports::PolishOutput::text(format!("leaked {raw}"))),
-                        _ => Ok(crate::ports::PolishOutput::text("Optimized: fix E0425 at main.rs:9".into())),
+                        _ => Ok(crate::ports::PolishOutput::text("Optimized: fix E0425 at main.rs:9")),
                     }
                 })
             }
