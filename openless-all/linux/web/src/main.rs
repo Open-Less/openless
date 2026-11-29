@@ -3096,16 +3096,39 @@ fn serve_dir(root: PathBuf, host: std::sync::Arc<Host>) -> std::io::Result<u16> 
 /// - `GET  /api/events`  SSE，推 `{name,payload}`（映射与 GTK 宿主同一份）
 mod request_origin;
 
+const MAX_HTTP_LINE_BYTES: usize = 16 * 1024;
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+
+fn read_http_line(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    let count = reader.read_until(b'\n', &mut bytes)?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if bytes.len() > MAX_HTTP_LINE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "HTTP request line or header is too large",
+        ));
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
 fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, host: &Host) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
+    let request_line = read_http_line(&mut reader)?.unwrap_or_default();
+    let mut header_bytes = request_line.len();
     let mut content_length = 0usize;
     let mut origin = None;
     let mut fetch_site = None;
     loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
+        let Some(header) = read_http_line(&mut reader)? else { break; };
+        header_bytes = header_bytes.saturating_add(header.len());
+        if header_bytes > MAX_HTTP_HEADER_BYTES {
+            return stream.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+        if header.trim().is_empty() {
             break;
         }
         if let Some((name, value)) = header.split_once(':') {
