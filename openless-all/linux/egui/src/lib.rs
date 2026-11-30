@@ -58,7 +58,9 @@ pub use audio::{list_loopback_devices, start_reference_capture, ReferenceCapture
 pub use audio_cue::{play_cue_start, play_cue_stop, CueTone};
 pub use audio_mute::AudioMuteGuard;
 pub use audio_player::ClipPlayer;
-pub use backend::{LinuxBackendBuilder, LinuxBackendRuntime};
+pub use backend::{
+    default_linux_platform_profile, linux_platform_profile, LinuxBackendBuilder, LinuxBackendRuntime,
+};
 pub use capabilities::{
     LinuxCapabilitySnapshot, LinuxDesktopSession, LinuxPlatformApi, ASK_ANYTHING_AVAILABLE,
 };

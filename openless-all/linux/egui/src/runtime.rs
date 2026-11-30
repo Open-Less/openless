@@ -247,7 +247,7 @@ mod tests {
             OpenLessBackend::new(
                 BackendConfig {
                     data_dir: data_dir.to_path_buf(),
-                    platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
+                    platform_profile: crate::default_linux_platform_profile(),
                     ..BackendConfig::default()
                 },
                 BackendDependencies {

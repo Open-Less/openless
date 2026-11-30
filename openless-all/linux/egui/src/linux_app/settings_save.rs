@@ -884,8 +884,82 @@ mod tests {
     }
 
     #[test]
+    fn qa_rebase_uses_the_store_profile_through_pending_in_flight_and_failed_saves() {
+        use openless_core::{HotkeyRuntimeTarget, PreferencesStore, ShortcutBinding};
+
+        for (wayland, x11) in [
+            (None, Some(":0")),
+            (Some("wayland-0"), Some(":0")),
+            (None, None),
+        ] {
+            for fcitx5_ready in [false, true] {
+                let profile = openless_linux_egui::linux_platform_profile(
+                    LinuxCapabilitySnapshot::from_environment(wayland, x11, fcitx5_ready, false)
+                        .capabilities,
+                );
+                let data_dir = std::env::temp_dir()
+                    .join(format!("openless-linux-qa-rebase-{}", uuid::Uuid::new_v4()));
+                let path = data_dir.join("preferences.json");
+                let store = PreferencesStore::open_with_profile(&path, &profile).unwrap();
+                let initial = store.get();
+                let mut queue = SettingsSave::new(&initial);
+                let mut draft = initial.clone();
+                draft.qa_hotkey = Some(ShortcutBinding {
+                    primary: "F9".into(),
+                    modifiers: vec!["ctrl".into()],
+                });
+                queue.capture(&draft);
+                assert_eq!(
+                    queue.rebase(&initial, store.platform_profile()).qa_hotkey,
+                    draft.qa_hotkey
+                );
+                let (request, _) = queue.begin().unwrap();
+                // A newer edit must win over the in-flight binding even when
+                // another writer changes the document before the save returns.
+                draft.qa_hotkey.as_mut().unwrap().primary = "F10".into();
+                queue.capture(&draft);
+                let mut latest = initial.clone();
+                latest.microphone_device_name = "external microphone".into();
+                store.set(latest).unwrap();
+                let merged = queue.rebase(&store.get(), store.platform_profile());
+                assert_eq!(merged.qa_hotkey, draft.qa_hotkey);
+                assert_eq!(merged.microphone_device_name, "external microphone");
+                assert!(queue.finish(request, &Err("registration failed".into())));
+                let retry = queue.rebase(&store.get(), store.platform_profile());
+                assert_eq!(retry.qa_hotkey, draft.qa_hotkey);
+                assert_eq!(
+                    HotkeyRuntimeTarget::from_preferences(&retry, store.platform_profile()).qa,
+                    draft.qa_hotkey
+                );
+                store.set(retry).unwrap();
+                drop(store);
+                let reopened = PreferencesStore::open_with_profile(&path, &profile).unwrap();
+                assert_eq!(
+                    reopened.platform_profile().capabilities,
+                    profile.capabilities
+                );
+                assert_eq!(reopened.get().qa_hotkey, draft.qa_hotkey);
+                // An explicit user removal must also survive a rebase.
+                let mut removed = reopened.get();
+                let mut queue = SettingsSave::new(&removed);
+                removed.qa_hotkey = None;
+                queue.capture(&removed);
+                assert_eq!(
+                    queue
+                        .rebase(&reopened.get(), reopened.platform_profile())
+                        .qa_hotkey,
+                    None
+                );
+                drop(reopened);
+                std::fs::remove_dir_all(data_dir).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn queue_keeps_later_edits_external_changes_and_failed_drafts() {
-        let mut draft = UserPreferences::default();
+        let profile = openless_linux_egui::default_linux_platform_profile();
+        let mut draft = UserPreferences::default_for_profile(&profile);
         let mut queue = SettingsSave::new(&draft);
         draft.remote_input_port = 9001;
         queue.capture(&draft);
@@ -896,9 +970,9 @@ mod tests {
         assert!(queue.begin().is_none());
         let latest = UserPreferences {
             microphone_device_name: "external".into(),
-            ..Default::default()
+            ..UserPreferences::default_for_profile(&profile)
         };
-        let merged = queue.rebase(&latest, &openless_core::PlatformProfile::linux());
+        let merged = queue.rebase(&latest, &profile);
         assert_eq!(merged.remote_input_port, 9002);
         assert_eq!(merged.show_capsule, draft.show_capsule);
         assert_eq!(merged.microphone_device_name, "external");
@@ -910,9 +984,7 @@ mod tests {
         assert!(queue.finish(second, &Err("registration failed".into())));
         assert!(queue.begin().is_none());
         assert_eq!(
-            queue
-                .rebase(&latest, &openless_core::PlatformProfile::linux())
-                .remote_input_port,
+            queue.rebase(&latest, &profile).remote_input_port,
             9002
         );
         queue.error = None;

@@ -63,7 +63,7 @@ async fn main() -> Result<(), BackendError> {
     let backend = Arc::new(OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
-            platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
+            platform_profile: openless_linux_egui::default_linux_platform_profile(),
             ..BackendConfig::default()
         },
         BackendDependencies {

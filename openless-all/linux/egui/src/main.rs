@@ -4019,7 +4019,7 @@ mod linux_app {
         fn hotkey_target(&self) -> Option<openless_core::HotkeyRuntimeTarget> {
             self.preferences.as_ref().map(|preferences| {
                 let backend = self.backend();
-                let fallback = openless_core::PlatformProfile::linux();
+                let fallback = openless_linux_egui::default_linux_platform_profile();
                 openless_core::HotkeyRuntimeTarget::from_preferences(
                     preferences,
                     backend.as_ref().map_or(&fallback, |backend| backend.platform_profile()),
@@ -8688,7 +8688,7 @@ mod linux_app {
             resource_dir: std::env::current_exe()
                 .ok()
                 .and_then(|path| path.parent().map(std::path::Path::to_path_buf)),
-            platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
+            platform_profile: openless_linux_egui::default_linux_platform_profile(),
             locale: std::env::var("LANG").unwrap_or_else(|_| "en-US".to_string()),
         })
     }
@@ -10044,7 +10044,8 @@ Internal flags (set by OpenLess itself, not for regular use):
                     Some(error)
                 }
             };
-            let hotkeys = if input_method_error.is_none() {
+            let fcitx5_ready = input_method_error.is_none();
+            let hotkeys = if fcitx5_ready {
                 match Fcitx5HotkeyListener::start() {
                     Ok(listener) => Some(listener),
                     Err(error) => {
@@ -10059,8 +10060,12 @@ Internal flags (set by OpenLess itself, not for regular use):
             } else {
                 None
             };
-            config.platform_profile = openless_core::PlatformProfile::linux()
-                .with_capabilities(LinuxCapabilitySnapshot::detect(tray_available).capabilities);
+            let mut capabilities = LinuxCapabilitySnapshot::detect(tray_available).capabilities;
+            // A responding daemon alone does not mean the addon and listener
+            // started successfully. Keep degraded startup honest in Core/UI.
+            capabilities.supports_desktop_hotkey &= hotkeys.is_some();
+            capabilities.supports_ime_input &= fcitx5_ready;
+            config.platform_profile = openless_linux_egui::linux_platform_profile(capabilities);
             let backend = {
                 // Construction captures the existing executor for cpal/native
                 // callbacks. The GUI thread leaves its context before block_on;
@@ -10241,7 +10246,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 openless_core::OpenLessBackend::new(
                     BackendConfig {
                         data_dir: data_dir.clone(),
-                        platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
+                        platform_profile: openless_linux_egui::default_linux_platform_profile(),
                         ..Default::default()
                     },
                     dependencies,
@@ -10325,7 +10330,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 openless_core::OpenLessBackend::new(
                     BackendConfig {
                         data_dir: data_dir.path().to_path_buf(),
-                        platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
+                        platform_profile: openless_linux_egui::default_linux_platform_profile(),
                         ..Default::default()
                     },
                     dependencies,
@@ -11072,7 +11077,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 openless_core::OpenLessBackend::new(
                     openless_core::BackendConfig {
                         data_dir: dir.clone(),
-                        platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
+                        platform_profile: openless_linux_egui::default_linux_platform_profile(),
                         ..Default::default()
                     },
                     deps,
@@ -11280,7 +11285,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 openless_core::OpenLessBackend::new(
                     BackendConfig {
                         data_dir: dir.path().to_path_buf(),
-                        platform_profile: openless_core::PlatformProfile::linux().with_capabilities(Default::default()),
+                        platform_profile: openless_linux_egui::default_linux_platform_profile(),
                         ..Default::default()
                     },
                     dependencies,
