@@ -1210,20 +1210,21 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
     assert_eq!(r1.polished_text, "polished:raw segment 1 long enough to polish");
     assert_eq!(r2.polished_text, "polished:raw segment 2 long enough to polish");
 
-    let recorded = polisher.calls.lock().unwrap();
-    assert_eq!(recorded.len(), 2);
-    assert_eq!(recorded[0].0, "raw segment 1 long enough to polish");
-    assert!(recorded[0].1.is_empty(), "segment 1 had no prior turns");
-    assert_eq!(recorded[1].0, "raw segment 2 long enough to polish");
-    assert_eq!(
-        recorded[1].1,
-        vec![(
-            "raw segment 1 long enough to polish".to_string(),
-            "polished:raw segment 1 long enough to polish".to_string()
-        )],
-        "segment 2 must receive segment 1's newly persisted turn in prior_turns"
-    );
-    drop(recorded);
+    {
+        let recorded = polisher.calls.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, "raw segment 1 long enough to polish");
+        assert!(recorded[0].1.is_empty(), "segment 1 had no prior turns");
+        assert_eq!(recorded[1].0, "raw segment 2 long enough to polish");
+        assert_eq!(
+            recorded[1].1,
+            vec![(
+                "raw segment 1 long enough to polish".to_string(),
+                "polished:raw segment 1 long enough to polish".to_string()
+            )],
+            "segment 2 must receive segment 1's newly persisted turn in prior_turns"
+        );
+    }
     backend.shutdown().await.unwrap();
 }
 
