@@ -484,6 +484,47 @@ fn whole_document_json_saves_use_the_repositorys_extension_policy() {
 }
 
 #[test]
+fn legacy_settings_save_returns_the_extensions_committed_during_runtime_preparation() {
+    use openless_core::{SettingsEffectFailure, SettingsEffectPlan, SettingsEffectReceipt, SettingsRuntime};
+
+    struct UpdateDuringPrepare<'a>(&'a Directory);
+    impl SettingsRuntime for UpdateDuringPrepare<'_> {
+        fn prepare(&self, _: &SettingsEffectPlan) -> Result<SettingsEffectReceipt, SettingsEffectFailure> {
+            // Model a native host updating its read-only projection as well as its editable value.
+            let mut current = self.0.read();
+            current["localRules"] = json!("B");
+            current["visible"] = json!(2);
+            self.0.write(&current);
+            Ok(SettingsEffectReceipt::default())
+        }
+    }
+
+    let directory = Directory::new();
+    directory.write(&json!({"localRules": "A", "visible": 1, "showCapsule": true}));
+    let profile = extension_profile(PlatformProfile::linux());
+    let core = backend(&directory, &profile);
+    let mut legacy = serde_json::to_value(core.get_preferences()).unwrap();
+    let fields = legacy.as_object_mut().unwrap();
+    assert_eq!(fields.remove("localRules"), Some(json!("A")));
+    assert_eq!(fields.remove("visible"), Some(json!(1)));
+    legacy["showCapsule"] = json!(false);
+    let outcome = core.update_settings(
+        decode(legacy, &profile),
+        SettingsUpdateOptions::SETTINGS_DOCUMENT,
+        &UpdateDuringPrepare(&directory),
+    ).unwrap();
+    for saved in [outcome.preferences, core.get_preferences()] {
+        assert!(!saved.show_capsule);
+        assert_eq!(saved.host_extensions["localRules"], "B");
+        assert_eq!(saved.host_extensions["visible"], 2);
+    }
+    let disk = directory.read();
+    assert_eq!(disk["showCapsule"], false);
+    assert_eq!(disk["localRules"], "B");
+    assert_eq!(disk["visible"], 2);
+}
+
+#[test]
 fn public_whole_document_setters_enforce_read_only_and_preserve_omitted_extensions() {
     for set in [PreferencesStore::set, PreferencesStore::set_preserving_current_style_preferences] {
         let directory = Directory::new();

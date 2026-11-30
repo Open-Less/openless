@@ -7766,9 +7766,9 @@ impl OpenLessBackend {
         preferences.vocabulary_learning_settings =
             preferences.vocabulary_learning_settings.normalized();
         let mut previous = self.preferences.get();
-        crate::preferences::reconcile_whole_document_host_extensions(
+        crate::preferences::validate_whole_document_host_extensions(
             &previous,
-            &mut preferences,
+            &preferences,
             self.preferences.platform_profile(),
         )?;
         preferences.capsule_display_mode_v2 =
@@ -7873,13 +7873,10 @@ impl OpenLessBackend {
             ));
         }
 
-        if let Err(error) = self.preferences.set(preferences.clone()) {
+        let preferences = self.preferences.set_and_get(preferences).map_err(|error| {
             let compensation = runtime.restore(&effects, &receipt).err();
-            return Err(settings_transaction_error(
-                error,
-                compensation.into_iter().collect(),
-            ));
-        }
+            settings_transaction_error(error, compensation.into_iter().collect())
+        })?;
 
         if effects.hotkeys.is_some() {
             self.hotkey

@@ -32,6 +32,10 @@ pub use types::*;
 pub(crate) use validate::{identifier, validate_scope};
 pub use validate::{validate_credential_set, validate_icon, validate_sync_documents};
 
+pub(crate) fn is_optional_portable_preference(id: &str) -> bool {
+    id == "translationShiftTapCount"
+}
+
 pub fn parse_redacted_sync_documents(
     bytes: &[u8],
     observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,

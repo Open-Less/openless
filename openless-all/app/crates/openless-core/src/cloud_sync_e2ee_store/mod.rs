@@ -636,6 +636,7 @@ struct NativeLease {
     scope: SyncScope,
     scope_id: String,
     permit: ExclusivePermit,
+    recovery_mode: bool,
     android: Option<Box<dyn crate::local_migration_bundle::AndroidMigrationLease>>,
 }
 impl Drop for NativeLease {
@@ -669,6 +670,7 @@ impl RestoreBackend for CoreSyncStore {
                 scope,
                 scope_id,
                 permit,
+                recovery_mode: expected_generation.is_none(),
                 android: None,
             }) as Box<dyn RestoreLease>)
         })
@@ -777,7 +779,7 @@ impl RestoreLease for NativeLease {
         Box::pin(async move {
             self.store.runtime_effects()?;
             self.store
-                .replace_native(&self.scope, &documents, &self.permit)
+                .replace_native(&self.scope, &documents, &self.permit, self.recovery_mode)
                 .await?;
             if let (Some(android), Some(value)) = (&mut self.android, android_settings(&documents))
             {

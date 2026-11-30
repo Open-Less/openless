@@ -405,6 +405,15 @@ impl Fixture {
         }
     }
 
+    async fn export(&self) -> ExportedDocuments {
+        self.store.export_scope(self.scope.clone()).await.unwrap()
+    }
+
+    fn disk_preferences(&self) -> Value {
+        let bytes = std::fs::read(self._temp.0.join("preferences.json")).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
     fn context(&self, export: &ExportedDocuments) -> RestoreContext {
         RestoreContext {
             scope: self.scope.clone(),
@@ -2090,6 +2099,13 @@ fn step3_doc<'a>(set: &'a DocumentSet, kind: DocumentKind, id: &str) -> &'a Logi
     set.documents.iter().find(|doc| doc.kind == kind && doc.id == id).unwrap()
 }
 
+fn set_future_style_mode(set: &mut DocumentSet, mode: &str) {
+    let prompts = set.documents.iter_mut()
+        .find(|doc| doc.kind == DocumentKind::Preferences && doc.id == "customStylePrompts")
+        .unwrap();
+    prompts.value["futureMode"] = json!(mode);
+}
+
 #[test]
 fn pending_recovery_salvages_with_the_injected_profile_without_backup_or_disk_write() {
     for mut profile in [crate::PlatformProfile::windows(), crate::PlatformProfile::macos(false),
@@ -2160,6 +2176,7 @@ async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sy
     raw.as_object_mut().unwrap().extend(local.as_object().unwrap().clone());
     raw["customStylePrompts"]["futureMode"] = json!("keep");
     raw["audioDsp"]["gainDb"] = json!(7);
+    raw["audioDsp"]["futureControl"] = json!("local");
     std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
 
     let peer = Fixture::with_profile(crate::PlatformProfile::linux(), "peer", "linux");
@@ -2171,6 +2188,7 @@ async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sy
         }
         let incoming = if from_peer {
             let mut incoming = remote.documents.documents().clone();
+            set_future_style_mode(&mut incoming, "from-peer");
             set_doc(&mut incoming, DocumentKind::Preferences, "remoteFuture", json!([2]));
             incoming
         } else {
@@ -2186,8 +2204,14 @@ async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sy
             assert!(retained.retained_documents.iter().all(|doc| &doc.id != key));
             assert!(restored.documents.documents().documents.iter().all(|doc| &doc.id != key));
         }
-        assert_eq!(disk["customStylePrompts"]["futureMode"], "keep");
+        let mode = if from_peer { "from-peer" } else { "keep" };
+        let prompts = step3_doc(
+            restored.documents.documents(), DocumentKind::Preferences, "customStylePrompts",
+        );
+        assert_eq!(prompts.value["futureMode"], mode);
+        assert_eq!(disk["customStylePrompts"]["futureMode"], mode);
         assert_eq!(disk["audioDsp"]["gainDb"], 7);
+        assert_eq!(disk["audioDsp"]["futureControl"], "local");
         assert_eq!(receiver.repo.preferences.get().audio_dsp.gain_db, 7);
         assert!(disk.get("remoteFuture").is_none());
         if from_peer {
@@ -2196,6 +2220,28 @@ async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sy
             assert!(retained.retained_documents.contains(remote_doc));
         }
     }
+}
+
+#[tokio::test]
+async fn failed_peer_restore_removes_a_nested_field_absent_from_the_before_image() {
+    let receiver = Fixture::with_profile(crate::PlatformProfile::linux(), "receiver", "linux");
+    let peer = Fixture::with_profile(crate::PlatformProfile::linux(), "peer", "linux");
+    let before = receiver.export().await;
+    let prompts = step3_doc(
+        before.documents.documents(), DocumentKind::Preferences, "customStylePrompts",
+    );
+    assert!(prompts.value.get("futureMode").is_none());
+    let remote = peer.export().await;
+    let mut after = remote.documents.documents().clone();
+    set_future_style_mode(&mut after, "from-peer");
+    // The credential write fails after native preferences have been replaced.
+    receiver.credentials.failures.lock().unwrap().push_back(true);
+    let result = receiver.store.restore_scope(validate(after), receiver.context(&before)).await;
+    assert_eq!(result.unwrap_err(), DocumentError::RestoreRolledBack);
+    assert!(!receiver.store.is_recovering());
+    assert_eq!(receiver.disk_preferences()["customStylePrompts"], prompts.value);
+    let restored = receiver.export().await;
+    assert_eq!(restored.documents.documents().documents, before.documents.documents().documents);
 }
 
 #[tokio::test]
@@ -2283,6 +2329,110 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
         assert_eq!(validate_sync_documents(invalid, Revision::new(3)).unwrap_err(), DocumentError::ExcludedField);
         assert!(!fixture.store.permits_sync_document(kind, id));
     }
+}
+
+#[tokio::test]
+async fn withdrawn_preference_declaration_preserves_the_peers_value_through_merge() {
+    let profile = step3_profile(crate::PlatformProfile::linux());
+    let kind = DocumentKind::Preferences;
+    for peer_updated in [false, true] {
+        let a = Fixture::with_profile(profile.clone(), "device-a", "linux");
+        let b = Fixture::with_profile(profile.clone(), "device-b", "linux");
+        let original = json!([{"v": 1}]);
+        a.repo.preferences.update(|prefs| {
+            prefs.host_extensions.insert("hostRules".into(), original.clone());
+        }).unwrap();
+        let baseline = establish_shared_baseline(&a, &b).await;
+        assert_eq!(step3_doc(baseline.documents(), kind, "hostRules").value, original);
+        assert_eq!(b.repo.preferences.get().host_extensions["hostRules"], original);
+
+        let path = a._temp.0.join("preferences.json");
+        let bytes = std::fs::read(&path).unwrap();
+        let a = a.reopened_with_profile(crate::PlatformProfile::linux());
+        assert!(!a.repo.preferences.get().host_extensions.contains_key("hostRules"));
+        let mut export_a = a.export().await;
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut local_disk = original.clone();
+        let peer_value = if peer_updated {
+            // A exports its historical baseline even after a private disk edit.
+            let mut disk: Value = serde_json::from_slice(&bytes).unwrap();
+            local_disk = json!([{"v": 99}]);
+            disk["hostRules"] = local_disk.clone();
+            let edited = serde_json::to_vec(&disk).unwrap();
+            std::fs::write(&path, &edited).unwrap();
+            export_a = a.export().await;
+            assert_eq!(std::fs::read(&path).unwrap(), edited);
+            let updated = json!([{"v": 2}]);
+            b.repo.preferences.update(|prefs| {
+                prefs.host_extensions.insert("hostRules".into(), updated.clone());
+            }).unwrap();
+            updated
+        } else {
+            original.clone()
+        };
+        let set = export_a.documents.documents();
+        assert!(set.tombstones.iter().all(|mark| mark.kind != kind || mark.id != "hostRules"));
+        assert_eq!(step3_doc(set, kind, "hostRules").value, original);
+        let export_b = b.export().await;
+        let preview = diff_sync_documents(Some(&baseline), &export_a.documents, &export_b.documents)
+            .unwrap();
+        assert!(preview.conflicts().is_empty());
+        let merged = preview.resolve(&[]).unwrap();
+        assert_eq!(step3_doc(merged.documents(), kind, "hostRules").value, peer_value);
+        let restored = a.store.restore_scope(merged.clone(), a.context(&export_a)).await.unwrap();
+        assert_eq!(step3_doc(restored.documents.documents(), kind, "hostRules").value, peer_value);
+        assert!(!a.repo.preferences.get().host_extensions.contains_key("hostRules"));
+        assert_eq!(a.disk_preferences()["hostRules"], local_disk);
+        b.store.restore_scope(merged, b.context(&export_b)).await.unwrap();
+        assert_eq!(b.repo.preferences.get().host_extensions["hostRules"], peer_value);
+        assert_eq!(b.disk_preferences()["hostRules"], peer_value);
+    }
+}
+
+async fn establish_shared_baseline(a: &Fixture, b: &Fixture) -> ValidatedSyncDocuments {
+    let exported = a.export().await;
+    let baseline = validate(exported.documents.documents().clone());
+    let receiver = b.export().await;
+    b.store.restore_scope(baseline.clone(), b.context(&receiver)).await.unwrap();
+    for device in [a, b] {
+        device.store.record_baseline(
+            device.scope.clone(), baseline.documents().clone(), baseline.observed_revision(),
+        ).await.unwrap();
+    }
+    baseline
+}
+
+#[tokio::test]
+async fn clearing_the_optional_translation_tap_count_removes_it_on_the_peer() {
+    let a = Fixture::with_profile(crate::PlatformProfile::linux(), "device-a", "linux");
+    let b = Fixture::with_profile(crate::PlatformProfile::linux(), "device-b", "linux");
+    a.repo.preferences.update(|prefs| {
+        prefs.translation_shift_tap_count = std::num::NonZeroU8::new(2);
+    }).unwrap();
+    let baseline = establish_shared_baseline(&a, &b).await;
+    let id = "translationShiftTapCount";
+    assert_eq!(step3_doc(baseline.documents(), DocumentKind::Preferences, id).value, 2);
+    assert_eq!(b.repo.preferences.get().translation_shift_tap_count, std::num::NonZeroU8::new(2));
+    a.repo.preferences.update(|prefs| prefs.translation_shift_tap_count = None).unwrap();
+    let cleared = a.export().await;
+    let mark = cleared.documents.documents().tombstones.iter()
+        .find(|mark| mark.kind == DocumentKind::Preferences && mark.id == id).unwrap();
+    let current = b.export().await;
+    let preview = diff_sync_documents(Some(&baseline), &cleared.documents, &current.documents).unwrap();
+    assert!(preview.conflicts().is_empty());
+    let restored = b.store.restore_scope(preview.resolve(&[]).unwrap(), b.context(&current)).await.unwrap();
+    assert!(restored.documents.documents().tombstones.contains(mark));
+    assert!(b.repo.preferences.get().translation_shift_tap_count.is_none());
+    assert!(b.disk_preferences().get(id).is_none());
+
+    // The receiver's before image for a first insertion can lack both a value and a tombstone.
+    let fresh = Fixture::with_profile(crate::PlatformProfile::linux(), "fresh", "linux");
+    let empty = fresh.export().await;
+    fresh.credentials.failures.lock().unwrap().push_back(true);
+    let result = fresh.store.restore_scope(baseline, fresh.context(&empty)).await;
+    assert_eq!(result.unwrap_err(), DocumentError::RestoreRolledBack);
+    assert!(fresh.repo.preferences.get().translation_shift_tap_count.is_none());
+    assert!(!fresh.store.is_recovering());
 }
 
 #[tokio::test]
@@ -2386,8 +2536,10 @@ async fn prepared_journal_rolls_back_and_committed_journal_replays_profile_exten
             prefs.host_extensions.insert("localRules".into(), json!({"local":true}));
         }).unwrap();
         let captured = fixture.store.export_scope(fixture.scope.clone()).await.unwrap();
-        let before = captured.documents.documents().clone();
+        let mut before = captured.documents.documents().clone();
+        set_future_style_mode(&mut before, "before");
         let mut after = before.clone();
+        set_future_style_mode(&mut after, "after");
         set_doc(&mut after, DocumentKind::Preferences, "hostRules", json!({"after":true}));
         set_doc(&mut after, DocumentKind::Preferences, "themeMode", json!("dark"));
         persist_pending_journal(&fixture, captured.documents.observed_revision(), &before, &after, committed).await;
@@ -2402,10 +2554,53 @@ async fn prepared_journal_rolls_back_and_committed_journal_replays_profile_exten
         let live = fixture.repo.preferences.get();
         assert_eq!(live.host_extensions["hostRules"], if committed {json!({"after":true})} else {json!({"before":true})});
         assert_eq!(live.host_extensions["localRules"], json!({"local":true}));
+        let mode = if committed { "after" } else { "before" };
+        assert_eq!(fixture.disk_preferences()["customStylePrompts"]["futureMode"], mode);
         assert_eq!(serde_json::to_value(live).unwrap()["themeMode"], if committed {"dark"} else {"system"});
         assert_eq!(fixture.store.generation().unwrap().get(), captured.generation.get() + u64::from(committed));
         assert!(!fixture.store.is_recovering());
         assert!(fixture.store.journal().load(fixture.scope.clone()).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn journal_recovery_repairs_duplicate_roots_and_preserves_receiver_local_preferences() {
+    let profile = step3_profile(crate::PlatformProfile::linux());
+    for committed in [false, true] {
+        let fixture = Fixture::with_profile(profile.clone(), "receiver", "linux");
+        let captured = fixture.export().await;
+        let before = captured.documents.documents();
+        let mut after = before.clone();
+        set_doc(&mut after, DocumentKind::Preferences, "themeMode", json!("dark"));
+        persist_pending_journal(&fixture, captured.documents.observed_revision(), before, &after, committed).await;
+
+        let path = fixture._temp.0.join("preferences.json");
+        let partial = br#"{"futureRules":"old","futureRules":"local","audioDsp":{"gainDb":7},"localRules":[1],"themeMode":"light"}"#;
+        std::fs::write(&path, partial).unwrap();
+        let fixture = fixture.reopened();
+        assert!(fixture.store.is_recovering());
+        assert!(fixture.repo.preferences.sync_snapshot_readonly().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), partial.as_slice());
+        fixture.store.recover_registered().await.unwrap();
+        assert!(!fixture.store.is_recovering());
+        assert!(fixture.store.journal().load(fixture.scope.clone()).await.unwrap().is_none());
+
+        let bytes = std::fs::read(&path).unwrap();
+        crate::UserPreferences::decode_with_profile(&bytes, &profile).unwrap();
+        let disk: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(disk["themeMode"], if committed { "dark" } else { "system" });
+        assert_eq!(disk["futureRules"], "local");
+        assert_eq!(disk["audioDsp"]["gainDb"], 7);
+        assert_eq!(disk["localRules"], json!([1]));
+        let reopened = crate::PreferencesStore::open_with_profile(&path, &profile).unwrap();
+        for live in [fixture.repo.preferences.get(), reopened.get()] {
+            assert_eq!(live.audio_dsp.gain_db, 7);
+            assert_eq!(live.host_extensions["localRules"], json!([1]));
+            assert!(!live.host_extensions.contains_key("futureRules"));
+        }
+        assert!(std::fs::read_dir(&fixture._temp.0).unwrap().all(|entry| {
+            !entry.unwrap().file_name().to_string_lossy().starts_with("preferences.corrupt-")
+        }));
     }
 }
 

@@ -266,25 +266,29 @@ impl CoreSyncStore {
         scope: &SyncScope,
         desired: &ValidatedSyncDocuments,
         permit: &ExclusivePermit,
+        allow_salvage: bool,
     ) -> DocumentResult<NativeRestore> {
         let mut state = ScopeState::decode(
             scope,
             self.inner.extensions.read_scope(scope.clone()).await?,
         )?;
-        let current = self
-            .inner
-            .repositories
-            .preferences
-            .sync_snapshot(permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+        let store = &self.inner.repositories.preferences;
+        let current = if allow_salvage {
+            store.sync_snapshot_for_recovery(permit)
+        } else {
+            store.sync_snapshot(permit)
+        }
+        .map_err(|_| DocumentError::CaptureFailed)?;
         let mut preferences = current.clone();
         let map = preferences
             .as_object_mut()
             .ok_or(DocumentError::InvalidDocument)?;
-        // Rebuild declared syncable extensions from the desired set. Undeclared
-        // incoming documents retain their v1 encrypted home.
-        let profile = self.inner.repositories.preferences.platform_profile();
-        map.retain(|key, _| preference_field(key).is_some());
+        // Materialization carries forward optional fields omitted by a peer. Rebuild
+        // them from this complete image so a tombstone or an absent rollback value clears them.
+        let profile = store.platform_profile();
+        map.retain(|key, _| {
+            preference_field(key).is_some() && !is_optional_portable_preference(key)
+        });
         let mut retained = Vec::new();
         let mut ui = serde_json::Map::new();
         let mut channels = Vec::new();
@@ -509,7 +513,7 @@ impl CoreSyncStore {
         desired: &ValidatedSyncDocuments,
         permit: &ExclusivePermit,
     ) -> DocumentResult<()> {
-        self.preflight_native(scope, desired, permit)
+        self.preflight_native(scope, desired, permit, false)
             .await
             .map(|_| ())
     }
@@ -519,8 +523,11 @@ impl CoreSyncStore {
         scope: &SyncScope,
         desired: &ValidatedSyncDocuments,
         permit: &ExclusivePermit,
+        allow_salvage: bool,
     ) -> DocumentResult<()> {
-        let prepared = self.preflight_native(scope, desired, permit).await?;
+        let prepared = self
+            .preflight_native(scope, desired, permit, allow_salvage)
+            .await?;
         let repositories = &self.inner.repositories;
         // The durable before/after journal and recovery marker already exist here.
         repositories

@@ -282,6 +282,7 @@ fn materialize_receiver_fields(
         if deleted {
             let native_required = old.kind == DocumentKind::Preferences
                 && super::registry::preference_field(&old.id).is_some()
+                && !super::is_optional_portable_preference(&old.id)
                 || old.kind == DocumentKind::UiPreferences
                     && matches!(old.id.as_str(), "locale" | "fontScale")
                 || old.kind == DocumentKind::VocabularyPresets
@@ -413,6 +414,20 @@ fn preserve_applicable_asr_selection(
     Ok(())
 }
 
+fn normalize_recovery_image(
+    lease: &dyn RestoreLease,
+    mut set: DocumentSet,
+    observed_revision: Revision,
+) -> DocumentResult<ValidatedSyncDocuments> {
+    // Older writers accepted these deletion markers. Ignore them only when reopening
+    // an authenticated local journal, before applying today's document validation.
+    set.tombstones
+        .retain(|mark| !excluded_preference_document(mark.kind, &mark.id));
+    validate_sync_documents(set, observed_revision)
+        .and_then(|documents| lease.normalize_recovery_documents(documents))
+        .map_err(|_| DocumentError::RecoveryRequired)
+}
+
 pub async fn recover_sync_restore(
     scope: SyncScope,
     backend: &dyn RestoreBackend,
@@ -441,17 +456,16 @@ pub async fn recover_sync_restore(
     {
         return Err(DocumentError::RecoveryRequired);
     }
-    let recovery_image = |mut set: DocumentSet| {
-        // Older writers accepted these deletion markers. Ignore them only when reopening
-        // an authenticated local journal, before applying today's document validation.
-        set.tombstones
-            .retain(|mark| !excluded_preference_document(mark.kind, &mark.id));
-        validate_sync_documents(set, journal.observed_revision)
-            .and_then(|documents| lease.normalize_recovery_documents(documents))
-            .map_err(|_| DocumentError::RecoveryRequired)
-    };
-    let before = recovery_image(journal.before.clone())?;
-    let after = recovery_image(journal.after.clone())?;
+    let before = normalize_recovery_image(
+        lease.as_ref(),
+        journal.before.clone(),
+        journal.observed_revision,
+    )?;
+    let after = normalize_recovery_image(
+        lease.as_ref(),
+        journal.after.clone(),
+        journal.observed_revision,
+    )?;
     if let Some(mut receipt) = lease.completed_restore(&journal.operation_id)? {
         // New user mutations may exist after this receipt. Never replay an obsolete image.
         lease.prepare_target(if receipt.committed { &after } else { &before }, None)?;

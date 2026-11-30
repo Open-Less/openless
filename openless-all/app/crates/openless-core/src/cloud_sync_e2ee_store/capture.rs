@@ -76,10 +76,21 @@ impl CoreSyncStore {
                     current.tombstones.push(tombstone.clone());
                 }
             }
+            let profile = self.inner.repositories.preferences.platform_profile();
             for old in &baseline.documents {
-                if self.permits_sync_document(old.kind, &old.id)
-                    && present.insert((old.kind, old.id.clone()))
+                if !self.permits_sync_document(old.kind, &old.id)
+                    || !present.insert((old.kind, old.id.clone()))
                 {
+                    continue;
+                }
+                if old.kind == DocumentKind::Preferences
+                    && registry::preference_field(&old.id).is_none()
+                    && profile.preference_extension(&old.id).is_none()
+                {
+                    // Losing a declaration leaves the receiver's disk value private. Only
+                    // the common ancestor can stand in for this unobserved preference.
+                    current.documents.push(old.clone());
+                } else {
                     current.tombstones.push(Tombstone {
                         id: old.id.clone(),
                         kind: old.kind,
