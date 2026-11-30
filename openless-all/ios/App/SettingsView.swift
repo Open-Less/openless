@@ -934,7 +934,7 @@ private struct PrivacyView: View {
 
 private struct LicenseView: View {
   let names = [
-    "KeyboardKit", "sherpa-onnx", "onnxruntime", "librime", "rime-ice",
+    "sherpa-onnx", "onnxruntime", "librime", "rime-ice",
     "SymSpell", "prediction-data", "pinyin-simp", "boost", "marisa-trie",
     "yaml-cpp", "leveldb", "opencc", "rapidjson", "darts", "OpenLess",
   ]

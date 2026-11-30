@@ -35,9 +35,23 @@ struct HostVoiceActivationTests {
     var json = try #require(JSONSerialization.jsonObject(with: SharedContract.encode(request)) as? [String: Any])
     json.removeValue(forKey: "startOnOpen")
     json.removeValue(forKey: "sourceApplication")
+    json.removeValue(forKey: "silentHandoff")
     let old = try SharedContract.decode(HostVoiceActivation.self, from: JSONSerialization.data(withJSONObject: json))
     #expect(old.startOnOpen == nil)
+    #expect(old.silentHandoff == nil && !old.isSilentHandoff)
     #expect(!old.permitsAutomaticStart(from: old.activationURL))
+  }
+
+  @Test func silentHandoffSurvivesRoundTripAndStillRequiresMatchingURL() throws {
+    let request = HostVoiceActivation(target: target(), language: .english,
+      startOnOpen: true, sourceApplication: "com.apple.mobilesafari", silentHandoff: true)
+    let decoded = try SharedContract.decode(HostVoiceActivation.self, from: SharedContract.encode(request))
+    #expect(decoded == request)
+    #expect(decoded.isSilentHandoff)
+    #expect(decoded.permitsAutomaticStart(from: request.activationURL))
+    #expect(!decoded.permitsAutomaticStart(from: URL(string: "openless-ios://activate")!))
+    let manual = HostVoiceActivation(target: target(), language: .english, silentHandoff: true)
+    #expect(!manual.permitsAutomaticStart(from: manual.activationURL))
   }
   @Test func readyResultBindsCurrentTargetAndCreatesOnlyOneDurableInsertion() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

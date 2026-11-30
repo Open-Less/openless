@@ -1214,3 +1214,25 @@
 "风格库、市场安装、翻译与帮写" = "Style library, market install, translation, and writing";
 "高度与手感" = "Height & Feel";
 "高级" = "Advanced";
+
+// iOS unified keyboard & dual-mode voice backend
+"PiP 后台保活" = "PiP Keep-Alive";
+"WKWebView 独立进程" = "WKWebView Isolated Process";
+"内存不足，语音已停止。" = "Low memory; voice recording stopped.";
+"已关闭" = "Off";
+"拼音" = "Pinyin";
+"撤回" = "Cancel";
+"等待恢复" = "Waiting to recover";
+"自动（推荐）" = "Automatic (Recommended)";
+"语音输入" = "Voice Input";
+"请打开 OpenLess 启用免跳转语音。" = "Open OpenLess to enable no-jump voice.";
+"输入框已断开，请重试。" = "Text field disconnected. Try again.";
+"需要完全访问权限" = "Full Access required";
+"WKWebView 熔断状态" = "WKWebView circuit breaker";
+"已熔断（自动降级 PiP）" = "Tripped (fallback to PiP)";
+"当前采集模式" = "Active capture mode";
+"待机" = "Standby";
+"最近降级原因" = "Last fallback reason";
+"正常" = "Healthy";
+"采集通道偏好" = "Capture route preference";
+"重置熔断状态" = "Reset circuit breaker";

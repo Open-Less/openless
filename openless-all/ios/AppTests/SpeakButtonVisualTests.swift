@@ -41,8 +41,8 @@ nonisolated final class SpeakButtonVisualTests: XCTestCase {
     XCTAssertEqual(button.accessibilityLabel, "结束录音")
     button.configure(phase: .processing, level: 0, available: false)
     try await Task.sleep(for: .milliseconds(350))
-    XCTAssertEqual(button.accessibilityLabel, "thinking")
-    capture(controller.view, name: "thinking")
+    XCTAssertEqual(button.accessibilityLabel, "处理中…")
+    capture(controller.view, name: "processing")
   }
 
   @MainActor private func capture(_ view: UIView, name: String) {

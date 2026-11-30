@@ -115,6 +115,41 @@ import UIKit
     #expect(e.driver.calls == ["preparePiP", "capture", "release"])
   }
 
+  @Test func startupRetainsPlaybackAcrossCaptureReleaseThenBecomesIdle() async throws {
+    let e = AudioEnvironment()
+    try await e.audio.activate()
+    let generation = try #require(e.audio.generation)
+    try e.audio.preparePiPStart()
+    let token = try e.audio.acquireCapture(admission: .foreground)
+    e.audio.releaseCapture(token)
+    #expect(e.driver.calls == ["preparePiP", "capture", "preparePiP"])
+    e.pip = true
+    e.foreground = false
+    e.audio.settlePiPStart(after: 0.05)
+    #expect(e.audio.admits(generation))
+    #expect(e.audio.ownsAudioSession)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(e.audio.admits(generation))
+    #expect(!e.audio.ownsAudioSession)
+    #expect(e.driver.calls.last == "release")
+  }
+
+  @Test func idleInterruptionPreservesGenerationWithoutReactivatingAudio() async throws {
+    let e = AudioEnvironment()
+    try await e.audio.activate()
+    let generation = try #require(e.audio.generation)
+    e.pip = true
+    e.foreground = false
+    e.audio.handle(Notification(name: AVAudioSession.interruptionNotification,
+      userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]))
+    #expect(e.audio.hasActivationIntent)
+    #expect(!e.audio.admits(generation))
+    e.audio.handle(Notification(name: AVAudioSession.interruptionNotification,
+      userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue]))
+    #expect(e.audio.admits(generation))
+    #expect(e.driver.calls.isEmpty)
+  }
+
   @Test func failedCaptureReleasesPartialConfigurationAndPreservesPiPIntent() async throws {
     let e = AudioEnvironment()
     try await e.audio.activate()

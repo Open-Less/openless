@@ -1,3 +1,4 @@
+import OpenLessShared
 import SwiftUI
 
 struct DeveloperSettingsView: View {
@@ -87,18 +88,71 @@ struct DeveloperSettingsView: View {
             .productCard()
           }
 
-          // Runtime diagnostics card (wired directly to dual-mode voice route after Task 2 integration)
+          // Dual-mode voice capture route & runtime diagnostics
           SettingsCard(title: "语音采集诊断") {
-            VStack(alignment: .leading, spacing: 10) {
+            let captureDiag = controller.voiceCaptureDiagnostics
+            VStack(alignment: .leading, spacing: 12) {
               HStack {
-                Text("后台采集状态").foregroundStyle(.primary)
+                Text("采集通道偏好").foregroundStyle(.primary)
                 Spacer()
+                Picker("", selection: $controller.preferences.voiceCaptureRoute) {
+                  ForEach(VoiceCaptureRoutePreference.allCases, id: \.self) { route in
+                    Text(LocalizedStringKey(route.title)).tag(route)
+                  }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .tint(AppDesign.ink2)
+                .accessibilityIdentifier("voiceCaptureRoutePicker")
+              }
+
+              Divider()
+
+              HStack {
+                Text("当前采集模式").foregroundStyle(AppDesign.ink2).font(.footnote)
+                Spacer()
+                Text(LocalizedStringKey(captureModeLabel(captureDiag.activeMode)))
+                  .font(.footnote.weight(.medium))
+                  .foregroundStyle(.primary)
+              }
+
+              HStack {
+                Text("WKWebView 熔断状态").foregroundStyle(AppDesign.ink2).font(.footnote)
+                Spacer()
+                Text(LocalizedStringKey(captureDiag.wkWebViewCircuitBroken ? "已熔断（自动降级 PiP）" : "正常"))
+                  .font(.footnote.weight(.medium))
+                  .foregroundStyle(captureDiag.wkWebViewCircuitBroken ? AppDesign.danger : AppDesign.success)
+              }
+
+              if let reason = captureDiag.lastFallbackReason, !reason.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text("最近降级原因").font(.caption).foregroundStyle(AppDesign.ink2)
+                  Text(verbatim: reason)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(AppDesign.ink2)
+                    .textSelection(.enabled)
+                }
+              }
+
+              HStack(spacing: 16) {
                 Button("刷新诊断") {
                   controller.collectDiagnostics()
                 }
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(AppDesign.accent)
+
+                if captureDiag.wkWebViewCircuitBroken || captureDiag.lastFallbackReason != nil {
+                  Button("重置熔断状态") {
+                    controller.resetVoiceCaptureFallback()
+                    controller.collectDiagnostics()
+                  }
+                  .font(.footnote.weight(.medium))
+                  .foregroundStyle(AppDesign.danger)
+                  .accessibilityIdentifier("resetVoiceCaptureFallback")
+                }
+                Spacer()
               }
+
               if !controller.diagnostics.isEmpty {
                 Text(verbatim: controller.diagnostics)
                   .font(.caption.monospaced())
@@ -144,6 +198,14 @@ struct DeveloperSettingsView: View {
     .onAppear { syncDraft() }
     .onChange(of: settings.configuration?.preferences.pipelineMode) { _ in syncDraft() }
     .onChange(of: settings.configuration?.polishEnabled) { _ in syncDraft() }
+  }
+
+  private func captureModeLabel(_ mode: VoiceCaptureMode) -> String {
+    switch mode {
+    case .wkWebView: "WKWebView 独立进程"
+    case .pip: "PiP 后台保活"
+    case .unavailable: "待机"
+    }
   }
 
   private func syncDraft() {

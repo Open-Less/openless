@@ -122,6 +122,7 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
   #if os(iOS)
   func prepare(controller: AVPictureInPictureController) -> Bool {
     guard (15...27).contains(ProcessInfo.processInfo.operatingSystemVersion.majorVersion),
+      controller.contentSource?.sampleBufferDisplayLayer == nil,
       let adapter = PiPRuntime.object(controller, "platformAdapter") else { return false }
     return prepare(adapter: adapter) {
       guard let proxy = PiPRuntime.object(adapter, "pegasusProxy"),

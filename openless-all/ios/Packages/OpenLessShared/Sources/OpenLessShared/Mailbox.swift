@@ -4,11 +4,16 @@ import Foundation
 /// Cross-process persistence. This lock protects the SQLite handle; SQLite WAL
 /// transactions provide the separate, process-to-process consistency boundary.
 public final class Mailbox: @unchecked Sendable {
+  public let databaseURL: URL
+  public var externalAudioDirectory: URL {
+    databaseURL.deletingLastPathComponent().appendingPathComponent("audio", isDirectory: true)
+  }
   private let lock = NSRecursiveLock()
   private var db: OpaquePointer?
   private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
   public init(url: URL) throws {
+    databaseURL = url
     try FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     guard

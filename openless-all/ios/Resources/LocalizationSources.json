@@ -274,6 +274,12 @@
       "callsites": [],
       "translationSource": "Product / technical name, unchanged"
     },
+    "PiP 后台保活": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:30"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "SenseVoice Small · 本地": {
       "callsites": [
         "App/DeveloperSettings.swift:31"
@@ -292,6 +298,18 @@
         "App/SettingsView.swift:33"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "WKWebView 熔断状态": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:120"
+      ],
+      "translationSource": "Native iOS dual-mode capture diagnostics"
+    },
+    "WKWebView 独立进程": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:29"
+      ],
+      "translationSource": "Native iOS translation"
     },
     "iOS 18+ 控制中心录音与实时活动": {
       "callsites": [
@@ -1187,6 +1205,12 @@
     "兼容版本声明": {
       "callsites": [
         "App/StyleLibraryView.swift:170"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "内存不足，语音已停止。": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:303"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -2233,7 +2257,8 @@
       "translationSource": "ios: keyboard feedback",
       "sources": [
         "Keyboard/KeyboardViewController.swift"
-      ]
+      ],
+      "callsites": []
     },
     "完全访问用于键盘与 App 共享录音状态和结果，不会自动开始录音。": {
       "callsites": [
@@ -2571,6 +2596,12 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "已关闭": {
+      "callsites": [
+        "App/ExperimentalPiPKeepAlive.swift:66"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "已删除 %ld 个词条": {
       "callsites": [
         "App/VocabularyView.swift:435"
@@ -2668,7 +2699,8 @@
     },
     "已就绪": {
       "callsites": [
-        "App/SettingsView.swift:336"
+        "App/SettingsView.swift:336",
+        "App/ExperimentalPiPKeepAlive.swift:67"
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
@@ -2695,6 +2727,12 @@
         "App/HistoryView.swift:403"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "已熔断（自动降级 PiP）": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:122"
+      ],
+      "translationSource": "Native iOS dual-mode capture diagnostics"
     },
     "已登录 GitHub": {
       "callsites": [
@@ -3149,6 +3187,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "当前采集模式": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:112"
+      ],
+      "translationSource": "Native iOS dual-mode capture diagnostics"
+    },
     "当前音频设备格式不可用，请更换输入设备后重试。": {
       "callsites": [
         "App/Speech/AudioPCM.swift:14"
@@ -3262,6 +3306,12 @@
         "App/SettingsView.swift:782"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "待机": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:207"
+      ],
+      "translationSource": "Native iOS dual-mode capture diagnostics"
     },
     "待添加": {
       "callsites": [
@@ -3423,6 +3473,13 @@
     "拼": {
       "callsites": [
         "Keyboard/KeyboardStyle.swift:50"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "拼音": {
+      "callsites": [
+        "Keyboard/TypingKeyboard.swift:232",
+        "Keyboard/TypingKeyboard.swift:255"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -3644,6 +3701,12 @@
     "搜索风格": {
       "callsites": [
         "App/StyleLibraryView.swift:87"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "撤回": {
+      "callsites": [
+        "PlatformShared/SpaceVoiceOverlay.swift:144"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -4148,6 +4211,12 @@
         "App/OverviewMetricsView.swift:479"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "最近降级原因": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:129"
+      ],
+      "translationSource": "Native iOS dual-mode capture diagnostics"
     },
     "未完成": {
       "callsites": [
@@ -4859,6 +4928,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "正常": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:122"
+      ],
+      "translationSource": "Native iOS dual-mode capture diagnostics"
+    },
     "此功能尚未配置或主应用尚未支持，请在 OpenLess 中检查。": {
       "callsites": [
         "Keyboard/KeyboardViewController.swift:535"
@@ -4874,7 +4949,8 @@
       "translationSource": "ios: keyboard style setup",
       "sources": [
         "Keyboard/KeyboardViewController.swift"
-      ]
+      ],
+      "callsites": []
     },
     "段均时长": {
       "callsites": [
@@ -5665,6 +5741,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "等待恢复": {
+      "callsites": [
+        "App/ExperimentalPiPKeepAlive.swift:68"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "等待插入": {
       "callsites": [
         "PlatformShared/SpeakButton.swift:157"
@@ -5688,7 +5770,8 @@
       "translationSource": "ios: keyboard style setup",
       "sources": [
         "Keyboard/KeyboardViewController.swift"
-      ]
+      ],
+      "callsites": []
     },
     "系统不允许从键盘打开应用。\n请手动打开 OpenLess。": {
       "callsites": [
@@ -6016,6 +6099,12 @@
     "自动添加": {
       "callsites": [
         "App/VocabularyModels.swift:11"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "自动（推荐）": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:28"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -6478,6 +6567,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
     },
+    "语音输入": {
+      "callsites": [
+        "Keyboard/TypingKeyboard.swift:272"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "语音连接已中断，请在 OpenLess 中检查。": {
       "callsites": [
         "Keyboard/KeyboardViewController.swift:1036"
@@ -6682,6 +6777,12 @@
     "请在主应用确认语音授权；准备完成后可以开始。": {
       "callsites": [
         "Keyboard/KeyboardViewController.swift:830"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "请打开 OpenLess 启用免跳转语音。": {
+      "callsites": [
+        "App/AppController.swift:525"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -6981,6 +7082,12 @@
     "输入框已断开，请重新选择输入框。": {
       "callsites": [
         "Keyboard/KeyboardViewController.swift:736"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "输入框已断开，请重试。": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:2062"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -7303,7 +7410,8 @@
       "translationSource": "ios: keyboard feedback",
       "sources": [
         "Keyboard/KeyboardViewController.swift"
-      ]
+      ],
+      "callsites": []
     },
     "通用": {
       "callsites": [
@@ -7371,6 +7479,12 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "采集通道偏好": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:96"
+      ],
+      "translationSource": "Native iOS dual-mode capture diagnostics"
+    },
     "释放以翻译": {
       "callsites": [
         "Keyboard/TranslationArcView.swift:193"
@@ -7430,6 +7544,12 @@
         "App/HistoryView.swift:83"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "重置熔断状态": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:145"
+      ],
+      "translationSource": "Native iOS dual-mode capture diagnostics"
     },
     "重试": {
       "callsites": [
@@ -7684,11 +7804,18 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "需要完全访问权限": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:1626"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "需设置文字模型": {
       "translationSource": "ios: keyboard style setup",
       "sources": [
         "Keyboard/KeyboardViewController.swift"
-      ]
+      ],
+      "callsites": []
     },
     "音色与房间调整": {
       "callsites": [

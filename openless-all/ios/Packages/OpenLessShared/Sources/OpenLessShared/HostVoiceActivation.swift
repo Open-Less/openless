@@ -11,6 +11,7 @@ public struct HostVoiceActivation: Codable, Equatable, Identifiable, Sendable {
   public let intent: KeyboardVoiceIntent
   public let startOnOpen: Bool?
   public let sourceApplication: String?
+  public var silentHandoff: Bool?
   public let createdAt: Date
   public var expiresAt: Date
   public var phase: Phase = .requested
@@ -18,11 +19,13 @@ public struct HostVoiceActivation: Codable, Equatable, Identifiable, Sendable {
   public var message: String?
   public var insertionID: UUID?
 
-  public init(target: InputTarget?, language: KeyboardLanguage, intent: KeyboardVoiceIntent = .init(), startOnOpen: Bool = false, sourceApplication: String? = nil, now: Date = Date()) {
+  public init(target: InputTarget?, language: KeyboardLanguage, intent: KeyboardVoiceIntent = .init(), startOnOpen: Bool = false, sourceApplication: String? = nil, silentHandoff: Bool? = nil, now: Date = Date()) {
     id = UUID(); originalTarget = target; self.language = language; self.intent = intent
     self.startOnOpen = startOnOpen; self.sourceApplication = sourceApplication
+    self.silentHandoff = silentHandoff
     createdAt = now; expiresAt = now.addingTimeInterval(120)
   }
+  public var isSilentHandoff: Bool { silentHandoff == true }
   public func isValid(at now: Date = Date()) -> Bool {
     createdAt <= now.addingTimeInterval(2) && expiresAt > now && expiresAt > createdAt
       && expiresAt.timeIntervalSince(createdAt) <= Double(SharedContract.maxRecordingSeconds + 300)

@@ -5,7 +5,6 @@ import OpenLessShared
 import Speech
 import SwiftUI
 import UIKit
-import WidgetKit
 
 final class AppController: ObservableObject {
   static let shared = AppController()
@@ -30,6 +29,7 @@ final class AppController: ObservableObject {
         }
         publish(force: true)
       }
+      if oldValue.voiceCaptureRoute != preferences.voiceCaptureRoute { publish(force: true) }
     }
   }
   @Published var snapshot = VoiceSnapshot(hostEpoch: UUID())
@@ -72,6 +72,37 @@ final class AppController: ObservableObject {
   private let keyboardAudio = NoJumpAudioSession.shared
   var keyboardVoiceReady: Bool { backgroundVoiceReady }
   var keyboardVoiceEnabled: Bool { keyboardAudio.hasActivationIntent }
+  var voiceCaptureDiagnostics: VoiceCaptureDiagnostics {
+    let version = VoiceCaptureCircuitBreakerState.currentOSVersionKey()
+    let saved = try? mailbox?.value(VoiceCaptureCircuitBreakerState.self, for: VoiceCaptureCircuitBreakerState.mailboxKey)
+    let state = saved?.normalized(for: version) ?? VoiceCaptureCircuitBreakerState(osVersionKey: version)
+    let keyboard = try? mailbox?.value(VoiceCaptureDiagnostics.self, for: VoiceCaptureDiagnostics.mailboxKey)
+    return Self.projectVoiceCaptureDiagnostics(preference: preferences.voiceCaptureRoute, state: state,
+      keyboard: keyboard, externalAudioActive: active?.externalAudioStreamID != nil,
+      pipReady: backgroundVoiceReady || activeBackgroundAudio)
+  }
+
+  static func projectVoiceCaptureDiagnostics(preference: VoiceCaptureRoutePreference,
+    state: VoiceCaptureCircuitBreakerState, keyboard: VoiceCaptureDiagnostics?,
+    externalAudioActive: Bool, pipReady: Bool, now: Date = Date()) -> VoiceCaptureDiagnostics {
+    let freshKeyboardCapture = keyboard?.activeMode == .wkWebView && keyboard?.preferredRoute == preference
+      && keyboard.map { (-2...4).contains(now.timeIntervalSince($0.updatedAt)) } == true
+    let mode: VoiceCaptureMode
+    if externalAudioActive || freshKeyboardCapture { mode = .wkWebView }
+    else if pipReady { mode = .pip }
+    else { mode = .unavailable }
+    return .init(activeMode: mode, preferredRoute: preference,
+      wkWebViewCircuitBroken: state.isTripped, lastFallbackReason: state.lastFallbackReason, updatedAt: now)
+  }
+
+  func resetVoiceCaptureFallback() {
+    let version = VoiceCaptureCircuitBreakerState.currentOSVersionKey()
+    var state = VoiceCaptureCircuitBreakerState(osVersionKey: version)
+    state.reset(osVersionKey: version)
+    do { try mailbox?.set(state, for: VoiceCaptureCircuitBreakerState.mailboxKey) }
+    catch { errorMessage = error.localizedDescription }
+    publish(force: true)
+  }
 
   private var developerObservation: AnyCancellable?
   let interfacePreferences = InterfacePreferences()
@@ -85,12 +116,8 @@ final class AppController: ObservableObject {
   private let speech = NativeSpeechService()
   private var inForeground = UIApplication.shared.applicationState == .active
   private var processingBackgroundTask: UIBackgroundTaskIdentifier = .invalid
-  private var systemRecordingAdmission: UUID?
-  private var recordingActivity: (any RecordingActivitySession)?
-  private var recordingActivityOwner: UUID?
-  private var publishedControlRecording = false
   private var activeBackgroundAudio: Bool {
-    active != nil && snapshot.phase == .recording && snapshot.captureReady
+    active?.externalAudioStreamID == nil && active != nil && snapshot.phase == .recording && snapshot.captureReady
   }
   private var backgroundVoiceReady: Bool {
     preferences.backgroundKeepAlive && keyboardAudio.isReady && keepAlive.isReady
@@ -109,6 +136,9 @@ final class AppController: ObservableObject {
   private var automaticReturnTarget: OLHostApplicationReturnTarget?
   private var automaticReturnTask: Task<Void, Never>?
   private var automaticReturnStarted = false
+  private var silentHostActivation: HostVoiceActivation?
+  private var activeHostActivation: HostVoiceActivation? { silentHostActivation ?? hostActivation }
+  private var externalAudio: ExternalAudioRelay?
   private var startTask: Task<Void, Never>?
   private var deferredKeyboardCommand: VoiceCommand?
   private var deferredKeyboardTask: Task<Void, Never>?
@@ -139,7 +169,8 @@ final class AppController: ObservableObject {
     let language: KeyboardLanguage
     var voiceStart: KeyboardVoiceStart?
     var activationID: UUID?
-    var systemAuthorized = false
+    var externalAudioStreamID: UUID?
+    var silentHandoff = false
     var audioGeneration: UUID?
     var spaceDelivery: SpaceVoiceDeliveryState?
     var spaceTranslationTargets: Set<String> = []
@@ -148,7 +179,21 @@ final class AppController: ObservableObject {
     var coreID: String?
     var cancelled = false
     var stopping = false
+    var relayStopPending = false
     var createdAt = Date()
+  }
+
+  @MainActor private final class ExternalAudioRelay {
+    let reader: ExternalAudioStreamReader
+    let sessionID: String
+    var observer: MailboxObserver?
+    var poll: Task<Void, Never>?
+    var reachedEOF = false
+
+    init(reader: ExternalAudioStreamReader, sessionID: String) {
+      self.reader = reader
+      self.sessionID = sessionID
+    }
   }
 
   init() {
@@ -197,8 +242,14 @@ final class AppController: ObservableObject {
       guard let self else { throw VoiceFailure.cancelled }
       try self.keyboardAudio.preparePiPStart()
     }
-    keepAlive.onSettled = { [weak self] in self?.keyboardAudio.settlePiPStart() }
-    keepAlive.onChange = { [weak self] in self?.keyboardAudio.backgroundCapabilityDidChange() }
+    keepAlive.onSettled = { [weak self] in
+      guard let self else { return }
+      self.keyboardAudio.settlePiPStart(after: self.keepAlive.isActive ? 1 : 0)
+    }
+    keepAlive.onChange = { [weak self] in
+      self?.keyboardAudio.backgroundCapabilityDidChange()
+      self?.returnToKeyboardAfterCaptureStarted()
+    }
     keyboardAudio.onInterruption = { [weak self] in
       guard let self else { return }
       self.cancelDeferredKeyboardStart()
@@ -211,7 +262,9 @@ final class AppController: ObservableObject {
 
   private func loadCore() async {
     do {
-      if #available(iOS 18.0, *) { await SystemRecordingActivitySession.finishOrphans() }
+      if let directory = mailbox?.externalAudioDirectory {
+        ExternalAudioStreamReader.pruneStaleStreams(in: directory)
+      }
       let directory = try FileManager.default.url(
         for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
       ).appendingPathComponent(developerMode ? "CoreDeveloper" : "Core", isDirectory: true)
@@ -267,6 +320,11 @@ final class AppController: ObservableObject {
     } catch {
       errorMessage = error.localizedDescription
       snapshot.message = error.localizedDescription
+      if let request = silentHostActivation, request.id == automaticActivationID {
+        automaticActivationID = nil
+        automaticReturnID = request.id
+        updateHostActivation(phase: .failed, message: error.localizedDescription)
+      }
     }
   }
 
@@ -296,7 +354,7 @@ final class AppController: ObservableObject {
       speechPrepared = true
       snapshot.phase = .ready
       snapshot.message = "语音已就绪"
-      if activateKeyboardSession, systemRecordingAdmission == nil {
+      if activateKeyboardSession {
         for _ in 0..<40 {
           if inForeground && UIApplication.shared.applicationState == .active { break }
           guard !Task.isCancelled else { throw CancellationError() }
@@ -370,7 +428,7 @@ final class AppController: ObservableObject {
     return false
   }
   func reloadDeveloperMode(_ enabled: Bool) async {
-    guard active == nil, systemRecordingAdmission == nil, !preparing, !restarting, !developer.busy, !library.busy else {
+    guard active == nil, !preparing, !restarting, !developer.busy, !library.busy else {
       errorMessage = "请先结束录音、识别或提供商请求。"; return
     }
     restarting = true
@@ -423,119 +481,26 @@ final class AppController: ObservableObject {
     if foreground {
       presentPendingHostActivation()
       scheduleAutomaticHostActivation()
+      if let request = silentHostActivation, request.phase == .failed { scheduleReturnToSource(request.id) }
       // The first PCM callback can arrive during scene activation. Recheck on
       // activation as well, so return does not depend on another level event.
       returnToKeyboardAfterCaptureStarted()
     }
     if !foreground, active?.coreFinished == true { cancel() }
-    else if !foreground, active != nil, !activeBackgroundAudio, systemRecordingAdmission != active?.client,
-      !keyboardAudio.admits(active?.audioGeneration) {
-      if active?.stopping == true { beginProcessingBackgroundTime() }
+    else if !foreground, let active, active.externalAudioStreamID == nil, !activeBackgroundAudio,
+      !(active.silentHandoff && capture.isRunning),
+      !keyboardAudio.admits(active.audioGeneration) {
+      if active.stopping { beginProcessingBackgroundTime() }
       else { stop() }
     }
     publish(force: true)
   }
   func start() { begin(client: UUID(), target: nil, language: preferences.language) }
 
-  /// Invoked only by the system's user-operated recording control. The intent
-  /// stays alive until real capture arrives; a successful command enqueue is
-  /// not evidence that iOS admitted microphone access.
-  @available(iOS 18.0, *)
-  func setSystemRecording(_ enabled: Bool, sessionID: UUID? = nil) async throws {
-    if !enabled {
-      if let sessionID, active?.client != sessionID, systemRecordingAdmission != sessionID { return }
-      if active != nil { stop() }
-      else if systemRecordingAdmission != nil {
-        systemRecordingAdmission = nil
-        updateHostActivation(phase: .cancelled)
-        endRecordingActivity()
-      }
-      return
-    }
-    guard active == nil, deferredKeyboardCommand == nil,
-      systemRecordingAdmission == nil, !preparing, !restarting else {
-      throw SystemRecordingError.unavailable
-    }
-    guard MicrophoneAccess.isGranted else { throw SystemRecordingError.permissionRequired }
-    let reservation = UUID()
-    systemRecordingAdmission = reservation
-    defer {
-      if systemRecordingAdmission == reservation { systemRecordingAdmission = nil }
-    }
-    await startTask?.value
-    try Task.checkCancellation()
-    guard systemRecordingAdmission == reservation, active == nil, coreReady,
-      let mailbox else { throw SystemRecordingError.unavailable }
-    if currentProviderType == "apple-speech", SFSpeechRecognizer.authorizationStatus() != .authorized {
-      throw SystemRecordingError.permissionRequired
-    }
-    await refreshKeyboardCapabilities()
-    try Task.checkCancellation()
-    guard systemRecordingAdmission == reservation, active == nil else { throw CancellationError() }
-    let request: HostVoiceActivation
-    if let pending = try mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
-      pending.isValid(), pending.phase == .requested {
-      request = pending
-    } else {
-      request = HostVoiceActivation(target: nil, language: preferences.language)
-      try mailbox.requestHostVoice(request)
-    }
-    guard snapshot.capabilities?.allows(request.intent) == true else {
-      throw SystemRecordingError.unavailable
-    }
-    hostActivation = request
-    await prepareSpeech(allowDownload: false, activateKeyboardSession: false)
-    try Task.checkCancellation()
-    guard systemRecordingAdmission == reservation, active == nil else { throw CancellationError() }
-    guard speechPrepared else {
-      updateHostActivation(phase: .failed, message: snapshot.message)
-      throw SystemRecordingError.startFailed
-    }
-    do {
-      recordingActivity = try SystemRecordingActivitySession(sessionID: request.id) { [weak self] in
-        guard let self, self.active?.client == request.id else { return }
-        self.stop()
-      }
-      recordingActivityOwner = request.id
-      systemRecordingAdmission = request.id
-      begin(client: request.id, target: nil, language: request.language, activation: request)
-      guard active?.client == request.id else { throw SystemRecordingError.startFailed }
-      updateHostActivation(phase: .starting)
-      let deadline = ContinuousClock.now.advanced(by: .seconds(8))
-      while active?.client == request.id, active?.cancelled == false, active?.stopping == false,
-        !snapshot.captureReady, ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(50))
-      }
-      guard active?.client == request.id, snapshot.captureReady, snapshot.phase == .recording else {
-        throw SystemRecordingError.startFailed
-      }
-      systemRecordingAdmission = nil
-    } catch {
-      if active?.client == request.id, active?.cancelled == false, active?.stopping == false {
-        fail(error.localizedDescription)
-      } else if active == nil, hostActivation?.id == request.id,
-        ![.cancelled, .processing, .ready, .consumed].contains(hostActivation?.phase) {
-        updateHostActivation(phase: .failed, message: error.localizedDescription)
-      }
-      endRecordingActivity(ownedBy: request.id)
-      throw error
-    }
-  }
-
-  private func endRecordingActivity(ownedBy owner: UUID? = nil) {
-    if let owner, recordingActivityOwner != owner, systemRecordingAdmission != owner { return }
-    if owner == nil || systemRecordingAdmission == owner { systemRecordingAdmission = nil }
-    if let owner, recordingActivityOwner != owner { return }
-    recordingActivity?.finish()
-    recordingActivity = nil
-    recordingActivityOwner = nil
-  }
-
   private func begin(client: UUID, target: InputTarget?, language: KeyboardLanguage,
     command: VoiceCommand? = nil, activation: HostVoiceActivation? = nil) {
-    guard active == nil, deferredKeyboardCommand == nil, coreReady, !restarting,
-      systemRecordingAdmission == nil || systemRecordingAdmission == client, let core else { return }
-    guard speechPrepared, !preparing else {
+    guard active == nil, deferredKeyboardCommand == nil, coreReady, !restarting, let core else { return }
+    guard (speechPrepared || command?.externalAudioStreamID != nil), !preparing else {
       if let command, preparing || keyboardPreparationPending { deferKeyboardStart(command) }
       return
     }
@@ -555,9 +520,9 @@ final class AppController: ObservableObject {
       }
       frozenStart = KeyboardVoiceStart(intent: intent, capabilities: capabilities, language: language)
     }
-    guard inForeground || systemRecordingAdmission == client || backgroundVoiceReady else {
+    guard inForeground || backgroundVoiceReady || command?.externalAudioStreamID != nil else {
       snapshot.phase = .inactive
-      snapshot.message = "请打开 OpenLess，或使用控制中心的录音按钮。"
+      snapshot.message = "请打开 OpenLess 启用免跳转语音。"
       publish(force: true)
       return
     }
@@ -570,7 +535,8 @@ final class AppController: ObservableObject {
         snapshot.capabilities?.supportsSpaceVoice == true else { return }
     }
     active = ActiveSession(client: client, target: target, language: language, voiceStart: frozenStart,
-      activationID: activation?.id, systemAuthorized: systemRecordingAdmission == client,
+      activationID: activation?.id, externalAudioStreamID: command?.externalAudioStreamID,
+      silentHandoff: activation?.isSilentHandoff == true,
       audioGeneration: keyboardAudio.generation)
     if deferredSpace {
       active?.spaceDelivery = SpaceVoiceDeliveryState()
@@ -615,7 +581,9 @@ final class AppController: ObservableObject {
       let data = try? JSONEncoder().encode(intent),
       let value = try? JSONSerialization.jsonObject(with: data) { request["intent"] = value }
     if !core.command(request) {
+      closeExternalAudio()
       active = nil
+      clearDeadlines()
       snapshot.phase = .error
       snapshot.message = "无法开始录音"
       publish(force: true)
@@ -637,15 +605,16 @@ final class AppController: ObservableObject {
         guard ProcessInfo.processInfo.systemUptime < deadline,
           command.rejection(now: Date(), epoch: self.snapshot.hostEpoch) == nil,
           self.keyboardLease?.expired() == false,
-          self.inForeground || self.backgroundVoiceReady else {
+          self.inForeground || self.backgroundVoiceReady || command.externalAudioStreamID != nil else {
           self.cancelDeferredKeyboardStart(failed: true); return
         }
-        guard self.active == nil, self.coreReady, !self.restarting,
-          self.systemRecordingAdmission == nil || self.systemRecordingAdmission == client else {
+        guard self.active == nil, self.coreReady, !self.restarting else {
           self.cancelDeferredKeyboardStart(failed: true); return
         }
         if self.preparing || self.keyboardPreparationPending { continue }
-        guard self.speechPrepared else { self.cancelDeferredKeyboardStart(failed: true); return }
+        guard self.speechPrepared || command.externalAudioStreamID != nil else {
+          self.cancelDeferredKeyboardStart(failed: true); return
+        }
         guard let core = self.core, !core.hasPendingControls else { continue }
         self.deferredKeyboardCommand = nil
         self.deferredKeyboardTask = nil
@@ -657,7 +626,10 @@ final class AppController: ObservableObject {
     }
   }
   private func cancelDeferredKeyboardStart(failed: Bool = false) {
-    guard deferredKeyboardCommand != nil else { return }
+    guard let command = deferredKeyboardCommand else { return }
+    if let streamID = command.externalAudioStreamID, let directory = mailbox?.externalAudioDirectory {
+      ExternalAudioStreamReader(baseDirectory: directory, streamID: streamID).cleanup()
+    }
     deferredKeyboardCommand = nil
     deferredKeyboardTask?.cancel(); deferredKeyboardTask = nil
     keyboardLease = nil
@@ -673,6 +645,10 @@ final class AppController: ObservableObject {
       // A lease timeout or system interruption cannot invent a release choice.
       cancel(); return
     }
+    if active.externalAudioStreamID != nil, snapshot.phase == .starting, !snapshot.captureReady {
+      self.active?.relayStopPending = true
+      return
+    }
     clearDeadlines()
     if snapshot.phase == .starting && !snapshot.captureReady {
       cancel()
@@ -682,8 +658,7 @@ final class AppController: ObservableObject {
     self.active = active
     if !inForeground { beginProcessingBackgroundTime() }
     if active.activationID != nil { updateHostActivation(phase: .processing) }
-    capture.stopHardware()
-    endRecordingActivity()
+    if active.externalAudioStreamID == nil { capture.stopHardware() }
     snapshot.captureReady = false
     snapshot.level = 0
     snapshot.phase = .processing
@@ -711,8 +686,8 @@ final class AppController: ObservableObject {
     clearDeadlines()
     active.cancelled = true
     self.active = active
-    capture.stopHardware()
-    endRecordingActivity()
+    if active.externalAudioStreamID == nil { capture.stopHardware() }
+    closeExternalAudio(drain: true)
     for task in nativeTasks.values { task.cancel() }
     snapshot.captureReady = false
     snapshot.level = 0
@@ -724,9 +699,11 @@ final class AppController: ObservableObject {
     Task { await speech.cancel(id: id) }
   }
   private func fail(_ message: String) {
+    let failedSilentActivation = active?.activationID == silentHostActivation?.id && active?.silentHandoff == true
     errorMessage = message
     if !lastPreview.isEmpty { resultText = lastPreview }
     cancel()
+    if failedSilentActivation { updateHostActivation(phase: .failed, message: message) }
     snapshot.phase = .error
     snapshot.message = message
     publish(force: true)
@@ -907,7 +884,8 @@ final class AppController: ObservableObject {
       }
     case "abortNative":
       if event.sessionID == active?.coreID {
-        capture.stopHardware()
+        if active?.externalAudioStreamID == nil { capture.stopHardware() }
+        else { closeExternalAudio() }
         if let request = event.requestID { nativeTasks[request]?.cancel() }
         let id = event.sessionID
         Task { await speech.cancel(id: id) }
@@ -924,17 +902,17 @@ final class AppController: ObservableObject {
       startupDeadline = nil
       snapshot.captureReady = true
       snapshot.phase = .recording
-      if active.activationID != nil, hostActivation?.phase == .starting {
+      if active.activationID != nil, activeHostActivation?.phase == .starting {
         updateHostActivation(phase: .recording)
       }
-      recordingActivity?.didCaptureAudio()
       snapshot.level = event.level ?? 0
       snapshot.elapsedMilliseconds = event.elapsedMs ?? 0
       let seconds = Int(snapshot.elapsedMilliseconds / 1000)
       snapshot.message =
         seconds >= SharedContract.maxRecordingSeconds - 30
         ? "还剩 \(SharedContract.maxRecordingSeconds - seconds) 秒，到限自动停止" : "正在录音"
-      if seconds >= SharedContract.maxRecordingSeconds { stop() } else { publish() }
+      if active.relayStopPending || (active.spaceDelivery == nil && externalAudio?.reachedEOF == true)
+        || seconds >= SharedContract.maxRecordingSeconds { stop() } else { publish() }
       returnToKeyboardAfterCaptureStarted()
     case "completed":
       guard event.clientSessionID?.lowercased() == active?.client.uuidString.lowercased() else {
@@ -943,7 +921,7 @@ final class AppController: ObservableObject {
       if active?.spaceDelivery != nil && active?.coreFinished == true { return }
       finishKeyboardDelivery(sessionID: active?.client)
       guard active?.cancelled == false else {
-        clearDeadlines(); endProcessingBackgroundTime(); capture.stopHardware(); endRecordingActivity()
+        clearDeadlines(); endProcessingBackgroundTime(); capture.stopHardware(); closeExternalAudio()
         active = nil; snapshot.phase = .cancelled; snapshot.captureReady = false; snapshot.level = 0
         snapshot.generatedPreview = nil; snapshot.insertion = nil; snapshot.message = "已取消"
         refreshHistory(); publish(force: true); return
@@ -951,7 +929,7 @@ final class AppController: ObservableObject {
       clearDeadlines()
       endProcessingBackgroundTime()
       capture.stopHardware()
-      endRecordingActivity()
+      closeExternalAudio()
       if active?.spaceDelivery != nil {
         active?.coreFinished = true
         snapshot.captureReady = false
@@ -960,7 +938,7 @@ final class AppController: ObservableObject {
         resultText = event.result?.polishedText ?? ""
         snapshot.preview = ""
         snapshot.phase = .processing
-        snapshot.message = "thinking"
+        snapshot.message = "处理中…"
         previewExpiryTask?.cancel()
         let client = active?.client
         previewExpiryTask = Task { [weak self] in
@@ -1001,19 +979,24 @@ final class AppController: ObservableObject {
       clearDeadlines()
       endProcessingBackgroundTime()
       capture.stopHardware()
-      endRecordingActivity()
+      closeExternalAudio()
       let id = active?.coreID
       Task { await speech.cancel(id: id) }
       previewExpiryTask?.cancel(); previewExpiryTask = nil
       snapshot.generatedPreview = nil
       if !lastPreview.isEmpty { resultText = lastPreview }
       let wasCancelled = active?.cancelled == true
-      if active?.activationID != nil { updateHostActivation(phase: wasCancelled ? .cancelled : .failed, message: event.message) }
+      let failedSilentActivation = active?.silentHandoff == true && silentHostActivation?.phase == .failed
+      if active?.activationID != nil, !failedSilentActivation {
+        updateHostActivation(phase: wasCancelled ? .cancelled : .failed, message: event.message)
+      }
       active = nil
       snapshot.captureReady = false
       snapshot.level = 0
-      snapshot.phase = wasCancelled ? .cancelled : .error
-      snapshot.message = wasCancelled ? "已取消" : (event.message ?? "识别失败，已有文字保留在预览中")
+      snapshot.phase = wasCancelled && !failedSilentActivation ? .cancelled : .error
+      if !failedSilentActivation {
+        snapshot.message = wasCancelled ? "已取消" : (event.message ?? "识别失败，已有文字保留在预览中")
+      }
       refreshHistory()
       publish(force: true)
     case "commandError": errorMessage = event.message
@@ -1030,7 +1013,7 @@ final class AppController: ObservableObject {
           throw VoiceFailure.cancelled
         }
         active?.coreID = id
-        guard inForeground || (current.systemAuthorized && systemRecordingAdmission == current.client)
+        guard inForeground || current.externalAudioStreamID != nil
           || (backgroundVoiceReady && keyboardAudio.admits(current.audioGeneration)) else {
           throw VoiceFailure.cancelled
         }
@@ -1041,7 +1024,7 @@ final class AppController: ObservableObject {
         guard active != nil else { throw VoiceFailure.cancelled }
         guard let provider = event.payload?.provider else { throw ContractError.invalidTransition }
         try await speech.start(
-          id: id, provider: provider,
+          id: id, provider: provider, externalAudio: active?.externalAudioStreamID != nil,
           preview: { [weak self] text in
             guard let self, self.active?.coreID == id, self.active?.cancelled == false else {
               return
@@ -1062,27 +1045,30 @@ final class AppController: ObservableObject {
         guard let core, let current = active, current.coreID == id, !current.cancelled, !Task.isCancelled else {
           throw VoiceFailure.cancelled
         }
-        let admission: NoJumpAudioSession.CaptureAdmission
-        if inForeground { admission = .foreground }
-        else if current.systemAuthorized, systemRecordingAdmission == current.client { admission = .system }
-        else if let generation = current.audioGeneration, keepAlive.isReady {
-          admission = .keyboard(generation)
-        }
-        else { throw VoiceFailure.cancelled }
-        try capture.start(
-          sessionID: id, admission: admission,
-          feed: { [weak self] data in
-            if core.feed(data, session: id) < 0 {
-              Task { @MainActor in
-                guard self?.active?.coreID == id else { return }
-                self?.fail("音频管线发生错误，已停止录音")
+        if let streamID = current.externalAudioStreamID {
+          guard let directory = mailbox?.externalAudioDirectory else { throw ContractError.unavailable }
+          let reader = ExternalAudioStreamReader(baseDirectory: directory, streamID: streamID)
+          startExternalAudio(reader: reader, sessionID: id)
+        } else {
+          let admission: NoJumpAudioSession.CaptureAdmission
+          if inForeground { admission = .foreground }
+          else if let generation = current.audioGeneration, keepAlive.isReady { admission = .keyboard(generation) }
+          else { throw VoiceFailure.cancelled }
+          try capture.start(
+            sessionID: id, admission: admission,
+            feed: { [weak self] data in
+              if core.feed(data, session: id) < 0 {
+                Task { @MainActor in
+                  guard self?.active?.coreID == id else { return }
+                  self?.fail("音频管线发生错误，已停止录音")
+                }
               }
-            }
-          },
-          failed: { [weak self] message in
-            guard self?.active?.coreID == id else { return }
-            self?.fail(message)
-          })
+            },
+            failed: { [weak self] message in
+              guard self?.active?.coreID == id else { return }
+              self?.fail(message)
+            })
+        }
         startupDeadline?.cancel()
         startupDeadline = Task { [weak self] in
           try? await Task.sleep(for: .seconds(5))
@@ -1098,16 +1084,18 @@ final class AppController: ObservableObject {
           self?.stop()
         }
         core.reply(request)
+        if current.silentHandoff { returnToKeyboardAfterCaptureStarted() }
       case "captureStop":
-        await capture.stopAndDrain(sessionID: id)
-        if active?.coreID == id { endRecordingActivity() }
+        if active?.coreID == id, active?.externalAudioStreamID != nil {
+          try await finishExternalAudio(sessionID: id)
+        } else { await capture.stopAndDrain(sessionID: id) }
         core?.reply(request)
       case "speechFinish":
         let output = try await speech.finish(id: id)
         core?.reply(request, value: ["text": output.text, "durationMs": output.duration])
       case "speechCancel":
-        await capture.stopAndDrain(sessionID: id)
-        if active?.coreID == id { endRecordingActivity() }
+        if active?.coreID == id, active?.externalAudioStreamID != nil { closeExternalAudio(drain: true) }
+        else { await capture.stopAndDrain(sessionID: id) }
         await speech.cancel(id: id)
         core?.reply(request)
       case "insert":
@@ -1133,7 +1121,7 @@ final class AppController: ObservableObject {
         capture.stopHardware(sessionID: id)
         NSLog("OPENLESS_AUDIO_CAPTURE_START_FAILED operation=%@ session=%@ error=%@ %@",
           operation, id, error.localizedDescription, keyboardAudio.diagnosticReport)
-        if active?.coreID == id { endRecordingActivity() }
+        if active?.coreID == id { closeExternalAudio() }
         await speech.cancel(id: id)
         if operation == "speechStart", !(error is CancellationError) {
           if case VoiceFailure.cancelled = error {} else { speechPrepared = false }
@@ -1141,6 +1129,69 @@ final class AppController: ObservableObject {
       }
       core?.reply(request, error: error.localizedDescription)
     }
+  }
+
+  private func startExternalAudio(reader: ExternalAudioStreamReader, sessionID: String) {
+    let relay = ExternalAudioRelay(reader: reader, sessionID: sessionID)
+    externalAudio = relay
+    relay.observer = MailboxObserver(name: ExternalAudioBridge.notificationName(for: SharedContainer.identifier)) { [weak self, weak relay] in
+      guard let self, let relay else { return }
+      self.pumpExternalAudio(relay)
+    }
+    relay.poll = Task { [weak self, weak relay] in
+      while !Task.isCancelled {
+        guard let self, let relay, self.externalAudio === relay, !relay.reachedEOF else { return }
+        self.pumpExternalAudio(relay)
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+      }
+    }
+  }
+
+  private func pumpExternalAudio(_ relay: ExternalAudioRelay) {
+    guard externalAudio === relay, active?.coreID == relay.sessionID, active?.cancelled == false,
+      !relay.reachedEOF else { return }
+    guard drainExternalAudio(relay) else { fail("音频管线发生错误，已停止录音"); return }
+    if relay.reachedEOF, active?.spaceDelivery == nil, snapshot.captureReady { stop() }
+  }
+
+  private func drainExternalAudio(_ relay: ExternalAudioRelay) -> Bool {
+    guard let core else { return false }
+    let data = relay.reader.drainChunks()
+    relay.reachedEOF = data.reachedEOF
+    for chunk in data.chunks {
+      guard chunk.count.isMultiple(of: 2), core.feed(chunk, session: relay.sessionID) >= 0 else { return false }
+    }
+    return true
+  }
+
+  private func finishExternalAudio(sessionID: String) async throws {
+    if let relay = externalAudio, relay.sessionID == sessionID {
+      let deadline = ContinuousClock.now.advanced(by: .milliseconds(350))
+      while externalAudio === relay, !relay.reachedEOF, ContinuousClock.now < deadline {
+        guard drainExternalAudio(relay) else {
+          closeExternalAudio()
+          throw VoiceFailure.format
+        }
+        if !relay.reachedEOF { try await Task.sleep(for: .milliseconds(50)) }
+      }
+    }
+    guard active?.coreID == sessionID else { throw VoiceFailure.cancelled }
+    guard closeExternalAudio(drain: true) else { throw VoiceFailure.format }
+  }
+
+  @discardableResult private func closeExternalAudio(drain: Bool = false) -> Bool {
+    if let relay = externalAudio {
+      externalAudio = nil
+      relay.observer = nil
+      relay.poll?.cancel()
+      let success = !drain || drainExternalAudio(relay)
+      relay.reader.cleanup()
+      return success
+    }
+    if let streamID = active?.externalAudioStreamID, let directory = mailbox?.externalAudioDirectory {
+      ExternalAudioStreamReader(baseDirectory: directory, streamID: streamID).cleanup()
+    }
+    return true
   }
 
   private func beginProcessingBackgroundTime() {
@@ -1175,6 +1226,10 @@ final class AppController: ObservableObject {
     do {
       guard let request = try mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
         request.isValid() else { hostActivation = nil; return }
+      if request.isSilentHandoff {
+        hostActivation = nil
+        return
+      }
       // The keyboard may have consumed A and created B while this App was away.
       // Reconcile with the durable request instead of retaining A's old sheet.
       if request.phase == .requested {
@@ -1194,8 +1249,17 @@ final class AppController: ObservableObject {
       let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "request" })?.value,
       let id = UUID(uuidString: value), let mailbox,
       let request = try? mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
-      request.id == id, request.isValid(), request.phase == .requested else { return }
-    hostActivation = request
+      request.id == id, request.isValid(), request.phase == .requested,
+      active == nil, automaticActivationTask == nil,
+      automaticActivationID != id, automaticReturnID != id else { return }
+    if request.isSilentHandoff {
+      guard request.permitsAutomaticStart(from: url), request.originalTarget != nil else { return }
+      silentHostActivation = request
+      hostActivation = nil
+    } else {
+      silentHostActivation = nil
+      hostActivation = request
+    }
     if request.permitsAutomaticStart(from: url) {
       automaticActivationID = request.id
       automaticReturnStarted = false
@@ -1213,28 +1277,32 @@ final class AppController: ObservableObject {
 
   private func returnToKeyboardAfterCaptureStarted() {
     guard let id = automaticReturnID, active?.activationID == id,
-      hostActivation?.id == id, snapshot.captureReady, snapshot.phase == .recording,
+      let request = activeHostActivation, request.id == id,
       !automaticReturnStarted, inForeground else { return }
+    let receivedPCM = snapshot.captureReady && snapshot.phase == .recording
+    let armedAndCapturing = request.isSilentHandoff && capture.isRunning && keepAlive.isPossible
+    guard receivedPCM || armedAndCapturing else { return }
     automaticReturnStarted = true
     NSLog("OPENLESS_VOICE_HANDOFF capture-ready request=%@ source=%@", id.uuidString,
-      hostActivation?.sourceApplication ?? "nil")
+      request.sourceApplication ?? "nil")
     scheduleReturnToSource(id)
   }
 
   private func scheduleReturnToSource(_ id: UUID) {
     guard automaticReturnTask == nil, automaticReturnID == id,
-      hostActivation?.id == id, inForeground else { return }
+      let activation = activeHostActivation, activation.id == id, inForeground else { return }
     // Keep this request's destination through preparation, UIKit transitions,
     // and (if needed) result completion. A successful API call is not itself
     // proof that the app left the foreground.
-    let destination = automaticReturnTarget?.bundleIdentifier ?? hostActivation?.sourceApplication
+    let destination = automaticReturnTarget?.bundleIdentifier ?? activation.sourceApplication
     automaticReturnTask = Task { [weak self] in
       guard let self else { return }
-      defer { if self.hostActivation?.id == id { self.automaticReturnTask = nil } }
+      defer { if self.activeHostActivation?.id == id { self.automaticReturnTask = nil } }
       for (attempt, delay) in [0.0, 0.35, 0.8, 1.5].enumerated() {
         if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-        guard !Task.isCancelled, self.automaticReturnID == id, self.hostActivation?.id == id,
-          ![.cancelled, .failed, .consumed].contains(self.hostActivation?.phase) else { return }
+        guard !Task.isCancelled, self.automaticReturnID == id, let request = self.activeHostActivation,
+          request.id == id, ![.cancelled, .consumed].contains(request.phase),
+          request.isSilentHandoff || request.phase != .failed else { return }
         if UIApplication.shared.applicationState == .background {
           self.automaticReturnID = nil; self.automaticReturnTarget = nil
           return
@@ -1260,38 +1328,70 @@ final class AppController: ObservableObject {
   }
 
   private func scheduleAutomaticHostActivation() {
-    guard let id = automaticActivationID, hostActivation?.id == id,
-      hostActivation?.phase == .requested, coreReady, inForeground,
-      active == nil, !preparing, !restarting, systemRecordingAdmission == nil,
+    guard let id = automaticActivationID, let request = activeHostActivation, request.id == id,
+      request.phase == .requested, coreReady, inForeground,
+      active == nil, !preparing, !restarting,
       automaticActivationTask == nil else { return }
     automaticActivationID = nil
     automaticReturnID = id
     automaticActivationTask = Task { [weak self] in
       guard let self else { return }
       defer { self.automaticActivationTask = nil }
-      await self.startHostActivation()
+      await self.startHostActivation(request)
     }
   }
 
   func startHostActivation() async {
-    guard let request = hostActivation, request.isValid(), active == nil, systemRecordingAdmission == nil,
+    guard let request = hostActivation else { return }
+    await startHostActivation(request)
+  }
+
+  private func startHostActivation(_ request: HostVoiceActivation) async {
+    guard request.isValid(), activeHostActivation?.id == request.id, active == nil,
       coreReady, inForeground, !preparing, !restarting,
       [.requested, .failed, .cancelled, .ready].contains(request.phase) else { return }
+    updateHostActivation(phase: .starting)
     if request.intent.kind != .dictation || request.intent.stylePackID != "builtin.raw" {
       await refreshKeyboardCapabilities()
+      guard !Task.isCancelled, activeHostActivation?.id == request.id, activeHostActivation?.phase == .starting else { return }
       guard snapshot.capabilities?.allows(request.intent) == true else {
         updateHostActivation(phase: .failed, message: "所选语音能力尚未配置，请先设置模型与目标语言。")
         return
       }
     }
-    updateHostActivation(phase: .starting)
-    await prepareSpeech(allowDownload: false)
-    guard !Task.isCancelled, hostActivation?.id == request.id, hostActivation?.phase == .starting,
-      active == nil, inForeground else { return }
+    if !request.isSilentHandoff || !speechPrepared {
+      await prepareSpeech(allowDownload: false, activateKeyboardSession: !request.isSilentHandoff)
+    }
+    if request.isSilentHandoff, !inForeground, UIApplication.shared.applicationState != .background {
+      // The system permission alert temporarily makes the scene inactive.
+      let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+      while !inForeground, UIApplication.shared.applicationState != .background, ContinuousClock.now < deadline {
+        do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+      }
+    }
+    guard !Task.isCancelled, activeHostActivation?.id == request.id, activeHostActivation?.phase == .starting,
+      active == nil else { return }
+    guard inForeground else {
+      if request.isSilentHandoff { updateHostActivation(phase: .failed, message: snapshot.message) }
+      return
+    }
     guard speechPrepared else {
-      automaticReturnID = nil
+      if !request.isSilentHandoff { automaticReturnID = nil }
       updateHostActivation(phase: .failed, message: errorMessage ?? snapshot.message)
       return
+    }
+    if request.isSilentHandoff {
+      do {
+        try await keyboardAudio.activate()
+        guard !Task.isCancelled, activeHostActivation?.id == request.id, inForeground else { return }
+        if preferences.backgroundKeepAlive {
+          keepAlive.arm()
+          keepAlive.prepareAutomaticStart()
+        }
+      } catch {
+        updateHostActivation(phase: .failed, message: error.localizedDescription)
+        return
+      }
     }
     begin(client: request.id, target: nil, language: request.language, activation: request)
     if active?.activationID == request.id { updateHostActivation(phase: .starting) }
@@ -1304,25 +1404,28 @@ final class AppController: ObservableObject {
     automaticActivationTask?.cancel(); automaticActivationTask = nil
     if active?.activationID != nil {
       cancel()
-    } else if hostActivation?.phase == .requested || hostActivation?.phase == .starting {
+    } else if activeHostActivation?.phase == .requested || activeHostActivation?.phase == .starting {
       // Closing an unstarted request must not present it again next foreground.
       updateHostActivation(phase: .cancelled, message: "已取消")
     }
     hostActivation = nil
+    silentHostActivation = nil
   }
   private func updateHostActivation(phase: HostVoiceActivation.Phase, message: String? = nil, text: String? = nil) {
-    guard var request = hostActivation else { return }
+    guard var request = activeHostActivation else { return }
     request.phase = phase; request.message = message
     if let text { request.text = text }
     if phase == .starting || phase == .recording { request.expiresAt = request.createdAt.addingTimeInterval(Double(SharedContract.maxRecordingSeconds + 300)) }
     if phase == .ready { request.expiresAt = min(request.createdAt.addingTimeInterval(Double(SharedContract.maxRecordingSeconds + 300)), Date().addingTimeInterval(300)) }
-    hostActivation = request
+    if request.isSilentHandoff { silentHostActivation = request }
+    else { hostActivation = request }
     do { try mailbox?.updateHostVoice(request) }
     catch { errorMessage = "无法保存返回键盘的结果，文字仍保留在主应用。" }
     SharedContainer.post(SharedContainer.stateNotification)
+    if request.isSilentHandoff, phase == .failed { scheduleReturnToSource(request.id) }
   }
   private func finishHostActivation(_ event: CoreEvent) {
-    guard let current = active, current.activationID == hostActivation?.id, !current.cancelled else { return }
+    guard let current = active, current.activationID == activeHostActivation?.id, !current.cancelled else { return }
     let text: String
     if current.voiceStart?.intent.kind == .helpWrite {
       guard event.outputDisposition == "preview", event.intent == current.voiceStart?.intent,
@@ -1343,7 +1446,7 @@ final class AppController: ObservableObject {
     }
     snapshot.message = "结果已就绪，将自动输入当前输入框。"
     active = nil; refreshHistory(); publish(force: true)
-    if hostActivation?.phase == .ready, let id = automaticReturnID { scheduleReturnToSource(id) }
+    if activeHostActivation?.phase == .ready, let id = automaticReturnID { scheduleReturnToSource(id) }
   }
 
   private func invalidateKeyboardCapabilities() {
@@ -1496,17 +1599,13 @@ final class AppController: ObservableObject {
     snapshot.backgroundReady = activeBackgroundAudio || backgroundVoiceReady
     snapshot.backgroundRecovering = keyboardAudio.hasActivationIntent && keepAlive.isRecovering
     snapshot.inForeground = inForeground
+    snapshot.captureDiagnostics = voiceCaptureDiagnostics
     snapshot.canStart =
       coreReady && speechPrepared && active == nil && deferredKeyboardCommand == nil && core?.hasPendingControls == false
       && !preparing && !restarting && snapshot.capabilities?.isValid == true
       && (inForeground || backgroundVoiceReady)
     do { try mailbox?.set(snapshot, for: SharedContract.snapshotKey) } catch {
       errorMessage = error.localizedDescription
-    }
-    let recording = snapshot.phase == .recording && snapshot.captureReady
-    if publishedControlRecording != recording {
-      publishedControlRecording = recording
-      if #available(iOS 18.0, *) { ControlCenter.shared.reloadControls(ofKind: "app.openless.recording") }
     }
     SharedContainer.post(SharedContainer.stateNotification)
   }
