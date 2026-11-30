@@ -1104,9 +1104,11 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
         }
     }
 
+    type RecordedPolishCall = (String, Vec<(String, String)>);
+
     #[derive(Default)]
     struct CapturingPolisher {
-        calls: Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
+        calls: Arc<Mutex<Vec<RecordedPolishCall>>>,
     }
     impl TextPolisher for CapturingPolisher {
         fn polish(
@@ -1221,6 +1223,7 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
         )],
         "segment 2 must receive segment 1's newly persisted turn in prior_turns"
     );
+    drop(recorded);
     backend.shutdown().await.unwrap();
 }
 
