@@ -166,7 +166,7 @@ final class SpeakButton: UIControl {
     idleContent.isHidden = busy || recording
     label.isHidden = !busy
     waves.isHidden = !recording
-    label.text = localizer.text(phase == .starting ? "准备中…" : phase == .awaitingInsertion ? "等待插入" : "thinking")
+    label.text = localizer.text(phase == .starting ? "准备中…" : phase == .awaitingInsertion ? "等待插入" : "处理中…")
     ring.isHidden = presentation == .standard || !recording
     let amplitude = CGFloat(VoiceWaveform.amplitude(rms: level))
     let ringScale = UIAccessibility.isReduceMotionEnabled ? 1 : 1 + amplitude * 0.12
@@ -190,7 +190,7 @@ final class SpeakButton: UIControl {
     idleTitle.textColor = preparationColor ?? .systemBackground
     bars.forEach { $0.backgroundColor = .white }
     shape.alpha = isTracking ? (pressInside ? 0.6 : 0.35) : (available || phase.isBusy || onUnavailable != nil ? 1 : 0.55)
-    accessibilityLabel = localizer.text(recording ? "结束录音" : busy ? (label.text ?? "thinking") : idleLabel)
+    accessibilityLabel = localizer.text(recording ? "结束录音" : busy ? (label.text ?? "处理中…") : idleLabel)
     accessibilityTraits = available || phase == .recording || phase == .starting || (!phase.isBusy && onUnavailable != nil)
       ? .button : [.button, .notEnabled]
     accessibilityHint = localizer.text(!available && !phase.isBusy && onUnavailable != nil

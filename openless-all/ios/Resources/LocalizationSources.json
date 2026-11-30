@@ -6963,6 +6963,85 @@
         "App/SettingsView.swift:328"
       ],
       "translationSource": "Native iOS audio settings (2026-10-24)"
+    },
+    "PiP 后台保活": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:30"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "WKWebView 独立进程": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:29"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "内存不足，语音已停止。": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:303"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "已关闭": {
+      "callsites": [
+        "App/ExperimentalPiPKeepAlive.swift:66"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "已就绪": {
+      "callsites": [
+        "App/ExperimentalPiPKeepAlive.swift:67"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "拼音": {
+      "callsites": [
+        "Keyboard/TypingKeyboard.swift:232",
+        "Keyboard/TypingKeyboard.swift:255"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "撤回": {
+      "callsites": [
+        "PlatformShared/SpaceVoiceOverlay.swift:144"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "等待恢复": {
+      "callsites": [
+        "App/ExperimentalPiPKeepAlive.swift:68"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "自动（推荐）": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:28"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "语音输入": {
+      "callsites": [
+        "Keyboard/TypingKeyboard.swift:272"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "请打开 OpenLess 启用免跳转语音。": {
+      "callsites": [
+        "App/AppController.swift:525"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "输入框已断开，请重试。": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:2062"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "需要完全访问权限": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:1626"
+      ],
+      "translationSource": "Native iOS translation"
     }
   },
   "infoPlistEntries": {

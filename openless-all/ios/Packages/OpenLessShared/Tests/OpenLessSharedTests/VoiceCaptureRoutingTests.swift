@@ -1,0 +1,101 @@
+import Foundation
+import Testing
+@testable import OpenLessShared
+
+struct VoiceCaptureRoutingTests {
+  @Test func automaticRoutingHonorsIntentResourcesAndHostLiveness() {
+    var context = VoiceCaptureRouteContext(preferredRoute: .automatic, osMajorVersion: 26,
+      circuitBreaker: .init(), intent: .init(), localSpeechReady: true, hostLive: false,
+      hostBackgroundReady: false, hostInForeground: false, hasFullAccess: true)
+    #expect(VoiceCaptureRouter.decide(context) == .wkWebViewLocalSpeech)
+    context.hostLive = true
+    #expect(VoiceCaptureRouter.decide(context) == .wkWebViewLocalSpeech)
+    context.localSpeechReady = false
+    #expect(VoiceCaptureRouter.decide(context) == .wkWebViewHostRelay)
+    context.hostLive = false
+    #expect(VoiceCaptureRouter.decide(context) == .pipSilentHandoff)
+    context.localSpeechReady = true
+    for intent in [KeyboardVoiceIntent(stylePackID: "style.custom"), .init(kind: .translation), .init(kind: .helpWrite)] {
+      context.intent = intent
+      #expect(VoiceCaptureRouter.decide(context) == .pipSilentHandoff)
+      context.hostLive = true
+      #expect(VoiceCaptureRouter.decide(context) == .wkWebViewHostRelay)
+      context.hostLive = false
+    }
+    context.intent = .init()
+    context.circuitBreaker.isTripped = true
+    context.hostLive = true
+    #expect(VoiceCaptureRouter.decide(context) == .pipSilentHandoff)
+    context.hostBackgroundReady = true
+    #expect(VoiceCaptureRouter.decide(context) == .pipDirect)
+    context.hostLive = false
+    #expect(VoiceCaptureRouter.decide(context) == .pipSilentHandoff)
+  }
+
+  @Test func olderSystemsAndForcedRoutesUseStableAdmissionRules() {
+    var context = VoiceCaptureRouteContext(preferredRoute: .automatic, osMajorVersion: 16,
+      circuitBreaker: .init(), intent: .init(), localSpeechReady: true, hostLive: true,
+      hostBackgroundReady: false, hostInForeground: true, hasFullAccess: true)
+    for version in 16...25 {
+      context.osMajorVersion = version
+      #expect(VoiceCaptureRouter.decide(context) == .pipDirect)
+    }
+    context.preferredRoute = .wkWebView
+    context.circuitBreaker.isTripped = true
+    context.localSpeechReady = false
+    #expect(VoiceCaptureRouter.decide(context) == .wkWebViewHostRelay)
+    context.hostLive = false
+    #expect(VoiceCaptureRouter.decide(context) == .wkWebViewLocalSpeech)
+    context.preferredRoute = .pip
+    #expect(VoiceCaptureRouter.decide(context) == .pipSilentHandoff)
+    context.hostLive = true
+    #expect(VoiceCaptureRouter.decide(context) == .pipDirect)
+    context.hasFullAccess = false
+    for route in VoiceCaptureRoutePreference.allCases {
+      context.preferredRoute = route
+      #expect(VoiceCaptureRouter.decide(context) == .unavailable(reason: "full_access_required"))
+    }
+  }
+
+  @Test func circuitBreakerTracksOnlyCaptureFailuresAndResetsByBuild() {
+    let now = Date(timeIntervalSince1970: 100)
+    var state = VoiceCaptureCircuitBreakerState(osVersionKey: "26.0-A", updatedAt: now)
+    state.recordFailure(.firstFrameTimeout, osVersionKey: "26.0-A", now: now)
+    #expect(state.consecutiveFailures == 1 && !state.isTripped)
+    for failure in [VoiceCaptureFailureKind.userDeniedPermission, .recognizerUnavailable] {
+      state.recordFailure(failure, osVersionKey: "26.0-A", now: now)
+      #expect(state.lastFallbackReason == failure.diagnosticCode)
+      #expect(state.consecutiveFailures == 1 && !state.isTripped)
+    }
+    state.recordFailure(.webContentTerminated, detail: "process exited", osVersionKey: "26.0-A", now: now)
+    #expect(state.consecutiveFailures == 2 && state.isTripped)
+    #expect(state.lastFallbackReason == "webkit.process_terminated: process exited")
+    let upgrade = state.normalized(for: "26.0-B", now: now)
+    #expect(upgrade == .init(osVersionKey: "26.0-B", updatedAt: now))
+    state.recordSuccess(osVersionKey: "26.0-A", now: now)
+    #expect(state == .init(osVersionKey: "26.0-A", updatedAt: now))
+    state.recordFailure(.aborted, osVersionKey: "26.0-B", threshold: 1, now: now)
+    #expect(state.osVersionKey == "26.0-B" && state.isTripped)
+    state.reset(osVersionKey: "26.0-B", now: now)
+    #expect(state == upgrade)
+  }
+
+  @Test func browserErrorsDistinguishExplicitDenialFromWebKitPolicy() {
+    let classify = VoiceCaptureErrorClassifier.classifyJSError
+    #expect(classify("NotAllowedError", "Permission denied by user") == .userDeniedPermission)
+    #expect(classify("NotAllowedError", "Document is sandboxed") == .notAllowedByWebKit)
+    #expect(classify("NotAllowedError", "Permission denied") == .notAllowedByWebKit)
+    #expect(classify("NotSupportedError", "") == .notSupported)
+    #expect(classify("AbortError", "") == .aborted)
+    #expect(classify("SyntaxError", "") == .bridgeLoadFailed)
+  }
+
+  @Test func diagnosticsRemainOptionalInLegacySnapshots() throws {
+    var snapshot = VoiceSnapshot(hostEpoch: UUID())
+    let old = try SharedContract.decode(VoiceSnapshot.self, from: SharedContract.encode(snapshot))
+    #expect(old.captureDiagnostics == nil)
+    snapshot.captureDiagnostics = .init(activeMode: .pip, preferredRoute: .wkWebView,
+      wkWebViewCircuitBroken: true, lastFallbackReason: "webkit.not_allowed")
+    #expect(try SharedContract.decode(VoiceSnapshot.self, from: SharedContract.encode(snapshot)) == snapshot)
+  }
+}

@@ -1054,3 +1054,16 @@
 "音色与房间调整" = "Tone and room adjustments";
 "音频设置暂不可用，请稍后重试。" = "Audio settings are unavailable. Please retry later.";
 "频谱减法" = "Spectral subtraction";
+"PiP 后台保活" = "PiP Keep-Alive";
+"WKWebView 独立进程" = "WKWebView Isolated Process";
+"内存不足，语音已停止。" = "Low memory; voice recording stopped.";
+"已关闭" = "Off";
+"已就绪" = "Ready";
+"拼音" = "Pinyin";
+"撤回" = "Cancel";
+"等待恢复" = "Waiting to recover";
+"自动（推荐）" = "Automatic (Recommended)";
+"语音输入" = "Voice Input";
+"请打开 OpenLess 启用免跳转语音。" = "Open OpenLess to enable no-jump voice.";
+"输入框已断开，请重试。" = "Text field disconnected. Try again.";
+"需要完全访问权限" = "Full Access required";

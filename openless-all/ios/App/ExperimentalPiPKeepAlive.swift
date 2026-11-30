@@ -1,12 +1,13 @@
 import AVKit
-import Foundation
+import AVFoundation
 import SwiftUI
 import UIKit
 
-/// The source stays attached during the activation sheet and keyboard round trip.
-/// It is transparent content, not a hidden/detached view (AVKit needs its geometry).
 final class PiPSourceView: UIView {
+  override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+  var sampleBufferLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
   var onAttach: (() -> Void)?
+
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil { onAttach?() }
@@ -19,73 +20,80 @@ struct PiPInlineSource: UIViewRepresentable {
   func updateUIView(_ uiView: PiPSourceView, context: Context) {}
 }
 
-/// Content-only VideoCall PiP: no player, input node or output engine.
-/// The private compatibility layer is isolated and can decline unsupported systems.
-@MainActor
-final class ExperimentalPiPKeepAlive: NSObject {
+/// Maintains a live, video-only sample-buffer source. Any audio ownership stays
+/// with NoJumpAudioSession, and private AVKit enhancements are optional.
+@MainActor final class ExperimentalPiPKeepAlive: NSObject {
   let sourceView = PiPSourceView()
   private var controller: AVPictureInPictureController?
-  private var contentController: AVPictureInPictureVideoCallViewController?
   private let coexistence = PiPCoexistenceAdapter()
+  private let usePrivateHooks: Bool
   private var observations: [NSKeyValueObservation] = []
   private var notifications: [NSObjectProtocol] = []
-  private var retryTask: Task<Void, Never>?
   private var startTimeout: Task<Void, Never>?
   private var lastError: String?
   private var enabled = false
+  private var explicitStop = false
+  private var manualStartRequested = false
   private var starting = false
+  private var inlineStartPending = false
   private var protectedDataUnavailable = false
   private var lockRecovery = PiPLockRecovery()
   private var audioPrepared = false
   private var inForeground = UIApplication.shared.applicationState == .active
   private var foregroundStopRecoveryUsed = false
   private var contentTimer: Timer?
-  private var contentPhase = false
+  private var frame: CMSampleBuffer?
   private var generation = UUID()
   var onChange: (() -> Void)?
-  /// The audio owner may prepare a short playback session; PiP never sets category/routes.
   var onPrepareStart: (() throws -> Void)?
-  /// Called exactly once for each successful prepare, including cancellation/timeout.
   var onSettled: (() -> Void)?
 
-  var isImplemented: Bool { true } // Deployment target is iOS 16; VideoCall requires iOS 15.
+  var isImplemented: Bool { true }
   var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+  var isPossible: Bool { controller?.isPictureInPicturePossible == true }
   var isActive: Bool { controller?.isPictureInPictureActive == true }
-  var isRecovering: Bool { enabled && (starting || retryTask != nil) }
+  var canAutoStartFromInline: Bool { controller?.canStartPictureInPictureAutomaticallyFromInline == true }
+  private(set) var hiddenControlsApplied = false
+  private(set) var coexistenceApplied = false
+  private(set) var needsReestablish = false
+  var isRecovering: Bool { enabled && (startTimeout != nil || inlineStartPending) }
   var isReady: Bool {
     enabled && isSupported && isActive && controller?.isPictureInPictureSuspended == false
       && !protectedDataUnavailable && UIApplication.shared.isProtectedDataAvailable
   }
 
   var explanation: String {
-    if !enabled { return "免跳转后台保活已关闭。" }
-    if isReady { return "免跳转后台保活已激活；待机时不采集麦克风、不播放音频。" }
-    if protectedDataUnavailable { return "设备已锁定；解锁后恢复免跳转状态。" }
-    if let lastError { return "PiP 保活暂不可用：\(lastError)" }
-    return "正在准备免跳转后台保活；待机时不采集麦克风。"
+    if !enabled { return "已关闭" }
+    if isReady { return "已就绪" }
+    return needsReestablish || protectedDataUnavailable || lastError != nil ? "等待恢复" : "准备中…"
   }
 
   var diagnosticReport: String {
-    "route=hiddenVideoCall height=0.1 supported=\(isSupported) active=\(isActive) ready=\(isReady) "
-      + "suspended=\(controller?.isPictureInPictureSuspended == true) enabled=\(enabled) "
-      + "possible=\(controller?.isPictureInPicturePossible == true) attached=\(sourceView.window != nil) "
-      + "starting=\(starting) recovering=\(isRecovering) protected=\(protectedDataUnavailable) "
-      + "\(coexistence.diagnosticReport) error=\(lastError ?? "none") "
+    "route=sampleBuffer supported=\(isSupported) active=\(isActive) ready=\(isReady) "
+      + "possible=\(isPossible) autoInline=\(canAutoStartFromInline) attached=\(sourceView.window != nil) "
+      + "enabled=\(enabled) suspended=\(controller?.isPictureInPictureSuspended == true) "
+      + "starting=\(starting) recovering=\(isRecovering) needsReestablish=\(needsReestablish) "
+      + "hiddenControls=\(hiddenControlsApplied) coexistence=\(coexistenceApplied) \(coexistence.diagnosticReport) "
+      + "protected=\(protectedDataUnavailable) error=\(lastError ?? "none") "
       + "appState=\(UIApplication.shared.applicationState.rawValue)"
   }
 
-  override init() {
+  override convenience init() { self.init(usePrivateHooks: true) }
+
+  init(usePrivateHooks: Bool) {
+    self.usePrivateHooks = usePrivateHooks
     super.init()
     sourceView.backgroundColor = .clear
     sourceView.isOpaque = false
     sourceView.isUserInteractionEnabled = false
     sourceView.accessibilityElementsHidden = true
+    sourceView.sampleBufferLayer.videoGravity = .resizeAspect
     sourceView.onAttach = { [weak self] in
-      Task { @MainActor [weak self] in
-        guard let self, self.enabled else { return }
-        self.makeControllerIfNeeded()
-        if self.retryTask != nil { self.attemptStart() }
-      }
+      guard let self, self.enabled else { return }
+      self.makeControllerIfNeeded()
+      self.enqueueFrame()
+      self.attemptManualStart()
+      self.onChange?()
     }
     for name in [UIApplication.protectedDataWillBecomeUnavailableNotification,
                  UIApplication.protectedDataDidBecomeAvailableNotification] {
@@ -100,6 +108,7 @@ final class ExperimentalPiPKeepAlive: NSObject {
   func arm() {
     guard !enabled else { return }
     enabled = true
+    explicitStop = false
     lockRecovery.reset()
     lastError = nil
     protectedDataUnavailable = !UIApplication.shared.isProtectedDataAvailable
@@ -107,145 +116,137 @@ final class ExperimentalPiPKeepAlive: NSObject {
     onChange?()
   }
 
-  func startIfPossible() {
-    guard enabled, isSupported, !isActive, !isRecovering,
-      !protectedDataUnavailable, UIApplication.shared.isProtectedDataAvailable else { return }
+  func startIfPossible() { prepareStart(manually: true) }
+
+  /// Silent handoff leaves the actual start to AVKit when the app leaves inline.
+  func prepareAutomaticStart() { prepareStart(manually: false) }
+
+  private func prepareStart(manually: Bool) {
+    guard enabled, !isActive, startTimeout == nil, !protectedDataUnavailable,
+      UIApplication.shared.isProtectedDataAvailable, makeControllerIfNeeded() else { return }
     lastError = nil
-    guard makeControllerIfNeeded() else { onChange?(); return }
-    // A single bounded attempt includes waiting for source layout and AVKit eligibility.
-    let token = generation
-    retryTask = Task { @MainActor [weak self] in
-      for _ in 0..<20 {
-        guard !Task.isCancelled, let self, self.enabled, self.generation == token,
-          !self.protectedDataUnavailable else { return }
-        self.attemptStart()
-        if self.starting || self.isActive { return }
-        try? await Task.sleep(for: .milliseconds(250))
-      }
-      guard !Task.isCancelled, let self, self.generation == token else { return }
-      self.retryTask = nil
-      self.lastError = "系统尚未允许 PiP；返回主应用可重试"
-      self.settleAudio()
-      self.onChange?()
+    manualStartRequested = manually
+    inlineStartPending = !manually
+    do {
+      try onPrepareStart?()
+      audioPrepared = true
+    } catch {
+      manualStartRequested = false
+      inlineStartPending = false
+      needsReestablish = true
+      lastError = error.localizedDescription
+      onChange?()
+      return
     }
+    if manually || !inForeground { scheduleStartTimeout() }
+    enqueueFrame()
+    attemptManualStart()
     onChange?()
   }
 
-  /// Resume after a genuine foreground visit. An involuntary background stop
-  /// reports unavailable instead of repeatedly competing with another app's PiP.
+  private func scheduleStartTimeout() {
+    guard startTimeout == nil else { return }
+    let token = generation
+    startTimeout = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(5)) } catch { return }
+      guard let self, self.generation == token else { return }
+      if self.isActive { self.started() }
+      else {
+        self.lastError = "picture_in_picture_start_timeout"
+        self.needsReestablish = true
+        self.disposeController(stop: true)
+        self.onChange?()
+      }
+    }
+  }
+
   func foregroundChanged(_ foreground: Bool) {
-    if foreground && !inForeground { foregroundStopRecoveryUsed = false }
+    let entered = foreground && !inForeground
     inForeground = foreground
     guard enabled else { return }
     if foreground {
       protectedDataUnavailable = !UIApplication.shared.isProtectedDataAvailable
+      if entered { foregroundStopRecoveryUsed = false }
       if isActive { scheduleCoexistenceTransition() }
-      else {
-        if !isRecovering, controller != nil { disposeController(stop: true) }
-        startIfPossible()
-      }
-    } else if UIApplication.shared.applicationState != .background {
-      startIfPossible()
+      else if entered && !inlineStartPending { startIfPossible() }
+    } else if inlineStartPending && !isActive {
+      scheduleStartTimeout()
     }
     onChange?()
   }
 
   func stop() {
+    explicitStop = true
     enabled = false
+    needsReestablish = false
     lockRecovery.reset()
     disposeController(stop: true)
     lastError = nil
     onChange?()
   }
 
-  func collectDiagnostics() -> String {
-    diagnosticReport + "\n透明 VideoCall/0.1pt；共存适配使用经过签名检查的系统内部接口。"
-      + "提交成功不等于系统已接受多 PiP；不支持时免跳转不可用。"
-  }
+  func collectDiagnostics() -> String { diagnosticReport }
 
-  @discardableResult
-  private func makeControllerIfNeeded() -> Bool {
+  @discardableResult private func makeControllerIfNeeded() -> Bool {
     if controller != nil { return true }
-    guard enabled, isSupported else { lastError = "当前设备不支持画中画"; return false }
-    let content = AVPictureInPictureVideoCallViewController()
-    content.preferredContentSize = CGSize(width: 300, height: 0.1)
-    content.view.frame = CGRect(origin: .zero, size: content.preferredContentSize)
-    content.view.backgroundColor = .clear
-    content.view.isOpaque = false
-    content.view.layer.isOpaque = false
-    content.view.clipsToBounds = true
+    guard enabled, isSupported else { lastError = "picture_in_picture_unsupported"; return false }
     let source = AVPictureInPictureController.ContentSource(
-      activeVideoCallSourceView: sourceView, contentViewController: content)
-    guard let candidate = PiPHiddenControls.makeController(source: source),
-      coexistence.prepare(controller: candidate) else {
-      coexistence.restore()
-      lastError = "当前系统的隐藏画中画接口不兼容；请使用返回主应用录音"
-      return false
-    }
+      sampleBufferDisplayLayer: sourceView.sampleBufferLayer, playbackDelegate: self)
+    let enhanced = usePrivateHooks ? PiPHiddenControls.makeController(source: source) : nil
+    let candidate = enhanced ?? AVPictureInPictureController(contentSource: source)
+    hiddenControlsApplied = enhanced != nil
+    coexistenceApplied = usePrivateHooks && coexistence.prepare(controller: candidate)
     candidate.delegate = self
     candidate.requiresLinearPlayback = true
-    // Explicit start owns the short audio preparation lease and bounded timeout.
-    candidate.canStartPictureInPictureAutomaticallyFromInline = false
+    candidate.canStartPictureInPictureAutomaticallyFromInline = true
     controller = candidate
-    contentController = content
-    observations = [candidate.observe(\.isPictureInPictureSuspended, options: [.new]) { [weak self] candidate, _ in
-      let identity = ObjectIdentifier(candidate)
-      Task { @MainActor [weak self] in
-        guard let self, let candidate = self.controller, ObjectIdentifier(candidate) == identity else { return }
-        if !candidate.isPictureInPictureSuspended { self.scheduleCoexistenceTransition() }
-        self.updateContentRefresh()
-        self.onChange?()
-      }
-    }, candidate.observe(\.isPictureInPictureActive, options: [.new]) { [weak self] candidate, _ in
-      let identity = ObjectIdentifier(candidate)
-      Task { @MainActor [weak self] in
-        guard let self, let candidate = self.controller, ObjectIdentifier(candidate) == identity else { return }
-        self.updateContentRefresh()
-        self.onChange?()
-      }
-    }]
+    observations = [
+      candidate.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] candidate, _ in
+        let identity = ObjectIdentifier(candidate)
+        Task { @MainActor [weak self] in
+          guard let self, self.matchesController(identity) else { return }
+          self.attemptManualStart()
+          self.onChange?()
+        }
+      },
+      candidate.observe(\.isPictureInPictureActive, options: [.new]) { [weak self] candidate, _ in
+        let identity = ObjectIdentifier(candidate)
+        Task { @MainActor [weak self] in self?.playbackChanged(identity) }
+      },
+      candidate.observe(\.isPictureInPictureSuspended, options: [.new]) { [weak self] candidate, _ in
+        let identity = ObjectIdentifier(candidate)
+        Task { @MainActor [weak self] in self?.playbackChanged(identity) }
+      },
+    ]
+    enqueueFrame()
     return true
   }
 
-  private func attemptStart() {
-    guard enabled, !starting, !isActive, !protectedDataUnavailable,
-      UIApplication.shared.isProtectedDataAvailable, let controller,
-      sourceView.window != nil, !sourceView.bounds.isEmpty else { return }
-    if !audioPrepared {
-      do { try onPrepareStart?(); audioPrepared = true }
-      catch {
-        retryTask?.cancel(); retryTask = nil
-        lastError = error.localizedDescription
-        onChange?()
-        return
-      }
-    }
-    guard controller.isPictureInPicturePossible else { return }
-    retryTask?.cancel(); retryTask = nil
+  private func matchesController(_ identity: ObjectIdentifier) -> Bool {
+    controller.map { ObjectIdentifier($0) == identity } == true
+  }
+
+  private func attemptManualStart() {
+    guard enabled, manualStartRequested, !starting, !isActive, !protectedDataUnavailable,
+      sourceView.window != nil, !sourceView.bounds.isEmpty, isPossible, let controller else { return }
+    manualStartRequested = false
     starting = true
-    let token = generation
-    startTimeout = Task { @MainActor [weak self] in
-      try? await Task.sleep(for: .seconds(5))
-      guard !Task.isCancelled, let self, self.generation == token, self.starting else { return }
-      self.lastError = "系统未完成 PiP 启动；返回主应用可重试"
-      self.disposeController(stop: true)
-      self.onChange?()
-    }
-    NSLog("OPENLESS_PIP_START %@", diagnosticReport)
     controller.startPictureInPicture()
+  }
+
+  private func playbackChanged(_ identity: ObjectIdentifier) {
+    guard matchesController(identity) else { return }
+    if isReady { scheduleCoexistenceTransition() }
+    updateContentRefresh()
     onChange?()
   }
 
   private func scheduleCoexistenceTransition() {
-    guard controller != nil else { return }
+    guard coexistenceApplied else { return }
     let token = generation
     coexistence.scheduleTransition { [weak self] in
       guard Thread.isMainThread else { return false }
-      return MainActor.assumeIsolated {
-        guard let self, self.generation == token, let candidate = self.controller else { return false }
-        return self.enabled && candidate.isPictureInPictureActive
-          && !candidate.isPictureInPictureSuspended && !self.protectedDataUnavailable
-      }
+      return MainActor.assumeIsolated { self?.generation == token && self?.isReady == true }
     }
   }
 
@@ -254,42 +255,73 @@ final class ExperimentalPiPKeepAlive: NSObject {
     updateContentRefresh()
     if locked {
       lockRecovery.didLock(generation: generation, active: isActive, recovering: isRecovering)
-      retryTask?.cancel(); retryTask = nil
-      if starting { disposeController(stop: true) }
-      settleAudio()
+      if isRecovering && !isActive {
+        needsReestablish = true
+        disposeController(stop: true)
+      }
     } else {
-      let recoverLockedSession = lockRecovery.consumeOnUnlock(generation: generation, active: isActive)
+      let recover = lockRecovery.consumeOnUnlock(generation: generation, active: isActive)
       if enabled {
         if isActive { scheduleCoexistenceTransition() }
-        else if recoverLockedSession || UIApplication.shared.applicationState == .active {
-          // Consume before starting: failure does not create an unlock retry loop.
-          // Only a stopped/interrupted locked session may restart in background.
-          if !isRecovering, controller != nil { disposeController(stop: true) }
-          startIfPossible()
-        }
+        else if recover || inForeground { startIfPossible() }
       }
     }
     onChange?()
   }
 
-  /// Refresh content once per second while PiP is active and unsuspended.
   private func updateContentRefresh() {
-    let eligible = enabled && isActive && controller?.isPictureInPictureSuspended == false
-      && !protectedDataUnavailable
-    guard eligible else { contentTimer?.invalidate(); contentTimer = nil; return }
+    guard isReady else { contentTimer?.invalidate(); contentTimer = nil; return }
     guard contentTimer == nil else { return }
     let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
       Task { @MainActor [weak self] in
         guard let self, self.isReady else { return }
-        self.contentPhase.toggle()
-        // A transparent layer update avoids starting an audio or video engine.
-        self.contentController?.view.layer.backgroundColor = UIColor(white: 0,
-          alpha: self.contentPhase ? 0.001 : 0).cgColor
-        self.contentController?.view.setNeedsDisplay()
+        self.enqueueFrame()
       }
     }
     contentTimer = timer
     RunLoop.main.add(timer, forMode: .common)
+  }
+
+  private func enqueueFrame() {
+    let layer = sourceView.sampleBufferLayer
+    if frame == nil { frame = Self.makeFrame() }
+    guard let frame else { return }
+    if #available(iOS 17.0, *) {
+      let renderer = layer.sampleBufferRenderer
+      if renderer.status == .failed { renderer.flush() }
+      if renderer.isReadyForMoreMediaData { renderer.enqueue(frame) }
+    } else {
+      if layer.status == .failed { layer.flush() }
+      if layer.isReadyForMoreMediaData { layer.enqueue(frame) }
+    }
+  }
+
+  private static func makeFrame() -> CMSampleBuffer? {
+    var pixelBuffer: CVPixelBuffer?
+    let settings: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
+    let attributes = settings as CFDictionary
+    guard CVPixelBufferCreate(kCFAllocatorDefault, 16, 16, kCVPixelFormatType_32BGRA, attributes, &pixelBuffer) == kCVReturnSuccess,
+      let pixelBuffer, CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess else { return nil }
+    if let address = CVPixelBufferGetBaseAddress(pixelBuffer) {
+      memset(address, 0, CVPixelBufferGetDataSize(pixelBuffer))
+    }
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+    var format: CMVideoFormatDescription?
+    guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
+      formatDescriptionOut: &format) == noErr, let format else { return nil }
+    var timing = CMSampleTimingInfo(duration: .invalid,
+      presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+    var sample: CMSampleBuffer?
+    guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
+      formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr,
+      let sample, let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+      CFArrayGetCount(attachments) > 0,
+      let first = CFArrayGetValueAtIndex(attachments, 0) else { return nil }
+    let dictionary = unsafeBitCast(first, to: CFMutableDictionary.self)
+    CFDictionarySetValue(dictionary,
+      Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+      Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+    return sample
   }
 
   private func settleAudio() {
@@ -298,11 +330,16 @@ final class ExperimentalPiPKeepAlive: NSObject {
     onSettled?()
   }
 
-  private func disposeController(stop: Bool) {
-    generation = UUID()
-    retryTask?.cancel(); retryTask = nil
+  private func clearStartup() {
     startTimeout?.cancel(); startTimeout = nil
     starting = false
+    manualStartRequested = false
+    inlineStartPending = false
+  }
+
+  private func disposeController(stop: Bool) {
+    generation = UUID()
+    clearStartup()
     contentTimer?.invalidate(); contentTimer = nil
     observations.removeAll()
     let old = controller
@@ -311,15 +348,18 @@ final class ExperimentalPiPKeepAlive: NSObject {
     old?.canStartPictureInPictureAutomaticallyFromInline = false
     if stop { old?.stopPictureInPicture() }
     coexistence.restore()
-    contentController = nil
+    coexistenceApplied = false
+    hiddenControlsApplied = false
+    let layer = sourceView.sampleBufferLayer
+    if #available(iOS 17.0, *) { layer.sampleBufferRenderer.flush() }
+    else { layer.flushAndRemoveImage() }
+    frame = nil
     settleAudio()
   }
 
-  private func handleStarted(_ identity: ObjectIdentifier) {
-    guard let candidate = controller, ObjectIdentifier(candidate) == identity, enabled else { return }
-    starting = false
-    retryTask?.cancel(); retryTask = nil
-    startTimeout?.cancel(); startTimeout = nil
+  private func started() {
+    clearStartup()
+    needsReestablish = false
     lastError = nil
     scheduleCoexistenceTransition()
     updateContentRefresh()
@@ -328,17 +368,20 @@ final class ExperimentalPiPKeepAlive: NSObject {
     onChange?()
   }
 
-  private func handleStopped(_ identity: ObjectIdentifier, error: Error? = nil) {
-    guard let candidate = controller, ObjectIdentifier(candidate) == identity else { return }
-    if enabled { lockRecovery.didStop(generation: generation) }
-    lastError = error?.localizedDescription ?? "画中画已结束；返回主应用可恢复免跳转"
+  private func stopped(_ identity: ObjectIdentifier, error: String? = nil) {
+    guard matchesController(identity) else { return }
+    if enabled && !explicitStop {
+      needsReestablish = true
+      if !UIApplication.shared.isProtectedDataAvailable {
+        lockRecovery.didLock(generation: generation, active: error == nil, recovering: isRecovering)
+      }
+      lockRecovery.didStop(generation: generation)
+    }
+    lastError = error ?? "picture_in_picture_stopped"
     disposeController(stop: false)
     NSLog("OPENLESS_PIP_STOPPED %@", diagnosticReport)
     onChange?()
-    // didStop can arrive after the foreground notification. Recover at most
-    // once per foreground visit, and never restart a displaced background PiP.
-    if error == nil, enabled, UIApplication.shared.applicationState == .active,
-      !foregroundStopRecoveryUsed {
+    if error == nil, needsReestablish, inForeground, !foregroundStopRecoveryUsed {
       foregroundStopRecoveryUsed = true
       startIfPossible()
     }
@@ -353,19 +396,37 @@ final class ExperimentalPiPKeepAlive: NSObject {
 extension ExperimentalPiPKeepAlive: AVPictureInPictureControllerDelegate {
   nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
     let identity = ObjectIdentifier(controller)
-    Task { @MainActor [weak self] in self?.handleStarted(identity) }
+    Task { @MainActor [weak self] in
+      guard let self, self.matchesController(identity), self.enabled else { return }
+      self.started()
+    }
   }
+
   nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
     let identity = ObjectIdentifier(controller)
-    Task { @MainActor [weak self] in self?.handleStopped(identity) }
+    Task { @MainActor [weak self] in self?.stopped(identity) }
   }
+
   nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
     failedToStartPictureInPictureWithError error: Error) {
-    let identity = ObjectIdentifier(controller)
-    Task { @MainActor [weak self] in self?.handleStopped(identity, error: error) }
+    let identity = ObjectIdentifier(controller), detail = error.localizedDescription
+    Task { @MainActor [weak self] in self?.stopped(identity, error: detail) }
   }
+
   nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
     completionHandler(false)
   }
+}
+
+extension ExperimentalPiPKeepAlive: AVPictureInPictureSampleBufferPlaybackDelegate {
+  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {}
+  nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
+    CMTimeRange(start: .zero, duration: .positiveInfinity)
+  }
+  nonisolated func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool { false }
+  nonisolated func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(_ controller: AVPictureInPictureController) -> Bool { true }
+  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
+    completion: @escaping () -> Void) { completion() }
 }
