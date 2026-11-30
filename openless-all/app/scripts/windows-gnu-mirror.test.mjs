@@ -62,11 +62,13 @@ const repositoryInputs = execFileSync(
 )
   .split(/\r?\n/)
   .filter((path) => path && path !== 'app/node_modules');
-const targetSource = 'macos/src-tauri/src/ask_window/target/macos.rs';
+const targetSource = 'windows/src-tauri/src/ask_window/target/windows.rs';
+const cargoConfig = 'windows/.cargo/config.toml';
 assert.ok(
   repositoryInputs.includes(targetSource),
   'real git inputs must include the target module',
 );
+assert.ok(repositoryInputs.includes(cargoConfig), 'real git inputs must include GNU linker flags');
 for (const path of repositoryInputs) {
   for (const variant of [path, path.replaceAll('/', '\\')]) {
     assert.doesNotMatch(normalize(variant), protectedCache, `repository input: ${variant}`);
@@ -159,6 +161,7 @@ try {
     'linux/egui/Cargo.toml',
     'harmony/rust/Cargo.toml',
     targetSource,
+    cargoConfig,
   ];
   for (const path of original) put(source, path);
   assert.deepEqual(sync([...original, '', '   ']), [...original].sort());

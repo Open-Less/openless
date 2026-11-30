@@ -990,40 +990,6 @@ impl Coordinator {
         self.inner.host.clone()
     }
 
-    pub fn android_insert_strategy(&self) -> crate::types::AndroidInsertStrategy {
-        self.inner.backend.get_preferences().android_insert_strategy
-    }
-
-    pub fn android_overlay_trigger(&self) -> crate::types::AndroidOverlayTrigger {
-        self.inner
-            .backend
-            .get_preferences()
-            .android_overlay_trigger
-            .normalized()
-    }
-
-    pub fn apply_android_overlay_settings_change(
-        &self,
-        previous: &crate::types::UserPreferences,
-        next: &crate::types::UserPreferences,
-    ) {
-        let _ = (previous, next);
-    }
-
-    pub fn transition_android_overlay_trigger(
-        &self,
-        from: crate::types::AndroidOverlayTrigger,
-        to: crate::types::AndroidOverlayTrigger,
-    ) {
-        let _ = (from, to);
-    }
-
-    pub fn apply_android_overlay_on_startup(&self) {
-    }
-
-    pub fn refresh_android_overlay_layout(&self) {
-    }
-
     /// Makes all hotkey supervisor loops (dictation / qa / combo / translation
     /// / switch_style / open_app / style_pack / selection_polish) exit after
     /// their next sleep / poll. In production, process exit reaps all threads,

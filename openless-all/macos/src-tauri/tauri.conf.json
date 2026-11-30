@@ -9,15 +9,11 @@
       "cwd": "."
     },
     "beforeBuildCommand": {
-      "script": "npm --prefix ../../app run build",
+      "script": "bash ../scripts/bundle-native-capsule.sh && npm --prefix ../../app run build",
       "cwd": "."
     },
     "devUrl": "http://localhost:1420",
-    "frontendDist": "../../app/dist",
-    "beforeBundleCommand": {
-      "script": "bash ../scripts/bundle-native-capsule.sh",
-      "cwd": "."
-    }
+    "frontendDist": "../../app/dist"
   },
   "app": {
     "withGlobalTauri": false,
@@ -81,6 +77,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "externalBin": ["../native-capsule/target/bundle/openless-native-capsule"],
     "resources": {
       "../../app/crates/micyou-dsp/LICENSE": "licenses/micyou/LICENSE",
       "../../app/crates/micyou-dsp/LICENSE-RNNoise.txt": "licenses/micyou/LICENSE-RNNoise.txt",
@@ -116,9 +113,6 @@
           "x": 552,
           "y": 253
         }
-      },
-      "files": {
-        "MacOS/openless-native-capsule": "../native-capsule/target/bundle/openless-native-capsule"
       }
     }
   },

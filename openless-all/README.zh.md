@@ -10,9 +10,10 @@
 | --- | --- |
 | `app/crates/openless-core` | 框架无关的共享 Rust 核心（听写引擎、ASR / LLM / 多模态 / DeepSeek 大统一管线、风格包、词典、加密云同步与 `2.0.0` 后端契约）。 |
 | `app/crates/micyou-dsp`、`app/crates/micyou-infer` | 音频 DSP 前处理与推理支持库。 |
-| `app/crates/openless-capsule`、`app/native-capsule` | 原生语音胶囊状态与平台渲染支撑。 |
+| `app/crates/openless-capsule`、`macos/native-capsule`、`windows/native-capsule` | 共享录音胶囊状态与桌面端独立辅助程序。 |
 | `app/src` | Tauri 桌面/Android 与 HarmonyOS ArkWeb 共用的 React + TypeScript 前端界面。 |
-| `app/src-tauri` | macOS、Windows 与 Android 的 Tauri 宿主、原生适配层及内置 vendored 依赖（`src-tauri/vendor/`）。 |
+| `macos/src-tauri`、`windows/src-tauri` | 独立的 macOS 与 Windows Tauri 宿主及原生适配层。 |
+| `app/src-tauri` | Android 的 Tauri 宿主及原生适配层。 |
 | `app/ask-window` | 桌面端独立「随便问」窗口界面与桥接代码。 |
 | `linux/egui` | Linux 原生宿主与 `egui` / `eframe` 界面（不依赖 Tauri 或 WebKitGTK）。 |
 | `android` | Android 宿主打包、清单合并与原生胶水代码。 |
@@ -24,7 +25,7 @@
 | `linux/fcitx5-plugin` | Linux 听写落字使用的 Fcitx5 插件。 |
 | `ios/` | 原生 Swift iPhone 应用、中英文键盘扩展、录制小组件与 `CoreHost` Rust 桥接。 |
 
-> **无需初始化 Git 子模块**：`app/src-tauri/vendor/` 中已直接包含 `cpal` 与 `tauri-runtime-wry` 的定制源码，克隆仓库后即可直接构建。
+> **无需初始化 Git 子模块**：`app/vendor/` 中已直接包含 `cpal` 与 `tauri-runtime-wry` 的定制源码，克隆仓库后即可直接构建。
 
 ## 环境要求与快速启动（桌面 Tauri）
 
@@ -32,12 +33,28 @@
 - **Rust**：1.99 及以上（workspace 各 crate 的 `rust-version = "1.99"`）
 - **操作系统依赖**：macOS 需安装 Xcode Command Line Tools；Windows 需安装 Visual Studio Build Tools 与 Windows SDK（或 MinGW 工具链）。
 
-在 `openless-all/app` 目录启动桌面端开发模式：
+从仓库根目录安装共用的前端依赖：
 
 ```bash
-cd openless-all/app
-npm ci
-npm run tauri dev
+npm --prefix openless-all/app ci
+```
+
+在对应的平台目录启动桌面宿主。调试运行前，先构建独立的 `native-capsule` 辅助程序。
+
+**macOS**（从仓库根目录执行）：
+
+```bash
+cd openless-all/macos
+TAURI_ENV_DEBUG=true bash scripts/bundle-native-capsule.sh
+../app/node_modules/.bin/tauri dev
+```
+
+**Windows**（在 PowerShell 中从仓库根目录执行）：
+
+```powershell
+cd openless-all/windows
+cargo build --locked --manifest-path native-capsule/Cargo.toml
+..\app\node_modules\.bin\tauri.cmd dev
 ```
 
 客户端拉起后，建议先在空白输入框中试录一句话，确认录音转写与光标插入链路正常后再着手代码改动。

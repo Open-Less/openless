@@ -1027,10 +1027,14 @@ mod tests {
         let mut queue = SettingsSave::new(&initial);
         queue.capture(&draft);
         let (_, edits) = queue.begin().unwrap();
+        assert!(edits.contains_key("/selectionPolishOutputMode"));
         let mut external = initial.clone();
         external.microphone_device_name = "external microphone".into();
         let merged = openless_linux_egui::patch_preferences(&external, &edits).unwrap();
         draft.microphone_device_name = external.microphone_device_name;
+        // The retired PreviewConfirm value deserializes as DirectReplace.
+        draft.selection_polish_output_mode =
+            openless_core::shared_types::SelectionPolishOutputMode::DirectReplace;
         assert_eq!(
             serde_json::to_value(merged).unwrap(),
             serde_json::to_value(draft).unwrap()

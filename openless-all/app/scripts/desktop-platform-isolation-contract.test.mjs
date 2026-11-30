@@ -62,7 +62,20 @@ for (const platform of ['macos', 'windows']) {
         platform === 'macos'
           ? /\b(?:windows(?:_sys|_core)?|android|mobile_stubs)\s*::/
           : /\b(?:objc2(?:_app_kit|_foundation)?|android|mobile_stubs)\s*::|\b(?:std|os)::(?:macos|unix)\s*::/;
-      assert.doesNotMatch(source.replace(/^\s*\/\/.*$/gm, ''), other, file);
+      const code = source.replace(/^\s*\/\/.*$/gm, '');
+      assert.doesNotMatch(code, other, file);
+      if (crate === 'src-tauri') {
+        assert.doesNotMatch(
+          code,
+          /\b(?:android_types|Android(?:Overlay|Accessibility|Shizuku|InsertStrategy)\w*)\b/,
+          file,
+        );
+        assert.doesNotMatch(
+          code,
+          /\b(?:\w+_)?android_\w+\b|\bopen_shizuku_app\b/,
+          `${file}: desktop source must not declare or register Android IPC`,
+        );
+      }
     }
   }
 }

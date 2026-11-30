@@ -35,4 +35,8 @@ for (const platform of ['macos', 'windows']) {
     .find((entry) => entry.startsWith(`name = "${name}"\n`));
   assert.equal(locked?.match(/^version = "([^"]+)"$/m)?.[1], version, `${platform} lock version`);
 }
+for (const flavor of ['dev', 'trial']) {
+  const overlay = JSON.parse(await read(`../macos/src-tauri/tauri.${flavor}.conf.json`));
+  assert.equal(overlay.version, version, `macOS ${flavor} Tauri version`);
+}
 console.log('desktop-version-contract.test.mjs passed: ' + version);

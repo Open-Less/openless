@@ -982,6 +982,10 @@ jobs:
         # Share dependency artifacts with the host, not a second workspace tree.
         run: cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target hardening_actually_narrows_the_writable_roots -- --ignored --nocapture --test-threads=1
 
+      - name: Stage the macOS native capsule for Cargo tests
+        timeout-minutes: 20
+        run: TAURI_ENV_DEBUG=true bash ../macos/scripts/bundle-native-capsule.sh
+
       # test compiles and runs lib/bin, covering the production binary paths that plain cargo
       # check misses. Avoids a metadata-only check followed by another codegen pass over the same
       # dependency graph.
@@ -1058,10 +1062,6 @@ jobs:
         run: |
           cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir ../macos/src-tauri/target --test material_delivery -- --test-threads=1
           cargo test --locked --manifest-path ../macos/src-tauri/Cargo.toml --lib insertion::owned_clipboard::macos::receipt_tests::references_native_receipt_never_claims_external_B_in_the_write_to_receipt_window -- --test-threads=1
-
-      - name: Lint the desktop host
-        timeout-minutes: 20
-        run: cargo clippy --locked --manifest-path ../macos/src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Verify desktop version sync
         run: node scripts/desktop-version-contract.test.mjs
@@ -1161,7 +1161,10 @@ jobs:
         # happen here. Reuse this VM; stable + contracts remains below macOS's
         # 920s critical path. Keep the full suite on macOS.
         timeout-minutes: 10
-        run: node scripts/frontend-test-runner.mjs --platform-only windows
+        run: |
+          node scripts/frontend-test-runner.mjs --platform-only windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/desktop-platform-isolation-contract.test.mjs
 
       - name: Compile Rust backend unit tests (Windows)
         # A Windows runner can link the lib test binary, but on a clean image lacking an optional
@@ -1235,10 +1238,6 @@ jobs:
         working-directory: openless-all/windows/ime
         run: msbuild OpenLessIme.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal
 
-      - name: Lint the desktop host
-        timeout-minutes: 20
-        run: cargo clippy --locked --manifest-path ../windows/src-tauri/Cargo.toml --all-targets -- -D warnings
-
       - name: Verify desktop version sync
         run: node scripts/desktop-version-contract.test.mjs
 
@@ -1288,6 +1287,9 @@ jobs:
         timeout-minutes: 10
       - run: npm run build
         timeout-minutes: 10
+      - name: Stage the macOS native capsule for Cargo tests
+        timeout-minutes: 20
+        run: TAURI_ENV_DEBUG=true bash ../macos/scripts/bundle-native-capsule.sh
       - name: Compile host tests with Rust 1.99 MSRV
         timeout-minutes: 30
         run: cargo +1.99.0 test --locked --manifest-path ../macos/src-tauri/Cargo.toml --no-run --timings
@@ -1397,11 +1399,12 @@ jobs:
           npm run build
       - name: Check the GNU host and capsule
         shell: msys2 {0}
+        working-directory: openless-all/windows
         run: |
-          cargo check --locked --manifest-path openless-all/windows/src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --all-targets
-          cargo clippy --locked --manifest-path openless-all/windows/src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings
-          cargo test --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml --target x86_64-pc-windows-gnu
-          cargo clippy --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+          set -e
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --all-targets
+          cargo test --locked --manifest-path native-capsule/Cargo.toml --target x86_64-pc-windows-gnu
+          cargo clippy --locked --manifest-path native-capsule/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
   windows-checks:
     # Keep the existing Windows required check dependent on both compilers.

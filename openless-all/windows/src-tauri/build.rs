@@ -30,6 +30,6 @@ int openless_common_controls_v6_manifest_dependency_anchor = 0;
         .file(&source_path)
         .compile("openless_common_controls_v6_manifest_dependency");
     println!(
-        "cargo:rustc-link-arg=/INCLUDE:openless_common_controls_v6_manifest_dependency_anchor"
+        "cargo:rustc-link-arg-bin=openless=/INCLUDE:openless_common_controls_v6_manifest_dependency_anchor"
     );
 }

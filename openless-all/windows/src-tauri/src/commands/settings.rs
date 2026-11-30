@@ -1,18 +1,6 @@
 use super::*;
 
 #[tauri::command]
-pub fn get_android_audio_effects_status() -> serde_json::Value {
-    {
-        serde_json::json!({"aecAvailable": false, "noiseSuppressionAvailable": false, "agcAvailable": false, "runtime": null})
-    }
-}
-
-#[tauri::command]
-pub fn set_android_audio_monitoring(enabled: bool) {
-    let _ = enabled;
-}
-
-#[tauri::command]
 pub fn get_settings(core: CoreState<'_>) -> UserPreferences {
     let mut prefs = core.get_preferences();
     prefs.update_channel = effective_update_channel(None, &prefs, env!("CARGO_PKG_VERSION"));
@@ -335,7 +323,6 @@ async fn set_settings_typed(
         .list_style_packs(&prefs.active_style_pack_id)
         .map_err(|e| e.to_string())?;
     sync_style_pack_preferences(&mut prefs, &packs);
-    prefs.android_overlay_trigger = prefs.android_overlay_trigger.normalized();
     validate_voice_activation_preferences(&prefs)?;
     invalidate_llm_tests_if_thinking_changed(&coord, &remote_prev, &prefs).await?;
     // Persist changed fields and notify every WebView through the shared settings path.
@@ -831,18 +818,6 @@ pub async fn app_update_github_fallback<R: tauri::Runtime>(
         raw_json: update.raw_json.clone(),
         rid: webview.resources_table().add(update),
     })
-}
-
-/// The Beta manifest endpoint, with `{{target}}` / `{{arch}}` left in place for
-/// `tauri-plugin-updater` to substitute at check time.
-///
-/// Beta is a URL *path* on the CDN (`/updates/beta/`), so there is no tag discovery step and
-/// no dependency on `releases.atom` or the GitHub Release assets.
-fn beta_manifest_endpoint() -> Result<url::Url, String> {
-    let template = crate::update_source::endpoint_template(UpdateChannel::Beta);
-    // `url` percent-encodes the `{{target}}` / `{{arch}}` braces; the plugin substitutes both
-    // the literal and the `%7B%7B…%7D%7D` form, so either spelling works at check time.
-    url::Url::parse(&template).map_err(|e| format!("parse beta manifest url: {e}"))
 }
 
 /// Replace the single dictation binding under the existing settings transaction.

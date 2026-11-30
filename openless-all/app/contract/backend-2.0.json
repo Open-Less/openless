@@ -139,7 +139,10 @@
           "level": 0.0,
           "message": null,
           "translationActive": false,
-          "recordingReady": false
+          "recordingReady": false,
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null
         },
         "vocabularyRevision": 0,
         "historyRevision": 0,
@@ -220,7 +223,10 @@
             "level": 0.0,
             "message": null,
             "translationActive": false,
-            "recordingReady": false
+            "recordingReady": false,
+            "skipAutoStyle": false,
+            "stylePackId": null,
+            "stylePackName": null
           }
         }
       },
@@ -592,7 +598,10 @@
           "level": 0.0,
           "message": null,
           "translationActive": false,
-          "recordingReady": false
+          "recordingReady": false,
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null
         },
         "vocabularyRevision": 0,
         "historyRevision": 0,

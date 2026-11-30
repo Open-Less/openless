@@ -80,6 +80,9 @@ jobs:
           npm run build 2>&1 | tee "$VALIDATION_SCRATCH/reports/frontend.log"
           node scripts/dictation-references-contract.test.mjs
           node scripts/ci-consolidation.test.mjs
+      - name: Stage the macOS native capsule for Cargo tests
+        if: runner.os == 'macOS'
+        run: TAURI_ENV_DEBUG=true bash ../macos/scripts/bundle-native-capsule.sh
       - name: Run production host collector regressions
         run: |
           set -euo pipefail

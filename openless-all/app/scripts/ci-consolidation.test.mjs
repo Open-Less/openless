@@ -394,7 +394,14 @@ const windowsContracts = stable.steps.find(
   (s) => s.name === 'Run the platform-sensitive contracts',
 );
 assert.equal(windowsContracts.if, undefined);
-assert.equal(windowsContracts.run, 'node scripts/frontend-test-runner.mjs --platform-only windows');
+assert.match(
+  windowsContracts.run,
+  /^node scripts\/frontend-test-runner\.mjs --platform-only windows$/m,
+);
+assert.match(
+  windowsContracts.run,
+  /^node scripts\/desktop-platform-isolation-contract\.test\.mjs$/m,
+);
 const frontend = stable.steps.find((s) => s.name === 'Build the frontend for the Tauri context');
 assert.equal(frontend.if, undefined);
 assert.ok(stable.steps.indexOf(frontend) < stable.steps.indexOf(windowsContracts));

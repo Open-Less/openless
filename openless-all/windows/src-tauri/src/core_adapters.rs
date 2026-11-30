@@ -3954,7 +3954,6 @@ struct FrozenNativeInsertionParams {
     windows_sendinput_newline_mode: openless_core::shared_types::WindowsSendInputNewlineMode,
     windows_composition_input: bool,
     allow_non_tsf_fallback: bool,
-    android_insert_strategy: openless_core::shared_types::AndroidInsertStrategy,
     restore_clipboard_after_paste: bool,
     paste_shortcut: openless_core::shared_types::PasteShortcut,
 }
@@ -3977,7 +3976,6 @@ impl FrozenNativeInsertionParams {
             windows_sendinput_newline_mode: preferences.windows_sendinput_newline_mode,
             windows_composition_input: preferences.windows_composition_input,
             allow_non_tsf_fallback: preferences.allow_non_tsf_insertion_fallback,
-            android_insert_strategy: preferences.android_insert_strategy,
             restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
             paste_shortcut: preferences.paste_shortcut,
         }
@@ -3990,7 +3988,6 @@ impl FrozenNativeInsertionParams {
             windows_sendinput_newline_mode: context.insertion.windows_sendinput_newline_mode,
             windows_composition_input: context.insertion.composition_input,
             allow_non_tsf_fallback: context.insertion.allow_non_tsf_fallback,
-            android_insert_strategy: context.insertion.android_insert_strategy,
             restore_clipboard_after_paste: context.insertion.restore_clipboard_after_paste,
             paste_shortcut: context.insertion.paste_shortcut,
         }
@@ -4154,7 +4151,7 @@ impl TauriTextInserter {
 mod frozen_native_insertion_tests {
     use super::*;
     use openless_core::shared_types::{
-        AndroidInsertStrategy, MacosNewlineMode, PasteShortcut, WindowsInsertionMode,
+        MacosNewlineMode, PasteShortcut, WindowsInsertionMode,
         WindowsSendInputNewlineMode,
     };
 
@@ -4239,7 +4236,6 @@ mod frozen_native_insertion_tests {
             windows_sendinput_newline_mode: WindowsSendInputNewlineMode::ShiftEnter,
             windows_composition_input: true,
             allow_non_tsf_insertion_fallback: false,
-            android_insert_strategy: AndroidInsertStrategy::Ime,
             restore_clipboard_after_paste: false,
             paste_shortcut: PasteShortcut::ShiftInsert,
             ..Default::default()
@@ -4255,7 +4251,6 @@ mod frozen_native_insertion_tests {
         later.insertion.windows_sendinput_newline_mode = WindowsSendInputNewlineMode::CrLf;
         later.insertion.composition_input = false;
         later.insertion.allow_non_tsf_fallback = true;
-        later.insertion.android_insert_strategy = AndroidInsertStrategy::Accessibility;
         later.insertion.restore_clipboard_after_paste = true;
         later.insertion.paste_shortcut = PasteShortcut::CtrlV;
         let deferred = inserter.native_params(&later);
