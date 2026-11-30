@@ -833,6 +833,7 @@ export const de: typeof zhCN = {
     defaultSaveDirectory: 'Bei jedem Export wählen',
     saveDirectoryFailed: 'Speicherort konnte nicht aktualisiert werden: {{err}}',
     retranscribe: 'Erneut transkribieren',
+    retranscribeTab: 'Transkript',
     retranscribing: 'Wird transkribiert…',
     retranscribeFailed: 'Erneute Transkription fehlgeschlagen: {{err}}',
     retranscribeErrors: {
@@ -881,6 +882,7 @@ export const de: typeof zhCN = {
     backToList: 'Zurück zur Liste',
     repolish: {
       title: 'Erneut überarbeiten',
+      pendingTab: 'Ausstehend',
       hint: 'Überarbeitet das obige Transkript erneut. Die Ergebnisse werden nur für diesen Aufruf angezeigt und nicht im Eintrag gespeichert. Wurde das ursprüngliche Stilpaket gelöscht oder stammt der Eintrag aus der Zeit vor Stilpaketen, wird der aktuelle Stil verwendet.',
       retry: 'Mit demselben Stil wiederholen',
       retrying: 'Wird erneut versucht…',

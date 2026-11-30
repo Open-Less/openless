@@ -807,6 +807,7 @@ export const ja: typeof zhCN = {
     defaultSaveDirectory: 'エクスポート時に毎回選択',
     saveDirectoryFailed: '保存場所の更新に失敗：{{err}}',
     retranscribe: '再認識',
+    retranscribeTab: '再認識',
     retranscribing: '認識中…',
     retranscribeFailed: '再認識に失敗：{{err}}',
     retranscribeErrors: {
@@ -854,6 +855,7 @@ export const ja: typeof zhCN = {
     backToList: '一覧に戻る',
     repolish: {
       title: '再整文',
+      pendingTab: '未確定',
       hint: '上の原文でもう一度整文を実行します。結果は今回の表示のみで、この記録には書き戻しません。元のスタイルパックが削除されているか、古い記録の場合は、再試行では現在のスタイルを使用します。',
       retry: '同じスタイルで再試行',
       retrying: '再試行中…',

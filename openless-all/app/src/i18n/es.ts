@@ -829,6 +829,7 @@ export const es: typeof zhCN = {
     defaultSaveDirectory: 'Elegir cada vez que exportes',
     saveDirectoryFailed: 'No se pudo actualizar la ubicación: {{err}}',
     retranscribe: 'Volver a transcribir',
+    retranscribeTab: 'Transcripción',
     retranscribing: 'Transcribiendo…',
     retranscribeFailed: 'No se pudo volver a transcribir: {{err}}',
     retranscribeErrors: {
@@ -877,6 +878,7 @@ export const es: typeof zhCN = {
     backToList: 'Volver a la lista',
     repolish: {
       title: 'Volver a mejorar el texto',
+      pendingTab: 'Pendiente',
       hint: 'Vuelve a mejorar la transcripción de arriba. Los resultados solo se muestran durante esta visita y no modifican el registro. Si se eliminó el paquete original o el registro es anterior a los paquetes de estilos, se usará el estilo actual.',
       retry: 'Reintentar con el mismo estilo',
       retrying: 'Reintentando…',

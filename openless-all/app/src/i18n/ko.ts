@@ -800,6 +800,7 @@ export const ko: typeof zhCN = {
     defaultSaveDirectory: '내보낼 때마다 선택',
     saveDirectoryFailed: '저장 위치 업데이트 실패: {{err}}',
     retranscribe: '다시 인식',
+    retranscribeTab: '전사',
     retranscribing: '인식 중…',
     retranscribeFailed: '다시 인식 실패: {{err}}',
     retranscribeErrors: {
@@ -847,6 +848,7 @@ export const ko: typeof zhCN = {
     backToList: '목록으로',
     repolish: {
       title: '다시 다듬기',
+      pendingTab: '미확정',
       hint: '위 원문으로 다듬기를 다시 실행합니다. 결과는 이번 조회에만 표시되며 기록에 반영되지 않습니다. 원래 스타일 팩이 삭제되었거나 오래된 기록인 경우, 다시 시도 시 현재 스타일을 사용합니다.',
       retry: '같은 스타일로 재시도',
       retrying: '재시도 중…',

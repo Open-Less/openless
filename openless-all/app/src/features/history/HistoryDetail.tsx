@@ -12,13 +12,17 @@ import { isDesktop } from '../../lib/platform';
 import { useHotkeySettings } from '../../data/preferences';
 import { Button as Btn } from '../../ui/controls/Button';
 import { BackButton } from '../../ui/controls/BackButton';
-import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
 import { AudioRecordingPlayer } from './AudioRecordingPlayer';
 import { HistoryActionMenu } from './HistoryActionMenu';
 import { HistoryCopiedMaterials } from './HistoryCopiedMaterials';
-import { RepolishPanel, HistoryResultCard } from './RepolishPanel';
+import {
+  HistoryViewTabs,
+  type HistoryContentView,
+  type HistoryViewTabOption,
+} from './HistoryViewTabs';
+import { RepolishPanel, type ActiveRepolishSummary } from './RepolishPanel';
 import { formatHistoryTextWithReferences } from './copiedMaterials';
 import { formatDuration, formatStepDuration, TRUNCATED_PILL_STYLE } from './presentation';
 import { hasSelectionOriginal } from './selectionOriginals';
@@ -62,13 +66,15 @@ export function HistoryDetail({
     isDesktop() && !quickNotesOnly && item.source === 'voice' &&
     item.errorCode == null && !item.translationActive && item.polishSource !== 'translation' &&
     Boolean(item.finalText.trim()) && (vocabulary || expression);
-  const [contentView, setContentView] = useState<'polished' | 'raw'>(
+  const [contentView, setContentView] = useState<HistoryContentView>(
     !item.finalText && ['selection_polish', 'selection_voice_edit'].includes(item.source ?? '')
       ? 'raw'
       : 'polished',
   );
   const contentScroll = useRef<HTMLDivElement>(null);
   const [repolishOpen, setRepolishOpen] = useState(false);
+  const [repolishSummary, setRepolishSummary] = useState<ActiveRepolishSummary | null>(null);
+  const [retranscribeOpen, setRetranscribeOpen] = useState(false);
   const [playbackRequest, setPlaybackRequest] = useState(0);
   const [audioLoading, setAudioLoading] = useState(false);
   const {
@@ -77,8 +83,8 @@ export function HistoryDetail({
     actionError,
     retranscribing,
     retranscriptionResult,
-    justCopied,
-    justCopiedRaw,
+    clearRetranscription,
+    copiedView,
     onCopy,
     onExportAudio,
     onShareAudio,
@@ -89,16 +95,68 @@ export function HistoryDetail({
   } = useHistoryEntryActions(item, quickNotesOnly, confirm, notify);
 
   const hasRaw = Boolean(item.rawTranscript);
-  const activeView = hasRaw ? contentView : 'polished';
-  const showingRaw = activeView === 'raw';
-  const copyingSelectionOriginal = showingRaw && hasSelectionOriginal(item);
-  const copyLabel = copyingSelectionOriginal ? t('history.copyOriginal') : t('common.copy');
-  const activeCopied = showingRaw ? justCopiedRaw : justCopied;
+  const canShowRepolish =
+    repolishOpen &&
+    Boolean(item.rawTranscript.trim() || quickNotesOnly) &&
+    item.errorCode !== 'qaSession';
+  const retranscribeText =
+    retranscriptionResult?.sessionId === item.id ? retranscriptionResult.text : '';
+  const canShowRetranscribe =
+    retranscribeOpen || retranscribing || retranscriptionResult?.sessionId === item.id;
   const hasAsr = Boolean(item.asrProvider || item.asrMs != null);
   const hasPolish = Boolean(item.llmProvider || item.llmModel || item.polishMs != null);
   const polishSummaryLabel = ['selection_polish', 'selection_voice_edit', 'voice_edit'].includes(item.source ?? '')
     ? styleLabel(item)
     : `${t('history.stepPolish')} · ${styleLabel(item)}`;
+
+  const viewTabs: HistoryViewTabOption[] = [];
+  if (canShowRepolish) {
+    viewTabs.push({
+      value: 'repolish',
+      label: repolishSummary?.tabLabel || t('history.repolish.pendingTab', '待确定'),
+      title: repolishSummary?.title || t('history.repolish.title'),
+    });
+  }
+  viewTabs.push({
+    value: 'polished',
+    label: polishSummaryLabel,
+    title: polishSummaryLabel,
+  });
+  if (hasRaw) {
+    viewTabs.push({
+      value: 'raw',
+      label: t('history.rawLabel', '原文'),
+    });
+  }
+  if (canShowRetranscribe) {
+    viewTabs.push({
+      value: 'retranscribe',
+      label: t('history.retranscribeTab', '转录'),
+      title: t('history.retranscribe'),
+    });
+  }
+
+  const activeView: HistoryContentView = viewTabs.some((tab) => tab.value === contentView)
+    ? contentView
+    : 'polished';
+  const showingRaw = activeView === 'raw';
+  const copyingSelectionOriginal = showingRaw && hasSelectionOriginal(item);
+  const copyLabel = copyingSelectionOriginal ? t('history.copyOriginal') : t('common.copy');
+  const activeCopied = copiedView === activeView;
+  const activeCustomCopyText =
+    activeView === 'repolish'
+      ? (repolishSummary?.text ?? '')
+      : activeView === 'retranscribe'
+        ? retranscribeText
+        : undefined;
+  const canCopyActive =
+    activeView === 'repolish'
+      ? Boolean(repolishSummary?.text.trim())
+      : activeView === 'retranscribe'
+        ? Boolean(retranscribeText.trim())
+        : activeView === 'raw'
+          ? Boolean(item.rawTranscript.trim())
+          : Boolean((item.finalText || item.rawTranscript).trim());
 
   useLayoutEffect(() => {
     if (contentScroll.current) contentScroll.current.scrollTop = 0;
@@ -151,9 +209,16 @@ export function HistoryDetail({
           onPlay={() => setPlaybackRequest((request) => request + 1)}
           onExport={() => void onExportAudio()}
           onShare={() => void onShareAudio()}
-          onRetranscribe={() => void onRetranscribe()}
+          onRetranscribe={() => {
+            setRetranscribeOpen(true);
+            setContentView('retranscribe');
+            void onRetranscribe();
+          }}
           onDelete={onDelete}
-          onRepolish={() => setRepolishOpen(true)}
+          onRepolish={() => {
+            setRepolishOpen(true);
+            setContentView('repolish');
+          }}
           onLearn={canLearn ? () => void openHistoryLearning() : undefined}
           onChooseSaveDirectory={() => void onChooseExportDirectory()}
           onResetSaveDirectory={() => void onResetExportDirectory()}
@@ -180,16 +245,6 @@ export function HistoryDetail({
           />
         </div>
       )}
-      {retranscriptionResult?.sessionId === item.id && (
-        <div
-          className="ol-history-retranscription ol-thinscroll"
-          role="region"
-          aria-label={t('history.retranscribe')}
-          tabIndex={0}
-        >
-          <HistoryResultCard title={t('history.retranscribe')} text={retranscriptionResult.text} />
-        </div>
-      )}
       {(hasAsr || hasPolish) && (
         <div
           className="ol-history-pipeline-row"
@@ -213,17 +268,12 @@ export function HistoryDetail({
       )}
       <div className="ol-history-content-frame">
         <div className="ol-history-content-header">
-          {hasRaw ? (
-            <Segmented
-              className="ol-history-view-segmented"
+          {viewTabs.length > 1 ? (
+            <HistoryViewTabs
               label={t('history.showRaw', '查看原文')}
               value={activeView}
               onChange={setContentView}
-              compact
-              options={[
-                { value: 'polished', label: polishSummaryLabel, title: polishSummaryLabel },
-                { value: 'raw', label: t('history.rawLabel', '原文') },
-              ]}
+              options={viewTabs}
             />
           ) : (
             <span style={{ display: 'flex', minWidth: 0 }}>
@@ -233,12 +283,43 @@ export function HistoryDetail({
             </span>
           )}
         </div>
-        <div ref={contentScroll} className="ol-history-content-scroll ol-thinscroll" tabIndex={0}>
-          {showingRaw ? (
+        <div
+          ref={contentScroll}
+          className="ol-history-content-scroll ol-thinscroll"
+          role={activeView === 'retranscribe' ? 'region' : undefined}
+          aria-label={activeView === 'retranscribe' ? t('history.retranscribe') : undefined}
+          tabIndex={0}
+        >
+          {/* Keep RepolishPanel mounted while open so switching horizontally to compare
+              with Polished/Raw preserves its selected style and result. The `repolish-` key
+              prefix distinguishes it from AudioRecordingPlayer's `audio-` key above. */}
+          {canShowRepolish && (
+            <div
+              className="ol-history-content-pane ol-history-content-pane--fill"
+              hidden={activeView !== 'repolish'}
+            >
+              <RepolishPanel
+                session={item}
+                mobile={mobile}
+                allPacks={allPacks}
+                packsError={packsError}
+                onClose={() => {
+                  setRepolishOpen(false);
+                  setRepolishSummary(null);
+                  setContentView('polished');
+                }}
+                persistOnApply={quickNotesOnly}
+                onActiveResultChange={setRepolishSummary}
+                key={`repolish-${item.id}`}
+              />
+            </div>
+          )}
+          {activeView === 'raw' && (
             <div className="ol-history-content-pane ol-history-content-pane--raw">
               <p className="ol-history-raw-text">{item.rawTranscript || t('history.rawEmpty')}</p>
             </div>
-          ) : (
+          )}
+          {activeView === 'polished' && (
             <div className="ol-history-content-pane">
               <AssistantMarkdown
                 markdown={
@@ -254,16 +335,69 @@ export function HistoryDetail({
               />
             </div>
           )}
-          {item.references && item.references.length > 0 && (
-            <HistoryCopiedMaterials
-              sessionId={item.id}
-              references={item.references}
-              locale={locale}
-              confirm={confirm}
-              notify={notify}
-              openDialog={openDialog}
-            />
+          {activeView === 'retranscribe' && (
+            <div className="ol-history-content-pane ol-history-content-pane--fill">
+              {retranscribing ? (
+                <div className="ol-history-tab-center">
+                  <span className="ol-history-retranscribe-status">
+                    {t('history.retranscribing')}
+                  </span>
+                </div>
+              ) : retranscribeText ? (
+                <div className="ol-history-retranscribe-pane">
+                  <div className="ol-history-retranscribe-toolbar">
+                    <Btn
+                      icon="refresh"
+                      variant="ghost"
+                      size="sm"
+                      disabled={audioMissing || !canRetranscribeHistoryEntry(item)}
+                      onClick={() => void onRetranscribe()}
+                    >
+                      {t('history.retranscribe')}
+                    </Btn>
+                    <Btn
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setRetranscribeOpen(false);
+                        clearRetranscription();
+                        setContentView(hasRaw ? 'raw' : 'polished');
+                      }}
+                    >
+                      {t('common.close')}
+                    </Btn>
+                  </div>
+                  <AssistantMarkdown
+                    markdown={retranscribeText.trim() || t('history.repolish.empty')}
+                  />
+                </div>
+              ) : (
+                <div className="ol-history-tab-center">
+                  <Btn
+                    icon="refresh"
+                    variant="primary"
+                    size="md"
+                    disabled={audioMissing || !canRetranscribeHistoryEntry(item)}
+                    onClick={() => void onRetranscribe()}
+                  >
+                    {t('history.retranscribe')}
+                  </Btn>
+                </div>
+              )}
+            </div>
           )}
+          {(activeView === 'polished' || activeView === 'raw') &&
+            item.references &&
+            item.references.length > 0 && (
+              <HistoryCopiedMaterials
+                sessionId={item.id}
+                references={item.references}
+                locale={locale}
+                confirm={confirm}
+                notify={notify}
+                openDialog={openDialog}
+              />
+            )}
         </div>
         <div className="ol-history-content-footer">
           <Btn
@@ -275,34 +409,13 @@ export function HistoryDetail({
             icon={activeCopied ? 'check' : 'copy'}
             variant="ghost"
             size="sm"
-            onClick={() => void onCopy(showingRaw)}
+            disabled={!canCopyActive}
+            onClick={() => void onCopy(activeView, activeCustomCopyText)}
           >
             {activeCopied ? t('common.copied') : copyLabel}
           </Btn>
         </div>
       </div>
-      {/* Repolish: run the LLM again on this entry's raw text. No raw text means
-          nothing to repolish (failed transcription entries) — the whole block is not
-          rendered; QA entries' raw text is the question, not text to polish, so they are
-          not rendered either. The key resets result and state when switching entries, so
-          the previous entry's result does not linger under the new one; the prefix
-          distinguishes it from the player's key above (duplicate same-level keys would
-          leave stale nodes). */}
-      {repolishOpen &&
-        (item.rawTranscript.trim() || quickNotesOnly) &&
-        item.errorCode !== 'qaSession' && (
-          <div className="ol-history-repolish-wrap ol-thinscroll">
-            <RepolishPanel
-              session={item}
-              mobile={mobile}
-              allPacks={allPacks}
-              packsError={packsError}
-              onClose={() => setRepolishOpen(false)}
-              persistOnApply={quickNotesOnly}
-              key={`repolish-${item.id}`}
-            />
-          </div>
-        )}
     </Card>
   );
 }

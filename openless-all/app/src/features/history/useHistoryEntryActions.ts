@@ -18,6 +18,7 @@ import {
 import { getRuntimeOS } from '../../runtime/environment';
 import { audioBytes, recordingFileName } from './audio';
 import { formatHistoryTextWithReferences } from './copiedMaterials';
+import type { HistoryContentView } from './HistoryViewTabs';
 import { errorMessage, historyTitle, isUserCancelled } from './presentation';
 
 export function useHistoryEntryActions(
@@ -36,9 +37,8 @@ export function useHistoryEntryActions(
     sessionId: string;
     text: string;
   } | null>(null);
-  const [justCopied, setJustCopied] = useState(false);
-  const [justCopiedRaw, setJustCopiedRaw] = useState(false);
-  const copyTimers = useRef(new Map<boolean, number>());
+  const [copiedView, setCopiedView] = useState<HistoryContentView | null>(null);
+  const copyTimers = useRef(new Map<HistoryContentView, number>());
   const active = useRef(false);
   const writing = useRef(false);
   const transcribing = useRef(false);
@@ -97,23 +97,25 @@ export function useHistoryEntryActions(
     }
   };
 
-  const onCopy = async (raw: boolean) => {
-    const showCopied = raw ? setJustCopiedRaw : setJustCopied;
+  const onCopy = async (view: HistoryContentView, customText?: string) => {
     try {
       const text =
-        raw || !item.finalText.trim()
-          ? item.rawTranscript
-          : formatHistoryTextWithReferences(item.finalText, item.references, locale, t);
+        view === 'repolish' || view === 'retranscribe'
+          ? (customText ?? '')
+          : view === 'raw' || !item.finalText.trim()
+            ? item.rawTranscript
+            : formatHistoryTextWithReferences(item.finalText, item.references, locale, t);
+      if (!text.trim()) return;
       await copyTextToClipboard(text);
       if (!active.current) return;
       setActionError(null);
-      showCopied(true);
-      window.clearTimeout(copyTimers.current.get(raw));
+      setCopiedView(view);
+      window.clearTimeout(copyTimers.current.get(view));
       copyTimers.current.set(
-        raw,
+        view,
         window.setTimeout(() => {
-          copyTimers.current.delete(raw);
-          showCopied(false);
+          copyTimers.current.delete(view);
+          setCopiedView((current) => (current === view ? null : current));
         }, 1500),
       );
     } catch (error) {
@@ -179,7 +181,7 @@ export function useHistoryEntryActions(
     setActionError(null);
     try {
       const result = await retranscribeRecording(item.id);
-      if (!result.updatedEntry) setRetranscriptionResult({ sessionId: item.id, text: result.text });
+      setRetranscriptionResult({ sessionId: item.id, text: result.text });
     } catch (error) {
       if (active.current) {
         const message = errorMessage(error);
@@ -198,14 +200,18 @@ export function useHistoryEntryActions(
     }
   };
 
+  const clearRetranscription = useCallback(() => {
+    setRetranscriptionResult(null);
+  }, []);
+
   return {
     actionError,
     audioMissing,
     handleAudioMissing,
     retranscribing,
     retranscriptionResult,
-    justCopied,
-    justCopiedRaw,
+    clearRetranscription,
+    copiedView,
     onCopy,
     onDelete,
     onExportAudio,

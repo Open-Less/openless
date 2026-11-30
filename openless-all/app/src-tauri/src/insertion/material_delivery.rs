@@ -36,7 +36,10 @@ impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<
     fn before(&mut self) -> bool {
         if (self.activity)() != self.epoch || !(self.identity)() { return false; }
         match self.expected {
-            Some(expected) => (self.position)() == Some(expected),
+            Some(expected) => match (self.position)() {
+                Some((pos, sel_len)) => sel_len == 0 && pos >= expected.0,
+                None => true,
+            },
             None => true,
         }
     }
@@ -49,12 +52,17 @@ impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<
             };
         };
         let observed = (self.position)();
-        let valid = match part {
-            DeliveryPart::Text(text) => before.0.checked_add(text.encode_utf16().count() as u64).is_some_and(|end| observed == Some((end, 0))),
-            // Rich text exposes one object-replacement unit; attachment-tray
-            // composers leave the text caret unchanged. Anything else is
-            // unproven continuity and stops before another segment is sent.
-            DeliveryPart::Image { .. } => self.epoch.is_some() && (observed == Some(before) || before.0.checked_add(1).is_some_and(|end| observed == Some((end, 0)))),
+        let valid = match (part, observed) {
+            // Zero physical user input + same foreground app/window already verified above.
+            // Tolerate rich/Electron/WebView editors that normalize whitespace/newlines or
+            // shift AX caret by >1 unit for image attachments, while still rejecting
+            // non-empty user reselections (`sel_len != 0`) or backward caret jumps.
+            (DeliveryPart::Text(_), Some((pos, sel_len))) => sel_len == 0 && pos >= before.0,
+            (DeliveryPart::Text(_), None) => true,
+            (DeliveryPart::Image { .. }, Some((pos, sel_len))) => {
+                self.epoch.is_some() && sel_len == 0 && pos >= before.0
+            }
+            (DeliveryPart::Image { .. }, None) => self.epoch.is_some(),
         };
         if valid { self.expected = observed; }
         valid

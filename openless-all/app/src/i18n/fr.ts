@@ -840,6 +840,7 @@ export const fr: typeof zhCN = {
     defaultSaveDirectory: 'Choisir à chaque export',
     saveDirectoryFailed: 'Impossible de modifier l’emplacement : {{err}}',
     retranscribe: 'Retranscrire',
+    retranscribeTab: 'Transcription',
     retranscribing: 'Transcription…',
     retranscribeFailed: 'Échec de la nouvelle transcription : {{err}}',
     retranscribeErrors: {
@@ -888,6 +889,7 @@ export const fr: typeof zhCN = {
     backToList: 'Retour à la liste',
     repolish: {
       title: 'Améliorer à nouveau',
+      pendingTab: 'En attente',
       hint: 'Améliore à nouveau la transcription ci-dessus. Les résultats ne sont visibles que pendant cette visite et ne modifient pas l’entrée. Si le pack d’origine a été supprimé ou si l’entrée est antérieure aux packs de styles, le style actuel sera utilisé.',
       retry: 'Réessayer avec le même style',
       retrying: 'Nouvel essai…',

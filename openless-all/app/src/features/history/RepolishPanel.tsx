@@ -22,6 +22,13 @@ interface RepolishResult {
   /** Key of the result card. Repeated applies of the same style overwrite the previous one
    *  instead of stacking cards forever. */
   key: string;
+  tabLabel: string;
+  title: string;
+  text: string;
+}
+
+export interface ActiveRepolishSummary {
+  tabLabel: string;
   title: string;
   text: string;
 }
@@ -52,6 +59,7 @@ export function RepolishPanel({
   packsError,
   onClose,
   persistOnApply,
+  onActiveResultChange,
 }: {
   session: DictationSession;
   mobile: boolean;
@@ -60,6 +68,7 @@ export function RepolishPanel({
   packsError: string | null;
   onClose: () => void;
   persistOnApply: boolean;
+  onActiveResultChange?: (result: ActiveRepolishSummary | null) => void;
 }) {
   const { t } = useTranslation();
   const MODE_LABEL = useModeLabel();
@@ -76,8 +85,22 @@ export function RepolishPanel({
 
   useEffect(() => {
     if (!packs) return;
-    setSelectedPackId((current) => current || defaultPackId(packs));
-  }, [packs]);
+    setSelectedPackId((current) => {
+      if (current && packs.some((p) => p.id === current)) return current;
+      const original = resolveRepolishRetryPackIdWithFallback(session, allPacks, packs);
+      if (original && packs.some((p) => p.id === original)) return original;
+      return defaultPackId(packs);
+    });
+  }, [packs, allPacks, session]);
+
+  useEffect(() => {
+    const latest = results[0];
+    onActiveResultChange?.(
+      latest
+        ? { tabLabel: latest.tabLabel, title: latest.title, text: latest.text }
+        : null,
+    );
+  }, [results, onActiveResultChange]);
 
   const run = async (kind: 'retry' | 'apply') => {
     // Retry prefers the original pack that produced this entry; if deleted / old history / not
@@ -96,10 +119,14 @@ export function RepolishPanel({
       // Use allPacks rather than packs to look up the name: retrying with a disabled original
       // pack still shows its real name in the title.
       const pack = packId ? allPacks?.find((p) => p.id === packId) : undefined;
+      const tabLabel = pack
+        ? packDisplayName(pack, MODE_LABEL)
+        : t('history.repolish.retryResultTitle');
       const result: RepolishResult = {
         key: packId ?? '__retry__',
+        tabLabel,
         title: pack
-          ? t('history.repolish.resultTitle', { name: packDisplayName(pack, MODE_LABEL) })
+          ? t('history.repolish.resultTitle', { name: tabLabel })
           : t('history.repolish.retryResultTitle'),
         text,
       };
@@ -139,114 +166,134 @@ export function RepolishPanel({
     }
   };
 
-  return (
-    <div style={{ marginTop: 18, paddingTop: 14, borderTop: '0.5px solid var(--ol-line-soft)' }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-          flexWrap: 'wrap',
-          marginBottom: 12,
-        }}
-      >
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            fontSize: 12,
-            fontWeight: 'var(--ol-font-weight-semibold)',
-            color: 'var(--ol-ink-2)',
-          }}
-        >
-          <Hint content={t('history.repolish.hint')}>{t('history.repolish.title')}</Hint>
-        </span>
-        <span style={{ display: 'inline-flex', gap: 6 }}>
-          {results.length > 0 && (
-            <Btn size="sm" variant="ghost" onClick={() => setResults([])}>
-              {t('history.repolish.clear')}
+  if (results.length === 0) {
+    return (
+      <div className="ol-history-tab-center">
+        {!canRun ? (
+          <EmptyState
+            size="row"
+            kind="first-use"
+            title={t('emptyStates.firstUse.repolishNoTranscriptTitle')}
+          />
+        ) : (
+          <div className="ol-history-repolish-launch">
+            {packsError ? (
+              <EmptyState
+                size="row"
+                kind="failed"
+                title={t('emptyStates.failed.genericTitle')}
+                details={packsError}
+              />
+            ) : packs && packs.length > 0 ? (
+              <SelectLite
+                value={selectedPackId}
+                onChange={setSelectedPackId}
+                ariaLabel={t('history.repolish.pickStyle')}
+                disabled={running !== null}
+                options={packs.map((pack) => ({
+                  value: pack.id,
+                  label: packDisplayName(pack, MODE_LABEL),
+                }))}
+                style={{ maxWidth: mobile ? 180 : 220, minWidth: 140, height: 34, fontSize: 13 }}
+              />
+            ) : null}
+            <Btn
+              icon="sparkle"
+              variant="primary"
+              size="md"
+              disabled={running !== null || !canRun}
+              onClick={() => void run(selectedPackId ? 'apply' : 'retry')}
+            >
+              {running !== null ? t('history.repolish.applying') : t('history.repolish.title')}
             </Btn>
+          </div>
+        )}
+        {error && (() => {
+          const friendly = toUserFacingError(error, 'generic');
+          return (
+            <div className="ol-history-tab-error">
+              <EmptyState
+                size="row"
+                kind="failed"
+                title={friendly.title}
+                details={friendly.details}
+              />
+            </div>
+          );
+        })()}
+      </div>
+    );
+  }
+
+  return (
+    <div className="ol-history-repolish-pane">
+      <div className="ol-history-repolish-toolbar">
+        <div className="ol-history-repolish-controls">
+          <Hint content={t('history.repolish.hint')}>
+            <Btn
+              icon="refresh"
+              variant="ghost"
+              size="sm"
+              disabled={running !== null || !canRun}
+              onClick={() => void run('retry')}
+            >
+              {running === 'retry' ? t('history.repolish.retrying') : t('history.repolish.retry')}
+            </Btn>
+          </Hint>
+          <span className="ol-history-repolish-divider" />
+          {packsError ? (
+            <EmptyState
+              size="row"
+              kind="failed"
+              title={t('emptyStates.failed.genericTitle')}
+              details={packsError}
+              style={{ flex: '1 1 200px' }}
+            />
+          ) : packs && packs.length === 0 ? (
+            <EmptyState
+              size="row"
+              kind="first-use"
+              title={t('emptyStates.firstUse.repolishNoPacksTitle')}
+              style={{ flex: '1 1 180px' }}
+            />
+          ) : (
+            <>
+              <SelectLite
+                value={selectedPackId}
+                onChange={setSelectedPackId}
+                ariaLabel={t('history.repolish.pickStyle')}
+                disabled={!packs || running !== null}
+                options={(packs ?? []).map((pack) => ({
+                  value: pack.id,
+                  label: packDisplayName(pack, MODE_LABEL),
+                }))}
+                style={{ maxWidth: mobile ? 150 : 200, minWidth: 0, height: 30, fontSize: 13 }}
+              />
+              <Btn
+                variant="ghost"
+                size="sm"
+                disabled={!selectedPackId || running !== null || !canRun}
+                onClick={() => void run('apply')}
+              >
+                {running === 'apply' ? t('history.repolish.applying') : t('history.repolish.apply')}
+              </Btn>
+            </>
           )}
+        </div>
+        <span className="ol-history-repolish-actions">
+          <Btn size="sm" variant="ghost" onClick={() => setResults([])}>
+            {t('history.repolish.clear')}
+          </Btn>
           <Btn size="sm" variant="ghost" onClick={onClose}>
             {t('common.close')}
           </Btn>
         </span>
       </div>
 
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          flexWrap: 'wrap',
-          marginBottom: results.length > 0 ? 14 : 0,
-        }}
-      >
-        {!canRun && (
-          <EmptyState
-            size="row"
-            kind="first-use"
-            title={t('emptyStates.firstUse.repolishNoTranscriptTitle')}
-            style={{ marginBottom: 6 }}
-          />
-        )}
-        <Btn
-          icon="refresh"
-          variant="ghost"
-          size="sm"
-          disabled={running !== null || !canRun}
-          onClick={() => void run('retry')}
-        >
-          {running === 'retry' ? t('history.repolish.retrying') : t('history.repolish.retry')}
-        </Btn>
-        <span style={{ width: 1, height: 18, background: 'var(--ol-line)' }} />
-        {packsError ? (
-          <EmptyState
-            size="row"
-            kind="failed"
-            title={t('emptyStates.failed.genericTitle')}
-            details={packsError}
-            style={{ flex: '1 1 220px' }}
-          />
-        ) : packs && packs.length === 0 ? (
-          <EmptyState
-            size="row"
-            kind="first-use"
-            title={t('emptyStates.firstUse.repolishNoPacksTitle')}
-            style={{ flex: '1 1 200px' }}
-          />
-        ) : (
-          <>
-            {/* Use the official SelectLite consistently; no more mixing in a native <select>. */}
-            <SelectLite
-              value={selectedPackId}
-              onChange={setSelectedPackId}
-              ariaLabel={t('history.repolish.pickStyle')}
-              disabled={!packs || running !== null}
-              options={(packs ?? []).map((pack) => ({
-                value: pack.id,
-                label: packDisplayName(pack, MODE_LABEL),
-              }))}
-              style={{ maxWidth: mobile ? 160 : 220, minWidth: 0, height: 30, fontSize: 13 }}
-            />
-            <Btn
-              variant="ghost"
-              size="sm"
-              disabled={!selectedPackId || running !== null || !canRun}
-              onClick={() => void run('apply')}
-            >
-              {running === 'apply' ? t('history.repolish.applying') : t('history.repolish.apply')}
-            </Btn>
-          </>
-        )}
-      </div>
-
       {error && (() => {
         const friendly = toUserFacingError(error, 'generic');
         return (
-          <div style={{ marginTop: 10 }}>
+          <div style={{ marginBottom: 10 }}>
             <EmptyState
               size="row"
               kind="failed"
@@ -257,20 +304,24 @@ export function RepolishPanel({
         );
       })()}
 
-      {results.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1fr 1fr', gap: 12 }}>
-          {results.map((result) => (
-            <HistoryResultCard
-              key={result.key}
-              title={result.title}
-              text={result.text}
-              applyLabel={persistOnApply ? t('quickNote.applyResult', 'Apply to note') : undefined}
-              applying={applyingKey === result.key}
-              onApply={persistOnApply ? () => void applyResult(result) : undefined}
-            />
-          ))}
-        </div>
-      )}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: mobile || results.length === 1 ? '1fr' : '1fr 1fr',
+          gap: 12,
+        }}
+      >
+        {results.map((result) => (
+          <HistoryResultCard
+            key={result.key}
+            title={result.title}
+            text={result.text}
+            applyLabel={persistOnApply ? t('quickNote.applyResult', 'Apply to note') : undefined}
+            applying={applyingKey === result.key}
+            onApply={persistOnApply ? () => void applyResult(result) : undefined}
+          />
+        ))}
+      </div>
     </div>
   );
 }

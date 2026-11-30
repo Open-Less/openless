@@ -820,6 +820,7 @@ export const en: typeof zhCN = {
     defaultSaveDirectory: 'Choose each time you export',
     saveDirectoryFailed: 'Failed to update save location: {{err}}',
     retranscribe: 'Retranscribe',
+    retranscribeTab: 'Transcript',
     retranscribing: 'Transcribing…',
     retranscribeFailed: 'Retranscribe failed: {{err}}',
     retranscribeErrors: {
@@ -867,6 +868,7 @@ export const en: typeof zhCN = {
     backToList: 'Back to list',
     repolish: {
       title: 'Re-polish',
+      pendingTab: 'Pending',
       hint: 'Run polish again on the transcript above. Results are shown for this visit only and are not written back to the record. When the original style pack was deleted or the record predates style packs, retry uses the current style.',
       retry: 'Retry with same style',
       retrying: 'Retrying…',

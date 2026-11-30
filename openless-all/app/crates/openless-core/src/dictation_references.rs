@@ -572,6 +572,52 @@ fn material_marker(reference: &Reference) -> String {
     format!("[OPENLESS_MATERIAL_{:016x}_{}]", hash.finish(), reference.sequence)
 }
 
+fn strip_leaked_materials_block(text: &str) -> String {
+    const OPEN: &str = "<openless_copied_materials>";
+    const CLOSE: &str = "</openless_copied_materials>";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + OPEN.len()..];
+        if let Some(close) = after_open.find(CLOSE) {
+            rest = &after_open[close + CLOSE.len()..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.replace(CLOSE, "")
+}
+
+fn strip_stray_material_markers(text: &str, allowed: &[String]) -> String {
+    const PREFIX: &str = "[OPENLESS_MATERIAL_";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(PREFIX) {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let close = tail.find(']').filter(|&end| {
+            end <= 80 && !tail[..end].contains(['\n', '\r'])
+        });
+        if let Some(end) = close {
+            let candidate = &tail[..=end];
+            if allowed.iter().any(|m| m == candidate) {
+                out.push_str(candidate);
+            }
+            rest = &tail[end + 1..];
+        } else {
+            let skip = tail
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '['))
+                .unwrap_or(tail.len());
+            rest = &tail[skip..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Replace in a single pass: copied text must never be interpreted as another marker.
 pub fn resolve_materials(text: &str, references: &[Reference]) -> Option<String> {
     let mut positions = Vec::new();
@@ -725,6 +771,80 @@ impl PreparedMaterials {
         if self.accepts(&text) { text }
         else { self.raw_fallback.clone() }
     }
+    /// Preserve valid LLM-polished output even when the model omits, duplicates,
+    /// or slightly corrupts one or more opaque `[OPENLESS_MATERIAL_...]` markers
+    /// (common on long multi-minute recordings with multiple attachments).
+    /// Returns `(final_text_with_markers, ok)`. Falls back to `raw_fallback` only
+    /// when the model returned empty output or erased all real speech.
+    pub fn reconcile_output(&self, text: String, duration_ms: u64) -> (String, bool) {
+        if self.references.is_empty() || self.accepts(&text) {
+            return (text, true);
+        }
+        // Strip leaked `<openless_copied_materials>...</openless_copied_materials>` trailer if present.
+        let mut cleaned = strip_leaked_materials_block(&text).trim().to_owned();
+        if cleaned.is_empty() {
+            return (self.raw_fallback.clone(), false);
+        }
+        let marker_refs = self.marker_references();
+        if marker_refs.is_empty() {
+            cleaned = strip_stray_material_markers(&cleaned, &[]);
+            if cleaned.trim().is_empty() {
+                return (self.raw_fallback.clone(), false);
+            }
+            return (cleaned, true);
+        }
+        let expected_markers: Vec<String> = marker_refs.iter().map(material_marker).collect();
+        // Remove unknown/corrupted `[OPENLESS_MATERIAL_...]` fragments while keeping exact expected ones.
+        cleaned = strip_stray_material_markers(&cleaned, &expected_markers);
+        // Deduplicate any marker emitted more than once (keep first occurrence) and collect missing ones.
+        let mut missing = Vec::new();
+        for (reference, marker) in marker_refs.iter().zip(expected_markers.iter()) {
+            let matches: Vec<usize> = cleaned.match_indices(marker).map(|(at, _)| at).collect();
+            if matches.is_empty() {
+                missing.push(reference.clone());
+            } else if matches.len() > 1 {
+                // Keep the first occurrence; strip subsequent duplicates right-to-left.
+                for &at in matches[1..].iter().rev() {
+                    cleaned.replace_range(at..at + marker.len(), "");
+                }
+            }
+        }
+        if self.speech_only(&cleaned).trim().is_empty() {
+            return (self.raw_fallback.clone(), false);
+        }
+        if !missing.is_empty() {
+            let raw_speech_chars = self.speech_only(&self.marked_text).chars().count().max(1);
+            let effective_duration = duration_ms.max(1000);
+            let missing_markers: Vec<Reference> = missing
+                .into_iter()
+                .map(|mut reference| {
+                    let marker = material_marker(&reference);
+                    // Scale raw ASR char offset proportionally onto sentence boundaries so
+                    // missing attachments stay near the intended sentence and never split
+                    // polished words or an already-preserved `[OPENLESS_MATERIAL_...]` marker.
+                    if let Some(raw_pos) = reference.transcript_chars {
+                        reference.elapsed_ms = ((raw_pos as u128 * effective_duration as u128)
+                            / raw_speech_chars as u128)
+                            .min(effective_duration as u128) as u64;
+                    }
+                    reference.transcript_chars = None;
+                    reference.kind = ReferenceKind::ClipboardText;
+                    reference.inline = Some(marker);
+                    reference
+                })
+                .collect();
+            cleaned = place(&cleaned, &missing_markers, effective_duration, CUES);
+        }
+        if resolve_materials(&cleaned, &marker_refs).is_some() {
+            log::info!(
+                "[references] reconciled material markers into polished output (refs={})",
+                marker_refs.len()
+            );
+            (cleaned, true)
+        } else {
+            (self.raw_fallback.clone(), false)
+        }
+    }
     pub fn display(&self, text: &str) -> String {
         if let Some(resolved) = resolve_materials(text, &self.references) { return resolved; }
         let marker_refs = self.marker_references();
@@ -775,6 +895,46 @@ impl PreparedMaterials {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn references_reconcile_output_preserves_polished_text_when_model_drops_or_duplicates_marker() {
+        let mut first = reference(1, 100);
+        first.kind = ReferenceKind::ClipboardImage;
+        first.path = PathBuf::from("/openless/copy/copy1.png");
+        first.transcript_chars = Some(4);
+        let mut second = first.clone();
+        second.sequence = 2;
+        second.elapsed_ms = 800;
+        second.path = PathBuf::from("/openless/copy/copy2.png");
+        second.transcript_chars = Some(16);
+        let prepared = PreparedMaterials::new(
+            "请看第一张图，然后继续看第二张图说明问题。",
+            vec![first.clone(), second.clone()],
+            1000,
+        );
+        // Model keeps first marker, drops second marker, duplicates first marker once,
+        // emits a corrupted marker, and leaks a `<openless_copied_materials>` trailer.
+        let m1 = material_marker(&first);
+        let m2 = material_marker(&second);
+        let model_out = format!(
+            "请查看 {m1} 的内容，然后再核对第二张图的问题。{m1} [OPENLESS_MATERIAL_deadbeef_99]\n<openless_copied_materials>[{{\"kind\":\"image\"}}]</openless_copied_materials>"
+        );
+        let (reconciled, ok) = prepared.reconcile_output(model_out, 1000);
+        assert!(ok);
+        assert!(reconciled.contains("请查看"));
+        assert!(reconciled.contains("核对第二张图的问题"));
+        assert!(!reconciled.contains("deadbeef"));
+        assert!(!reconciled.contains("<openless_copied_materials>"));
+        assert_eq!(reconciled.matches(&m1).count(), 1);
+        assert_eq!(reconciled.matches(&m2).count(), 1);
+        let resolved = prepared.display(&reconciled);
+        assert!(resolved.contains("copy1.png") && resolved.contains("copy2.png"));
+
+        // Completely empty or protocol-only output still falls back safely.
+        let (fallback, ok_empty) = prepared.reconcile_output(String::new(), 1000);
+        assert!(!ok_empty);
+        assert_eq!(fallback, prepared.raw_fallback_text());
+    }
+
     #[test]
     fn references_notices_expire_without_cross_session_or_repaint_resets() {
         let now = std::time::Instant::now();

@@ -203,6 +203,7 @@ export function useSelectionMotion(
   indicatorRef: RefObject<HTMLElement>,
   selection: string | null,
   underline = false,
+  layoutKey?: string,
 ) {
   const reduced = useReducedMotion();
   const previous = useRef<string | null>(null);
@@ -291,11 +292,13 @@ export function useSelectionMotion(
       });
     });
     observer.observe(group);
+    const activeButton = group.querySelector<HTMLElement>(':scope > button[aria-pressed="true"]');
+    if (activeButton) observer.observe(activeButton);
     return () => {
       interrupted.current = paintedIndicator();
       observer.disconnect();
       cancelAnimationFrame(resizeFrame);
       motion?.cancel();
     };
-  }, [groupRef, indicatorRef, selection, underline, reduced]);
+  }, [groupRef, indicatorRef, selection, underline, reduced, layoutKey]);
 }

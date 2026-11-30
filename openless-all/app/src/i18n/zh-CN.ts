@@ -779,6 +779,7 @@ export const zhCN = {
     defaultSaveDirectory: '每次导出时选择',
     saveDirectoryFailed: '保存位置更新失败：{{err}}',
     retranscribe: '重新转录',
+    retranscribeTab: '转录',
     retranscribing: '转录中…',
     retranscribeFailed: '重新转录失败：{{err}}',
     retranscribeErrors: {
@@ -825,6 +826,7 @@ export const zhCN = {
     backToList: '返回列表',
     repolish: {
       title: '重新润色',
+      pendingTab: '待确定',
       hint: '基于上面的原文再跑一次润色。结果只在本次查看时显示，不写回这条记录。原风格包已删除或旧记录时，重试将使用当前风格。',
       retry: '用原风格重试',
       retrying: '重试中…',

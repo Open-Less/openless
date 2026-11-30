@@ -1576,9 +1576,17 @@ impl PipelineDictationEngine {
             };
             let mut polish_output = polish_output;
             if polish_returned_ok {
-                if !materials.accepts(&polish_output.text) { polish_failed = true; }
-                polish_output.text = materials.validated_output(polish_output.text);
-                polish_output.source_text = polish_output.source_text.map(|text| materials.display(&materials.validated_output(text)));
+                let (reconciled, ok) =
+                    materials.reconcile_output(polish_output.text, transcript.duration_ms);
+                if !ok {
+                    polish_failed = true;
+                }
+                polish_output.text = reconciled;
+                polish_output.source_text = polish_output.source_text.map(|text| {
+                    let (reconciled_source, _) =
+                        materials.reconcile_output(text, transcript.duration_ms);
+                    materials.display(&reconciled_source)
+                });
             }
             if session.cancelled.load(Ordering::Acquire) {
                 remove_session(&sessions, session_id, &session);

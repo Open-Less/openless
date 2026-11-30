@@ -780,6 +780,7 @@ export const zhTW: typeof zhCN = {
     defaultSaveDirectory: '每次匯出時選擇',
     saveDirectoryFailed: '保存位置更新失敗：{{err}}',
     retranscribe: '重新轉錄',
+    retranscribeTab: '轉錄',
     retranscribing: '轉錄中…',
     retranscribeFailed: '重新轉錄失敗：{{err}}',
     retranscribeErrors: {
@@ -826,6 +827,7 @@ export const zhTW: typeof zhCN = {
     backToList: '返回列表',
     repolish: {
       title: '重新潤色',
+      pendingTab: '待確定',
       hint: '基於上面的原文再跑一次潤色。結果只在本次檢視時顯示，不寫回這條記錄。原風格包已刪除或舊記錄時，重試將使用當前風格。',
       retry: '用原風格重試',
       retrying: '重試中…',
