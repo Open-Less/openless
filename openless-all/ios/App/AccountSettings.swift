@@ -351,20 +351,20 @@ final class AccountSettings: ObservableObject {
     return data
   }
 
-  private func failure(_ message: String, id: UUID) {
+  private func failure(_ message: String, id: UUID, showToast: Bool = true) {
     if connectionID == id {
       error = message // Never reflect upstream text/codes/secrets.
-      if persistentCacheEnabled {
+      if showToast && persistentCacheEnabled {
         DialogAPI.shared.showTransientNotice(message, isError: true)
       }
     }
   }
 
-  private func syncFailure(from err: Error, id: UUID) {
+  private func syncFailure(from err: Error, id: UUID, showToast: Bool = true) {
     if case DeveloperError.rejected(let code) = err {
-      failure(AccountSyncErrorCatalog.message(for: code), id: id)
+      failure(AccountSyncErrorCatalog.message(for: code), id: id, showToast: showToast)
     } else {
-      failure(AccountSyncErrorCatalog.message(for: "unknown"), id: id)
+      failure(AccountSyncErrorCatalog.message(for: "unknown"), id: id, showToast: showToast)
     }
   }
 
@@ -400,10 +400,10 @@ final class AccountSettings: ObservableObject {
     guard !blocked else { return }
     let id = connectionID
     operation = .loading
-    error = nil
     do {
       let decoded = try decodeStatus(await call("status", id: id, cancellable: true, timeout: operationTimeoutSeconds))
       applyStatus(decoded, id: id)
+      if connectionID == id { error = nil }
     } catch is CancellationError {
       if connectionID == id {
         if status == nil {
@@ -833,7 +833,7 @@ final class AccountSettings: ObservableObject {
         userInfo: ["senderID": observerToken]
       )
     } catch {
-      syncFailure(from: error, id: id)
+      syncFailure(from: error, id: id, showToast: false)
     }
     await finish(id)
     return succeeded

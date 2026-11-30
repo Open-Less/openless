@@ -40,7 +40,7 @@ struct StyleLibraryView: View {
   var hapticsEnabled: Bool = true
 
   @StateObject private var library: StyleLibrary
-  @StateObject private var localLoadGate = DelayedLoadingGate()
+  @Environment(\.scenePhase) private var scenePhase
   @StateObject private var marketLoadGate = DelayedLoadingGate()
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @ObservedObject private var peelCoordinator = PeelDeleteCoordinator.shared
@@ -99,10 +99,6 @@ struct StyleLibraryView: View {
     case .market: selectedMarketItem != nil
     case .translation: false
     }
-  }
-
-  private var isLocalInitialLoading: Bool {
-    library.ready && library.snapshot == nil && library.installedError == nil
   }
 
   private var isMarketInitialLoading: Bool {
@@ -235,6 +231,7 @@ struct StyleLibraryView: View {
           library: library,
           editing: $translationEditing,
           isActive: section == .translation,
+          configurationRevision: configurationRevision,
           hapticsEnabled: hapticsEnabled,
           onConfigureModels: onConfigureModels
         )
@@ -276,9 +273,6 @@ struct StyleLibraryView: View {
         }
       }
     }
-    .onChange(of: isLocalInitialLoading) { loading in
-      localLoadGate.update(loading: loading)
-    }
     .onChange(of: isMarketInitialLoading) { loading in
       marketLoadGate.update(loading: loading)
     }
@@ -287,7 +281,6 @@ struct StyleLibraryView: View {
     }
     .onAppear {
       if !hasDetailOpen { onDetailActiveChanged(false) }
-      localLoadGate.update(loading: isLocalInitialLoading)
       marketLoadGate.update(loading: isMarketInitialLoading)
     }
     .onDisappear {
@@ -297,11 +290,11 @@ struct StyleLibraryView: View {
       onSearchActiveChanged(false)
       if !hasDetailOpen { onDetailActiveChanged(false) }
     }
-    .task(id: "\(core.map(ObjectIdentifier.init).map(String.init(describing:)) ?? "nil")|\(isBusy)") {
+    .task(id: "\(core.map(ObjectIdentifier.init).map(String.init(describing:)) ?? "nil")|\(isBusy)|\(section)|\(scenePhase)") {
       let nextCoreID = core.map(ObjectIdentifier.init)
       if connectedCoreID != nextCoreID { library.connect(core); connectedCoreID = nextCoreID }
       library.setActivityBusy(isBusy)
-      if !isBusy && (library.snapshot == nil || configurationRefreshPending) {
+      if scenePhase == .active && !isBusy && section == .library {
         configurationRefreshPending = false
         await library.load(silent: true)
       }
@@ -478,10 +471,6 @@ struct StyleLibraryView: View {
             Task { await library.load() }
           }
           .accessibilityIdentifier("stylesRefresh")
-        } else if isLocalInitialLoading {
-          if localLoadGate.visible {
-            CardSkeletonList(count: 3)
-          }
         }
 
         if let source = library.pendingImport {

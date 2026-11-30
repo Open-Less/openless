@@ -99,6 +99,7 @@ struct StyleCapabilities: Codable {
     let model: String
     let availability: String
     let canAttemptPolish: Bool
+    let providerConfiguredAndEnabled: Bool?
     let canAttemptTranslation: Bool
     let verification: String
     let modelAvailability: String

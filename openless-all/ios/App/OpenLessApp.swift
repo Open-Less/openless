@@ -56,13 +56,14 @@ struct OpenLessApp: App {
   }
 }
 
-enum HomeRoute: Hashable { case installation }
-
 struct RootView: View {
+  private enum Route: Hashable { case keyboardInstallation }
+
   @ObservedObject var controller: AppController
   @ObservedObject var dialogAPI: DialogAPI
   @Binding var tab: Int
-  @State private var homePath: [HomeRoute] = []
+  @State private var path: [Route] = []
+  @State private var historyPath: [CoreHistoryEntry] = []
   @State private var styleSection = StyleLibrarySection.library
   @State private var keyboardVisible = false
   @State private var searchDockHidden = false
@@ -72,45 +73,45 @@ struct RootView: View {
   /// Per-tab detail visibility prevents off-tab callbacks or URL tab switches from showing
   /// the dock over an open detail or leaving the dock stuck hidden (P1-9).
   private var dockVisible: Bool {
-    !keyboardVisible && !searchDockHidden && !openDetailTabs.contains(tab) && !(tab == 0 && !homePath.isEmpty)
+    path.isEmpty && !keyboardVisible && !searchDockHidden && !openDetailTabs.contains(tab)
+      && (tab != 1 || historyPath.isEmpty)
   }
 
   /// Keeps ScrollView additionalSafeAreaInsets stable during card-expand zoom transitions
   /// so source card frames never shift by 74pt on close/shrink-back (UI feedback #3).
   private var stableDockInsetHeight: CGFloat {
-    (!keyboardVisible && !searchDockHidden && !(tab == 0 && !homePath.isEmpty)) ? AppDesign.dockClearance : 0
+    (!keyboardVisible && !searchDockHidden) ? AppDesign.dockClearance : 0
   }
 
   private func setDetailOpen(_ open: Bool, for tabID: Int) {
     if open { openDetailTabs.insert(tabID) } else { openDetailTabs.remove(tabID) }
   }
 
-  var body: some View {
+  private func openKeyboardInstallation() {
+    guard path.isEmpty else { return }
+    path.append(.keyboardInstallation)
+  }
+
+  private var tabRoot: some View {
     ZStack {
       // Layer 1: Primary tab content
       TabView(selection: $tab) {
-        NavigationStack(path: $homePath) {
+        NavigationStack {
           HomeView(
             controller: controller,
             onOpenHistory: { tab = 1 },
-            onOpenInstallation: { homePath.append(.installation) }
+            onOpenInstallation: openKeyboardInstallation
           )
-          .navigationDestination(for: HomeRoute.self) { route in
-            switch route {
-            case .installation:
-              KeyboardInstallationView(controller: controller)
-            }
-          }
         }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("概览", systemImage: "chart.bar.xaxis") }.tag(0)
 
-        NavigationStack {
+        NavigationStack(path: $historyPath) {
           HistoryView(
             controller: controller,
             library: controller.library,
-            onSearchActiveChanged: { searchDockHidden = $0 },
-            onDetailActiveChanged: { setDetailOpen($0, for: 1) }
+            detailPath: $historyPath,
+            onSearchActiveChanged: { searchDockHidden = $0 }
           )
         }
         .toolbar(.hidden, for: .tabBar)
@@ -139,6 +140,7 @@ struct RootView: View {
           SettingsView(
             controller: controller,
             onOpenStyles: { tab = 4 },
+            onOpenKeyboardInstallation: openKeyboardInstallation,
             onSearchActiveChanged: { searchDockHidden = $0 }
           )
         }
@@ -205,6 +207,19 @@ struct RootView: View {
       }
     }
     .background(AppDesign.canvas)
+  }
+
+  var body: some View {
+    NavigationStack(path: $path) {
+      tabRoot
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(for: Route.self) { route in
+          switch route {
+          case .keyboardInstallation:
+            KeyboardInstallationView(controller: controller)
+          }
+        }
+    }
     .scrollIndicators(.hidden)
     .onAppear {
       dialogAPI.attachTopOverlayWindow(preferences: controller.interfacePreferences)

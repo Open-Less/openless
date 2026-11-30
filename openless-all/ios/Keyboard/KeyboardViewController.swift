@@ -287,6 +287,10 @@ final class KeyboardViewController: UIInputViewController {
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     keyboardIsVisible = false
+    if pendingVoiceProbe != nil {
+      clearPendingVoiceProbe()
+      resetVoiceState(phase: .inactive)
+    }
     giellaKeyboard?.cancelKeyRepeat()
     giellaKeyboard?.removeAllOverlays()
     if activeVoiceMode == .webViewLocal {
@@ -1220,7 +1224,7 @@ final class KeyboardViewController: UIInputViewController {
     guard let probe = pendingVoiceProbe, probe.id == id else { return }
     clearPendingVoiceProbe()
     localPhase = .inactive
-    guard keyboardIsVisible, hasFullAccess, mailbox != nil, activeClient == nil, foregroundHandoffID == nil else {
+    guard keyboardIsVisible, target == probe.target, hasFullAccess, mailbox != nil, activeClient == nil, foregroundHandoffID == nil else {
       holdVoiceActive = false
       syncChromeState()
       return
@@ -1402,13 +1406,16 @@ final class KeyboardViewController: UIInputViewController {
 
   private func handleWebViewFailure(client: UUID, intent: KeyboardVoiceIntent, kind: VoiceCaptureFailureKind, detail: String) {
     guard activeClient == client else { return }
+    NSLog("OPENLESS_VOICE_FALLBACK %@", kind.diagnosticCode)
     let wasRelay = activeRelayStreamID != nil
     let priorTarget = activeTarget
-    let canAutoFallback = !webViewAcceptedPCM && !webViewStopping && localPhase == .starting
+    let stillAtTarget = keyboardIsVisible && priorTarget != nil && target == priorTarget
+    let canAutoFallback = stillAtTarget && !webViewAcceptedPCM && !webViewStopping
     if wasRelay, let priorTarget {
       _ = send(.cancel, session: client, target: priorTarget)
     }
     resetVoiceState(phase: .inactive)
+    guard stillAtTarget else { return }
 
     guard canAutoFallback else {
       voiceFailureFeedback()
@@ -1417,6 +1424,7 @@ final class KeyboardViewController: UIInputViewController {
       return
     }
 
+    refreshSnapshotFromMailbox()
     let next = voiceBackend.fallbackRoute(
       preferences: preferences, snapshot: snapshot, hasFullAccess: hasFullAccess, after: kind
     )

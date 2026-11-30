@@ -5,6 +5,7 @@ import UIKit
 struct SettingsView: View {
   @ObservedObject var controller: AppController
   var onOpenStyles: (() -> Void)? = nil
+  var onOpenKeyboardInstallation: () -> Void
   var onSearchActiveChanged: (Bool) -> Void = { _ in }
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
@@ -20,10 +21,12 @@ struct SettingsView: View {
   init(
     controller: AppController,
     onOpenStyles: (() -> Void)? = nil,
+    onOpenKeyboardInstallation: @escaping () -> Void,
     onSearchActiveChanged: @escaping (Bool) -> Void = { _ in }
   ) {
     self.controller = controller
     self.onOpenStyles = onOpenStyles
+    self.onOpenKeyboardInstallation = onOpenKeyboardInstallation
     self.onSearchActiveChanged = onSearchActiveChanged
     _profile = StateObject(wrappedValue: AccountSettings(core: controller.styleLibraryCore))
   }
@@ -149,8 +152,9 @@ struct SettingsView: View {
           if showKeyboardGroup {
             SettingsCard(title: "键盘设置") {
               if showAddKeyboard {
-                NavigationLink {
-                  KeyboardInstallationView(controller: controller)
+                Button {
+                  recordRowEnter("keyboardInstall")
+                  onOpenKeyboardInstallation()
                 } label: {
                   settingsNavRow(
                     id: "keyboardInstall",
@@ -160,7 +164,6 @@ struct SettingsView: View {
                   )
                 }
                 .buttonStyle(.plain)
-                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("keyboardInstall") })
                 .accessibilityIdentifier("openKeyboardInstallation")
               }
               if showKeyboardPrefs {
@@ -757,7 +760,6 @@ struct StyleLibrarySettingsDestination: View {
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @State private var localSection = StyleLibrarySection.library
   @SceneStorage("openless.resumeStyleModelSetup") private var resumeModelSetup = false
-  @State private var loadingModels = false
   @State private var configurationRevision = 0
 
   init(
@@ -784,7 +786,7 @@ struct StyleLibrarySettingsDestination: View {
       configurationRevision: configurationRevision,
       onConfigureModels: {
         if controller.developerMode {
-          openModelsWithFreshSnapshot()
+          openModels()
         } else {
           confirmEnableDeveloperForModels()
         }
@@ -817,26 +819,16 @@ struct StyleLibrarySettingsDestination: View {
     }
   }
 
-  private func openModelsWithFreshSnapshot() {
-    guard !loadingModels else { return }
-    loadingModels = true
-    let epoch = controller.runtimeID
-    Task {
-      await developer.refresh()
-      loadingModels = false
-      guard controller.runtimeID == epoch, controller.developerMode, !controller.restarting else { return }
-      let sheetID = UUID()
-      dialogAPI.sheet("developer.models", id: sheetID, onDismiss: { configurationRevision += 1 }) {
-        NavigationStack {
-          DeveloperSettingsView(
-            controller: controller,
-            isPresentedInSheet: true,
-            onModelConfigured: {
-              configurationRevision += 1
-              dialogAPI.dismissSheet(expectedID: sheetID)
-            }
-          )
-        }
+  private func openModels() {
+    guard controller.developerMode, !controller.restarting else { return }
+    let sheetID = UUID()
+    dialogAPI.sheet("developer.models", id: sheetID, onDismiss: { configurationRevision += 1 }) {
+      NavigationStack {
+        DeveloperSettingsView(
+          controller: controller,
+          isPresentedInSheet: true,
+          onModelConfigured: { dialogAPI.dismissSheet(expectedID: sheetID) }
+        )
       }
     }
   }
@@ -844,7 +836,7 @@ struct StyleLibrarySettingsDestination: View {
   private func resumePendingModelSetup() {
     guard resumeModelSetup, controller.developerMode, controller.coreReady, !controller.restarting else { return }
     resumeModelSetup = false
-    openModelsWithFreshSnapshot()
+    openModels()
   }
 }
 
@@ -927,9 +919,8 @@ struct KeyboardInstallationView: View {
         .padding(.top, 8)
         .padding(.bottom, 24)
       }
-      .dockScrollClearance()
     }
-    .background(AppDesign.canvas)
+    .background { AppDesign.canvas.ignoresSafeArea() }
     .background(InteractivePopEnabler().frame(width: 0, height: 0))
     .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .navigationBar)
