@@ -2,7 +2,26 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：a05e14c6（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：dc0adee5（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-dc0adee5-macOS-arm64.dmg`，31,223,919 字节；SHA256 `4b8c5363b2b1714f4b0d93ee88d9b23139b256b387a3481b490d3eed08af13db`，下载源与交付文件哈希一致；`hdiutil verify` 通过（VALID）。
+- 构建提交 `dc0adee5c07b1e4b5c1dc100e092795647d9cfe1`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46451829194)成功。本机未安装或启动；临时下载目录已清理。
+- 未合并回 `beta`（`origin/beta` 仍为 `d0b4236b`，已包含在分支内）。
+
+相对上一份 `a05e14c6`：
+
+- **设置快捷键页「风格快捷键」行排版修复**：用 `.ol-shortcut-pack-select` 包裹 `SelectLite` 隔离 Base UI 隐藏 `<input>`，移除重复删除按钮，键帽与单个 `×` 与上方常规快捷键行完全一致右对齐、单行展示。
+- **macOS 手改学词恢复（方案 A）**：放宽 `SnapshotObservation` 逐键连号限制（兼容中文 IME 拼音选词、方向键、`Option+Backspace`、合并/无变化通知），支持 `AXValue` 回退以兼容 Electron/WebView，粘贴后增加短轮询等落字，静默判定窗口调整为 1.5s 且未产出候选词时不中断监听，汉字改词最小上下文放宽至 2 字（仍保留敏感内容、密码框/终端拦截、切换窗口即停、跨范围编辑即停及手动确认入库边界）。
+- **默认值与新配置补全（已有配置以用户为准，新装或缺失字段按默认生效）**：
+  - 意图路由默认 `semanticHybrid`（语义混合）；
+  - 默认开启：感知光标上下文、手改学词、学习表达习惯、听写素材、保留原始录音（含处理后音频）、开机自启（首次启动一次性启用系统自启）、启动时静默运行（首次安装/未完成新手引导时仍显示主窗口，完成后再按静默启动生效）；
+  - macOS 默认录音快捷键 `Fn`、跳过自动风格 `LeftOption`；速记与选区助手保持安全默认（未绑定裸 `=` / `Tab`）；
+  - 通用 → 文字插入下的「语音编辑会话 / 选区语音编辑」在 Ask Anything 关闭状态下置灰禁用；
+  - 自动风格默认分类：`编程 → 专为构建而生`、`聊天 / 浏览器 → 轻度润色`、`邮件 / 写作与笔记 / 办公 → 正式表达`（显式清除后持久保留）；
+  - 词典预设模板扩充至 9 个领域（程序员、AI 与大模型、产品与设计、金融与商业、医疗与健康、法律与合规、学术与科研、厨师、公务员）。
+- **验证范围**：本机 `tsc --noEmit`、`git diff --check`、iOS patch 预检及 220/221 项非编译前端契约/单测全部通过（含修复遗留的 `history-detail-sibling-keys`）；云端 [CI Run 46451795502](https://github.com/Open-Less/openless/actions/runs/46451795502) 中 `macOS Rust 1.99 MSRV`、`Native capsule (macos-latest)` 通过，`macOS checks` 因排队被 runner 取消，已触发重跑。
+
+## 上一份：a05e14c6（2026-11-30，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-a05e14c6-macOS-arm64.dmg`，31,202,532 字节；SHA256 `49c874d48399283b71978e1f42c488e615cbc8b082ea327287efef5170a39378`，下载源与交付文件哈希一致；`hdiutil verify` 通过（VALID）。
 - 构建提交 `a05e14c6426cf7a2bdf53b6aa68e83cf9640cbd2`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46440951177)成功，7 分 32 秒。本机未安装或启动；临时下载目录与监视日志已清理。
