@@ -16,15 +16,22 @@ struct OpenLessApp: App {
         .id(controller.runtimeID)
         .overlay {
           if controller.restarting {
-            ProgressView("正在重载应用…")
-              .padding(24)
-              .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous))
+            HStack(spacing: 10) {
+              ProgressView()
+                .controlSize(.small)
+              Text("正在重载应用…")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous))
           }
         }
         .tint(AppDesign.accent)
         .modifier(InterfacePreferenceModifier(preferences: controller.interfacePreferences))
         .overlay(alignment: .topTrailing) {
-          if controller.preferences.backgroundKeepAlive && controller.keepAlive.shouldMountSource {
+          if controller.preferences.backgroundKeepAlive {
             PiPInlineSource(keepAlive: controller.keepAlive)
               .frame(width: 48, height: 27)
               .padding(12)

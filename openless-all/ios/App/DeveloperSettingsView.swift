@@ -180,7 +180,7 @@ struct DeveloperSettingsView: View {
             .padding(16)
           }
 
-          if settings.error != nil {
+          if settings.error != nil && settings.configuration != nil {
             Text("暂时未能完成，请检查设置后重试。")
               .font(.footnote)
               .foregroundStyle(AppDesign.ink2)

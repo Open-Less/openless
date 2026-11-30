@@ -648,20 +648,29 @@ private struct EmptySlateIllustration: View {
 @MainActor
 final class DelayedLoadingGate: ObservableObject {
   @Published private(set) var visible = false
+  private var isLoading = false
   private var shownAt: Date?
   private var task: Task<Void, Never>?
 
   func update(loading: Bool, delayMs: UInt64 = 300, minVisibleMs: UInt64 = 500) {
-    task?.cancel()
     if loading {
+      if isLoading && (visible || task != nil) { return }
+      isLoading = true
+      task?.cancel()
+      task = nil
       if visible { return }
       task = Task { @MainActor [weak self] in
         do { try await Task.sleep(nanoseconds: delayMs * 1_000_000) } catch { return }
-        guard let self else { return }
+        guard let self, self.isLoading else { return }
+        self.task = nil
         self.shownAt = Date()
         self.visible = true
       }
     } else {
+      if !isLoading && !visible && task == nil { return }
+      isLoading = false
+      task?.cancel()
+      task = nil
       guard visible else { return }
       let elapsedMs = UInt64(max(0, Date().timeIntervalSince(shownAt ?? Date())) * 1000)
       if elapsedMs >= minVisibleMs {
@@ -671,7 +680,8 @@ final class DelayedLoadingGate: ObservableObject {
         let remaining = minVisibleMs - elapsedMs
         task = Task { @MainActor [weak self] in
           do { try await Task.sleep(nanoseconds: remaining * 1_000_000) } catch { return }
-          guard let self else { return }
+          guard let self, !self.isLoading else { return }
+          self.task = nil
           self.visible = false
           self.shownAt = nil
         }
@@ -792,9 +802,9 @@ struct DetailSkeletonView: View {
         SkeletonBar(width: 210, height: 12)
       }
       .productCard()
+      .modifier(ShimmerModifier())
       GroupedRowSkeletonList(count: 2, showLeadingTile: false)
     }
-    .modifier(ShimmerModifier())
     .accessibilityHidden(true)
   }
 }

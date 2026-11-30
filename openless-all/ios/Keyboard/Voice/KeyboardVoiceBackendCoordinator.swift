@@ -261,9 +261,14 @@ import UIKit
   }
 
   func cancelWebViewSession() {
+    cancelWebViewSession(teardown: false)
+  }
+
+  private func cancelWebViewSession(teardown: Bool) {
     let previous = active
     active = nil
-    capture.teardown()
+    if teardown { capture.teardown() }
+    else { capture.cancelSession() }
     previous?.startup?.cancel()
     previous?.deadline?.cancel()
     if let recognizer = previous?.recognizer { Task { await recognizer.cancel() } }
@@ -273,11 +278,11 @@ import UIKit
   }
 
   func handleMemoryWarning() { teardownWebView() }
-  func teardownWebView() { cancelWebViewSession() }
+  func teardownWebView() { cancelWebViewSession(teardown: true) }
 
   private func fail(_ kind: VoiceCaptureFailureKind, _ detail: String) {
     guard let session = active else { return }
-    cancelWebViewSession()
+    cancelWebViewSession(teardown: true)
     var state = circuitBreaker()
     state.recordFailure(kind, detail: detail == kind.diagnosticCode ? nil : detail, osVersionKey: osVersionKey)
     save(state)

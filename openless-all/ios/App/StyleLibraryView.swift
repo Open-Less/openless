@@ -100,6 +100,18 @@ struct StyleLibraryView: View {
     StyleLibrarySection.allCases.firstIndex(of: section) ?? 0
   }
 
+  private var isLocalInitialLoading: Bool {
+    library.ready && library.snapshot == nil && library.installedError == nil
+  }
+
+  private var isMarketInitialLoading: Bool {
+    section == .market
+      && library.ready
+      && library.marketError == nil
+      && library.market.isEmpty
+      && (library.marketLoading || !library.marketLoaded)
+  }
+
   var body: some View {
     Group {
       if reduceMotion {
@@ -242,11 +254,11 @@ struct StyleLibraryView: View {
         searchOpen = false
       }
     }
-    .onChange(of: library.localLoading || library.silentReading) { loading in
-      localLoadGate.update(loading: loading && library.snapshot == nil)
+    .onChange(of: isLocalInitialLoading) { loading in
+      localLoadGate.update(loading: loading)
     }
-    .onChange(of: library.marketLoading || !library.marketLoaded) { loading in
-      marketLoadGate.update(loading: loading && library.market.isEmpty)
+    .onChange(of: isMarketInitialLoading) { loading in
+      marketLoadGate.update(loading: loading)
     }
     .onChange(of: visibleTranslationTargets.isEmpty) { empty in
       if empty && translationEditing { translationEditing = false }
@@ -254,6 +266,8 @@ struct StyleLibraryView: View {
     .onAppear {
       visitedSections.insert(section)
       if !hasDetailOpen { onDetailActiveChanged(false) }
+      localLoadGate.update(loading: isLocalInitialLoading)
+      marketLoadGate.update(loading: isMarketInitialLoading)
     }
     .onDisappear {
       translationEditing = false
@@ -367,11 +381,7 @@ struct StyleLibraryView: View {
               .transition(.peelDeparture(reduceMotion: reduceMotion))
             }
           }
-        } else if (library.localLoading || library.silentReading) && library.installedError == nil {
-          if localLoadGate.visible {
-            CardSkeletonList(count: 3)
-          }
-        } else if library.operation == nil {
+        } else if !library.ready || library.installedError != nil {
           EmptyState(
             illustration: .alert,
             size: .page,
@@ -384,6 +394,10 @@ struct StyleLibraryView: View {
             Task { await library.load() }
           }
           .accessibilityIdentifier("stylesRefresh")
+        } else if isLocalInitialLoading {
+          if localLoadGate.visible {
+            CardSkeletonList(count: 3)
+          }
         }
 
         if let source = library.pendingImport {
@@ -515,7 +529,7 @@ struct StyleLibraryView: View {
           dialogAPI.markOptimisticallyDeleted("style-\(style.id)")
         }
       } else {
-        withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+        withAnimation(ProductMotion.easeOut(PeelDeleteCoordinator.fallbackFadeDuration)) {
           dialogAPI.scheduleUndoableDeletion(
             ids: ["style-\(style.id)"],
             message: "已移除风格"
@@ -548,7 +562,7 @@ struct StyleLibraryView: View {
           .productCard(padding: 4)
         }
 
-        if library.marketError != nil && library.market.isEmpty {
+        if (!library.ready || library.marketError != nil) && library.market.isEmpty {
           EmptyState(
             illustration: .alert,
             size: .page,
@@ -834,6 +848,7 @@ private struct StyleCardRow: View {
 struct StyleOperationSection: View {
   @ObservedObject var library: StyleLibrary
   var showErrors: Bool = true
+  var inListRow: Bool = false
 
   private var visibleError: String? {
     showErrors ? (library.installedError ?? library.error) : nil
@@ -841,17 +856,27 @@ struct StyleOperationSection: View {
 
   var body: some View {
     if library.operation != nil || visibleError != nil || library.notice != nil {
-      VStack(alignment: .leading, spacing: 8) {
+      let content = VStack(alignment: .leading, spacing: 8) {
         if let operation = library.operation {
-          HStack {
-            ProgressView(operation).accessibilityIdentifier("stylesLoading")
-            Spacer()
+          HStack(spacing: 8) {
+            ProgressView()
+              .controlSize(.small)
+            Text(LocalizedStringKey(operation))
+              .font(.footnote)
+              .foregroundStyle(AppDesign.ink2)
+              .lineLimit(2)
+            Spacer(minLength: 4)
             if library.canCancelRead {
               Button("取消") { library.cancelRead() }
-                .font(.footnote)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(AppDesign.accent)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("stylesCancelRead")
             }
           }
+          .accessibilityIdentifier("stylesLoading")
         }
         if visibleError != nil {
           Text("暂时未能完成，请稍后重试。")
@@ -868,7 +893,13 @@ struct StyleOperationSection: View {
             .accessibilityIdentifier("stylesNotice")
         }
       }
-      .productCard(padding: 14)
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+      if inListRow {
+        content
+      } else {
+        content.productCard(padding: 14)
+      }
     }
   }
 }

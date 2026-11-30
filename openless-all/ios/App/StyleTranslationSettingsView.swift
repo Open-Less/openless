@@ -22,11 +22,15 @@ struct StyleTranslationSettingsView: View {
     (library.translation?.orderedTargets ?? []).filter { !dialogAPI.isOptimisticallyDeleted("tr-\($0)") }
   }
 
+  private var isInitialLoading: Bool {
+    isActive && library.ready && library.translation == nil && library.translationError == nil
+  }
+
   var body: some View {
     List {
       if library.operation != nil || library.notice != nil {
         Section {
-          StyleOperationSection(library: library, showErrors: false)
+          StyleOperationSection(library: library, showErrors: false, inListRow: true)
             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
         }
       }
@@ -93,16 +97,19 @@ struct StyleTranslationSettingsView: View {
 
         translationModelSection
       } else {
-        Section("目标语言") {
-          if loadGate.visible {
-            GroupedRowSkeletonList(count: 2, showLeadingTile: false)
-              .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-              .accessibilityIdentifier("translationLoadingSkeleton")
-          } else {
-            Color.clear
-              .frame(height: 104)
-              .listRowBackground(Color.clear)
+        if loadGate.visible {
+          Section("目标语言") {
+            ForEach(0..<2, id: \.self) { idx in
+              HStack {
+                SkeletonBar(width: idx == 0 ? 116 : 88, height: 14)
+                Spacer()
+              }
+              .frame(minHeight: 34)
+              .modifier(ShimmerModifier())
+              .accessibilityHidden(true)
+            }
           }
+          .accessibilityIdentifier("translationLoadingSkeleton")
         }
 
         translationModelSection
@@ -141,12 +148,12 @@ struct StyleTranslationSettingsView: View {
         editing = false
       }
     }
-    .onChange(of: library.translationLoading && library.translation == nil) { loading in
+    .onChange(of: isInitialLoading) { loading in
       loadGate.update(loading: loading)
     }
     .onAppear {
       editMode = editing ? .active : .inactive
-      loadGate.update(loading: library.translationLoading && library.translation == nil)
+      loadGate.update(loading: isInitialLoading)
     }
   }
 

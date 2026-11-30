@@ -9,6 +9,7 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
   private static let handlerName = "openlessAudio"
   private let firstFrameTimeout: TimeInterval
   private var webView: WKWebView?
+  private var pageLoaded = false
   private var session: UUID?
   private var deadline: Task<Void, Never>?
   private var stopCompletion: CheckedContinuation<Void, Never>?
@@ -21,15 +22,27 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
   var onAudioChunk: ((Data, Float, UInt64) -> Void)?
   var onFailure: ((VoiceCaptureFailureKind, String) -> Void)?
 
-  init(firstFrameTimeoutSeconds: TimeInterval = 1.5) {
+  init(firstFrameTimeoutSeconds: TimeInterval = 4.0) {
     firstFrameTimeout = firstFrameTimeoutSeconds
     super.init()
   }
 
   func start(in hostView: UIView) {
+    if let existing = webView, pageLoaded, existing.superview === hostView {
+      if session != nil { cancelSession() }
+      let next = UUID()
+      session = next
+      receivedAudio = false
+      stopping = false
+      elapsedMs = 0
+      startCaptureInPage(webView: existing, session: next)
+      return
+    }
     teardown()
-    session = UUID()
+    let next = UUID()
+    session = next
     receivedAudio = false
+    stopping = false
     elapsedMs = 0
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
@@ -43,6 +56,7 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
     view.navigationDelegate = self
     view.uiDelegate = self
     webView = view
+    pageLoaded = false
     hostView.insertSubview(view, at: 0)
     view.loadHTMLString(Self.captureHTML, baseURL: URL(string: "https://capture.openless.local/"))
     setDeadline(seconds: 3, kind: .bridgeLoadFailed)
@@ -50,9 +64,13 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
 
   func stop() {
     guard let session, !stopping else { return }
+    guard let view = webView, pageLoaded else {
+      teardown()
+      return
+    }
     stopping = true
     deadline?.cancel()
-    webView?.evaluateJavaScript("window.__olStopCapture?.()") { [weak self] _, error in
+    view.evaluateJavaScript("window.__olStopCapture?.()") { [weak self] _, error in
       if let self, self.session == session, error != nil { self.teardown() }
     }
     setDeadline(seconds: 0.3, kind: nil)
@@ -63,14 +81,31 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
     await withCheckedContinuation { continuation in
       guard stopCompletion == nil else { continuation.resume(); return }
       stopCompletion = continuation
-      if receivedAudio { stop() } else { teardown() }
+      if receivedAudio { stop() }
+      else if webView != nil && pageLoaded { finishSession(sendStopToJS: true) }
+      else { teardown() }
     }
   }
 
+  /// Stops the active JS capture (tracks + AudioContext) immediately while
+  /// keeping a loaded idle WKWebView warm for fast subsequent starts.
+  func cancelSession() {
+    guard session != nil else { return }
+    if webView != nil && pageLoaded {
+      finishSession(sendStopToJS: true)
+    } else {
+      teardown()
+    }
+  }
+
+  /// Fully destroys the WKWebView (used on disappear, memory warning, process
+  /// termination, navigation failure, or fatal capture error).
   func teardown() {
     deadline?.cancel()
     deadline = nil
     session = nil
+    pageLoaded = false
+    receivedAudio = false
     if let view = webView {
       if !stopping { view.evaluateJavaScript("window.__olStopCapture?.()", completionHandler: nil) }
       view.configuration.userContentController.removeScriptMessageHandler(forName: Self.handlerName)
@@ -86,13 +121,38 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
     completion?.resume()
   }
 
+  private func finishSession(sendStopToJS: Bool = false) {
+    deadline?.cancel()
+    deadline = nil
+    session = nil
+    let wasStopping = stopping
+    stopping = false
+    receivedAudio = false
+    if sendStopToJS, !wasStopping, let view = webView, pageLoaded {
+      view.evaluateJavaScript("window.__olStopCapture?.()", completionHandler: nil)
+    }
+    let completion = stopCompletion
+    stopCompletion = nil
+    completion?.resume()
+  }
+
+  private func startCaptureInPage(webView: WKWebView, session: UUID) {
+    setDeadline(seconds: firstFrameTimeout, kind: .firstFrameTimeout)
+    webView.evaluateJavaScript("window.__olStartCapture('\(session.uuidString)')") { [weak self] _, error in
+      guard let self, self.session == session, let error, !self.stopping else { return }
+      self.fail(.bridgeLoadFailed, error.localizedDescription)
+    }
+  }
+
   private func setDeadline(seconds: TimeInterval, kind: VoiceCaptureFailureKind?) {
     deadline?.cancel()
     let id = session
     deadline = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
       guard let self, self.session == id else { return }
-      if let kind { self.fail(kind, kind.diagnosticCode) } else { self.teardown() }
+      if let kind { self.fail(kind, kind.diagnosticCode) }
+      else if self.pageLoaded && self.webView != nil { self.finishSession() }
+      else { self.teardown() }
     }
   }
 
@@ -115,24 +175,28 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    guard webView === self.webView, let session, !stopping else { return }
-    setDeadline(seconds: firstFrameTimeout, kind: .firstFrameTimeout)
-    webView.evaluateJavaScript("window.__olStartCapture('\(session.uuidString)')") { [weak self] _, error in
-      guard let self, self.session == session, let error, !self.stopping else { return }
-      self.fail(.bridgeLoadFailed, error.localizedDescription)
-    }
+    guard webView === self.webView else { return }
+    pageLoaded = true
+    guard let session, !stopping else { return }
+    startCaptureInPage(webView: webView, session: session)
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    if webView === self.webView { fail(.webContentTerminated, "WebKit content process terminated") }
+    guard webView === self.webView else { return }
+    if session != nil { fail(.webContentTerminated, "WebKit content process terminated") }
+    else { teardown() }
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    if webView === self.webView { fail(.bridgeLoadFailed, error.localizedDescription) }
+    guard webView === self.webView else { return }
+    if session != nil { fail(.bridgeLoadFailed, error.localizedDescription) }
+    else { teardown() }
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    if webView === self.webView { fail(.bridgeLoadFailed, error.localizedDescription) }
+    guard webView === self.webView else { return }
+    if session != nil { fail(.bridgeLoadFailed, error.localizedDescription) }
+    else { teardown() }
   }
 
   func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
@@ -176,7 +240,8 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
       var kind = Self.classifyJSError(name: name, message: detail)
       if kind == .notAllowedByWebKit && Self.microphonePermissionDenied { kind = .userDeniedPermission }
       fail(kind, detail.isEmpty ? name : detail)
-    case "stopped": if stopping { teardown() }
+    case "stopped":
+      if stopping { finishSession() }
     default: break
     }
   }
@@ -197,15 +262,19 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
   private static let captureHTML = #"""
   <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
   <script>
-    let session, stream, context, source, node, silent, workletURL, flushResolver;
+    let session = null, stream = null, context = null, source = null, node = null, silent = null;
+    let workletURL = null, flushResolver = null, flushTimer = null;
     let stopped = false, stopping = false, chunk = new Int16Array(1600), count = 0, squares = 0;
     let sum = 0, weight = 0;
-    const post = (type, data = {}) => window.webkit.messageHandlers.openlessAudio.postMessage({type, id: session, ...data});
-    function flush() {
+    const post = (type, data = {}, targetSession = session) => {
+      if (!targetSession) return;
+      window.webkit.messageHandlers.openlessAudio.postMessage({type, id: targetSession, ...data});
+    };
+    function flush(targetSession = session) {
       if (!count) return;
       let bytes = '';
       for (let i = 0; i < count; i++) bytes += String.fromCharCode(chunk[i] & 255, (chunk[i] >>> 8) & 255);
-      post('pcm', {pcm: btoa(bytes), rms: Math.min(1, Math.sqrt(squares / count))});
+      post('pcm', {pcm: btoa(bytes), rms: Math.min(1, Math.sqrt(squares / count))}, targetSession);
       count = squares = 0;
     }
     function consume(samples, rate) {
@@ -228,50 +297,88 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
       }
     }
     function releaseResources() {
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+      flushResolver = null;
       stream?.getTracks().forEach(track => track.stop());
       if (node?.port) node.port.onmessage = null;
       if (node && 'onaudioprocess' in node) node.onaudioprocess = null;
-      node?.disconnect(); source?.disconnect(); silent?.disconnect();
+      try { node?.disconnect(); } catch {}
+      try { source?.disconnect(); } catch {}
+      try { silent?.disconnect(); } catch {}
       context?.close().catch(() => {});
       if (workletURL) URL.revokeObjectURL(workletURL);
+      stream = null;
+      context = null;
+      source = null;
+      node = null;
+      silent = null;
+      workletURL = null;
     }
-    function finalizeStop() {
-      if (stopped) return;
+    function finalizeStop(targetSession = session) {
+      if (session !== targetSession || stopped) return;
       stopped = true;
       releaseResources();
-      flush();
-      post('stopped');
+      flush(targetSession);
+      post('stopped', {}, targetSession);
     }
     window.__olStopCapture = () => {
-      if (stopped || stopping) return;
+      const targetSession = session;
+      if (!targetSession || stopped || stopping) return;
       stopping = true;
       stream?.getTracks().forEach(track => track.stop());
       if (node?.port) {
         let done = false;
-        const finish = () => { if (!done) { done = true; flushResolver = null; finalizeStop(); } };
+        const finish = () => {
+          if (!done) {
+            done = true;
+            if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+            flushResolver = null;
+            finalizeStop(targetSession);
+          }
+        };
         flushResolver = finish;
-        setTimeout(finish, 120);
+        flushTimer = setTimeout(finish, 120);
         try { node.port.postMessage('flush'); } catch { finish(); }
       } else {
-        finalizeStop();
+        finalizeStop(targetSession);
       }
     };
     window.__olStartCapture = id => {
+      releaseResources();
       session = id;
+      stopped = false;
+      stopping = false;
+      count = 0;
+      squares = 0;
+      sum = 0;
+      weight = 0;
+      const activeSession = id;
       void (async () => {
+        let localStream = null, localContext = null, localWorkletURL = null;
+        const cleanupLocal = () => {
+          localStream?.getTracks().forEach(track => track.stop());
+          localContext?.close().catch(() => {});
+          if (localWorkletURL) URL.revokeObjectURL(localWorkletURL);
+        };
         try {
           if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Microphone API unavailable', 'NotSupportedError');
-          stream = await navigator.mediaDevices.getUserMedia({audio: {
+          localStream = await navigator.mediaDevices.getUserMedia({audio: {
             echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1
           }});
-          if (stopped || stopping) { stream.getTracks().forEach(track => track.stop()); return; }
+          if (session !== activeSession || stopped || stopping) {
+            cleanupLocal();
+            if (session === activeSession) finalizeStop(activeSession);
+            return;
+          }
+          stream = localStream;
           const Context = window.AudioContext || window.webkitAudioContext;
           if (!Context) throw new DOMException('AudioContext unavailable', 'NotSupportedError');
-          try { context = new Context({sampleRate: 16000}); }
-          catch { context = new Context(); }
-          source = context.createMediaStreamSource(stream);
-          const rate = context.sampleRate;
-          if (context.audioWorklet) {
+          try { localContext = new Context({sampleRate: 16000}); }
+          catch { localContext = new Context(); }
+          context = localContext;
+          source = localContext.createMediaStreamSource(localStream);
+          const rate = localContext.sampleRate;
+          if (localContext.audioWorklet) {
             try {
               const processor = `class OpenLessPCM extends AudioWorkletProcessor {
                 constructor() {
@@ -300,30 +407,52 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
                   return true;
                 }
               }; registerProcessor('openless-pcm', OpenLessPCM);`;
-              workletURL = URL.createObjectURL(new Blob([processor], {type: 'text/javascript'}));
-              await context.audioWorklet.addModule(workletURL);
-              if (stopped || stopping) { finalizeStop(); return; }
-              node = new AudioWorkletNode(context, 'openless-pcm');
+              localWorkletURL = URL.createObjectURL(new Blob([processor], {type: 'text/javascript'}));
+              workletURL = localWorkletURL;
+              await localContext.audioWorklet.addModule(localWorkletURL);
+              if (session !== activeSession || stopped || stopping) {
+                if (session === activeSession) finalizeStop(activeSession);
+                else cleanupLocal();
+                return;
+              }
+              node = new AudioWorkletNode(localContext, 'openless-pcm');
               node.port.onmessage = event => {
-                if (stopped) return;
+                if (session !== activeSession || stopped) return;
                 if (event.data && event.data.flushed) {
                   if (flushResolver) flushResolver();
                   return;
                 }
                 consume(event.data, rate);
               };
-            } catch { if (stopped || stopping) { finalizeStop(); return; } }
+            } catch {
+              if (session !== activeSession || stopped || stopping) {
+                if (session === activeSession) finalizeStop(activeSession);
+                else cleanupLocal();
+                return;
+              }
+            }
           }
           if (!node) {
-            node = context.createScriptProcessor(1024, 1, 1);
-            node.onaudioprocess = event => { if (!stopped && !stopping) consume(event.inputBuffer.getChannelData(0), rate); };
+            node = localContext.createScriptProcessor(1024, 1, 1);
+            node.onaudioprocess = event => {
+              if (session === activeSession && !stopped && !stopping) consume(event.inputBuffer.getChannelData(0), rate);
+            };
           }
-          silent = context.createGain();
+          silent = localContext.createGain();
           silent.gain.value = 0;
-          source.connect(node); node.connect(silent); silent.connect(context.destination);
-          await context.resume();
+          source.connect(node); node.connect(silent); silent.connect(localContext.destination);
+          await localContext.resume();
+          if (session !== activeSession || stopped || stopping) {
+            if (session === activeSession) finalizeStop(activeSession);
+            else cleanupLocal();
+          }
         } catch (error) {
-          if (!stopped && !stopping) { releaseResources(); post('error', {name: error.name, message: error.message}); }
+          if (session === activeSession && !stopped && !stopping) {
+            releaseResources();
+            post('error', {name: error.name, message: error.message}, activeSession);
+          } else {
+            cleanupLocal();
+          }
         }
       })();
     };

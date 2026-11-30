@@ -46,6 +46,7 @@ struct HistoryView: View {
   @State private var peelingCardIDs: Set<String> = []
 
   private var locked: Bool { library.busy || controller.snapshot.phase.isBusy }
+  private var isInitialLoading: Bool { !library.hasLoaded && library.error == nil }
 
   private var baseEntries: [CoreHistoryEntry] {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -152,13 +153,15 @@ struct HistoryView: View {
             }
             .productCard(padding: 4)
           }
-          if entries.isEmpty && (!query.isEmpty || datePreset != .all) && !library.historySearching {
-            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
+          let trimmedSearch = query.trimmingCharacters(in: .whitespacesAndNewlines)
+          let searchSettled = trimmedSearch.isEmpty
+            || (library.historyQuery == query && !library.historySearching && library.historySearchError == nil)
+          if entries.isEmpty && (!trimmedSearch.isEmpty || datePreset != .all) && searchSettled {
+            if !trimmedSearch.isEmpty {
               EmptyState(
                 illustration: .search,
                 size: .page,
-                title: String(format: controller.interfacePreferences.localizer.text("没有匹配“%@”的记录"), trimmed),
+                title: String(format: controller.interfacePreferences.localizer.text("没有匹配“%@”的记录"), trimmedSearch),
                 titleVerbatim: true,
                 message: "可检查关键词或放宽日期范围。",
                 actionTitle: "清空搜索",
@@ -220,11 +223,11 @@ struct HistoryView: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }
-    .onChange(of: library.loading && !library.hasLoaded) { loading in
+    .onChange(of: isInitialLoading) { loading in
       loadGate.update(loading: loading)
     }
     .onAppear {
-      loadGate.update(loading: library.loading && !library.hasLoaded)
+      loadGate.update(loading: isInitialLoading)
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       FloatingBottomSearchBar(
@@ -461,7 +464,7 @@ struct HistoryView: View {
           dialogAPI.markOptimisticallyDeleted("hist-\(item.id)")
         }
       } else {
-        withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+        withAnimation(ProductMotion.easeOut(PeelDeleteCoordinator.fallbackFadeDuration)) {
           dialogAPI.scheduleUndoableDeletion(
             ids: ["hist-\(item.id)"],
             message: "已删除记录"
@@ -705,6 +708,7 @@ struct HistoryDetailView: View {
   @State private var entry: CoreHistoryEntry?
   @State private var audioURL: URL?
   @State private var failure: String?
+  @State private var loadingDetail = false
   @State private var repolished: String?
   @State private var repolishing = false
   @State private var repolishError: String?
@@ -939,7 +943,8 @@ struct HistoryDetailView: View {
               title: "无法载入记录详情",
               message: "原记录未丢失，请重试读取。",
               actionTitle: "重试",
-              actionSecondary: true
+              actionSecondary: true,
+              retrying: loadingDetail
             ) {
               Task { await loadDetail() }
             }
@@ -951,7 +956,8 @@ struct HistoryDetailView: View {
               illustration: .alert,
               size: .card,
               title: "录音暂时无法读取",
-              actionTitle: "重试"
+              actionTitle: "重试",
+              retrying: loadingDetail
             ) {
               Task { await loadDetail() }
             }
@@ -973,8 +979,12 @@ struct HistoryDetailView: View {
 
   private func loadDetail() async {
     failure = nil
-    detailLoadGate.update(loading: true)
-    defer { detailLoadGate.update(loading: false) }
+    loadingDetail = true
+    detailLoadGate.update(loading: entry == nil)
+    defer {
+      loadingDetail = false
+      detailLoadGate.update(loading: false)
+    }
     do {
       entry = try await library.detail(summary.id)
       if entry?.hasAudioRecording == true {

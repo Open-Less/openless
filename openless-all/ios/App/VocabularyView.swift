@@ -26,6 +26,9 @@ struct VocabularyView: View {
   private var locked: Bool { library.busy || controller.snapshot.phase.isBusy || !controller.coreReady }
   private var currentPage: Bool { library.vocabularyMatches(query: query, source: source) }
   private var selection: VocabularySelection { VocabularySelection(query: query, source: source) }
+  private var isInitialLoading: Bool {
+    controller.coreReady && !library.vocabularyLoaded && library.vocabularyError == nil
+  }
 
   private var visibleEntries: [CoreVocabularyEntry] {
     library.vocabulary.filter { !dialogAPI.isOptimisticallyDeleted("vocab-\($0.id)") }
@@ -127,7 +130,17 @@ struct VocabularyView: View {
             Button {
               Task { await library.loadVocabulary(query: query, source: source, more: true) }
             } label: {
-              if library.vocabularyLoading { ProgressView("正在读取…") } else { Text("加载更多") }
+              if library.vocabularyLoading {
+                HStack(spacing: 8) {
+                  ProgressView()
+                    .controlSize(.small)
+                  Text("正在读取…")
+                    .font(.footnote)
+                    .foregroundStyle(AppDesign.ink2)
+                }
+              } else {
+                Text("加载更多")
+              }
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(AppDesign.accent)
@@ -230,11 +243,11 @@ struct VocabularyView: View {
     .onChange(of: controller.coreReady) { ready in
       if ready { Task { await reload() } }
     }
-    .onChange(of: library.vocabularyLoading && !library.vocabularyLoaded) { loading in
+    .onChange(of: isInitialLoading) { loading in
       loadGate.update(loading: loading)
     }
     .onAppear {
-      loadGate.update(loading: library.vocabularyLoading && !library.vocabularyLoaded)
+      loadGate.update(loading: isInitialLoading)
     }
   }
 

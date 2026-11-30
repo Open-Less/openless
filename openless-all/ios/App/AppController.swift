@@ -146,6 +146,7 @@ final class AppController: ObservableObject {
   private var deferredKeyboardCommand: VoiceCommand?
   private var deferredKeyboardTask: Task<Void, Never>?
   private var keyboardLease: KeyboardLease?
+  private var silentHandoffLeaseGraceUntil: Date?
   private var leaseTask: Task<Void, Never>?
   private var startupDeadline: Task<Void, Never>?
   private var durationDeadline: Task<Void, Never>?
@@ -165,6 +166,7 @@ final class AppController: ObservableObject {
     durationDeadline = nil
     leaseTask = nil
     keyboardLease = nil
+    silentHandoffLeaseGraceUntil = nil
   }
 
   private struct ActiveSession {
@@ -254,11 +256,17 @@ final class AppController: ObservableObject {
     }
     keepAlive.onSettled = { [weak self] in
       guard let self else { return }
-      self.keyboardAudio.settlePiPStart(after: self.keepAlive.isActive ? 1 : 0)
+      self.keyboardAudio.settlePiPStart(pipActive: self.keepAlive.isActive)
     }
     keepAlive.onChange = { [weak self] in
       self?.keyboardAudio.backgroundCapabilityDidChange()
       self?.returnToKeyboardAfterCaptureStarted()
+    }
+    keyboardAudio.onIdleExpired = { [weak self] in
+      guard let self, self.active == nil else { return }
+      self.keepAlive.stop()
+      self.keyboardAudio.deactivate()
+      self.publish(force: true)
     }
     keyboardAudio.onInterruption = { [weak self] in
       guard let self else { return }
@@ -494,6 +502,13 @@ final class AppController: ObservableObject {
       foreground, UIApplication.shared.applicationState.rawValue,
       automaticReturnID?.uuidString ?? "nil", keyboardAudio.diagnosticReport)
     inForeground = foreground
+    if !foreground, let active, active.silentHandoff, let target = active.target,
+      let existingGrace = silentHandoffLeaseGraceUntil {
+      // Reset the lease timestamp when leaving foreground during silent handoff
+      // so the source app's keyboard has time to appear and send its first .ping.
+      keyboardLease = KeyboardLease(sessionID: active.client, target: target)
+      silentHandoffLeaseGraceUntil = max(existingGrace, Date().addingTimeInterval(6))
+    }
     keyboardAudio.foregroundChanged()
     keepAlive.foregroundChanged(foreground)
     if !foreground, UIApplication.shared.applicationState == .background {
@@ -568,6 +583,7 @@ final class AppController: ObservableObject {
     snapshot.generatedPreview = nil
     if let target {
       keyboardLease = KeyboardLease(sessionID: client, target: target)
+      silentHandoffLeaseGraceUntil = activation?.isSilentHandoff == true ? Date().addingTimeInterval(8) : nil
       leaseTask?.cancel()
       leaseTask = Task { [weak self] in
         while !Task.isCancelled {
@@ -575,6 +591,9 @@ final class AppController: ObservableObject {
           guard !Task.isCancelled, let self, self.active?.client == client,
             self.active?.stopping == false, self.active?.cancelled == false
           else { return }
+          if let grace = self.silentHandoffLeaseGraceUntil, Date() < grace {
+            continue
+          }
           if self.keyboardLease?.expired() == true {
             self.stop()
             self.snapshot.message = "键盘连接已中断，录音已停止"
@@ -596,7 +615,7 @@ final class AppController: ObservableObject {
     lastPreview = ""
     errorMessage = nil
     publish(force: true)
-    var request: [String: Any] = ["operation": "start", "clientSessionID": client.uuidString, "insert": target != nil && !deferredSpace]
+    var request: [String: Any] = ["operation": "start", "clientSessionID": client.uuidString, "insert": target != nil && activation == nil && !deferredSpace]
     if let intent = frozenStart?.intent,
       let data = try? JSONEncoder().encode(intent),
       let value = try? JSONSerialization.jsonObject(with: data) { request["intent"] = value }
@@ -831,7 +850,9 @@ final class AppController: ObservableObject {
           }
           switch command.kind {
           case .ping:
-            _ = keyboardLease?.observe(command)
+            if keyboardLease?.observe(command) == true {
+              silentHandoffLeaseGraceUntil = nil
+            }
             if try detachPreviousKeyboardDelivery(for: command, mailbox: mailbox) {
               stateMutated = true
             }
@@ -1383,6 +1404,19 @@ final class AppController: ObservableObject {
     automaticReturnTask = Task { [weak self] in
       guard let self else { return }
       defer { if self.activeHostActivation?.id == id { self.automaticReturnTask = nil } }
+      if self.preferences.backgroundKeepAlive && self.keepAlive.isSupported && !self.keepAlive.isActive
+        && self.active?.activationID == id && self.snapshot.phase == .recording {
+        // Wait briefly (up to 0.5s) for the inline PiP source to attach and become
+        // possible so AVKit actually transitions inline -> PiP on foreground exit.
+        for _ in 0..<10 {
+          if self.keepAlive.sourceView.window != nil && (self.keepAlive.isPossible || self.keepAlive.isActive) {
+            break
+          }
+          guard !Task.isCancelled, self.automaticReturnID == id, self.inForeground else { break }
+          try? await Task.sleep(for: .milliseconds(50))
+        }
+        NSLog("OPENLESS_VOICE_HANDOFF pip-pre-return request=%@ %@", id.uuidString, self.keepAlive.diagnosticReport)
+      }
       for (attempt, delay) in [0.0, 0.35, 0.8, 1.5].enumerated() {
         if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
         guard !Task.isCancelled, self.automaticReturnID == id, let request = self.activeHostActivation,
@@ -1480,7 +1514,8 @@ final class AppController: ObservableObject {
         return
       }
     }
-    begin(client: request.id, target: nil, language: request.language, activation: request)
+    begin(client: request.id, target: request.isSilentHandoff ? request.originalTarget : nil,
+      language: request.language, activation: request)
     if active?.activationID == request.id { updateHostActivation(phase: .starting) }
     else { updateHostActivation(phase: .failed, message: snapshot.message) }
   }

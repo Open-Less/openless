@@ -53,17 +53,65 @@ final class AccountSettings: ObservableObject {
   @Published private(set) var pendingConflicts: [SyncConflictItem] = []
   @Published private(set) var needsStatusReconcile = false
 
+  @MainActor
+  private final class PendingCall {
+    let id: UUID
+    let cancellable: Bool
+    let payload: [String: Any]
+    private var continuation: CheckedContinuation<Data, any Error>?
+    private var requestTask: Task<Void, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    init(id: UUID, cancellable: Bool, payload: [String: Any]) {
+      self.id = id
+      self.cancellable = cancellable
+      self.payload = payload
+    }
+
+    func attach(
+      continuation: CheckedContinuation<Data, any Error>,
+      requestTask: Task<Void, Never>,
+      timeoutTask: Task<Void, Never>?
+    ) {
+      self.continuation = continuation
+      self.requestTask = requestTask
+      self.timeoutTask = timeoutTask
+    }
+
+    func resume(with result: Result<Data, any Error>) {
+      guard let continuation else { return }
+      self.continuation = nil
+      timeoutTask?.cancel()
+      timeoutTask = nil
+      if case .failure = result {
+        requestTask?.cancel()
+      }
+      requestTask = nil
+      continuation.resume(with: result)
+    }
+
+    func cancel() {
+      resume(with: .failure(CancellationError()))
+    }
+
+    func failTimedOut() {
+      resume(with: .failure(DeveloperError.rejected("transport_failed")))
+    }
+  }
+
   private var request: Request?
   private var connectedCoreObjectID: ObjectIdentifier?
   private var connectionID = UUID()
   private let observerToken = UUID()
   private let now: @MainActor () -> TimeInterval
   private let decodeStatus: StatusDecoder
+  private let operationTimeoutSeconds: TimeInterval
   private var visible = false
   private var foreground = false
   private var pollFailed = false
   private var pendingSyncRefresh = false
   private var inFlightPollTask: Task<Void, Never>?
+  private var activePendingCall: PendingCall?
   private var notificationCancellables: Set<AnyCancellable> = []
 
   var ready: Bool { request != nil }
@@ -72,6 +120,14 @@ final class AccountSettings: ObservableObject {
   var canCancel: Bool { ready && hasFlow && !cancelRequested && !signOutRequested }
   var needsPollRetry: Bool { flow != nil && pollFailed && !cancelRequested && !signOutRequested }
   var pollingPaused: Bool { hasFlow && (!visible || !foreground || activityBusy || pollFailed) }
+  var isCurrentOperationCancellable: Bool {
+    switch operation {
+    case .loading, .preparingEnable, .syncing, .refreshingMetadata, .previewingRestore:
+      return true
+    default:
+      return false
+    }
+  }
 
   var e2ee: EncryptedSyncStatus? { status?.sync.e2ee }
   var syncAvailable: Bool { status?.sync.available == true && status?.sync.e2ee != nil }
@@ -88,6 +144,7 @@ final class AccountSettings: ObservableObject {
   init(core: CoreBridge?) {
     now = { ProcessInfo.processInfo.systemUptime }
     decodeStatus = { try JSONDecoder().decode(AccountStatus.self, from: $0) }
+    operationTimeoutSeconds = 20
     observeCoreNotifications()
     connect(core)
   }
@@ -97,11 +154,13 @@ final class AccountSettings: ObservableObject {
     request: @escaping Request,
     now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
     decodeStatus: @escaping StatusDecoder = { try JSONDecoder().decode(AccountStatus.self, from: $0) },
-    observeNotifications: Bool = false
+    observeNotifications: Bool = false,
+    operationTimeoutSeconds: TimeInterval = 20
   ) {
     self.request = request
     self.now = now
     self.decodeStatus = decodeStatus
+    self.operationTimeoutSeconds = operationTimeoutSeconds
     if observeNotifications {
       observeCoreNotifications()
     }
@@ -136,7 +195,7 @@ final class AccountSettings: ObservableObject {
     let id = connectionID
     operation = .loading
     do {
-      let decoded = try decodeStatus(await call("status", id: id))
+      let decoded = try decodeStatus(await call("status", id: id, cancellable: true, timeout: operationTimeoutSeconds))
       applyStatus(decoded, id: id)
     } catch {
       if connectionID == id {
@@ -165,6 +224,8 @@ final class AccountSettings: ObservableObject {
 
   func replaceConnection(_ request: Request?) {
     connectionID = UUID()
+    activePendingCall?.cancel()
+    activePendingCall = nil
     self.request = request
     if request == nil { connectedCoreObjectID = nil }
     status = nil
@@ -183,6 +244,13 @@ final class AccountSettings: ObservableObject {
     needsStatusReconcile = false
     pendingSyncRefresh = false
     inFlightPollTask = nil
+  }
+
+  /// Releases the UI from a slow or hung cancellable network operation immediately.
+  func cancelCurrentOperation() {
+    guard isCurrentOperationCancellable, let pending = activePendingCall, pending.cancellable else { return }
+    activePendingCall = nil
+    pending.cancel()
   }
 
   func setActivityBusy(_ value: Bool) { activityBusy = value }
@@ -211,12 +279,54 @@ final class AccountSettings: ObservableObject {
     pollFailed = false
   }
 
-  private func call(_ command: String, id: UUID, session: String? = nil, parameters: [String: Any] = [:]) async throws -> Data {
+  private func call(
+    _ command: String,
+    id: UUID,
+    session: String? = nil,
+    parameters: [String: Any] = [:],
+    cancellable: Bool = false,
+    timeout: TimeInterval? = nil
+  ) async throws -> Data {
     guard connectionID == id, let request else { throw CancellationError() }
     var payload: [String: Any] = ["command": command]
     if let session { payload["authorizationSessionID"] = session }
     for (key, value) in parameters { payload[key] = value }
-    let data = try await request(["action": "accountSync", "request": payload])
+    let action: [String: Any] = ["action": "accountSync", "request": payload]
+    let data: Data
+    if cancellable || timeout != nil {
+      let callID = UUID()
+      let pending = PendingCall(id: callID, cancellable: cancellable, payload: action)
+      activePendingCall = pending
+      defer {
+        if activePendingCall?.id == callID {
+          activePendingCall = nil
+        }
+      }
+      data = try await withCheckedThrowingContinuation { continuation in
+        let requestTask = Task { @MainActor [weak self, pending] in
+          guard let self, let activeRequest = self.request, self.connectionID == id else {
+            pending.resume(with: .failure(CancellationError()))
+            return
+          }
+          do {
+            let result = try await activeRequest(pending.payload)
+            pending.resume(with: .success(result))
+          } catch {
+            pending.resume(with: .failure(error))
+          }
+        }
+        let timeoutTask: Task<Void, Never>? = timeout.map { seconds in
+          Task { @MainActor [pending] in
+            let ns = UInt64(max(0.01, seconds) * 1_000_000_000)
+            do { try await Task.sleep(nanoseconds: ns) } catch { return }
+            pending.failTimedOut()
+          }
+        }
+        pending.attach(continuation: continuation, requestTask: requestTask, timeoutTask: timeoutTask)
+      }
+    } else {
+      data = try await request(action)
+    }
     // Never claim Task cancellation interrupts Core's in-flight HTTP/persistence.
     // Its result still reconciles this connection; an old Core can never publish.
     guard connectionID == id else { throw CancellationError() }
@@ -266,8 +376,16 @@ final class AccountSettings: ObservableObject {
     operation = .loading
     error = nil
     do {
-      let decoded = try decodeStatus(await call("status", id: id))
+      let decoded = try decodeStatus(await call("status", id: id, cancellable: true, timeout: operationTimeoutSeconds))
       applyStatus(decoded, id: id)
+    } catch is CancellationError {
+      if connectionID == id {
+        if status == nil {
+          failure("无法读取账户状态。请稍后刷新；未验证任何云服务。", id: id)
+        } else {
+          notice = "操作已取消。"
+        }
+      }
     } catch {
       failure("无法读取账户状态。请稍后刷新；未验证任何云服务。", id: id)
     }
@@ -459,10 +577,18 @@ final class AccountSettings: ObservableObject {
     if let consentVersion { params["consentVersion"] = consentVersion }
     var prepared: EnablePreparationResponse?
     do {
-      let data = try await call("prepareEnable", id: id, parameters: params)
+      let data = try await call(
+        "prepareEnable",
+        id: id,
+        parameters: params,
+        cancellable: true,
+        timeout: operationTimeoutSeconds
+      )
       let response = try JSONDecoder().decode(EnablePreparationResponse.self, from: data)
       applyStatus(response.state, id: id)
       prepared = response
+    } catch is CancellationError {
+      if connectionID == id { notice = "操作已取消。" }
     } catch {
       syncFailure(from: error, id: id)
     }
@@ -571,13 +697,20 @@ final class AccountSettings: ObservableObject {
     notice = nil
     var succeeded = false
     do {
-      let next = try decodeStatus(await call("syncNow", id: id))
+      let next = try decodeStatus(await call("syncNow", id: id, cancellable: true, timeout: operationTimeoutSeconds))
       applyStatus(next, id: id)
       notice = "已完成加密云同步"
       succeeded = true
+    } catch is CancellationError {
+      if connectionID == id {
+        notice = "操作已取消。"
+        needsStatusReconcile = true
+      }
     } catch {
       syncFailure(from: error, id: id)
-      if let refreshed = try? decodeStatus(await call("status", id: id)) {
+      if let refreshed = try? decodeStatus(
+        await call("status", id: id, cancellable: true, timeout: min(operationTimeoutSeconds, 5))
+      ) {
         applyStatus(refreshed, id: id)
       }
     }
@@ -593,10 +726,12 @@ final class AccountSettings: ObservableObject {
     notice = nil
     var succeeded = false
     do {
-      let next = try decodeStatus(await call("refreshMetadata", id: id))
+      let next = try decodeStatus(await call("refreshMetadata", id: id, cancellable: true, timeout: operationTimeoutSeconds))
       applyStatus(next, id: id)
       notice = "已刷新云端备份状态"
       succeeded = true
+    } catch is CancellationError {
+      if connectionID == id { notice = "操作已取消。" }
     } catch {
       syncFailure(from: error, id: id)
     }
@@ -616,12 +751,20 @@ final class AccountSettings: ObservableObject {
     notice = nil
     var preview: RestorePreview?
     do {
-      let data = try await call("previewRestore", id: id, parameters: ["observedRevision": revision])
+      let data = try await call(
+        "previewRestore",
+        id: id,
+        parameters: ["observedRevision": revision],
+        cancellable: true,
+        timeout: operationTimeoutSeconds
+      )
       let response = try JSONDecoder().decode(RestorePreviewResponse.self, from: data)
       applyStatus(response.state, id: id)
       activeRestorePreview = response.preview
       pendingConflicts = response.preview.conflicts
       preview = response.preview
+    } catch is CancellationError {
+      if connectionID == id { notice = "操作已取消。" }
     } catch {
       syncFailure(from: error, id: id)
     }

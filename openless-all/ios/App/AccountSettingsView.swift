@@ -13,8 +13,23 @@ struct AccountSettingsView: View {
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @StateObject private var account: AccountSettings
+  @StateObject private var loadGate = DelayedLoadingGate()
+  @StateObject private var operationGate = DelayedLoadingGate()
   @State private var connectedCoreID: ObjectIdentifier?
   @State private var visible = false
+
+  private var isInitialLoading: Bool {
+    account.ready && account.status == nil && account.error == nil
+  }
+
+  private var nonRowFeedbackOperation: AccountSettings.Operation? {
+    switch account.operation {
+    case .cancelling, .signingOut, .updatingSync, .refreshingMetadata:
+      return account.operation
+    default:
+      return nil
+    }
+  }
 
   init(core: CoreBridge?, isBusy: Bool) {
     self.core = core
@@ -48,51 +63,61 @@ struct AccountSettingsView: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-          AccountProfileHeader(status: account.status)
-
-          if !account.ready || (account.status == nil && account.error != nil) {
-            EmptyState(
-              illustration: .alert,
-              size: .card,
-              title: "无法载入账户状态",
-              actionTitle: "重试",
-              retrying: account.operation != nil
-            ) {
-              Task { await account.load() }
+          if isInitialLoading {
+            if loadGate.visible {
+              accountLoadingSkeleton
             }
-            .productCard(padding: 4)
-            .accessibilityIdentifier("accountUnavailable")
-          }
+          } else {
+            AccountProfileHeader(status: account.status)
 
-          githubCard
-
-          if account.syncAvailable {
-            cloudSyncCard
-          }
-
-          if shouldShowFeedbackCard {
-            feedbackCard
-          }
-
-          if account.hasFlow || account.status?.authentication == .unverified || account.status?.profileLogin != nil {
-            Button(role: .destructive) {
-              confirmSignOut()
-            } label: {
-              HStack(spacing: 12) {
-                KubaiDuotoneIconView(.user, size: 26, color: AppDesign.danger)
-                Text("退出账户")
-                  .font(.body)
-                  .foregroundStyle(AppDesign.danger)
-                Spacer(minLength: 0)
+            if !account.ready || (account.status == nil && account.error != nil) {
+              EmptyState(
+                illustration: .alert,
+                size: .card,
+                title: "无法载入账户状态",
+                actionTitle: "重试",
+                retrying: account.operation != nil
+              ) {
+                Task { await account.load() }
               }
-              .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-              .padding(.horizontal, 16)
-              .contentShape(Rectangle())
+              .productCard(padding: 4)
+              .accessibilityIdentifier("accountUnavailable")
             }
-            .buttonStyle(.plain)
-            .groupedInsetCard()
-            .disabled(!account.ready || account.activityBusy || account.signOutRequested)
-            .accessibilityIdentifier("accountSignOut")
+
+            githubCard
+
+            if account.syncAvailable {
+              cloudSyncCard
+            }
+
+            if shouldShowFeedbackCard {
+              feedbackCard
+            }
+
+            if account.hasFlow || account.status?.authentication == .unverified || account.status?.profileLogin != nil {
+              Button(role: .destructive) {
+                confirmSignOut()
+              } label: {
+                HStack(spacing: 12) {
+                  KubaiDuotoneIconView(.user, size: 26, color: AppDesign.danger)
+                  Text("退出账户")
+                    .font(.body)
+                    .foregroundStyle(AppDesign.danger)
+                  Spacer(minLength: 0)
+                  if account.operation == .signingOut {
+                    ProgressView()
+                      .controlSize(.small)
+                  }
+                }
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .padding(.horizontal, 16)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .groupedInsetCard()
+              .disabled(!account.ready || account.activityBusy || account.signOutRequested)
+              .accessibilityIdentifier("accountSignOut")
+            }
           }
         }
         .padding(.horizontal, AppDesign.Space.page)
@@ -130,6 +155,8 @@ struct AccountSettingsView: View {
     .onAppear {
       visible = true
       account.setLifecycle(visible: true, foreground: scenePhase == .active)
+      loadGate.update(loading: isInitialLoading)
+      operationGate.update(loading: nonRowFeedbackOperation != nil)
       if account.ready, !account.blocked, shouldReconcileStatus {
         Task { await account.load() }
       }
@@ -137,6 +164,12 @@ struct AccountSettingsView: View {
     .onDisappear {
       visible = false
       account.setLifecycle(visible: false, foreground: false)
+    }
+    .onChange(of: isInitialLoading) { loading in
+      loadGate.update(loading: loading)
+    }
+    .onChange(of: nonRowFeedbackOperation != nil) { active in
+      operationGate.update(loading: active)
     }
     .onChange(of: scenePhase) { phase in
       account.setLifecycle(visible: visible, foreground: phase == .active)
@@ -156,6 +189,26 @@ struct AccountSettingsView: View {
       || account.needsStatusReconcile
       || account.status?.isOfflineCached == true
       || account.status?.authentication == .unverified
+  }
+
+  private var accountLoadingSkeleton: some View {
+    VStack(alignment: .leading, spacing: 20) {
+      VStack(spacing: 12) {
+        SkeletonBar(width: 84, height: 84)
+          .clipShape(Circle())
+        SkeletonBar(width: 132, height: 18)
+        SkeletonBar(width: 196, height: 13)
+      }
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 24)
+      .padding(.horizontal, 16)
+      .productCard(padding: 0)
+      .modifier(ShimmerModifier())
+
+      GroupedRowSkeletonList(count: 3)
+    }
+    .accessibilityHidden(true)
+    .accessibilityIdentifier("accountLoadingSkeleton")
   }
 
   // MARK: - GitHub Account Section
@@ -249,7 +302,11 @@ struct AccountSettingsView: View {
               .foregroundStyle(AppDesign.accent)
               .font(.body.weight(.medium))
             Spacer(minLength: 0)
-            KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+            if account.operation == .loading {
+              ProgressView().controlSize(.small)
+            } else {
+              KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+            }
           }
           .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
           .padding(.horizontal, 16)
@@ -269,7 +326,11 @@ struct AccountSettingsView: View {
               .foregroundStyle(.primary)
               .font(.body)
             Spacer(minLength: 0)
-            KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+            if account.operation == .starting {
+              ProgressView().controlSize(.small)
+            } else {
+              KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+            }
           }
           .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
           .padding(.horizontal, 16)
@@ -289,7 +350,11 @@ struct AccountSettingsView: View {
               .foregroundStyle(AppDesign.accent)
               .font(.body.weight(.medium))
             Spacer(minLength: 0)
-            KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+            if account.operation == .loading {
+              ProgressView().controlSize(.small)
+            } else {
+              KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+            }
           }
           .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
           .padding(.horizontal, 16)
@@ -309,7 +374,11 @@ struct AccountSettingsView: View {
               .foregroundStyle(AppDesign.accent)
               .font(.body.weight(.medium))
             Spacer(minLength: 0)
-            KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+            if account.operation == .starting {
+              ProgressView().controlSize(.small)
+            } else {
+              KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+            }
           }
           .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
           .padding(.horizontal, 16)
@@ -400,6 +469,8 @@ struct AccountSettingsView: View {
             icon: .key,
             color: AppDesign.accent,
             title: "解锁云同步",
+            loading: account.operation == .unlocking || account.operation == .preparingEnable,
+            cancellable: account.operation == .preparingEnable,
             identifier: "syncUnlock"
           ) {
             let consentVersion = account.status?.sync.consentVersion ?? "encrypted-full-snapshot-v2"
@@ -415,6 +486,8 @@ struct AccountSettingsView: View {
             icon: .shield,
             color: AppDesign.accent,
             title: "开启加密云同步",
+            loading: account.operation == .preparingEnable,
+            cancellable: true,
             identifier: "syncPrepareEnable"
           ) {
             Task { await runPrepareEnableFlow() }
@@ -429,6 +502,8 @@ struct AccountSettingsView: View {
             color: autoSyncEnabled ? AppDesign.accent : AppDesign.ink2,
             title: "立即同步",
             detail: autoSyncEnabled ? nil : "需先开启自动同步",
+            loading: account.operation == .syncing,
+            cancellable: true,
             disabled: !autoSyncEnabled,
             identifier: "syncNow"
           ) {
@@ -442,6 +517,8 @@ struct AccountSettingsView: View {
               color: e2ee?.needsConflictReview == true ? AppDesign.danger : AppDesign.teal,
               title: "恢复与冲突合并",
               detail: e2ee?.needsConflictReview == true ? "待处理" : nil,
+              loading: account.operation == .previewingRestore || account.operation == .applyingRestore,
+              cancellable: account.operation == .previewingRestore,
               identifier: "syncRestoreReview"
             ) {
               Task { await openRestoreReview() }
@@ -453,6 +530,7 @@ struct AccountSettingsView: View {
             icon: .lock,
             color: AppDesign.ink2,
             title: "锁定同步密钥",
+            loading: account.operation == .locking,
             identifier: "syncLock"
           ) {
             Task { _ = await account.lock() }
@@ -464,6 +542,7 @@ struct AccountSettingsView: View {
               icon: .key,
               color: AppDesign.accent,
               title: "修改同步密码",
+              loading: account.operation == .changingPassword,
               identifier: "syncChangePassword"
             ) {
               presentChangePasswordSheet()
@@ -476,6 +555,7 @@ struct AccountSettingsView: View {
           icon: .key,
           color: AppDesign.accent,
           title: "使用 Token 连接同步服务",
+          loading: account.operation == .signingInWithToken,
           identifier: "syncSignInWithToken"
         ) {
           Task { _ = await account.signInWithToken() }
@@ -488,6 +568,7 @@ struct AccountSettingsView: View {
         color: AppDesign.ink2,
         title: "同步服务器",
         detail: serverSummaryLabel(sync: sync),
+        loading: account.operation == .configuringServer,
         identifier: "syncServer"
       ) {
         presentServerSheet()
@@ -500,6 +581,7 @@ struct AccountSettingsView: View {
           color: AppDesign.danger,
           title: "断开自建同步连接",
           titleColor: AppDesign.danger,
+          loading: account.operation == .signingOutSync,
           identifier: "syncDisconnectCustom"
         ) {
           confirmDisconnectCustomSync()
@@ -513,6 +595,7 @@ struct AccountSettingsView: View {
           color: AppDesign.danger,
           title: "删除云端加密备份",
           titleColor: AppDesign.danger,
+          loading: account.operation == .deletingRemote,
           identifier: "syncDeleteRemote"
         ) {
           confirmDeleteRemote()
@@ -552,18 +635,21 @@ struct AccountSettingsView: View {
     .accessibilityIdentifier("syncStatusRow")
   }
 
+  @ViewBuilder
   private func syncActionRow(
     icon: KubaiDuotoneIconName,
     color: Color,
     title: String,
     titleColor: Color = .primary,
     detail: String? = nil,
+    loading: Bool = false,
+    cancellable: Bool = false,
     disabled: Bool = false,
     identifier: String,
     action: @escaping () -> Void
   ) -> some View {
     let isDisabled = account.blocked || disabled
-    return Button(action: action) {
+    if loading && cancellable && account.isCurrentOperationCancellable {
       HStack(spacing: 12) {
         KubaiDuotoneIconView(icon, size: 26, color: color)
         Text(LocalizedStringKey(title))
@@ -572,29 +658,60 @@ struct AccountSettingsView: View {
           .lineLimit(1)
           .minimumScaleFactor(0.85)
         Spacer(minLength: 8)
-        if let detail, !detail.isEmpty {
-          Text(LocalizedStringKey(detail))
-            .font(.footnote)
-            .foregroundStyle(AppDesign.ink2)
-            .lineLimit(1)
-            .truncationMode(.middle)
+        ProgressView()
+          .controlSize(.small)
+        Button("取消") {
+          account.cancelCurrentOperation()
         }
-        KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(AppDesign.accent)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("\(identifier)Cancel")
       }
       .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
       .padding(.horizontal, 16)
-      .contentShape(Rectangle())
+      .accessibilityIdentifier(identifier)
+    } else {
+      Button(action: action) {
+        HStack(spacing: 12) {
+          KubaiDuotoneIconView(icon, size: 26, color: color)
+          Text(LocalizedStringKey(title))
+            .font(.body)
+            .foregroundStyle(titleColor)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+          Spacer(minLength: 8)
+          if let detail, !detail.isEmpty, !loading {
+            Text(LocalizedStringKey(detail))
+              .font(.footnote)
+              .foregroundStyle(AppDesign.ink2)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+          if loading {
+            ProgressView()
+              .controlSize(.small)
+          } else {
+            KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+          }
+        }
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .padding(.horizontal, 16)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(isDisabled)
+      .opacity(isDisabled && !loading ? 0.5 : 1)
+      .accessibilityIdentifier(identifier)
     }
-    .buttonStyle(.plain)
-    .disabled(isDisabled)
-    .opacity(isDisabled ? 0.5 : 1)
-    .accessibilityIdentifier(identifier)
   }
 
   // MARK: - Feedback Card
 
   private var shouldShowFeedbackCard: Bool {
-    account.operation != nil
+    (nonRowFeedbackOperation != nil && operationGate.visible)
       || account.cancelRequested
       || account.signOutRequested
       || isBusy
@@ -604,9 +721,27 @@ struct AccountSettingsView: View {
 
   private var feedbackCard: some View {
     VStack(alignment: .leading, spacing: 8) {
-      if let operation = account.operation {
-        ProgressView(LocalizedStringKey(operationTitle(operation)))
-          .accessibilityIdentifier("accountWorking")
+      if let operation = nonRowFeedbackOperation, operationGate.visible {
+        HStack(spacing: 10) {
+          ProgressView()
+            .controlSize(.small)
+          Text(LocalizedStringKey(operationTitle(operation)))
+            .font(.footnote)
+            .foregroundStyle(AppDesign.ink2)
+            .lineLimit(2)
+          Spacer(minLength: 4)
+          if account.isCurrentOperationCancellable {
+            Button("取消") {
+              account.cancelCurrentOperation()
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(AppDesign.accent)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .buttonStyle(.plain)
+          }
+        }
+        .accessibilityIdentifier("accountWorking")
       }
       if isBusy {
         Text("当前任务完成后即可继续。")
@@ -1046,8 +1181,12 @@ private struct SyncPasswordFormSheet: View {
             .disabled(submitting)
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button(LocalizedStringKey(confirmTitle)) { submit() }
-            .disabled(!canSubmit)
+          if submitting {
+            ProgressView().controlSize(.small)
+          } else {
+            Button(LocalizedStringKey(confirmTitle)) { submit() }
+              .disabled(!canSubmit)
+          }
         }
       }
     }
@@ -1182,8 +1321,12 @@ private struct SyncRestoreReviewSheet: View {
             .disabled(submitting)
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button("确认应用") { apply() }
-            .disabled(submitting || !allConflictsResolved)
+          if submitting {
+            ProgressView().controlSize(.small)
+          } else {
+            Button("确认应用") { apply() }
+              .disabled(submitting || !allConflictsResolved)
+          }
         }
       }
     }
@@ -1320,16 +1463,20 @@ private struct SyncServerConfigSheet: View {
             .disabled(submitting)
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button("保存") {
-            errorMessage = nil
-            submitting = true
-            Task { @MainActor in
-              let err = await onSave(trimmedOrigin.isEmpty ? nil : trimmedOrigin, trimmedToken)
-              submitting = false
-              if let err { errorMessage = err }
+          if submitting {
+            ProgressView().controlSize(.small)
+          } else {
+            Button("保存") {
+              errorMessage = nil
+              submitting = true
+              Task { @MainActor in
+                let err = await onSave(trimmedOrigin.isEmpty ? nil : trimmedOrigin, trimmedToken)
+                submitting = false
+                if let err { errorMessage = err }
+              }
             }
+            .disabled(!canSave)
           }
-          .disabled(!canSave)
         }
       }
     }

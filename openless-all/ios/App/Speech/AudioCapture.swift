@@ -74,6 +74,7 @@ final class AudioCapture {
     if let engine {
       engine.inputNode.removeTap(onBus: 0)
       engine.stop()
+      engine.reset()
     }
     engine = nil
     isRunning = false

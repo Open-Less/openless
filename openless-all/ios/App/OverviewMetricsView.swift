@@ -10,6 +10,7 @@ struct OverviewMetricsView: View {
   var onOpenInstallation: () -> Void = {}
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @StateObject private var loadGate = DelayedLoadingGate()
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -138,6 +139,10 @@ struct OverviewMetricsView: View {
     .onAppear {
       dayToken = Calendar.current.startOfDay(for: Date())
       recomputeAggregates()
+      loadGate.update(loading: !library.hasLoaded && library.error == nil)
+    }
+    .onChange(of: !library.hasLoaded && library.error == nil) { loading in
+      loadGate.update(loading: loading)
     }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
       dayToken = Calendar.current.startOfDay(for: Date())
@@ -526,7 +531,18 @@ struct OverviewMetricsView: View {
       Text("最近记录")
         .font(.callout.weight(.semibold))
 
-      if recentEntries.isEmpty {
+      if !library.hasLoaded && library.error == nil {
+        if loadGate.visible {
+          VStack(alignment: .leading, spacing: 10) {
+            SkeletonBar(width: 112, height: 12)
+            SkeletonBar(height: 14)
+            SkeletonBar(width: 184, height: 12)
+          }
+          .padding(.vertical, 6)
+          .modifier(ShimmerModifier())
+          .accessibilityHidden(true)
+        }
+      } else if recentEntries.isEmpty {
         EmptyState(size: .row, title: "暂无最近记录")
       } else {
         VStack(spacing: 0) {

@@ -1,12 +1,9 @@
 import AVKit
-import AVFoundation
 import Combine
 import SwiftUI
 import UIKit
 
 final class PiPSourceView: UIView {
-  override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
-  var sampleBufferLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
   var onAttach: (() -> Void)?
 
   override func didMoveToWindow() {
@@ -26,12 +23,16 @@ struct PiPInlineSource: UIViewRepresentable {
   func updateUIView(_ uiView: PiPSourceView, context: Context) {}
 }
 
-/// Maintains a live, video-only sample-buffer source. Any audio ownership stays
-/// with NoJumpAudioSession, and private AVKit enhancements are optional.
+/// Maintains a transparent 0.1pt VideoCall Picture-in-Picture controller for
+/// Option A background keep-alive. Audio ownership stays with NoJumpAudioSession,
+/// and private AVKit enhancements are strictly optional and non-blocking.
 @MainActor final class ExperimentalPiPKeepAlive: NSObject, ObservableObject {
   @Published private(set) var shouldMountSource: Bool = false
   let sourceView = PiPSourceView()
   private var controller: AVPictureInPictureController?
+  private var videoCallController: AVPictureInPictureVideoCallViewController?
+  private var pulseView: UIView?
+  private var pulseToggle = false
   private let coexistence = PiPCoexistenceAdapter()
   private let usePrivateHooks: Bool
   private var observations: [NSKeyValueObservation] = []
@@ -50,11 +51,11 @@ struct PiPInlineSource: UIViewRepresentable {
   private var didEnterBackgroundWhileArmed = false
   private var foregroundStopRecoveryUsed = false
   private var contentTimer: Timer?
-  private var frame: CMSampleBuffer?
   private var generation = UUID()
   var onChange: (() -> Void)?
   var onPrepareStart: (() throws -> Void)?
   var onSettled: (() -> Void)?
+  var onStopped: (() -> Void)?
 
   var isImplemented: Bool { true }
   var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
@@ -77,7 +78,7 @@ struct PiPInlineSource: UIViewRepresentable {
   }
 
   var diagnosticReport: String {
-    "route=sampleBuffer supported=\(isSupported) active=\(isActive) ready=\(isReady) "
+    "route=videoCall supported=\(isSupported) active=\(isActive) ready=\(isReady) "
       + "possible=\(isPossible) autoInline=\(canAutoStartFromInline) attached=\(sourceView.window != nil) "
       + "enabled=\(enabled) suspended=\(controller?.isPictureInPictureSuspended == true) "
       + "starting=\(starting) recovering=\(isRecovering) needsReestablish=\(needsReestablish) "
@@ -95,14 +96,10 @@ struct PiPInlineSource: UIViewRepresentable {
     sourceView.isOpaque = false
     sourceView.isUserInteractionEnabled = false
     sourceView.accessibilityElementsHidden = true
-    sourceView.sampleBufferLayer.videoGravity = .resizeAspect
     sourceView.onAttach = { [weak self] in
       guard let self, self.enabled else { return }
       let created = self.controller == nil
       self.makeControllerIfNeeded()
-      if created || self.manualStartRequested || self.inlineStartPending {
-        self.enqueueFrame()
-      }
       let wasStarting = self.starting
       self.attemptManualStart()
       if created || self.starting != wasStarting { self.onChange?() }
@@ -157,10 +154,9 @@ struct PiPInlineSource: UIViewRepresentable {
       onChange?()
       return
     }
-    // Always bound the audio preparation lease from acquisition: tighter 5s
-    // timeout once backgrounded/manual, 12s ceiling while awaiting foreground return.
+    // Bound startup wait: tighter 5s timeout once backgrounded/manual,
+    // 12s ceiling while awaiting foreground return.
     scheduleStartTimeout(seconds: (manually || !inForeground) ? 5 : 12)
-    enqueueFrame()
     attemptManualStart()
     onChange?()
   }
@@ -191,6 +187,7 @@ struct PiPInlineSource: UIViewRepresentable {
         self.needsReestablish = true
         self.disposeController(stop: true)
         self.onChange?()
+        self.onStopped?()
       }
     }
   }
@@ -211,9 +208,7 @@ struct PiPInlineSource: UIViewRepresentable {
       protectedDataUnavailable = !UIApplication.shared.isProtectedDataAvailable
       if entered { foregroundStopRecoveryUsed = false }
       didEnterBackgroundWhileArmed = false
-      // Stop the 1 Hz keep-alive timer whenever foregrounded (0 Hz thermal),
-      // while preserving explicit `enabled` arming intent and inline source
-      // readiness so subsequent departures keep Mode 2 viable without re-toggling.
+      // Keep 0 Hz timer in foreground while preserving armed inline mount.
       updateContentRefresh()
       if isActive { scheduleCoexistenceTransition() }
       else if entered && !inlineStartPending { startIfPossible() }
@@ -222,9 +217,7 @@ struct PiPInlineSource: UIViewRepresentable {
         scheduleStartTimeout(seconds: 5)
       }
       if isReady && UIApplication.shared.applicationState == .background {
-        enqueueFrame()
-      } else if !isActive && controller != nil && !protectedDataUnavailable {
-        enqueueFrame()
+        refreshTransparentLayer()
       }
       updateContentRefresh()
     }
@@ -241,7 +234,7 @@ struct PiPInlineSource: UIViewRepresentable {
       if inlineStartPending && !isActive {
         scheduleStartTimeout(seconds: 5)
       }
-      if isReady { enqueueFrame() }
+      if isReady { refreshTransparentLayer() }
     }
     updateContentRefresh()
     updateMountState()
@@ -263,8 +256,22 @@ struct PiPInlineSource: UIViewRepresentable {
   @discardableResult private func makeControllerIfNeeded() -> Bool {
     if controller != nil { return true }
     guard enabled, isSupported else { lastError = "picture_in_picture_unsupported"; return false }
+    let videoCall = AVPictureInPictureVideoCallViewController()
+    videoCall.preferredContentSize = CGSize(width: 300, height: 0.1)
+    videoCall.view.backgroundColor = .clear
+    videoCall.view.isOpaque = false
+    videoCall.view.clipsToBounds = true
+    let pulse = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+    pulse.backgroundColor = UIColor(white: 1, alpha: 0.001)
+    pulse.isOpaque = false
+    pulse.isUserInteractionEnabled = false
+    pulse.accessibilityElementsHidden = true
+    videoCall.view.addSubview(pulse)
+
     let source = AVPictureInPictureController.ContentSource(
-      sampleBufferDisplayLayer: sourceView.sampleBufferLayer, playbackDelegate: self)
+      activeVideoCallSourceView: sourceView,
+      contentViewController: videoCall
+    )
     let enhanced = usePrivateHooks ? PiPHiddenControls.makeController(source: source) : nil
     let candidate = enhanced ?? AVPictureInPictureController(contentSource: source)
     hiddenControlsApplied = enhanced != nil
@@ -272,6 +279,8 @@ struct PiPInlineSource: UIViewRepresentable {
     candidate.delegate = self
     candidate.requiresLinearPlayback = true
     candidate.canStartPictureInPictureAutomaticallyFromInline = true
+    videoCallController = videoCall
+    pulseView = pulse
     controller = candidate
     observations = [
       candidate.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] candidate, _ in
@@ -291,7 +300,6 @@ struct PiPInlineSource: UIViewRepresentable {
         Task { @MainActor [weak self] in self?.playbackChanged(identity) }
       },
     ]
-    enqueueFrame()
     return true
   }
 
@@ -345,18 +353,17 @@ struct PiPInlineSource: UIViewRepresentable {
   }
 
   private func updateMountState() {
-    // Keep the inline sample-buffer view unmounted while Mode 2 is unarmed.
-    // Once explicitly armed (`enabled`), retain inline mounting so AVKit can
-    // start PiP automatically on every foreground->background departure.
-    let next = enabled && (isActive || starting || manualStartRequested || inlineStartPending || controller != nil || !inForeground)
+    // Keep the transparent inline source mounted whenever armed so
+    // isPictureInPicturePossible is already true before any silent handoff returns.
+    let next = enabled
     if shouldMountSource != next {
       shouldMountSource = next
     }
   }
 
   private func updateContentRefresh() {
-    // Only push periodic keep-alive sample buffers while PiP is actively
-    // sustaining background execution. Foreground browsing keeps 0 Hz timers.
+    // Keep 0 Hz in foreground; run lightweight 1 Hz transparent layer refresh
+    // only while PiP is actively sustaining background execution.
     let shouldRefresh = isReady && !inForeground
       && (didEnterBackgroundWhileArmed || UIApplication.shared.applicationState == .background)
     guard shouldRefresh else {
@@ -373,53 +380,17 @@ struct PiPInlineSource: UIViewRepresentable {
           self?.contentTimer = nil
           return
         }
-        self.enqueueFrame()
+        self.refreshTransparentLayer()
       }
     }
     contentTimer = timer
     RunLoop.main.add(timer, forMode: .common)
   }
 
-  private func enqueueFrame() {
-    let layer = sourceView.sampleBufferLayer
-    if frame == nil { frame = Self.makeFrame() }
-    guard let frame else { return }
-    if #available(iOS 17.0, *) {
-      let renderer = layer.sampleBufferRenderer
-      if renderer.status == .failed { renderer.flush() }
-      if renderer.isReadyForMoreMediaData { renderer.enqueue(frame) }
-    } else {
-      if layer.status == .failed { layer.flush() }
-      if layer.isReadyForMoreMediaData { layer.enqueue(frame) }
-    }
-  }
-
-  private static func makeFrame() -> CMSampleBuffer? {
-    var pixelBuffer: CVPixelBuffer?
-    let settings: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
-    let attributes = settings as CFDictionary
-    guard CVPixelBufferCreate(kCFAllocatorDefault, 16, 16, kCVPixelFormatType_32BGRA, attributes, &pixelBuffer) == kCVReturnSuccess,
-      let pixelBuffer, CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess else { return nil }
-    if let address = CVPixelBufferGetBaseAddress(pixelBuffer) {
-      memset(address, 0, CVPixelBufferGetDataSize(pixelBuffer))
-    }
-    CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
-    var format: CMVideoFormatDescription?
-    guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
-      formatDescriptionOut: &format) == noErr, let format else { return nil }
-    var timing = CMSampleTimingInfo(duration: .invalid,
-      presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
-    var sample: CMSampleBuffer?
-    guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
-      formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr,
-      let sample, let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
-      CFArrayGetCount(attachments) > 0,
-      let first = CFArrayGetValueAtIndex(attachments, 0) else { return nil }
-    let dictionary = unsafeBitCast(first, to: CFMutableDictionary.self)
-    CFDictionarySetValue(dictionary,
-      Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-      Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-    return sample
+  private func refreshTransparentLayer() {
+    pulseToggle.toggle()
+    pulseView?.alpha = pulseToggle ? 0.01 : 0.02
+    videoCallController?.view.layer.setNeedsDisplay()
   }
 
   private func settleAudio() {
@@ -442,16 +413,14 @@ struct PiPInlineSource: UIViewRepresentable {
     observations.removeAll()
     let old = controller
     controller = nil
+    videoCallController = nil
+    pulseView = nil
     old?.delegate = nil
     old?.canStartPictureInPictureAutomaticallyFromInline = false
     if stop { old?.stopPictureInPicture() }
     coexistence.restore()
     coexistenceApplied = false
     hiddenControlsApplied = false
-    let layer = sourceView.sampleBufferLayer
-    if #available(iOS 17.0, *) { layer.sampleBufferRenderer.flush() }
-    else { layer.flushAndRemoveImage() }
-    frame = nil
     settleAudio()
     updateMountState()
   }
@@ -481,6 +450,7 @@ struct PiPInlineSource: UIViewRepresentable {
     disposeController(stop: false)
     NSLog("OPENLESS_PIP_STOPPED %@", diagnosticReport)
     onChange?()
+    onStopped?()
     if error == nil, needsReestablish, inForeground, !foregroundStopRecoveryUsed {
       foregroundStopRecoveryUsed = true
       startIfPossible()
@@ -517,16 +487,4 @@ extension ExperimentalPiPKeepAlive: AVPictureInPictureControllerDelegate {
     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
     completionHandler(false)
   }
-}
-
-extension ExperimentalPiPKeepAlive: AVPictureInPictureSampleBufferPlaybackDelegate {
-  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {}
-  nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
-    CMTimeRange(start: .zero, duration: .positiveInfinity)
-  }
-  nonisolated func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool { false }
-  nonisolated func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(_ controller: AVPictureInPictureController) -> Bool { true }
-  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
-  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
-    completion: @escaping () -> Void) { completion() }
 }

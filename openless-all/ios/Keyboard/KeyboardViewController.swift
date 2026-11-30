@@ -2829,6 +2829,7 @@ final class KeyboardViewController: UIInputViewController {
         activeStart = KeyboardVoiceStart(intent: live.intent, capabilities: nil, language: live.language)
         activeTranslationTitle = live.intent.targetLanguage
         localPhase = next.phase; startAcknowledgementDeadline = nil
+        send(.ping, session: live.id, target: target)
         startSessionHeartbeat(live.id, target: target)
       }
       if next.sessionID == activeClient, activeClient != nil { startAcknowledgementDeadline = nil }
@@ -3152,7 +3153,10 @@ final class KeyboardViewController: UIInputViewController {
         send(.cancel, session: client, target: activeTarget)
       }
     } else {
-      if let client = activeClient, activeHostActivationID != client, let activeTarget, pendingStart == nil {
+      if let client = activeClient, let activeTarget, pendingStart == nil {
+        if activeHostActivationID == client {
+          ignoredHostActivationID = client
+        }
         let mayFinishDictation = !wasSpaceSession && localPhase == .recording && activeStart?.intent.kind == .dictation
         send(mayFinishDictation ? .stop : .cancel, session: client, target: activeTarget)
       }
