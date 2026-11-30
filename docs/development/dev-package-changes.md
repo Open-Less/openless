@@ -2,6 +2,32 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
+## iOS 开发测试包：5edb99a6（2026-12-01，分支 `design/mobile-ios-ui-baseline`）
+
+- 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-5edb99a6-unsigned.ipa`，208,065,635 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。
+- 制品对应提交：`5edb99a63affd8e576df5af65b7800cff3b83698`（基于上一交付包 `84bf725c`，累计包含 `fbf772fe`、`f554eaf9`、`5edb99a6`）。
+- SHA256：`80f6e607b16cc985c804ad2d9ff6582f749ab0567add0431e4456ed92d532ad9`（已与云端 `SHA256SUMS.txt` 及下载副本逐字节核对一致）。
+- 云端构建：[iOS Dev IPA #46463087262](https://github.com/Open-Less/openless/actions/runs/46463087262)（[云端 IPA 制品](https://github.com/Open-Less/openless/actions/runs/46463087262/artifacts/15402207972)）双任务全部通过：`iOS Tests`（6m14s，覆盖 OpenLessShared SwiftPM 契约单测、CoreHost Rust 单测、mobile Core `clippy -D warnings`、离线预测与原生音频测试）与 `iOS Unsigned Device IPA`（22m20s，Xcode 27.1 Release `arm64` 真机编译、`validate-project.py`、`validate-product.py --unsigned-device`、`validate-deployment.py`、`package-ipa.py`）。首轮 [46458740546](https://github.com/Open-Less/openless/actions/runs/46458740546)（`fbf772fe`）`iOS Tests` 通过但 `OpenLess` Swift 编译在 `AccountSettingsView` 参数顺序和 `OpenLessApp` 动画预设 2 处失败，已由 `f554eaf9` 修复，首轮不计为通过。
+- 下载校验：在专用临时目录解压后通过 `validate-product.py --unsigned-device` 与 `validate-deployment.py` 全量校验（`OpenLess`、`OpenLessKeyboard`、`onnxruntime` 最高 `iOS 16.0`，`SherpaOnnxC` 最高 `iOS 13.0`，`PlugIns` 仅含 `OpenLessKeyboard.appex`，App Group、图标、Rime、预测词典及 SenseVoice 模型校验一致）；下载临时目录已自动清理。
+- 后端与处理管线确认：`CoreHost/src/lib.rs` 直连 OpenLess 官方生产后端（`MarketplaceConfig::production()` + `DEFAULT_SYNC_SERVICE_ORIGIN` = `https://apic.openless.top:9443`）以及 `openless-core` 官方语音/润色/翻译处理管线（`PipelineDictationEngine`、`TranscriptionRouter`、`TextPolisherRouter`、`SharedOmniDictationEngine`），未改动 `openless-all/app` 后端源码。
+- 相对上一交付包 `84bf725c` 的主要变更：
+  - **修复 GitHub 登录态与云同步持久化、恢复卡死及写操作阻塞**：
+    - `CoreHost/src/credentials.rs` 与 `App/CoreBridge.swift`：升级 Keychain 写入碰撞自愈（删除重试 + 明确 OSStatus 错误码）、启动时统一升级 Keychain 条目至 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，并新增跨标准/开发者模式的共享 GitHub 账户 Keychain 镜像（`app.openless.ios.corehost.account.v1`），退出/重进与切模式后登录态持续保留；修复 `replace_in_vault` 与 `accounts_and_configuration` 对空字符串凭据的无损往返，消除桌面端快照恢复时的 `replace_and_verify` 校验失配。
+    - `CoreHost/src/lib.rs`、`App/AppController.swift`、`App/AccountSettingsView.swift`：启动前自动清理孤立的不可读 `encrypted-sync/protected/*.enc` 缓存（仅在无 `pendingRestore` 且本机包装密钥缺失时执行，不触碰本地数据）；在账户与云同步页处于 `recovery_required` 时提供「重置本机同步状态（保留本机数据）」入口，清除损坏同步日志后自动重载。
+    - `CoreHost/src/control.rs`、`CoreHost/src/account_sync.rs`、`App/CoreBridge.swift`：为 GitHub 身份验证增加 6 秒超时与 30 秒离线退避；区分并发只读请求与串行独占写请求，`hasPendingControls` 仅在真实独占写操作期间置位，根治后台账户/风格市场请求导致「保存未完成，请重试」「无法载入翻译目标」「使用此风格无响应」以及语音输入长期提示「配置正在更新」的问题。
+  - **统一顶层 `DialogAPI` 弹窗窗口与账户/头像/风格市场本地缓存**：
+    - `App/DialogAPI.swift`、`App/OpenLessApp.swift`、`App/OverviewMetricsView.swift`：新增独立顶层 `PassthroughOverlayWindow`（`windowLevel = .alert + 10`）统一承载弹窗、警告吐司与浮层进度卡，确保始终显示在 `.sheet`、详情页、导航栏与底栏之上且非交互提示透传点击；概览最近记录详情页统一并入 `DialogAPI.sheet`；全局隐藏滚动条。
+    - `App/AccountSettingsDTO.swift`、`AccountProfileHeader.swift`、`AccountSettings.swift`、`StyleModels.swift`、`StyleLibrary.swift`、`StyleTranslationSettingsView.swift`：为已登录账户信息、GitHub 头像（内存+磁盘）及已安装风格/风格市场/翻译配置建立持久化本地缓存，首进设置与风格市场零「未登录」/缺头像闪烁；翻译目标写入失败改为顶层 `DialogAPI` 提示，不再误覆盖为「无法载入翻译目标」整页报错；AI 风格在标准模式未配文字模型时弹出明确顶层提示，市场已安装风格支持直接激活。
+  - **修复底栏闪烁/卡顿、右滑返回底栏消失及开关即时保存**：
+    - `App/AppDesign.swift`、`App/StyleLibraryView.swift`、`App/HistoryView.swift`：风格页 3 个分段改为常驻三层 `ZStack`（消除切换重挂载闪烁与跳变）；新增 `NavigationRootObserver` 监听 `UINavigationController` 交互式转场与取消，修复点开「原文」等详情页后右滑返回导致底栏消失的问题。
+    - `App/ProductDock.swift`：移除主线程 `layer.render(in:)` 离屏渲染与 80ms 双玻璃交叉淡入，消除底栏展开/收起卡顿与白闪。
+    - `App/DeveloperSettingsView.swift`、`App/SettingsView.swift`、`App/AccountSettingsView.swift`：自动润色、管线模式、原生音频增强及自动同步开关均改为拨动即保存与即时生效。
+  - **修复 iOS 26 键盘上半部分候选栏模糊并深度优化键盘触控/渲染引擎**：
+    - `Keyboard/DictusEngine/DictusChrome.swift`：将候选条与展开候选网格由 SwiftUI `ScrollView` 替换为纯 UIKit `SharpCandidateStripView` / `SharpExpandedCandidatesGridView`，显式禁用 iOS 26 四向 `EdgeEffect` 边缘模糊与滚动条，解决候选条整体高斯模糊问题。
+    - `Keyboard/DictusEngine/GiellaKeyboardView.swift`、`KeyView.swift`：禁用键盘 `collectionView` 的 iOS 26 四向 `EdgeEffect`；补齐 `activeTouch` 与 `spaceHoldTouch` 触控归属以优化多指快速连打与空格 2D 光标移动；修正双击 Shift 校验、第二行边缘 `.spacer` 容错、尺寸变更守卫、离窗清理及按键 `layer.shadowPath` 缓存。
+  - **移除耗时 UI 检查 CI**：移除 `ci.yml` 的 `ui-motion-browsers` / `ui-motion`、`core-browser-validation.yml` 的 `browsers` 以及 `ci.yml`/`ios-dev-ipa.yml` 的 `test-interface-resources.py`，并同步清理/更新 `openless-all/app/scripts/ci-*.test.mjs` 契约测试。
+- 边界与待真机确认项：未签名 IPA 需个人开发者证书重签后安装；真机 iOS 26 下重启/切模式后的 Keychain 登录态保持、云端替换本机恢复流程、顶层警告展示层级、右滑返回底栏稳定性以及候选条清晰度与键盘打字手感需真机安装实测确认。
+
 ## iOS 开发测试包：84bf725c（2026-11-30，分支 `design/mobile-ios-ui-baseline`）
 
 - 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-84bf725c-unsigned.ipa`，207,948,327 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。
