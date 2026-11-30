@@ -2,6 +2,21 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
+## iOS 开发测试包：84bf725c（2026-11-30，分支 `design/mobile-ios-ui-baseline`）
+
+- 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-84bf725c-unsigned.ipa`，207,948,327 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。
+- 制品对应提交：`84bf725c41cd5fbc882b25cbee64bb6a2be429df`（基于上一交付包 `b556313a`，累计包含 `a83e2b76`、`84bf725c`）。
+- SHA256：`9dea5fa3e5cf15e14e309c796d8258b2bb5ad6af61b83f72c7454364d3049d01`（已与云端 `SHA256SUMS.txt` 及下载副本逐字节核对一致）。
+- 云端构建：[iOS Dev IPA #46442988970](https://github.com/Open-Less/openless/actions/runs/46442988970)（[云端 IPA 制品](https://github.com/Open-Less/openless/actions/runs/46442988970/artifacts/15391269327)）双任务全部通过：`iOS Tests`（11m54s，覆盖 OpenLessShared SwiftPM 契约单测、CoreHost Rust 单测、mobile Core `clippy -D warnings`、中英文资源与离线预测/原生音频测试、`openless-all/app` 零修改校验）与 `iOS Unsigned Device IPA`（21m19s，Xcode 27.1 Release `arm64` 真机编译、`validate-project.py`、`validate-product.py`、`validate-deployment.py`、`package-ipa.py`）。首轮 [46438255123](https://github.com/Open-Less/openless/actions/runs/46438255123)（`a83e2b76`）因键盘扩展 `hasDictationKey` 只读重写与 `currentProposalGeneration` 类型不匹配失败，不计为通过。
+- 下载校验：ZIP 573 个条目完整无损；`PlugIns` 仅含 `OpenLessKeyboard.appex`；主 App（`app.openless.ios` `0.1.0 (16)`）与键盘扩展（`app.openless.ios.keyboard`）均为 `MinimumOSVersion = 16.0`；键盘扩展包含 `NSMicrophoneUsageDescription`、`NSSpeechRecognitionUsageDescription`、`Rime/build/pinyin_simp.table.bin` 与 `Prediction/lexicon.sqlite3`，主 App 包含 `SenseVoice/model.int8.onnx` 与 `Licenses/Dictus-iOS-LICENSE.txt`、`Licenses/ios-keyboard-dictation-LICENSE.txt`、`Licenses/GlobalRefresh-PiP-NOTICE.txt`；本机临时下载目录与外部参考仓库克隆目录均已清理。
+- 相对上一交付包 `b556313a` 的主要变更：
+  - **修复「风格市场 / 我的风格 / 翻译目标」导航布局异常**：移除 `OpenLessApp` 包裹风格 Tab 的外层 `NavigationStack` 与 `StyleLibraryView` 的 `GeometryReader` 3 页横向 `HStack` 轨道，三个分段各自拥有独立的 `NavigationStack` + 原生滚动容器，大标题与下拉/内容排版对齐「词典」「历史」。
+  - **直接移植 Dictus iOS 键盘引擎与交互 Chrome**：新建 `Keyboard/DictusEngine/` 直接移植 `getdictus/dictus-ios`（MIT）原生 UIKit 按键引擎（`GiellaKeyboardView`、`DictusKeyView`、`DictusKeyOverlayView`、`DictusLongPressCursorMovementController` + `TrackpadCursor`、`DictusTheme`、`KeyPlaneGeometry.apple`、`DictusKeyboardHeightProvider`）与 SwiftUI 顶栏/录音层（固定 52pt 顶栏、`DictusMicPill` + `DictusHalo`、30 柱 `KeyboardWaveformView`、`OpenLessRecordingOverlay`）；保留 OpenLess Rime 中文全拼、离线预测、`UILexicon` 与词典同步。删除左侧 OpenLess 图标、右侧收起键盘图标、帮写 UI 及会顶起键盘高度的 `noticeBanner`（所有提示改为固定 52pt 顶栏内联显示，零高度跳动）。
+  - **统一「原文 / 翻译」二级子菜单与语音位置互换**：合并「原文与润色」「翻译」为单个带二级子菜单的胶囊按钮，紧贴语音按钮前；支持菜单内一键或设置中在「顶栏 / 键盘右下角」间互换位置，并设置 `hasDictationKey = true` 隐去 iOS 系统原生右下角听写按钮。
+  - **修复语音交接报错与手势拦截**：`Mailbox.requestHostVoice(..., supersedeActive: true)` 与 `AppController.receiveHostActivation` 允许新的用户点按/长按请求直接接管残留激活，消除「无法创建录音请求，请稍后重试。」；彻底移除「输入位置已变化，结果保留在主应用供复制。」拦截与提示，回切时直接写入当前焦点输入框；移除「请轻点麦克风以连接 OpenLess」阻塞，点按与长按麦克风均可直接进入录音或自动连接。
+  - **从零重写两套语音采集通道**：Mode 1 `KeyboardWebViewAudioCapture` 按 `stephancill/ios-keyboard-dictation`（MIT）重写（`viewDidLoad` 预挂载 1×1 `WKWebView`、`navigator.audioSession.type = 'play-and-record'`、延迟创建 `AudioContext`、`ScriptProcessorNode` 16kHz PCM、1s 原生心跳 + 3s 看门狗、进程终止重载、修复 `@MainActor @Sendable` 权限回调签名），`KeyboardSpeechRecognizer` 补齐离线 `SFSpeechRecognizer` 回退；Mode 2 `PiPCoexistenceAdapter` 与 `ExperimentalPiPKeepAlive` 按 `Yoroin/GlobalRefresh-PiP` 重写（原生 300×0.1 VideoCall PiP、有界就绪轮询、`didStart` 后再安装共存/隐藏控件、`setAllowHapticsAndSystemSoundsDuringRecording(true)`、主 App 前台自动武装保活）；「开源许可 → 特别鸣谢」补充 `ios-keyboard-dictation`（MIT）。
+- 边界与待真机确认项：未签名 IPA 需个人开发者证书重签后安装；iOS 系统底部键盘下巴（`UIInputViewController` 之外的私有区域）不支持第三方键盘绘制自定义按钮，因此通过 `hasDictationKey = true` 隐藏系统听写键并提供顶栏 / 键盘右下角位置互换；真机 iOS 26 下 WKWebView 采集与离线识别回退、PiP 自动保活共存与免跳转体验、Dictus 键盘中英打字手感需真机实测确认。
+
 ## iOS 开发测试包：b556313a（2026-11-30，分支 `design/mobile-ios-ui-baseline`）
 
 - 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-b556313a-unsigned.ipa`，207,835,001 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。
