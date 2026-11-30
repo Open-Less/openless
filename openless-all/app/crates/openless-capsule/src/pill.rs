@@ -1396,7 +1396,7 @@ mod tests {
         let (p0, a0) = sweep.sample(10.0).expect("active at start");
         let (p_early, _) = sweep.sample(10.5).expect("active at 0.5s");
         let (p_mid, _) = sweep.sample(11.0).expect("active at 1.0s");
-        let (p_late, _) = sweep.sample(12.5).expect("active at 2.5s");
+        let (p_late, _) = sweep.sample(11.5).expect("active at 1.5s");
         let (p_slow, _) = sweep.sample(15.0).expect("active at 5.0s");
         assert!(p0.abs() < 1e-4 && (a0 - 1.0).abs() < 1e-4);
         assert!(p_early > 0.35, "fast initial advance: {p_early}");

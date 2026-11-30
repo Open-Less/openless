@@ -2,7 +2,22 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：1ebb79c7（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：24a3f63d（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-24a3f63d-macOS-arm64.dmg`，30,832,706 字节（约 29.4 MiB）。
+- 构建提交 `24a3f63df6b14766639d0954a5b26bd2005b2a50`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46368858236)
+- 镜像与身份实测：`hdiutil verify` 通过（`VALID`）；包内为 **`OpenLess.app`**（`CFBundleName=OpenLess`、`CFBundleDisplayName=OpenLess`、`CFBundleIdentifier=com.openless.app`、`CFBundleShortVersionString=2.0.3-Beta.4`、`CFBundleVersion=2.0.3-Beta.4`，整包体积 **`72M`**，可执行文件 `Contents/MacOS/openless` **`71M`**，`Mach-O 64-bit executable arm64`）。
+- SHA256 `703534892a78b54cbb388cd756871e1f13b608512aa7977f64cf04b3e89c8abb`，下载源与交付文件逐字节一致，专用临时下载与挂载目录已清理。本机未安装或启动应用。
+
+相对上一份 `1ebb79c7` 开发包：
+
+- **thinking 处理进度动画改为动态调速 + 结束拉满至 100%**：
+  - WebView Classic 胶囊（`OpenLessCapsule.css`、`OpenLessCapsule.tsx`、`processingWaveState.ts`）：将 `ol-wave-advance` 从 `4.2s linear` 调整为 `4.2s cubic-bezier(0.16, 0.82, 0.3, 1)`（前半段快速推进——0.6s 过半、1.0s 约 68%，后半段持续减速收敛至 ~93%，同步收紧文字高光波节奏 `0.68s` / `40ms..1000ms`）；在 `transcribing`/`polishing` 正常完成进入 `done`（或退出）时保留水波层并读取实时 `transform`，以 `220ms` 缓出冲刺拉满至 100%（`translate3d(4%, 0, 0)` 越过波谷保证右侧无缺口），停顿 180ms 后 `220ms` 淡出；取消、报错、独立提示或新起录均立即清空不冲刺。
+  - 低内存原生胶囊（`crates/openless-capsule/src/pill.rs`）：以 `ProcessingSweep` 替换原 2.4s 循环线性进度，统一采用指数减速曲线（`0.93 * (1 - exp(-t / 0.85))`）与结束 `0.22s` 冲刺拉满至 100% + 淡出。
+- **验证情况**：
+  - `24a3f63d` 的云端 macOS CI（[Run 46368849046](https://github.com/Open-Less/openless/actions/runs/46368849046)）中 `Changed areas`、`macOS checks`（含全部前端/契约单测与新增 `processingWaveState.test.ts`、全部 Rust 后端单测）、`macOS Rust 1.99 MSRV`、`UI motion (Chromium + WebKit)` 全部通过；仅 `Native capsule` 新增单测因比较了不同步长区间（`0.5s` vs `1.5s`）导致断言误报，已在后续测试修正提交修复（不改变 `24a3f63d` 运行时行为）。
+
+## 上一份开发包：1ebb79c7（2026-11-30，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-1ebb79c7-macOS-arm64.dmg`，30,831,414 字节（约 29.4 MiB）。
 - 构建提交 `1ebb79c78d7c7b3ee8c57712df3cce6ab2c7b68c`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46365725600)
