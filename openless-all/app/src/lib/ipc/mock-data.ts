@@ -2,6 +2,12 @@ export const mockCredentialValues = new Map<string, string>([
   ['orcarouter-asr:asr.endpoint', 'https://api.orcarouter.ai/v1'],
   ['orcarouter-asr:asr.model', 'google/gemini-2.5-flash'],
 ]);
+import { SHERPA_REPOSITORY, type SherpaEngineStatus } from '../sherpaEngine';
+
+export const mockSherpaEngine: SherpaEngineStatus = {
+  phase: 'ready', revision: 0, percent: 100, downloadedBytes: 0, totalBytes: 0,
+  repositoryUrl: SHERPA_REPOSITORY, error: null,
+};
 import type {
   CorrectionRule,
   DictionaryEntry,

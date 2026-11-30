@@ -67,8 +67,8 @@ fn main() {
         link_android_cpp_runtime();
     }
 
-    // `local_asr_sherpa`: targets that link sherpa-onnx for local ASR —
-    // Windows, and arm64 Android (see the Cargo.toml dependency comment).
+    // Windows downloads the native engine. Android arm64 links its packaged shared libraries.
+    // Both use the Sherpa model catalog and streaming provider.
     // classify_target_os() only names android/macos/linux, so Windows is
     // read from Cargo's own variable.
     println!("cargo::rustc-check-cfg=cfg(local_asr_sherpa)");

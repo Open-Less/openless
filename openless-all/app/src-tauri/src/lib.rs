@@ -490,6 +490,12 @@ macro_rules! app_invoke_handler_desktop {
             commands::siwc_models,
             commands::siwc_action,
             commands::experimental_asr_status,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_status,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_prepare,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_cancel,
             commands::experimental_asr_set_enabled,
             commands::experimental_asr_delete,
             commands::experimental_asr_acknowledge,
@@ -926,6 +932,13 @@ fn run_desktop() {
         .manage(commands::TrayMicrophoneMenuState::new(Vec::new()))
         .manage(TrayMicrophoneDeviceCache(parking_lot::Mutex::new(Vec::new())))
         .setup(move |app| {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                let handle = app.handle().clone();
+                asr::local::sherpa_engine::listen(move |status| {
+                    let _ = handle.emit("sherpa-engine-progress", status);
+                });
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             dictation_references::cleanup();
             log::info!("=== OpenLess 启动 ===");

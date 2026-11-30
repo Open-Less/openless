@@ -2502,6 +2502,11 @@ export const zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: '本地推理引擎',
+    sherpaEnginePreparing: '正在加载准备…',
+    sherpaEngineVerifying: '正在校验下载文件…',
+    sherpaEngineExtracting: '正在解压运行库…',
+    sherpaEngineReady: '已就绪',
     kicker: '本地 ASR',
     title: '模型设置',
     desc: '管理本机语音识别模型。',

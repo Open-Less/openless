@@ -1,4 +1,5 @@
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
+import { SherpaEngineStatus } from './SherpaEngineStatus';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { DownloadStatusText } from '../../ui/feedback/DownloadStatusText';
 import { useRef, useState } from 'react';
@@ -57,6 +58,7 @@ export function ExperimentalAsrSection({
       <ExperimentalSectionTitle badge={t('common.experimental')}>
         {t('experimentalAsr.title')}
       </ExperimentalSectionTitle>
+      <SherpaEngineStatus />
       <Collapse open={!!navigationError || !!error}>
         <p role="alert" style={{ color: 'var(--ol-warn)' }}>
           {navigationError ?? error}

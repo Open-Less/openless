@@ -143,6 +143,9 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::default());
     let runtime = ExperimentalNativeRuntime::new();
     let state = root.join("experimental-asr.json");
+    // This standalone acceptance process must use only its isolated cache. Fetching
+    // executable code, like model weights, requires the CLI's explicit --download.
+    super::super::sherpa_engine::prepare_in(root.clone(), download).await?;
     let models = service(
         store.clone(),
         credentials.clone(),

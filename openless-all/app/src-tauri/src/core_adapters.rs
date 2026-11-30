@@ -425,6 +425,21 @@ impl openless_core::ModelRuntimeAdapter for TauriLocalAsrRuntimeAdapter {
         self.engine_available(target.runtime)
     }
 
+    #[cfg(target_os = "windows")]
+    fn ensure_engine(
+        &self,
+        runtime: openless_core::LocalAsrRuntime,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async move {
+            if runtime == openless_core::LocalAsrRuntime::SherpaOnnx {
+                crate::asr::local::sherpa_engine::prepare().await.map_err(|e| {
+                    local_asr_backend_error(BackendErrorCode::Platform, format!("{e:#}"))
+                })?;
+            }
+            Ok(())
+        })
+    }
+
     fn inspect_native_models(
         &self,
         targets: Vec<openless_core::LocalAsrTarget>,
@@ -806,6 +821,8 @@ impl openless_core::ModelRuntimeAdapter for TauriLocalAsrRuntimeAdapter {
             }
             openless_core::LocalAsrRuntime::SherpaOnnx => {
                 self.native.sherpa.request_cancel_prepare();
+                #[cfg(target_os = "windows")]
+                crate::asr::local::sherpa_engine::cancel();
                 Ok(())
             }
             openless_core::LocalAsrRuntime::Generic => Err(BackendError::new(

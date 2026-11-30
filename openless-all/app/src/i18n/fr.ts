@@ -2733,6 +2733,11 @@ export const fr: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Moteur d’inférence local',
+    sherpaEnginePreparing: 'Préparation…',
+    sherpaEngineVerifying: 'Vérification du téléchargement…',
+    sherpaEngineExtracting: 'Extraction des bibliothèques…',
+    sherpaEngineReady: 'Prêt',
     kicker: 'ASR LOCAL',
     title: 'Modèles',
     desc: 'Gérez les modèles de reconnaissance vocale de cet appareil.',

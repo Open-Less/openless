@@ -2721,6 +2721,11 @@ export const de: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Lokale Inferenz-Engine',
+    sherpaEnginePreparing: 'Wird vorbereitet…',
+    sherpaEngineVerifying: 'Download wird geprüft…',
+    sherpaEngineExtracting: 'Bibliotheken werden entpackt…',
+    sherpaEngineReady: 'Bereit',
     kicker: 'LOKALE ASR',
     title: 'Modelle',
     desc: 'Spracherkennungsmodelle auf diesem Gerät verwalten.',

@@ -69,6 +69,14 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         self.engine_available(target.runtime)
     }
 
+    /// Install shared engine code for an explicit activation. Model weights stay unloaded.
+    fn ensure_engine(
+        &self,
+        _runtime: LocalAsrRuntime,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Pure inspection: must not create a native manager, worker or device.
     fn inspect_native_models(
         &self,
@@ -635,12 +643,11 @@ impl LocalAsrApi for LocalAsrService {
                 .unwrap_or_else(|| request.provider_id.clone());
             Self::validate_activation_provider(&request.target, &provider_type)?;
             let generation = generation_clock.fetch_add(1, Ordering::AcqRel) + 1;
-            // Activation is a settings transaction, not a runtime operation. In
-            // particular, restoring saved settings must never download or load.
             ensure_model_installed(&adapter, &model_store, &request.target).await?;
             if adapter.restart_required(request.target.runtime) {
                 return Err(restart_required_error());
             }
+            adapter.ensure_engine(request.target.runtime).await?;
             let previous_target = Self::target_for_active_preferences(&previous_preferences);
             if let Some(previous) = previous_target.filter(|target| {
                 target != &request.target

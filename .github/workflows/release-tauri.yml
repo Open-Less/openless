@@ -318,13 +318,13 @@ jobs:
           # Weekly beta builds maintain this tree; tags only restore it.
           save-if: ${{ github.ref == 'refs/heads/beta' && inputs.release_tag == '' }}
 
-      - name: Prepare Windows Sherpa static libraries
+      - name: Prepare Windows Sherpa libraries for historical tags
         timeout-minutes: 15
-        if: matrix.platform == 'windows-latest'
+        if: matrix.platform == 'windows-latest' && (hashFiles('openless-all/windows/scripts/prepare-windows-sherpa.ps1', 'openless-all/app/scripts/prepare-windows-sherpa.ps1') != '')
         working-directory: 'openless-all/app'
         shell: pwsh
         run: |
-          # Historical tags may retain the app/scripts layout; prefer the checked-out new layout.
+          # Only pre-split tags have a build-time Sherpa preparation script.
           if (Test-Path -LiteralPath '../windows/scripts/prepare-windows-sherpa.ps1' -PathType Leaf) {
             $prepareScript = '../windows/scripts/prepare-windows-sherpa.ps1'
           } elseif (Test-Path -LiteralPath 'scripts/prepare-windows-sherpa.ps1' -PathType Leaf) {

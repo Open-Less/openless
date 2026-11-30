@@ -2610,6 +2610,11 @@ export const ja: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'ローカル推論エンジン',
+    sherpaEnginePreparing: '準備中…',
+    sherpaEngineVerifying: 'ダウンロードを検証中…',
+    sherpaEngineExtracting: 'ライブラリを展開中…',
+    sherpaEngineReady: '準備完了',
     kicker: 'ローカル ASR',
     title: 'モデル設定',
     desc: 'デバイス上の音声認識モデルを管理。',

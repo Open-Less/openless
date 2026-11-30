@@ -2502,6 +2502,11 @@ export const zhTW: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: '本機推論引擎',
+    sherpaEnginePreparing: '正在準備載入…',
+    sherpaEngineVerifying: '正在驗證下載檔案…',
+    sherpaEngineExtracting: '正在解壓縮執行階段程式庫…',
+    sherpaEngineReady: '已就緒',
     kicker: '本地 ASR',
     title: '模型設定',
     desc: '管理本機語音識別模型。',

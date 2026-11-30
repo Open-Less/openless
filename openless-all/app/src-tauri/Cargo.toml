@@ -134,7 +134,6 @@ tao = "0.35"
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["static"] }
 security-framework = "=3.7.0"
 block2 = "0.5"
 core-foundation = "0.10"
@@ -155,7 +154,6 @@ tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2"
 windows-core = "0.58"
 foundry-local-sdk = { version = "=1.2.1", features = ["winml"] }
 raw-window-handle = "0.6"
-sherpa-onnx = { version = "1.13.2", default-features = false, features = ["static"] }
 windows = { version = "0.58", features = [
   "implement",
   "Win32_UI_Accessibility",
@@ -185,6 +183,7 @@ winreg = "0.52"
 
 # 跨平台磨砂层（macOS NSVisualEffectView / Windows Mica）。
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+libloading = "0.8.9"
 window-vibrancy = "0.7"
 
 [features]

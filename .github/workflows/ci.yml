@@ -966,12 +966,6 @@ jobs:
             openless-all/app -> target
             openless-all/app/src-tauri -> target
 
-      - name: Prepare Windows Sherpa static libraries
-        if: runner.os == 'Windows'
-        timeout-minutes: 15
-        shell: pwsh
-        run: ./../windows/scripts/prepare-windows-sherpa.ps1
-
       - name: Install frontend dependencies
         timeout-minutes: 10
         run: npm ci
@@ -985,7 +979,7 @@ jobs:
         if: matrix.preflight
         shell: pwsh
         run: |
-          foreach ($script in @("./../windows/scripts/windows-preflight.ps1", "./../windows/scripts/windows-build-gnu.ps1", "./../windows/scripts/windows-runtime-smoke.ps1", "./../windows/scripts/prepare-windows-sherpa.ps1")) {
+          foreach ($script in @("./../windows/scripts/windows-preflight.ps1", "./../windows/scripts/windows-build-gnu.ps1", "./../windows/scripts/windows-runtime-smoke.ps1")) {
             $errors = $null
             [System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw $script), [ref]$errors) | Out-Null
             if ($errors) {
@@ -1322,10 +1316,6 @@ jobs:
           workspaces: |
             openless-all/app/src-tauri -> target
             openless-all/app/src-tauri/backend-tests -> target
-      - name: Prepare Windows Sherpa static libraries
-        timeout-minutes: 15
-        shell: pwsh
-        run: ./../windows/scripts/prepare-windows-sherpa.ps1
       - run: npm ci
         timeout-minutes: 10
       - run: npm run build

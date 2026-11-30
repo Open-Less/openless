@@ -2645,6 +2645,11 @@ export const en: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Local inference engine',
+    sherpaEnginePreparing: 'Preparing…',
+    sherpaEngineVerifying: 'Verifying download…',
+    sherpaEngineExtracting: 'Extracting libraries…',
+    sherpaEngineReady: 'Ready',
     kicker: 'LOCAL ASR',
     title: 'Models',
     desc: 'Manage on-device speech recognition models.',

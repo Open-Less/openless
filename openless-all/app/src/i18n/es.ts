@@ -2700,6 +2700,11 @@ export const es: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Motor de inferencia local',
+    sherpaEnginePreparing: 'Preparando…',
+    sherpaEngineVerifying: 'Verificando la descarga…',
+    sherpaEngineExtracting: 'Extrayendo bibliotecas…',
+    sherpaEngineReady: 'Listo',
     kicker: 'ASR LOCAL',
     title: 'Modelos',
     desc: 'Administra los modelos de reconocimiento de voz del dispositivo.',

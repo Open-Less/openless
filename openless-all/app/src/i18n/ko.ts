@@ -2593,6 +2593,11 @@ export const ko: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: '로컬 추론 엔진',
+    sherpaEnginePreparing: '준비 중…',
+    sherpaEngineVerifying: '다운로드 파일 확인 중…',
+    sherpaEngineExtracting: '라이브러리 압축 해제 중…',
+    sherpaEngineReady: '준비 완료',
     kicker: '로컬 ASR',
     title: '모델 설정',
     desc: '기기 내 음성 인식 모델 관리.',
