@@ -428,3 +428,80 @@
 :root:not([data-ol-theme='dark']) .ol-vocab-add > .ol-vocab-add-icon {
   color: #000;
 }
+.ol-vocab-group-actions,
+.ol-vocab-group-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ol-vocab-group-footer {
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.ol-vocab-group-scroll {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  margin-block-start: 12px;
+}
+
+.ol-vocab-group-words {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(132px, 100%), 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.ol-vocab-group-words li {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--ol-line);
+  border-radius: var(--ol-r-md);
+  background: var(--ol-surface);
+  padding: 9px 12px;
+}
+
+.ol-vocab-group-form,
+.ol-vocab-group-form label {
+  display: grid;
+  min-inline-size: 0;
+  gap: 6px;
+}
+
+.ol-vocab-group-form {
+  gap: 12px;
+}
+
+.ol-vocab-group-form .ol-vocab-group-checkbox {
+  display: flex;
+  align-items: center;
+}
+
+.ol-vocab-group-form select,
+.ol-vocab-group-form textarea {
+  inline-size: 100%;
+}
+
+.ol-vocab-group-form textarea {
+  resize: vertical;
+  min-block-size: 64px;
+}
+
+.ol-vocab-import-preview p,
+.ol-vocab-group-error {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ol-vocab-import-preview {
+  color: var(--ol-ink-3);
+}
+
+.ol-vocab-group-error {
+  color: var(--ol-red, #ef4444);
+}

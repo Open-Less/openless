@@ -1,5 +1,4 @@
 import { TextField } from '../../ui/controls/TextField';
-import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExpandingSearch } from '../../components/ExpandingSearch';
 import { Icon } from '../../components/Icon';
@@ -8,7 +7,9 @@ import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Segmented } from '../../ui/controls/Segmented';
 import { toUserFacingError } from '../../lib/userFacingError';
 import { PageHeader } from '../../ui/layout/PageHeader';
-import { Modal } from '../../ui/overlays/Modal';
+import { getRuntimeEnvironment } from '../../runtime/environment';
+import { VocabularyDialog as ModalShell } from './VocabularyDialog';
+import { VocabularyGroups } from './VocabularyGroups';
 import { useVocabularyWorkspace } from './useVocabularyWorkspace';
 import {
   VocabularySelectionFooter,
@@ -18,6 +19,34 @@ import { VocabularyWordCard } from './VocabularyWordCard';
 import './vocabulary.css';
 
 export function Vocab() {
+  const { t } = useTranslation();
+  const desktop = !getRuntimeEnvironment().isMobile;
+  const header = (right?: React.ReactNode) => (
+    <PageHeader
+      kicker={t('vocab.kicker')}
+      title={t('vocab.title')}
+      desc={t('vocab.desc')}
+      right={right}
+    />
+  );
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      {desktop ? (
+        <VocabularyGroups
+          renderHeader={header}
+          renderDefault={() => <DefaultVocabulary officialPresetsOnly />}
+        />
+      ) : (
+        <>
+          {header()}
+          <DefaultVocabulary />
+        </>
+      )}
+    </div>
+  );
+}
+
+function DefaultVocabulary({ officialPresetsOnly = false }: { officialPresetsOnly?: boolean }) {
   const {
     t,
     loading,
@@ -61,13 +90,11 @@ export function Vocab() {
     onRemoveAllLearnedEntries,
     needle,
     visibleEntries,
-  } = useVocabularyWorkspace();
+  } = useVocabularyWorkspace(officialPresetsOnly);
   const selectedCount = selectedIds.size;
   const canSelectMore = visibleEntries.some((entry) => !selectedIds.has(entry.id));
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <PageHeader kicker={t('vocab.kicker')} title={t('vocab.title')} desc={t('vocab.desc')} />
-
+    <>
       <div className="ol-vocab-toolbar">
         <div className="ol-vocab-search-actions">
           <ExpandingSearch
@@ -110,8 +137,16 @@ export function Vocab() {
             compact
             options={[
               { value: 'all', label: t('vocab.filter.all') },
-              { value: 'auto', label: t('vocab.filter.auto'), icon: <Icon name="sparkle" size={13} /> },
-              { value: 'manual', label: t('vocab.filter.manual'), icon: <Icon name="feather" size={13} /> },
+              {
+                value: 'auto',
+                label: t('vocab.filter.auto'),
+                icon: <Icon name="sparkle" size={13} />,
+              },
+              {
+                value: 'manual',
+                label: t('vocab.filter.manual'),
+                icon: <Icon name="feather" size={13} />,
+              },
             ]}
           />
           <VocabularySelectionToggle
@@ -462,75 +497,6 @@ export function Vocab() {
           </div>
         </ModalShell>
       )}
-    </div>
-  );
-}
-
-interface ModalShellProps {
-  title: string;
-  desc?: string;
-  /** Keeps the closing card mounted until its exit finishes. */
-  closing?: boolean;
-  onClose: () => void;
-  children: React.ReactNode;
-}
-
-function ModalShell({ title, desc, closing = false, onClose, children }: ModalShellProps) {
-  const { t } = useTranslation();
-  const titleId = useId();
-  const descId = useId();
-  return (
-    <Modal
-      onClose={onClose}
-      closing={closing}
-      width="min(440px, 100%)"
-      style={{ padding: 20 }}
-      motionVariant="pop"
-      backdrop="blur-only"
-      cardClassName="ol-vocab-dialog"
-      labelledBy={titleId}
-      describedBy={desc ? descId : undefined}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          justifyContent: 'space-between',
-          gap: 12,
-          marginBottom: desc ? 4 : 14,
-        }}
-      >
-        <div style={{ minWidth: 0 }}>
-          <div
-            id={titleId}
-            style={{
-              fontSize: 15,
-              fontWeight: 'var(--ol-font-weight-demibold)',
-              color: 'var(--ol-ink)',
-            }}
-          >
-            {title}
-          </div>
-          {desc && (
-            <div
-              id={descId}
-              style={{ marginTop: 4, fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.5 }}
-            >
-              {desc}
-            </div>
-          )}
-        </div>
-        <Btn
-          variant="ghost"
-          size="sm"
-          iconOnly
-          aria-label={t('common.close')}
-          onClick={onClose}
-        >
-          <Icon name="close" size={14} />
-        </Btn>
-      </div>
-      <div style={{ marginTop: 12 }}>{children}</div>
-    </Modal>
+    </>
   );
 }

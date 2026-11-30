@@ -1141,6 +1141,45 @@ async fn all_eleven_kinds_restore_stable_ids_credentials_icons_presets_and_forei
     let presets = crate::vocabulary::list_vocab_presets(&fixture._temp.0).unwrap();
     assert_eq!(presets.custom[0].id, "stable-preset");
     assert_eq!(presets.overrides[0].phrases, vec!["three"]);
+    crate::vocabulary::set_active_vocab_group(&fixture._temp.0, Some("stable-preset")).unwrap();
+    let after_switch = fixture
+        .store
+        .export_scope(fixture.scope.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        after_switch.documents.documents().documents,
+        result.documents.documents().documents
+    );
+    let group = &presets.custom[0];
+    crate::vocabulary::write_vocab_group(
+        &fixture._temp.0,
+        Some(group.clone()),
+        crate::VocabPreset {
+            name: "教育".into(),
+            phrases: vec!["张宇晨".into()],
+            ..group.clone()
+        },
+    )
+    .unwrap();
+    let after_edit = fixture
+        .store
+        .export_scope(fixture.scope.clone())
+        .await
+        .unwrap();
+    let exported = after_edit
+        .documents
+        .documents()
+        .documents
+        .iter()
+        .find(|doc| doc.kind == DocumentKind::VocabularyPresets && doc.id == "custom:stable-preset")
+        .unwrap();
+    assert_eq!(exported.value["name"], "教育");
+    assert_eq!(exported.value["phrases"], json!(["张宇晨"]));
+    assert_eq!(
+        fixture.repo.vocabulary.effective_phrases().unwrap(),
+        vec!["张宇晨"]
+    );
     assert!(fixture
         .repo
         .style_packs

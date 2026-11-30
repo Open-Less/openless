@@ -1,4 +1,157 @@
 import { expect, test, type Locator } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
+
+test('legacy vocabulary groups support edits, switching and confirmed batch imports', async ({
+  page,
+}) => {
+  const storageKey = 'ol.preview.vocabGroups';
+  await page.addInitScript((key) => {
+    if (!localStorage.getItem(key)) {
+      localStorage.setItem(
+        key,
+        JSON.stringify([
+          null,
+          [{ id: 'user-legacy', name: '教育', phrases: ['张宇晨', 'OpenLess'] }],
+        ]),
+      );
+    }
+  }, storageKey);
+  await page.goto('/?os=mac');
+  const goToVocabulary = () =>
+    page
+      .locator('.ol-sidebar-surface nav')
+      .getByRole('button', { name: '词典', exact: true })
+      .click();
+  await goToVocabulary();
+  const selector = page.getByRole('combobox', { name: '当前词库' });
+  const choose = async (name: string) => {
+    await selector.click();
+    await page.getByRole('option', { name, exact: true }).click();
+  };
+  const words = page.locator('.ol-vocab-group-words');
+  const selectGroup = async (name: string) => {
+    await choose(name);
+    await expect(selector).toHaveText(name);
+  };
+
+  await selectGroup('教育');
+  await expect(words.getByText('张宇晨', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '编辑词库', exact: true }).click();
+  let dialog = page.getByRole('dialog', { name: '编辑词库', exact: true });
+  await dialog.getByRole('textbox', { name: '词库名称' }).fill('一班');
+  await dialog.getByRole('textbox', { name: '一行一词' }).fill('张宇晨\nOpenLess\n王小明');
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(selector).toHaveText('一班');
+
+  await choose('新建词库');
+  dialog = page.getByRole('dialog', { name: '新建词库', exact: true });
+  await dialog.getByRole('textbox', { name: '词库名称' }).fill('二班');
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await selectGroup('二班');
+  await expect(words).toHaveCount(0);
+
+  const openImport = async () => {
+    await page.getByRole('button', { name: '批量导入', exact: true }).click();
+    return page.getByRole('dialog', { name: '批量导入', exact: true });
+  };
+  const confirmImport = (target: Locator) => target.getByRole('button', { name: '确认导入' });
+  dialog = await openImport();
+  await expect(dialog.getByText('导入到 二班')).toBeVisible();
+  await dialog.getByRole('textbox', { name: '一行一词' }).fill('取消后无此词');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(words).toHaveCount(0);
+
+  dialog = await openImport();
+  await dialog
+    .getByRole('textbox', { name: '一行一词' })
+    .fill(Array.from({ length: 350 }, (_, index) => `名单 ${index}`).join('\n') + '\n\n 名单 0 ');
+  await expect(dialog.getByRole('status')).toHaveText('新增 350 条，跳过 2 条');
+  await confirmImport(dialog).click();
+  await expect(words.locator('li')).toHaveCount(350);
+
+  dialog = await openImport();
+  await dialog.getByRole('button', { name: 'JSON', exact: true }).click();
+  const json = dialog.getByRole('textbox', { name: 'JSON 字符串数组' });
+  await json.fill('[123]');
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(confirmImport(dialog)).toBeDisabled();
+  await json.fill('["张雨辰","名单 0"]');
+  await expect(dialog.getByRole('status')).toHaveText('新增 1 条，跳过 1 条');
+  const beforeMissingTarget = await page.evaluate((key) => {
+    const before = localStorage.getItem(key)!;
+    localStorage.setItem(key, JSON.stringify([null, []]));
+    return before;
+  }, storageKey);
+  await confirmImport(dialog).click();
+  await expect(dialog.getByRole('alert')).toContainText('Vocabulary group no longer exists');
+  await expect(json).toHaveValue('["张雨辰","名单 0"]');
+  await page.evaluate(({ key, value }) => localStorage.setItem(key, value), {
+    key: storageKey,
+    value: beforeMissingTarget,
+  });
+  await confirmImport(dialog).click();
+  await expect(words.getByText('张雨辰', { exact: true })).toBeVisible();
+
+  dialog = await openImport();
+  await dialog.getByRole('button', { name: 'CSV / XLSX', exact: true }).click();
+  const file = dialog.getByLabel('选择表格文件');
+  await file.setInputFiles({
+    name: 'broken.xlsx',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from('invalid'),
+  });
+  await expect(dialog.getByRole('alert')).toContainText('无法读取表格');
+  await file.setInputFiles({
+    name: 'names.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from([
+      176, 224, 188, 182, 44, 208, 213, 195, 251, 10, 210, 187, 176, 224, 44, 186, 171, 195, 183,
+      195, 183, 10,
+    ]),
+  });
+  await dialog.getByLabel('词汇列').selectOption('1');
+  await dialog.getByLabel('跳过表头').check();
+  await expect(dialog.getByText('韩梅梅', { exact: true })).toBeVisible();
+  await confirmImport(dialog).click();
+  await expect(words.getByText('韩梅梅', { exact: true })).toBeVisible();
+
+  dialog = await openImport();
+  await dialog.getByRole('button', { name: 'CSV / XLSX', exact: true }).click();
+  await dialog
+    .getByLabel('选择表格文件')
+    .setInputFiles(fileURLToPath(new URL('./fixtures/vocabulary-names.xlsx', import.meta.url)));
+  await dialog.getByLabel('工作表').selectOption({ label: '测试二班' });
+  await dialog.getByLabel('词汇列').selectOption('1');
+  await dialog.getByLabel('跳过表头').check();
+  await expect(dialog.getByRole('status')).toHaveText('新增 1 条，跳过 1 条');
+  await expect(dialog.getByText('李明', { exact: true })).toBeVisible();
+  await confirmImport(dialog).click();
+  await expect(words.getByText('李明', { exact: true })).toBeVisible();
+  await expect(words.getByText('张宇晨', { exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: '新词', exact: true }).click();
+  dialog = page.getByRole('dialog', { name: '新词', exact: true });
+  await dialog.getByRole('textbox', { name: '新词', exact: true }).fill('单独添加');
+  await dialog.getByRole('textbox', { name: '新词', exact: true }).press('Enter');
+  await expect(words.getByText('单独添加', { exact: true })).toBeVisible();
+
+  await page.reload();
+  await goToVocabulary();
+  await expect(selector).toHaveText('二班');
+  await expect(words.getByText('李明', { exact: true })).toBeVisible();
+  await selectGroup('一班');
+  await expect(words.getByText('王小明', { exact: true })).toBeVisible();
+  await expect(words.getByText('张雨辰', { exact: true })).toHaveCount(0);
+  await selectGroup('默认词典');
+  await expect(page.locator('.ol-word-card').first()).toBeVisible();
+  dialog = await openImport();
+  await expect(dialog.getByText('导入到 默认词典')).toBeVisible();
+  await dialog.getByRole('textbox', { name: '一行一词' }).fill('默认导入');
+  await confirmImport(dialog).click();
+  await expect(
+    page.locator('.ol-word-card-label').getByText('默认导入', { exact: true }),
+  ).toBeVisible();
+});
 
 async function bounds(locator: Locator) {
   const box = await locator.boundingBox();

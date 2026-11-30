@@ -21,7 +21,7 @@ const LEARNED_NOTE = '从手改中自动收集';
 
 type SourceFilter = 'all' | 'auto' | 'manual';
 
-export function useVocabularyWorkspace() {
+export function useVocabularyWorkspace(officialPresetsOnly = false) {
   const { t } = useTranslation();
   const initialEntries = readCachedVocabEntries();
   const [entries, setEntriesRaw] = useState<DictionaryEntry[]>(() => initialEntries ?? []);
@@ -85,7 +85,13 @@ export function useVocabularyWorkspace() {
     let unlisten: (() => void) | undefined;
     void loadVocabPresets()
       .then((value) => {
-        if (!cancelled) setPresets(value);
+        if (!cancelled) {
+          setPresets(
+            officialPresetsOnly
+              ? value.filter((preset) => DEFAULT_VOCAB_PRESETS.some(({ id }) => id === preset.id))
+              : value,
+          );
+        }
       })
       .catch((error) => {
         if (!cancelled) setError(error instanceof Error ? error.message : String(error));
@@ -104,7 +110,7 @@ export function useVocabularyWorkspace() {
       readRequest.current++;
       unlisten?.();
     };
-  }, []);
+  }, [officialPresetsOnly]);
 
   const flashSaved = () => notify({ state: 'saved', message: t('common.saved') });
 
