@@ -1885,7 +1885,7 @@ impl EncryptedSyncService {
             conflicts,
             local_updated_at,
             remote_updated_at,
-            local_device_os: Some(self.0.data.device().os),
+            local_device_os: Some(self.0.data.device().os.clone()),
             remote_device_os: Some(remote.documents().source_device.os.clone()),
             recommended_mode,
         };
