@@ -19,7 +19,6 @@ assert.match(detect.run, /desktop-only=\$DESKTOP_ONLY.*\$GITHUB_OUTPUT/);
 assert.equal(ci.jobs.changes.outputs['desktop-only'], '${{ steps.detect.outputs.desktop-only }}');
 const includeNonDesktop = "needs.changes.outputs.desktop-only != 'true'";
 for (const [id, area] of [
-  ['ui-motion-browsers', 'frontend'],
   ['android-check', 'android'],
   ['harmony-check', 'harmony'],
 ]) {
@@ -28,10 +27,6 @@ for (const [id, area] of [
     `${includeNonDesktop} && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && needs.changes.outputs.${area} != 'false'`,
   );
 }
-assert.equal(
-  ci.jobs['ui-motion'].if,
-  `(github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser' && inputs.platform != 'linux-clipboard' && inputs.platform != 'dictation-materials')) && always() && !(${desktopOnly})`,
-);
 assert.equal(
   ci.jobs['windows-checks']['runs-on'],
   "${{ needs.changes.outputs.desktop-only == 'false' && 'ubuntu-latest' || 'macos-latest' }}",
@@ -167,7 +162,6 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
   }
 }
 assert.match(ci.jobs.changes.if, /inputs\.platform != 'core-browser'/);
-assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'core-browser'/);
 const clipboardValidation = ci.jobs['linux-clipboard-validation'];
 assert.equal(clipboardValidation.uses, './.github/workflows/linux-clipboard-validation.yml');
 assert.equal(clipboardValidation.needs, undefined);
@@ -183,7 +177,6 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
   }
 }
 assert.match(ci.jobs.changes.if, /inputs\.platform != 'linux-clipboard'/);
-assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'linux-clipboard'/);
 const focusedWorkflow = workflow('core-browser-validation.yml');
 assert.deepEqual(Object.keys(focusedWorkflow.on), ['workflow_call']);
 assert.deepEqual(Object.keys(focusedWorkflow.jobs), ['core-tests', 'core', 'linux', 'browsers']);
@@ -232,7 +225,6 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
   }
 }
 assert.match(ci.jobs.changes.if, /inputs\.platform != 'dictation-materials'/);
-assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'dictation-materials'/);
 const hostJob = workflow('dictation-material-hosts.yml').jobs.hosts;
 assert.deepEqual(hostJob.strategy.matrix.os, ['macos-latest', 'windows-latest']);
 assert.equal(hostJob.strategy['fail-fast'], false);
