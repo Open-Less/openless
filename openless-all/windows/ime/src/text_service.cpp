@@ -39,7 +39,7 @@ constexpr LRESULT kStatusBadRequest = 0x4F4C0005;
 constexpr LRESULT kStatusNotDispatched = 0x4F4C0006;
 constexpr LRESULT kStatusCompositionConflict = 0x4F4C0007;
 constexpr LRESULT kStatusCompositionRecoveryRequired = 0x4F4C0008;
-constexpr LRESULT kStatusProtocolVersion = 0x4F4C0009;
+constexpr LRESULT kStatusProtocolVersion = 0x4F4C000A;
 
 LRESULT StatusFromHResult(HRESULT hr, bool dispatched) {
   if (hr == static_cast<HRESULT>(kStatusCompositionConflict)) {
