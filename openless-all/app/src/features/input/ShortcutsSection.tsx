@@ -3,7 +3,6 @@ import { HeadingText } from '../../ui/layout/HeadingText';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Fragment, useDeferredValue, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
 import { Kbd } from '../../components/Kbd';
 import { SelectLite } from '../../components/ui/SelectLite';
@@ -394,20 +393,23 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
           ))}
           {visiblePacks.map((entry) => (
             <div className="ol-shortcut-row ol-shortcut-pack" key={entry.packId}>
-              <SelectLite
-                value={entry.packId}
-                options={packOptions(entry.packId)}
-                ariaLabel={t('settings.shortcuts.stylePackSelect')}
-                onChange={(packId) =>
-                  void savePacks(
-                    packHotkeys.map((item) =>
-                      item.packId === entry.packId ? { ...item, packId } : item,
-                    ),
-                  ).catch(() => {})
-                }
-              />
+              <div className="ol-shortcut-pack-select">
+                <SelectLite
+                  value={entry.packId}
+                  options={packOptions(entry.packId)}
+                  ariaLabel={t('settings.shortcuts.stylePackSelect')}
+                  onChange={(packId) =>
+                    void savePacks(
+                      packHotkeys.map((item) =>
+                        item.packId === entry.packId ? { ...item, packId } : item,
+                      ),
+                    ).catch(() => {})
+                  }
+                />
+              </div>
               <ShortcutRecorder
                 value={entry.binding}
+                disableLabel={t('settings.shortcuts.stylePackRemove')}
                 onDisable={() =>
                   savePacks(packHotkeys.filter((item) => item.packId !== entry.packId))
                 }
@@ -419,20 +421,6 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                   )
                 }
               />
-              <Button
-                variant="ghost"
-                size="sm"
-                iconOnly
-                className="ol-shortcut-remove"
-                aria-label={t('settings.shortcuts.stylePackRemove')}
-                onClick={() =>
-                  void savePacks(packHotkeys.filter((item) => item.packId !== entry.packId)).catch(
-                    () => {},
-                  )
-                }
-              >
-                <Icon name="close" size={16} />
-              </Button>
             </div>
           ))}
           {!count && (

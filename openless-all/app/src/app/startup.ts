@@ -105,11 +105,14 @@ function useNativeVisibility(os: OS, caps: PlatformCapabilities | null) {
     const frame = requestAnimationFrame(() => {
       void (async () => {
         // A failed read must not force-show the application during silent start.
-        const prefs = await getSettings().catch((error: unknown) => {
-          console.warn('[startup] failed to check silent start; keeping the window hidden', error);
-          return null;
-        });
-        if (!active || !prefs || prefs.startMinimized) return;
+        const [prefs, onboarding] = await Promise.all([
+          getSettings().catch((error: unknown) => {
+            console.warn('[startup] failed to check silent start; keeping the window hidden', error);
+            return null;
+          }),
+          getDesktopOnboardingState().catch(() => null),
+        ]);
+        if (!active || !prefs || (prefs.startMinimized && onboarding?.finished !== false)) return;
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         if (!active) return;
         const window = getCurrentWindow();

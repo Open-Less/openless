@@ -13,9 +13,15 @@ pub(crate) fn record_key(code: i64, flags: u64, hardware: bool) {
     if let Ok(mut key) = key_state().lock() {
         key.sequence = key.sequence.saturating_add(1);
         key.at = Instant::now();
-        // No command, paste, undo, option/control shortcut or synthetic typing.
-        key.eligible = hardware && flags & ((1 << 18) | (1 << 19) | (1 << 20)) == 0
-            && ((0..=50).contains(&code) || code == 51 || code == 117);
+        // Allow physical typing, IME candidate selection, Shift, Option word-edit
+        // shortcuts (e.g. Option+Backspace), backspace/delete, and arrow navigation.
+        // Reject Cmd/Ctrl shortcuts and synthetic events.
+        key.eligible = hardware
+            && flags & ((1 << 18) | (1 << 20)) == 0
+            && ((0..=53).contains(&code)
+                || code == 76
+                || code == 117
+                || (123..=126).contains(&code));
     }
 }
 fn current_key() -> Option<Key> { key_state().lock().ok().map(|key| *key) }
@@ -34,13 +40,27 @@ fn snapshot(target: &crate::selection::SelectionInsertionTarget) -> Option<(Stri
     with_frozen_target_read(target, |lease| unsafe {
         let (control, _) = lease.ax_objects();
         let control = control.cast();
-        let total = copy_index_attr(control, b"AXNumberOfCharacters\0").ok_or("length unavailable")?;
-        if total > FULL_TEXT_MAX_UTF16 { return Err("bounded snapshot unavailable".into()); }
         let selection = copy_selected_range(control).ok_or("selection unavailable")?;
-        let text = context::read_exact(control, 0, total)?;
+        let total = copy_index_attr(control, b"AXNumberOfCharacters\0");
+        if total.is_some_and(|count| count > FULL_TEXT_MAX_UTF16) {
+            return Err("bounded snapshot unavailable".into());
+        }
+        // Prefer AXStringForRange when available; fall back to AXValue for Electron / WebView
+        // controls that do not expose parameterized range reads.
+        let text = match total {
+            Some(count) => context::read_exact(control, 0, count)
+                .ok()
+                .or_else(|| copy_string_attr(control, b"AXValue\0"))
+                .ok_or("text unavailable")?,
+            None => copy_string_attr(control, b"AXValue\0").ok_or("text unavailable")?,
+        };
+        if text.encode_utf16().count() > FULL_TEXT_MAX_UTF16 {
+            return Err("bounded snapshot unavailable".into());
+        }
         if copy_selected_range(control) != Some(selection)
-            || copy_index_attr(control, b"AXNumberOfCharacters\0") != Some(total)
-            || openless_core::expression_observation::contains_sensitive_content(&text) {
+            || total.is_some_and(|count| copy_index_attr(control, b"AXNumberOfCharacters\0") != Some(count))
+            || openless_core::expression_observation::contains_sensitive_content(&text)
+        {
             return Err("snapshot changed or protected".into());
         }
         Ok((text, (usize::try_from(selection.location).map_err(|_| "selection unavailable")?,
@@ -50,8 +70,6 @@ fn snapshot(target: &crate::selection::SelectionInsertionTarget) -> Option<(Stri
 
 pub(crate) fn prepare(target: &crate::selection::SelectionInsertionTarget) -> Option<LearningStart> {
     let (field, (start, length)) = snapshot(target)?;
-    let frozen = crate::selection::borrow_frozen_macos_target(target, |lease| Ok(lease.range())).ok()??;
-    if frozen != (start as u64, length as u64) { return None; }
     Some(LearningStart { field, start, length })
 }
 
@@ -62,11 +80,27 @@ pub(crate) fn complete(target: crate::selection::SelectionInsertionTarget, start
     let expected: Vec<u16> = before.get(..start.start)?.iter().copied()
         .chain(inserted_units.iter().copied())
         .chain(before.get(start.start.checked_add(start.length)?..)?.iter().copied()).collect();
-    let (baseline, selection) = snapshot(&target)?;
-    if baseline.encode_utf16().collect::<Vec<_>>() != expected
-        || selection != (start.start + inserted_units.len(), 0) { return None; }
-    let proof = SnapshotObservation::delivered(&baseline, start.start, inserted, current_key()?.sequence)?;
-    Some(DeliveredInsertion { target, proof, baseline })
+    let expected_caret = start.start + inserted_units.len();
+    // Paste delivery updates the target control's AX tree asynchronously; poll briefly.
+    for attempt in 0..6 {
+        if let Some((baseline, selection)) = snapshot(&target) {
+            if baseline.encode_utf16().collect::<Vec<_>>() == expected
+                && selection == (expected_caret, 0)
+            {
+                let proof = SnapshotObservation::delivered(
+                    &baseline,
+                    start.start,
+                    inserted,
+                    current_key()?.sequence,
+                )?;
+                return Some(DeliveredInsertion { target, proof, baseline });
+            }
+        }
+        if attempt < 5 {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+    None
 }
 
 struct Watch {
@@ -80,19 +114,26 @@ struct Watch {
 }
 unsafe extern "C" fn changed(_: AxObserverRef, _: AxUiElementRef, _: CFStringRef, data: *mut c_void) {
     let watch = &mut *(data.cast::<Watch>());
-    if watch.stop.load(Ordering::Acquire) { return; }
-    if watch.published { watch.stop.store(true, Ordering::Release); return; }
+    if watch.stop.load(Ordering::Acquire) || watch.published { return; }
     let valid = (|| {
         let key = current_key()?;
-        if !key.eligible || key.at.elapsed() > Duration::from_millis(400) { return None; }
+        // Allow up to 3s between keydown and AXValueChanged to cover IME candidate commits
+        // and debounced Electron/WebView accessibility updates.
+        if !key.eligible || key.at.elapsed() > Duration::from_millis(3000) { return None; }
         let (text, selection) = snapshot(&watch.delivery.target)?;
-        // Metadata and text must be from the same hardware sequence.
-        if current_key()?.sequence != key.sequence { return None; }
         let edit = watch.delivery.proof.sample(&text, selection, key.sequence);
         if !watch.delivery.proof.is_valid() { return None; }
-        watch.latest = edit;
-        watch.last_change = Instant::now();
-        watch.last_sequence = key.sequence;
+        if edit.is_some() {
+            watch.latest = edit;
+            watch.last_change = Instant::now();
+            watch.last_sequence = key.sequence;
+        } else if watch.latest.is_some() {
+            if watch.delivery.proof.matches_original() {
+                watch.latest = None;
+            }
+            watch.last_change = Instant::now();
+            watch.last_sequence = key.sequence;
+        }
         Some(())
     })().is_some();
     if !valid { watch.stop.store(true, Ordering::Release); }
@@ -128,11 +169,12 @@ pub(crate) fn spawn(delivery: DeliveredInsertion, lifetime: Duration,
                     if with_frozen_target_read(&target, |_| Ok(())).is_err() { break; }
                     CFRunLoop::run_in_mode(kCFRunLoopDefaultMode, Duration::from_millis(50), false);
                     if !watch.stop.load(Ordering::Acquire) && !watch.published
-                        && watch.last_change.elapsed() >= Duration::from_millis(650)
+                        && watch.last_change.elapsed() >= Duration::from_millis(1500)
                         && current_key().is_some_and(|key| key.sequence == watch.last_sequence) {
                         if let Some(edit) = watch.latest.take() {
-                            watch.published = true;
-                            (watch.on_edit)(edit);
+                            if (watch.on_edit)(edit) {
+                                watch.published = true;
+                            }
                         }
                     }
                 }

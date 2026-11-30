@@ -19,6 +19,9 @@ pub struct TutorialRecord {
 #[serde(default, rename_all = "camelCase")]
 pub struct DesktopOnboardingState {
     pub finished: bool,
+    /// One-shot marker so the default launch-at-login preference only enables OS autostart once;
+    /// if the user later turns autostart off, subsequent launches keep it off.
+    pub autostart_initialized: bool,
     /// Tutorial id -> record. Files written before tutorials existed deserialize to an empty map.
     pub tutorials: BTreeMap<String, TutorialRecord>,
 }
@@ -46,6 +49,15 @@ pub fn mark_tutorial_seen(id: String, record: TutorialRecord) -> Result<()> {
     let mut state = desktop_onboarding_state()?;
     state.tutorials.insert(id, record);
     write_state(&state)
+}
+
+pub fn mark_autostart_initialized() -> Result<()> {
+    let mut state = desktop_onboarding_state()?;
+    if !state.autostart_initialized {
+        state.autostart_initialized = true;
+        write_state(&state)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Device-local style assignments and the applications seen in successful dictation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -40,10 +40,24 @@ impl InputApp {
     }
 }
 
+fn default_category_style_packs() -> [(&'static str, &'static str); 6] {
+    [
+        ("coding", crate::style_packs::BUILTIN_INTENT_ID),
+        ("chat", crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID),
+        ("email", crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID),
+        ("writing", crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID),
+        ("office", crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID),
+        ("browser", crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID),
+    ]
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RoutingState {
     categories: BTreeMap<AppCategory, String>,
+    /// Categories explicitly cleared by the user ("follow current style"), so built-in defaults
+    /// are not re-applied over a deliberate clear while still filling missing categories.
+    cleared_categories: BTreeSet<AppCategory>,
     apps: BTreeMap<String, AppEntry>,
     memberships: BTreeMap<String, Option<AppCategory>>,
 }
@@ -188,14 +202,14 @@ impl AppStyleStore {
             state
                 .apps
                 .get(&app.id)
-                .and_then(|entry| entry.style_pack_id.as_ref()),
+                .and_then(|entry| entry.style_pack_id.as_ref())
+                .cloned(),
             category
                 .as_ref()
-                .and_then(|category| state.categories.get(category)),
+                .and_then(|category| state.category_style_pack(category)),
         ]
         .into_iter()
         .flatten()
-        .cloned()
         .collect();
         let category = category.and_then(|id| catalog.categories.iter().find(|item| item.id == id));
         let client = catalog.client_for(app);
@@ -277,6 +291,7 @@ impl AppStyleStore {
                     category,
                     style_pack_id: Some(id),
                 } => {
+                    state.cleared_categories.remove(&category);
                     state.categories.insert(category, id);
                 }
                 AppStyleAssignment::Category {
@@ -284,6 +299,7 @@ impl AppStyleStore {
                     style_pack_id: None,
                 } => {
                     state.categories.remove(&category);
+                    state.cleared_categories.insert(category);
                 }
                 AppStyleAssignment::App {
                     app_id,
@@ -361,11 +377,33 @@ impl RoutingState {
             })
     }
 
+    fn category_style_pack(&self, category: &str) -> Option<String> {
+        if let Some(id) = self.categories.get(category) {
+            return Some(id.clone());
+        }
+        if self.cleared_categories.contains(category) {
+            return None;
+        }
+        default_category_style_packs()
+            .into_iter()
+            .find_map(|(key, pack_id)| (key == category).then(|| pack_id.to_string()))
+    }
+
+    fn effective_categories(&self) -> BTreeMap<AppCategory, String> {
+        let mut categories = self.categories.clone();
+        for (category, pack_id) in default_category_style_packs() {
+            if !self.cleared_categories.contains(category) && !categories.contains_key(category) {
+                categories.insert(category.to_string(), pack_id.to_string());
+            }
+        }
+        categories
+    }
+
     fn snapshot(&self, catalog: &AppCatalog) -> AppStyleRouting {
         AppStyleRouting {
             catalog: catalog.clone(),
             memberships: self.memberships.clone(),
-            categories: self.categories.clone(),
+            categories: self.effective_categories(),
             apps: self
                 .apps
                 .iter()
@@ -546,23 +584,76 @@ mod tests {
             .unwrap();
         store.set(override_with(&editor, Some("override"))).unwrap();
         assert_eq!(store.candidates(&editor), ["override", "shared"]);
-        assert_eq!(store.candidates(&chat), ["shared"]);
+        assert_eq!(
+            store.candidates(&chat),
+            ["shared", crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID]
+        );
         store.set(override_with(&editor, None)).unwrap();
 
         store.clear_seen().unwrap();
         drop(store);
         let reopened = AppStyleStore::open(&dir, None);
         let snapshot = reopened.snapshot().unwrap();
-        assert_eq!(snapshot.categories.len(), 2);
+        assert_eq!(snapshot.categories.len(), 6);
         assert_eq!(snapshot.categories[&"coding".to_owned()], "shared");
         assert_eq!(snapshot.categories[&"email".to_owned()], "replacement");
+        assert_eq!(
+            snapshot.categories[&"chat".to_owned()],
+            crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID
+        );
         assert_eq!(snapshot.apps.len(), 1);
         assert_eq!(snapshot.apps[0].app, chat);
         assert!(!snapshot.apps[0].seen);
         assert_eq!(reopened.candidates(&editor), ["shared"]);
-        assert_eq!(reopened.candidates(&chat), ["shared"]);
+        assert_eq!(
+            reopened.candidates(&chat),
+            ["shared", crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID]
+        );
         reopened.set(override_with(&chat, None)).unwrap();
         assert!(reopened.snapshot().unwrap().apps.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn default_category_style_packs_fill_missing_and_respect_overrides_and_clears() {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-app-style-defaults-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("input-app-catalog-cache.json"),
+            include_str!("../tests/fixtures/app-catalog.json"),
+        )
+        .unwrap();
+        let store = AppStyleStore::open(&dir, None);
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(snapshot.categories["coding"], crate::style_packs::BUILTIN_INTENT_ID);
+        assert_eq!(snapshot.categories["chat"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
+        assert_eq!(snapshot.categories["email"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
+        assert_eq!(snapshot.categories["writing"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
+        assert_eq!(snapshot.categories["office"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
+        assert_eq!(snapshot.categories["browser"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
+
+        store
+            .set(AppStyleAssignment::Category {
+                category: "coding".into(),
+                style_pack_id: Some("builtin.structured".into()),
+            })
+            .unwrap();
+        store
+            .set(AppStyleAssignment::Category {
+                category: "browser".into(),
+                style_pack_id: None,
+            })
+            .unwrap();
+        drop(store);
+
+        let reopened = AppStyleStore::open(&dir, None);
+        let restored = reopened.snapshot().unwrap();
+        assert_eq!(restored.categories["coding"], "builtin.structured");
+        assert!(!restored.categories.contains_key("browser"));
+        assert_eq!(restored.categories["chat"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum AskEntryIntentMode {
-    SemanticHybrid,
     #[default]
+    SemanticHybrid,
     SeparateModel,
     MainModelTool,
 }
@@ -160,7 +160,7 @@ mod tests {
                 .unwrap(),
             AskEntrySettings {
                 auto_voice_on_open: true,
-                intent_mode: AskEntryIntentMode::SeparateModel,
+                intent_mode: AskEntryIntentMode::SemanticHybrid,
             }
         );
         fs::write(&path, br#"{"autoVoiceOnOpen":false}"#).unwrap();
@@ -170,7 +170,7 @@ mod tests {
                 .unwrap(),
             AskEntrySettings {
                 auto_voice_on_open: false,
-                intent_mode: AskEntryIntentMode::SeparateModel,
+                intent_mode: AskEntryIntentMode::SemanticHybrid,
             }
         );
         fs::write(&path, br#"{"intentMode":"mainModelTool"}"#).unwrap();

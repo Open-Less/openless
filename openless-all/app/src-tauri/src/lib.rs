@@ -1032,6 +1032,26 @@ fn run_desktop() {
                 types::ThemeMode::Light => Some(tauri::Theme::Light),
                 types::ThemeMode::Dark => Some(tauri::Theme::Dark),
             });
+            let onboarding_state = persistence::desktop_onboarding_state().ok();
+            let onboarding_finished = onboarding_state.as_ref().is_some_and(|state| state.finished);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let Some(state) = onboarding_state.as_ref() {
+                if !state.autostart_initialized {
+                    if coordinator.backend().get_preferences().launch_at_login {
+                        use tauri_plugin_autostart::ManagerExt;
+                        let autolaunch = app.autolaunch();
+                        if !autolaunch.is_enabled().unwrap_or(false) {
+                            if let Err(err) = autolaunch.enable() {
+                                log::warn!("[autostart] default enable failed: {err}");
+                            }
+                        }
+                    }
+                    if let Err(err) = persistence::mark_autostart_initialized() {
+                        log::warn!("[autostart] failed to persist init marker: {err}");
+                    }
+                }
+            }
+
             if let Some(main) = app.get_webview_window("main") {
                 desktop_resources::initialize_main(&main);
                 #[cfg(target_os = "macos")]
@@ -1049,13 +1069,16 @@ fn run_desktop() {
                 // Silent-start switch: prefs.start_minimized = true → don't pop the main
                 // window; the user reaches it from the menu bar / tray. Especially useful
                 // with autostart to avoid the main window on every login.
+                // First launch / unfinished onboarding still shows the main window so new
+                // users can complete setup before silent start takes effect.
                 // OPENLESS_SHOW_MAIN_ON_START=1 still forces the old show path (manual
                 // dispatch testing / dev) and takes priority over prefs.
                 let force_show =
                     std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
                 let suppress_show = !force_show && coordinator.startup_error().is_none()
                     && coordinator.backend().get_preferences().start_minimized
-                    && !permission_recovery_required;
+                    && !permission_recovery_required
+                    && onboarding_finished;
                 if suppress_show {
                     log::info!("[main] start_minimized=true → 跳过初始 show，等用户点托盘");
                 } else {
@@ -1070,7 +1093,10 @@ fn run_desktop() {
 
             if desktop_resources::active() {
                 let force_show = std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
-                if force_show || coordinator.startup_error().is_some() || !coordinator.backend().get_preferences().start_minimized {
+                if force_show || coordinator.startup_error().is_some()
+                    || !coordinator.backend().get_preferences().start_minimized
+                    || !onboarding_finished
+                {
                     show_main_window(app.handle());
                 }
             }

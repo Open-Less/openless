@@ -11656,8 +11656,14 @@ mod tests {
     #[test]
     fn vocabulary_learning_settings_migrate_normalize_and_roundtrip() {
         let old: UserPreferences = serde_json::from_str("{}").unwrap();
-        assert!(!old.vocabulary_learning_enabled);
-        assert!(!old.expression_learning_enabled);
+        assert!(old.vocabulary_learning_enabled);
+        assert!(old.expression_learning_enabled);
+        let disabled: UserPreferences = serde_json::from_str(
+            r#"{"vocabularyLearningEnabled": false, "expressionLearningEnabled": false}"#,
+        )
+        .unwrap();
+        assert!(!disabled.vocabulary_learning_enabled);
+        assert!(!disabled.expression_learning_enabled);
         assert_eq!(old.vocabulary_learning_settings, Default::default());
         let prefs: UserPreferences = serde_json::from_value(serde_json::json!({
             "vocabularyLearningSettings": {
@@ -12190,6 +12196,10 @@ mod tests {
     #[test]
     fn vocabulary_learning_explicit_collection_is_confirmed_and_idempotent() {
         let (backend, _) = backend();
+        let mut prefs = backend.get_preferences();
+        assert!(prefs.vocabulary_learning_enabled);
+        prefs.vocabulary_learning_enabled = false;
+        backend.set_preferences(prefs).unwrap();
         assert!(!backend.get_preferences().vocabulary_learning_enabled);
         let word = backend
             .add_learned_vocabulary(" Codex ".into())
@@ -16483,7 +16493,7 @@ mod tests {
         )
         .unwrap();
         let mut prefs = backend.get_preferences();
-        assert!(!prefs.expression_learning_enabled);
+        assert!(prefs.expression_learning_enabled);
         prefs.expression_learning_enabled = true;
         prefs.vocabulary_learning_enabled = false;
         backend.set_preferences(prefs).unwrap();

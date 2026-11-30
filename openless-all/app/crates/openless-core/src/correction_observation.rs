@@ -137,10 +137,10 @@ pub(crate) fn vocabulary_candidates(
             .any(is_han)
     });
     if (han_change
-        && (unchanged_letters < 4
+        && (unchanged_letters < 2
             || rules.iter().any(|rule| {
-                rule.pattern.chars().filter(|c| is_han(*c)).count() > 4
-                    || rule.replacement.chars().filter(|c| is_han(*c)).count() > 4
+                rule.pattern.chars().filter(|c| is_han(*c)).count() > 6
+                    || rule.replacement.chars().filter(|c| is_han(*c)).count() > 6
             })))
         || (rules.len() > 1 && changed_letters * 2 > total_letters)
         || (changed_letters > 8 && changed_letters * 2 > total_letters)

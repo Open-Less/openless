@@ -27,31 +27,69 @@ impl SnapshotObservation {
 
     pub fn sample(&mut self, field: &str, selection: (usize, usize), sequence: u64) -> Option<EditPair> {
         if !self.valid { return None; }
-        // Duplicate/no-change notifications and skipped keyboard events are a
-        // discontinuity; a later equal value cannot resurrect this observation.
-        self.valid = false;
-        if Some(sequence) != self.sequence.checked_add(1) { return None; }
+        // Key sequence must be monotonic; multi-step jumps (IME composition,
+        // arrow navigation, coalesced AX notifications) are valid as long as
+        // the text change remains strictly within the inserted span.
+        if sequence < self.sequence {
+            self.valid = false;
+            return None;
+        }
         let next: Vec<u16> = field.encode_utf16().collect();
-        if next.len() > 20_000 || next == self.previous { return None; }
+        if next.len() > 20_000 {
+            self.valid = false;
+            return None;
+        }
+        // Duplicate/no-change notifications (common during IME composition and
+        // WebView/Electron updates) are harmless; keep watching without resetting.
+        if next == self.previous {
+            self.sequence = sequence;
+            return None;
+        }
         let prefix = self.previous.iter().zip(&next).take_while(|(a,b)| a == b).count();
         let suffix = self.previous[prefix..].iter().rev().zip(next[prefix..].iter().rev())
             .take_while(|(a,b)| a == b).count();
         let removed_end = self.previous.len() - suffix;
         let added_end = next.len() - suffix;
-        if prefix < self.start || removed_end > self.start + self.length { return None; }
-        let length = self.length.checked_sub(removed_end - prefix)?.checked_add(added_end - prefix)?;
-        if length > RangeObservation::MAX_INSERTION_UTF16 || selection.0 < self.start
-            || selection.0.checked_add(selection.1)? > self.start + length { return None; }
-        let current = String::from_utf16(next.get(self.start..self.start + length)?).ok()?;
+        if prefix < self.start || removed_end > self.start + self.length {
+            self.valid = false;
+            return None;
+        }
+        let Some(length) = self.length
+            .checked_sub(removed_end - prefix)
+            .and_then(|remaining| remaining.checked_add(added_end - prefix))
+        else {
+            self.valid = false;
+            return None;
+        };
+        if length > RangeObservation::MAX_INSERTION_UTF16
+            || selection.0 < self.start
+            || selection.0.checked_add(selection.1).is_none_or(|end| end > self.start + length)
+        {
+            self.valid = false;
+            return None;
+        }
+        let Some(slice) = next.get(self.start..self.start + length) else {
+            self.valid = false;
+            return None;
+        };
+        let Ok(current) = String::from_utf16(slice) else {
+            self.valid = false;
+            return None;
+        };
         self.previous = next;
         self.length = length;
         self.sequence = sequence;
-        self.valid = true;
         minimal_edit(&self.original, &current)
     }
 
     pub fn is_valid(&self) -> bool { self.valid }
     pub fn original(&self) -> &str { &self.original }
+    pub fn matches_original(&self) -> bool {
+        self.previous
+            .get(self.start..self.start + self.length)
+            .and_then(|slice| String::from_utf16(slice).ok())
+            .is_some_and(|current| current == self.original)
+    }
 }
 
 /// Host-local identity of one frozen owner and one successful delivery in one
@@ -228,21 +266,22 @@ mod tests {
     fn native_snapshot_positive_path_and_permanent_discontinuities() {
         let mut proof = SnapshotObservation::delivered("HEAD 请使用 codx 完成任务 TAIL", 5,
             "请使用 codx 完成任务".into(), 10).unwrap();
-        let edit = proof.sample("HEAD 请使用 codex 完成任务 TAIL", (14, 0), 11).unwrap();
+        // Multi-key jump (e.g. arrow navigation + edit) and duplicate IME notification stay valid.
+        assert!(proof.sample("HEAD 请使用 codx 完成任务 TAIL", (13, 0), 14).is_none());
+        assert!(proof.is_valid());
+        assert!(proof.matches_original());
+        let edit = proof.sample("HEAD 请使用 codex 完成任务 TAIL", (14, 0), 15).unwrap();
         assert_eq!(edit.source, "");
         assert_eq!(edit.target, "e");
         assert!(proof.is_valid());
-        // Equal total length never establishes range: an outside change ends it.
-        assert!(proof.sample("HEAd 请使用 codex 完成任务 TAIL", (14, 0), 12).is_none());
+        assert!(!proof.matches_original());
+        // Equal total length never establishes range: an outside change ends it permanently.
+        assert!(proof.sample("HEAd 请使用 codex 完成任务 TAIL", (14, 0), 16).is_none());
         assert!(!proof.is_valid());
-        assert!(proof.sample("HEAD 请使用 codx 完成任务 TAIL", (13, 0), 13).is_none());
-        for sequence in [10, 12] {
-            let mut proof = SnapshotObservation::delivered("codx", 0, "codx".into(), 10).unwrap();
-            assert!(proof.sample("codex", (5, 0), sequence).is_none());
-            assert!(!proof.is_valid());
-        }
+        assert!(proof.sample("HEAD 请使用 codx 完成任务 TAIL", (13, 0), 17).is_none());
+        // Decreasing sequence number invalidates observation.
         let mut proof = SnapshotObservation::delivered("codx", 0, "codx".into(), 10).unwrap();
-        assert!(proof.sample("codx", (4, 0), 11).is_none());
+        assert!(proof.sample("codex", (5, 0), 9).is_none());
         assert!(!proof.is_valid());
     }
 
