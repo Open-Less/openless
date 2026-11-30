@@ -5,189 +5,423 @@ import UIKit
 struct SettingsView: View {
   @ObservedObject var controller: AppController
   var onOpenStyles: (() -> Void)? = nil
+  var onSearchActiveChanged: (Bool) -> Void = { _ in }
+
+  @ObservedObject private var dialogAPI = DialogAPI.shared
   @State private var query = ""
-  @State private var showDeveloperUnlock = false
+  @State private var searchOpen = false
   @StateObject private var profile: AccountSettings
-  init(controller: AppController, onOpenStyles: (() -> Void)? = nil) {
+  @EnvironmentObject private var interfacePreferences: InterfacePreferences
+
+  init(
+    controller: AppController,
+    onOpenStyles: (() -> Void)? = nil,
+    onSearchActiveChanged: @escaping (Bool) -> Void = { _ in }
+  ) {
     self.controller = controller
     self.onOpenStyles = onOpenStyles
+    self.onSearchActiveChanged = onSearchActiveChanged
     _profile = StateObject(wrappedValue: AccountSettings(core: controller.styleLibraryCore))
   }
-  @EnvironmentObject private var interfacePreferences: InterfacePreferences
+
+  private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  private var speechSummary: String {
+    if !controller.developerMode { return "SenseVoice 本机" }
+    switch controller.currentProviderType {
+    case "apple-speech": return "Apple 系统语音"
+    case "ios-sensevoice": return "SenseVoice 本机"
+    default: return "自定义 API"
+    }
+  }
+
+  private var keyboardSummary: String {
+    let pct = Int((KeyboardSizing.validScale(controller.preferences.keyboardScale) * 100).rounded())
+    let hapticLabel = interfacePreferences.localizer.text(controller.preferences.haptics ? "轻触开" : "轻触关")
+    return "\(pct)% · \(hapticLabel)"
+  }
+
+  private var showAccount: Bool {
+    matches("登录 openless github 账户 账号 我的主页 account profile \(profile.status?.profileLogin ?? "")")
+  }
+  private var showAppearance: Bool { matches("界面语言 外观 深色 浅色 主题 通用 appearance language theme dark light") }
+  private var showSpeech: Bool { matches("语音识别 识别方式 语音增强 降噪 增益 均衡器 sensevoice 本机 模型 通用 speech recognition audio enhancement") }
+  private var showStyles: Bool { onOpenStyles != nil && matches("风格 翻译 润色 通用 style translation") }
+  private var showGeneralGroup: Bool { showAppearance || showSpeech || showStyles }
+
+  private var showAddKeyboard: Bool { matches("添加 openless 键盘 安装 键盘设置 keyboard install") }
+  private var showKeyboardPrefs: Bool {
+    matches("键盘布局与反馈 键盘设置 翻译输出语言 默认打字布局 键盘高度 大小 长按空格 轻触反馈 震动 按键声音 免跳转 后台保活 画中画 keyboard height layout haptics sound pip keep alive translation")
+  }
+  private var showKeyboardGroup: Bool { showAddKeyboard || showKeyboardPrefs }
+
+  private var showHelp: Bool { matches("帮助中心 帮助 文档 help") }
+  private var showReleaseNotes: Bool { matches("版本说明 更新日志 release notes") }
+  private var showPrivacy: Bool { matches("隐私与数据 隐私 数据 安全 privacy") }
+  private var showLicense: Bool { matches("开源许可 协议 license") }
+  private var showAboutGroup: Bool { showHelp || showReleaseNotes || showPrivacy || showLicense }
+
+  private var showDeveloper: Bool {
+    controller.developerMode && matches("开发者模式 自定义模型 api 高级 语音采集 developer")
+  }
+
+  private var hasAnyResults: Bool {
+    showAccount || showGeneralGroup || showKeyboardGroup || showAboutGroup || showDeveloper
+  }
+
   var body: some View {
-    List {
-      if matches("键盘 高度 大小 添加 默认面板 默认打字布局 中英混合 自动识别 免跳转 后台保活 长按空格 轻触反馈 按键声音 单一 体验 输出语言 翻译 keyboard experience translation height size key sound keyboard typing layout mixed language automatic recognition no jump background keep alive haptics") {
-      Section("键盘") {
-        NavigationLink {
-          KeyboardInstallationView(controller: controller)
-        } label: {
-          SettingsLabel("添加 OpenLess 键盘", symbol: "keyboard.badge.ellipsis")
-        }
-        Picker(selection: $controller.preferences.experience) {
-          ForEach(KeyboardExperience.allCases, id: \.self) {
-            Text(interfacePreferences.localizer.text($0.title)).tag($0)
-          }
-        } label: { SettingsLabel("键盘体验", symbol: "keyboard") }
-          .pickerStyle(.menu).accessibilityIdentifier("keyboardExperiencePicker")
-          .disabled(controller.styleLibraryActivityBusy)
-        if controller.preferences.experience == .voiceFocused {
-          Picker(selection: $controller.preferences.appearance) {
-            ForEach(KeyboardAppearance.allCases, id: \.self) { Text($0.title).tag($0) }
-          } label: { SettingsLabel("默认面板", symbol: "rectangle.grid.1x2") }.pickerStyle(.menu).accessibilityIdentifier("appearancePicker")
-        } else {
-          Text("中英打字共用一个键盘。按住空格说话，上滑选择撤回、翻译或发送。")
-            .font(.caption).foregroundStyle(.secondary)
-          Picker(selection: $controller.preferences.translationOutputLanguage) {
-            Text("选择目标语言").tag(String?.none)
-            if let selected = controller.preferences.translationOutputLanguage,
-              !translationTargets.contains(where: { $0.id == selected }) {
-              Text("目标语言已不可用").tag(Optional(selected))
+    VStack(spacing: 0) {
+      HStack {
+        Color.clear.frame(width: 44, height: 44)
+        Spacer()
+        Text("设置").font(.system(size: 17, weight: .semibold))
+        Spacer()
+        Color.clear.frame(width: 44, height: 44)
+      }
+      .frame(height: 44)
+      .padding(.horizontal, 14)
+      .padding(.vertical, 4)
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          if !hasAnyResults {
+            EmptyState(
+              illustration: .search,
+              title: "没有匹配的设置",
+              message: "试试搜索“键盘”“识别”或“外观”。",
+              actionTitle: "清空搜索",
+              actionSecondary: true
+            ) {
+              query = ""
             }
-            ForEach(translationTargets, id: \.id) { Text(verbatim: $0.title).tag(Optional($0.id)) }
-          } label: { SettingsLabel("翻译输出语言", symbol: "character.bubble") }
-            .pickerStyle(.menu).accessibilityIdentifier("keyboardOutputLanguagePicker")
-            .disabled(controller.styleLibraryActivityBusy)
-          Text("一次只输出一种语言。录音时滑到中间翻译区，松手后直接翻译为所选语言。")
-            .font(.caption).foregroundStyle(.secondary)
-          if controller.snapshot.configuredVoiceCapabilities?.canTranslate != true || translationTargets.isEmpty {
-            Text("请先在风格与翻译中添加目标语言并配置翻译模型。")
-              .font(.caption).foregroundStyle(.secondary)
-            if let onOpenStyles { Button("配置翻译", action: onOpenStyles) }
+          } else {
+            if showAccount {
+              NavigationLink {
+                AccountSettingsDestination(controller: controller)
+              } label: {
+                HStack(spacing: 12) {
+                  AccountProfileHeader(status: profile.status, compact: true)
+                  KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .groupedInsetCard()
+              .accessibilityIdentifier("openAccountSettings")
+            }
+
+            if showGeneralGroup {
+              SettingsCard(title: "通用") {
+                if showAppearance {
+                  NavigationLink {
+                    InterfacePreferencesView(preferences: interfacePreferences)
+                  } label: {
+                    settingsNavRow(title: "界面语言与外观", icon: .brush)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("openInterfacePreferences")
+                }
+                if showSpeech {
+                  if showAppearance { Divider().padding(.leading, 56) }
+                  NavigationLink {
+                    SpeechMethodView(controller: controller)
+                  } label: {
+                    settingsNavRow(title: "语音识别", icon: .waveform, detail: speechSummary)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("openSpeechRecognition")
+                }
+                if showStyles, let onOpenStyles {
+                  if showAppearance || showSpeech { Divider().padding(.leading, 56) }
+                  Button(action: onOpenStyles) {
+                    settingsNavRow(title: "风格与翻译", icon: .wand)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("openStyleLibrary")
+                }
+              }
+            }
+
+            if showKeyboardGroup {
+              SettingsCard(title: "键盘设置") {
+                if showAddKeyboard {
+                  NavigationLink {
+                    KeyboardInstallationView(controller: controller)
+                  } label: {
+                    settingsNavRow(title: "添加 OpenLess 键盘", icon: .keyboardPlus)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("openKeyboardInstallation")
+                }
+                if showKeyboardPrefs {
+                  if showAddKeyboard { Divider().padding(.leading, 56) }
+                  NavigationLink {
+                    KeyboardLayoutFeedbackView(controller: controller, onOpenStyles: onOpenStyles)
+                  } label: {
+                    settingsNavRow(title: "键盘布局与反馈", icon: .sliders, detail: keyboardSummary)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("openKeyboardLayoutFeedback")
+                }
+              }
+            }
+
+            if showAboutGroup {
+              SettingsCard(title: "帮助与关于") {
+                if showHelp {
+                  NavigationLink { HelpView() } label: {
+                    settingsNavRow(title: "帮助中心", icon: .help)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("openHelp")
+                }
+                if showReleaseNotes {
+                  if showHelp { Divider().padding(.leading, 56) }
+                  NavigationLink { ReleaseNotesView() } label: {
+                    settingsNavRow(title: "版本说明", icon: .notes)
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("openReleaseNotes")
+                }
+                if showPrivacy {
+                  if showHelp || showReleaseNotes { Divider().padding(.leading, 56) }
+                  NavigationLink { PrivacyView() } label: {
+                    settingsNavRow(title: "隐私与数据", icon: .shield)
+                  }
+                  .buttonStyle(.plain)
+                }
+                if showLicense {
+                  if showHelp || showReleaseNotes || showPrivacy { Divider().padding(.leading, 56) }
+                  NavigationLink { LicenseView() } label: {
+                    settingsNavRow(title: "开源许可", icon: .doc)
+                  }
+                  .buttonStyle(.plain)
+                }
+              }
+            }
+
+            if showDeveloper {
+              SettingsCard(title: "高级") {
+                NavigationLink {
+                  DeveloperSettingsView(controller: controller)
+                } label: {
+                  settingsNavRow(title: "开发者模式", icon: .braces)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("openDeveloperSettings")
+              }
+            }
+
+            if trimmedQuery.isEmpty {
+              Button {
+                if controller.registerVersionTap() {
+                  confirmToggleDeveloperMode()
+                }
+              } label: {
+                Text("OpenLess " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                  .font(.footnote)
+                  .monospacedDigit()
+                  .foregroundStyle(AppDesign.ink2)
+                  .frame(maxWidth: .infinity, minHeight: 40)
+              }
+              .buttonStyle(.plain)
+              .accessibilityIdentifier("appVersion")
+            }
           }
         }
-        Picker(selection: $controller.preferences.language) {
-          ForEach(KeyboardLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
-        } label: { SettingsLabel("默认打字布局", symbol: "globe") }.pickerStyle(.menu).disabled(controller.snapshot.phase.isBusy || controller.preparing)
-        VStack(alignment: .leading, spacing: 8) {
-          HStack {
-            SettingsLabel("键盘高度", symbol: "arrow.up.and.down")
-            Spacer()
-            Text("\(Int((KeyboardSizing.validScale(controller.preferences.keyboardScale) * 100).rounded()))%")
-              .monospacedDigit().foregroundStyle(.secondary)
-          }
-          Slider(value: $controller.preferences.keyboardScale, in: KeyboardSizing.scaleRange, step: 0.05)
-            .accessibilityLabel("键盘高度").accessibilityIdentifier("keyboardHeightSlider")
-          Button("恢复推荐大小") { controller.preferences.keyboardScale = 1 }
-            .font(.footnote).accessibilityIdentifier("resetKeyboardHeight")
-        }
-        if controller.preferences.experience == .voiceFocused {
-          Picker(selection: $controller.preferences.spaceHold) {
-            ForEach(SpaceHoldAction.allCases, id: \.self) { Text($0.title).tag($0) }
-          } label: { SettingsLabel("长按空格", symbol: "space") }.pickerStyle(.menu).accessibilityIdentifier("spaceHoldPicker")
-        }
-        Toggle(isOn: $controller.preferences.haptics) { SettingsLabel("轻触反馈", symbol: "hand.tap") }
-        Toggle(isOn: $controller.preferences.keySound) { SettingsLabel("按键声音", symbol: "speaker.wave.2") }
-        Toggle(isOn: $controller.preferences.backgroundKeepAlive) {
-          SettingsLabel("免跳转后台保活", symbol: "pip")
-        }.accessibilityIdentifier("backgroundKeepAliveToggle")
-        Text(controller.keepAlive.explanation)
-          .font(.caption).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, 84)
       }
-      }
-      if matches("风格 翻译 界面语言 外观 主题 深色 style translation appearance language") {
-      Section {
-        if let onOpenStyles {
-          Button(action: onOpenStyles) { SettingsLabel("风格与翻译", symbol: "sparkles") }
-            .foregroundStyle(.primary).accessibilityIdentifier("openStyleLibrary")
-        }
-        NavigationLink { InterfacePreferencesView(preferences: interfacePreferences) } label: {
-          SettingsLabel("界面语言与外观", symbol: "paintbrush")
-        }.accessibilityIdentifier("openInterfacePreferences")
-      }
-      }
-      if matches("账户 账号 登录 GitHub 同步 account profile") {
-      Section {
-        NavigationLink { AccountSettingsDestination(controller: controller) } label: {
-          AccountProfileHeader(status: profile.status, compact: true)
-        }.accessibilityIdentifier("openAccountSettings")
-      }
-      }
-      if matches("系统录音 其他 App 控制中心 recording") {
-      Section("系统录音") {
-        DisclosureGroup { SystemRecordingInstructions() } label: { SettingsLabel("在其他 App 中录音", symbol: "mic.badge.plus") }
-      }
-      }
-      if matches("语音识别 准备 识别方式 语音增强 降噪 增益 均衡器 speech recognition audio enhancement noise gain equalizer") {
-      Section("语音识别") {
-        NavigationLink {
-          NativeAudioSettingsView(core: controller.styleLibraryCore, blocked: controller.styleLibraryActivityBusy)
-        } label: { SettingsLabel("语音增强", symbol: "waveform.path") }
-          .accessibilityIdentifier("audioEnhancementSettings")
-        AdaptiveRow(title: controller.speechPrepared ? "识别已就绪" : "准备语音识别", icon: "waveform") {
-          Button(controller.preparing ? "准备中…" : "准备") {
-            Task { await controller.prepareSpeech(allowDownload: false) }
-          }
-          .disabled(controller.preparing || controller.snapshot.phase.isBusy || !controller.coreReady)
-        }
-        DisclosureGroup {
-          Text(interfacePreferences.localizer.asrDescription(controller.asrTitle, developerMode: controller.developerMode))
-            .font(.subheadline).foregroundStyle(.secondary)
-        } label: { SettingsLabel("识别方式", symbol: "cpu") }
-      }
-      }
-      if matches("帮助 关于 版本说明 隐私 数据 开源许可 开发者模式 help privacy license developer") {
-      Section("帮助与关于") {
-        NavigationLink { HelpView() } label: {
-          SettingsLabel("帮助中心", symbol: "questionmark.circle")
-        }.accessibilityIdentifier("openHelp")
-        NavigationLink { ReleaseNotesView() } label: {
-          SettingsLabel("版本说明", symbol: "list.bullet.rectangle")
-        }.accessibilityIdentifier("openReleaseNotes")
-        NavigationLink { PrivacyView() } label: {
-          SettingsLabel("隐私与数据", symbol: "lock.shield")
-        }
-        NavigationLink { LicenseView() } label: {
-          SettingsLabel("开源许可", symbol: "doc.text")
-        }
-        if controller.developerMode {
-          NavigationLink { DeveloperSettingsView(controller: controller) } label: {
-            SettingsLabel("开发者模式", symbol: "curlybraces")
-          }.accessibilityIdentifier("openDeveloperSettings")
-        }
-      }
-      }
-      if matches("版本 OpenLess version") {
-      Section {
-        Button {
-          if controller.registerVersionTap() { showDeveloperUnlock = true }
-        } label: {
-          Text("OpenLess " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
-            .font(.footnote).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(.plain).accessibilityIdentifier("appVersion")
-      }
-      }
+      .scrollDismissesKeyboard(.interactively)
     }
-    .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(AppDesign.canvas)
-    .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
-    .safeAreaInset(edge: .top, spacing: 0) {
-      PinnedSearchBar(text: $query, placeholder: "搜索设置", identifier: "settingsSearch")
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      FloatingBottomSearchBar(
+        text: $query,
+        isOpen: $searchOpen,
+        placeholder: "搜索设置",
+        searchIdentifier: "settingsSearch",
+        buttonIdentifier: "settingsSearchToggle",
+        hapticsEnabled: controller.preferences.haptics
+      )
     }
+    .background(AppDesign.canvas)
+    .navigationTitle("")
+    .toolbar(.hidden, for: .navigationBar)
+    .onChange(of: searchOpen) { open in onSearchActiveChanged(open) }
+    .onDisappear { onSearchActiveChanged(false) }
     .task(id: controller.styleLibraryCore.map(ObjectIdentifier.init)) {
       profile.connect(controller.styleLibraryCore)
       await profile.load()
     }
-    .alert(controller.developerMode ? "退出开发者模式？" : "开启开发者模式？", isPresented: $showDeveloperUnlock) {
-      Button("取消", role: .cancel) {}
-      Button(controller.developerMode ? "重载并关闭" : "重载并开启") {
-        Task { await controller.reloadDeveloperMode(!controller.developerMode) }
+  }
+
+  private func settingsNavRow(title: String, icon: KubaiIconName, detail: String? = nil) -> some View {
+    HStack(spacing: 12) {
+      IconTile(icon: icon, size: 28)
+      Text(LocalizedStringKey(title))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+      Spacer(minLength: 8)
+      if let detail {
+        Text(LocalizedStringKey(detail))
+          .font(.caption)
+          .monospacedDigit()
+          .foregroundStyle(AppDesign.ink2)
+          .lineLimit(1)
       }
-    } message: {
-      Text("开发者模式可配置语音、文字模型与 API；切换时会重新加载应用。")
+      KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
     }
+    .padding(.horizontal, 16)
+    .frame(minHeight: 50)
+    .contentShape(Rectangle())
   }
+
   private func matches(_ keywords: String) -> Bool {
-    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    return term.isEmpty || keywords.localizedStandardContains(term)
+    trimmedQuery.isEmpty || keywords.localizedStandardContains(trimmedQuery)
   }
-  private var translationTargets: [KeyboardVoiceOption] {
-    controller.snapshot.configuredVoiceCapabilities?.translationTargets ?? []
+
+  private func confirmToggleDeveloperMode() {
+    Task { @MainActor in
+      let currentlyEnabled = controller.developerMode
+      let accepted = await dialogAPI.confirm(
+        "dev.toggle",
+        title: currentlyEnabled ? "退出开发者模式？" : "开启开发者模式？",
+        message: "可自定义语音与文字模型，切换将重载应用。",
+        confirmTitle: currentlyEnabled ? "重载并关闭" : "重载并开启",
+        destructive: currentlyEnabled
+      )
+      if accepted {
+        await controller.reloadDeveloperMode(!currentlyEnabled)
+      }
+    }
   }
 }
 
+// MARK: - Speech Recognition Subpage (S25)
+
+private struct SpeechMethodView: View {
+  @ObservedObject var controller: AppController
+  @ObservedObject private var dialogAPI = DialogAPI.shared
+
+  private var activeEngineKind: String {
+    guard controller.developerMode else { return "ios-sensevoice" }
+    return controller.currentProviderType ?? "ios-sensevoice"
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      LiquidGlassSubpageNavBar(title: "识别方式")
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          SettingsCard(title: "语音识别引擎") {
+            engineRow(title: "SenseVoice Small", subtitle: "本机识别 · 离线可用", active: activeEngineKind == "ios-sensevoice")
+            Divider().padding(.leading, 16)
+            engineRow(title: "Apple 系统语音", subtitle: "调用系统语音识别资源", active: activeEngineKind == "apple-speech")
+            Divider().padding(.leading, 16)
+            engineRow(
+              title: "自定义语音 API",
+              subtitle: controller.developerMode ? controller.asrTitle : "使用开发者模式配置的识别通道",
+              active: activeEngineKind != "ios-sensevoice" && activeEngineKind != "apple-speech"
+            )
+          }
+
+          SettingsCard(title: "模型状态") {
+            HStack(spacing: 12) {
+              Text("本地模型").foregroundStyle(.primary)
+              Spacer()
+              Text(controller.speechPrepared ? "已就绪" : (controller.preparing ? "准备中…" : "待准备"))
+                .font(.subheadline)
+                .foregroundStyle(AppDesign.ink2)
+              Button(controller.preparing ? "准备中…" : "检查准备") {
+                Task { await controller.prepareSpeech(allowDownload: false) }
+              }
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(AppDesign.accent)
+              .disabled(controller.preparing || controller.snapshot.phase.isBusy || !controller.coreReady)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 48)
+
+            Divider().padding(.leading, 16)
+
+            Button {
+              Task { @MainActor in
+                let accepted = await dialogAPI.confirm(
+                  "speech.download",
+                  title: "需要下载系统语音资源",
+                  message: "下载大小由系统提供，建议连接无线网络。",
+                  confirmTitle: "下载并准备",
+                  cancelTitle: "暂不下载"
+                )
+                if accepted {
+                  await controller.prepareSpeech(allowDownload: true)
+                }
+              }
+            } label: {
+              Text("检查系统语音资源")
+                .foregroundStyle(AppDesign.accent)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .padding(.horizontal, 16)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(controller.preparing || !controller.coreReady)
+          }
+
+          SettingsCard(title: "音频处理") {
+            NavigationLink {
+              NativeAudioSettingsView(core: controller.styleLibraryCore, blocked: controller.styleLibraryActivityBusy)
+            } label: {
+              HStack(spacing: 12) {
+                IconTile(icon: .waveform, size: 28)
+                Text("语音增强").foregroundStyle(.primary)
+                Spacer()
+                KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+              }
+              .padding(.horizontal, 16)
+              .frame(minHeight: 50)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("audioEnhancementSettings")
+          }
+        }
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, 32)
+      }
+    }
+    .background(AppDesign.canvas)
+    .background(InteractivePopEnabler().frame(width: 0, height: 0))
+    .navigationBarBackButtonHidden(true)
+    .toolbar(.hidden, for: .navigationBar)
+  }
+
+  private func engineRow(title: String, subtitle: String, active: Bool) -> some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(LocalizedStringKey(title)).foregroundStyle(.primary)
+        Text(LocalizedStringKey(subtitle))
+          .font(.caption)
+          .foregroundStyle(AppDesign.ink2)
+      }
+      Spacer()
+      if active {
+        KubaiIconView(.check, size: 17, strokeWidth: 2.4, color: AppDesign.accent)
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
+  }
+}
+
+// MARK: - Native Audio DSP Settings
+
 private struct NativeAudioDsp: Codable {
-  // Keep shared fields round-trippable even though iOS does not expose every host-specific control.
   var aecMode = "off"
   var androidAecEnabled = false
   var androidNoiseSuppressionEnabled = false
@@ -221,91 +455,136 @@ private struct NativeAudioSettingsView: View {
   @State private var loaded = false
   @State private var saving = false
   @State private var message: String?
+
   private let presets: [(String, [Int])] = [
     ("平直", Array(repeating: 0, count: 10)),
-    ("明亮人声", [-2,-1,0,1,2,3,4,4,3,2]),
-    ("低沉人声", [3,4,4,3,1,0,-1,-2,-2,-1]),
-    ("播客", [2,3,2,0,-1,-1,1,2,3,2]),
-    ("清晰人声", [-1,-1,0,1,2,3,4,3,2,1]),
-    ("温暖人声", [1,2,3,2,1,0,-1,-1,0,1])
+    ("明亮人声", [-2, -1, 0, 1, 2, 3, 4, 4, 3, 2]),
+    ("低沉人声", [3, 4, 4, 3, 1, 0, -1, -2, -2, -1]),
+    ("播客", [2, 3, 2, 0, -1, -1, 1, 2, 3, 2]),
+    ("清晰人声", [-1, -1, 0, 1, 2, 3, 4, 3, 2, 1]),
+    ("温暖人声", [1, 2, 3, 2, 1, 0, -1, -1, 0, 1]),
   ]
+
   var body: some View {
-    Form {
-      if let message {
-        Section { Text(t(message)); Button("重新加载") { Task { await load() } }.disabled(saving || blocked) }
+    VStack(spacing: 0) {
+      LiquidGlassSubpageNavBar(title: "语音增强") {
+        Button {
+          Task { await save() }
+        } label: {
+          Text(t(saving ? "保存中…" : "保存"))
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(AppDesign.accent)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .liquidGlass(in: Capsule(), interactive: true)
+        }
+        .buttonStyle(PressFeedbackStyle())
+        .disabled(!loaded || blocked || saving || core == nil)
+        .accessibilityIdentifier("nativeAudioSave")
       }
-      Group {
-        Section {
-          Toggle("语音增强", isOn: $value.enabled)
-            .accessibilityIdentifier("nativeAudioEnhancementToggle")
-        } footer: {
-          Text("设置保存后在下一次录音生效。RNNoise 较轻量，PureVox 使用更多计算资源。默认保持原有音频效果。")
-        }
-        if value.enabled {
-          Section("降噪与增益") {
-            Picker("降噪算法", selection: $value.dsp.noiseReduction) {
-              Text("关闭").tag("off"); Text("RNNoise").tag("rnnoise")
-              Text("PureVox 6").tag("purevox"); Text("频谱减法").tag("spectral")
-            }.accessibilityIdentifier("nativeAudioAlgorithmPicker")
-            control("降噪强度", \.noiseStrength, 0...100)
-            control("输入增益 dB", \.gainDb, -50...50)
-            Toggle("自动增益", isOn: $value.dsp.agcEnabled)
-            if value.dsp.agcEnabled {
-              control("目标电平 %", \.agcTarget, 0...100)
-              control("起音速度", \.agcAttack, 1...100)
-              control("释放速度", \.agcDecay, 1...100)
-            }
-            Toggle("语音门限", isOn: $value.dsp.vadEnabled)
-            if value.dsp.vadEnabled { control("门限 dB", \.vadThresholdDb, -100...0) }
-          }
+
+      Form {
+        if let message {
           Section {
-            control("梳状滤波 %", \.dereverbLevel, 0...100)
-            Toggle("十段均衡器", isOn: $value.dsp.equalizerEnabled)
-            if value.dsp.equalizerEnabled {
-              Menu("均衡器预设") {
-                ForEach(presets.indices, id: \.self) { i in
-                  Button(t(presets[i].0)) { value.dsp.equalizerBandsDb = presets[i].1 }
-                }
-              }
-              control("前级增益 dB", \.equalizerPreampDb, -20...20)
-              ForEach(value.dsp.equalizerBandsDb.indices, id: \.self) { i in
-                VStack(alignment: .leading) {
-                  Text("\(["31 Hz","63 Hz","125 Hz","250 Hz","500 Hz","1 kHz","2 kHz","4 kHz","8 kHz","16 kHz"][i]): \(value.dsp.equalizerBandsDb[i]) dB")
-                  Slider(value: Binding(get: { Double(value.dsp.equalizerBandsDb[i]) }, set: { value.dsp.equalizerBandsDb[i] = Int($0.rounded()) }), in: -15...15, step: 1)
-                }
-              }
-            }
-          } header: { Text("音色与房间调整") } footer: {
-            Text("梳状滤波可能改变音色，建议从 0 开始。语音门限不会自动停止录音，过高会丢失轻声。")
+            Text(t(message))
+            Button("重新加载") { Task { await load() } }.disabled(saving || blocked)
           }
-          Section("处理顺序") {
-            ForEach(value.dsp.processingOrder, id: \.self) { stage in
-              HStack {
-                Text(stageName(stage))
-                Spacer()
-                Button { move(stage, -1) } label: { Image(systemName: "arrow.up") }.buttonStyle(.borderless)
-                  .accessibilityLabel("上移 \(stageName(stage))")
-                Button { move(stage, 1) } label: { Image(systemName: "arrow.down") }.buttonStyle(.borderless)
-                  .accessibilityLabel("下移 \(stageName(stage))")
-              }
-            }
-          }
-          Section { Button("恢复默认增强设置") { value.dsp = NativeAudioDsp() } }
         }
-      }.disabled(!loaded || blocked || saving)
+        Group {
+          Section {
+            Toggle("语音增强", isOn: $value.enabled)
+              .accessibilityIdentifier("nativeAudioEnhancementToggle")
+          } footer: {
+            Text("设置保存后在下一次录音生效。RNNoise 较轻量，PureVox 使用更多计算资源。默认保持原有音频效果。")
+          }
+          if value.enabled {
+            Section("降噪与增益") {
+              Picker("降噪算法", selection: $value.dsp.noiseReduction) {
+                Text("关闭").tag("off")
+                Text("RNNoise").tag("rnnoise")
+                Text("PureVox 6").tag("purevox")
+                Text("频谱减法").tag("spectral")
+              }
+              .accessibilityIdentifier("nativeAudioAlgorithmPicker")
+              control("降噪强度", \.noiseStrength, 0...100)
+              control("输入增益 dB", \.gainDb, -50...50)
+              Toggle("自动增益", isOn: $value.dsp.agcEnabled)
+              if value.dsp.agcEnabled {
+                control("目标电平 %", \.agcTarget, 0...100)
+                control("起音速度", \.agcAttack, 1...100)
+                control("释放速度", \.agcDecay, 1...100)
+              }
+              Toggle("语音门限", isOn: $value.dsp.vadEnabled)
+              if value.dsp.vadEnabled { control("门限 dB", \.vadThresholdDb, -100...0) }
+            }
+            Section {
+              control("梳状滤波 %", \.dereverbLevel, 0...100)
+              Toggle("十段均衡器", isOn: $value.dsp.equalizerEnabled)
+              if value.dsp.equalizerEnabled {
+                Menu("均衡器预设") {
+                  ForEach(presets.indices, id: \.self) { i in
+                    Button(t(presets[i].0)) { value.dsp.equalizerBandsDb = presets[i].1 }
+                  }
+                }
+                control("前级增益 dB", \.equalizerPreampDb, -20...20)
+                ForEach(value.dsp.equalizerBandsDb.indices, id: \.self) { i in
+                  VStack(alignment: .leading) {
+                    Text("\(["31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"][i]): \(value.dsp.equalizerBandsDb[i]) dB")
+                    Slider(
+                      value: Binding(
+                        get: { Double(value.dsp.equalizerBandsDb[i]) },
+                        set: { value.dsp.equalizerBandsDb[i] = Int($0.rounded()) }
+                      ),
+                      in: -15...15,
+                      step: 1
+                    )
+                  }
+                }
+              }
+            } header: { Text("音色与房间调整") } footer: {
+              Text("梳状滤波可能改变音色，建议从 0 开始。语音门限不会自动停止录音，过高会丢失轻声。")
+            }
+            Section("处理顺序") {
+              ForEach(value.dsp.processingOrder, id: \.self) { stage in
+                HStack {
+                  Text(stageName(stage))
+                  Spacer()
+                  Button { move(stage, -1) } label: { Image(systemName: "arrow.up") }.buttonStyle(.borderless)
+                    .accessibilityLabel(String(format: t("上移 %@"), stageName(stage)))
+                  Button { move(stage, 1) } label: { Image(systemName: "arrow.down") }.buttonStyle(.borderless)
+                    .accessibilityLabel(String(format: t("下移 %@"), stageName(stage)))
+                }
+              }
+            }
+            Section { Button("恢复默认增强设置") { value.dsp = NativeAudioDsp() } }
+          }
+        }
+        .disabled(!loaded || blocked || saving)
+      }
+      .scrollContentBackground(.hidden)
     }
-    .navigationTitle("语音增强")
-    .toolbar { Button(t(saving ? "保存中…" : "保存")) { Task { await save() } }.disabled(!loaded || blocked || saving || core == nil).accessibilityIdentifier("nativeAudioSave") }
+    .background(AppDesign.canvas)
+    .background(InteractivePopEnabler().frame(width: 0, height: 0))
+    .navigationBarBackButtonHidden(true)
+    .toolbar(.hidden, for: .navigationBar)
     .task { await load() }
   }
+
   private func control(_ title: String, _ key: WritableKeyPath<NativeAudioDsp, Int>, _ range: ClosedRange<Int>) -> some View {
     VStack(alignment: .leading) {
       Text("\(t(title)): \(value.dsp[keyPath: key])")
-      Slider(value: Binding(get: { Double(value.dsp[keyPath: key]) }, set: { value.dsp[keyPath: key] = Int($0.rounded()) }), in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+      Slider(
+        value: Binding(
+          get: { Double(value.dsp[keyPath: key]) },
+          set: { value.dsp[keyPath: key] = Int($0.rounded()) }
+        ),
+        in: Double(range.lowerBound)...Double(range.upperBound),
+        step: 1
+      )
     }
   }
   private func stageName(_ key: String) -> String {
-    t(["noiseReduction":"降噪", "dereverb":"梳状滤波", "equalizer":"均衡器", "amplifier":"输入增益", "agc":"自动增益", "vad":"语音门限"][key] ?? key)
+    t(["noiseReduction": "降噪", "dereverb": "梳状滤波", "equalizer": "均衡器", "amplifier": "输入增益", "agc": "自动增益", "vad": "语音门限"][key] ?? key)
   }
   private func t(_ key: String) -> String { interfacePreferences.localizer.text(key) }
   private func move(_ stage: String, _ delta: Int) {
@@ -314,20 +593,18 @@ private struct NativeAudioSettingsView: View {
   }
   private func load() async {
     guard let core else { message = "音频设置暂不可用，请稍后重试。"; return }
-    saving = true
-    defer { saving = false }
+    saving = true; defer { saving = false }
     do {
-      value = try JSONDecoder().decode(NativeAudioSettings.self, from: await core.control(["action":"audioSettings"]))
+      value = try JSONDecoder().decode(NativeAudioSettings.self, from: await core.control(["action": "audioSettings"]))
       loaded = true; message = nil
     } catch { message = "无法读取音频设置，请重试。" }
   }
   private func save() async {
     guard let core, !blocked else { return }
-    saving = true
-    defer { saving = false }
+    saving = true; defer { saving = false }
     do {
       let dsp = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value.dsp))
-      let data = try await core.control(["action":"updateAudioSettings", "enabled":value.enabled, "dsp":dsp])
+      let data = try await core.control(["action": "updateAudioSettings", "enabled": value.enabled, "dsp": dsp])
       value = try JSONDecoder().decode(NativeAudioSettings.self, from: data)
       message = "已保存，下次录音生效。"
     } catch { message = "保存失败，当前修改尚未应用。" }
@@ -344,62 +621,79 @@ private struct AccountSettingsDestination: View {
     self.developer = controller.developer
   }
   var body: some View {
-    AccountSettingsView(core: controller.styleLibraryCore,
-      isBusy: controller.styleLibraryActivityBusy || productLibrary.busy || developer.busy)
+    AccountSettingsView(
+      core: controller.styleLibraryCore,
+      isBusy: controller.styleLibraryActivityBusy || productLibrary.busy || developer.busy
+    )
   }
 }
 
-/// One destination is shared by the bottom tab and the Settings shortcut.
+/// Shared by the bottom tab and Settings shortcut. Uses DialogAPI for modal flows.
 struct StyleLibrarySettingsDestination: View {
   @ObservedObject var controller: AppController
   @ObservedObject var productLibrary: ProductLibrary
   @ObservedObject var developer: DeveloperSettings
   let onOpenStyles: (() -> Void)?
   let section: Binding<StyleLibrarySection>?
+  var onSearchActiveChanged: (Bool) -> Void = { _ in }
+
+  @ObservedObject private var dialogAPI = DialogAPI.shared
   @State private var localSection = StyleLibrarySection.library
   @SceneStorage("openless.resumeStyleModelSetup") private var resumeModelSetup = false
-  @State private var showModels = false
-  @State private var showEnableModels = false
   @State private var loadingModels = false
   @State private var configurationRevision = 0
-  init(controller: AppController, onOpenStyles: (() -> Void)? = nil, section: Binding<StyleLibrarySection>? = nil) {
+
+  init(
+    controller: AppController,
+    onOpenStyles: (() -> Void)? = nil,
+    section: Binding<StyleLibrarySection>? = nil,
+    onSearchActiveChanged: @escaping (Bool) -> Void = { _ in }
+  ) {
     self.controller = controller
     self.onOpenStyles = onOpenStyles
     self.section = section
+    self.onSearchActiveChanged = onSearchActiveChanged
     self.productLibrary = controller.library
     self.developer = controller.developer
   }
+
   var body: some View {
-    StyleLibraryView(core: controller.styleLibraryCore,
+    StyleLibraryView(
+      core: controller.styleLibraryCore,
       isBusy: controller.styleLibraryActivityBusy || productLibrary.busy || developer.busy,
-      section: section ?? $localSection, configurationRevision: configurationRevision,
+      section: section ?? $localSection,
+      configurationRevision: configurationRevision,
       onConfigureModels: {
-        if controller.developerMode { openModelsWithFreshSnapshot() }
-        else { showEnableModels = true }
-      })
-      .sheet(isPresented: $showModels, onDismiss: { configurationRevision += 1 }) {
-        NavigationStack {
-          DeveloperSettingsView(controller: controller)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { showModels = false } } }
+        if controller.developerMode {
+          openModelsWithFreshSnapshot()
+        } else {
+          confirmEnableDeveloperForModels()
         }
-      }
-      .alert("开启开发者模式？", isPresented: $showEnableModels) {
-        Button("取消", role: .cancel) {}
-        Button("开启并配置") {
-          resumeModelSetup = true
-          onOpenStyles?()
-          Task {
-            await controller.reloadDeveloperMode(true)
-            if !controller.developerMode { resumeModelSetup = false }
-          }
-        }
-      } message: {
-        Text("添加文字模型后，即可使用翻译和 AI 风格。")
-      }
-      .onAppear { resumePendingModelSetup() }
-      .onChange(of: controller.coreReady) { _ in resumePendingModelSetup() }
-      .onChange(of: controller.restarting) { _ in resumePendingModelSetup() }
+      },
+      onSearchActiveChanged: onSearchActiveChanged,
+      hapticsEnabled: controller.preferences.haptics
+    )
+    .onAppear { resumePendingModelSetup() }
+    .onChange(of: controller.coreReady) { _ in resumePendingModelSetup() }
+    .onChange(of: controller.restarting) { _ in resumePendingModelSetup() }
   }
+
+  private func confirmEnableDeveloperForModels() {
+    Task { @MainActor in
+      let accepted = await dialogAPI.confirm(
+        "dev.toggle",
+        title: "开启开发者模式？",
+        message: "添加文字模型后，即可使用翻译和 AI 风格。",
+        confirmTitle: "开启并配置"
+      )
+      guard accepted else { return }
+      resumeModelSetup = true
+      onOpenStyles?()
+      await controller.reloadDeveloperMode(true)
+      if !controller.developerMode { resumeModelSetup = false }
+    }
+  }
+
   private func openModelsWithFreshSnapshot() {
     guard !loadingModels else { return }
     loadingModels = true
@@ -408,9 +702,14 @@ struct StyleLibrarySettingsDestination: View {
       await developer.refresh()
       loadingModels = false
       guard controller.runtimeID == epoch, controller.developerMode, !controller.restarting else { return }
-      showModels = true
+      dialogAPI.sheet("developer.models", onDismiss: { configurationRevision += 1 }) {
+        NavigationStack {
+          DeveloperSettingsView(controller: controller, isPresentedInSheet: true)
+        }
+      }
     }
   }
+
   private func resumePendingModelSetup() {
     guard resumeModelSetup, controller.developerMode, controller.coreReady, !controller.restarting else { return }
     resumeModelSetup = false
@@ -418,39 +717,163 @@ struct StyleLibrarySettingsDestination: View {
   }
 }
 
+// MARK: - Keyboard Installation Guide (S22)
+
 struct KeyboardInstallationView: View {
   @ObservedObject var controller: AppController
+  @State private var keyboardAdded = false
+
   var body: some View {
-    List {
-      Section("添加步骤") {
-        Label("打开系统设置 → 通用 → 键盘", systemImage: "1.circle")
-        Label("添加新键盘 → OpenLess", systemImage: "2.circle")
-        Label("输入时长按地球键，选择 OpenLess", systemImage: "3.circle")
-        Button {
-          UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
-        } label: {
-          Label("打开系统设置", systemImage: "arrow.up.right")
-        }.accessibilityIdentifier("openSystemSettings")
-      }
-      Section("录音与插入") {
-        SystemRecordingInstructions()
-      }
-      Section {
-        Label("基础打字无需完全访问", systemImage: "keyboard")
-        DisclosureGroup("完全访问的用途") {
-          Text("语音控制与键盘偏好共享需要完全访问；中文和英文基础输入不需要。")
-          Text("完全访问用于键盘与 App 共享录音状态和结果，不会自动开始录音。")
-            .foregroundStyle(.secondary)
+    VStack(spacing: 0) {
+      LiquidGlassSubpageNavBar(title: "添加键盘")
+
+      ScrollView {
+        VStack(spacing: 18) {
+          // Hero Card
+          VStack(spacing: 12) {
+            HStack(spacing: 12) {
+              OpenLessMark(size: 44)
+              KubaiIconView(.keyboardPlus, size: 24, strokeWidth: 1.85, color: AppDesign.accent, secondaryColor: AppDesign.teal)
+                .frame(width: 44, height: 44)
+                .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous))
+                .overlay(
+                  RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous)
+                    .strokeBorder(AppDesign.outline, lineWidth: 0.5)
+                )
+            }
+            Text("启用 OpenLess 键盘")
+              .font(.title3.weight(.semibold))
+            Text("在系统输入法中开启后，即可在任意应用直接语音输入")
+              .font(.footnote)
+              .foregroundStyle(AppDesign.ink2)
+              .multilineTextAlignment(.center)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 22)
+          .padding(.horizontal, 16)
+          .background(
+            LinearGradient(
+              colors: [AppDesign.accentSoft, AppDesign.surface],
+              startPoint: .topLeading,
+              endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous)
+              .strokeBorder(AppDesign.outline, lineWidth: 0.5)
+          )
+
+          // 3-Step Status Checklist Card
+          VStack(spacing: 0) {
+            stepRow(
+              number: "1",
+              title: "1. 添加 OpenLess 键盘",
+              subtitle: "系统设置 → 键盘 → 开启 OpenLess",
+              done: keyboardAdded,
+              badge: keyboardAdded ? "已添加" : "待添加"
+            )
+            Divider().padding(.leading, 56)
+            stepRow(
+              number: "2",
+              title: "2. 允许完全访问",
+              subtitle: "用于语音输入与同步设置",
+              done: controller.groupAvailable,
+              badge: controller.groupAvailable ? "已开启" : "待开启"
+            )
+            Divider().padding(.leading, 56)
+            stepRow(
+              number: "3",
+              title: "3. 切换至 OpenLess",
+              subtitle: "输入时切换键盘即可使用",
+              done: false,
+              badge: "待切换"
+            )
+          }
+          .groupedInsetCard()
         }
-        DisclosureGroup("连接状态") {
-          Label(controller.groupAvailable ? "已连接" : "暂未连接",
-            systemImage: controller.groupAvailable ? "checkmark.circle" : "exclamationmark.circle")
-            .font(.subheadline).foregroundStyle(.secondary)
-        }
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, 24)
       }
     }
-    .listStyle(.insetGrouped).navigationTitle("添加键盘").navigationBarTitleDisplayMode(.inline)
-    .toolbar(.visible, for: .navigationBar)
+    .background(AppDesign.canvas)
+    .background(InteractivePopEnabler().frame(width: 0, height: 0))
+    .navigationBarBackButtonHidden(true)
+    .toolbar(.hidden, for: .navigationBar)
+    .safeAreaInset(edge: .bottom) {
+      Button {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+          UIApplication.shared.open(url)
+        }
+      } label: {
+        HStack(spacing: 8) {
+          KubaiIconView(.extLink, size: 17, strokeWidth: 2, color: .white)
+          Text("打开系统设置")
+            .font(.body.weight(.semibold))
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(AppDesign.accent, in: Capsule())
+      }
+      .buttonStyle(PressFeedbackStyle())
+      .accessibilityIdentifier("openSystemSettings")
+      .padding(.horizontal, AppDesign.Space.page)
+      .padding(.vertical, 12)
+      .background(
+        LinearGradient(
+          colors: [AppDesign.canvas.opacity(0), AppDesign.canvas.opacity(0.95), AppDesign.canvas],
+          startPoint: .top,
+          endPoint: .bottom
+        )
+        .ignoresSafeArea(edges: .bottom)
+      )
+    }
+    .onAppear { refreshKeyboardStatus() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+      refreshKeyboardStatus()
+    }
+  }
+
+  private func stepRow(number: String, title: String, subtitle: String, done: Bool, badge: String) -> some View {
+    HStack(spacing: 12) {
+      ZStack {
+        Circle()
+          .fill(done ? AppDesign.success.opacity(0.14) : AppDesign.surface2)
+          .frame(width: 28, height: 28)
+        if done {
+          KubaiIconView(.check, size: 14, strokeWidth: 2.5, color: AppDesign.success)
+        } else {
+          Text(number)
+            .font(.footnote.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(AppDesign.ink2)
+        }
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        Text(LocalizedStringKey(title))
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(.primary)
+        Text(LocalizedStringKey(subtitle))
+          .font(.caption)
+          .foregroundStyle(AppDesign.ink2)
+      }
+      Spacer(minLength: 8)
+      Text(LocalizedStringKey(badge))
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(done ? AppDesign.success : AppDesign.ink2)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(done ? AppDesign.success.opacity(0.12) : AppDesign.surface2, in: Capsule())
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 14)
+  }
+
+  private func refreshKeyboardStatus() {
+    let bundlePrefix = (Bundle.main.bundleIdentifier ?? "app.openless.ios") + ".keyboard"
+    let enabled = (UserDefaults.standard.object(forKey: "AppleKeyboards") as? [String]) ?? []
+    keyboardAdded = enabled.contains { $0 == bundlePrefix || $0.hasSuffix(".keyboard") && $0.contains("openless") }
   }
 }
 
@@ -466,58 +889,108 @@ struct SettingsLabel: View {
   }
 }
 
-/// Instructions only: adding a system control remains an explicit system action.
-struct SystemRecordingInstructions: View {
-  var body: some View {
-    if #available(iOS 18.0, *) {
-      Text("控制中心 → 添加控制 → OpenLess 录音")
-      Text("首次使用请在 App 中授权麦克风并准备语音。")
-        .font(.subheadline).foregroundStyle(.secondary)
-      Text("停止录音后，文字会自动输入到当前输入框。")
-        .font(.subheadline).foregroundStyle(.secondary)
-    } else {
-      Text("在 App 中录音，完成后文字会自动输入到当前输入框。")
-    }
-    Text("首次启用或后台会话过期时，键盘会短暂打开 OpenLess 并自动返回；其余情况直接在键盘内录音。")
-      .font(.footnote).foregroundStyle(.secondary)
-  }
-}
+// MARK: - Privacy (S30) & Licenses (S31)
 
 private struct PrivacyView: View {
   var body: some View {
-    Form {
-      Section("声音") {
-        Label("只在你主动录音时采集", systemImage: "mic")
-        Label("识别未完成时保留可恢复录音", systemImage: "waveform")
-        Text("录音保存在本机。识别成功后清理；未完成的录音可播放、导出或随历史删除，不参与词典同步。")
-          .font(.footnote).foregroundStyle(.secondary)
+    VStack(spacing: 0) {
+      LiquidGlassSubpageNavBar(title: "隐私与数据")
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          SettingsCard(title: "采集与存储") {
+            privacyRow(icon: .mic, text: "仅在主动录音时采集")
+            Divider().padding(.leading, 50)
+            privacyRow(icon: .waveform, text: "识别未完成时保留可恢复录音")
+            Divider().padding(.leading, 50)
+            privacyRow(icon: .copy, text: "不自动读写剪贴板")
+            Divider().padding(.leading, 50)
+            privacyRow(icon: .keyboard, text: "键盘不联网，不上传输入内容")
+          }
+        }
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, 32)
       }
-      Section("输入与文字") {
-        Label("不自动读写剪贴板", systemImage: "doc.on.clipboard")
-        Label("键盘不联网，不上传输入内容", systemImage: "keyboard")
-        Text("普通模式在本机识别。使用自配模型时，会向所选提供商发送你主动录制的声音或请求处理的文字。历史保存在本机；点击“复制”才写入剪贴板。")
-          .font(.footnote).foregroundStyle(.secondary)
-      }
-      Section("系统限制") {
-        Text("第三方键盘不能用于系统密码框；部分应用可能禁止第三方键盘。Apple 的语音能力与资源由系统管理。")
-          .font(.subheadline)
-      }
-    }.navigationTitle("隐私与数据").navigationBarTitleDisplayMode(.inline)
+    }
+    .background(AppDesign.canvas)
+    .background(InteractivePopEnabler().frame(width: 0, height: 0))
+    .navigationBarBackButtonHidden(true)
+    .toolbar(.hidden, for: .navigationBar)
+  }
+
+  private func privacyRow(icon: KubaiIconName, text: String) -> some View {
+    HStack(spacing: 12) {
+      KubaiIconView(icon, size: 17, strokeWidth: 1.85, color: AppDesign.accent)
+        .frame(width: 22)
+      Text(LocalizedStringKey(text))
+        .font(.body)
+        .foregroundStyle(.primary)
+      Spacer()
+    }
+    .padding(.horizontal, 16)
+    .frame(minHeight: 48)
   }
 }
 
 private struct LicenseView: View {
-  let names = ["KeyboardKit", "sherpa-onnx", "onnxruntime", "librime", "rime-ice", "SymSpell", "prediction-data", "pinyin-simp", "boost", "marisa-trie", "yaml-cpp", "leveldb", "opencc", "rapidjson", "darts", "OpenLess"]
+  let names = [
+    "KeyboardKit", "sherpa-onnx", "onnxruntime", "librime", "rime-ice",
+    "SymSpell", "prediction-data", "pinyin-simp", "boost", "marisa-trie",
+    "yaml-cpp", "leveldb", "opencc", "rapidjson", "darts", "OpenLess",
+  ]
   var body: some View {
-    List(names, id: \.self) { name in
-      NavigationLink(name) {
-        ScrollView {
-          let url = Bundle.main.url(forResource: name + "-LICENSE", withExtension: "txt", subdirectory: "Licenses")
-          Text(url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "请参阅工程中的许可文件。")
-            .font(.body).textSelection(.enabled).padding()
-        }.navigationTitle(name)
+    VStack(spacing: 0) {
+      LiquidGlassSubpageNavBar(title: "开源许可")
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          SettingsCard(title: "第三方开源组件") {
+            ForEach(Array(names.enumerated()), id: \.element) { index, name in
+              if index > 0 { Divider().padding(.leading, 16) }
+              NavigationLink {
+                LicenseDetailView(name: name)
+              } label: {
+                HStack {
+                  Text(verbatim: name).foregroundStyle(.primary)
+                  Spacer()
+                  KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, 32)
       }
-    }.navigationTitle("开源许可").navigationBarTitleDisplayMode(.inline)
+    }
+    .background(AppDesign.canvas)
+    .background(InteractivePopEnabler().frame(width: 0, height: 0))
+    .navigationBarBackButtonHidden(true)
+    .toolbar(.hidden, for: .navigationBar)
   }
 }
 
+private struct LicenseDetailView: View {
+  let name: String
+  var body: some View {
+    VStack(spacing: 0) {
+      LiquidGlassSubpageNavBar(title: name)
+      ScrollView {
+        let url = Bundle.main.url(forResource: name + "-LICENSE", withExtension: "txt", subdirectory: "Licenses")
+        Text(url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "请参阅工程中的许可文件。")
+          .font(.footnote)
+          .textSelection(.enabled)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(20)
+      }
+    }
+    .background(AppDesign.canvas)
+    .background(InteractivePopEnabler().frame(width: 0, height: 0))
+    .navigationBarBackButtonHidden(true)
+    .toolbar(.hidden, for: .navigationBar)
+  }
+}

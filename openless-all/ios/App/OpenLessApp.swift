@@ -6,13 +6,21 @@ import UIKit
 struct OpenLessApp: App {
   @UIApplicationDelegateAdaptor(KeyboardVoiceAppDelegate.self) private var voiceLifecycle
   @StateObject private var controller = AppController.shared
+  @StateObject private var dialogAPI = DialogAPI.shared
   @State private var selectedTab = 0
   @Environment(\.scenePhase) private var scenePhase
+
   var body: some Scene {
     WindowGroup {
-      RootView(controller: controller, tab: $selectedTab)
+      RootView(controller: controller, dialogAPI: dialogAPI, tab: $selectedTab)
         .id(controller.runtimeID)
-        .overlay { if controller.restarting { ProgressView("正在重载应用…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
+        .overlay {
+          if controller.restarting {
+            ProgressView("正在重载应用…")
+              .padding(24)
+              .liquidGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+          }
+        }
         .tint(AppDesign.accent)
         .modifier(InterfacePreferenceModifier(preferences: controller.interfacePreferences))
         .overlay(alignment: .topTrailing) {
@@ -25,67 +33,157 @@ struct OpenLessApp: App {
           }
         }
         .onChange(of: scenePhase) { phase in
-          if phase == .active { controller.interfacePreferences.reload() }
+          if phase == .active {
+            controller.interfacePreferences.reload()
+            controller.refreshHistory()
+          } else {
+            dialogAPI.flushPendingDeletionImmediately()
+          }
           controller.foregroundChanged(phase == .active)
         }
     }
   }
 }
 
-enum HomeRoute: Hashable { case keyboard, installation }
+enum HomeRoute: Hashable { case installation }
 
 struct RootView: View {
   @ObservedObject var controller: AppController
+  @ObservedObject var dialogAPI: DialogAPI
   @Binding var tab: Int
   @State private var homePath: [HomeRoute] = []
   @State private var styleSection = StyleLibrarySection.library
   @State private var keyboardVisible = false
+  @State private var searchDockHidden = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  private var dockVisible: Bool { !keyboardVisible && !(tab == 0 && !homePath.isEmpty) }
+
+  private var dockVisible: Bool {
+    !keyboardVisible && !searchDockHidden && !(tab == 0 && !homePath.isEmpty)
+  }
+
   var body: some View {
-    // Keep the selected page and its navigation chrome visible from the first
-    // frame. Fading a whole NavigationStack exposes UIKit's blank tab backing.
-    TabView(selection: $tab) {
-      NavigationStack(path: $homePath) {
-        HomeView(controller: controller)
+    ZStack {
+      // Layer 1: Primary tab content
+      TabView(selection: $tab) {
+        NavigationStack(path: $homePath) {
+          HomeView(
+            controller: controller,
+            onOpenHistory: { tab = 1 },
+            onOpenInstallation: { homePath.append(.installation) }
+          )
           .navigationDestination(for: HomeRoute.self) { route in
             switch route {
-            case .keyboard: KeyboardTrialView(controller: controller)
-            case .installation: KeyboardInstallationView(controller: controller)
+            case .installation:
+              KeyboardInstallationView(controller: controller)
             }
           }
-      }
+        }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("概览", systemImage: "chart.bar.xaxis") }.tag(0)
-      NavigationStack { HistoryView(controller: controller, library: controller.library) }
+
+        NavigationStack {
+          HistoryView(
+            controller: controller,
+            library: controller.library,
+            onSearchActiveChanged: { searchDockHidden = $0 }
+          )
+        }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("历史", systemImage: "clock") }.tag(1)
-      NavigationStack { VocabularyView(library: controller.library, controller: controller) }
+
+        NavigationStack {
+          VocabularyView(
+            library: controller.library,
+            controller: controller,
+            onSearchActiveChanged: { searchDockHidden = $0 }
+          )
+        }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("词典", systemImage: "character.book.closed") }.tag(3)
-      NavigationStack { StyleLibrarySettingsDestination(controller: controller, section: $styleSection) }
+
+        NavigationStack {
+          StyleLibrarySettingsDestination(
+            controller: controller,
+            section: $styleSection,
+            onSearchActiveChanged: { searchDockHidden = $0 }
+          )
+        }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("风格", systemImage: "sparkles") }.tag(4)
-      NavigationStack { SettingsView(controller: controller, onOpenStyles: { tab = 4 }) }
+
+        NavigationStack {
+          SettingsView(
+            controller: controller,
+            onOpenStyles: { tab = 4 },
+            onSearchActiveChanged: { searchDockHidden = $0 }
+          )
+        }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("设置", systemImage: "slider.horizontal.3") }.tag(2)
-    }
-      .toolbar(.hidden, for: .tabBar)
-    .background(DockSafeAreaBridge(height: dockVisible ? 78 : 0).frame(width: 0, height: 0))
-    // One persistent dock instance: fading it avoids a second copy (and duplicate
-    // accessibility elements) when the keyboard hides and shows in quick succession.
-    .overlay(alignment: .bottom) {
-      ZStack(alignment: .bottom) {
-        DockScrim()
-        ProductDock(tab: $tab, section: $styleSection, hapticsEnabled: controller.preferences.haptics)
-          .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
       }
-      .opacity(dockVisible ? 1 : 0)
-      .allowsHitTesting(dockVisible)
-      .accessibilityHidden(!dockVisible)
+      .toolbar(.hidden, for: .tabBar)
+      .background(DockSafeAreaBridge(height: dockVisible ? AppDesign.dockClearance : 0).frame(width: 0, height: 0))
+
+      // Layer 2 (Mid-Layer): Long-press lifted card context menu.
+      // Sits above page content and below the floating Liquid Glass dock so
+      // the dock and bottom controls are never blurred.
+      if let lifted = dialogAPI.activeLiftedContext {
+        MidLayerLiftedCardOverlay(
+          state: lifted,
+          dismissing: dialogAPI.liftedDismissing,
+          onDismiss: { dialogAPI.dismissLiftedContext(reduceMotion: reduceMotion) }
+        )
+        .zIndex(19)
+      }
+
+      // Layer 3: Persistent floating Liquid Glass Dock & Undo Toast Bar
+      VStack(spacing: 10) {
+        Spacer(minLength: 0)
+        if let undo = dialogAPI.activeUndoToast {
+          LiquidGlassUndoBar(state: undo) {
+            dialogAPI.triggerUndo()
+          }
+          .transition(
+            reduceMotion
+              ? .opacity
+              : .move(edge: .bottom).combined(with: .opacity)
+          )
+        }
+        ZStack(alignment: .bottom) {
+          DockScrim()
+          ProductDock(tab: $tab, section: $styleSection, hapticsEnabled: controller.preferences.haptics)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+        }
+        .opacity(dockVisible ? 1 : 0)
+        .allowsHitTesting(dockVisible)
+        .accessibilityHidden(!dockVisible)
+      }
+      .animation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion), value: dialogAPI.activeUndoToast)
+      .animation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion), value: dockVisible)
+      .zIndex(25)
+
+      // Layer 4: Top-most Corner-Origin Morph Menus & Prompt Modals
+      if let menu = dialogAPI.activeMenu {
+        CornerOriginMenuOverlay(menu: menu) {
+          dialogAPI.dismissMenu()
+        }
+        .zIndex(38)
+      }
+
+      if let prompt = dialogAPI.activePrompt {
+        DialogPromptOverlay(prompt: prompt) {
+          dialogAPI.dismissPrompt()
+        }
+        .zIndex(45)
+      }
     }
-    .animation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion), value: dockVisible)
     .background(AppDesign.canvas)
+    .onChange(of: tab) { _ in
+      searchDockHidden = false
+      dialogAPI.dismissOverlays()
+    }
     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
       DispatchQueue.main.async { keyboardVisible = true }
     }
@@ -96,19 +194,50 @@ struct RootView: View {
       guard url.scheme == "openless-ios" else { return }
       if url.host == "settings" { tab = 2 }
       else if url.host == "styles" { tab = 4 }
-      // Voice activation is handled by KeyboardVoiceSceneDelegate so the
-      // system-provided source application survives the SwiftUI URL boundary.
-      // Only the matching, fresh keyboard voice request can authorize auto-start.
     }
-    .sheet(item: Binding(get: { controller.hostActivation }, set: { value in
-      if value == nil { controller.closeHostActivation() }
-    })) { _ in HostVoiceActivationView(controller: controller) }
-    .alert("需要下载系统语音资源", isPresented: $controller.needsDownload) {
-      Button("暂不下载", role: .cancel) {}
-      Button("下载并准备") { Task { await controller.prepareSpeech(allowDownload: true) } }
+    .onChange(of: controller.needsDownload) { needs in
+      guard needs else { return }
+      Task { @MainActor in
+        let accepted = await dialogAPI.confirm(
+          "speech.download",
+          title: "需要下载系统语音资源",
+          message: "下载大小由系统提供，建议连接无线网络。",
+          confirmTitle: "下载并准备",
+          cancelTitle: "暂不下载"
+        )
+        controller.needsDownload = false
+        if accepted {
+          await controller.prepareSpeech(allowDownload: true)
+        }
+      }
+    }
+    .sheet(item: $dialogAPI.activeSheet, onDismiss: {
+      dialogAPI.dismissSheet()
+    }) { sheet in
+      sheet.content
+        .environmentObject(controller.interfacePreferences)
+        .environment(\.locale, controller.interfacePreferences.locale)
+        .preferredColorScheme(controller.interfacePreferences.colorScheme)
+    }
+    .alert(
+      LocalizedStringKey(dialogAPI.activeConfirm?.title ?? ""),
+      isPresented: Binding(
+        get: { dialogAPI.activeConfirm != nil },
+        set: { if !$0 { dialogAPI.resolveConfirm(false) } }
+      )
+    ) {
+      if let confirm = dialogAPI.activeConfirm {
+        Button(LocalizedStringKey(confirm.cancelTitle), role: .cancel) {
+          dialogAPI.resolveConfirm(false)
+        }
+        Button(LocalizedStringKey(confirm.confirmTitle), role: confirm.destructive ? .destructive : nil) {
+          dialogAPI.resolveConfirm(true)
+        }
+      }
     } message: {
-      Text("Apple 将管理中英混合识别所需的系统语音资源。下载大小由系统提供，建议连接无线网络。准备资源不会开始录音。")
+      if let message = dialogAPI.activeConfirm?.message, !message.isEmpty {
+        Text(LocalizedStringKey(message))
+      }
     }
   }
 }
-

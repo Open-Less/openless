@@ -15,9 +15,11 @@ struct NativeSearchField: UIViewRepresentable {
     field.autocapitalizationType = .none
     field.autocorrectionType = .no
     field.returnKeyType = .search
+    field.clearButtonMode = .never
     field.delegate = context.coordinator
     field.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
     field.backgroundColor = .clear
+    field.borderStyle = .none
     field.font = .preferredFont(forTextStyle: .body)
     field.adjustsFontForContentSizeCategory = true
     field.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -33,7 +35,7 @@ struct NativeSearchField: UIViewRepresentable {
     context.coordinator.onIconTap = onIconTap
     if onIconTap != nil, !(field.leftView is UIButton) {
       let icon = UIButton(type: .system)
-      icon.setImage(UIImage(systemName: "magnifyingglass"), for: .normal)
+      icon.setImage(KubaiIconView.uiImage(.search, size: 18, strokeWidth: 1.9), for: .normal)
       icon.tintColor = .label
       icon.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
       icon.accessibilityLabel = bundle.localizedString(forKey: "关闭搜索", value: "关闭搜索", table: nil)
@@ -63,8 +65,7 @@ struct NativeSearchField: UIViewRepresentable {
 
 struct SearchGlass: ViewModifier {
   func body(content: Content) -> some View {
-    if #available(iOS 26.0, *) { content.glassEffect(.regular, in: Capsule()) }
-    else { content.background(.regularMaterial, in: Capsule()) }
+    content.liquidGlass(in: Capsule(), interactive: true)
   }
 }
 
@@ -73,10 +74,24 @@ struct PinnedSearchBar: View {
   let placeholder: String
   let identifier: String
   var body: some View {
-    NativeSearchField(text: $text, placeholder: placeholder, identifier: identifier)
-      .frame(height: 48)
-      .padding(.horizontal, AppDesign.Space.page).padding(.vertical, 8)
-      .background(AppDesign.canvas)
-      .overlay(alignment: .bottom) { Rectangle().fill(AppDesign.outline).frame(height: 0.5) }
+    HStack(spacing: 8) {
+      NativeSearchField(text: $text, placeholder: placeholder, identifier: identifier)
+        .frame(height: 40)
+      if !text.isEmpty {
+        Button { text = "" } label: {
+          KubaiIconView(.xmark, size: 13, strokeWidth: 2.2, color: AppDesign.ink2)
+            .frame(width: 28, height: 28)
+            .background(AppDesign.surface3, in: Circle())
+        }
+        .buttonStyle(PressFeedbackStyle())
+        .accessibilityLabel("清空搜索")
+      }
+    }
+    .padding(.horizontal, 12)
+    .background(AppDesign.surface2, in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous))
+    .padding(.horizontal, AppDesign.Space.page)
+    .padding(.vertical, 8)
+    .background(AppDesign.canvas)
+    .overlay(alignment: .bottom) { Rectangle().fill(AppDesign.outline).frame(height: 0.5) }
   }
 }

@@ -1,98 +1,557 @@
 import Charts
+import OpenLessShared
 import SwiftUI
+import UIKit
 
 struct OverviewMetricsView: View {
+  @ObservedObject var controller: AppController
   @ObservedObject var library: ProductLibrary
+  var onOpenHistory: () -> Void = {}
+  var onOpenInstallation: () -> Void = {}
+
+  @ObservedObject private var dialogAPI = DialogAPI.shared
+  @EnvironmentObject private var interfacePreferences: InterfacePreferences
   @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var period = 7
   @State private var metric = Metric.count
+  @State private var selectedChartIndex: Int?
+  @State private var selectedHeatmapDay: HeatmapDayCell?
+  @State private var copiedEntryID: String?
+  @State private var metricAnchor: CGRect = .zero
+
   private enum Metric: String, CaseIterable {
     case count = "记录", characters = "字数", duration = "时长"
     func value(_ point: ActivityPoint) -> UInt64 {
-      switch self { case .count: point.count; case .characters: point.chars; case .duration: point.durationMs }
+      switch self {
+      case .count: point.count
+      case .characters: point.chars
+      case .duration: point.durationMs
+      }
+    }
+    func displayTitle(includeUnit: Bool = false) -> String {
+      if self == .duration && includeUnit { return "时长（分钟）" }
+      return rawValue
     }
   }
-  private var today: TodayMetrics { TodayMetrics(history: library.history) }
+
+  private var localizer: InterfaceLocalizer { interfacePreferences.localizer }
+  private var visibleHistory: [CoreHistoryEntry] {
+    library.history.filter { !dialogAPI.isOptimisticallyDeleted("hist-\($0.id)") }
+  }
+  private var today: TodayMetrics { TodayMetrics(history: visibleHistory) }
   private var points: [ActivityPoint] { HistoryFormatting.series(library.activity, period: period) }
   private var total: UInt64 { HistoryFormatting.sum(points.map { metric.value($0) }) }
+  private var heatmap: AnnualHeatmapSummary {
+    HistoryFormatting.heatmap(library.activity, weekCount: 18, locale: interfacePreferences.locale)
+  }
+  private var recentEntries: [CoreHistoryEntry] { Array(visibleHistory.prefix(3)) }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Text("概览").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader).accessibilityIdentifier("overviewHeading")
-        Spacer()
-        Button { Task { await library.refresh() } } label: {
-          Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-        }.accessibilityLabel("刷新概览").accessibilityIdentifier("refreshOverview").disabled(library.loading)
-      }
-      if library.error != nil {
-        Label("统计暂时无法载入。", systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.secondary)
-      }
-      metricsCard
-      VStack(alignment: .leading, spacing: 16) {
-        Picker("统计周期", selection: $period) {
-          Text("近 7 天").tag(7); Text("近 30 天").tag(30)
-        }.pickerStyle(.segmented).accessibilityIdentifier("overviewPeriod")
-        HStack(alignment: .firstTextBaseline) {
-          Text(library.hasLoaded ? (metric == .duration ? HistoryFormatting.duration(total) : total.formatted()) : "—")
-            .font(.title2.weight(.semibold)).monospacedDigit().contentTransition(.opacity)
-            .accessibilityIdentifier("overviewPeriodTotal")
-          Spacer()
-          Picker("统计指标", selection: $metric) {
-            ForEach(Metric.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
-          }.pickerStyle(.menu)
-        }
-        Chart(points) { point in
-          BarMark(x: .value("日期", point.date, unit: .day),
-                  y: .value(metric.rawValue, metric == .duration ? Double(point.durationMs) / 60_000 : Double(metric.value(point))))
-            .foregroundStyle(AppDesign.accent).cornerRadius(3)
-            .accessibilityLabel(point.date.formatted(date: .abbreviated, time: .omitted))
-            .accessibilityValue(metric == .duration ? HistoryFormatting.duration(point.durationMs) : metric.value(point).formatted())
-        }.chartXAxis { AxisMarks(values: .stride(by: .day, count: period == 7 ? 2 : 7)) { _ in AxisValueLabel(format: .dateTime.month().day()) } }
-          .chartYAxis { AxisMarks(position: .leading) }
-          .frame(height: 112).accessibilityIdentifier("overviewActivityChart")
-          .overlay {
-            if library.hasLoaded && total == 0 {
-              Text("开始录音后，这里会显示趋势").font(.footnote).foregroundStyle(.secondary)
-            }
-          }
-        Text("最近的使用趋势\(metric == .duration ? "图表单位：分钟。" : "")")
-          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }.productCard()
+  private var dailyAverageText: String {
+    guard library.hasLoaded else { return localizer.text("日均 —") }
+    let divisor = Double(max(1, period))
+    switch metric {
+    case .count:
+      let avg = Double(total) / divisor
+      return String(format: localizer.text("日均 %.1f 段"), avg)
+    case .characters:
+      let avg = Int((Double(total) / divisor).rounded())
+      return String(format: localizer.text("日均 %@ 字"), avg.formatted())
+    case .duration:
+      let mins = (Double(total) / 60_000.0) / divisor
+      return String(format: localizer.text("日均 %.1f 分钟"), mins)
     }
   }
+
+  private func styleName(for entry: CoreHistoryEntry) -> String? {
+    guard let id = entry.stylePackId, !id.isEmpty else { return nil }
+    if let match = library.styles.first(where: { $0.id == id }) { return match.name }
+    if id == "builtin.raw" { return "原文" }
+    return nil
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("概览")
+        .font(.system(size: 20, weight: .semibold))
+        .tracking(-0.3)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("overviewHeading")
+
+      if library.error != nil {
+        Label("统计暂时无法载入。", systemImage: "exclamationmark.circle")
+          .font(.footnote)
+          .foregroundStyle(AppDesign.ink2)
+      }
+
+      metricsCard
+      trendChartCard
+      heatmapCard
+      recentHistoryCard
+    }
+  }
+
+  // MARK: - Today 2x2 Metrics Card
+
   private var metricsCard: some View {
     let tiles: [AnyView] = [
-      AnyView(tile("今日字数", value: today.characters.formatted(), detail: "今天写下的文字", id: "overviewTodayCharacters")),
-      AnyView(tile("今日时长", value: HistoryFormatting.duration(today.durationMs), detail: "\(today.count) 段记录", id: "overviewTodayDuration")),
-      AnyView(tile("平均段落", value: HistoryFormatting.duration(today.averageDurationMs), detail: "今日每段平均时长", id: "overviewAverage")),
-      AnyView(tile("累计记录", value: library.history.count.formatted(), detail: "当前保留的历史", id: "overviewRecords")),
+      AnyView(tile("今日字数", value: today.characters.formatted(), detail: nil, id: "overviewTodayCharacters")),
+      AnyView(tile("今日时长", value: localizer.duration(seconds: Int(today.durationMs / 1000)), detail: localizer.recordCount(today.count), id: "overviewTodayDuration")),
+      AnyView(tile("段均时长", value: localizer.duration(seconds: Int(today.averageDurationMs / 1000)), detail: nil, id: "overviewAverage")),
+      AnyView(tile("累计记录", value: visibleHistory.count.formatted(), detail: nil, id: "overviewRecords")),
     ]
     return Group {
       if typeSize.isAccessibilitySize {
         VStack(spacing: 0) {
           ForEach(0..<4, id: \.self) { index in
-            if index > 0 { Divider() }
+            if index > 0 { Divider().overlay(AppDesign.outline) }
             tiles[index]
           }
         }
       } else {
         VStack(spacing: 0) {
-          HStack(spacing: 0) { tiles[0]; Divider(); tiles[1] }
-          Divider()
-          HStack(spacing: 0) { tiles[2]; Divider(); tiles[3] }
+          HStack(spacing: 0) {
+            tiles[0]
+            Divider().overlay(AppDesign.outline)
+            tiles[1]
+          }
+          Divider().overlay(AppDesign.outline)
+          HStack(spacing: 0) {
+            tiles[2]
+            Divider().overlay(AppDesign.outline)
+            tiles[3]
+          }
         }
       }
-    }.fixedSize(horizontal: false, vertical: true)
-      .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous).strokeBorder(AppDesign.outline, lineWidth: 0.5))
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .groupedInsetCard()
   }
-  private func tile(_ title: String, value: String, detail: String, id: String) -> some View {
-    VStack(alignment: .leading, spacing: 9) {
-      Text(LocalizedStringKey(title)).font(.caption).foregroundStyle(.secondary)
-      Text(library.hasLoaded ? value : "—").font(.title3.weight(.semibold)).monospacedDigit()
-        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id)
-      Text(detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }.frame(maxWidth: .infinity, alignment: .leading).padding(AppDesign.Space.card)
+
+  private func tile(_ title: String, value: String, detail: String?, id: String) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(LocalizedStringKey(title))
+        .font(.caption)
+        .foregroundStyle(AppDesign.ink2)
+      Text(library.hasLoaded ? value : "—")
+        .font(.system(size: 20, weight: .semibold))
+        .monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier(id)
+      if let detail {
+        Text(detail)
+          .font(.caption2)
+          .monospacedDigit()
+          .foregroundStyle(AppDesign.ink2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
+    .padding(AppDesign.Space.card)
+  }
+
+  // MARK: - 7/30 Day Trend Chart Card
+
+  private var trendChartCard: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      OpenLessSegmentedControl(
+        items: [(7, "近 7 天"), (30, "近 30 天")],
+        selection: $period,
+        hapticsEnabled: controller.preferences.haptics
+      )
+      .accessibilityIdentifier("overviewPeriod")
+      .onChange(of: period) { _ in selectedChartIndex = nil }
+
+      HStack(alignment: .top, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(library.hasLoaded ? (metric == .duration ? localizer.duration(seconds: Int(total / 1000)) : total.formatted()) : "—")
+            .font(.system(size: 22, weight: .semibold))
+            .monospacedDigit()
+            .contentTransition(.opacity)
+            .accessibilityIdentifier("overviewPeriodTotal")
+          Text(dailyAverageText)
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(AppDesign.ink2)
+        }
+        Spacer(minLength: 8)
+        Button {
+          openMetricMenu()
+        } label: {
+          HStack(spacing: 4) {
+            Text(LocalizedStringKey(metric.displayTitle(includeUnit: true)))
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(AppDesign.accent)
+            KubaiIconView(.chevD, size: 13, strokeWidth: 2, color: AppDesign.accent)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(AppDesign.accentSoft, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inner, style: .continuous))
+        }
+        .buttonStyle(PressFeedbackStyle())
+        .background(
+          GeometryReader { proxy in
+            Color.clear
+              .onAppear { metricAnchor = proxy.frame(in: .global) }
+              .onChange(of: proxy.frame(in: .global)) { rect in metricAnchor = rect }
+          }
+        )
+        .accessibilityLabel("统计指标")
+        .accessibilityIdentifier("overviewMetricMenu")
+      }
+
+      if library.hasLoaded && total == 0 {
+        EmptyState(
+          illustration: .chart,
+          title: "暂无趋势数据",
+          actionTitle: "添加键盘",
+          actionSecondary: true,
+          action: onOpenInstallation
+        )
+        .padding(.vertical, -16)
+      } else {
+        interactiveChart
+      }
+    }
+    .productCard()
+  }
+
+  private var interactiveChart: some View {
+    Chart(Array(points.enumerated()), id: \.offset) { index, point in
+      let yVal = metric == .duration ? Double(point.durationMs) / 60_000.0 : Double(metric.value(point))
+      BarMark(
+        x: .value("日期", point.date, unit: .day),
+        y: .value(metric.rawValue, yVal)
+      )
+      .foregroundStyle(
+        selectedChartIndex == nil || selectedChartIndex == index
+          ? AppDesign.accent
+          : AppDesign.accent.opacity(0.32)
+      )
+      .cornerRadius(4)
+      .accessibilityLabel(point.date.formatted(date: .abbreviated, time: .omitted))
+      .accessibilityValue(formattedPointValue(point))
+
+      if let selectedChartIndex, selectedChartIndex == index {
+        RuleMark(x: .value("选中", point.date, unit: .day))
+          .foregroundStyle(AppDesign.accent.opacity(0.45))
+          .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+      }
+    }
+    .chartXAxis {
+      AxisMarks(values: .stride(by: .day, count: period == 7 ? 2 : 7)) { _ in
+        AxisValueLabel(format: .dateTime.month().day())
+          .font(.caption2)
+      }
+    }
+    .chartYAxis {
+      AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
+        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+          .foregroundStyle(AppDesign.outline)
+        AxisValueLabel()
+          .font(.caption2)
+      }
+    }
+    .chartOverlay { proxy in
+      GeometryReader { geo in
+        ZStack(alignment: .topLeading) {
+          Rectangle()
+            .fill(.clear)
+            .contentShape(Rectangle())
+            .gesture(
+              DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                  guard !points.isEmpty else { return }
+                  let plotFrame = geo[proxy.plotAreaFrame]
+                  let relativeX = value.location.x - plotFrame.origin.x
+                  guard relativeX >= 0, relativeX <= plotFrame.width else { return }
+                  let fraction = relativeX / max(1, plotFrame.width)
+                  let idx = min(points.count - 1, max(0, Int(fraction * CGFloat(points.count))))
+                  if selectedChartIndex != idx {
+                    selectedChartIndex = idx
+                    InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
+                  }
+                }
+                .onEnded { _ in
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                    withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
+                      selectedChartIndex = nil
+                    }
+                  }
+                }
+            )
+
+          if let idx = selectedChartIndex, points.indices.contains(idx) {
+            let point = points[idx]
+            let plotFrame = geo[proxy.plotAreaFrame]
+            let step = plotFrame.width / CGFloat(max(1, points.count))
+            let rawX = plotFrame.origin.x + step * (CGFloat(idx) + 0.5)
+            let clampedX = min(max(rawX, 58), geo.size.width - 58)
+            VStack(spacing: 2) {
+              Text(point.date.formatted(.dateTime.month().day()))
+                .font(.caption2)
+                .foregroundStyle(AppDesign.ink2)
+              Text(formattedPointValue(point))
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous))
+            .position(x: clampedX, y: 18)
+            .transition(.opacity)
+          }
+        }
+      }
+    }
+    .frame(height: 132)
+    .accessibilityIdentifier("overviewActivityChart")
+  }
+
+  private func formattedPointValue(_ point: ActivityPoint) -> String {
+    switch metric {
+    case .count: return String(format: localizer.text("%lld 段"), Int64(point.count))
+    case .characters: return String(format: localizer.text("%@ 字"), point.chars.formatted())
+    case .duration: return String(format: localizer.text("%.1f 分钟"), Double(point.durationMs) / 60_000.0)
+    }
+  }
+
+  private func openMetricMenu() {
+    InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
+    dialogAPI.menu(
+      "overview.metric",
+      anchor: metricAnchor,
+      origin: .topTrailing,
+      width: 168,
+      items: Metric.allCases.map { candidate in
+        DialogAPI.MenuItem(
+          title: candidate.rawValue,
+          selected: metric == candidate
+        ) {
+          withAnimation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion)) {
+            metric = candidate
+            selectedChartIndex = nil
+          }
+        }
+      }
+    )
+  }
+
+  // MARK: - Annual Activity Heatmap Card
+
+  private var heatmapCard: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("年度活动")
+          .font(.callout.weight(.semibold))
+        Spacer()
+        Text(String(format: localizer.text("%@ · %@ 次"), String(heatmap.year), heatmap.totalCount.formatted()))
+          .font(.caption)
+          .monospacedDigit()
+          .foregroundStyle(AppDesign.ink2)
+      }
+
+      HStack(spacing: 12) {
+        heatmapKPI(value: "\(heatmap.activeDays)", label: "活跃天数")
+        heatmapKPI(value: "\(heatmap.peakDayCount)", label: "单日最高")
+        heatmapKPI(value: String(format: "%.1f", heatmap.dailyAverage), label: "日均次数")
+      }
+
+      if library.hasLoaded && heatmap.totalCount == 0 {
+        EmptyState(
+          illustration: .chart,
+          title: "暂无年度活动记录",
+          actionTitle: "添加键盘",
+          actionSecondary: true,
+          action: onOpenInstallation
+        )
+        .padding(.vertical, -20)
+      } else {
+        VStack(alignment: .leading, spacing: 6) {
+          if let selected = selectedHeatmapDay {
+            HStack(spacing: 6) {
+              Text(selected.date.formatted(.dateTime.month().day()))
+                .font(.caption2)
+                .foregroundStyle(AppDesign.ink2)
+              Text(String(format: localizer.text("%lld 次"), Int64(selected.count)))
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(AppDesign.accent)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .liquidGlass(in: Capsule())
+            .transition(.opacity)
+          }
+
+          GeometryReader { geo in
+            let colCount = max(1, heatmap.weeks.count)
+            let gap: CGFloat = 3
+            let cellSize = max(8, floor((geo.size.width - CGFloat(colCount - 1) * gap) / CGFloat(colCount)))
+
+            VStack(alignment: .leading, spacing: 4) {
+              HStack(spacing: gap) {
+                ForEach(heatmap.weeks) { week in
+                  Text(week.monthLabel ?? "")
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppDesign.ink2)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(width: cellSize, alignment: .leading)
+                }
+              }
+              HStack(spacing: gap) {
+                ForEach(heatmap.weeks) { week in
+                  VStack(spacing: gap) {
+                    ForEach(week.days) { day in
+                      Button {
+                        InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
+                        withAnimation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion)) {
+                          selectedHeatmapDay = selectedHeatmapDay?.id == day.id ? nil : day
+                        }
+                      } label: {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                          .fill(heatmapColor(level: day.level))
+                          .frame(width: cellSize, height: cellSize)
+                          .overlay(
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                              .strokeBorder(selectedHeatmapDay?.id == day.id ? AppDesign.accent : Color.clear, lineWidth: 1.5)
+                          )
+                      }
+                      .buttonStyle(.plain)
+                      .accessibilityLabel(
+                        "\(day.date.formatted(.dateTime.month().day())) " +
+                        String(format: localizer.text("%lld 次"), Int64(day.count))
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+          .frame(height: 118)
+
+          HStack(spacing: 4) {
+            Spacer()
+            Text("少").font(.caption2).foregroundStyle(AppDesign.ink2)
+            ForEach(0..<5, id: \.self) { lv in
+              RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .fill(heatmapColor(level: lv))
+                .frame(width: 10, height: 10)
+            }
+            Text("多").font(.caption2).foregroundStyle(AppDesign.ink2)
+          }
+        }
+      }
+    }
+    .productCard()
+    .accessibilityIdentifier("overviewActivityHeatmap")
+  }
+
+  private func heatmapKPI(value: String, label: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(value)
+        .font(.headline)
+        .monospacedDigit()
+      Text(LocalizedStringKey(label))
+        .font(.caption2)
+        .foregroundStyle(AppDesign.ink2)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func heatmapColor(level: Int) -> Color {
+    switch level {
+    case 0: Color.secondary.opacity(0.14)
+    case 1: AppDesign.accent.opacity(0.28)
+    case 2: AppDesign.accent.opacity(0.50)
+    case 3: AppDesign.accent.opacity(0.76)
+    default: AppDesign.accent
+    }
+  }
+
+  // MARK: - Recent History Card
+
+  private var recentHistoryCard: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("最近记录")
+          .font(.callout.weight(.semibold))
+        Spacer()
+        Button("全部", action: onOpenHistory)
+          .font(.footnote.weight(.medium))
+          .foregroundStyle(AppDesign.accent)
+          .accessibilityIdentifier("overviewViewAllHistory")
+      }
+
+      if recentEntries.isEmpty {
+        Text("暂无最近记录")
+          .font(.footnote)
+          .foregroundStyle(AppDesign.ink2)
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 16)
+      } else {
+        VStack(spacing: 0) {
+          ForEach(Array(recentEntries.enumerated()), id: \.element.id) { index, entry in
+            if index > 0 {
+              Divider().overlay(AppDesign.outline).padding(.vertical, 10)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(spacing: 8) {
+                Text(entry.date?.formatted(date: .abbreviated, time: .shortened) ?? "时间未知")
+                  .font(.caption)
+                  .monospacedDigit()
+                  .foregroundStyle(AppDesign.ink2)
+                if let style = styleName(for: entry) {
+                  Text(verbatim: style)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(AppDesign.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(AppDesign.accentSoft, in: Capsule())
+                }
+                Spacer(minLength: 4)
+                Button {
+                  UIPasteboard.general.string = entry.displayText
+                  InterfaceFeedback.success(enabled: controller.preferences.haptics)
+                  copiedEntryID = entry.id
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    if copiedEntryID == entry.id { copiedEntryID = nil }
+                  }
+                } label: {
+                  KubaiIconView(
+                    copiedEntryID == entry.id ? .check : .copy,
+                    size: 16,
+                    strokeWidth: 1.9,
+                    color: copiedEntryID == entry.id ? AppDesign.success : AppDesign.accent,
+                    secondaryColor: copiedEntryID == entry.id ? AppDesign.success : AppDesign.teal
+                  )
+                  .frame(width: 32, height: 32)
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(PressFeedbackStyle())
+                .accessibilityLabel("复制记录")
+              }
+              Button {
+                dialogAPI.sheet("history.detail") {
+                  HistoryDetailView(summary: entry, library: library, controller: controller)
+                }
+              } label: {
+                Text(entry.displayText.isEmpty ? "暂无文字" : entry.displayText)
+                  .font(.subheadline)
+                  .foregroundStyle(.primary)
+                  .lineLimit(2)
+                  .multilineTextAlignment(.leading)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+      }
+    }
+    .productCard()
+    .accessibilityIdentifier("overviewRecentHistory")
   }
 }

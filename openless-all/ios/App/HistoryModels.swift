@@ -52,6 +52,30 @@ struct ActivityPoint: Identifiable {
   let durationMs: UInt64
   var id: Date { date }
 }
+
+struct HeatmapDayCell: Identifiable, Equatable {
+  let id: String
+  let date: Date
+  let month: Int
+  let count: UInt64
+  let level: Int
+}
+
+struct HeatmapWeekColumn: Identifiable, Equatable {
+  let id: Int
+  let monthLabel: String?
+  let days: [HeatmapDayCell]
+}
+
+struct AnnualHeatmapSummary: Equatable {
+  let year: Int
+  let totalCount: UInt64
+  let activeDays: Int
+  let peakDayCount: UInt64
+  let dailyAverage: Double
+  let weeks: [HeatmapWeekColumn]
+}
+
 struct TodayMetrics {
   let characters: UInt64
   let durationMs: UInt64
@@ -66,9 +90,9 @@ struct TodayMetrics {
     durationMs = HistoryFormatting.sum(today.map { $0.durationMs ?? 0 })
   }
 }
+
 enum HistoryFormatting {
   static func newestFirst(_ entries: [CoreHistoryEntry]) -> [CoreHistoryEntry] {
-    // Parse once per row. Equal or absent dates keep their original relative order.
     let dated: [(index: Int, entry: CoreHistoryEntry, date: Date)] = entries.enumerated().map {
       (index: $0.offset, entry: $0.element, date: $0.element.date ?? Date.distantPast)
     }
@@ -101,5 +125,88 @@ enum HistoryFormatting {
       let day = byDate[formatter.string(from: date)]
       return ActivityPoint(date: date, count: day?.count ?? 0, chars: day?.chars ?? 0, durationMs: day?.durationMs ?? 0)
     }
+  }
+
+  static func heatmap(
+    _ days: [CoreActivityDay],
+    weekCount: Int = 18,
+    now: Date = .now,
+    calendar: Calendar = .current,
+    locale: Locale = .current
+  ) -> AnnualHeatmapSummary {
+    let totalDays = max(1, weekCount) * 7
+    let byDate = Dictionary(days.map { ($0.date, $0) }, uniquingKeysWith: { _, last in last })
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = calendar.timeZone
+    formatter.dateFormat = "yyyy-MM-dd"
+
+    let monthFormatter = DateFormatter()
+    monthFormatter.locale = locale
+    monthFormatter.calendar = calendar
+    monthFormatter.timeZone = calendar.timeZone
+    monthFormatter.setLocalizedDateFormatFromTemplate("MMM")
+
+    let today = calendar.startOfDay(for: now)
+    let year = calendar.component(.year, from: today)
+    let yearPrefix = "\(year)-"
+    let yearDays = days.filter { $0.date.hasPrefix(yearPrefix) }
+    let yearTotal = sum(yearDays.map(\.count))
+    let activeDays = yearDays.filter { $0.count > 0 }.count
+    let peak = yearDays.map(\.count).max() ?? 0
+    let dayOfYear = max(1, calendar.ordinality(of: .day, in: .year, for: today) ?? 1)
+    let avg = Double(yearTotal) / Double(dayOfYear)
+
+    guard let start = calendar.date(byAdding: .day, value: -(totalDays - 1), to: today) else {
+      return AnnualHeatmapSummary(year: year, totalCount: yearTotal, activeDays: activeDays, peakDayCount: peak, dailyAverage: avg, weeks: [])
+    }
+
+    var counts: [UInt64] = []
+    var rawCells: [(String, Date, Int, UInt64)] = []
+    counts.reserveCapacity(totalDays)
+    rawCells.reserveCapacity(totalDays)
+    for offset in 0..<totalDays {
+      guard let d = calendar.date(byAdding: .day, value: offset, to: start) else { continue }
+      let key = formatter.string(from: d)
+      let c = byDate[key]?.count ?? 0
+      counts.append(c)
+      rawCells.append((key, d, calendar.component(.month, from: d), c))
+    }
+    let maxInWindow = max(UInt64(1), counts.max() ?? 1)
+
+    func intensityLevel(for count: UInt64) -> Int {
+      guard count > 0 else { return 0 }
+      let ratio = Double(count) / Double(maxInWindow)
+      if ratio >= 0.75 { return 4 }
+      if ratio >= 0.50 { return 3 }
+      if ratio >= 0.25 { return 2 }
+      return 1
+    }
+
+    var weeks: [HeatmapWeekColumn] = []
+    var lastLabeledMonth = 0
+    for w in 0..<weekCount {
+      let base = w * 7
+      guard base < rawCells.count else { break }
+      let slice = rawCells[base..<min(base + 7, rawCells.count)]
+      let month = slice.first?.2 ?? 0
+      let showMonth = month != lastLabeledMonth && (w == 0 || w >= 2)
+      if showMonth { lastLabeledMonth = month }
+      let cells = slice.map { item in
+        HeatmapDayCell(id: item.0, date: item.1, month: item.2, count: item.3, level: intensityLevel(for: item.3))
+      }
+      let monthText: String? = showMonth ? slice.first.map { monthFormatter.string(from: $0.1) } : nil
+      weeks.append(HeatmapWeekColumn(id: w, monthLabel: monthText, days: cells))
+    }
+
+    return AnnualHeatmapSummary(
+      year: year,
+      totalCount: yearTotal,
+      activeDays: activeDays,
+      peakDayCount: peak,
+      dailyAverage: avg,
+      weeks: weeks
+    )
   }
 }

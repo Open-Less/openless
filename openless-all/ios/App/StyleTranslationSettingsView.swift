@@ -1,67 +1,162 @@
 import SwiftUI
 
-/// Ordered targets are persisted and validated by Core, never in UI preferences.
+/// Ordered translation targets are persisted and validated by Core (S17 / S18).
 struct StyleTranslationSettingsView: View {
   @ObservedObject var library: StyleLibrary
+  @Binding var editing: Bool
+  var hapticsEnabled: Bool = true
   var onConfigureModels: (() -> Void)? = nil
+
+  @ObservedObject private var dialogAPI = DialogAPI.shared
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   var body: some View {
-    List {
-      StyleOperationSection(library: library)
-      if let configuration = library.translation {
-        Section {
-          if configuration.orderedTargets.isEmpty {
-            Text("还没有翻译目标，点击右上角添加。").foregroundStyle(.secondary)
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        StyleOperationSection(library: library)
+
+        if let configuration = library.translation {
+          let targets = configuration.orderedTargets.filter { !dialogAPI.isOptimisticallyDeleted("tr-\($0)") }
+
+          SettingsCard(title: "目标语言") {
+            if targets.isEmpty {
+              EmptyState(
+                illustration: .history,
+                title: "尚未添加目标语言",
+                actionTitle: "添加",
+                actionSecondary: true
+              ) {
+                dialogAPI.sheet("translation.picker") {
+                  TranslationTargetPickerView(library: library)
+                }
+              }
+            } else {
+              ForEach(Array(targets.enumerated()), id: \.element) { idx, target in
+                if idx > 0 { Divider().padding(.leading, 16) }
+                HStack(spacing: 12) {
+                  Text(verbatim: target)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+
+                  if editing {
+                    HStack(spacing: 10) {
+                      if idx > 0 {
+                        Button {
+                          move(target, by: -1, in: configuration.orderedTargets)
+                        } label: {
+                          KubaiIconView(.chevU, size: 15, strokeWidth: 2, color: AppDesign.ink2)
+                            .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                      }
+                      if idx + 1 < targets.count {
+                        Button {
+                          move(target, by: 1, in: configuration.orderedTargets)
+                        } label: {
+                          KubaiIconView(.chevD, size: 15, strokeWidth: 2, color: AppDesign.ink2)
+                            .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                      }
+                      Button("移除", role: .destructive) {
+                        confirmRemove(target)
+                      }
+                      .font(.footnote.weight(.medium))
+                      .foregroundStyle(AppDesign.danger)
+                      .disabled(library.blocked)
+                    }
+                  } else {
+                    KubaiIconView(.drag, size: 16, strokeWidth: 1.85, color: AppDesign.ink3)
+                  }
+                }
+                .padding(.horizontal, 16)
+                .transition(.peelDeparture(reduceMotion: reduceMotion))
+                .accessibilityIdentifier("translationTarget-\(target)")
+              }
+            }
           }
-          ForEach(configuration.orderedTargets, id: \.self) { target in
-            // Targets are only a list; there is no global default to pick.
-            Text(verbatim: target).foregroundStyle(.primary)
-              .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-              .accessibilityIdentifier("translationTarget-\(target)")
-          }
-          .onDelete { indices in
-            guard !library.blocked, let index = indices.first, configuration.orderedTargets.indices.contains(index) else { return }
-            let target = configuration.orderedTargets[index]
-            Task { await library.changeTranslationTargets(action: "deleteTranslationTarget", target: target) }
-          }
-          .onMove { from, to in
-            guard !library.blocked else { return }
-            var ordered = configuration.orderedTargets
-            ordered.move(fromOffsets: from, toOffset: to)
-            Task { await library.changeTranslationTargets(action: "reorderTranslationTargets", targets: ordered) }
-          }
-          .deleteDisabled(library.blocked).moveDisabled(library.blocked)
-        } header: { Text("目标语言") } footer: {
-          Text("这里只管理已添加的目标语言；编辑可排序或删除。")
-        }
-        Section("翻译模型") {
-          Label(library.capabilities?.llm.canAttemptTranslation == true ? "已设置" : "尚未设置",
-            systemImage: library.capabilities?.llm.canAttemptTranslation == true ? "checkmark.circle" : "slider.horizontal.3")
-            .foregroundStyle(.secondary).font(.subheadline)
+
+          SettingsCard(title: "翻译模型") {
+            HStack(spacing: 10) {
+              KubaiIconView(
+                library.capabilities?.llm.canAttemptTranslation == true ? .checkCircle : .sliders,
+                size: 16,
+                strokeWidth: 1.85,
+                color: library.capabilities?.llm.canAttemptTranslation == true ? AppDesign.success : AppDesign.ink2
+              )
+              Text(library.capabilities?.llm.canAttemptTranslation == true ? "已设置" : "尚未设置")
+                .font(.subheadline)
+                .foregroundStyle(AppDesign.ink2)
+              Spacer()
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 46)
             .accessibilityIdentifier("translationAvailability")
-          if let onConfigureModels {
-            Button("配置翻译模型", action: onConfigureModels)
-              .disabled(library.blocked).accessibilityIdentifier("translationModelSettings")
+
+            if let onConfigureModels {
+              Divider().padding(.leading, 16)
+              Button(action: onConfigureModels) {
+                Text("配置翻译模型")
+                  .foregroundStyle(AppDesign.accent)
+                  .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                  .padding(.horizontal, 16)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .disabled(library.blocked)
+              .accessibilityIdentifier("translationModelSettings")
+            }
           }
-          Text("翻译只作用于你在键盘上选了语言的那一次录音。")
-            .font(.footnote).foregroundStyle(.secondary)
+        } else {
+          ProgressView("正在载入…")
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 48)
         }
-        Section {
-          Label("在键盘上长按“点击说话”（或翻译按钮）并向上滑动选择语言，松手后只翻译这一次录音；点按或不滑动的长按都是普通听写。", systemImage: "character.bubble")
-            .font(.subheadline).foregroundStyle(.secondary)
-        } header: { Text("在键盘中翻译") }
-      } else {
-        Text("正在载入…").foregroundStyle(.secondary)
-        Button("重新载入") { Task { await library.load() } }.disabled(library.blocked)
       }
-    }.scrollContentBackground(.hidden).background(AppDesign.canvas)
+      .padding(.horizontal, AppDesign.Space.page)
+      .padding(.top, 8)
+      .padding(.bottom, 32)
+    }
+  }
+
+  private func move(_ target: String, by delta: Int, in current: [String]) {
+    guard !library.blocked,
+      let index = current.firstIndex(of: target),
+      current.indices.contains(index + delta) else { return }
+    InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+    var updated = current
+    updated.swapAt(index, index + delta)
+    Task { await library.changeTranslationTargets(action: "reorderTranslationTargets", targets: updated) }
+  }
+
+  private func confirmRemove(_ target: String) {
+    Task { @MainActor in
+      let confirmed = await dialogAPI.confirm(
+        "translation.remove",
+        title: "移除目标语言？",
+        message: "移除后可在撤销条短暂恢复。",
+        confirmTitle: "移除",
+        destructive: true
+      )
+      guard confirmed else { return }
+      withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+        dialogAPI.scheduleUndoableDeletion(
+          ids: ["tr-\(target)"],
+          message: "已移除目标语言"
+        ) {
+          await library.changeTranslationTargets(action: "deleteTranslationTarget", target: target)
+        }
+      }
+    }
   }
 }
 
-/// Uses the shell's search binding and dismisses only after Core confirms addition.
+/// Language picker sheet presented via `DialogAPI.sheet("translation.picker")` (S18).
 struct TranslationTargetPickerView: View {
   @ObservedObject var library: StyleLibrary
   @Environment(\.dismiss) private var dismiss
-  @Binding var search: String
+  @State private var search = ""
+
   private var availableLanguages: [StyleTranslationConfiguration.Language] {
     guard let configuration = library.translation else { return [] }
     return configuration.catalog.filter { language in
@@ -70,23 +165,65 @@ struct TranslationTargetPickerView: View {
           || language.code.localizedCaseInsensitiveContains(search))
     }
   }
+
   var body: some View {
-    NavigationStack {
-      List {
-        StyleOperationSection(library: library)
-        if library.translation != nil {
-          if availableLanguages.isEmpty { Text("没有匹配的语言").foregroundStyle(.secondary) }
-          ForEach(availableLanguages) { language in
-            Button {
-              Task {
-                await library.changeTranslationTargets(action: "addTranslationTarget", target: language.nativeName)
-                if library.translation?.orderedTargets.contains(language.nativeName) == true { dismiss() }
+    VStack(spacing: 0) {
+      HStack {
+        LiquidGlassCircleButton(
+          icon: .xmark,
+          size: 36,
+          iconSize: 15,
+          strokeWidth: 2.2,
+          label: "取消"
+        ) {
+          dismiss()
+        }
+        Spacer()
+        Text("添加目标语言").font(.system(size: 17, weight: .semibold))
+        Spacer()
+        Color.clear.frame(width: 44, height: 44)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+
+      PinnedSearchBar(text: $search, placeholder: "搜索语言", identifier: "translationTargetSearch")
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          StyleOperationSection(library: library)
+          if library.translation != nil {
+            if availableLanguages.isEmpty {
+              EmptyState(illustration: .search, title: "没有匹配的语言")
+            } else {
+              VStack(spacing: 0) {
+                ForEach(Array(availableLanguages.enumerated()), id: \.element.id) { index, language in
+                  if index > 0 { Divider().padding(.leading, 16) }
+                  Button {
+                    Task {
+                      await library.changeTranslationTargets(action: "addTranslationTarget", target: language.nativeName)
+                      if library.translation?.orderedTargets.contains(language.nativeName) == true { dismiss() }
+                    }
+                  } label: {
+                    Text(verbatim: language.nativeName)
+                      .foregroundStyle(.primary)
+                      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                      .padding(.horizontal, 16)
+                      .contentShape(Rectangle())
+                  }
+                  .buttonStyle(.plain)
+                  .disabled(library.blocked)
+                }
               }
-            } label: { Text(verbatim: language.nativeName) }.disabled(library.blocked)
+              .groupedInsetCard()
+            }
           }
         }
-      }.searchable(text: $search, prompt: "搜索语言").navigationTitle("添加目标语言")
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 28)
+      }
     }
+    .background(AppDesign.canvas)
+    .presentationDragIndicator(.visible)
   }
 }
