@@ -2,7 +2,31 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：e47ad536（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：1ebb79c7（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-1ebb79c7-macOS-arm64.dmg`，30,831,414 字节（约 29.4 MiB）。
+- 构建提交 `1ebb79c78d7c7b3ee8c57712df3cce6ab2c7b68c`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46365725600)
+- 镜像与身份实测：`hdiutil verify` 通过（`VALID`）；包内为 **`OpenLess.app`**（`CFBundleName=OpenLess`、`CFBundleDisplayName=OpenLess`、`CFBundleIdentifier=com.openless.app`、`CFBundleShortVersionString=2.0.3-Beta.4`、`CFBundleVersion=2.0.3-Beta.4`，整包体积 **`72M`**，可执行文件 `Contents/MacOS/openless` **`71M`**，`Mach-O 64-bit executable arm64`）。
+- SHA256 `f7a2bc5357003209af23b6808fb50cc89b696553c2520ae0a2ddfd3812696f2b`，下载源与交付文件逐字节一致，专用临时下载与挂载目录已清理。本机未安装或启动应用。
+
+相对上一份 `e47ad536` 开发包：
+
+- **深度重构 macOS `Fn` 并行连续录音与热键仲裁链路**：
+  - `src-tauri/src/ask_window/hotkey.rs` 在 `ask_anything_available() == false` 时直接返回 `Disposition::Stock`，不再劫持 `Fn`；在已处于普通口述录音态时跳过 `FN_GRACE` 窗口。
+  - `ask_window/chat.rs`、`coordinator.rs` 与 `coordinator/dictation_core.rs` 新增 `dispatch_ask_arbitrated_press` / `dispatch_arbitrated_press`，统一复用带 `wait_for_dictation_submission` 的提交感知分发路径，消除 `Toggle`/`Auto` 停止后阻塞等待完整 ASR+LLM+插入并吞掉后续 `Fn` 连按的问题。
+  - `openless-core/src/api.rs` 将 `hotkey_dispatch_gate` 收窄到预约与防抖临界区并在 `start_reserved_dictation` 前释放，新增 `CaptureStoppingGuard` 消除极短 `Hold` 松手重按竞态。
+- **大幅缩短按下 `Fn` 后麦克风启动延迟与预采集丢字窗口**：
+  - `src-tauri/src/audio_mute.rs` 移除 macOS 上录音启停时同步调用 2+1 次 `osascript`（约 500–800ms 启动 + 250–400ms 停止阻塞），改用 `coreaudio-sys` 原生 `AudioObjectGetPropertyData` / `AudioObjectSetPropertyData`（亚毫秒级）并配进程级引用计数 `MuteController` 防止并行录音误解静音。
+  - `openless-core/src/dictation_engine.rs` 新增 `with_async_startup_spawner`（`core_adapters.rs` 与既有 `with_local_startup_spawner` 串联），使云端与本地流式 ASR 的 `prepare() + attach()` 均移至后台异步执行，立即进入 `DictationPhase::Recording`；加固 `BufferedTranscriptionSession::attach()` 的 `Notify::enable()` 顺序避免唤醒丢失。
+  - `openless-core/src/api.rs` 与 `core_adapters.rs` 将冷预采集 `arm_pending_audio_capture` 移至 `spawn_blocking`，并将预采集环形缓冲上限从 `16KB`（0.5s）提升至 `64KB–128KB`（2–4s）；`cloud_providers.rs` 的 `read_asr_channel_credentials` 改为并发读取 16 个凭证槽位。
+- **两阶段并发管线（Stage A ASR 并发 + Stage B FIFO 润色/插入）与跨段 `prior_turns` 上下文注入**：
+  - `ports.rs`、`provider_registry.rs`、`dictation_engine.rs` 与 `api.rs` 用严格 FIFO `OrderedDeliveryQueue` 替代原先串行阻塞整条处理链的 `dictation_processing_gate`：停止录音后各段 ASR 并发完成（Stage A），进入润色与上屏前按提交序号严格排号（Stage B）。
+  - 在 Stage B 获取队首许可后，经 `BeforePolishHook` 从 `self.history` 实时刷新最新已完成前序段的 `prior_turns`（仅在内容变化时调用 `update_context`），在不破坏 Prompt Cache 静态系统前缀的前提下让第 N+1 段获得第 N 段的 `(raw_text, polished_text)` 上下文，并在队首延迟准备 `text_insertions` 避免过早抢占焦点/剪贴板。
+- **验证情况**：
+  - 本地非编译检查通过：`git diff --check`、`git apply --directory=openless-all/app --check openless-all/ios/CoreHost/Patches/ios-input-contracts.patch`、`node openless-all/app/scripts/local-asr-lifecycle-contract.test.mjs`。
+  - 云端 macOS CI（[Run 46365718614](https://github.com/Open-Less/openless/actions/runs/46365718614)）全部通过：`Changed areas`、`macOS checks`（含全部 Rust 后端单测、3 项新增并行录音/乱序 ASR+FIFO+`prior_turns` 回归测试、2 项 `audio_mute` 原生静音引用计数测试、前端契约与集成回归）、`macOS Rust 1.99 MSRV`、`Native capsule (macos-latest)`、`UI motion (Chromium + WebKit)`。尚未运行全平台跨端 CI；实机 `Fn` 手感、连续快按与跨段上下文需安装此开发包确认。
+
+## 上一份开发包：e47ad536（2026-11-30，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-e47ad536-macOS-arm64.dmg`，31,064,339 字节（约 30M，较 `29b323cb` 的 38,822,122 字节缩减 7.76 MB / -20.0%）。
 - 构建提交 `e47ad536906bcd1ed18c127533f628f1594fed67`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46355090842)
