@@ -1121,14 +1121,15 @@ async fn all_eleven_kinds_restore_stable_ids_credentials_icons_presets_and_forei
         .map(|doc| doc.kind)
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(kinds.len(), 11);
-    let credentials = fixture.credentials.value.lock().unwrap();
-    assert_eq!(credentials.channels.len(), 1);
-    assert_eq!(credentials.channels[0].id, "stable-llm");
-    assert_eq!(
-        credentials.credentials[0].accounts["ark.api_key"],
-        "fixture-private-key"
-    );
-    drop(credentials);
+    {
+        let credentials = fixture.credentials.value.lock().unwrap();
+        assert_eq!(credentials.channels.len(), 1);
+        assert_eq!(credentials.channels[0].id, "stable-llm");
+        assert_eq!(
+            credentials.credentials[0].accounts["ark.api_key"],
+            "fixture-private-key"
+        );
+    }
     assert_ne!(
         fixture.repo.preferences.get().microphone_device_name,
         "foreign microphone"
