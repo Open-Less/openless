@@ -322,6 +322,7 @@ pub(crate) fn backend_dependencies(
             transcription,
             Arc::clone(&polisher),
         )
+        .with_local_startup_spawner(Arc::clone(&task_spawner))
         .with_async_startup_spawner(Arc::clone(&task_spawner)),
     );
     let dictation = Arc::new(openless_core::DictationEngineRouter::new(traditional));

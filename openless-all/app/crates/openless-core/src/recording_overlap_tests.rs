@@ -1165,7 +1165,7 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
     let mut prefs = backend.get_preferences();
     prefs.polish_context_window_minutes = 5;
     prefs.polish_skip_max_chars = 0;
-    backend.save_preferences(prefs).await.unwrap();
+    backend.set_preferences(prefs).unwrap();
 
     // Start & submit segment 1 (its ASR stays blocked).
     let id1 = backend.start_dictation().await.unwrap();
@@ -1329,11 +1329,11 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
     let mut prefs = backend.get_preferences();
     prefs.hotkey.mode = crate::shared_types::HotkeyMode::Toggle;
     prefs.hotkey.trigger = crate::shared_types::HotkeyTrigger::Fn;
-    prefs.dictation_hotkey = crate::ShortcutBinding {
+    prefs.dictation_hotkey = crate::shared_types::ShortcutBinding {
         modifiers: Vec::new(),
         primary: "Fn".into(),
     };
-    backend.save_preferences(prefs).await.unwrap();
+    backend.set_preferences(prefs).unwrap();
 
     let t0 = std::time::Instant::now();
     // Tap 1: start segment 1.
