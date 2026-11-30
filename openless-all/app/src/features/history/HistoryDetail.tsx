@@ -85,7 +85,6 @@ export function HistoryDetail({
     actionError,
     retranscribing,
     retranscriptionResult,
-    clearRetranscription,
     copiedView,
     onCopy,
     onExportAudio,

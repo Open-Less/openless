@@ -83,7 +83,7 @@ export function useSettingsNavigation({
   );
   const generalPages = visibleGeneralPages(platformCaps?.platform, os, isTauriHost());
   const advancedPages = visibleAdvancedPages(platformCaps?.platform, os, referencesSupported);
-  const serviceViews = availableServiceViews(platformCaps?.supportsLocalModels === true, os);
+  const serviceViews = availableServiceViews(platformCaps?.supportsLocalAsr === true, os);
   const serviceViewMeta: Record<ServiceViewId, { icon: string; titleKey: string }> = {
     llm: { icon: 'sparkle', titleKey: 'settings.providers.llmTitle' },
     asr: { icon: 'mic', titleKey: 'settings.providers.asrTitle' },
