@@ -89,9 +89,30 @@ for (const name of ['ci', 'core-browser-validation', 'release-tauri', 'dictation
   const workflow = load(read(join(root, '.github/workflows', `${name}.yml`)));
   for (const [id, job] of Object.entries(workflow.jobs)) {
     if (name === 'ci' && id === 'android-check') continue;
-    const definition = JSON.stringify(job).replaceAll('\\\\', '/');
-    for (const forbidden of [retired, androidShell]) {
-      assert.ok(!definition.includes(forbidden), `${name}/${id} references ${forbidden}`);
+    const steps = job.steps ?? [];
+    for (const step of steps) {
+      const definition = JSON.stringify(step).replaceAll('\\\\', '/');
+      assert.ok(
+        !definition.includes(retired),
+        `${name}/${id}/${step.name ?? step.uses} references ${retired}`,
+      );
+      if (
+        name === 'release-tauri' &&
+        id === 'build' &&
+        (step.name === 'Resolve Windows source layout' || step.name === 'Cache legacy repair Cargo')
+      ) {
+        if (step.name === 'Resolve Windows source layout') {
+          assert.match(step.run, /INPUT_RELEASE_TAG/);
+        } else {
+          assert.match(step.if ?? '', /inputs\.release_tag != ''/);
+          assert.equal(step.with?.['save-if'], false);
+        }
+        continue;
+      }
+      assert.ok(
+        !definition.includes(androidShell),
+        `${name}/${id}/${step.name ?? step.uses} references ${androidShell}`,
+      );
     }
   }
 }

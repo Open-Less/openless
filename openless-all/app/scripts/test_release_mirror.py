@@ -136,6 +136,28 @@ class MirrorTests(unittest.TestCase):
                 mirror.copy_files(self.directory, 'oss:fixture', 'public', 60)
         run.assert_not_called()
 
+    def test_windows_portable_zip_is_mirrored_without_entering_updater_manifests(self):
+        portable = f'OpenLess_{self.version}_x64_portable.zip'
+        self.assertTrue(mirror.is_mirrored_asset(portable))
+        self.assertTrue(mirror.is_mirrored_asset('OpenLess_2.0.3_x64_portable.zip'))
+        self.assertFalse(mirror.is_mirrored_asset('OpenLess_debug.zip'))
+        self.assertFalse(mirror.is_mirrored_asset('source.zip'))
+        with self.assertRaises(ValueError):
+            mirror.is_mirrored_asset('../OpenLess_2.0.3_x64_portable.zip')
+        (self.directory / portable).write_bytes(b'portable zip fixture')
+        self.save_index()
+        verified = []
+        self.generate(lambda payload, signature: verified.append(payload.name))
+        self.assertEqual(len(verified), 7)
+        self.assertNotIn(portable, verified)
+        win_doc = json.loads((self.output / 'latest-windows-x86_64-beta.json').read_text())
+        self.assertTrue(win_doc['url'].endswith(f'OpenLess_{self.version.replace("+", "%2B")}_x64-setup.exe'))
+        with mock.patch.object(mirror.subprocess, 'run') as run:
+            mirror.publish_verified_release(self.directory, self.output, 'oss:fixture', self.tag, 'beta')
+        destinations = [call.args[0][3] for call in run.call_args_list]
+        self.assertIn(f'oss:fixture/releases/{self.tag}/{portable}', destinations)
+        self.assertTrue(all(portable not in dest for dest in destinations if '/updates/' in dest))
+
     def test_beta_recovery_does_not_select_stable_or_drafts(self):
         release = lambda tag, pre, published, draft=False: dict(tag_name=tag, prerelease=pre, published_at=published, draft=draft)
         releases = [release('v2.0.2-tauri', False, '2026-11-20'),

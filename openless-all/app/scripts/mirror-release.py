@@ -20,6 +20,7 @@ import urllib.request
 REPO = 'Open-Less/openless'
 BASE = 'https://dl.aeoform.com'
 INDEX = 'updater-signatures.json'
+PORTABLE_ZIP_RE = re.compile(r'^OpenLess_\d[^/\\]*_x64_portable\.zip$')
 TARGETS = {
     'darwin-aarch64': r'^OpenLess_aarch64\.app\.tar\.gz$',
     'darwin-x86_64': r'^OpenLess_x86_64\.app\.tar\.gz$',
@@ -81,6 +82,15 @@ def publish_verified_release(directory, channels, destination, tag, channel):
         'public, max-age=31536000, immutable', 3600)
     copy_files(channels, f'{destination}/updates/{channel}',
         'public, max-age=60', 180)
+
+def is_mirrored_asset(name):
+    if Path(name).name != name or '\\' in name or name in ('.', '..'):
+        raise ValueError('Unsafe release asset name')
+    return bool(
+        re.search(r'\.(dmg|exe|msi|deb|rpm|apk|hap|sig|tar\.gz)$', name)
+        or PORTABLE_ZIP_RE.fullmatch(name)
+        or name in (INDEX, 'SHA256SUMS')
+    )
 
 def tag_version(tag):
     match = re.fullmatch(r'v(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)-tauri', tag)
@@ -185,9 +195,7 @@ def main():
         directory.mkdir(parents=True, exist_ok=True)
         for asset in release['assets']:
             name = asset['name']
-            if Path(name).name != name or '\\' in name or name in ('.', '..'):
-                raise ValueError('Unsafe release asset name')
-            if not (re.search(r'\.(dmg|exe|msi|deb|rpm|apk|hap|sig|tar\.gz)$', name) or name in (INDEX, 'SHA256SUMS')):
+            if not is_mirrored_asset(name):
                 continue
             url = asset['browser_download_url']
             expected = f'https://github.com/{REPO}/releases/download/{tag}/'

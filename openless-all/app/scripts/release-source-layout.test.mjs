@@ -92,7 +92,79 @@ try {
     10,
     'four macOS scripts and six Harmony inputs require source-tree fallback',
   );
-  assert.equal(pwshCount, 0, 'both Windows release scripts use the standalone source layout');
+  assert.equal(
+    pwshCount,
+    2,
+    'both Windows release scripts require source-tree fallback for historical draft repair',
+  );
+  const winLayoutStep = workflows[0].jobs.build.steps.find(
+    (step) => step.name === 'Resolve Windows source layout',
+  );
+  assert.ok(winLayoutStep, 'release-tauri.yml must resolve standalone vs legacy Windows layout');
+  for (const scenario of [
+    {
+      name: 'standalone',
+      files: ['openless-all/windows/src-tauri/tauri.conf.json'],
+      tag: '',
+      expect: 'standalone',
+    },
+    {
+      name: 'both',
+      files: [
+        'openless-all/windows/src-tauri/tauri.conf.json',
+        'openless-all/app/src-tauri/tauri.conf.json',
+      ],
+      tag: 'v2.0.2-tauri',
+      expect: 'standalone',
+    },
+    {
+      name: 'legacy-repair',
+      files: ['openless-all/app/src-tauri/tauri.conf.json'],
+      tag: 'v2.0.2-tauri',
+      expect: 'legacy',
+    },
+    {
+      name: 'legacy-without-tag',
+      files: ['openless-all/app/src-tauri/tauri.conf.json'],
+      tag: '',
+      expect: 'fail',
+    },
+    { name: 'missing', files: [], tag: 'v2.0.2-tauri', expect: 'fail' },
+  ]) {
+    const cwd = join(scratch, `win-layout-${scenario.name}`);
+    mkdirSync(cwd, { recursive: true });
+    for (const file of scenario.files) {
+      const target = join(cwd, file);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, '{"version":"2.0.2"}\n');
+    }
+    const out = join(cwd, 'github_output');
+    const envFile = join(cwd, 'github_env');
+    writeFileSync(out, '');
+    writeFileSync(envFile, '');
+    const result = spawnSync('bash', ['-c', winLayoutStep.run], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        INPUT_RELEASE_TAG: scenario.tag,
+        GITHUB_OUTPUT: out,
+        GITHUB_ENV: envFile,
+      },
+      timeout: 5000,
+    });
+    assert.ifError(result.error);
+    if (scenario.expect === 'fail') {
+      assert.notEqual(result.status, 0, `${scenario.name} must fail`);
+    } else {
+      assert.equal(result.status, 0, `${scenario.name}: ${result.stderr}`);
+      const outputs = readFileSync(out, 'utf8');
+      assert.match(outputs, new RegExp(`^layout=${scenario.expect}$`, 'm'));
+      const expectedRoot =
+        scenario.expect === 'legacy' ? 'openless-all/app' : 'openless-all/windows';
+      assert.match(outputs, new RegExp(`^host_root=${expectedRoot}$`, 'm'));
+    }
+  }
   const tauri = readFileSync(
     new URL('../../../.github/workflows/release-tauri.yml', import.meta.url),
     'utf8',
