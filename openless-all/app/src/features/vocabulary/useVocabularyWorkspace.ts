@@ -40,19 +40,14 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
   // State added by the dictionary redesign
   const [filter, setFilter] = useState<SourceFilter>('all');
   const [query, setQuery] = useState('');
-  const [wordAdded, setWordAdded] = useState(false);
   const [editingEntry, setEditingEntry] = useState<DictionaryEntry | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
-  const [newWordOpen, setNewWordOpen] = useState(false);
-  const [newWordDraft, setNewWordDraft] = useState('');
-  const [newWordTemplateIds, setNewWordTemplateIds] = useState<string[]>([]);
   const { confirm, notify } = useInteraction('vocabulary');
   const readRequest = useRef(0);
   const deleting = useRef(false);
   const deleteRequest = useRef(false);
   const editMount = useExitMount(editingEntry !== null);
-  const newWordMount = useExitMount(newWordOpen);
 
   // When a mutation shifts rows, animate the remaining cards from their old positions.
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
@@ -206,19 +201,12 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
     }
   };
 
-  const addNewWord = async () => {
-    const phrase = newWordDraft.trim();
+  const addNewWord = async (phraseInput: string) => {
+    const phrase = phraseInput.trim();
     if (!phrase) return;
-    try {
-      const entry = await addVocab(phrase);
-      setEntries((prev) => [entry, ...prev]);
-      setNewWordDraft('');
-      setWordAdded(true);
-      window.setTimeout(() => setWordAdded(false), 700);
-      flashSaved();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+    const entry = await addVocab(phrase);
+    setEntries((prev) => [entry, ...prev]);
+    flashSaved();
   };
 
   /** Merges the selected templates' entries into the dictionary (enabling existing ones as
@@ -261,12 +249,9 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
     return failures;
   };
 
-  const applyNewWordTemplates = async () => {
-    const selected = presets.filter((p) => newWordTemplateIds.includes(p.id));
+  const applyNewWordTemplates = async (selected: VocabPreset[]) => {
     if (selected.length === 0) return;
     const failures = await applyPresets(selected);
-    setNewWordTemplateIds([]);
-    setNewWordOpen(false);
     if (failures > 0) {
       setError(t('emptyStates.partialAddFailed', { count: failures }));
     } else {
@@ -374,19 +359,12 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
     setFilter,
     query,
     setQuery,
-    wordAdded,
     setEditingEntry,
     editDraft,
     setEditDraft,
     editError,
     setEditError,
-    setNewWordOpen,
-    newWordDraft,
-    setNewWordDraft,
-    newWordTemplateIds,
-    setNewWordTemplateIds,
     editMount,
-    newWordMount,
     cardRefs,
     removingIds,
     selectedIds,

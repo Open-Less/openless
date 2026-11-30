@@ -10,6 +10,7 @@ import { toUserFacingError } from '../../lib/userFacingError';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { getRuntimeEnvironment } from '../../runtime/environment';
 import { VocabularyDialog as ModalShell } from './VocabularyDialog';
+import { useAddVocabularyWordDialog } from './VocabularyAddWordDialog';
 import { VocabularyGroups } from './VocabularyGroups';
 import { useVocabularyWorkspace } from './useVocabularyWorkspace';
 import {
@@ -74,19 +75,12 @@ function DefaultVocabulary({
     setFilter,
     query,
     setQuery,
-    wordAdded,
     setEditingEntry,
     editDraft,
     setEditDraft,
     editError,
     setEditError,
-    setNewWordOpen,
-    newWordDraft,
-    setNewWordDraft,
-    newWordTemplateIds,
-    setNewWordTemplateIds,
     editMount,
-    newWordMount,
     cardRefs,
     removingIds,
     selectedIds,
@@ -107,6 +101,16 @@ function DefaultVocabulary({
     needle,
     visibleEntries,
   } = useVocabularyWorkspace(officialPresetsOnly);
+  const openAddWordDialog = useAddVocabularyWordDialog();
+  const openAddModal = (initialPresetId?: string) => {
+    void openAddWordDialog({
+      presets,
+      initialSelectedPresetIds: initialPresetId ? [initialPresetId] : [],
+      initialOpenPresets: Boolean(initialPresetId),
+      onAddWord: addNewWord,
+      onApplyPresets: applyNewWordTemplates,
+    });
+  };
   const selectedCount = selectedIds.size;
   const canSelectMore = visibleEntries.some((entry) => !selectedIds.has(entry.id));
   return (
@@ -137,11 +141,7 @@ function DefaultVocabulary({
             className="ol-field ol-field-icon-action ol-pressable ol-vocab-add"
             aria-label={t('vocab.newWord')}
             title={t('vocab.newWord')}
-            onClick={() => {
-              setNewWordOpen(true);
-              setNewWordDraft('');
-              setNewWordTemplateIds([]);
-            }}
+            onClick={() => openAddModal()}
           >
             <KubaiLineIcon name="plus" size={16} className="ol-vocab-add-icon" />
           </button>
@@ -308,21 +308,13 @@ function DefaultVocabulary({
                     label: t('emptyStates.firstUse.vocabAdd'),
                     variant: 'blue',
                     icon: 'plus',
-                    onClick: () => {
-                      setNewWordOpen(true);
-                      setNewWordDraft('');
-                      setNewWordTemplateIds([]);
-                    },
+                    onClick: () => openAddModal(),
                   }}
                   secondaryAction={
                     presets.length > 0
                       ? {
                           label: t('emptyStates.firstUse.vocabPreset'),
-                          onClick: () => {
-                            setNewWordOpen(true);
-                            setNewWordDraft('');
-                            setNewWordTemplateIds([presets[0].id]);
-                          },
+                          onClick: () => openAddModal(presets[0].id),
                         }
                       : undefined
                   }
@@ -393,131 +385,6 @@ function DefaultVocabulary({
             </Btn>
             <Btn variant="blue" onClick={() => void saveEdit()}>
               {t('vocab.editSave')}
-            </Btn>
-          </div>
-        </ModalShell>
-      )}
-
-      {/* New-word modal: direct input + preset template multi-select */}
-      {newWordMount.mounted && (
-        <ModalShell
-          title={t('vocab.newWordTitle')}
-          desc={t('vocab.newWordDesc')}
-          closing={newWordMount.closing}
-          onClose={() => setNewWordOpen(false)}
-        >
-          <div style={{ display: 'flex', gap: 8 }}>
-            <TextField
-              autoFocus
-              value={newWordDraft}
-              onChange={(e) => setNewWordDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void addNewWord();
-                }
-              }}
-              placeholder={t('vocab.newWordInputPlaceholder')}
-              style={{ height: 38, flex: 1 }}
-            />
-            <Btn
-              variant="blue"
-              icon={wordAdded ? 'check' : 'plus'}
-              onClick={() => void addNewWord()}
-              style={{
-                borderRadius: 8,
-                height: 38,
-                minWidth: 92,
-                justifyContent: 'center',
-              }}
-            >
-              {wordAdded ? t('common.saved') : t('common.add')}
-            </Btn>
-          </div>
-          <div
-            style={{
-              marginTop: 16,
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-semibold)',
-              color: 'var(--ol-ink-2)',
-            }}
-          >
-            {t('vocab.newWordTemplates')}
-          </div>
-          <div style={{ marginTop: 8, display: 'grid', gap: 8 }}>
-            {presets.map((p) => {
-              const checked = newWordTemplateIds.includes(p.id);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="ol-pressable"
-                  aria-pressed={checked}
-                  onClick={() =>
-                    setNewWordTemplateIds((prev) =>
-                      prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id],
-                    )
-                  }
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    borderRadius: 'var(--ol-r-md)',
-                    fontFamily: 'inherit',
-                    border: checked
-                      ? '1px solid var(--ol-blue)'
-                      : '0.5px solid var(--ol-line-strong)',
-                    background: checked ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
-                    cursor: 'default',
-                    transition:
-                      'background var(--duration-hover) var(--ease-out), border-color var(--duration-hover) var(--ease-out), transform var(--duration-hover) var(--ease-out)',
-                  }}
-                >
-                  <span style={{ minWidth: 0, flex: 1 }}>
-                    <span
-                      style={{
-                        display: 'block',
-                        fontSize: 13,
-                        fontWeight: 'var(--ol-font-weight-semibold)',
-                        color: 'var(--ol-ink)',
-                      }}
-                    >
-                      {p.name}
-                    </span>
-                    <span
-                      style={{
-                        display: 'block',
-                        marginTop: 2,
-                        fontSize: 11.5,
-                        color: 'var(--ol-ink-4)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {p.phrases.join(' · ')}
-                    </span>
-                  </span>
-                  <span style={{ flexShrink: 0, fontSize: 11.5, color: 'var(--ol-ink-4)' }}>
-                    {t('vocab.newWordTemplateCount', { count: p.phrases.length })}
-                  </span>
-                  {checked && <Icon name="check" size={14} />}
-                </button>
-              );
-            })}
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-            <Btn variant="ghost" onClick={() => setNewWordOpen(false)}>
-              {t('common.close')}
-            </Btn>
-            <Btn
-              variant="blue"
-              onClick={() => void applyNewWordTemplates()}
-              disabled={newWordTemplateIds.length === 0}
-            >
-              {t('vocab.newWordAddSelected')}
             </Btn>
           </div>
         </ModalShell>

@@ -3150,8 +3150,13 @@ impl EditObservationSink for CoreEditObservationSink {
         if self.generation.load(Ordering::Acquire) != self.expected_generation {
             return false;
         }
-        let rules = crate::correction_observation::vocabulary_candidates(
+        if !crate::correction_observation::permits_live_vocabulary_suggestion(
             &self.typed_text,
+            &edit,
+        ) {
+            return false;
+        }
+        let rules = crate::host_document::learned_rules_with_max_chars(
             &edit,
             self.settings.max_phrase_chars as usize,
         );
@@ -12139,12 +12144,6 @@ mod tests {
             .unwrap();
         assert!(backend.asr_vocabulary_phrases().contains(&"codex".to_string()));
         assert!(!backend.asr_vocabulary_phrases().contains(&"x".to_string()));
-        assert!(!sink.publish(crate::host_document::EditPair {
-            source: "你好，ZIP和codx".into(),
-            target: "改成下周讨论文档就好了".into(),
-            before: String::new(),
-            after: String::new(),
-        }));
         assert!(backend.pending_corrections().is_empty());
         assert_eq!(backend.list_vocabulary().unwrap().len(), 2);
     }

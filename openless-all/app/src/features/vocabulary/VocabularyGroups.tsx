@@ -28,6 +28,10 @@ import { EmptyState } from '../../ui/feedback/EmptyState';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { VocabularyBatchImport } from './VocabularyBatchImport';
 import { VocabularyDialog } from './VocabularyDialog';
+import {
+  useAddVocabularyWordDialog,
+  useOfficialVocabPresets,
+} from './VocabularyAddWordDialog';
 import { VocabularyMoreMenu, VocabularySelectionFooter } from './VocabularySelectionControls';
 import { VocabularyWordCard } from './VocabularyWordCard';
 
@@ -41,7 +45,7 @@ function formatError(error: unknown): string {
 }
 
 type GroupDialog =
-  | { kind: 'edit' | 'word'; group: VocabPreset | null }
+  | { kind: 'edit'; group: VocabPreset | null }
   | { kind: 'import'; group: VocabPreset | null; existing: string[] };
 
 function newGroupId() {
@@ -61,6 +65,8 @@ export function VocabularyGroups({
 }) {
   const { t } = useTranslation();
   const { confirm, notify } = useInteraction('vocabulary');
+  const presets = useOfficialVocabPresets(true);
+  const openAddWordDialog = useAddVocabularyWordDialog();
   const [state, setState] = useState<Awaited<ReturnType<typeof listVocabGroups>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -263,12 +269,41 @@ export function VocabularyGroups({
         <CustomGroupVocabulary
           key={active.id}
           group={active}
+          presets={presets}
           busy={busy}
           error={error}
           renderPageHeader={renderPageHeader}
           groupStrip={groupStrip}
           onRetry={() => void refresh()}
-          onOpenAddWord={() => setDialog({ kind: 'word', group: active })}
+          onOpenAddWord={(initialPresetId) => {
+            const targetGroup = active;
+            void openAddWordDialog({
+              targetName: targetGroup.name,
+              presets,
+              initialSelectedPresetIds: initialPresetId ? [initialPresetId] : [],
+              initialOpenPresets: Boolean(initialPresetId),
+              onAddWord: async (phrase) => {
+                const added = await appendVocabPhrases(targetGroup.id, [phrase]);
+                await refresh();
+                notify({
+                  state: 'saved',
+                  message: t('vocabGroups.importSummary', { added, skipped: 1 - added }),
+                });
+              },
+              onApplyPresets: async (selected) => {
+                const phrases = selected.flatMap((preset) => preset.phrases);
+                const added = await appendVocabPhrases(targetGroup.id, phrases);
+                await refresh();
+                notify({
+                  state: 'saved',
+                  message: t('vocabGroups.importSummary', {
+                    added,
+                    skipped: phrases.length - added,
+                  }),
+                });
+              },
+            });
+          }}
           onOpenImport={() => void openImport()}
           onOpenEditGroup={() => setDialog({ kind: 'edit', group: active })}
           onDeleteGroup={() => void removeGroup(active)}
@@ -292,22 +327,12 @@ export function VocabularyGroups({
           }}
         />
       )}
-      {dialog && dialog.kind !== 'import' && (
+      {dialog?.kind === 'edit' && (
         <GroupEditor
           group={dialog.group}
-          single={dialog.kind === 'word'}
           onClose={() => setDialog(null)}
-          onDelete={
-            dialog.kind === 'edit' && dialog.group
-              ? () => void removeGroup(dialog.group!)
-              : undefined
-          }
+          onDelete={dialog.group ? () => void removeGroup(dialog.group!) : undefined}
           onSave={async (draft) => {
-            if (dialog.kind === 'word' && dialog.group) {
-              const added = await appendVocabPhrases(dialog.group.id, draft.phrases);
-              await finish(t('vocabGroups.importSummary', { added, skipped: 1 - added }));
-              return;
-            }
             const created = dialog.group === null;
             const saved = await writeVocabGroup(dialog.group, draft);
             if (created) {
@@ -323,6 +348,7 @@ export function VocabularyGroups({
 
 function CustomGroupVocabulary({
   group,
+  presets,
   busy,
   error,
   renderPageHeader,
@@ -335,12 +361,13 @@ function CustomGroupVocabulary({
   onUpdateGroup,
 }: {
   group: VocabPreset;
+  presets: VocabPreset[];
   busy: boolean;
   error: string | null;
   renderPageHeader: (right?: ReactNode) => ReactNode;
   groupStrip: ReactNode;
   onRetry: () => void;
-  onOpenAddWord: () => void;
+  onOpenAddWord: (initialPresetId?: string) => void;
   onOpenImport: () => void;
   onOpenEditGroup: () => void;
   onDeleteGroup: () => void;
@@ -511,7 +538,7 @@ function CustomGroupVocabulary({
             aria-label={t('vocab.newWord')}
             title={t('vocab.newWord')}
             disabled={isBusy}
-            onClick={onOpenAddWord}
+            onClick={() => onOpenAddWord()}
           >
             <KubaiLineIcon name="plus" size={16} className="ol-vocab-add-icon" />
           </button>
@@ -570,10 +597,19 @@ function CustomGroupVocabulary({
             title={t('emptyStates.firstUse.vocabTitle')}
             description={t('emptyStates.firstUse.vocabDesc')}
             primaryAction={{
-              label: t('vocab.newWord'),
+              label: t('emptyStates.firstUse.vocabAdd'),
               variant: 'blue',
-              onClick: onOpenAddWord,
+              icon: 'plus',
+              onClick: () => onOpenAddWord(),
             }}
+            secondaryAction={
+              presets.length > 0
+                ? {
+                    label: t('emptyStates.firstUse.vocabPreset'),
+                    onClick: () => onOpenAddWord(presets[0].id),
+                  }
+                : undefined
+            }
           />
         ) : visibleEntries.length === 0 ? (
           <EmptyState
@@ -671,13 +707,11 @@ function CustomGroupVocabulary({
 
 function GroupEditor({
   group,
-  single,
   onClose,
   onDelete,
   onSave,
 }: {
   group: VocabPreset | null;
-  single: boolean;
   onClose: () => void;
   onDelete?: () => void;
   onSave: (draft: VocabPreset) => Promise<void>;
@@ -685,16 +719,15 @@ function GroupEditor({
   const { t } = useTranslation();
   const [name, setName] = useState(group?.name ?? '');
   const [id] = useState(() => group?.id ?? newGroupId());
-  const [draft, setDraft] = useState(single ? '' : (group?.phrases.join('\n') ?? ''));
+  const [draft, setDraft] = useState(group?.phrases.join('\n') ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canSave = !busy && (single ? !!draft.trim() : !!name.trim());
-  const title = single ? t('vocab.newWord') : t(group ? 'vocabGroups.edit' : 'vocabGroups.create');
+  const canSave = !busy && !!name.trim();
+  const title = t(group ? 'vocabGroups.edit' : 'vocabGroups.create');
 
   return (
     <VocabularyDialog
       title={title}
-      desc={single ? group?.name : undefined}
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -708,11 +741,8 @@ function GroupEditor({
           setError(null);
           try {
             const original = group?.phrases ?? [];
-            const phrases = single
-              ? [draft]
-              : draft === original.join('\n')
-                ? original
-                : draft.split(/\r\n|\n|\r/);
+            const phrases =
+              draft === original.join('\n') ? original : draft.split(/\r\n|\n|\r/);
             await onSave({ id, name, phrases });
           } catch (error) {
             setError(formatError(error));
@@ -720,39 +750,27 @@ function GroupEditor({
           }
         }}
       >
-        {single ? (
+        <label>
+          {t('vocabGroups.name')}
           <TextField
             autoFocus
-            aria-label={t('vocab.newWord')}
-            value={draft}
+            value={name}
             disabled={busy}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => setName(event.target.value)}
           />
-        ) : (
-          <>
-            <label>
-              {t('vocabGroups.name')}
-              <TextField
-                autoFocus
-                value={name}
-                disabled={busy}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </label>
-            <label>
-              {t('vocabGroups.lines')}
-              <FieldFrame className="ol-vocab-textarea-frame">
-                <textarea
-                  className="ol-field-control ol-vocab-textarea"
-                  rows={8}
-                  value={draft}
-                  disabled={busy}
-                  onChange={(event) => setDraft(event.target.value)}
-                />
-              </FieldFrame>
-            </label>
-          </>
-        )}
+        </label>
+        <label>
+          {t('vocabGroups.lines')}
+          <FieldFrame className="ol-vocab-textarea-frame">
+            <textarea
+              className="ol-field-control ol-vocab-textarea"
+              rows={8}
+              value={draft}
+              disabled={busy}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </FieldFrame>
+        </label>
         {error && (
           <p className="ol-vocab-group-error" role="alert">
             {error}
@@ -775,7 +793,7 @@ function GroupEditor({
               {t('common.cancel')}
             </Button>
             <Button type="submit" variant="blue" disabled={!canSave}>
-              {t(single ? 'common.add' : 'vocab.editSave')}
+              {t('vocab.editSave')}
             </Button>
           </div>
         </div>

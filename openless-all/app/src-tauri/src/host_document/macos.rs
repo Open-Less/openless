@@ -38,8 +38,7 @@ mod context;
 pub(crate) use context::capture as capture_document_context;
 mod edit_observation;
 pub(crate) use edit_observation::{
-    complete as complete_edit_delivery, prepare as prepare_edit_delivery,
-    spawn as spawn_edit_watcher, record_key as record_learning_key, DeliveredInsertion, LearningStart,
+    record_key as record_learning_key, spawn as spawn_edit_watcher,
 };
 
 /// Above this UTF-16 length, skip a full `AXValue` read and use
