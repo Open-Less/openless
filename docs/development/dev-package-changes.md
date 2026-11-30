@@ -2,7 +2,22 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：80ae7711（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：a05e14c6（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-a05e14c6-macOS-arm64.dmg`，31,202,532 字节；SHA256 `49c874d48399283b71978e1f42c488e615cbc8b082ea327287efef5170a39378`，下载源与交付文件哈希一致；`hdiutil verify` 通过（VALID）。
+- 构建提交 `a05e14c6426cf7a2bdf53b6aa68e83cf9640cbd2`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46440951177)成功，7 分 32 秒。本机未安装或启动；临时下载目录与监视日志已清理。
+- 未合并回 `beta`（`origin/beta` 仍为 `d0b4236b`，已包含在分支内）。
+
+相对上一份 `80ae7711`：
+
+- **教程视频自动播放与提前加载**：教程打开即静音循环播放，无需点击；三个视频及海报在教程打开时全部预加载（`guideVideoPool` 共享元素池），翻页不等下载。浏览器预览逐页验证过播放状态与网络请求。
+- **教学视频接官网**：视频与海报从 `openless.top/assets/docs/media` 拉取（`shortcut-polish.mp4` / `easier-dictation.mp4` / `continuous-dictation-assets.mp4`），URL 集中在 `guideVideos.ts`；CSP `img-src` / `media-src` 加入 `openless.top`（打包后生效，本次未在包内实测）；视频框按 3420×2224 原比例 `contain` 显示。
+- **教程记录与重放**：教程改由 JSON manifest 描述（`tutorials/desktop-guide.json`），播放资格由持久化在配置 JSON 的按教程记录控制（`tutorialRecords`）；老用户安装新包后未学过的教程会弹一次，关闭后不再弹。
+- **设置快捷键页**：「+ 添加风格快捷键」右对齐，点击改为弹窗选择风格，不再原地展开。
+- **关于页排版**：Beta 渠道卡片保留；「文档与社区」内容拉平重排；移除「帮助中心」「发布日志」，原位置改为「官网」等入口。
+- **验证范围**：本机 `tsc --noEmit`、`git diff --check`、`desktopOnboarding` / `tutorialRecords` 等前端单测通过；`platform-directory-layout` 在暂存删除文件后通过；云端仅构建 macOS arm64 开发包，未运行完整 CI。已知旧问题（非本包引入）：`history-detail-sibling-keys` 测试自 `25a7fbd3` 起失败（`repolishRunKey` 不在 key 表达式求值作用域），完整 CI 时需单独修复。
+
+## 上一份：80ae7711（2026-11-30，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-80ae7711-macOS-arm64.dmg`，31,181,688 字节；SHA256 `a06334e99952cf90f8182d9b239464b0094d94384f0152da0dd15921b07c6c83`，下载源与交付文件哈希一致。
 - 构建提交 `80ae77119f21fca064c00850caf489105adc416f`（含 `25a7fbd3` 功能提交与 tsc 修复）；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46412666730)成功，约 12 分钟。首次触发（`46412277322`）因两处 TypeScript 错误在前端类型检查阶段失败，已修复后重跑。
