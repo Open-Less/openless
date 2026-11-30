@@ -71,13 +71,13 @@ for (const raw of manifest.split('\n')) {
 }
 if (
   patchEntries.length !== 1 ||
-  patchEntries[0] !== 'tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }'
+  patchEntries[0] !== 'tauri-runtime-wry = { path = "../vendor/tauri-runtime-wry" }'
 ) {
   failures.push('src-tauri/Cargo.toml: unapproved crates.io patch');
 }
 try {
-  await access(new URL('../src-tauri/vendor/wayland-scanner', import.meta.url), constants.F_OK);
-  failures.push('src-tauri/vendor/wayland-scanner: Linux-only vendored patch is still present');
+  await access(new URL('../vendor/wayland-scanner', import.meta.url), constants.F_OK);
+  failures.push('vendor/wayland-scanner: Linux-only vendored patch is still present');
 } catch {
   // absent, as expected
 }

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 app = Path(__file__).resolve().parents[2] / "app"
-vendor = app / 'src-tauri/vendor/tauri-runtime-wry'
+vendor = app / 'vendor/tauri-runtime-wry'
 helper = vendor / 'src/owner_thread.rs'
 # CI reuses the already-restored host target. Local runs retain the isolated
 # default; never hardcode an executable path separate from Cargo's target.

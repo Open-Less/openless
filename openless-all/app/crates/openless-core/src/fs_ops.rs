@@ -18,15 +18,24 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
 
 /// Harden an existing directory. Callers decide whether failure is fatal.
 pub(crate) fn set_private_directory_permissions(path: &Path) -> io::Result<()> {
+    set_private_permissions(path, 0o700)
+}
+
+/// Restrict a persisted secret to its owner on Unix. Other hosts inherit the data-directory ACL.
+pub fn set_private_file_permissions(path: &Path) -> io::Result<()> {
+    set_private_permissions(path, 0o600)
+}
+
+fn set_private_permissions(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (path, mode);
         Ok(())
     }
 }

@@ -1,13 +1,10 @@
+use openless_core::history_retranscription::retranscribe_recording_with_path;
 use openless_core::testing::{FixtureTextPolisher, FixtureTranscriptionEngine};
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendErrorCode, DictationSession,
     InMemoryCredentialStore, OpenLessBackend,
 };
 use std::sync::Arc;
-
-// The same command implementation used by Tauri, with only its archive path supplied locally.
-#[path = "../../../src-tauri/src/commands/history_retranscription.rs"]
-mod command;
 
 #[tokio::test]
 async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserves_errors() {
@@ -75,7 +72,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
             std::fs::write(&path, &wav).unwrap();
         }
         let result =
-            command::retranscribe_recording_with_path(&backend, id.clone(), |_| Ok(path.clone()))
+            retranscribe_recording_with_path(&backend, id.clone(), |_| Ok(path.clone()))
                 .await;
         match outcome {
             "success" => {

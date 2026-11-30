@@ -108,7 +108,7 @@ for (const path of files) {
 
 // These are Android JVM class names, never filesystem paths. Keep the vendored
 // JNI contract exact even though "android/" is now outside the app directory.
-const androidMedia = read('app/src-tauri/vendor/cpal/src/host/oboe/android_media.rs');
+const androidMedia = read('app/vendor/cpal/src/host/oboe/android_media.rs');
 for (const name of ['AudioTrack', 'AudioRecord']) {
   assert.ok(androidMedia.includes(`"android/media/${name}"`));
 }

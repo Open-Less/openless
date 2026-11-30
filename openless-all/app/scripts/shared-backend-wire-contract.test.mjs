@@ -78,7 +78,7 @@ const [
   read('src/features/providers/ChannelList.tsx'),
   read('src/features/providers/labels.ts'),
   read('src-tauri/src/commands/history.rs'),
-  read('src-tauri/src/commands/history_retranscription.rs'),
+  read('crates/openless-core/src/history_retranscription.rs'),
   read('src-tauri/src/commands/credentials.rs'),
   read('src-tauri/src/persistence/credentials.rs'),
   read('src-tauri/src/host_document/macos.rs'),
@@ -596,7 +596,7 @@ assert.match(
 );
 assert.match(
   historyRetranscription,
-  /pub\(super\) async fn retranscribe_recording_with_path\(\s*core: &openless_core::OpenLessBackend,/,
+  /pub async fn retranscribe_recording_with_path\(\s*core: &crate::OpenLessBackend,/,
   'the extracted implementation must receive the same shared Core backend',
 );
 assert.match(

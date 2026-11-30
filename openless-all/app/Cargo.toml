@@ -10,6 +10,9 @@ members = [
     "../harmony/rust",
 ]
 exclude = [
+    "crates/openless-tauri-shared",
+    "vendor/cpal",
+    "vendor/tauri-runtime-wry",
     "src-tauri",
     "src-tauri/backend-tests",
 ]

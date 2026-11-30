@@ -47,4 +47,4 @@ windows = { version = "0.58", features = ["implement", "Win32_Foundation", "Win3
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Exercise the production recorder worker without the retired Linux Tauri host.
-cpal = { version = "=0.15.3", path = "../vendor/cpal" }
+cpal = { version = "=0.15.3", path = "../../vendor/cpal" }

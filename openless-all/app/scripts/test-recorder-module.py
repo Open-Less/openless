@@ -30,7 +30,7 @@ serde_json = "1"
 thiserror = "1"
 log = "0.4"
 uuid = { version = "1", features = ["v4"] }
-""" + "cpal = { version = \"=0.15.3\", path = " + json.dumps((recorder.parents[1] / "vendor/cpal").as_posix()) + " }\n"
+""" + "cpal = { version = \"=0.15.3\", path = " + json.dumps((recorder.parents[2] / "vendor/cpal").as_posix()) + " }\n"
         + "micyou-dsp = { path = " + json.dumps((recorder.parents[2] / "crates/micyou-dsp").as_posix()) + " }\n"
         + "[build-dependencies]\ncc = \"1\"\n[target.'cfg(target_os = \"macos\")'.dependencies]\ncoreaudio-sys = \"0.2\"\n")
     (root / "build.rs").write_text(
