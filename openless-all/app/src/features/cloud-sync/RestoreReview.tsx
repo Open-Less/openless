@@ -32,14 +32,12 @@ function formatPlatformLabel(os: string | null | undefined): string | null {
       return 'macOS';
     case 'windows':
       return 'Windows';
-    case 'linux':
-      return 'Linux';
     case 'android':
       return 'Android';
     case 'ios':
       return 'iOS';
     default:
-      return os;
+      return os[0] ? `${os[0].toUpperCase()}${os.slice(1)}` : os;
   }
 }
 export function RestoreReview({

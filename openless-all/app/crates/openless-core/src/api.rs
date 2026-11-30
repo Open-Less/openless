@@ -8577,19 +8577,19 @@ impl OpenLessBackend {
         self.vocabulary.list()
     }
 
-    /// Return enabled vocabulary phrases in persisted order. Hosts reuse this
+    /// Return effective vocabulary phrases in persisted order. Hosts reuse this
     /// owned projection instead of duplicating the filtering rule.
     pub fn enabled_vocabulary_phrases(&self) -> Vec<String> {
-        self.list_vocabulary()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| entry.phrase)
-            .collect()
+        self.vocabulary.effective_phrases().unwrap_or_default()
     }
 
-    /// Return enabled vocabulary phrases in the Core ASR priority order.
+    /// Return the active group's phrases or the enabled default vocabulary in ASR priority order.
     pub fn asr_vocabulary_phrases(&self) -> Vec<String> {
+        match self.vocabulary.selected_group() {
+            Ok(Some(group)) => return crate::vocabulary::group_phrases(group),
+            Ok(None) => {}
+            Err(_) => return Vec::new(),
+        }
         let entries = self
             .list_vocabulary()
             .unwrap_or_default()
@@ -8966,6 +8966,50 @@ impl OpenLessBackend {
         crate::vocabulary::save_vocab_presets(&self.config.data_dir, store)?;
         self.publish_vocabulary_changed();
         Ok(())
+    }
+
+    pub fn vocabulary_groups(
+        &self,
+    ) -> Result<(Option<String>, Vec<crate::VocabPreset>), BackendError> {
+        let current = crate::vocabulary::active_vocab_group_id(&self.config.data_dir)?;
+        let groups = self.list_vocabulary_presets()?.custom;
+        Ok((
+            current.filter(|id| groups.iter().any(|group| group.id == *id)),
+            groups,
+        ))
+    }
+
+    pub fn set_active_vocabulary_group(&self, id: Option<&str>) -> Result<(), BackendError> {
+        crate::vocabulary::set_active_vocab_group(&self.config.data_dir, id)?;
+        self.publish_vocabulary_changed();
+        Ok(())
+    }
+
+    pub fn write_vocabulary_group(
+        &self,
+        expected: Option<crate::VocabPreset>,
+        draft: crate::VocabPreset,
+    ) -> Result<crate::VocabPreset, BackendError> {
+        let group = crate::vocabulary::write_vocab_group(&self.config.data_dir, expected, draft)?;
+        self.publish_vocabulary_changed();
+        Ok(group)
+    }
+
+    pub fn append_vocabulary_phrases(
+        &self,
+        group_id: Option<&str>,
+        phrases: Vec<String>,
+    ) -> Result<usize, BackendError> {
+        let added = match group_id {
+            Some(id) => {
+                crate::vocabulary::append_vocab_group_phrases(&self.config.data_dir, id, phrases)?
+            }
+            None => self.vocabulary.append_phrases(phrases)?,
+        };
+        if added > 0 {
+            self.publish_vocabulary_changed();
+        }
+        Ok(added)
     }
 
     fn publish_vocabulary_changed(&self) {
@@ -11155,13 +11199,7 @@ impl OpenLessBackend {
             }
         }
         let options = &captured_options;
-        let hotwords = self
-            .vocabulary
-            .list()?
-            .into_iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| entry.phrase)
-            .collect();
+        let hotwords = self.vocabulary.effective_phrases()?;
         let pipeline_mode = crate::shared_types::effective_pipeline_mode(
             preferences.multimodal_pipeline_enabled,
             preferences.pipeline_mode,
@@ -16968,6 +17006,67 @@ mod tests {
             backend.get_preferences().translation_target_language,
             "English"
         );
+        backend.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vocabulary_group_switch_is_applied_to_the_next_dictation_snapshot() {
+        let data = TestDataDir::new("dictation-vocabulary-groups");
+        let engine = crate::testing::FixtureDictationEngine::successful("raw", "polished");
+        let backend =
+            backend_with_dictation_engine(data.path().to_path_buf(), Arc::new(engine.clone()));
+        backend.start().await.unwrap();
+        backend.add_vocabulary("张雨辰".to_string(), None).unwrap();
+        let create_group = |name: &str, phrase: Option<&str>| {
+            backend
+                .write_vocabulary_group(
+                    None,
+                    crate::VocabPreset {
+                        id: format!("user-{}", uuid::Uuid::new_v4().simple()),
+                        name: name.into(),
+                        phrases: phrase.into_iter().map(str::to_string).collect(),
+                    },
+                )
+                .unwrap()
+        };
+        let class_one = create_group("一班", Some("张宇晨"));
+        let class_two = create_group("二班", Some("张雨辰"));
+        let empty = create_group("空词库", None);
+        backend
+            .set_active_vocabulary_group(Some(&class_one.id))
+            .unwrap();
+        backend.start_dictation().await.unwrap();
+        backend
+            .set_active_vocabulary_group(Some(&class_two.id))
+            .unwrap();
+        backend.stop_dictation().await.unwrap();
+        backend.start_dictation().await.unwrap();
+        backend
+            .set_active_vocabulary_group(Some(&empty.id))
+            .unwrap();
+        backend.stop_dictation().await.unwrap();
+        backend.start_dictation().await.unwrap();
+        backend.stop_dictation().await.unwrap();
+        backend.set_active_vocabulary_group(None).unwrap();
+        backend.start_dictation().await.unwrap();
+        backend.stop_dictation().await.unwrap();
+
+        let contexts = engine.contexts();
+        assert_eq!(contexts.len(), 4);
+        for (context, phrase) in
+            contexts
+                .iter()
+                .zip([Some("张宇晨"), Some("张雨辰"), None, Some("张雨辰")])
+        {
+            assert_eq!(
+                context.asr.prompt,
+                phrase.map(|phrase| format!("{phrase}."))
+            );
+            assert_eq!(
+                context.polish.hotwords,
+                phrase.into_iter().collect::<Vec<_>>()
+            );
+        }
         backend.shutdown().await.unwrap();
     }
 

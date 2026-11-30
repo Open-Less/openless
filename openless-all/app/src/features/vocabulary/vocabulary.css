@@ -428,3 +428,147 @@
 :root:not([data-ol-theme='dark']) .ol-vocab-add > .ol-vocab-add-icon {
   color: var(--ol-blue);
 }
+.ol-vocab-group-actions,
+.ol-vocab-group-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ol-vocab-group-footer {
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.ol-vocab-group-scroll {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  margin-block-start: 12px;
+}
+
+.ol-vocab-group-words {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(132px, 100%), 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.ol-vocab-group-words li {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  border: 0.5px solid var(--ol-line);
+  border-radius: var(--ol-r-lg);
+  background: var(--ol-surface);
+  color: var(--ol-ink);
+  font-family: var(--ol-font-mono);
+  font-size: 13px;
+  line-height: 1.4;
+  padding: 9px 12px;
+}
+
+.ol-vocab-group-form,
+.ol-vocab-group-form label {
+  display: grid;
+  min-inline-size: 0;
+  gap: 6px;
+}
+
+.ol-vocab-group-form {
+  gap: 12px;
+}
+
+.ol-vocab-group-form label {
+  font-size: 12.5px;
+  font-weight: var(--ol-font-weight-medium);
+  color: var(--ol-ink-2);
+}
+
+.ol-vocab-group-form .ol-vocab-group-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: var(--ol-font-weight-regular);
+  color: var(--ol-ink);
+  cursor: pointer;
+}
+
+.ol-vocab-group-form .ol-vocab-group-checkbox input[type='checkbox'] {
+  flex: none;
+  margin: 0;
+  accent-color: var(--ol-blue);
+}
+
+.ol-vocab-group-form select,
+.ol-vocab-group-form textarea {
+  display: block;
+  inline-size: 100%;
+  font-family: inherit;
+}
+
+.ol-vocab-group-form select {
+  cursor: pointer;
+}
+
+.ol-vocab-group-form textarea {
+  block-size: auto;
+  min-block-size: 132px;
+  padding-block: 8px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.ol-vocab-group-form :is(select, textarea):focus-visible {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: -1px;
+}
+
+.ol-vocab-group-form input[type='file'] {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  font-size: 12.5px;
+  color: var(--ol-ink-2);
+  padding: 6px 8px;
+  border-radius: var(--ol-r-md);
+}
+
+.ol-vocab-group-form input[type='file']::file-selector-button {
+  margin-inline-end: 10px;
+  padding: 5px 10px;
+  border: 0.5px solid var(--ol-line-strong);
+  border-radius: var(--ol-r-sm);
+  background: var(--ol-surface);
+  color: var(--ol-ink);
+  font: var(--ol-font-weight-medium) 12.5px/1.2 var(--ol-font-sans);
+  cursor: pointer;
+}
+
+.ol-vocab-import-preview p,
+.ol-vocab-group-error,
+.ol-vocab-group-status {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ol-vocab-group-status {
+  font-size: 13px;
+  color: var(--ol-ink-3);
+}
+
+.ol-vocab-import-preview {
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ol-ink-3);
+}
+
+.ol-vocab-group-error {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ol-err);
+}
