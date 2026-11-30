@@ -32,7 +32,7 @@ class FinderPictureSchemaTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="openless-dmg-schema-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.app_root = self.root / "app"
+        self.app_root = self.root / "macos"
         (self.app_root / "src-tauri").mkdir(parents=True)
         self.volume = self.root / "volume"
         contents = self.volume / "OpenLess.app/Contents"
@@ -53,7 +53,7 @@ class FinderPictureSchemaTests(unittest.TestCase):
         self.style = {
             "iconSize": 128,
             "textSize": 14,
-            "retinaBackground": "../../macos/dmg/background.tiff",
+            "retinaBackground": "../dmg/background.tiff",
         }
         mocks = contextlib.ExitStack()
         self.addCleanup(mocks.close)
