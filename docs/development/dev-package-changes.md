@@ -2,7 +2,17 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：1fcf0a56（2026-12-01，临时分支 `fix/beta4-ux-latency`）
+## 最新合并开发包：32da90f7（2026-12-01，合并分支 `feat/beta4-ux-ios-combined`）
+
+- 合并来源：`fix/beta4-ux-latency`（`be3ec515`）+ `origin/design/mobile-ios-ui-baseline`（`46240852`，含 `5edb99a6` IPA 对应源码）。
+- **macOS arm64 开发包**：`/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-32da90f7-macOS-arm64.dmg`，31,198,386 字节（约 29.8 MiB）；SHA256 `8644f1bf2d3a96c4abccb263971e950082e12b5d668baf21a8a05e3c3dacaa6e`；[macOS arm64 开发包构建 Run 46502608627](https://github.com/Open-Less/openless/actions/runs/46502608627) 成功（14 分 19 秒）；`hdiutil verify` 通过（`VALID`），包内 `OpenLess.app`（`com.openless.app`，`2.0.3-Beta.4`）。本机未安装或启动。
+- **iOS Dev IPA**：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-32da90f7-unsigned.ipa`，208,183,884 字节（约 199 MiB，未签名真机构建，需使用个人开发者证书重签后安装）；SHA256 `5545f770703e23765463a802f7b940f8c18b37c1a2d9990bd82cd3fa5f6ce7f2`（与云端 `SHA256SUMS.txt` 一致）；[iOS Dev IPA Run 46502625342](https://github.com/Open-Less/openless/actions/runs/46502625342) 中 `iOS Unsigned Device IPA` 成功（13 分 5 秒），本地通过 `validate-product.py --unsigned-device` 与部署目标校验；同 Run 的 `iOS Tests` 通过 `OpenLessShared` SwiftPM 契约单测及 `Test mobile Core and iOS Host`，在 `Clippy mobile Core` 处因 `openless-core/src/recording_overlap_tests.rs:1213` 既有 `clippy::await_holding_lock` 告警失败（未阻塞 `iOS Unsigned Device IPA` 产物构建）。
+- 相对上一份桌面端包 `1fcf0a56` 与 iOS 包 `5edb99a6`：
+  - **桌面端 / Core**：包含 `b8194446`（单测默认值对齐）与 `be3ec515`（修复 `openless-core` 4 处 clippy 告警）。
+  - **iOS 端**：完整并入 `design/mobile-ios-ui-baseline`（至 `46240852` / `5edb99a6`）全部改动，并在 `openless-all/ios/CoreHost/Patches/ios-input-contracts.patch` 合并保留 `fix/beta4-ux-latency` 的 `api.rs` 上下文与 `46240852` 的 `cloud_sync_e2ee/service.rs`、`domains.rs`、`marketplace.rs` 补丁。
+  - **CI 契约与本地验证**：合并时同步保留 `ci-changed-areas.test.mjs`、`ci-consolidation.test.mjs`、`ci-performance.test.mjs` 对移除 `ui-motion` 与 `test-interface-resources.py` 的断言；本机通过 `git diff --check`、`git apply --directory=openless-all/app --check openless-all/ios/CoreHost/Patches/ios-input-contracts.patch` 与上述 3 项 Node 契约检查；临时下载目录已清理。
+
+## 上一份桌面端包：1fcf0a56（2026-12-01，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-1fcf0a56-macOS-arm64.dmg`，31,198,407 字节（约 29.8 MiB）；SHA256 `7a07aa85c999fe0fd1962adf0049ea3763815a9355d023fa19b607d53b52634f`，下载源与交付文件哈希一致；`hdiutil verify` 通过（VALID）。
 - 构建提交 `1fcf0a56a6767a0a6c0975508083f37a5a03e83f`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46463075255)成功（13 分 50 秒）。本机未安装或启动；临时下载目录已清理。
