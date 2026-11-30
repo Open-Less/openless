@@ -2,7 +2,21 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：98048f1f（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：80ae7711（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-80ae7711-macOS-arm64.dmg`，31,181,688 字节；SHA256 `a06334e99952cf90f8182d9b239464b0094d94384f0152da0dd15921b07c6c83`，下载源与交付文件哈希一致。
+- 构建提交 `80ae77119f21fca064c00850caf489105adc416f`（含 `25a7fbd3` 功能提交与 tsc 修复）；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46412666730)成功，约 12 分钟。首次触发（`46412277322`）因两处 TypeScript 错误在前端类型检查阶段失败，已修复后重跑。
+- 镜像与身份：`hdiutil verify` 通过；包内 `OpenLess.app`，`com.openless.app`，`2.0.3-Beta.4`，arm64。本机未安装或启动。
+- 已包含最新 `origin/beta`（`d0b4236b`，无新提交）；未合并回 `beta`。
+
+相对上一份 `98048f1f`：
+
+- **词库切换条**：切换词库、点击 `+` 新建词库使用统一 `Segmented` 滑块，选中块滑动（页面重建时从旧位置继续滑，点击即乐观选中）；词库名过长时截断并可横向滚动。
+- **听写素材提示词**：100 字以内的复制文字与链接保持模型可读，提示词要求链接逐字写入正文；仅超过 100 字的文本使用 `[OPENLESS_MATERIAL_...]` 占位标记。模型漏写短链接时，程序将缺失 URL 追加到文末作为兜底。
+- **界面统一**：历史、设置、模型服务、本地识别、用量等页面的操作菜单、复制按钮、加载骨架及相关样式调整；关于页资源入口。
+- **验证范围**：本机仅 `git diff --check`、Linux-free 契约、Harmony IPC 审计检查及 `tsc --noEmit`；Rust 改动（素材占位标记与链接兜底及其单测）仅经云端打包编译，未在云端运行单测；未运行完整 CI。
+
+## 更早开发包：98048f1f（2026-11-30，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-98048f1f-macOS-arm64.dmg`，31,141,713 字节（约 29.7 MiB）。
 - 构建提交 `98048f1f5d4f1b4bb47855809b64bc62c54fe509`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46389222955)
