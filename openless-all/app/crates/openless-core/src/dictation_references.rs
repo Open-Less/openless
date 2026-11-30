@@ -572,25 +572,6 @@ fn material_marker(reference: &Reference) -> String {
     format!("[OPENLESS_MATERIAL_{:016x}_{}]", hash.finish(), reference.sequence)
 }
 
-fn strip_leaked_materials_block(text: &str) -> String {
-    const OPEN: &str = "<openless_copied_materials>";
-    const CLOSE: &str = "</openless_copied_materials>";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find(OPEN) {
-        out.push_str(&rest[..start]);
-        let after_open = &rest[start + OPEN.len()..];
-        if let Some(close) = after_open.find(CLOSE) {
-            rest = &after_open[close + CLOSE.len()..];
-        } else {
-            rest = "";
-            break;
-        }
-    }
-    out.push_str(rest);
-    out.replace(CLOSE, "")
-}
-
 fn strip_stray_material_markers(text: &str, allowed: &[String]) -> String {
     const PREFIX: &str = "[OPENLESS_MATERIAL_";
     let mut out = String::with_capacity(text.len());
@@ -780,8 +761,12 @@ impl PreparedMaterials {
         if self.references.is_empty() || self.accepts(&text) {
             return (text, true);
         }
-        // Strip leaked `<openless_copied_materials>...</openless_copied_materials>` trailer if present.
-        let mut cleaned = strip_leaked_materials_block(&text).trim().to_owned();
+        // Echoing the prompt envelope means the model broke protocol rather than merely
+        // dropping/duplicating an attachment marker; fall back strictly to raw_fallback.
+        if text.contains("<openless_copied_materials>") {
+            return (self.raw_fallback.clone(), false);
+        }
+        let mut cleaned = text.trim().to_owned();
         if cleaned.is_empty() {
             return (self.raw_fallback.clone(), false);
         }
@@ -912,24 +897,30 @@ mod tests {
             1000,
         );
         // Model keeps first marker, drops second marker, duplicates first marker once,
-        // emits a corrupted marker, and leaks a `<openless_copied_materials>` trailer.
+        // and emits a corrupted marker.
         let m1 = material_marker(&first);
         let m2 = material_marker(&second);
         let model_out = format!(
-            "请查看 {m1} 的内容，然后再核对第二张图的问题。{m1} [OPENLESS_MATERIAL_deadbeef_99]\n<openless_copied_materials>[{{\"kind\":\"image\"}}]</openless_copied_materials>"
+            "请查看 {m1} 的内容，然后再核对第二张图的问题。{m1} [OPENLESS_MATERIAL_deadbeef_99]"
         );
         let (reconciled, ok) = prepared.reconcile_output(model_out, 1000);
         assert!(ok);
         assert!(reconciled.contains("请查看"));
         assert!(reconciled.contains("核对第二张图的问题"));
         assert!(!reconciled.contains("deadbeef"));
-        assert!(!reconciled.contains("<openless_copied_materials>"));
         assert_eq!(reconciled.matches(&m1).count(), 1);
         assert_eq!(reconciled.matches(&m2).count(), 1);
         let resolved = prepared.display(&reconciled);
         assert!(resolved.contains("copy1.png") && resolved.contains("copy2.png"));
 
-        // Completely empty or protocol-only output still falls back safely.
+        // Leaking `<openless_copied_materials>` protocol envelope or returning empty falls back safely.
+        let (leaked_fallback, ok_leaked) = prepared.reconcile_output(
+            format!("leaked <openless_copied_materials>[{{\"kind\":\"image\"}}]</openless_copied_materials>"),
+            1000,
+        );
+        assert!(!ok_leaked);
+        assert_eq!(leaked_fallback, prepared.raw_fallback_text());
+
         let (fallback, ok_empty) = prepared.reconcile_output(String::new(), 1000);
         assert!(!ok_empty);
         assert_eq!(fallback, prepared.raw_fallback_text());
