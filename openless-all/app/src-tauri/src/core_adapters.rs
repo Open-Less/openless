@@ -322,7 +322,7 @@ pub(crate) fn backend_dependencies(
             transcription,
             Arc::clone(&polisher),
         )
-        .with_local_startup_spawner(Arc::clone(&task_spawner)),
+        .with_async_startup_spawner(Arc::clone(&task_spawner)),
     );
     let dictation = Arc::new(openless_core::DictationEngineRouter::new(traditional));
     let production_omni: Arc<dyn DictationEngine> =
@@ -3970,7 +3970,7 @@ impl TauriAudioRecorder {
         }
         let max_buffer_bytes = (request.pre_roll_ms as usize)
             .saturating_mul(32)
-            .clamp(2, 16_000);
+            .clamp(64_000, 128_000);
         let staged = match Recorder::start_staged_with_processing(
             request.microphone_device_name,
             max_buffer_bytes,

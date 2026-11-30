@@ -1851,6 +1851,151 @@ struct SubmittedDictation {
     submitted_at: std::time::Instant,
 }
 
+/// Strict FIFO delivery queue keyed by submission order.
+///
+/// Segments run Stage A (ASR finalization) concurrently, then wait for their
+/// ticket here before refreshing `prior_turns`, preparing deferred text
+/// insertion, polishing, inserting, and persisting history. Early failures or
+/// cancellations retire their ticket without allowing later segments to
+/// overtake an earlier in-flight segment.
+#[derive(Default)]
+struct OrderedDeliveryQueue {
+    state: Mutex<OrderedDeliveryState>,
+    notify: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct OrderedDeliveryState {
+    next_ticket: u64,
+    head: u64,
+    retired: std::collections::BTreeSet<u64>,
+}
+
+struct DeliveryWaiter {
+    queue: Arc<OrderedDeliveryQueue>,
+    ticket: u64,
+}
+
+struct DeliveryReleaseGuard {
+    queue: Arc<OrderedDeliveryQueue>,
+    ticket: u64,
+    released: bool,
+}
+
+impl OrderedDeliveryQueue {
+    fn claim(self: &Arc<Self>) -> (DeliveryWaiter, DeliveryReleaseGuard) {
+        let ticket = {
+            let mut state = self.state.lock().expect("delivery queue lock poisoned");
+            let ticket = state.next_ticket;
+            state.next_ticket = state
+                .next_ticket
+                .checked_add(1)
+                .expect("delivery queue ticket overflow");
+            ticket
+        };
+        (
+            DeliveryWaiter {
+                queue: Arc::clone(self),
+                ticket,
+            },
+            DeliveryReleaseGuard {
+                queue: Arc::clone(self),
+                ticket,
+                released: false,
+            },
+        )
+    }
+
+    fn retire(&self, ticket: u64) {
+        let advanced = {
+            let mut state = self.state.lock().expect("delivery queue lock poisoned");
+            if ticket < state.head {
+                false
+            } else if ticket == state.head {
+                state.head += 1;
+                while state.retired.remove(&state.head) {
+                    state.head += 1;
+                }
+                true
+            } else {
+                state.retired.insert(ticket);
+                false
+            }
+        };
+        if advanced {
+            self.notify.notify_waiters();
+        }
+    }
+}
+
+impl DeliveryWaiter {
+    async fn wait_for_turn(&self) {
+        loop {
+            let notified = self.queue.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let state = self
+                    .queue
+                    .state
+                    .lock()
+                    .expect("delivery queue lock poisoned");
+                if state.head >= self.ticket {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
+impl Drop for DeliveryReleaseGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.queue.retire(self.ticket);
+        }
+    }
+}
+
+struct CaptureStoppingGuard {
+    count: Arc<std::sync::atomic::AtomicUsize>,
+    phase_changed: Arc<tokio::sync::Notify>,
+    active: bool,
+}
+
+impl CaptureStoppingGuard {
+    fn enter(
+        count: Arc<std::sync::atomic::AtomicUsize>,
+        phase_changed: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self {
+            count,
+            phase_changed,
+            active: true,
+        }
+    }
+
+    fn finish(mut self) {
+        if self.active {
+            self.active = false;
+            self.count.fetch_sub(1, Ordering::AcqRel);
+            self.phase_changed.notify_waiters();
+        }
+    }
+}
+
+impl Drop for CaptureStoppingGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false;
+            self.count.fetch_sub(1, Ordering::AcqRel);
+            self.phase_changed.notify_waiters();
+        }
+    }
+}
+
 impl MutableState {
     fn advance_dictation_style_epoch(&mut self) {
         self.dictation_style_epoch = self.dictation_style_epoch.checked_add(1)
@@ -2857,7 +3002,8 @@ pub struct OpenLessBackend {
     settings_write_gate: Arc<Mutex<()>>,
     // Serialize channel ownership changes through runtime cleanup, not status reads.
     local_asr_channel_gate: tokio::sync::Mutex<()>,
-    dictation_processing_gate: tokio::sync::Mutex<()>,
+    dictation_delivery_queue: Arc<OrderedDeliveryQueue>,
+    capture_stopping_count: Arc<std::sync::atomic::AtomicUsize>,
     cloud_sync: Option<crate::cloud_sync::CloudSyncService>,
     encrypted_sync: Option<crate::cloud_sync_e2ee::EncryptedSyncService>,
     encrypted_sync_store: Option<Arc<crate::cloud_sync_e2ee_store::CoreSyncStore>>,
@@ -3750,7 +3896,8 @@ impl OpenLessBackend {
             provider_credentials_revision: Default::default(),
             settings_write_gate,
             local_asr_channel_gate: tokio::sync::Mutex::new(()),
-            dictation_processing_gate: tokio::sync::Mutex::new(()),
+            dictation_delivery_queue: Arc::new(OrderedDeliveryQueue::default()),
+            capture_stopping_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cloud_sync,
             encrypted_sync,
             encrypted_sync_store,
@@ -6061,7 +6208,7 @@ impl OpenLessBackend {
         }
     }
 
-    fn arm_pending_audio_capture(
+    async fn arm_pending_audio_capture(
         &self,
         press_id: u64,
         pressed_at: std::time::Instant,
@@ -6087,15 +6234,17 @@ impl OpenLessBackend {
             microphone_device_name: (!preferences.microphone_device_name.trim().is_empty())
                 .then(|| preferences.microphone_device_name.clone()),
             low_latency: preferences.low_latency_dictation_enabled,
-            pre_roll_ms: 500,
+            pre_roll_ms: 2_000,
             audio_processing: crate::audio::AudioProcessingConfig {
                 enhancement_enabled: preferences.audio_enhancement_enabled,
                 echo_cancellation_enabled: preferences.echo_cancellation_enabled,
                 dsp: preferences.audio_dsp,
             },
         };
-        match self.deps.dictation_engine.arm_audio_capture(request) {
-            Ok(capture) => {
+        let engine = Arc::clone(&self.deps.dictation_engine);
+        let armed = tokio::task::spawn_blocking(move || engine.arm_audio_capture(request)).await;
+        match armed {
+            Ok(Ok(capture)) => {
                 let replaced = self
                     .pending_audio_captures
                     .lock()
@@ -6110,9 +6259,13 @@ impl OpenLessBackend {
                 }
                 true
             }
-            Err(error) if error.code == BackendErrorCode::Unsupported => false,
-            Err(error) => {
+            Ok(Err(error)) if error.code == BackendErrorCode::Unsupported => false,
+            Ok(Err(error)) => {
                 log::warn!("provisional dictation capture unavailable: {error}");
+                false
+            }
+            Err(error) => {
+                log::warn!("provisional dictation capture task failed: {error}");
                 false
             }
         }
@@ -6251,6 +6404,29 @@ impl OpenLessBackend {
         if still_held.is_some_and(|check| !check()) {
             return Ok(CliDispatchOutcome::Noop);
         }
+        // If a previous segment is in the brief millisecond window closing the
+        // physical microphone before moving into `processing_dictations`, wait
+        // for that release so rapid Hold re-presses are admitted cleanly.
+        if matches!(edge, DictationHotkeyEdge::Pressed { .. })
+            && self.capture_stopping_count.load(Ordering::Acquire) > 0
+        {
+            let deadline =
+                tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+            while self.capture_stopping_count.load(Ordering::Acquire) > 0 {
+                let notified = self.phase_changed.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.capture_stopping_count.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    break;
+                }
+            }
+            if still_held.is_some_and(|check| !check()) {
+                return Ok(CliDispatchOutcome::Noop);
+            }
+        }
         let modifier_only = still_held.is_none()
             && (crate::shortcut_types::is_modifier_chord_binding(&preferences.dictation_hotkey)
                 || crate::hotkey_interpreter::modifier_arbitration_required(
@@ -6278,7 +6454,9 @@ impl OpenLessBackend {
                 intent,
                 HotkeyIntent::Start { .. } | HotkeyIntent::WaitForModifierGrace { .. }
             ) && options.start.audio_source == DictationAudioSource::Microphone
-                && self.arm_pending_audio_capture(press_id, at, options.start.audio_source)
+                && self
+                    .arm_pending_audio_capture(press_id, at, options.start.audio_source)
+                    .await
             {
                 Some(PendingAudioCaptureAbortGuard {
                     captures: Arc::clone(&self.pending_audio_captures),
@@ -6369,6 +6547,10 @@ impl OpenLessBackend {
                 Ok(CliDispatchOutcome::Noop)
             }
             HotkeyIntent::Start { press_id } => {
+                // Reservation already claimed the session slot; release the
+                // hotkey dispatch gate before awaiting platform startup so a
+                // Toggle stop or cancel edge is never blocked behind startup.
+                drop(_dispatch_guard);
                 let result = match reservation.expect("Start intent must claim its session") {
                     Ok(reservation) => {
                         self.start_reserved_dictation(reservation, options.start)
@@ -9593,19 +9775,27 @@ impl OpenLessBackend {
 
         // Native stop joins the audio producer before capture can be reassigned.
         // An error cannot prove release; keep the capture lease through cleanup.
+        let stopping_guard = CaptureStoppingGuard::enter(
+            Arc::clone(&self.capture_stopping_count),
+            Arc::clone(&self.phase_changed),
+        );
         let capture_released = self
             .deps
             .dictation_engine
             .stop_recording(session_id)
             .await
             .unwrap_or(false);
-        if capture_released {
+        // Claim the strict FIFO delivery ticket at submission order so
+        // concurrent Stage A ASR completions can never overtake an earlier
+        // segment during polishing, text insertion, or history persistence.
+        let (delivery_waiter, _delivery_release_guard) = if capture_released {
             let mut hotkey = self
                 .hotkey
                 .lock()
                 .expect("hotkey interpreter lock poisoned");
             let mut state = self.state.write().expect("backend state lock poisoned");
             ensure_active_session(&state, session_id)?;
+            let ticket = self.dictation_delivery_queue.claim();
             let snapshot = std::mem::take(&mut state.dictation);
             state.processing_dictations.insert(
                 session_id,
@@ -9628,26 +9818,99 @@ impl OpenLessBackend {
                 BackendEventKind::DictationJobsChanged(state.processing_snapshots()),
             );
             self.phase_changed.notify_waiters();
-        }
-        // Queue final ASR/polish/insertion work, including unsafe local models.
-        // Waiting here never owns the physical recorder.
-        let _processing = self.dictation_processing_gate.lock().await;
-        // Prepare the captured destination only after the predecessor has fully
-        // delivered. This enables stable polish streaming/TSF composition without
-        // acquiring native input resources during an overlapping recording.
-        let preparation = self
-            .text_insertions
-            .lock()
-            .expect("text insertion registry lock poisoned")
-            .get(&session_id)
-            .cloned();
-        if let Some(preparation) = preparation {
-            // Final insertion reports preparation errors after retaining the transcript.
-            let _ = preparation.await;
-        }
+            ticket
+        } else {
+            self.dictation_delivery_queue.claim()
+        };
+        stopping_guard.finish();
+
         let progress = self.engine_progress_sink();
         let resources = self.voice_sessions.hold_resources(session_id)?;
-        let finishing = self.deps.dictation_engine.finish(session_id, progress);
+        let delivery_cancel = resources.cancel.clone();
+        let delivery_state = Arc::clone(&self.state);
+        let delivery_history = Arc::clone(&self.history);
+        let delivery_insertions = Arc::clone(&self.text_insertions);
+        let delivery_fallback_context = Arc::clone(&context);
+        let before_polish: crate::ports::BeforePolishHook = Box::new(move |session_id| {
+            Box::pin(async move {
+                tokio::select! {
+                    biased;
+                    _ = delivery_cancel.cancelled() => {
+                        return Err(VoiceCaptureLifecycle::cancelled_error());
+                    }
+                    _ = delivery_waiter.wait_for_turn() => {}
+                }
+                if delivery_cancel.is_cancelled() {
+                    return Err(VoiceCaptureLifecycle::cancelled_error());
+                }
+                // Refresh `prior_turns` now that every earlier submitted segment has
+                // finished polishing, insertion, and history persistence. The static
+                // system prompt prefix stays intact to preserve Prompt Cache routing.
+                let mut refreshed_context = {
+                    let guard = delivery_state
+                        .read()
+                        .expect("backend state lock poisoned");
+                    guard
+                        .session_context(session_id)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::clone(&delivery_fallback_context))
+                };
+                if refreshed_context.output_target != DictationOutputTarget::AskComposer
+                    && refreshed_context.polish.context_window_minutes > 0
+                {
+                    match delivery_history
+                        .recent_within_minutes(refreshed_context.polish.context_window_minutes)
+                    {
+                        Ok(sessions) => {
+                            let refreshed_turns =
+                                crate::dictation_context::eligible_polish_context_turns(
+                                    sessions,
+                                    &refreshed_context.polish.style_pack_id,
+                                    refreshed_context.polish.translation_active,
+                                );
+                            if refreshed_turns != refreshed_context.polish.prior_turns {
+                                let mut updated = (*refreshed_context).clone();
+                                updated.polish.prior_turns = refreshed_turns;
+                                refreshed_context = Arc::new(updated);
+                                let mut guard = delivery_state
+                                    .write()
+                                    .expect("backend state lock poisoned");
+                                if let Some(task) =
+                                    guard.processing_dictations.get_mut(&session_id)
+                                {
+                                    task.context = Arc::clone(&refreshed_context);
+                                } else if guard.dictation.session_id == Some(session_id) {
+                                    guard.dictation_context = Some(Arc::clone(&refreshed_context));
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "failed to refresh polish history context before Stage B: {error}"
+                            );
+                        }
+                    }
+                }
+                // Prepare the captured destination only after the predecessor has fully
+                // delivered. This enables stable polish streaming/TSF composition without
+                // acquiring native input resources during an overlapping recording.
+                let preparation = delivery_insertions
+                    .lock()
+                    .expect("text insertion registry lock poisoned")
+                    .get(&session_id)
+                    .cloned();
+                if let Some(preparation) = preparation {
+                    // Final insertion reports preparation errors after retaining the transcript.
+                    let _ = preparation.await;
+                }
+                Ok(refreshed_context)
+            })
+        });
+        let finishing = Arc::clone(&self.deps.dictation_engine).finish_with_polish_gate(
+            session_id,
+            progress,
+            before_polish,
+        );
         // finish() has taken the recorder out of the engine's registry. Cancel
         // can no longer join that stop through engine.cancel(), so its original
         // owner must retain the shared lease even without a text insertion.

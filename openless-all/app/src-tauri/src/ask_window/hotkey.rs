@@ -244,6 +244,9 @@ pub(crate) fn abort_fn_companion() {
 }
 
 pub(crate) fn keyboard_edge(key: u16, down: bool, repeat: bool, disabled: bool) -> Disposition {
+    if !crate::build_identity::ask_anything_available() {
+        return Disposition::Stock;
+    }
     let Some(runtime) = RUNTIME.get() else {
         return Disposition::Stock;
     };
@@ -632,10 +635,13 @@ async fn dispatch(desktop: Weak<Desktop>, mut receiver: mpsc::UnboundedReceiver<
                 let preexisting_grace = !mac_fn && matches!(stroke.origin, Origin::Ordinary)
                     && stroke.binding.modifier_only
                     && !active;
-                if mac_fn || (!preexisting_grace
-                    && matches!(stroke.binding.mode, HotkeyMode::Hold | HotkeyMode::Auto)
-                    && !active
-                    && (matches!(stroke.origin, Origin::Ordinary) || !desktop.voice_is_pending()))
+                let immediate_stop = active && matches!(stroke.origin, Origin::Ordinary);
+                if !immediate_stop
+                    && (mac_fn
+                        || (!preexisting_grace
+                            && matches!(stroke.binding.mode, HotkeyMode::Hold | HotkeyMode::Auto)
+                            && (matches!(stroke.origin, Origin::Ordinary)
+                                || !desktop.voice_is_pending())))
                 {
                     if let Some(runtime) = RUNTIME.get() {
                         let tx = runtime.tx.clone();
@@ -653,7 +659,7 @@ async fn dispatch(desktop: Weak<Desktop>, mut receiver: mpsc::UnboundedReceiver<
                     stop_only: active,
                     completed: false,
                 };
-                if preexisting_grace {
+                if preexisting_grace || immediate_stop {
                     next.start(&desktop, &edges, false, None);
                 }
                 current = Some(next);

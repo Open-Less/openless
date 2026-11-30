@@ -47,6 +47,7 @@ pub struct PipelineDictationEngine {
     polisher: Arc<dyn TextPolisher>,
     polish_failure_policy: PolishFailurePolicy,
     local_startup_spawner: Option<Arc<dyn crate::TaskSpawner>>,
+    async_startup_spawner: Option<Arc<dyn crate::TaskSpawner>>,
     sessions: Arc<Mutex<HashMap<SessionId, Arc<PipelineSession>>>>,
     pending_captures: Arc<Mutex<HashMap<u64, Box<dyn PendingAudioCapture>>>>,
 }
@@ -194,6 +195,7 @@ impl PipelineDictationEngine {
             polisher,
             polish_failure_policy: PolishFailurePolicy::UseRawText,
             local_startup_spawner: None,
+            async_startup_spawner: None,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             pending_captures: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -204,6 +206,16 @@ impl PipelineDictationEngine {
     /// the microphone before inference is ready.
     /// Cloud routes and stable (record-first) mode keep their existing behavior.
     pub fn with_local_startup_spawner(mut self, spawner: Arc<dyn crate::TaskSpawner>) -> Self {
+        self.local_startup_spawner = Some(spawner);
+        self
+    }
+
+    /// Once microphone capture is live, move both local and cloud streaming ASR
+    /// preparation/connection to a background task so the session enters
+    /// `Recording` immediately while `BufferedTranscriptionSession` buffers
+    /// incoming PCM losslessly.
+    pub fn with_async_startup_spawner(mut self, spawner: Arc<dyn crate::TaskSpawner>) -> Self {
+        self.async_startup_spawner = Some(Arc::clone(&spawner));
         self.local_startup_spawner = Some(spawner);
         self
     }
@@ -275,6 +287,7 @@ impl DictationEngine for PipelineDictationEngine {
         let transcription_engine = Arc::clone(&self.transcription);
         let sessions = Arc::clone(&self.sessions);
         let pending_captures = Arc::clone(&self.pending_captures);
+        let async_startup_spawner = self.async_startup_spawner.clone();
         let local_startup_spawner = self.local_startup_spawner.clone().filter(|_| {
             crate::dictation_context::is_local_asr_provider(&context.asr.provider_type)
         });
@@ -435,17 +448,8 @@ impl DictationEngine for PipelineDictationEngine {
             }
             // No provider preparation, configuration I/O or network work may
             // delay opening/promoting the microphone. The existing bounded
-            // transcription buffer retains the captured prefix during prepare.
-            let preparation_result = async {
-                progress.publish(session_id, EngineProgress::CaptureReady)?;
-                if let Some(stopping) = stopping {
-                    // finish() retains the archive and reports any native stop failure.
-                    let _ = stopping.await;
-                }
-                preparation.prepare().await
-            }
-            .await;
-            if preparation_result.is_err() || session.cancelled.load(Ordering::Acquire) {
+            // transcription buffer retains the captured prefix during prepare/attach.
+            if let Err(error) = progress.publish(session_id, EngineProgress::CaptureReady) {
                 let recording = session
                     .resources
                     .lock()
@@ -457,45 +461,92 @@ impl DictationEngine for PipelineDictationEngine {
                 }
                 let _ = cancel_transcription_once(&session, Arc::clone(&buffered)).await;
                 remove_session(&sessions, session_id, &session);
-                return Err(if session.cancelled.load(Ordering::Acquire) {
-                    cancelled_error("dictation cancelled while preparing the provider")
-                } else {
-                    preparation_result.err().expect("preparation failed")
-                });
+                return Err(error);
             }
-            if let Some(spawner) = local_startup_spawner.filter(|_| !stable) {
-                let attaching = buffered.attach();
-                let progress = Arc::clone(&buffered.inner.progress);
-                let session = Arc::clone(&session);
-                spawner.spawn(Box::pin(async move {
-                    if let Err(error) = attaching.await {
-                        if !session.cancelled.load(Ordering::Acquire)
-                            && !session.finishing.load(Ordering::Acquire)
-                        {
-                            let _ = progress.publish(crate::ports::RecordingEvent::Fatal(error));
+            if let Some(stopping) = stopping {
+                // finish() retains the archive and reports any native stop failure.
+                let _ = stopping.await;
+            }
+            if let Some(spawner) = async_startup_spawner {
+                if !stable {
+                    let attaching = buffered.attach();
+                    let progress = Arc::clone(&buffered.inner.progress);
+                    let session = Arc::clone(&session);
+                    spawner.spawn(Box::pin(async move {
+                        if let Err(error) = attaching.await {
+                            if has_local_fallback && !session.cancelled.load(Ordering::Acquire) {
+                                log::warn!(
+                                    "[dictation] cloud ASR startup failed; keeping local fallback: {error}"
+                                );
+                            } else if !session.cancelled.load(Ordering::Acquire)
+                                && !session.finishing.load(Ordering::Acquire)
+                            {
+                                let _ =
+                                    progress.publish(crate::ports::RecordingEvent::Fatal(error));
+                            }
                         }
+                    }));
+                } else {
+                    let preparation = Arc::clone(&preparation);
+                    spawner.spawn(Box::pin(async move {
+                        let _ = preparation.prepare().await;
+                    }));
+                }
+            } else {
+                let preparation_result = preparation.prepare().await;
+                if preparation_result.is_err() || session.cancelled.load(Ordering::Acquire) {
+                    let recording = session
+                        .resources
+                        .lock()
+                        .expect("pipeline resource lock poisoned")
+                        .recording
+                        .take();
+                    if let Some(recording) = recording {
+                        let _ = recording.stop().await;
                     }
-                }));
-            } else if !stable {
-                if let Err(error) = buffered.attach().await {
-                    // Keep capturing for the local replay; the buffer retains the cloud error.
-                    if has_local_fallback && !session.cancelled.load(Ordering::Acquire) {
-                        log::warn!(
-                            "[dictation] cloud ASR startup failed; keeping local fallback: {error}"
-                        );
+                    let _ = cancel_transcription_once(&session, Arc::clone(&buffered)).await;
+                    remove_session(&sessions, session_id, &session);
+                    return Err(if session.cancelled.load(Ordering::Acquire) {
+                        cancelled_error("dictation cancelled while preparing the provider")
                     } else {
-                        let recording = session
-                            .resources
-                            .lock()
-                            .expect("pipeline resource lock poisoned")
-                            .recording
-                            .take();
-                        if let Some(recording) = recording {
-                            let _ = recording.stop().await;
+                        preparation_result.err().expect("preparation failed")
+                    });
+                }
+                if let Some(spawner) = local_startup_spawner.filter(|_| !stable) {
+                    let attaching = buffered.attach();
+                    let progress = Arc::clone(&buffered.inner.progress);
+                    let session = Arc::clone(&session);
+                    spawner.spawn(Box::pin(async move {
+                        if let Err(error) = attaching.await {
+                            if !session.cancelled.load(Ordering::Acquire)
+                                && !session.finishing.load(Ordering::Acquire)
+                            {
+                                let _ =
+                                    progress.publish(crate::ports::RecordingEvent::Fatal(error));
+                            }
                         }
-                        let _ = cancel_transcription_once(&session, Arc::clone(&buffered)).await;
-                        remove_session(&sessions, session_id, &session);
-                        return Err(error);
+                    }));
+                } else if !stable {
+                    if let Err(error) = buffered.attach().await {
+                        // Keep capturing for the local replay; the buffer retains the cloud error.
+                        if has_local_fallback && !session.cancelled.load(Ordering::Acquire) {
+                            log::warn!(
+                                "[dictation] cloud ASR startup failed; keeping local fallback: {error}"
+                            );
+                        } else {
+                            let recording = session
+                                .resources
+                                .lock()
+                                .expect("pipeline resource lock poisoned")
+                                .recording
+                                .take();
+                            if let Some(recording) = recording {
+                                let _ = recording.stop().await;
+                            }
+                            let _ = cancel_transcription_once(&session, Arc::clone(&buffered)).await;
+                            remove_session(&sessions, session_id, &session);
+                            return Err(error);
+                        }
                     }
                 }
             }
@@ -700,6 +751,155 @@ impl DictationEngine for PipelineDictationEngine {
         session_id: SessionId,
         progress: Arc<dyn EngineProgressSink>,
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
+        self.finish_inner(session_id, progress, None)
+    }
+
+    fn finish_with_polish_gate(
+        self: Arc<Self>,
+        session_id: SessionId,
+        progress: Arc<dyn EngineProgressSink>,
+        before_polish: crate::ports::BeforePolishHook,
+    ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
+        self.finish_inner(session_id, progress, Some(before_polish))
+    }
+
+    fn update_context(
+        &self,
+        session_id: SessionId,
+        context: Arc<DictationContext>,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let session = self
+            .sessions
+            .lock()
+            .expect("pipeline session lock poisoned")
+            .get(&session_id)
+            .cloned();
+        Box::pin(async move {
+            let session = session.ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "dictation pipeline session is not active",
+                )
+            })?;
+            session.update_context(context)
+        })
+    }
+
+    fn feed_audio(&self, session_id: SessionId, pcm: &[u8]) -> Result<(), BackendError> {
+        self.recorder.feed_pcm(session_id, pcm)
+    }
+
+    fn retain_failed_recording(&self, session_id: SessionId) -> Option<Arc<dyn RecordingArchive>> {
+        let session = self
+            .sessions
+            .lock()
+            .expect("pipeline session lock poisoned")
+            .get(&session_id)
+            .cloned()?;
+        if session.context().output_target == DictationOutputTarget::CloudNote {
+            return None;
+        }
+        session
+            .retain_failed_recording
+            .store(true, Ordering::Release);
+        let resources = session
+            .resources
+            .lock()
+            .expect("pipeline resource lock poisoned");
+        resources
+            .recording
+            .as_ref()
+            .and_then(PipelineRecording::archive)
+    }
+
+    fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+        let sessions = Arc::clone(&self.sessions);
+        let polisher = Arc::clone(&self.polisher);
+        let pending_captures = Arc::clone(&self.pending_captures);
+        Box::pin(async move {
+            let Some(session) = sessions
+                .lock()
+                .expect("pipeline session lock poisoned")
+                .get(&session_id)
+                .cloned()
+            else {
+                return Ok(());
+            };
+            if session.cancelled.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
+            let preserve_quick_note_archive = session.context().output_target
+                == crate::dictation_context::DictationOutputTarget::QuickNote;
+            let capture_generation = session.context().recording.capture_generation;
+
+            let (recording, transcription, buffered) = {
+                let mut resources = session
+                    .resources
+                    .lock()
+                    .expect("pipeline resource lock poisoned");
+                (
+                    resources.recording.take(),
+                    resources.transcription.clone(),
+                    resources.buffered.take(),
+                )
+            };
+            let mut first_error = None;
+            if let Some(generation) = capture_generation {
+                retain_first_error(
+                    &mut first_error,
+                    discard_pending_capture(&pending_captures, generation).await,
+                );
+            }
+            if let Some(recording) = recording {
+                let archive = recording.archive();
+                retain_first_error(&mut first_error, recording.stop().await);
+                if session.retain_failed_recording.load(Ordering::Acquire) {
+                    let mut available = None;
+                    demote_failed_archive(
+                        archive.as_ref(),
+                        session.context().output_target,
+                        &mut available,
+                    )
+                    .await;
+                } else if !preserve_quick_note_archive {
+                    if let Some(archive) = archive {
+                        retain_first_error(&mut first_error, archive.discard().await);
+                    }
+                }
+            }
+            if let Some(buffered) = buffered {
+                retain_first_error(
+                    &mut first_error,
+                    buffered.cancel_without_waiting_for_start().await,
+                );
+            } else if let Some(transcription) = transcription {
+                retain_first_error(
+                    &mut first_error,
+                    cancel_transcription_once(&session, transcription).await,
+                );
+            }
+            if session.polishing.load(Ordering::Acquire) {
+                retain_first_error(
+                    &mut first_error,
+                    cancel_polisher_once(&session, &polisher, session_id).await,
+                );
+            }
+            remove_session(&sessions, session_id, &session);
+            match first_error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        })
+    }
+}
+
+impl PipelineDictationEngine {
+    fn finish_inner(
+        &self,
+        session_id: SessionId,
+        progress: Arc<dyn EngineProgressSink>,
+        before_polish: Option<crate::ports::BeforePolishHook>,
+    ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
         let sessions = Arc::clone(&self.sessions);
         let polisher = Arc::clone(&self.polisher);
         let transcription_engine = Arc::clone(&self.transcription);
@@ -717,7 +917,7 @@ impl DictationEngine for PipelineDictationEngine {
                 remove_session(&sessions, session_id, &session);
                 return Err(cancelled_error("dictation was cancelled before finishing").into());
             }
-            let context = session.context();
+            let mut context = session.context();
 
             let (recording, transcription, prepared, buffered) = {
                 let mut resources = session
@@ -1215,6 +1415,37 @@ impl DictationEngine for PipelineDictationEngine {
                 _ => None,
             };
             let strategy_skips = strategy_skips_polish(&context, strategy_decision.as_ref());
+            // Stage B boundary: acquire the backend's strict FIFO delivery turn
+            // and refresh session context (e.g., newly persisted `prior_turns`)
+            // before polishing or returning text for insertion.
+            if let Some(before_polish) = before_polish {
+                match before_polish(session_id).await {
+                    Ok(refreshed) => {
+                        context = refreshed;
+                        *session
+                            .context
+                            .write()
+                            .expect("pipeline context lock poisoned") = Arc::clone(&context);
+                    }
+                    Err(error) => {
+                        remove_session(&sessions, session_id, &session);
+                        let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);
+                        failure.raw_text = Some(transcript.text);
+                        failure.duration_ms = Some(transcript.duration_ms);
+                        failure.asr_ms = asr_ms;
+                        failure.has_audio_recording = has_audio_recording;
+                        failure.asr_call_label = asr_call_label;
+                        return Err(failure);
+                    }
+                }
+                if session.cancelled.load(Ordering::Acquire) {
+                    remove_session(&sessions, session_id, &session);
+                    return Err(cancelled_error(
+                        "dictation was cancelled while waiting for ordered delivery",
+                    )
+                    .into());
+                }
+            }
             let materials = crate::dictation_references::PreparedMaterials::new(
                 &transcript.text, progress.dictation_references(session_id), transcript.duration_ms,
             );
@@ -1428,135 +1659,6 @@ impl DictationEngine for PipelineDictationEngine {
                 asr_call_label,
                 llm_call_label: polish_output.llm_call_label,
             })
-        })
-    }
-
-    fn update_context(
-        &self,
-        session_id: SessionId,
-        context: Arc<DictationContext>,
-    ) -> BoxFuture<'static, Result<(), BackendError>> {
-        let session = self
-            .sessions
-            .lock()
-            .expect("pipeline session lock poisoned")
-            .get(&session_id)
-            .cloned();
-        Box::pin(async move {
-            let session = session.ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorCode::InvalidState,
-                    "dictation pipeline session is not active",
-                )
-            })?;
-            session.update_context(context)
-        })
-    }
-
-    fn feed_audio(&self, session_id: SessionId, pcm: &[u8]) -> Result<(), BackendError> {
-        self.recorder.feed_pcm(session_id, pcm)
-    }
-
-    fn retain_failed_recording(&self, session_id: SessionId) -> Option<Arc<dyn RecordingArchive>> {
-        let session = self
-            .sessions
-            .lock()
-            .expect("pipeline session lock poisoned")
-            .get(&session_id)
-            .cloned()?;
-        if session.context().output_target == DictationOutputTarget::CloudNote {
-            return None;
-        }
-        session
-            .retain_failed_recording
-            .store(true, Ordering::Release);
-        let resources = session
-            .resources
-            .lock()
-            .expect("pipeline resource lock poisoned");
-        resources
-            .recording
-            .as_ref()
-            .and_then(PipelineRecording::archive)
-    }
-
-    fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
-        let sessions = Arc::clone(&self.sessions);
-        let polisher = Arc::clone(&self.polisher);
-        let pending_captures = Arc::clone(&self.pending_captures);
-        Box::pin(async move {
-            let Some(session) = sessions
-                .lock()
-                .expect("pipeline session lock poisoned")
-                .get(&session_id)
-                .cloned()
-            else {
-                return Ok(());
-            };
-            if session.cancelled.swap(true, Ordering::AcqRel) {
-                return Ok(());
-            }
-            let preserve_quick_note_archive = session.context().output_target
-                == crate::dictation_context::DictationOutputTarget::QuickNote;
-            let capture_generation = session.context().recording.capture_generation;
-
-            let (recording, transcription, buffered) = {
-                let mut resources = session
-                    .resources
-                    .lock()
-                    .expect("pipeline resource lock poisoned");
-                (
-                    resources.recording.take(),
-                    resources.transcription.clone(),
-                    resources.buffered.take(),
-                )
-            };
-            let mut first_error = None;
-            if let Some(generation) = capture_generation {
-                retain_first_error(
-                    &mut first_error,
-                    discard_pending_capture(&pending_captures, generation).await,
-                );
-            }
-            if let Some(recording) = recording {
-                let archive = recording.archive();
-                retain_first_error(&mut first_error, recording.stop().await);
-                if session.retain_failed_recording.load(Ordering::Acquire) {
-                    let mut available = None;
-                    demote_failed_archive(
-                        archive.as_ref(),
-                        session.context().output_target,
-                        &mut available,
-                    )
-                    .await;
-                } else if !preserve_quick_note_archive {
-                    if let Some(archive) = archive {
-                        retain_first_error(&mut first_error, archive.discard().await);
-                    }
-                }
-            }
-            if let Some(buffered) = buffered {
-                retain_first_error(
-                    &mut first_error,
-                    buffered.cancel_without_waiting_for_start().await,
-                );
-            } else if let Some(transcription) = transcription {
-                retain_first_error(
-                    &mut first_error,
-                    cancel_transcription_once(&session, transcription).await,
-                );
-            }
-            if session.polishing.load(Ordering::Acquire) {
-                retain_first_error(
-                    &mut first_error,
-                    cancel_polisher_once(&session, &polisher, session_id).await,
-                );
-            }
-            remove_session(&sessions, session_id, &session);
-            match first_error {
-                Some(error) => Err(error),
-                None => Ok(()),
-            }
         })
     }
 }
@@ -2470,25 +2572,36 @@ impl BufferedTranscriptionSession {
                     };
                     let inner = Arc::clone(&self.inner);
                     return Box::pin(async move {
-                        waiter.notified().await;
-                        match &*inner
-                            .state
-                            .lock()
-                            .expect("buffered transcription lock poisoned")
-                        {
-                            BufferedTranscriptionState::Direct(session) => Ok(Arc::clone(session)),
-                            BufferedTranscriptionState::Failed(error) => Err(error.clone()),
-                            BufferedTranscriptionState::Cancelled => {
-                                Err(cancelled_error("transcription buffer was cancelled"))
+                        loop {
+                            let notified = waiter.notified();
+                            tokio::pin!(notified);
+                            notified.as_mut().enable();
+                            match &*inner
+                                .state
+                                .lock()
+                                .expect("buffered transcription lock poisoned")
+                            {
+                                BufferedTranscriptionState::Direct(session) => {
+                                    return Ok(Arc::clone(session));
+                                }
+                                BufferedTranscriptionState::Failed(error) => {
+                                    return Err(error.clone());
+                                }
+                                BufferedTranscriptionState::Cancelled => {
+                                    return Err(cancelled_error(
+                                        "transcription buffer was cancelled",
+                                    ));
+                                }
+                                BufferedTranscriptionState::Attaching { .. } => {}
+                                BufferedTranscriptionState::Buffering(_)
+                                | BufferedTranscriptionState::SpilledToArchive { .. } => {
+                                    return Err(BackendError::new(
+                                        BackendErrorCode::Internal,
+                                        "transcription attachment did not settle",
+                                    ));
+                                }
                             }
-                            BufferedTranscriptionState::Buffering(_)
-                            | BufferedTranscriptionState::SpilledToArchive { .. }
-                            | BufferedTranscriptionState::Attaching { .. } => {
-                                Err(BackendError::new(
-                                    BackendErrorCode::Internal,
-                                    "transcription attachment did not settle",
-                                ))
-                            }
+                            notified.await;
                         }
                     });
                 }

@@ -1009,15 +1009,11 @@ impl super::Integration for DesktopPorts {
             if let (Some(commit), openless_core::DictationHotkeyEdge::Pressed { press_id, .. }) =
                 (fn_commit, edge)
             {
-                let backend = coordinator.backend();
-                if let Err(error) = backend
-                    .dispatch_arbitrated_dictation_hotkey_press(edge, || {
+                coordinator
+                    .dispatch_ask_arbitrated_press(edge, move || {
                         super::hotkey::fn_stroke_is_current(press_id, commit)
                     })
-                    .await
-                {
-                    log::warn!("[ask] ordinary Fn dispatch failed: {error}");
-                }
+                    .await;
                 return;
             }
             coordinator.dispatch_ask_passthrough(edge).await;

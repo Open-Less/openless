@@ -1160,6 +1160,18 @@ impl Coordinator {
         }
     }
 
+    #[cfg(not(mobile))]
+    pub(crate) async fn dispatch_ask_arbitrated_press(
+        &self,
+        edge: openless_core::DictationHotkeyEdge,
+        still_held: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        if let Err(error) = dictation::dispatch_arbitrated_press(&self.inner, edge, still_held).await
+        {
+            log::warn!("[ask] ordinary Fn dispatch failed: {error}");
+        }
+    }
+
     fn present_core_capsule_at_revision(
         &self,
         mut payload: CapsulePayload,

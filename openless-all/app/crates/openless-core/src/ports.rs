@@ -341,6 +341,17 @@ pub trait EngineProgressSink: Send + Sync {
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError>;
 }
 
+/// Async hook invoked by two-stage [`DictationEngine`] implementations after
+/// transcription completes and before polishing begins.
+///
+/// The hook acquires the backend's strict FIFO delivery turn (waiting for all
+/// earlier submitted segments to complete polishing, insertion, and history
+/// persistence), refreshes the session context (e.g., latest `prior_turns`),
+/// prepares deferred text insertion, and returns the refreshed context.
+pub type BeforePolishHook = Box<
+    dyn FnOnce(SessionId) -> BoxFuture<'static, Result<Arc<DictationContext>, BackendError>> + Send,
+>;
+
 pub trait DictationEngine: Send + Sync + 'static {
     /// Begin host-owned, memory-only capture as soon as a physical generation
     /// is accepted. The returned ticket must be committed or discarded exactly
@@ -387,6 +398,33 @@ pub trait DictationEngine: Send + Sync + 'static {
         session_id: SessionId,
         progress: std::sync::Arc<dyn EngineProgressSink>,
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>>;
+
+    /// Finalize transcription concurrently when supported, then invoke
+    /// `before_polish` to enter the backend's strict FIFO delivery turn and
+    /// receive refreshed context (such as newly persisted `prior_turns`) before
+    /// polishing begins.
+    ///
+    /// Engines that do not split transcription and polishing (such as Omni or
+    /// legacy test doubles) inherit this default, which acquires the FIFO turn
+    /// first, refreshes context when supported, and delegates to [`Self::finish`].
+    fn finish_with_polish_gate(
+        self: Arc<Self>,
+        session_id: SessionId,
+        progress: std::sync::Arc<dyn EngineProgressSink>,
+        before_polish: BeforePolishHook,
+    ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
+        Box::pin(async move {
+            let refreshed = before_polish(session_id)
+                .await
+                .map_err(EngineFailure::from)?;
+            match self.update_context(session_id, refreshed).await {
+                Ok(()) => {}
+                Err(error) if error.code == BackendErrorCode::Unsupported => {}
+                Err(error) => return Err(EngineFailure::from(error)),
+            }
+            self.finish(session_id, progress).await
+        })
+    }
 
     /// Retain an early stop request, preserving PCM and stop errors for finish().
     /// Returns false until the session is registered, or for legacy engines.

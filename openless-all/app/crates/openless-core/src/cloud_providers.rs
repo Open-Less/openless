@@ -552,15 +552,16 @@ async fn read_asr_channel_credentials(
             (ASR_MODEL_ACCOUNT, Some("deepseek-asr".into())),
         ]));
     }
-    let mut values = HashMap::new();
-    for account in ASR_SNAPSHOT_ACCOUNTS {
-        values.insert(
-            *account,
-            read_channel_credential(credentials, CredentialNamespace::Asr, channel_id, account)
-                .await?,
-        );
-    }
-    Ok(values)
+    let entries = futures_util::future::try_join_all(ASR_SNAPSHOT_ACCOUNTS.iter().map(
+        |account| async move {
+            let value =
+                read_channel_credential(credentials, CredentialNamespace::Asr, channel_id, account)
+                    .await?;
+            Ok::<_, BackendError>((*account, value))
+        },
+    ))
+    .await?;
+    Ok(entries.into_iter().collect())
 }
 
 pub(crate) async fn asr_channel_configured(
