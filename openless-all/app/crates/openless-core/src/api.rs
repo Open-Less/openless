@@ -6300,10 +6300,16 @@ impl OpenLessBackend {
         {
             // Only modifier-only triggers pay this delay. The separate Combined
             // bridge can mark the same generation while this task is sleeping.
-            tokio::time::sleep(
-                crate::hotkey_interpreter::HotkeyInterpreter::MODIFIER_ARBITRATION_GRACE,
-            )
-            .await;
+            let remaining_grace = match edge {
+                DictationHotkeyEdge::Pressed { at, .. } => {
+                    crate::hotkey_interpreter::HotkeyInterpreter::MODIFIER_ARBITRATION_GRACE
+                        .saturating_sub(at.elapsed())
+                }
+                _ => crate::hotkey_interpreter::HotkeyInterpreter::MODIFIER_ARBITRATION_GRACE,
+            };
+            if !remaining_grace.is_zero() {
+                tokio::time::sleep(remaining_grace).await;
+            }
             let (intent, reservation) = {
                 let mut hotkey = self
                     .hotkey
@@ -10724,12 +10730,36 @@ impl OpenLessBackend {
             .style_pack_id
             .as_deref()
             .filter(|id| !id.trim().is_empty());
-        // Capture target metadata before any asynchronous host or credential access.
-        let input_location = if foreground_output && preferences.cursor_context_enabled {
-            host_context.capture_input_location().await
-        } else {
-            None
-        };
+        // Capture target metadata and optional AX context in parallel so slow UI
+        // accessibility trees do not serialize ahead of microphone promotion.
+        let allow_document_context = document_permission
+            .as_ref()
+            .is_some_and(|permit| permit.is_valid());
+        let need_host_capture = options.front_app.is_none()
+            || (preferences.cursor_context_enabled && options.cursor_context.is_none());
+        let (input_location, document_context, host_capture) = tokio::join!(
+            async {
+                if foreground_output && preferences.cursor_context_enabled {
+                    host_context.capture_input_location().await
+                } else {
+                    None
+                }
+            },
+            async {
+                if foreground_output && allow_document_context {
+                    host_context.capture_document_context().await
+                } else {
+                    None
+                }
+            },
+            async {
+                if need_host_capture {
+                    Some(host_context.capture(allow_document_context).await)
+                } else {
+                    None
+                }
+            },
+        );
         let (mut assigned_ids, input_scene_prefix) = input_app
             .as_ref()
             .map(|app| self.app_styles.selection(app, input_location.as_deref()))
@@ -10755,25 +10785,14 @@ impl OpenLessBackend {
             assigned_ids.iter().map(String::as_str), active_id, &preferences.active_style_pack_id,
         )?;
         let mut captured_options = options.clone();
-        let document_context = if foreground_output
-            && document_permission.as_ref().is_some_and(|permit| permit.is_valid()) {
-            host_context.capture_document_context().await
-        } else {
-            None
-        };
-        if !document_permission.as_ref().is_some_and(|permit| permit.is_valid()) {
+        if !allow_document_context {
             // This switch controls document text, including text supplied by
             // callers. Front-application metadata is still needed for history,
             // application-aware polish, and macOS Auto newline selection.
             captured_options.cursor_context = None;
         }
-        if captured_options.front_app.is_none()
-            || (preferences.cursor_context_enabled && captured_options.cursor_context.is_none())
-        {
-            match host_context
-                .capture(document_permission.as_ref().is_some_and(|permit| permit.is_valid()))
-                .await
-            {
+        if let Some(capture_result) = host_capture {
+            match capture_result {
                 Ok(capture) => {
                     captured_options.front_app = captured_options.front_app.or(capture.front_app);
                     if preferences.cursor_context_enabled {

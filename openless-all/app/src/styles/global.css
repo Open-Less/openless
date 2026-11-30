@@ -785,6 +785,8 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 .ol-button.ol-like[data-on='true'] {
   --ol-button-ink: var(--ol-err);
   --ol-button-bg: color-mix(in srgb, var(--ol-err) 8%, transparent);
+  --ol-button-hover-bg: color-mix(in srgb, var(--ol-err) 14%, transparent);
+  --ol-button-press-bg: color-mix(in srgb, var(--ol-err) 20%, transparent);
 }
 .ol-like-compact {
   padding-inline: 4px;

@@ -3916,7 +3916,7 @@ impl TauriAudioRecorder {
         request: CaptureStartRequest,
     ) -> Result<Box<dyn PendingAudioCapture>, BackendError> {
         self.warm_hub.end_preview();
-        if request.low_latency {
+        if cfg!(target_os = "windows") && request.low_latency {
             if let Ok(staged) = self.warm_hub.arm(
                 request.press_id,
                 request.microphone_device_name.clone(),
@@ -3984,17 +3984,16 @@ impl AudioRecorder for TauriAudioRecorder {
         &self,
         request: CaptureStartRequest,
     ) -> Result<Box<dyn PendingAudioCapture>, BackendError> {
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(mobile)]
         {
             let _ = request;
             return Err(BackendError::new(
                 BackendErrorCode::Unsupported,
-                "provisional native capture is only enabled for Windows desktop",
+                "provisional native capture is only enabled for desktop",
             ));
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(not(mobile))]
         {
-            #[cfg(not(mobile))]
             if let Some(app) = self.app.lock().clone() {
                 let state = app.state::<crate::commands::MicrophoneMonitorState>();
                 let _operation = state.operation.lock();
@@ -4063,14 +4062,6 @@ impl AudioRecorder for TauriAudioRecorder {
             let worker_resume_warm_hub = Arc::clone(&resume_warm_hub);
             let backend_for_recording = Arc::clone(&backend);
             let joined = tauri::async_runtime::spawn_blocking(move || {
-                if prune_recordings_before_capture {
-                    if let Err(error) = crate::persistence::prune_recordings(
-                        recording_plan.retention_days,
-                        recording_plan.max_entries,
-                    ) {
-                        log::warn!("[recordings] prune before capture failed: {error:#}");
-                    }
-                }
                 let (archive_path, mute) = prepare_recording_options(
                     archive_path,
                     recording_plan.mute_during_recording,
@@ -4145,6 +4136,14 @@ impl AudioRecorder for TauriAudioRecorder {
                 }
                 let archive_status = recorder.archive_status();
                 *archive_status_slot.lock() = archive_status.clone();
+                if prune_recordings_before_capture {
+                    if let Err(error) = crate::persistence::prune_recordings(
+                        recording_plan.retention_days,
+                        recording_plan.max_entries,
+                    ) {
+                        log::warn!("[recordings] prune after capture failed: {error:#}");
+                    }
+                }
                 let recording = Box::new(TauriActiveRecording {
                     reference_lease,
                     recorder: Some(recorder),
@@ -6137,7 +6136,7 @@ impl openless_core::HostContextAdapter for TauriHostContextAdapter {
         let backend = self.backend.clone();
         Box::pin(async move {
             let (target, range) = (target?, range?);
-            tokio::time::timeout(std::time::Duration::from_millis(900),
+            tokio::time::timeout(std::time::Duration::from_millis(250),
                 tauri::async_runtime::spawn_blocking(move || {
                     let allowed = || {
                         let backend = backend.lock().as_ref().and_then(std::sync::Weak::upgrade);

@@ -19,14 +19,16 @@
 .ol-dialog-overlay[data-backdrop='blur-only'] {
   background: transparent;
 }
+.ol-app-viewport .ol-dialog-overlay::before,
 .ol-dialog-overlay[data-backdrop='blur-only']::before {
   content: none;
 }
-/* Keep the page filtered until the card exits, independently of modal focus and hit testing. */
+/* Blur the viewport content directly inside .ol-app-viewport so animating overlay
+   opacity never triggers WebKit's delayed ::before backdrop-filter pop. */
 .ol-app-viewport {
   --ol-dialog-content-filter: blur(6px);
 }
-.ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay[data-backdrop='blur-only']) {
+.ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay) {
   filter: var(--ol-dialog-content-filter);
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

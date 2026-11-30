@@ -24,9 +24,13 @@ async function reachMode(page: Page) {
   await expect(active(page)).toHaveAttribute('data-guide-step', 'mode');
 }
 
-test('an existing user can reopen the guide from Overview at the welcome step', async ({ page }) => {
+test('an existing user can reopen the guide from Settings at the welcome step', async ({ page }) => {
   await page.goto('/?os=mac');
-  await page.getByRole('button', { name: '重新打开入门引导', exact: true }).click();
+  await expect(page.getByRole('button', { name: '重新打开入门引导', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '设置', exact: true });
+  await settings.getByRole('button', { name: '权限与数据', exact: true }).click();
+  await settings.getByRole('button', { name: '重新打开入门引导', exact: true }).click();
   await expect(active(page)).toHaveAttribute('data-guide-step', 'welcome');
   await expect(active(page)).not.toContainText('自动风格');
   await expect(active(page)).not.toContainText('自动插入素材');

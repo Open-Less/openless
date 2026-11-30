@@ -46,25 +46,10 @@ static void OLRevealHeatmapDetails(WKWebView *webView) {
 }
 
 - (void)begin {
-    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-    BOOL reduceTransparency = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
-    if (reduceMotion || reduceTransparency) {
-        self.solid.alphaValue = 1;
-        self.solidReady = YES;
-        return;
-    }
-    __weak OLMainLaunchCover *weakCover = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 65 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        OLMainLaunchCover *cover = weakCover;
-        if (!cover.superview) return;
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = 0.14;
-            cover.solid.animator.alphaValue = 1;
-        } completionHandler:^{
-            cover.solidReady = YES;
-            [cover revealIfReady];
-        }];
-    });
+    // Keep the solid surface opaque from installation so first-frame reveal never
+    // transitions translucent -> white -> content.
+    self.solid.alphaValue = 1;
+    self.solidReady = YES;
 }
 @end
 
@@ -80,7 +65,7 @@ void openless_install_main_launch_cover(void *windowHandle) {
     cover.solid = [[NSView alloc] initWithFrame:cover.bounds];
     cover.solid.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     cover.solid.wantsLayer = YES;
-    cover.solid.alphaValue = 0;
+    cover.solid.alphaValue = 1;
     [cover addSubview:cover.solid];
     [content addSubview:cover positioned:NSWindowAbove relativeTo:nil];
     [cover updateSolidColor];

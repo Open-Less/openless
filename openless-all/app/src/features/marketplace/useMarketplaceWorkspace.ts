@@ -100,6 +100,14 @@ export function useMarketplaceWorkspace() {
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [likesSettled, setLikesSettled] = useState(false);
   const likesSeqRef = useRef(0);
+  const inFlightLikesRef = useRef<Set<string>>(new Set());
+  const desiredLikesRef = useRef<
+    Map<string, { liked: boolean; prevLiked: boolean; prevCount: number }>
+  >(new Map());
+  const likedIdsRef = useRef(likedIds);
+  likedIdsRef.current = likedIds;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const currentLogin = (prefs?.marketplaceDevLogin ?? '').trim();
   const [marketplaceSignedIn, setMarketplaceSignedIn] = useState(false);
   const authorizedLogin = marketplaceSignedIn ? currentLogin : '';
@@ -149,10 +157,16 @@ export function useMarketplaceWorkspace() {
         const serverSort: 'popular' | 'new' = sort === 'liked' ? 'popular' : sort;
         const list = await listMarketplace({ query: debouncedQuery, sort: serverSort, limit: 50 });
         if (seq !== reqSeqRef.current) return; // stale response
-        setItems(list);
+        const previousById = new Map(itemsRef.current.map((item) => [item.id, item]));
+        const merged = list.map((item) => {
+          if (!inFlightLikesRef.current.has(item.id)) return item;
+          const current = previousById.get(item.id);
+          return current ? { ...item, likeCount: current.likeCount } : item;
+        });
+        setItems(merged);
         // Cache only the "default view" (popular + empty query) so reopening is instant.
         if (serverSort === 'popular' && debouncedQuery.trim() === '') {
-          writeMarketplaceListCache(list);
+          writeMarketplaceListCache(merged);
         }
         if (notify) {
           setActionMsg({ kind: 'ok', text: t('common.refreshed') });
@@ -382,62 +396,96 @@ export function useMarketplaceWorkspace() {
     }
   };
 
+  const syncLikeCaches = useCallback(
+    (packId: string, nextCount: number, nextLiked: boolean) => {
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        if (nextLiked) next.add(packId);
+        else next.delete(packId);
+        if (currentLogin) writeCachedLikes(currentLogin, next);
+        return next;
+      });
+      setDetail((prev) => {
+        if (!prev || prev.id !== packId) return prev;
+        const updated = { ...prev, likeCount: nextCount };
+        writeMarketplaceDetailCache(updated);
+        return updated;
+      });
+      setItems((prev) => {
+        const next = prev.map((p) => (p.id === packId ? { ...p, likeCount: nextCount } : p));
+        if (sort === 'popular' && debouncedQuery.trim() === '') {
+          writeMarketplaceListCache(next);
+        }
+        return next;
+      });
+    },
+    [currentLogin, sort, debouncedQuery],
+  );
+
   const onLike = async (packId: string, likeCount: number) => {
     if (!marketplaceSignedIn) {
       setActionMsg({ kind: 'err', text: t('marketplace.myPacks.notLoggedIn') });
       setShowLogin(true);
       return;
     }
-    const prevLikedIds = likedIds;
-    const prevLikeCount = likeCount;
-    const wasLiked = prevLikedIds.has(packId);
-    // Optimistic mutate: flip the heart and adjust the count immediately so the click feels instant.
+    const wasLiked = likedIdsRef.current.has(packId);
+    const nextLiked = !wasLiked;
+    const optimisticCount = Math.max(0, likeCount + (wasLiked ? -1 : 1));
+    // Optimistic mutate: flip the heart, count, and local caches synchronously on click.
     // Bump the likes seq so an in-flight "my likes" response cannot put the heart back.
-    const optimisticCount = Math.max(0, prevLikeCount + (wasLiked ? -1 : 1));
     likesSeqRef.current += 1;
-    setLikedIds((prev) => {
-      const next = new Set(prev);
-      if (wasLiked) next.delete(packId);
-      else next.add(packId);
-      if (currentLogin) writeCachedLikes(currentLogin, next);
-      return next;
-    });
-    setDetail((prev) =>
-      prev && prev.id === packId ? { ...prev, likeCount: optimisticCount } : prev,
-    );
-    setItems((prev) =>
-      prev.map((p) => (p.id === packId ? { ...p, likeCount: optimisticCount } : p)),
-    );
-    try {
-      const r = await likeMarketplacePack(packId);
-      // After the server responds, recalibrate to the server's likeCount / alreadyLiked (guards against concurrency or local drift).
-      setDetail((prev) =>
-        prev && prev.id === packId ? { ...prev, likeCount: r.likeCount } : prev,
-      );
-      setItems((prev) => prev.map((p) => (p.id === packId ? { ...p, likeCount: r.likeCount } : p)));
-      setLikedIds((prev) => {
-        const next = new Set(prev);
-        if (r.alreadyLiked) next.add(packId);
-        else next.delete(packId);
-        if (currentLogin) writeCachedLikes(currentLogin, next);
-        return next;
+    syncLikeCaches(packId, optimisticCount, nextLiked);
+
+    const existingDesired = desiredLikesRef.current.get(packId);
+    if (existingDesired) {
+      existingDesired.liked = nextLiked;
+    } else {
+      desiredLikesRef.current.set(packId, {
+        liked: nextLiked,
+        prevLiked: wasLiked,
+        prevCount: likeCount,
       });
+    }
+
+    // Coalesce rapid clicks per pack so concurrent toggles never race and bounce the heart.
+    if (inFlightLikesRef.current.has(packId)) {
+      return;
+    }
+    inFlightLikesRef.current.add(packId);
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const r = await likeMarketplacePack(packId);
+        const desired = desiredLikesRef.current.get(packId);
+        if (!desired || r.alreadyLiked === desired.liked) {
+          likesSeqRef.current += 1;
+          syncLikeCaches(packId, r.likeCount, r.alreadyLiked);
+          desiredLikesRef.current.delete(packId);
+          break;
+        }
+        desired.prevLiked = r.alreadyLiked;
+        desired.prevCount = r.likeCount;
+      }
+      if (desiredLikesRef.current.has(packId)) {
+        const desired = desiredLikesRef.current.get(packId)!;
+        syncLikeCaches(packId, desired.prevCount, desired.prevLiked);
+        desiredLikesRef.current.delete(packId);
+      }
     } catch (error) {
       void refreshAuthStatus();
-      // Roll back to the pre-click state
+      const desired = desiredLikesRef.current.get(packId);
+      desiredLikesRef.current.delete(packId);
       likesSeqRef.current += 1;
-      setLikedIds(prevLikedIds);
-      if (currentLogin) writeCachedLikes(currentLogin, prevLikedIds);
-      setDetail((prev) =>
-        prev && prev.id === packId ? { ...prev, likeCount: prevLikeCount } : prev,
-      );
-      setItems((prev) =>
-        prev.map((p) => (p.id === packId ? { ...p, likeCount: prevLikeCount } : p)),
+      syncLikeCaches(
+        packId,
+        desired?.prevCount ?? likeCount,
+        desired?.prevLiked ?? wasLiked,
       );
       setActionMsg({
         kind: 'err',
         text: t('marketplace.errors.like', { err: errorMessage(error) }),
       });
+    } finally {
+      inFlightLikesRef.current.delete(packId);
     }
   };
 
