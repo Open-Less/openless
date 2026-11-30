@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { REQUIRED_RELEASE_GATES, verifyReleaseCi } from './verify-release-ci.mjs';
+import {
+  ALLOWED_SKIPPED_JOBS,
+  REQUIRED_RELEASE_GATES,
+  verifyReleaseCi,
+} from './verify-release-ci.mjs';
 const jobs = REQUIRED_RELEASE_GATES.map((name) => ({
   name,
   status: 'completed',
@@ -16,6 +20,11 @@ assert.equal(
         status: 'completed',
         conclusion: 'skipped',
       },
+      ...[...ALLOWED_SKIPPED_JOBS].map((name) => ({
+        name,
+        status: 'completed',
+        conclusion: 'skipped',
+      })),
     ]),
   ),
   true,
@@ -26,6 +35,27 @@ assert.throws(
   () =>
     verifyReleaseCi(report(jobs.map((job, i) => (i ? job : { ...job, conclusion: 'skipped' })))),
   /Required release gate/,
+);
+assert.throws(
+  () =>
+    verifyReleaseCi(
+      report([...jobs, { name: 'Windows GNU checks', status: 'completed', conclusion: 'skipped' }]),
+    ),
+  /did not pass/,
+);
+assert.throws(
+  () =>
+    verifyReleaseCi(
+      report([
+        ...jobs,
+        {
+          name: 'Optional official-provider live acceptance',
+          status: 'completed',
+          conclusion: 'failure',
+        },
+      ]),
+    ),
+  /did not pass/,
 );
 assert.throws(
   () =>

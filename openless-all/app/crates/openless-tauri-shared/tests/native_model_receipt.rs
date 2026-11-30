@@ -122,4 +122,3 @@ fn cold_delete_reports_a_malformed_receipt_without_forgetting_it() {
     assert!(remove(&temp.0, "whisper-small").is_err());
     assert!(receipt.is_file());
 }
-

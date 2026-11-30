@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
 
 const workflows = ['release-tauri.yml', 'release-harmony.yml'].map((name) =>
@@ -164,6 +165,61 @@ try {
         scenario.expect === 'legacy' ? 'openless-all/app' : 'openless-all/windows';
       assert.match(outputs, new RegExp(`^host_root=${expectedRoot}$`, 'm'));
     }
+  }
+  const provenanceStep = workflows[0].jobs.build.steps.find(
+    (step) => step.name === 'Write Windows artifact provenance',
+  );
+  assert.ok(provenanceStep, 'release-tauri.yml must write Windows artifact provenance');
+  for (const rel of [
+    'ime\\src\\text_service.cpp',
+    '..\\windows\\ime\\src\\text_service.cpp',
+    'windows-ime\\src\\text_service.cpp',
+  ]) {
+    assert.ok(provenanceStep.run.includes(rel), `provenance must check ${rel}`);
+  }
+  const verifyRepairStep = workflows[0].jobs.build.steps.find(
+    (step) => step.name === 'Verify repair source CI and version',
+  );
+  assert.ok(verifyRepairStep);
+  assert.equal(verifyRepairStep.env.TOOLING_SOURCE_SHA, '${{ github.workflow_sha }}');
+  assert.match(verifyRepairStep.run, /kStatusProtocolVersion/);
+  assert.match(verifyRepairStep.run, /OPENLESS_IME_FILENAME/);
+  assert.match(verifyRepairStep.run, /for ci_id in \$ci_ids; do/);
+
+  // Verify real historical Git tags when present in the local repository object store.
+  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const legacyTsfPath = ['openless-all', 'app', 'windows-ime', 'src', 'text_service.cpp'].join('/');
+  const legacyNsisPath = [
+    'openless-all',
+    'app',
+    'src-tauri',
+    'nsis',
+    'openless-ime-hooks.nsh',
+  ].join('/');
+  const hasTag = (tag) =>
+    spawnSync('git', ['rev-parse', '--verify', '--quiet', `${tag}^{tree}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    }).status === 0;
+  const showFile = (ref, path) => {
+    const res = spawnSync('git', ['show', `${ref}:${path}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+    return res.status === 0 ? res.stdout : null;
+  };
+  if (hasTag('v2.0.2-tauri')) {
+    const tsf202 = showFile('v2.0.2-tauri', legacyTsfPath);
+    assert.match(tsf202 ?? '', /kStatusProtocolVersion\s*=\s*0x4F4C0009/);
+    const nsis202 = showFile('v2.0.2-tauri', legacyNsisPath);
+    assert.match(nsis202 ?? '', /OPENLESS_IME_FILENAME/);
+  }
+  for (const legacyTag of ['v2.0.0-tauri', 'v2.0.1-tauri']) {
+    if (!hasTag(legacyTag)) continue;
+    const tsf = showFile(legacyTag, legacyTsfPath);
+    assert.doesNotMatch(tsf ?? '', /kStatusProtocolVersion/);
+    const nsis = showFile(legacyTag, legacyNsisPath);
+    assert.doesNotMatch(nsis ?? '', /OPENLESS_IME_FILENAME/);
   }
   const tauri = readFileSync(
     new URL('../../../.github/workflows/release-tauri.yml', import.meta.url),

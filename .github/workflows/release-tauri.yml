@@ -290,21 +290,52 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TOOLING_SOURCE_SHA: ${{ github.sha }}
+          TOOLING_SOURCE_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           source_sha=$(git rev-parse HEAD)
-          version=$(node -p "require('./${{ steps.win_layout.outputs.host_root }}/src-tauri/tauri.conf.json').version")
+          host_root="${{ steps.win_layout.outputs.host_root }}"
+          version=$(node -p "require('./${host_root}/src-tauri/tauri.conf.json').version")
           tag_version="${OPENLESS_RELEASE_TAG#v}"
           tag_version="${tag_version%-tauri}"
           [ "${version%%+*}" = "$tag_version" ] || { echo "::error::Tag/application version mismatch"; exit 1; }
-          ci_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$source_sha&status=success&per_page=100" --jq "[.workflow_runs[] | select(.name == \"CI\" and .head_sha == \"$source_sha\" and .conclusion == \"success\")][0].id")
-          [[ "$ci_id" =~ ^[0-9]+$ ]] || { echo "::error::No green CI for the exact tagged commit"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_id/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/release-ci-jobs.json"
+          # Enforce compatibility floor (v2.0.2-tauri+): current provenance and installer smoke
+          # require declared kStatusProtocolVersion and versioned OpenLessIme DLL registration.
+          tsf_source=""
+          for candidate in \
+            "$host_root/ime/src/text_service.cpp" \
+            "$host_root/../windows/ime/src/text_service.cpp" \
+            "$host_root/windows-ime/src/text_service.cpp"; do
+            if [ -f "$candidate" ]; then
+              tsf_source="$candidate"
+              break
+            fi
+          done
+          [ -n "$tsf_source" ] || { echo "::error::Missing Windows TSF text_service.cpp source for repair tag $OPENLESS_RELEASE_TAG"; exit 1; }
+          grep -Eq 'kStatusProtocolVersion[[:space:]]*=[[:space:]]*0x[0-9A-Fa-f]+' "$tsf_source" || {
+            echo "::error::Repair requires a tag declaring kStatusProtocolVersion (v2.0.2-tauri or newer): $OPENLESS_RELEASE_TAG"
+            exit 1
+          }
+          nsis_hook=$(node -p "const p=require('node:path'); const c=require('./${host_root}/src-tauri/tauri.conf.json'); const h=c.bundle?.windows?.nsis?.installerHooks||''; h ? p.resolve('${host_root}/src-tauri', h) : ''")
+          [ -n "$nsis_hook" ] && [ -f "$nsis_hook" ] && grep -Fq 'OPENLESS_IME_FILENAME' "$nsis_hook" || {
+            echo "::error::Repair requires versioned OpenLessIme NSIS hooks (v2.0.2-tauri or newer): $OPENLESS_RELEASE_TAG"
+            exit 1
+          }
           # The repaired tag may predate this verifier; use the immutable workflow source.
           gh api "repos/$GITHUB_REPOSITORY/contents/openless-all/app/scripts/verify-release-ci.mjs?ref=$TOOLING_SOURCE_SHA" --jq .content | base64 --decode > "$RUNNER_TEMP/verify-release-ci.mjs"
-          node "$RUNNER_TEMP/verify-release-ci.mjs" "$RUNNER_TEMP/release-ci-jobs.json"
-          echo "Repair source verified: $source_sha ($version)"
+          ci_ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$source_sha&status=success&per_page=100" --jq "[.workflow_runs[] | select(.name == \"CI\" and .head_sha == \"$source_sha\" and .conclusion == \"success\") | .id] | .[]")
+          [ -n "$ci_ids" ] || { echo "::error::No green CI for the exact tagged commit"; exit 1; }
+          verified_ci_id=""
+          for ci_id in $ci_ids; do
+            [[ "$ci_id" =~ ^[0-9]+$ ]] || continue
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_id/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/release-ci-jobs.json"
+            if node "$RUNNER_TEMP/verify-release-ci.mjs" "$RUNNER_TEMP/release-ci-jobs.json"; then
+              verified_ci_id="$ci_id"
+              break
+            fi
+          done
+          [ -n "$verified_ci_id" ] || { echo "::error::No qualifying complete CI run passed all required release gates for $source_sha"; exit 1; }
+          echo "Repair source verified: $source_sha ($version, CI run $verified_ci_id)"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -642,7 +673,7 @@ jobs:
           exit 0
 
       - name: Upload Windows Cargo timings
-        if: always() && matrix.platform == 'windows-latest'
+        if: always() && matrix.platform == 'windows-latest' && steps.win_layout.outputs.host_root != ''
         timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
@@ -811,6 +842,8 @@ jobs:
             'ime\src\text_service.cpp'
           } elseif (Test-Path -LiteralPath '..\windows\ime\src\text_service.cpp' -PathType Leaf) {
             '..\windows\ime\src\text_service.cpp'
+          } elseif (Test-Path -LiteralPath 'windows-ime\src\text_service.cpp' -PathType Leaf) {
+            'windows-ime\src\text_service.cpp'
           } else {
             throw 'Missing Windows TSF text_service.cpp source'
           }
