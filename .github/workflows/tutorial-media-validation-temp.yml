@@ -1,0 +1,51 @@
+name: Temporary onboarding media check
+on:
+  push:
+    branches: [codex/check-tutorial-media-20261130134833]
+permissions:
+  contents: read
+jobs:
+  webkit:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: openless-all/app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare isolated scratch
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/openless-tutorial-media.XXXXXX")
+          printf '%s\n' "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" > "$scratch/owner"
+          mkdir "$scratch/tmp"
+          echo "MEDIA_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
+          echo "npm_config_cache=$scratch/npm" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$scratch/browsers" >> "$GITHUB_ENV"
+      - name: Build preview and install WebKit
+        run: |
+          npm ci
+          npm run build
+          npx playwright install webkit
+      - name: Verify the tutorial media paths
+        run: npx playwright test e2e/desktop-onboarding.spec.ts e2e/tutorial-cdn-smoke.spec.ts --project=webkit --grep 'tutorial videos preload|published clips' --reporter=list --output="$MEDIA_SCRATCH/results"
+      - name: Clean test dependencies, cache and output
+        if: always() && env.MEDIA_SCRATCH != ''
+        run: |
+          python3 - <<'CLEANUP'
+          import os, pathlib, shutil
+          scratch = pathlib.Path(os.environ['MEDIA_SCRATCH'])
+          workspace = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'openless-all/app'
+          assert scratch.parent == pathlib.Path(os.environ['RUNNER_TEMP'])
+          assert scratch.name.startswith('openless-tutorial-media.') and not scratch.is_symlink()
+          assert (scratch / 'owner').read_text().strip() == os.environ['GITHUB_RUN_ID'] + ':' + os.environ['GITHUB_RUN_ATTEMPT']
+          assert pathlib.Path.cwd().resolve() == workspace.resolve()
+          for directory in (scratch, workspace / 'node_modules', workspace / 'dist'):
+              if directory.is_dir() and not directory.is_symlink():
+                  shutil.rmtree(directory)
+          CLEANUP

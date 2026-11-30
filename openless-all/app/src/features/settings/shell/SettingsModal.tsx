@@ -93,9 +93,7 @@ export function SettingsModal({
     advancedPages,
     activeAdvancedPage,
     activeGeneralPage,
-    activeAboutPage,
     onGeneralPageChange,
-    onAboutPageChange,
     focusReturnedEntry,
     asrNavigation,
     backToAdvanced,
@@ -427,7 +425,7 @@ export function SettingsModal({
                         header={
                           <>
                             {/* The toolbar title belongs to its page; static auto-save chrome stays pinned outside. */}
-                            {(!mobile || activeAdvancedPage || activeGeneralPage || activeAboutPage) && (
+                            {(!mobile || activeAdvancedPage || activeGeneralPage) && (
                               <div
                                 className="ol-settings-page-toolbar"
                                 style={{
@@ -439,15 +437,13 @@ export function SettingsModal({
                                 }}
                               >
                                 <div className="ol-settings-page-title-group">
-                                  {(activeAdvancedPage || activeGeneralPage || activeAboutPage) && (
+                                  {(activeAdvancedPage || activeGeneralPage) && (
                                     <BackButton
                                       className="ol-settings-back"
                                       onClick={
                                         activeAdvancedPage
                                           ? backToAdvanced
-                                          : activeGeneralPage
-                                            ? () => onGeneralPageChange('root')
-                                            : () => onAboutPageChange('root')
+                                          : () => onGeneralPageChange('root')
                                       }
                                       label={t('modal.back')}
                                     />
@@ -489,7 +485,7 @@ export function SettingsModal({
                                 padding: mobile ? '16px 16px 12px' : '8px 28px 12px',
                               }}
                             >
-                              {mobile && !activeAdvancedPage && !activeGeneralPage && !activeAboutPage && (
+                              {mobile && !activeAdvancedPage && !activeGeneralPage && (
                                 <h2
                                   className="ol-settings-page-title ol-settings-page-title--compact"
                                   tabIndex={-1}
@@ -649,10 +645,7 @@ export function SettingsModal({
                               />
                             )}
                             {section === 'about' && (
-                              <AboutTab
-                                page={activeAboutPage?.id ?? 'root'}
-                                onPageChange={onAboutPageChange}
-                              />
+                              <AboutTab />
                             )}
                           </div>
                           {mobile && !searching && <HelpLinks />}

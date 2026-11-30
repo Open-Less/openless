@@ -2249,7 +2249,7 @@ export const zhCN = {
       title: '远程输入',
       enableLabel: '启用远程输入',
       enableDesc:
-        '手机/平板浏览器连到电脑录音，语音实时落到电脑光标处（需 HTTPS，首次访问要信任证书）',
+        '手机或平板通过浏览器远程录音，文字输入到电脑光标处。',
       portLabel: '监听端口',
       defaultModeLabel: '默认录音方式',
       modeToggle: '点击切换',
@@ -2261,16 +2261,17 @@ export const zhCN = {
       startError: '远程输入服务启动失败：{{reason}}',
       securityHint: '仅同一局域网可访问，需输入配对码；不用时建议关闭。',
       certHint:
-        '首次连接需核对根证书指纹后再信任。升级旧版需设置一次；以后重启和换 IP 会保留信任。',
+        '首次连接需先核对证书指纹，再选择信任。',
       certFingerprintLabel: '本机根证书 SHA-256',
       certFingerprintCopy: '复制完整指纹',
       certFingerprintCopied: '指纹已复制',
       certFingerprintUnavailable: '完整指纹不可用。请勿安装或信任下载的证书。',
       certVerifyHint:
-        '在手机系统的证书详情中找到 SHA-256，与这里的全部 64 个字符逐一核对（忽略空格和冒号）。必须在开启完全信任前完成。网页、描述文件名称和标识不能证明证书身份；若不一致或无法查看完整指纹，请停止并移除已下载或安装的描述文件。',
-      certProfileHint: '描述文件应只包含一张根证书。若有其他证书、VPN 或设备管理配置，请勿安装。',
+        '在手机的证书详情中核对 SHA-256，与上方 64 个字符完全一致后再信任；不一致或无法查看完整指纹时，请停止并移除证书。',
+      certProfileHint:
+        '描述文件只应包含这一张根证书。',
       certTrustWarning:
-        '首次证书下载无法验证电脑身份，恶意局域网设备可能通过中间人攻击替换根证书。仅在可信的家庭或私人网络中安装，勿在公共或共享网络操作。根证书具备签发能力，私钥保存在这台电脑；不再使用时请从手机移除。',
+        '仅在可信的私人网络中安装；不再使用时，请从手机移除证书。',
       certSetupLink: '复制 iPhone 证书链接',
       waitingStart: '服务尚未启动。请关闭开关再打开一次，不要重启软件。',
       starting: '正在启动远程输入服务…',
