@@ -762,34 +762,17 @@ struct OpenLessToolbarView: View {
             .foregroundColor(.secondary)
             .frame(width: 30, height: 40)
         }
+        .buttonStyle(.plain)
       }
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 4) {
-          ForEach(Array(model.candidates.enumerated()), id: \.offset) { index, word in
-            Button {
-              model.onSelectCandidate(index)
-            } label: {
-              Text(verbatim: word)
-                .font(.system(size: 18, weight: (index == 0 && model.isComposingPinyin) ? .semibold : .regular))
-                .foregroundColor((index == 0 && model.isComposingPinyin) ? .dictusAccent : .primary)
-                .padding(.horizontal, 10)
-                .frame(height: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-          }
-          if model.hasNextCandidatePage && model.isComposingPinyin {
-            Button(action: model.onNextCandidatePage) {
-              Text(verbatim: model.t("更多 ›"))
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(.dictusAccent)
-                .padding(.horizontal, 10)
-                .frame(height: 40)
-            }
-            .buttonStyle(.plain)
-          }
-        }
-      }
+      SharpCandidateStripView(
+        candidates: model.candidates,
+        isComposingPinyin: model.isComposingPinyin,
+        hasNextPage: model.hasNextCandidatePage && model.isComposingPinyin,
+        moreTitle: model.t("更多 ›"),
+        onSelect: model.onSelectCandidate,
+        onNextPage: model.onNextCandidatePage
+      )
+      .frame(maxWidth: .infinity, maxHeight: 44)
       Button(action: model.onToggleCandidatesExpanded) {
         Image(systemName: model.areaMode == .candidatesExpanded ? "chevron.up" : "chevron.down")
           .font(.system(size: 14, weight: .semibold))
@@ -797,6 +780,148 @@ struct OpenLessToolbarView: View {
           .frame(width: 36, height: 40)
       }
       .buttonStyle(.plain)
+    }
+  }
+}
+
+/// Pure UIKit horizontal candidate bar that explicitly disables iOS 26 `UIScrollView`
+/// soft scroll-edge blur (`topEdgeEffect`/`bottomEdgeEffect`/`leftEdgeEffect`/`rightEdgeEffect`)
+/// so candidate text renders 100% razor-sharp inside the 52pt toolbar.
+private struct SharpCandidateStripView: UIViewRepresentable {
+  let candidates: [String]
+  let isComposingPinyin: Bool
+  let hasNextPage: Bool
+  let moreTitle: String
+  let onSelect: (Int) -> Void
+  let onNextPage: () -> Void
+
+  func makeUIView(context: Context) -> CandidateStripScrollView {
+    CandidateStripScrollView()
+  }
+
+  func updateUIView(_ uiView: CandidateStripScrollView, context: Context) {
+    uiView.configure(
+      candidates: candidates,
+      isComposingPinyin: isComposingPinyin,
+      hasNextPage: hasNextPage,
+      moreTitle: moreTitle,
+      onSelect: onSelect,
+      onNextPage: onNextPage
+    )
+  }
+
+  @MainActor
+  final class CandidateStripScrollView: UIScrollView {
+    private let stack = UIStackView()
+    private var renderedCandidates: [String] = []
+    private var renderedComposing = false
+    private var renderedHasNext = false
+    private var renderedMoreTitle = ""
+    private var onSelect: (Int) -> Void = { _ in }
+    private var onNextPage: () -> Void = {}
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      backgroundColor = .clear
+      isOpaque = false
+      showsHorizontalScrollIndicator = false
+      showsVerticalScrollIndicator = false
+      alwaysBounceHorizontal = true
+      alwaysBounceVertical = false
+      delaysContentTouches = false
+      canCancelContentTouches = true
+      contentInsetAdjustmentBehavior = .never
+      if #available(iOS 26.0, *) {
+        topEdgeEffect.isHidden = true
+        bottomEdgeEffect.isHidden = true
+        leftEdgeEffect.isHidden = true
+        rightEdgeEffect.isHidden = true
+      }
+
+      stack.axis = .horizontal
+      stack.alignment = .center
+      stack.spacing = 4
+      stack.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(stack)
+      NSLayoutConstraint.activate([
+        stack.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: 2),
+        stack.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -2),
+        stack.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor),
+        stack.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor),
+        stack.heightAnchor.constraint(equalTo: frameLayoutGuide.heightAnchor),
+      ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+      true
+    }
+
+    func configure(
+      candidates: [String],
+      isComposingPinyin: Bool,
+      hasNextPage: Bool,
+      moreTitle: String,
+      onSelect: @escaping (Int) -> Void,
+      onNextPage: @escaping () -> Void
+    ) {
+      self.onSelect = onSelect
+      self.onNextPage = onNextPage
+
+      guard renderedCandidates != candidates
+        || renderedComposing != isComposingPinyin
+        || renderedHasNext != hasNextPage
+        || renderedMoreTitle != moreTitle else { return }
+
+      let listChanged = renderedCandidates != candidates
+      renderedCandidates = candidates
+      renderedComposing = isComposingPinyin
+      renderedHasNext = hasNextPage
+      renderedMoreTitle = moreTitle
+
+      for view in stack.arrangedSubviews {
+        stack.removeArrangedSubview(view)
+        view.removeFromSuperview()
+      }
+
+      let accent = UIColor(red: 61.0 / 255.0, green: 126.0 / 255.0, blue: 1.0, alpha: 1.0)
+      for (index, word) in candidates.enumerated() {
+        let button = UIButton(type: .system)
+        let isPrimary = (index == 0 && isComposingPinyin)
+        var config = UIButton.Configuration.plain()
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+        var attributed = AttributedString(word)
+        attributed.font = UIFont.systemFont(ofSize: 18, weight: isPrimary ? .semibold : .regular)
+        attributed.foregroundColor = isPrimary ? accent : UIColor.label
+        config.attributedTitle = attributed
+        button.configuration = config
+        button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        button.addAction(UIAction { [weak self] _ in
+          self?.onSelect(index)
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(button)
+      }
+
+      if hasNextPage {
+        let moreButton = UIButton(type: .system)
+        var config = UIButton.Configuration.plain()
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+        var attributed = AttributedString(moreTitle)
+        attributed.font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        attributed.foregroundColor = accent
+        config.attributedTitle = attributed
+        moreButton.configuration = config
+        moreButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        moreButton.addAction(UIAction { [weak self] _ in
+          self?.onNextPage()
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(moreButton)
+      }
+
+      if listChanged {
+        setContentOffset(.zero, animated: false)
+      }
     }
   }
 }
@@ -828,37 +953,169 @@ struct OpenLessKeyboardChrome: View {
   }
 
   private var expandedCandidatesGrid: some View {
-    let columnsCount = model.candidates.allSatisfy({ $0.count <= 4 }) ? 4 : 2
-    let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: columnsCount)
-    return ScrollView {
-      LazyVGrid(columns: gridColumns, spacing: 6) {
-        ForEach(Array(model.candidates.enumerated()), id: \.offset) { index, word in
-          Button {
-            model.onSelectCandidate(index)
-          } label: {
-            Text(verbatim: word)
-              .font(.system(size: 18, weight: (index == 0 && model.isComposingPinyin) ? .semibold : .regular))
-              .foregroundColor((index == 0 && model.isComposingPinyin) ? .dictusAccent : .primary)
-              .lineLimit(1)
-              .minimumScaleFactor(0.75)
-              .frame(maxWidth: .infinity, minHeight: 42)
-              .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-          }
-          .buttonStyle(.plain)
-        }
-        if model.hasNextCandidatePage && model.isComposingPinyin {
-          Button(action: model.onNextCandidatePage) {
-            Text(verbatim: model.t("更多 ›"))
-              .font(.system(size: 16, weight: .semibold))
-              .foregroundColor(.dictusAccent)
-              .frame(maxWidth: .infinity, minHeight: 42)
-          }
-          .buttonStyle(.plain)
-        }
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-    }
+    SharpExpandedCandidatesGridView(
+      candidates: model.candidates,
+      isComposingPinyin: model.isComposingPinyin,
+      hasNextPage: model.hasNextCandidatePage && model.isComposingPinyin,
+      moreTitle: model.t("更多 ›"),
+      onSelect: model.onSelectCandidate,
+      onNextPage: model.onNextCandidatePage
+    )
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
+/// Pure UIKit vertical candidate grid disabling iOS 26 scroll-edge blur and scrollbars.
+private struct SharpExpandedCandidatesGridView: UIViewRepresentable {
+  let candidates: [String]
+  let isComposingPinyin: Bool
+  let hasNextPage: Bool
+  let moreTitle: String
+  let onSelect: (Int) -> Void
+  let onNextPage: () -> Void
+
+  func makeUIView(context: Context) -> ExpandedCandidatesScrollView {
+    ExpandedCandidatesScrollView()
+  }
+
+  func updateUIView(_ uiView: ExpandedCandidatesScrollView, context: Context) {
+    uiView.configure(
+      candidates: candidates,
+      isComposingPinyin: isComposingPinyin,
+      hasNextPage: hasNextPage,
+      moreTitle: moreTitle,
+      onSelect: onSelect,
+      onNextPage: onNextPage
+    )
+  }
+
+  @MainActor
+  final class ExpandedCandidatesScrollView: UIScrollView {
+    private let rowsStack = UIStackView()
+    private var renderedCandidates: [String] = []
+    private var renderedComposing = false
+    private var renderedHasNext = false
+    private var renderedMoreTitle = ""
+    private var onSelect: (Int) -> Void = { _ in }
+    private var onNextPage: () -> Void = {}
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      backgroundColor = .clear
+      isOpaque = false
+      showsVerticalScrollIndicator = false
+      showsHorizontalScrollIndicator = false
+      alwaysBounceVertical = true
+      delaysContentTouches = false
+      canCancelContentTouches = true
+      contentInsetAdjustmentBehavior = .never
+      if #available(iOS 26.0, *) {
+        topEdgeEffect.isHidden = true
+        bottomEdgeEffect.isHidden = true
+        leftEdgeEffect.isHidden = true
+        rightEdgeEffect.isHidden = true
+      }
+
+      rowsStack.axis = .vertical
+      rowsStack.spacing = 6
+      rowsStack.alignment = .fill
+      rowsStack.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(rowsStack)
+      NSLayoutConstraint.activate([
+        rowsStack.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: 6),
+        rowsStack.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -8),
+        rowsStack.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: 10),
+        rowsStack.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -10),
+        rowsStack.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -20),
+      ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+      true
+    }
+
+    func configure(
+      candidates: [String],
+      isComposingPinyin: Bool,
+      hasNextPage: Bool,
+      moreTitle: String,
+      onSelect: @escaping (Int) -> Void,
+      onNextPage: @escaping () -> Void
+    ) {
+      self.onSelect = onSelect
+      self.onNextPage = onNextPage
+
+      guard renderedCandidates != candidates
+        || renderedComposing != isComposingPinyin
+        || renderedHasNext != hasNextPage
+        || renderedMoreTitle != moreTitle else { return }
+
+      let listChanged = renderedCandidates != candidates
+      renderedCandidates = candidates
+      renderedComposing = isComposingPinyin
+      renderedHasNext = hasNextPage
+      renderedMoreTitle = moreTitle
+
+      for view in rowsStack.arrangedSubviews {
+        rowsStack.removeArrangedSubview(view)
+        view.removeFromSuperview()
+      }
+
+      let columns = candidates.allSatisfy({ $0.count <= 4 }) ? 4 : 2
+      let accent = UIColor(red: 61.0 / 255.0, green: 126.0 / 255.0, blue: 1.0, alpha: 1.0)
+      var allItems: [(title: String, isPrimary: Bool, isMore: Bool, index: Int)] = candidates.enumerated().map {
+        ($0.element, $0.offset == 0 && isComposingPinyin, false, $0.offset)
+      }
+      if hasNextPage {
+        allItems.append((moreTitle, true, true, -1))
+      }
+
+      var cursor = 0
+      while cursor < allItems.count {
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.distribution = .fillEqually
+        row.spacing = 6
+        let end = min(cursor + columns, allItems.count)
+        for item in allItems[cursor..<end] {
+          let button = UIButton(type: .system)
+          var config = UIButton.Configuration.filled()
+          config.baseBackgroundColor = UIColor.label.withAlphaComponent(0.06)
+          config.cornerStyle = .medium
+          config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
+          var attributed = AttributedString(item.title)
+          attributed.font = UIFont.systemFont(ofSize: item.isMore ? 16 : 18, weight: item.isPrimary ? .semibold : .regular)
+          attributed.foregroundColor = item.isPrimary ? accent : UIColor.label
+          config.attributedTitle = attributed
+          button.configuration = config
+          button.titleLabel?.lineBreakMode = .byTruncatingTail
+          button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+          button.addAction(UIAction { [weak self] _ in
+            if item.isMore {
+              self?.onNextPage()
+            } else {
+              self?.onSelect(item.index)
+            }
+          }, for: .touchUpInside)
+          row.addArrangedSubview(button)
+        }
+        let remainder = columns - (end - cursor)
+        if remainder > 0 {
+          for _ in 0..<remainder {
+            let spacer = UIView()
+            spacer.isUserInteractionEnabled = false
+            row.addArrangedSubview(spacer)
+          }
+        }
+        rowsStack.addArrangedSubview(row)
+        cursor = end
+      }
+
+      if listChanged {
+        setContentOffset(.zero, animated: false)
+      }
+    }
   }
 }

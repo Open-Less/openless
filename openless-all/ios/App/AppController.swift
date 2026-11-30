@@ -487,6 +487,57 @@ final class AppController: ObservableObject {
     if versionTapCount >= 3 { versionTapCount = 0; return true }
     return false
   }
+  /// Resets ONLY the local `encrypted-sync/` journal/cache directory while preserving all
+  /// native user stores (`preferences.json`, `dictionary.json`, `history.json`, `style-packs.json`,
+  /// recordings) and Keychain credentials, then reloads Core cleanly.
+  func resetLocalSyncStateAndReload() async {
+    guard active == nil, !preparing, !restarting, !developer.busy, !library.busy else {
+      DialogAPI.shared.showTransientNotice("请先结束当前录音或任务后再试。", isError: true)
+      return
+    }
+    restarting = true
+    cancelDeferredKeyboardStart()
+    defer { restarting = false }
+    startTask?.cancel()
+    let previousKeyboardPreparation = keyboardPreparationTask
+    previousKeyboardPreparation?.cancel(); keyboardPreparationTask = nil
+    speechPreparationRevision = UUID(); keyboardPreparationPending = false
+    capabilityTask?.cancel(); previewExpiryTask?.cancel()
+    syncRestoreRefreshTask?.cancel(); syncRestoreRefreshTask = nil
+    capabilityRevision = UUID()
+    let pendingNativeTasks = Array(nativeTasks.values)
+    for task in pendingNativeTasks { task.cancel() }
+    for task in pendingNativeTasks { await task.value }
+    nativeTasks.removeAll()
+    await previousKeyboardPreparation?.value
+    keepAlive.stop()
+    keyboardAudio.deactivate()
+    await speech.release()
+    if let core { await core.close() }
+    core = nil
+    insertionDelivery = KeyboardInsertionDelivery()
+    developer.connect(nil)
+    library.connect(nil)
+    vocabularyBridge?.clearPublishedState(); vocabularyBridge = nil
+    SharedContainer.post(SharedContainer.stateNotification)
+    coreReady = false; speechPrepared = false; errorMessage = nil
+
+    if let appSupport = try? FileManager.default.url(
+      for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+    ) {
+      let dataDir = appSupport.appendingPathComponent(developerMode ? "CoreDeveloper" : "Core", isDirectory: true)
+      let syncDir = dataDir.appendingPathComponent("encrypted-sync", isDirectory: true)
+      try? FileManager.default.removeItem(at: syncDir)
+    }
+
+    snapshot = VoiceSnapshot(hostEpoch: UUID())
+    lastPublishedSnapshot = nil
+    await loadCore()
+    runtimeID = UUID()
+    publish(force: true)
+    DialogAPI.shared.showTransientNotice("已重置本机同步状态，本机数据已保留。")
+  }
+
   func reloadDeveloperMode(_ enabled: Bool) async {
     guard active == nil, !preparing, !restarting, !developer.busy, !library.busy else {
       errorMessage = "请先结束录音、识别或提供商请求。"; return

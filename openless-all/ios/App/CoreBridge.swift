@@ -1,4 +1,27 @@
 import Foundation
+import Security
+
+private enum KeychainAccessibilityUpgrader {
+  private static let services = [
+    "app.openless.ios.corehost.credentials.v1",
+    "app.openless.ios.corehost.account.v1",
+  ]
+
+  /// Upgrades existing CoreHost Keychain items to `AfterFirstUnlockThisDeviceOnly`
+  /// so background voice wakeups and app relaunches never lose Keychain readability.
+  static func upgradeIfNeeded() {
+    for service in services {
+      let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: service,
+      ]
+      let update: [CFString: Any] = [
+        kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+      ]
+      _ = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+    }
+  }
+}
 import OpenLessShared
 
 private nonisolated let delivery = NativeDelivery()
@@ -122,13 +145,16 @@ final class CoreBridge {
   private let token: UInt64
   private var controls: [String: CheckedContinuation<Data, any Error>] = [:]
   private var controlWatchdog: Task<Void, Never>?
+  private var concurrentWatchdogs: [String: Task<Void, Never>] = [:]
   private var queuedControls: [(id: String, command: [String: Any])] = []
   private var activeControlID: String?
   private var activeControlTimedOut = false
   private var busyRetryPending = false
   private var closed = false
   private var mutationRequests: Set<String> = []
-  var hasPendingControls: Bool { !controls.isEmpty || activeControlID != nil }
+  /// True only while an exclusive local configuration mutation is running or queued;
+  /// read-only queries and background account/marketplace network checks never block voice.
+  var hasPendingControls: Bool { !mutationRequests.isEmpty }
   var onConfigurationMutation: (() -> Void)?
   var onEvent: ((CoreEvent) -> Void)?
   var onAudio: ((String, Data) -> Void)?
@@ -160,6 +186,7 @@ final class CoreBridge {
     }
     let bridge = CoreBridge(handle: handle, token: token)
     receivers[token] = bridge
+    KeychainAccessibilityUpgrader.upgradeIfNeeded()
     return bridge
   }
   fileprivate func receive(_ data: Data) {
@@ -197,8 +224,12 @@ final class CoreBridge {
   /// Releases the serialized Host slot upon authoritative Rust reply (or watchdog recovery)
   /// and resolves the caller continuation if it was not already detached by cancellation/timeout.
   private func finishHostSlotAndComplete(_ id: String, result: Result<Data, any Error>) {
+    concurrentWatchdogs.removeValue(forKey: id)?.cancel()
     let continuation = controls.removeValue(forKey: id)
-    if mutationRequests.remove(id) != nil { onConfigurationMutation?() }
+    if mutationRequests.remove(id) != nil {
+      KeychainAccessibilityUpgrader.upgradeIfNeeded()
+      onConfigurationMutation?()
+    }
     if activeControlID == id {
       controlWatchdog?.cancel()
       controlWatchdog = nil
@@ -210,6 +241,7 @@ final class CoreBridge {
   }
 
   private func completeQueuedControl(_ id: String, result: Result<Data, any Error>) {
+    concurrentWatchdogs.removeValue(forKey: id)?.cancel()
     let continuation = controls.removeValue(forKey: id)
     if mutationRequests.remove(id) != nil { onConfigurationMutation?() }
     continuation?.resume(with: result)
@@ -259,7 +291,27 @@ final class CoreBridge {
     }
   }
 
+  private static func isExclusiveMutation(_ action: [String: Any]) -> Bool {
+    let reads: Set<String> = [
+      "audioSettings", "snapshot", "library", "searchHistory", "historyDetail",
+      "audioAsset", "vocabulary", "styleLibrary", "styleDetail", "capabilitySnapshot",
+      "translationConfiguration", "marketplaceList", "marketplaceDetail", "listModels",
+      "validate", "rewrite",
+    ]
+    guard let name = action["action"] as? String else { return true }
+    if reads.contains(name) { return false }
+    let nested = (action["request"] as? [String: Any])?["command"] as? String
+    if name == "vocabularyBridge" && ["snapshot", "proposals"].contains(nested ?? "") {
+      return false
+    }
+    if name == "accountSync" {
+      return nested == "applyRestore"
+    }
+    return true
+  }
+
   private func cancelControl(_ id: String) {
+    concurrentWatchdogs.removeValue(forKey: id)?.cancel()
     if activeControlID != id {
       queuedControls.removeAll { $0.id == id }
       completeQueuedControl(id, result: .failure(CancellationError()))
@@ -272,8 +324,9 @@ final class CoreBridge {
   }
   func control(_ action: [String: Any]) async throws -> Data {
     try Task.checkCancellation()
-    guard !closed, controls.count < 32 else { throw DeveloperError.unavailable }
+    guard !closed, controls.count < 48 else { throw DeveloperError.unavailable }
     let id = UUID().uuidString
+    let exclusive = Self.isExclusiveMutation(action)
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         if Task.isCancelled {
@@ -281,19 +334,22 @@ final class CoreBridge {
           return
         }
         controls[id] = continuation
-        let reads: Set<String> = ["audioSettings", "snapshot", "library", "searchHistory", "historyDetail", "audioAsset", "vocabulary", "styleLibrary", "styleDetail", "capabilitySnapshot", "translationConfiguration", "marketplaceList", "marketplaceDetail", "listModels", "validate"]
-        if let name = action["action"] as? String {
-          let nested = (action["request"] as? [String: Any])?["command"] as? String
-          let localRead = (name == "vocabularyBridge" && ["snapshot", "proposals"].contains(nested ?? ""))
-            || (name == "accountSync" && nested == "status")
-            || name == "rewrite" // Supplied-text processing does not mutate provider settings.
-          if !reads.contains(name), !localRead { mutationRequests.insert(id) }
-        }
+        if exclusive { mutationRequests.insert(id) }
         var command = action
         command["operation"] = "control"
         command["requestID"] = id
-        queuedControls.append((id, command))
-        sendNextControl()
+        if exclusive {
+          queuedControls.append((id, command))
+          sendNextControl()
+        } else {
+          concurrentWatchdogs[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            self?.completeQueuedControl(id, result: .failure(DeveloperError.timedOut))
+          }
+          if !self.command(command) {
+            completeQueuedControl(id, result: .failure(DeveloperError.unavailable))
+          }
+        }
       }
     } onCancel: {
       Task { @MainActor [weak self] in
@@ -327,6 +383,8 @@ final class CoreBridge {
     audioSinks.set(nil, token: token)
     controlWatchdog?.cancel()
     controlWatchdog = nil
+    for task in concurrentWatchdogs.values { task.cancel() }
+    concurrentWatchdogs.removeAll()
     activeControlID = nil
     activeControlTimedOut = false
     queuedControls.removeAll()

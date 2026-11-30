@@ -15,36 +15,62 @@ pub(crate) trait VaultStorage: Send + Sync {
 }
 
 #[cfg(not(test))]
+const CREDENTIALS_KEYCHAIN_SERVICE: &str = "app.openless.ios.corehost.credentials.v1";
+#[cfg(not(test))]
+const SHARED_ACCOUNT_KEYCHAIN_SERVICE: &str = "app.openless.ios.corehost.account.v1";
+
+#[cfg(not(test))]
 struct KeychainStorage {
+    service: &'static str,
     account: String,
+}
+#[cfg(not(test))]
+impl KeychainStorage {
+    fn vault(developer_mode: bool) -> Self {
+        // App sandbox paths can change on reinstall. The OS already scopes
+        // this item to the app; mode names are stable across app reloads.
+        let account = if developer_mode { "developer" } else { "standard" }.into();
+        Self {
+            service: CREDENTIALS_KEYCHAIN_SERVICE,
+            account,
+        }
+    }
+
+    fn shared_account() -> Self {
+        Self {
+            service: SHARED_ACCOUNT_KEYCHAIN_SERVICE,
+            account: "shared".into(),
+        }
+    }
 }
 #[cfg(not(test))]
 impl VaultStorage for KeychainStorage {
     fn load(&self) -> Result<Option<Vec<u8>>, BackendError> {
-        match security_framework::passwords::get_generic_password(
-            "app.openless.ios.corehost.credentials.v1",
-            &self.account,
-        ) {
+        match security_framework::passwords::get_generic_password(self.service, &self.account) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(err) if err.code() == -25300 => Ok(None), // errSecItemNotFound only
-            Err(_) => Err(error(
+            Err(err) => Err(error(
                 BackendErrorCode::Platform,
-                "credential Keychain read failed",
+                &format!("credential Keychain read failed ({})", err.code()),
             )),
         }
     }
     fn save(&self, bytes: &[u8]) -> Result<(), BackendError> {
-        security_framework::passwords::set_generic_password(
-            "app.openless.ios.corehost.credentials.v1",
-            &self.account,
-            bytes,
-        )
-        .map_err(|_| {
-            error(
-                BackendErrorCode::Platform,
-                "credential Keychain write failed",
-            )
-        })
+        if security_framework::passwords::set_generic_password(self.service, &self.account, bytes)
+            .is_ok()
+        {
+            return Ok(());
+        }
+        // Recover from duplicate/stale-attribute Keychain collisions on iOS updates/re-signs.
+        let _ =
+            security_framework::passwords::delete_generic_password(self.service, &self.account);
+        security_framework::passwords::set_generic_password(self.service, &self.account, bytes)
+            .map_err(|err| {
+                error(
+                    BackendErrorCode::Platform,
+                    &format!("credential Keychain write failed ({})", err.code()),
+                )
+            })
     }
 }
 
@@ -93,14 +119,28 @@ impl Drop for VaultDocument {
 }
 struct Vault {
     storage: Arc<dyn VaultStorage>,
+    shared_account: Option<Arc<dyn VaultStorage>>,
     document: Mutex<VaultDocument>,
 }
 impl Vault {
+    fn marketplace_entries(doc: &VaultDocument) -> Vec<(CredentialKey, String)> {
+        doc.values
+            .iter()
+            .filter(|(k, _)| k.namespace == CredentialNamespace::Marketplace)
+            .cloned()
+            .collect()
+    }
+
     fn update<T>(
         &self,
         change: impl FnOnce(&mut VaultDocument) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
         let mut document = self.document.lock().unwrap();
+        let before_marketplace = if self.shared_account.is_some() {
+            Some(Self::marketplace_entries(&document))
+        } else {
+            None
+        };
         let mut next = document.clone();
         let result = change(&mut next)?;
         let bytes = zeroize::Zeroizing::new(
@@ -108,6 +148,15 @@ impl Vault {
                 .map_err(|_| error(BackendErrorCode::Internal, "invalid vault document"))?,
         );
         self.storage.save(&bytes)?;
+        if let (Some(shared), Some(before)) = (&self.shared_account, before_marketplace) {
+            let after = Self::marketplace_entries(&next);
+            if after != before {
+                if let Ok(shared_bytes) = serde_json::to_vec(&after) {
+                    let shared_bytes = zeroize::Zeroizing::new(shared_bytes);
+                    let _ = shared.save(&shared_bytes);
+                }
+            }
+        }
         *document = next;
         Ok(result)
     }
@@ -159,21 +208,64 @@ pub(crate) struct IosCredentialStore {
 impl IosCredentialStore {
     #[cfg(not(test))]
     pub fn keychain(developer_mode: bool) -> Result<Self, BackendError> {
-        // App sandbox paths can change on reinstall. The OS already scopes
-        // this item to the app; mode names are stable across app reloads.
-        let account = if developer_mode { "developer" } else { "standard" }.into();
-        Self::open(Arc::new(KeychainStorage { account }))
+        Self::open_with_shared(
+            Arc::new(KeychainStorage::vault(developer_mode)),
+            Some(Arc::new(KeychainStorage::shared_account())),
+        )
     }
     pub(crate) fn open(storage: Arc<dyn VaultStorage>) -> Result<Self, BackendError> {
+        Self::open_with_shared(storage, None)
+    }
+    fn open_with_shared(
+        storage: Arc<dyn VaultStorage>,
+        shared_account: Option<Arc<dyn VaultStorage>>,
+    ) -> Result<Self, BackendError> {
         let bytes = zeroize::Zeroizing::new(storage.load()?.unwrap_or_default());
-        let document = if bytes.is_empty() {
+        let mut document = if bytes.is_empty() {
             VaultDocument::default()
         } else {
             serde_json::from_slice(&bytes)
                 .map_err(|_| error(BackendErrorCode::Platform, "credential vault is corrupt"))?
         };
+        if let Some(shared) = &shared_account {
+            let has_token = document.values.iter().any(|(k, v)| {
+                k.namespace == CredentialNamespace::Marketplace
+                    && k.account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
+                    && !v.is_empty()
+            });
+            if !has_token {
+                if let Ok(Some(shared_raw)) = shared.load() {
+                    let shared_raw = zeroize::Zeroizing::new(shared_raw);
+                    if let Ok(entries) =
+                        serde_json::from_slice::<Vec<(CredentialKey, String)>>(&shared_raw)
+                    {
+                        let shared_entries: Vec<_> = entries
+                            .into_iter()
+                            .filter(|(k, _)| k.namespace == CredentialNamespace::Marketplace)
+                            .collect();
+                        if !shared_entries.is_empty() {
+                            document
+                                .values
+                                .retain(|(k, _)| k.namespace != CredentialNamespace::Marketplace);
+                            document.values.extend(shared_entries);
+                            if let Ok(updated) = serde_json::to_vec(&document) {
+                                let updated = zeroize::Zeroizing::new(updated);
+                                let _ = storage.save(&updated);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let current_marketplace = Vault::marketplace_entries(&document);
+                if let Ok(shared_bytes) = serde_json::to_vec(&current_marketplace) {
+                    let shared_bytes = zeroize::Zeroizing::new(shared_bytes);
+                    let _ = shared.save(&shared_bytes);
+                }
+            }
+        }
         let vault = Arc::new(Vault {
             storage,
+            shared_account,
             document: Mutex::new(document),
         });
         Ok(Self {
@@ -218,7 +310,6 @@ impl IosCredentialStore {
         for (key, value) in &doc.values {
             if key.namespace != cred_ns
                 || key.provider_id.as_deref() != Some(channel_id)
-                || value.is_empty()
                 || !allowed.contains(&key.account.as_str())
             {
                 continue;
@@ -449,9 +540,6 @@ impl IosCredentialStore {
                 SyncNamespace::Omni => CredentialNamespace::Omni,
             };
             for (account, value) in &record.accounts {
-                if value.is_empty() {
-                    continue;
-                }
                 let key = CredentialKey::new(cred_ns, Some(record.channel_id.clone()), account)?;
                 new_provider_values.push((key, value.clone()));
             }

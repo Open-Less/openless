@@ -10,6 +10,11 @@ struct OpenLessApp: App {
   @State private var selectedTab = 0
   @Environment(\.scenePhase) private var scenePhase
 
+  init() {
+    UIScrollView.appearance().showsVerticalScrollIndicator = false
+    UIScrollView.appearance().showsHorizontalScrollIndicator = false
+  }
+
   var body: some Scene {
     WindowGroup {
       RootView(controller: controller, dialogAPI: dialogAPI, tab: $selectedTab)
@@ -174,7 +179,7 @@ struct RootView: View {
         value: dialogAPI.activeUndoToast
       )
       .animation(
-        ProductMotion.resolve(dockVisible ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
+        ProductMotion.resolve(ProductMotion.fade, reduce: reduceMotion),
         value: dockVisible
       )
       .zIndex(25)
@@ -190,7 +195,7 @@ struct RootView: View {
         .zIndex(35)
       }
 
-      // Layer 4: Top-most Corner-Origin Morph Menus & Prompt Modals
+      // Layer 4: Top-most Corner-Origin Morph Menus (Prompts, Toasts & Progress render in DialogAPI's topmost overlay window above all sheets)
       if let menu = dialogAPI.activeMenu {
         CornerOriginMenuOverlay(menu: menu) { id in
           dialogAPI.dismissMenu(id: id)
@@ -198,49 +203,11 @@ struct RootView: View {
         .id(menu.id)
         .zIndex(38)
       }
-
-      if let prompt = dialogAPI.activePrompt {
-        DialogPromptOverlay(prompt: prompt) { id in
-          dialogAPI.dismissPrompt(id: id)
-        }
-        .id(prompt.id)
-        .zIndex(45)
-      }
-
-      // Layer 5: Top-center confirmation toast & top-right floating progress notification
-      VStack(spacing: 8) {
-        if let toast = dialogAPI.activeTopToast {
-          TopConfirmationToastView(state: toast)
-            .id(toast.id)
-            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-        }
-        if let progress = dialogAPI.activeProgressNotification {
-          HStack {
-            Spacer(minLength: 0)
-            FloatingProgressNotificationCard(state: progress) {
-              dialogAPI.dismissProgressNotification(id: progress.id)
-            }
-            .id(progress.id)
-          }
-          .padding(.horizontal, AppDesign.Space.page)
-          .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .scale(scale: 0.96)).combined(with: .opacity))
-        }
-        Spacer(minLength: 0)
-      }
-      .padding(.top, 8)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-      .animation(
-        ProductMotion.resolve(dialogAPI.activeTopToast != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
-        value: dialogAPI.activeTopToast
-      )
-      .animation(
-        ProductMotion.resolve(dialogAPI.activeProgressNotification != nil ? ProductMotion.enterPanel : ProductMotion.exitPanel, reduce: reduceMotion),
-        value: dialogAPI.activeProgressNotification?.id
-      )
-      .zIndex(48)
     }
     .background(AppDesign.canvas)
+    .scrollIndicators(.hidden)
     .onAppear {
+      dialogAPI.attachTopOverlayWindow(preferences: controller.interfacePreferences)
       dialogAPI.onUndoRestoredIDs = { ids in
         PeelDeleteCoordinator.shared.cancel(itemIDs: ids)
       }
@@ -283,6 +250,7 @@ struct RootView: View {
       dialogAPI.handleSheetDismissed()
     }) { sheet in
       sheet.content
+        .scrollIndicators(.hidden)
         .environmentObject(controller.interfacePreferences)
         .environment(\.locale, controller.interfacePreferences.locale)
         .preferredColorScheme(controller.interfacePreferences.colorScheme)

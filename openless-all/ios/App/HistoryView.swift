@@ -241,6 +241,15 @@ struct HistoryView: View {
       )
     }
     .background(AppDesign.canvas)
+    .background(
+      NavigationRootObserver {
+        if selectedDetailItem != nil {
+          selectedDetailItem = nil
+        }
+        onDetailActiveChanged(false)
+      }
+      .frame(width: 0, height: 0)
+    )
     .navigationTitle("历史")
     .navigationBarTitleDisplayMode(.large)
     .toolbar {
@@ -282,6 +291,13 @@ struct HistoryView: View {
         }
       )
       .cardZoomNavigationTransition(sourceID: "hist-\(item.id)", in: historyZoomNS)
+      .onAppear { onDetailActiveChanged(true) }
+      .onDisappear {
+        if selectedDetailItem?.id == item.id {
+          selectedDetailItem = nil
+        }
+        onDetailActiveChanged(false)
+      }
     }
     .onChange(of: selectedDetailItem != nil) { open in onDetailActiveChanged(open) }
     .onDisappear {

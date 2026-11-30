@@ -9567,6 +9567,68 @@
         "App/StyleLibraryView.swift:247"
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.rawEmpty"
+    },
+    "重置本机同步状态": {
+      "callsites": [
+        "App/AccountSettingsView.swift:582"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "保留本机数据": {
+      "callsites": [
+        "App/AccountSettingsView.swift:583"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "重置本机同步状态？": {
+      "callsites": [
+        "App/AccountSettingsView.swift:867"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "仅清除损坏的本机同步缓存与日志，本机词典、历史、风格与 GitHub 登录会完整保留。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:868"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "重置并重载": {
+      "callsites": [
+        "App/AccountSettingsView.swift:869"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "请在开发者模式中配置文字模型后使用此风格。": {
+      "callsites": [
+        "App/StyleLibrary.swift:121",
+        "App/StyleLibraryView.swift:1258",
+        "App/StyleLibraryView.swift:1550"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "请先结束当前录音或任务后再试。": {
+      "callsites": [
+        "App/AppController.swift:495"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "已重置本机同步状态，本机数据已保留。": {
+      "callsites": [
+        "App/AppController.swift:538"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "本机同步状态需要恢复，请前往账户与云同步处理。": {
+      "callsites": [
+        "App/StyleLibrary.swift:124"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "语音活动进行中，请稍后重试。": {
+      "callsites": [
+        "App/StyleLibrary.swift:127"
+      ],
+      "translationSource": "Native iOS translation"
     }
   },
   "infoPlistEntries": {

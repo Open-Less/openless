@@ -53,6 +53,7 @@ final class GiellaKeyboardView: UIView,
 
   private var longpressController: DictusLongPressBehaviorProvider?
   private var currentlyLongpressedKey: DictusKeyDefinition?
+  private weak var activeTouch: UITouch?
   private weak var spaceHoldTouch: UITouch?
   private var voiceMicHoldActive = false
   private var voiceMicHoldStartPoint: CGPoint = .zero
@@ -131,7 +132,15 @@ final class GiellaKeyboardView: UIView,
     collectionView.register(KeyCell.self, forCellWithReuseIdentifier: reuseIdentifier)
     collectionView.isUserInteractionEnabled = false
     collectionView.isScrollEnabled = false
+    collectionView.showsHorizontalScrollIndicator = false
+    collectionView.showsVerticalScrollIndicator = false
     collectionView.backgroundColor = .clear
+    if #available(iOS 26.0, *) {
+      collectionView.topEdgeEffect.isHidden = true
+      collectionView.bottomEdgeEffect.isHidden = true
+      collectionView.leftEdgeEffect.isHidden = true
+      collectionView.rightEdgeEffect.isHidden = true
+    }
 
     addSubview(collectionView)
     collectionView.dictusFill(superview: self)
@@ -203,7 +212,7 @@ final class GiellaKeyboardView: UIView,
 
   override var bounds: CGRect {
     didSet {
-      guard bounds != oldValue else { return }
+      guard bounds.size != oldValue.size else { return }
       update()
     }
   }
@@ -418,7 +427,32 @@ final class GiellaKeyboardView: UIView,
 
   override func willMove(toWindow newWindow: UIWindow?) {
     super.willMove(toWindow: newWindow)
-    if newWindow == nil { cancelKeyRepeat() }
+    if newWindow == nil {
+      cancelKeyRepeat()
+      removeAllOverlays()
+      activeTouch = nil
+      activeKey = nil
+    }
+  }
+
+  /// Resolves an indexPath at `point`, snapping outer `.spacer` margins (left of A / right of L)
+  /// to the adjacent edge letter just like Apple's native iOS keyboard hit model.
+  private func resolvedIndexPath(at rawPoint: CGPoint) -> IndexPath? {
+    let point = clampedPoint(rawPoint)
+    guard let indexPath = collectionView.indexPathForItem(at: point),
+          indexPath.section < currentPage.count,
+          indexPath.row < currentPage[indexPath.section].count else { return nil }
+    let row = currentPage[indexPath.section]
+    if row[indexPath.row].type != .spacer {
+      return indexPath
+    }
+    if indexPath.row == 0, row.count > 1, row[1].type != .spacer {
+      return IndexPath(row: 1, section: indexPath.section)
+    }
+    if indexPath.row == row.count - 1, row.count > 1, row[row.count - 2].type != .spacer {
+      return IndexPath(row: row.count - 2, section: indexPath.section)
+    }
+    return nil
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with _: UIEvent?) {
@@ -426,8 +460,10 @@ final class GiellaKeyboardView: UIView,
       longpressController.touchesBegan(touch.location(in: collectionView))
       return
     }
+    // Fast multi-touch rollover: commit the previous touch-up key immediately before activating the new key.
     if let key = activeKey?.key {
       if key.type.triggersOnTouchUp { delegate?.didTriggerKey(key) }
+      activeTouch = nil
       activeKey = nil
     }
     handleTouches(touches)
@@ -435,16 +471,21 @@ final class GiellaKeyboardView: UIView,
 
   private func handleTouches(_ touches: Set<UITouch>) {
     for touch in touches {
-      let point = clampedPoint(touch.location(in: collectionView))
-      guard let indexPath = collectionView.indexPathForItem(at: point) else { continue }
+      guard let indexPath = resolvedIndexPath(at: touch.location(in: collectionView)) else { continue }
       let key = currentPage[indexPath.section][indexPath.row]
       guard key.type != .spacer else { continue }
+
+      if case .spacebar = key.type {
+        spaceHoldTouch = touch
+      }
 
       delegate?.didTriggerKeyFeedback(for: key)
 
       if key.type.supportsDoubleTap {
         let now = Date.timeIntervalSinceReferenceDate
-        if let timing = keyTriggerTiming, max(0.0, now - timing.time) < KeyTriggerTiming.doubleTapTime {
+        if let timing = keyTriggerTiming,
+           timing.key.type == key.type,
+           max(0.0, now - timing.time) < KeyTriggerTiming.doubleTapTime {
           delegate?.didTriggerDoubleTap(forKey: key)
           keyTriggerTiming = nil
           return
@@ -457,6 +498,7 @@ final class GiellaKeyboardView: UIView,
 
       let isSymbols = key.type == .symbols || key.type == .shiftSymbols
       if (key.type.triggersOnTouchUp || key.type.supportsRepeatTrigger || key.type.triggersOnTouchDown) && !isSymbols {
+        activeTouch = touch
         activeKey = ActiveKey(key: key, indexPath: indexPath)
       }
     }
@@ -480,15 +522,15 @@ final class GiellaKeyboardView: UIView,
       longpressController.touchesMoved(touch.location(in: collectionView))
       return
     }
-    if activeKey != nil {
-      for touch in touches {
-        let point = clampedPoint(touch.location(in: collectionView))
-        if let indexPath = collectionView.indexPathForItem(at: point) {
-          let key = currentPage[indexPath.section][indexPath.row]
-          if key.type != .spacer { activeKey = ActiveKey(key: key, indexPath: indexPath) }
-        } else {
-          activeKey = nil
-        }
+    guard activeKey != nil else { return }
+    for touch in touches {
+      if let owner = activeTouch, owner !== touch { continue }
+      if let indexPath = resolvedIndexPath(at: touch.location(in: collectionView)) {
+        let key = currentPage[indexPath.section][indexPath.row]
+        if key.type != .spacer { activeKey = ActiveKey(key: key, indexPath: indexPath) }
+      } else {
+        activeTouch = nil
+        activeKey = nil
       }
     }
   }
@@ -500,15 +542,25 @@ final class GiellaKeyboardView: UIView,
     }
     (longpressController as? DictusLongPressCursorMovementController)?.cancel()
     longpressController = nil
-    activeKey = nil
+    if activeTouch == nil || touches.contains(where: { $0 === activeTouch }) {
+      activeTouch = nil
+      activeKey = nil
+    }
+    if touches.contains(where: { $0 === spaceHoldTouch }) {
+      spaceHoldTouch = nil
+    }
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with _: UIEvent?) {
+    if touches.contains(where: { $0 === spaceHoldTouch }) {
+      spaceHoldTouch = nil
+    }
     if voiceMicHoldActive {
       voiceMicHoldActive = false
       let endPoint = touches.first?.location(in: self) ?? voiceMicHoldStartPoint
       let dragUp = voiceMicHoldStartPoint.y - endPoint.y > 56
       let dragLeft = voiceMicHoldStartPoint.x - endPoint.x > 72
+      activeTouch = nil
       activeKey = nil
       delegate?.didEndVoiceMicHold(cancelled: dragUp || dragLeft)
       return
@@ -517,12 +569,18 @@ final class GiellaKeyboardView: UIView,
     if let longpressController, let touch = touches.first {
       longpressController.touchesEnded(touch.location(in: collectionView))
       removeAllOverlays()
+      activeTouch = nil
       activeKey = nil
+      return
+    }
+    // Ignore touch-up from an already-committed rollover thumb so it never triggers or cancels the active thumb.
+    if let owner = activeTouch, !touches.contains(where: { $0 === owner }) {
       return
     }
     if let activeKey, activeKey.key.type.triggersOnTouchUp {
       delegate?.didTriggerKey(activeKey.key)
     }
+    activeTouch = nil
     activeKey = nil
   }
 

@@ -304,6 +304,9 @@ final class DictusKeyView: UIView {
       subview.layer.cornerRadius = theme.keyCornerRadius
       subview.layer.cornerCurve = .continuous
       subview.clipsToBounds = true
+      if subview.frame.width > 0 && subview.frame.height > 0 {
+        layer.shadowPath = UIBezierPath(roundedRect: subview.frame, cornerRadius: theme.keyCornerRadius).cgPath
+      }
     }
   }
 

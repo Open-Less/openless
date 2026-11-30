@@ -94,7 +94,11 @@ struct StyleLibraryView: View {
   }
 
   private var hasDetailOpen: Bool {
-    selectedInstalledDetailID != nil || selectedMarketItem != nil
+    switch section {
+    case .library: selectedInstalledDetailID != nil
+    case .market: selectedMarketItem != nil
+    case .translation: false
+    }
   }
 
   private var isLocalInitialLoading: Bool {
@@ -110,102 +114,149 @@ struct StyleLibraryView: View {
   }
 
   var body: some View {
-    Group {
-      switch section {
-      case .library:
-        NavigationStack {
-          installedStyles
-            .background(AppDesign.canvas)
-            .navigationTitle("我的风格")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-              if #available(iOS 26.0, *) {
-                ToolbarItem(placement: .topBarTrailing) {
-                  stylesEditToggleButton
-                }
-                .sharedBackgroundVisibility(.hidden)
-                if !stylesEditing {
-                  ToolbarItem(placement: .topBarTrailing) {
-                    stylesImportButton
-                  }
-                }
-              } else {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                  stylesEditToggleButton
-                  if !stylesEditing {
-                    stylesImportButton
-                  }
-                }
+    // Keep all 3 section NavigationStacks mounted so switching Style sections never tears down
+    // navigation hierarchies, scroll positions, or triggers dock/layout flicker.
+    ZStack {
+      NavigationStack {
+        installedStyles
+          .background(AppDesign.canvas)
+          .background(
+            NavigationRootObserver {
+              if selectedInstalledDetailID != nil {
+                selectedInstalledDetailID = nil
+              }
+              if section == .library {
+                onDetailActiveChanged(false)
               }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-              FloatingBottomSearchBar(
-                text: $installedQuery,
-                isOpen: $searchOpen,
-                placeholder: "搜索风格",
-                searchIdentifier: "installedStyleQuery",
-                buttonIdentifier: "styleSearchToggle",
-                onKeyboardEditingChanged: { onSearchActiveChanged($0) },
-                hapticsEnabled: hapticsEnabled
-              )
-            }
-            .navigationDestinationCompat(item: $selectedInstalledDetailID) { id in
-              InstalledStyleDetailView(
-                library: library,
-                styleID: id,
-                hapticsEnabled: hapticsEnabled,
-                onRemoved: { selectedInstalledDetailID = nil }
-              )
-              .cardZoomNavigationTransition(sourceID: "style-\(id)", in: styleZoomNS)
-            }
-        }
-      case .market:
-        NavigationStack {
-          marketplace
-            .background(AppDesign.canvas)
-            .navigationTitle("风格市场")
-            .navigationBarTitleDisplayMode(.large)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-              FloatingBottomSearchBar(
-                text: $marketQuery,
-                isOpen: $searchOpen,
-                placeholder: "搜索风格",
-                searchIdentifier: "styleMarketQuery",
-                buttonIdentifier: "styleSearchToggle",
-                onKeyboardEditingChanged: { onSearchActiveChanged($0) },
-                hapticsEnabled: hapticsEnabled
-              )
-            }
-            .navigationDestinationCompat(item: $selectedMarketItem) { item in
-              MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled)
-                .cardZoomNavigationTransition(sourceID: "market-\(item.id)", in: styleZoomNS)
-            }
-        }
-      case .translation:
-        NavigationStack {
-          StyleTranslationSettingsView(
-            library: library,
-            editing: $translationEditing,
-            isActive: section == .translation,
-            hapticsEnabled: hapticsEnabled,
-            onConfigureModels: onConfigureModels
+            .frame(width: 0, height: 0)
           )
-          .navigationTitle("翻译目标")
+          .navigationTitle("我的风格")
           .navigationBarTitleDisplayMode(.large)
           .toolbar {
             if #available(iOS 26.0, *) {
               ToolbarItem(placement: .topBarTrailing) {
-                translationEditToggleButton
+                stylesEditToggleButton
               }
               .sharedBackgroundVisibility(.hidden)
-            } else {
-              ToolbarItem(placement: .topBarTrailing) {
-                translationEditToggleButton
+              if !stylesEditing {
+                ToolbarItem(placement: .topBarTrailing) {
+                  stylesImportButton
+                }
               }
+            } else {
+              ToolbarItemGroup(placement: .topBarTrailing) {
+                stylesEditToggleButton
+                if !stylesEditing {
+                  stylesImportButton
+                }
+              }
+            }
+          }
+          .safeAreaInset(edge: .bottom, spacing: 0) {
+            FloatingBottomSearchBar(
+              text: $installedQuery,
+              isOpen: $searchOpen,
+              placeholder: "搜索风格",
+              searchIdentifier: "installedStyleQuery",
+              buttonIdentifier: "styleSearchToggle",
+              onKeyboardEditingChanged: { onSearchActiveChanged($0) },
+              hapticsEnabled: hapticsEnabled
+            )
+          }
+          .navigationDestinationCompat(item: $selectedInstalledDetailID) { id in
+            InstalledStyleDetailView(
+              library: library,
+              styleID: id,
+              hapticsEnabled: hapticsEnabled,
+              onRemoved: { selectedInstalledDetailID = nil }
+            )
+            .cardZoomNavigationTransition(sourceID: "style-\(id)", in: styleZoomNS)
+            .onAppear { onDetailActiveChanged(true) }
+            .onDisappear {
+              if selectedInstalledDetailID == id {
+                selectedInstalledDetailID = nil
+              }
+              onDetailActiveChanged(false)
+            }
+          }
+      }
+      .opacity(section == .library ? 1 : 0)
+      .allowsHitTesting(section == .library)
+      .accessibilityHidden(section != .library)
+      .zIndex(section == .library ? 1 : 0)
+
+      NavigationStack {
+        marketplace
+          .background(AppDesign.canvas)
+          .background(
+            NavigationRootObserver {
+              if selectedMarketItem != nil {
+                selectedMarketItem = nil
+              }
+              if section == .market {
+                onDetailActiveChanged(false)
+              }
+            }
+            .frame(width: 0, height: 0)
+          )
+          .navigationTitle("风格市场")
+          .navigationBarTitleDisplayMode(.large)
+          .safeAreaInset(edge: .bottom, spacing: 0) {
+            FloatingBottomSearchBar(
+              text: $marketQuery,
+              isOpen: $searchOpen,
+              placeholder: "搜索风格",
+              searchIdentifier: "styleMarketQuery",
+              buttonIdentifier: "styleSearchToggle",
+              onKeyboardEditingChanged: { onSearchActiveChanged($0) },
+              hapticsEnabled: hapticsEnabled
+            )
+          }
+          .navigationDestinationCompat(item: $selectedMarketItem) { item in
+            MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled)
+              .cardZoomNavigationTransition(sourceID: "market-\(item.id)", in: styleZoomNS)
+              .onAppear { onDetailActiveChanged(true) }
+              .onDisappear {
+                if selectedMarketItem?.id == item.id {
+                  selectedMarketItem = nil
+                }
+                onDetailActiveChanged(false)
+              }
+          }
+      }
+      .opacity(section == .market ? 1 : 0)
+      .allowsHitTesting(section == .market)
+      .accessibilityHidden(section != .market)
+      .zIndex(section == .market ? 1 : 0)
+
+      NavigationStack {
+        StyleTranslationSettingsView(
+          library: library,
+          editing: $translationEditing,
+          isActive: section == .translation,
+          hapticsEnabled: hapticsEnabled,
+          onConfigureModels: onConfigureModels
+        )
+        .navigationTitle("翻译目标")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+          if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) {
+              translationEditToggleButton
+            }
+            .sharedBackgroundVisibility(.hidden)
+          } else {
+            ToolbarItem(placement: .topBarTrailing) {
+              translationEditToggleButton
             }
           }
         }
       }
+      .opacity(section == .translation ? 1 : 0)
+      .allowsHitTesting(section == .translation)
+      .accessibilityHidden(section != .translation)
+      .zIndex(section == .translation ? 1 : 0)
     }
     .onChange(of: hasDetailOpen) { open in onDetailActiveChanged(open) }
     .onChange(of: section) { next in
@@ -215,6 +266,7 @@ struct StyleLibraryView: View {
       if next == .translation && searchOpen {
         searchOpen = false
       }
+      onDetailActiveChanged(hasDetailOpen)
     }
     .onChange(of: hasRemovableStyles) { hasRemovable in
       if !hasRemovable && stylesEditing {
@@ -333,7 +385,7 @@ struct StyleLibraryView: View {
   private var installedStyles: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
-        StyleOperationSection(library: library, showErrors: true)
+        StyleOperationSection(library: library, showErrors: false)
         availability
 
         if let snapshot = library.snapshot {
@@ -1199,10 +1251,14 @@ private struct InstalledStyleDetailView: View {
         StylePrimaryAction(
           title: installed.active ? "当前使用" : "使用此风格",
           current: installed.active,
-          disabled: library.blocked || installed.active || library.capabilities?.canActivate(installed) != true,
+          disabled: library.blocked || installed.active,
           identifier: "styleActivate-" + styleID
         ) {
-          Task { await library.activate(installed) }
+          if library.capabilities?.canActivate(installed) == false {
+            DialogAPI.shared.showTransientNotice("请在开发者模式中配置文字模型后使用此风格。", isError: true)
+          } else {
+            Task { await library.activate(installed) }
+          }
         }
       }
     }
@@ -1483,19 +1539,34 @@ private struct MarketStyleDetailView: View {
     .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .navigationBar)
     .safeAreaInset(edge: .bottom) {
-      StylePrimaryAction(
-        title: "下载并安装",
-        disabled: library.blocked,
-        identifier: "styleMarketInstall"
-      ) {
-        Task { @MainActor in
-          let confirmed = await dialogAPI.confirm(
-            "style.install",
-            title: "添加到风格库？",
-            confirmTitle: "下载并安装"
-          )
-          if confirmed {
-            _ = await library.install(item.id, displayName: summary.name)
+      if let installed = library.snapshot?.packs.first(where: { $0.originPackId == item.id || $0.id == item.id }) {
+        StylePrimaryAction(
+          title: installed.active ? "当前使用" : "使用此风格",
+          current: installed.active,
+          disabled: library.blocked || installed.active,
+          identifier: "styleMarketUseInstalled"
+        ) {
+          if library.capabilities?.canActivate(installed) == false {
+            DialogAPI.shared.showTransientNotice("请在开发者模式中配置文字模型后使用此风格。", isError: true)
+          } else {
+            Task { await library.activate(installed) }
+          }
+        }
+      } else {
+        StylePrimaryAction(
+          title: "下载并安装",
+          disabled: library.blocked,
+          identifier: "styleMarketInstall"
+        ) {
+          Task { @MainActor in
+            let confirmed = await dialogAPI.confirm(
+              "style.install",
+              title: "添加到风格库？",
+              confirmTitle: "下载并安装"
+            )
+            if confirmed {
+              _ = await library.install(item.id, displayName: summary.name)
+            }
           }
         }
       }

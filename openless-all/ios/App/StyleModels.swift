@@ -1,6 +1,6 @@
 import Foundation
 
-struct InstalledStyle: Decodable, Identifiable {
+struct InstalledStyle: Codable, Identifiable {
   let id: String
   let name: String
   let description: String
@@ -32,13 +32,13 @@ struct InstalledStyle: Decodable, Identifiable {
   }
 }
 
-struct StyleArchivePolicy: Decodable, Sendable {
+struct StyleArchivePolicy: Codable, Sendable {
   let format: String
   let maxCompressedBytes: Int
   let stagingDirectory: String
 }
 
-struct StyleLibrarySnapshot: Decodable {
+struct StyleLibrarySnapshot: Codable {
   let packs: [InstalledStyle]
   let activeStylePackId: String
   let archive: StyleArchivePolicy
@@ -90,8 +90,8 @@ struct StyleDetail: Decodable {
   let runtime: Runtime
 }
 
-struct StyleCapabilities: Decodable {
-  struct LLM: Decodable {
+struct StyleCapabilities: Codable {
+  struct LLM: Codable {
     let enabled: Bool
     let configured: Bool
     let providerSupported: Bool
@@ -121,7 +121,7 @@ struct StyleCapabilities: Decodable {
   func canChangeEnabled(_ style: InstalledStyle) -> Bool { developerMode || !style.isRaw }
 }
 
-struct MarketStyle: Decodable, Identifiable, Hashable {
+struct MarketStyle: Codable, Identifiable, Hashable {
   let id: String
   let name: String
   let description: String
@@ -150,8 +150,8 @@ struct MarketStyleDetail: Decodable {
 
 /// Replace this single-target consumer when lane T's Host wire contract lands.
 /// workingLanguages is recognition context, never an ordered target collection.
-struct StyleTranslationConfiguration: Decodable {
-  struct Language: Decodable, Identifiable {
+struct StyleTranslationConfiguration: Codable {
+  struct Language: Codable, Identifiable {
     let code: String
     let nativeName: String
     var id: String { code }

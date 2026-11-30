@@ -35,21 +35,6 @@ struct StyleTranslationSettingsView: View {
         }
       }
 
-      if library.translation != nil && library.translationError != nil {
-        Section {
-          EmptyState(
-            illustration: .alert,
-            size: .card,
-            title: "无法载入翻译目标",
-            actionTitle: "重试",
-            retrying: library.translationLoading
-          ) {
-            Task { await library.loadTranslation(force: true) }
-          }
-          .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-        }
-      }
-
       if library.translation != nil {
         Section("目标语言") {
           if visibleTargets.isEmpty {
@@ -321,6 +306,7 @@ struct TranslationTargetPickerView: View {
           .padding(.top, 12)
           .padding(.bottom, 28)
         }
+        .scrollIndicators(.hidden)
       }
       .background(AppDesign.canvas)
       .navigationTitle("添加目标语言")

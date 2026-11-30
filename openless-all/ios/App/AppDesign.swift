@@ -1050,6 +1050,63 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
   }
 }
 
+/// Observes the enclosing `UINavigationController` stack depth across interactive swipe-back,
+/// pull-down zoom return, and cancelled edge-pop transitions so root dock visibility always
+/// recovers cleanly without getting stuck hidden.
+struct NavigationRootObserver: UIViewControllerRepresentable {
+  let onRootVisible: () -> Void
+
+  func makeUIViewController(context: Context) -> ObserverController {
+    ObserverController(onRootVisible: onRootVisible)
+  }
+
+  func updateUIViewController(_ uiViewController: ObserverController, context: Context) {
+    uiViewController.onRootVisible = onRootVisible
+  }
+
+  final class ObserverController: UIViewController {
+    var onRootVisible: () -> Void
+
+    init(onRootVisible: @escaping () -> Void) {
+      self.onRootVisible = onRootVisible
+      super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewWillAppear(_ animated: Bool) {
+      super.viewWillAppear(animated)
+      if let coordinator = transitionCoordinator {
+        coordinator.animate(alongsideTransition: nil) { [weak self] context in
+          guard let self, !context.isCancelled else { return }
+          self.notifyIfAtRoot()
+        }
+        coordinator.notifyWhenInteractionChanges { [weak self] context in
+          guard let self, !context.isCancelled else { return }
+          self.notifyIfAtRoot()
+        }
+      } else {
+        notifyIfAtRoot()
+      }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      notifyIfAtRoot()
+    }
+
+    private func notifyIfAtRoot() {
+      guard let nav = navigationController else { return }
+      if nav.viewControllers.count <= 1 {
+        DispatchQueue.main.async { [weak self] in
+          guard let self, (self.navigationController?.viewControllers.count ?? 0) <= 1 else { return }
+          self.onRootVisible()
+        }
+      }
+    }
+  }
+}
+
 /// Reusable iOS 26 Capsule segmented control with spring thumb AND continuous horizontal drag-to-slide switching (#10).
 struct OpenLessSegmentedControl<Value: Hashable>: View {
   let items: [(value: Value, title: String)]

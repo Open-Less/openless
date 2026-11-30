@@ -11,6 +11,7 @@ struct DeveloperSettingsView: View {
   @Environment(\.dismiss) private var dismiss
   @State private var pipeline = "traditional"
   @State private var polish = false
+  @State private var hydratedDraft = false
 
   private var settings: DeveloperSettings { controller.developer }
 
@@ -55,24 +56,24 @@ struct DeveloperSettingsView: View {
                   Toggle("自动润色", isOn: $polish)
                     .tint(AppDesign.accent)
                     .accessibilityIdentifier("enablePolish")
+                    .onChange(of: polish) { next in
+                      guard hydratedDraft, settings.configuration?.polishEnabled != next else { return }
+                      commitPipelineChange(pipelineMode: pipeline, polishEnabled: next)
+                    }
                 }
 
                 Button("保存处理方式") {
-                  Task {
-                    if await settings.perform([
-                      "action": "updateSettings",
-                      "pipelineMode": pipeline,
-                      "polishEnabled": polish,
-                    ]) {
-                      notifyIfTextModelReady()
-                    }
-                  }
+                  commitPipelineChange(pipelineMode: pipeline, polishEnabled: polish)
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AppDesign.accent)
                 .accessibilityIdentifier("savePipeline")
               }
               .padding(16)
+              .onChange(of: pipeline) { next in
+                guard hydratedDraft, settings.configuration?.preferences.pipelineMode != next else { return }
+                commitPipelineChange(pipelineMode: next, polishEnabled: polish)
+              }
             }
 
             if pipeline == "traditional" {
@@ -234,8 +235,25 @@ struct DeveloperSettingsView: View {
 
   private func syncDraft() {
     guard let configuration = settings.configuration else { return }
+    hydratedDraft = false
     pipeline = configuration.preferences.pipelineMode
     polish = configuration.polishEnabled
+    DispatchQueue.main.async { hydratedDraft = true }
+  }
+
+  private func commitPipelineChange(pipelineMode: String, polishEnabled: Bool) {
+    Task { @MainActor in
+      if await settings.perform([
+        "action": "updateSettings",
+        "pipelineMode": pipelineMode,
+        "polishEnabled": polishEnabled,
+      ]) {
+        notifyIfTextModelReady()
+      } else {
+        syncDraft()
+        DialogAPI.shared.showTransientNotice("保存未完成，请重试。", isError: true)
+      }
+    }
   }
 
   private func notifyIfTextModelReady() {

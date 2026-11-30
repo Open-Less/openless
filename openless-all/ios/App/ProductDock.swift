@@ -243,7 +243,7 @@ final class DockPairHost: UIView {
         self.primary.prepareIncomingItems()
         self.styles.prepareIncomingItems()
       }
-      let transition = UIViewPropertyAnimator(duration: 0.22, dampingRatio: 0.90) { [weak self] in
+      let transition = UIViewPropertyAnimator(duration: 0.22, dampingRatio: 0.92) { [weak self] in
         guard let self else { return }
         self.primary.animateTransition()
         self.styles.animateTransition()
@@ -251,24 +251,13 @@ final class DockPairHost: UIView {
       animator = transition
       transition.addCompletion { [weak self] _ in
         guard let self, self.transitionID == id else { return }
-        self.primary.prepareHandoff()
-        self.styles.prepareHandoff()
-        let handoff = UIViewPropertyAnimator(duration: 0.08, curve: .easeOut) {
-          self.primary.animateHandoff()
-          self.styles.animateHandoff()
+        self.animator = nil
+        UIView.performWithoutAnimation {
+          self.primary.finishTransition()
+          self.styles.finishTransition()
+          self.setNeedsLayout()
+          self.layoutIfNeeded()
         }
-        self.animator = handoff
-        handoff.addCompletion { [weak self] _ in
-          guard let self, self.transitionID == id else { return }
-          self.animator = nil
-          UIView.performWithoutAnimation {
-            self.primary.finishTransition()
-            self.styles.finishTransition()
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
-          }
-        }
-        handoff.startAnimation()
       }
       transition.startAnimation()
     } else {
@@ -563,7 +552,7 @@ final class DockBarHost: UIView {
     incoming = makeMorphItems(layout: layout)
     for item in incoming {
       item.center = CGPoint(x: startFrame.midX, y: startFrame.midY)
-      item.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+      item.transform = .identity
       item.alpha = 0
     }
   }
@@ -669,27 +658,27 @@ final class DockBarHost: UIView {
     let native = layout.controls
     return items.enumerated().map { index, item in
       let title = bundle.localizedString(forKey: item.title, value: item.title, table: nil)
-      let view: DockMorphItem
+      // Render vector-crisp morph glyphs directly instead of `control.layer.render(in:)`
+      // so iOS 26 Liquid Glass UITabBarButtons never stall the main thread or flash solid tint blocks.
+      let itemWidth: CGFloat
+      let destination: CGPoint
       if native.count == items.count {
         let control = native[index]
-        let rendered = UIGraphicsImageRenderer(bounds: control.bounds).image { context in
-          control.layer.render(in: context.cgContext)
-        }
-        let color = item.id == selectedID ? bar.tintColor ?? UIColor.label : UIColor.label
-        let image = rendered.withTintColor(color, renderingMode: .alwaysOriginal)
-        view = DockMorphItem(image: image, title: title)
         let frame = control.convert(control.bounds, to: self)
-        view.destination = CGPoint(x: frame.midX, y: frame.midY)
+        itemWidth = max(44, frame.width)
+        destination = CGPoint(x: frame.midX, y: frame.midY)
       } else {
-        view = DockMorphItem(
-          title: title,
-          symbol: item.symbol,
-          selected: item.id == selectedID,
-          width: width,
-          tint: bar.tintColor ?? UIColor(AppDesign.accent)
-        )
-        view.destination = CGPoint(x: layout.frame.minX + width * (CGFloat(index) + 0.5), y: layout.frame.midY)
+        itemWidth = max(44, width)
+        destination = CGPoint(x: layout.frame.minX + width * (CGFloat(index) + 0.5), y: layout.frame.midY)
       }
+      let view = DockMorphItem(
+        title: title,
+        symbol: item.symbol,
+        selected: item.id == selectedID,
+        width: itemWidth,
+        tint: bar.tintColor ?? UIColor(AppDesign.accent)
+      )
+      view.destination = destination
       view.accessibilityIdentifier = "dockMorph-\(identifier)-\(item.id)"
       view.center = view.destination
       view.addAction(UIAction { [weak self] _ in self?.onItemSelect?(item.id) }, for: .touchUpInside)

@@ -150,8 +150,33 @@ final class DialogAPI: ObservableObject {
   private var retainedSheetCallbacks: [UUID: () -> Void] = [:]
   private var lastPresentedSheetID: UUID?
   private var postSheetAction: (@MainActor () -> Void)?
+  private var overlayWindowHost: TopOverlayWindowHost?
+  private weak var overlayPreferences: InterfacePreferences?
 
   private init() {}
+
+  /// Attaches a dedicated topmost passthrough `UIWindow` (`windowLevel = .alert + 10`) so
+  /// warnings, confirmation toasts, progress cards, and prompts always render above `.sheet`
+  /// modals, pushed detail views, navigation bars, and the floating dock.
+  func attachTopOverlayWindow(preferences: InterfacePreferences) {
+    overlayPreferences = preferences
+    if overlayWindowHost == nil {
+      overlayWindowHost = TopOverlayWindowHost(dialogAPI: self, preferences: preferences)
+    }
+    overlayWindowHost?.attachIfNeeded()
+    updateTopOverlayWindowVisibility()
+  }
+
+  private func updateTopOverlayWindowVisibility() {
+    let hasPrompt = activePrompt != nil
+    let hasProgress = activeProgressNotification != nil
+    let hasToast = activeTopToast != nil
+    let hasTopOverlay = hasPrompt || hasProgress || hasToast
+    if hasTopOverlay {
+      overlayWindowHost?.attachIfNeeded()
+    }
+    overlayWindowHost?.update(visible: hasTopOverlay, interactivePrompt: hasPrompt, interactiveProgress: hasProgress)
+  }
 
   // MARK: - Confirm / Alert API
 
@@ -232,11 +257,13 @@ final class DialogAPI: ObservableObject {
       validate: validate,
       onSubmit: onSubmit
     )
+    updateTopOverlayWindowVisibility()
   }
 
   func dismissPrompt(id: UUID? = nil) {
     if let id, activePrompt?.id != id { return }
     activePrompt = nil
+    updateTopOverlayWindowVisibility()
   }
 
   // MARK: - Corner-Origin Morph Menu API
@@ -410,16 +437,18 @@ final class DialogAPI: ObservableObject {
     }
   }
 
-  /// Compact top-center confirmation toast (3s default, never collides with the bottom Undo pill).
+  /// Compact top-center confirmation/warning toast (3s default, always topmost above all sheets & views).
   func showTransientNotice(_ message: String, isError: Bool = false, duration: TimeInterval = 3.0) {
     let token = UUID()
     topToastTask?.cancel()
     activeTopToast = TopToastState(id: token, message: message, isError: isError)
+    updateTopOverlayWindowVisibility()
     UIAccessibility.post(notification: .announcement, argument: message)
     topToastTask = Task { @MainActor [weak self] in
       do { try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)) } catch { return }
       guard let self, self.activeTopToast?.id == token else { return }
       self.activeTopToast = nil
+      self.updateTopOverlayWindowVisibility()
     }
   }
 
@@ -452,11 +481,13 @@ final class DialogAPI: ObservableObject {
     )
     if delayMs == 0 {
       activeProgressNotification = initial
+      updateTopOverlayWindowVisibility()
     } else {
       progressShowTask = Task { @MainActor [weak self] in
         do { try await Task.sleep(nanoseconds: delayMs * 1_000_000) } catch { return }
         guard let self else { return }
         self.activeProgressNotification = initial
+        self.updateTopOverlayWindowVisibility()
       }
     }
     return id
@@ -468,6 +499,7 @@ final class DialogAPI: ObservableObject {
     current.detail = detail
     current.progress = progress
     activeProgressNotification = current
+    updateTopOverlayWindowVisibility()
   }
 
   func completeProgressNotification(
@@ -495,6 +527,7 @@ final class DialogAPI: ObservableObject {
     current.onCancel = nil
     current.onTap = onTap
     activeProgressNotification = current
+    updateTopOverlayWindowVisibility()
     UIAccessibility.post(notification: .announcement, argument: "\(title) \(detail)")
   }
 
@@ -502,6 +535,7 @@ final class DialogAPI: ObservableObject {
     progressShowTask?.cancel()
     if let id, activeProgressNotification?.id != id { return }
     activeProgressNotification = nil
+    updateTopOverlayWindowVisibility()
   }
 
   /// Ensures deferred deletions never drop when switching actions or backgrounding.
@@ -543,7 +577,7 @@ final class DialogAPI: ObservableObject {
       self.recomputeOptimisticIDs()
       if !ok {
         rollback?()
-        self.showTransientNotice("操作未完成，请稍后重试。")
+        self.showTransientNotice("操作未完成，请稍后重试。", isError: true)
       }
     }
     commitTail = nextTask
@@ -583,5 +617,135 @@ final class DialogAPI: ObservableObject {
     pendingUndoRollback = nil
     pendingToastID = nil
     activeUndoToast = nil
+  }
+}
+
+// MARK: - Top-Most Passthrough Overlay Window (Always Above Sheets, Modals & Dock)
+
+@MainActor
+private final class PassthroughOverlayWindow: UIWindow {
+  var capturesFullScreen = false
+  var capturesTopProgress = false
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    if !capturesFullScreen {
+      guard capturesTopProgress else { return nil }
+      let topBand = safeAreaInsets.top + 148
+      let minX = max(0, bounds.width - 376)
+      guard point.y <= topBand && point.x >= minX else { return nil }
+    }
+    guard let hit = super.hitTest(point, with: event) else { return nil }
+    if !capturesFullScreen && (hit === self || hit === rootViewController?.view) {
+      return nil
+    }
+    return hit
+  }
+}
+
+@MainActor
+private final class TopOverlayWindowHost {
+  private weak var dialogAPI: DialogAPI?
+  private weak var preferences: InterfacePreferences?
+  private var window: PassthroughOverlayWindow?
+
+  init(dialogAPI: DialogAPI, preferences: InterfacePreferences) {
+    self.dialogAPI = dialogAPI
+    self.preferences = preferences
+  }
+
+  func attachIfNeeded() {
+    guard let dialogAPI, let preferences else { return }
+    let activeScene = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+      ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    guard let scene = activeScene else { return }
+
+    if let existing = window {
+      if existing.windowScene !== scene {
+        existing.windowScene = scene
+      }
+      return
+    }
+
+    let overlayWindow = PassthroughOverlayWindow(windowScene: scene)
+    overlayWindow.windowLevel = .alert + 10
+    overlayWindow.backgroundColor = .clear
+    overlayWindow.isOpaque = false
+    overlayWindow.isHidden = true
+
+    let hosting = UIHostingController(
+      rootView: TopMostDialogOverlayView(dialogAPI: dialogAPI, preferences: preferences)
+    )
+    hosting.view.backgroundColor = .clear
+    hosting.view.isOpaque = false
+    overlayWindow.rootViewController = hosting
+    self.window = overlayWindow
+  }
+
+  func update(visible: Bool, interactivePrompt: Bool, interactiveProgress: Bool) {
+    guard let window else { return }
+    window.capturesFullScreen = interactivePrompt
+    window.capturesTopProgress = interactiveProgress
+    window.isUserInteractionEnabled = interactivePrompt || interactiveProgress
+    window.isHidden = !visible
+  }
+}
+
+private struct TopMostDialogOverlayView: View {
+  @ObservedObject var dialogAPI: DialogAPI
+  @ObservedObject var preferences: InterfacePreferences
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    ZStack {
+      if let prompt = dialogAPI.activePrompt {
+        DialogPromptOverlay(prompt: prompt) { id in
+          dialogAPI.dismissPrompt(id: id)
+        }
+        .id(prompt.id)
+        .zIndex(10)
+      }
+
+      VStack(spacing: 8) {
+        if let toast = dialogAPI.activeTopToast {
+          TopConfirmationToastView(state: toast)
+            .id(toast.id)
+            .allowsHitTesting(false)
+            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        }
+        if let progress = dialogAPI.activeProgressNotification {
+          HStack {
+            Spacer(minLength: 0)
+            FloatingProgressNotificationCard(state: progress) {
+              dialogAPI.dismissProgressNotification(id: progress.id)
+            }
+            .id(progress.id)
+          }
+          .padding(.horizontal, AppDesign.Space.page)
+          .transition(
+            reduceMotion
+              ? .opacity
+              : .move(edge: .top).combined(with: .scale(scale: 0.96)).combined(with: .opacity)
+          )
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(.top, 8)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .animation(
+        ProductMotion.resolve(dialogAPI.activeTopToast != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
+        value: dialogAPI.activeTopToast
+      )
+      .animation(
+        ProductMotion.resolve(dialogAPI.activeProgressNotification != nil ? ProductMotion.enterPanel : ProductMotion.exitPanel, reduce: reduceMotion),
+        value: dialogAPI.activeProgressNotification?.id
+      )
+      .zIndex(20)
+    }
+    .environmentObject(preferences)
+    .environment(\.locale, preferences.locale)
+    .preferredColorScheme(preferences.colorScheme)
+    .tint(AppDesign.accent)
   }
 }

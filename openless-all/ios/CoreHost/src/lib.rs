@@ -635,6 +635,80 @@ fn reconcile_startup_defaults(
     Ok(())
 }
 
+/// Removes strictly orphaned encrypted-sync cache files when the device's Keychain wrapping
+/// key is missing (e.g. after an IPA re-sign/reinstall) AND no journaled restore is pending.
+/// Native user stores (preferences, dictionary, history, styles, recordings) are never touched.
+fn reconcile_orphaned_sync_cache(
+    data_dir: &std::path::Path,
+    credentials: &Arc<dyn CredentialStore>,
+    runtime: &Runtime,
+) {
+    let sync_root = data_dir.join("encrypted-sync");
+    let protected_dir = sync_root.join("protected");
+    let Ok(entries) = std::fs::read_dir(&protected_dir) else {
+        return;
+    };
+    let enc_files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "enc"))
+        .collect();
+    if enc_files.is_empty() {
+        return;
+    }
+    let generation_path = sync_root.join("generation.json");
+    if let Ok(raw) = std::fs::read(&generation_path) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
+            if value.get("pendingRestore").is_some_and(|v| !v.is_null())
+                || value.get("pending_restore").is_some_and(|v| !v.is_null())
+            {
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+    let device_id_path = sync_root.join("device-id");
+    let Ok(device_id) = std::fs::read_to_string(&device_id_path) else {
+        return;
+    };
+    let device_id = device_id.trim();
+    if device_id.is_empty() {
+        return;
+    }
+    let Ok(aad) = serde_json::to_vec(&[
+        "openless.local-sync.v1",
+        openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN,
+        device_id,
+        "device",
+        "storage-key",
+    ]) else {
+        return;
+    };
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(aad);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    let Ok(account) = openless_core::credentials::SyncSecretAccount::new(format!(
+        "cloud-sync.e2ee.local.{hex}"
+    )) else {
+        return;
+    };
+    let key_present = runtime
+        .block_on(credentials.read_sync_secret(account))
+        .ok()
+        .flatten()
+        .is_some();
+    if !key_present {
+        for path in enc_files {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn create_with_marketplace(
     mut config: Config,
     callbacks: Callbacks,
@@ -679,6 +753,9 @@ fn create_with_marketplace(
         locale: "zh-CN".into(),
         ..Default::default()
     };
+
+    // Heal strictly orphaned unreadable `.enc` cache files before Core opens the sync store.
+    reconcile_orphaned_sync_cache(&canonical_data_dir, &credentials, &runtime);
 
     // Open the durable write gate and repositories read-only BEFORE any writes.
     // If local sync journal/storage is unavailable or corrupt, expose a fenced

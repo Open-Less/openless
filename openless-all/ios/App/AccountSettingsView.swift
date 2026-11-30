@@ -7,6 +7,7 @@ import UIKit
 struct AccountSettingsView: View {
   let core: CoreBridge?
   let isBusy: Bool
+  var onResetLocalSyncState: (@MainActor () async -> Void)? = nil
 
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.openURL) private var openURL
@@ -17,6 +18,8 @@ struct AccountSettingsView: View {
   @StateObject private var operationGate = DelayedLoadingGate()
   @State private var connectedCoreID: ObjectIdentifier?
   @State private var visible = false
+  @State private var optimisticAutoSync: Bool? = nil
+  @State private var resettingLocalSync = false
 
   private var isInitialLoading: Bool {
     account.ready && account.status == nil && account.error == nil
@@ -31,9 +34,14 @@ struct AccountSettingsView: View {
     }
   }
 
-  init(core: CoreBridge?, isBusy: Bool) {
+  init(
+    core: CoreBridge?,
+    isBusy: Bool,
+    onResetLocalSyncState: (@MainActor () async -> Void)? = nil
+  ) {
     self.core = core
     self.isBusy = isBusy
+    self.onResetLocalSyncState = onResetLocalSyncState
     _account = StateObject(wrappedValue: AccountSettings(core: core))
     _connectedCoreID = State(initialValue: core.map(ObjectIdentifier.init))
   }
@@ -447,7 +455,7 @@ struct AccountSettingsView: View {
           Divider().padding(.leading, 54)
           Toggle(
             isOn: Binding(
-              get: { e2ee?.enabled ?? false },
+              get: { optimisticAutoSync ?? e2ee?.enabled ?? false },
               set: { next in handleAutoSyncToggle(next) }
             )
           ) {
@@ -463,6 +471,9 @@ struct AccountSettingsView: View {
           .padding(.horizontal, 16)
           .frame(minHeight: 52)
           .accessibilityIdentifier("syncAutoToggle")
+          .onChange(of: e2ee?.enabled) { _ in
+            optimisticAutoSync = nil
+          }
         } else if !isUnlocked && (hasSnapshot || e2ee?.syncState == "unlock_required") {
           Divider().padding(.leading, 54)
           syncActionRow(
@@ -559,6 +570,22 @@ struct AccountSettingsView: View {
           identifier: "syncSignInWithToken"
         ) {
           Task { _ = await account.signInWithToken() }
+        }
+      }
+
+      if (e2ee?.recoveryRequired == true || e2ee?.syncState == "recovery_required"),
+         let onResetLocalSyncState {
+        Divider().padding(.leading, 54)
+        syncActionRow(
+          icon: .refresh,
+          color: AppDesign.danger,
+          title: "重置本机同步状态",
+          detail: "保留本机数据",
+          titleColor: AppDesign.danger,
+          loading: resettingLocalSync,
+          identifier: "syncResetLocalState"
+        ) {
+          confirmResetLocalSyncState(action: onResetLocalSyncState)
         }
       }
 
@@ -809,8 +836,13 @@ struct AccountSettingsView: View {
 
   private func handleAutoSyncToggle(_ enabled: Bool) {
     if enabled {
-      Task { _ = await account.setEnabled(true) }
+      optimisticAutoSync = true
+      Task { @MainActor in
+        let ok = await account.setEnabled(true)
+        if !ok { optimisticAutoSync = nil }
+      }
     } else {
+      optimisticAutoSync = false
       Task { @MainActor in
         let accepted = await dialogAPI.confirm(
           "account.disableSync",
@@ -819,9 +851,28 @@ struct AccountSettingsView: View {
           confirmTitle: "关闭同步"
         )
         if accepted {
-          _ = await account.setEnabled(false)
+          let ok = await account.setEnabled(false)
+          if !ok { optimisticAutoSync = nil }
+        } else {
+          optimisticAutoSync = nil
         }
       }
+    }
+  }
+
+  private func confirmResetLocalSyncState(action: @escaping @MainActor () async -> Void) {
+    Task { @MainActor in
+      let accepted = await dialogAPI.confirm(
+        "account.resetLocalSyncState",
+        title: "重置本机同步状态？",
+        message: "仅清除损坏的本机同步缓存与日志，本机词典、历史、风格与 GitHub 登录会完整保留。",
+        confirmTitle: "重置并重载",
+        destructive: true
+      )
+      guard accepted else { return }
+      resettingLocalSync = true
+      await action()
+      resettingLocalSync = false
     }
   }
 

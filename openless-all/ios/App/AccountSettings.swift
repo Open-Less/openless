@@ -106,6 +106,7 @@ final class AccountSettings: ObservableObject {
   private let now: @MainActor () -> TimeInterval
   private let decodeStatus: StatusDecoder
   private let operationTimeoutSeconds: TimeInterval
+  private let persistentCacheEnabled: Bool
   private var visible = false
   private var foreground = false
   private var pollFailed = false
@@ -145,7 +146,11 @@ final class AccountSettings: ObservableObject {
     now = { ProcessInfo.processInfo.systemUptime }
     decodeStatus = { try JSONDecoder().decode(AccountStatus.self, from: $0) }
     operationTimeoutSeconds = 20
+    persistentCacheEnabled = true
     observeCoreNotifications()
+    if let cached = AccountProfileCache.load() {
+      status = cached
+    }
     connect(core)
   }
 
@@ -161,6 +166,7 @@ final class AccountSettings: ObservableObject {
     self.now = now
     self.decodeStatus = decodeStatus
     self.operationTimeoutSeconds = operationTimeoutSeconds
+    self.persistentCacheEnabled = false
     if observeNotifications {
       observeCoreNotifications()
     }
@@ -174,6 +180,18 @@ final class AccountSettings: ObservableObject {
           guard let self else { return }
           if (notification.userInfo?["senderID"] as? UUID) == self.observerToken { return }
           self.handleCoreSyncNotification()
+        }
+        .store(in: &notificationCancellables)
+    }
+    if persistentCacheEnabled {
+      NotificationCenter.default.publisher(for: .openlessAccountProfileCacheUpdated)
+        .receive(on: RunLoop.main)
+        .sink { [weak self] notification in
+          guard let self else { return }
+          if (notification.userInfo?["senderID"] as? UUID) == self.observerToken { return }
+          if let cached = AccountProfileCache.load() {
+            self.status = cached
+          }
         }
         .store(in: &notificationCancellables)
     }
@@ -228,7 +246,7 @@ final class AccountSettings: ObservableObject {
     activePendingCall = nil
     self.request = request
     if request == nil { connectedCoreObjectID = nil }
-    status = nil
+    status = (persistentCacheEnabled && request != nil) ? AccountProfileCache.load() : nil
     operation = nil
     flow = nil
     userCode = nil
@@ -334,7 +352,12 @@ final class AccountSettings: ObservableObject {
   }
 
   private func failure(_ message: String, id: UUID) {
-    if connectionID == id { error = message } // Never reflect upstream text/codes/secrets.
+    if connectionID == id {
+      error = message // Never reflect upstream text/codes/secrets.
+      if persistentCacheEnabled {
+        DialogAPI.shared.showTransientNotice(message, isError: true)
+      }
+    }
   }
 
   private func syncFailure(from err: Error, id: UUID) {
@@ -357,6 +380,9 @@ final class AccountSettings: ObservableObject {
   private func applyStatus(_ next: AccountStatus, id: UUID) {
     guard connectionID == id else { return }
     status = next
+    if persistentCacheEnabled {
+      AccountProfileCache.save(next, senderID: observerToken)
+    }
     pendingSyncRefresh = false
     needsStatusReconcile = false
     if case .verifiedLogin = next.authentication {

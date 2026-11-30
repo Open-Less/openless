@@ -1489,3 +1489,15 @@
 "切换语言" = "Switch Language";
 "切换键盘" = "Switch Keyboard";
 "键盘内嵌麦克风采集与识别参考" = "In-keyboard microphone capture and speech reference";
+
+// Sync recovery & style write warnings
+"重置本机同步状态" = "Reset Local Sync State";
+"保留本机数据" = "Keep Local Data";
+"重置本机同步状态？" = "Reset Local Sync State?";
+"仅清除损坏的本机同步缓存与日志，本机词典、历史、风格与 GitHub 登录会完整保留。" = "Only clears corrupted local sync cache and logs. Local dictionary, history, styles, and GitHub sign-in remain intact.";
+"重置并重载" = "Reset and Reload";
+"请在开发者模式中配置文字模型后使用此风格。" = "Configure a text model in Developer Mode to use this style.";
+"请先结束当前录音或任务后再试。" = "Finish the current recording or task before retrying.";
+"已重置本机同步状态，本机数据已保留。" = "Local sync state reset; local data preserved.";
+"本机同步状态需要恢复，请前往账户与云同步处理。" = "Local sync state needs recovery. Open Account & Cloud Sync to resolve.";
+"语音活动进行中，请稍后重试。" = "Voice activity is in progress. Please try again shortly.";

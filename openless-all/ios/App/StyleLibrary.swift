@@ -2,6 +2,56 @@ import Combine
 import Foundation
 import SwiftUI
 
+@MainActor
+private enum StyleLibraryDiskCache {
+  struct Payload: Codable {
+    var snapshot: StyleLibrarySnapshot?
+    var capabilities: StyleCapabilities?
+    var translation: StyleTranslationConfiguration?
+    var market: [MarketStyle]
+    var marketPageLimit: Int
+    var marketHasMore: Bool
+    var marketFetchedAt: Date?
+  }
+
+  private static var memory: Payload?
+  private static var loadedFromDisk = false
+
+  private static var fileURL: URL? {
+    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("OpenLessStyleLibraryCache.json")
+  }
+
+  static func load() -> Payload? {
+    if loadedFromDisk { return memory }
+    loadedFromDisk = true
+    guard let url = fileURL, let data = try? Data(contentsOf: url),
+          let decoded = try? JSONDecoder().decode(Payload.self, from: data) else {
+      return nil
+    }
+    memory = decoded
+    return decoded
+  }
+
+  static func update(_ mutate: (inout Payload) -> Void) {
+    var current = load() ?? Payload(
+      snapshot: nil,
+      capabilities: nil,
+      translation: nil,
+      market: [],
+      marketPageLimit: 20,
+      marketHasMore: false,
+      marketFetchedAt: nil
+    )
+    mutate(&current)
+    memory = current
+    loadedFromDisk = true
+    if let url = fileURL, let data = try? JSONEncoder().encode(current) {
+      try? data.write(to: url, options: .atomic)
+    }
+  }
+}
+
 /// Independent three-section state machine for Style Library (Installed / Market / Translation).
 /// Eliminates cross-tab request drops (`load(silent: true)` racing `searchMarket`),
 /// stale error bleed across tabs, and infinite loading traps (#1, #5).
@@ -41,6 +91,7 @@ final class StyleLibrary: ObservableObject {
 
   private var request: Request?
   private var connectionID = UUID()
+  private let persistentCacheEnabled: Bool
   private var discardRead = false
   private var marketRequestEpoch: UInt64 = 0
   private var localRequestEpoch: UInt64 = 0
@@ -55,8 +106,49 @@ final class StyleLibrary: ObservableObject {
   /// Only blocks destructive/mutating operations; independent section reads queue cleanly on CoreBridge.
   var blocked: Bool { !ready || activityBusy || operation != nil }
 
-  init(core: CoreBridge?) { connect(core) }
-  init(request: @escaping Request) { self.request = request }
+  init(core: CoreBridge?) {
+    persistentCacheEnabled = true
+    connect(core)
+  }
+  init(request: @escaping Request) {
+    persistentCacheEnabled = false
+    self.request = request
+  }
+
+  private static func userFacingMutationError(_ error: Error) -> String {
+    let raw = error.localizedDescription.lowercased()
+    if raw.contains("developer mode required") {
+      return "请在开发者模式中配置文字模型后使用此风格。"
+    }
+    if raw.contains("recovery_required") || raw.contains("recoveryrequired") {
+      return "本机同步状态需要恢复，请前往账户与云同步处理。"
+    }
+    if raw.contains("recording or processing is active") {
+      return "语音活动进行中，请稍后重试。"
+    }
+    return "保存未完成，请重试。"
+  }
+
+  private func hydrateFromDiskCache() {
+    guard persistentCacheEnabled, let cached = StyleLibraryDiskCache.load() else { return }
+    snapshot = cached.snapshot
+    capabilities = cached.capabilities
+    translation = cached.translation
+    if !cached.market.isEmpty {
+      market = cached.market
+      marketLoaded = true
+      marketPageLimit = max(marketPageSize, cached.marketPageLimit)
+      marketHasMore = cached.marketHasMore
+      if let fetchedAt = cached.marketFetchedAt {
+        marketCache[""] = (
+          items: cached.market,
+          limit: marketPageLimit,
+          hasMore: cached.marketHasMore,
+          fetchedAt: fetchedAt
+        )
+      }
+    }
+  }
 
   func connect(_ core: CoreBridge?) {
     connectionID = UUID()
@@ -75,6 +167,9 @@ final class StyleLibrary: ObservableObject {
     installedError = nil; marketError = nil; translationError = nil
     operation = nil; canCancelRead = false; activatingStyleID = nil; silentReading = false
     error = nil; notice = nil; pendingImport = nil
+    if core != nil {
+      hydrateFromDiskCache()
+    }
   }
 
   func setActivityBusy(_ value: Bool) { activityBusy = value }
@@ -118,6 +213,12 @@ final class StyleLibrary: ObservableObject {
     snapshot = library
     capabilities = capability
     installedError = nil
+    if persistentCacheEnabled {
+      StyleLibraryDiskCache.update {
+        $0.snapshot = library
+        $0.capabilities = capability
+      }
+    }
   }
 
   /// Loads installed styles and capabilities independently without racing Translation or Market reads (P1-3).
@@ -169,6 +270,12 @@ final class StyleLibrary: ObservableObject {
       translation = languages
       capabilities = capability
       translationError = nil
+      if persistentCacheEnabled {
+        StyleLibraryDiskCache.update {
+          $0.translation = languages
+          $0.capabilities = capability
+        }
+      }
     } catch {
       if connectionID == id && translationRequestEpoch == epoch && !(error is CancellationError) {
         translationError = error.localizedDescription
@@ -220,7 +327,16 @@ final class StyleLibrary: ObservableObject {
       marketLoaded = true
       marketQuery = normalized
       marketError = nil
-      marketCache[normalized] = (items: result.items, limit: limit, hasMore: hasMore, fetchedAt: Date())
+      let now = Date()
+      marketCache[normalized] = (items: result.items, limit: limit, hasMore: hasMore, fetchedAt: now)
+      if persistentCacheEnabled && normalized.isEmpty {
+        StyleLibraryDiskCache.update {
+          $0.market = result.items
+          $0.marketPageLimit = limit
+          $0.marketHasMore = hasMore
+          $0.marketFetchedAt = now
+        }
+      }
     } catch {
       if connectionID == id && marketRequestEpoch == epoch && !(error is CancellationError) {
         marketError = error.localizedDescription
@@ -255,7 +371,16 @@ final class StyleLibrary: ObservableObject {
       let hasMore = !appended.isEmpty && result.items.count >= nextLimit && nextLimit < marketMaxLimit
       marketHasMore = hasMore
       marketError = nil
-      marketCache[query] = (items: market, limit: nextLimit, hasMore: hasMore, fetchedAt: Date())
+      let now = Date()
+      marketCache[query] = (items: market, limit: nextLimit, hasMore: hasMore, fetchedAt: now)
+      if persistentCacheEnabled && query.isEmpty {
+        StyleLibraryDiskCache.update {
+          $0.market = market
+          $0.marketPageLimit = nextLimit
+          $0.marketHasMore = hasMore
+          $0.marketFetchedAt = now
+        }
+      }
     } catch {
       if connectionID == id && marketRequestEpoch == epoch && !(error is CancellationError) {
         marketError = error.localizedDescription
@@ -289,7 +414,7 @@ final class StyleLibrary: ObservableObject {
         snapshot = previous
         self.error = error.localizedDescription
         self.installedError = error.localizedDescription
-        DialogAPI.shared.showTransientNotice("保存未完成，请重试。", isError: true)
+        DialogAPI.shared.showTransientNotice(Self.userFacingMutationError(error), isError: true)
       }
     }
   }
@@ -315,7 +440,7 @@ final class StyleLibrary: ObservableObject {
         snapshot = previous
         self.error = error.localizedDescription
         self.installedError = error.localizedDescription
-        DialogAPI.shared.showTransientNotice("保存未完成，请重试。", isError: true)
+        DialogAPI.shared.showTransientNotice(Self.userFacingMutationError(error), isError: true)
       }
     }
   }
@@ -509,11 +634,21 @@ final class StyleLibrary: ObservableObject {
       let result: StyleTranslationConfiguration = try await call(payload, id: id)
       translation = result
       translationError = nil
-      capabilities = try await call(["action": "capabilitySnapshot"], id: id)
+      let updatedCapabilities: StyleCapabilities = try await call(["action": "capabilitySnapshot"], id: id)
+      capabilities = updatedCapabilities
+      if persistentCacheEnabled {
+        StyleLibraryDiskCache.update {
+          $0.translation = result
+          $0.capabilities = updatedCapabilities
+        }
+      }
     } catch {
       if connectionID == id && !(error is CancellationError) {
-        translationError = error.localizedDescription
+        if translation == nil {
+          translationError = error.localizedDescription
+        }
         self.error = error.localizedDescription
+        DialogAPI.shared.showTransientNotice(Self.userFacingMutationError(error), isError: true)
       }
     }
   }
@@ -526,11 +661,21 @@ final class StyleLibrary: ObservableObject {
       let result: StyleTranslationConfiguration = try await call(["action": "setTranslationTarget", "targetLanguage": target], id: id)
       translation = result
       translationError = nil
-      capabilities = try await call(["action": "capabilitySnapshot"], id: id)
+      let updatedCapabilities: StyleCapabilities = try await call(["action": "capabilitySnapshot"], id: id)
+      capabilities = updatedCapabilities
+      if persistentCacheEnabled {
+        StyleLibraryDiskCache.update {
+          $0.translation = result
+          $0.capabilities = updatedCapabilities
+        }
+      }
     } catch {
       if connectionID == id && !(error is CancellationError) {
-        translationError = error.localizedDescription
+        if translation == nil {
+          translationError = error.localizedDescription
+        }
         self.error = error.localizedDescription
+        DialogAPI.shared.showTransientNotice(Self.userFacingMutationError(error), isError: true)
       }
     }
   }

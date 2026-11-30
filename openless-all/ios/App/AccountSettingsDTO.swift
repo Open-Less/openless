@@ -3,19 +3,20 @@ import Foundation
 extension Notification.Name {
   static let openlessCoreSyncStateChanged = Notification.Name("app.openless.ios.coreSyncStateChanged")
   static let openlessCoreSyncRestoreCommitted = Notification.Name("app.openless.ios.coreSyncRestoreCommitted")
+  static let openlessAccountProfileCacheUpdated = Notification.Name("app.openless.ios.accountProfileCacheUpdated")
 }
 
-struct EncryptedSyncFailure: Decodable, Equatable {
+struct EncryptedSyncFailure: Codable, Equatable {
   let code: String
   let retryAfterSeconds: Int?
 }
 
-struct EncryptedSyncAccount: Decodable, Equatable {
+struct EncryptedSyncAccount: Codable, Equatable {
   let githubId: String
   let login: String
 }
 
-struct EncryptedSyncStatus: Decodable, Equatable {
+struct EncryptedSyncStatus: Codable, Equatable {
   enum SummaryState: Equatable {
     case disabled, locked, unlocked, syncing, conflict, error
   }
@@ -72,21 +73,21 @@ struct EncryptedSyncStatus: Decodable, Equatable {
 }
 
 /// Account & E2EE cloud sync status projected from CoreHost.
-struct AccountStatus: Decodable {
+struct AccountStatus: Codable {
   enum Authentication: Equatable {
     case signedOut, unverified, verifiedLogin(String), cachedOfflineLogin(String), unsupported
   }
 
-  struct Account: Decodable, Equatable {
+  struct Account: Codable, Equatable {
     let githubID: UInt64?
     let login: String
   }
 
-  struct Capabilities: Decodable, Equatable {
+  struct Capabilities: Codable, Equatable {
     let encryptedSync: Bool?
   }
 
-  struct Sync: Decodable, Equatable {
+  struct Sync: Codable, Equatable {
     let available: Bool
     let reason: String?
     let allowedDocuments: [String]
@@ -279,5 +280,42 @@ enum AccountSyncErrorCatalog {
       "同步数据校验未通过，未修改本机数据。"
     default: "操作未能完成，请刷新状态后重试。"
     }
+  }
+}
+
+/// Persistent non-secret display cache for Account status (login, avatar identity, sync summary)
+/// so Settings and Account views render immediately on frame 0 without flashing "未登录".
+@MainActor
+enum AccountProfileCache {
+  private static var memoryStatus: AccountStatus?
+  private static var loadedFromDisk = false
+
+  private static var cacheURL: URL? {
+    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("OpenLessAccountProfileCache.json")
+  }
+
+  static func load() -> AccountStatus? {
+    if loadedFromDisk { return memoryStatus }
+    loadedFromDisk = true
+    guard let url = cacheURL, let data = try? Data(contentsOf: url),
+          let decoded = try? JSONDecoder().decode(AccountStatus.self, from: data) else {
+      return nil
+    }
+    memoryStatus = decoded
+    return decoded
+  }
+
+  static func save(_ status: AccountStatus, senderID: UUID) {
+    memoryStatus = status
+    loadedFromDisk = true
+    if let url = cacheURL, let data = try? JSONEncoder().encode(status) {
+      try? data.write(to: url, options: .atomic)
+    }
+    NotificationCenter.default.post(
+      name: .openlessAccountProfileCacheUpdated,
+      object: nil,
+      userInfo: ["senderID": senderID]
+    )
   }
 }

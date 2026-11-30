@@ -148,9 +148,12 @@ struct OverviewMetricsView: View {
       dayToken = Calendar.current.startOfDay(for: Date())
     }
     .onChange(of: cacheFingerprint) { _ in recomputeAggregates() }
-    .sheet(item: $selectedRecentEntry) { entry in
-      HistoryDetailView(summary: entry, library: library, controller: controller)
-        .cardZoomNavigationTransition(sourceID: "recent-\(entry.id)", in: recentZoomNS)
+    .onChange(of: selectedRecentEntry) { entry in
+      guard let entry else { return }
+      selectedRecentEntry = nil
+      DialogAPI.shared.sheet("overview.recentHistoryDetail") {
+        HistoryDetailView(summary: entry, library: library, controller: controller)
+      }
     }
   }
 

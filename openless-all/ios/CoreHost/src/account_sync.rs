@@ -159,6 +159,7 @@ struct State {
     flow: Option<ActiveFlow>,
     verified: Option<VerifiedLogin>,
     key_remembered: bool,
+    last_verify_attempt: Option<Instant>,
 }
 
 pub(crate) struct AccountSync {
@@ -443,21 +444,36 @@ impl AccountSync {
         }
 
         if let Some(current_token) = token.clone() {
-            let needs_verify = state.verified.as_ref().map_or(true, |verified| {
-                verified.freshness == VerificationFreshness::CachedOffline
-            });
-            if needs_verify {
-                let hash = token_digest(&current_token);
-                let cached = self.read_cached_profile().await;
-                let cached_matches = cached
-                    .as_ref()
-                    .is_some_and(|profile| profile.token_sha256 == hash);
-                if cached.is_some() && !cached_matches {
-                    // Token changed outside this process; never inherit a prior login label.
-                    self.remove_cached_profile().await;
+            let hash = token_digest(&current_token);
+            let cached = self.read_cached_profile().await;
+            let cached_matches = cached
+                .as_ref()
+                .is_some_and(|profile| profile.token_sha256 == hash);
+            if cached.is_some() && !cached_matches {
+                // Token changed outside this process; never inherit a prior login label.
+                self.remove_cached_profile().await;
+            }
+            #[cfg(not(test))]
+            let recently_attempted = state
+                .last_verify_attempt
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(30));
+            #[cfg(test)]
+            let recently_attempted = false;
+            let needs_verify = match state.verified.as_ref() {
+                None => true,
+                Some(verified) => {
+                    verified.freshness == VerificationFreshness::CachedOffline && !recently_attempted
                 }
-                match self.marketplace.verify_github_identity().await {
-                    Ok(identity) if valid_login(&identity.login) => {
+            };
+            if needs_verify {
+                state.last_verify_attempt = Some(Instant::now());
+                let verification = tokio::time::timeout(
+                    Duration::from_secs(6),
+                    self.marketplace.verify_github_identity(),
+                )
+                .await;
+                match verification {
+                    Ok(Ok(identity)) if valid_login(&identity.login) => {
                         self.write_cached_profile(
                             &current_token,
                             &identity.login,
@@ -471,11 +487,11 @@ impl AccountSync {
                             freshness: VerificationFreshness::OnlineVerified,
                         });
                     }
-                    Ok(_) => {
+                    Ok(Ok(_)) => {
                         state.verified = None;
                         self.remove_cached_profile().await;
                     }
-                    Err(err)
+                    Ok(Err(err))
                         if err.code == BackendErrorCode::PermissionDenied
                             && err.message == "github_token_revoked" =>
                     {
@@ -496,7 +512,7 @@ impl AccountSync {
                             token = latest;
                         }
                     }
-                    Err(err) if err.code == BackendErrorCode::Cancelled => {
+                    Ok(Err(err)) if err.code == BackendErrorCode::Cancelled => {
                         // Token changed concurrently while verification was in flight.
                         state.verified = None;
                         token = self
@@ -505,8 +521,8 @@ impl AccountSync {
                             .await
                             .map_err(auth_failed)?;
                     }
-                    Err(_) => {
-                        // Offline, 403 rate-limit/policy, 429, or 5xx: preserve the token.
+                    Ok(Err(_)) | Err(_) => {
+                        // Offline, timeout, 403 rate-limit/policy, 429, or 5xx: preserve the token.
                         // Fall back to cached_offline so future refreshes still revalidate.
                         if cached_matches {
                             if let Some(profile) = cached {
@@ -525,6 +541,7 @@ impl AccountSync {
             }
         } else {
             state.verified = None;
+            state.last_verify_attempt = None;
             self.remove_cached_profile().await;
         }
 

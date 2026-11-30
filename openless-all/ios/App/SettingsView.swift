@@ -282,6 +282,7 @@ struct SettingsView: View {
       .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: trimmedQuery)
     }
     .scrollDismissesKeyboard(.interactively)
+    .scrollIndicators(.hidden)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       FloatingBottomSearchBar(
         text: $query,
@@ -588,6 +589,7 @@ private struct NativeAudioSettingsView: View {
           Section {
             Toggle("语音增强", isOn: $value.enabled)
               .accessibilityIdentifier("nativeAudioEnhancementToggle")
+              .onChange(of: value.enabled) { _ in autoSaveIfLoaded() }
           } footer: {
             Text("设置保存后在下一次录音生效。RNNoise 较轻量，PureVox 使用更多计算资源。默认保持原有音频效果。")
           }
@@ -604,17 +606,20 @@ private struct NativeAudioSettingsView: View {
               control("降噪强度", \.noiseStrength, 0...100)
               control("输入增益 dB", \.gainDb, -50...50)
               Toggle("自动增益", isOn: $value.dsp.agcEnabled)
+                .onChange(of: value.dsp.agcEnabled) { _ in autoSaveIfLoaded() }
               if value.dsp.agcEnabled {
                 control("目标电平 %", \.agcTarget, 0...100)
                 control("起音速度", \.agcAttack, 1...100)
                 control("释放速度", \.agcDecay, 1...100)
               }
               Toggle("语音门限", isOn: $value.dsp.vadEnabled)
+                .onChange(of: value.dsp.vadEnabled) { _ in autoSaveIfLoaded() }
               if value.dsp.vadEnabled { control("门限 dB", \.vadThresholdDb, -100...0) }
             }
             Section {
               control("梳状滤波 %", \.dereverbLevel, 0...100)
               Toggle("十段均衡器", isOn: $value.dsp.equalizerEnabled)
+                .onChange(of: value.dsp.equalizerEnabled) { _ in autoSaveIfLoaded() }
               if value.dsp.equalizerEnabled {
                 Menu("均衡器预设") {
                   ForEach(presets.indices, id: \.self) { i in
@@ -658,6 +663,7 @@ private struct NativeAudioSettingsView: View {
         .disabled(!loaded || blocked)
       }
       .scrollContentBackground(.hidden)
+      .scrollIndicators(.hidden)
     }
     .background(AppDesign.canvas)
     .background(InteractivePopEnabler().frame(width: 0, height: 0))
@@ -696,7 +702,13 @@ private struct NativeAudioSettingsView: View {
       loaded = true; message = nil
     } catch { message = "无法读取音频设置，请重试。" }
   }
-  private func save() async {
+  private func autoSaveIfLoaded() {
+    guard loaded, !saving, !blocked, core != nil else { return }
+    Task { @MainActor in
+      await save(silentToast: true)
+    }
+  }
+  private func save(silentToast: Bool = false) async {
     guard let core, !blocked else { return }
     saving = true; defer { saving = false }
     do {
@@ -704,8 +716,13 @@ private struct NativeAudioSettingsView: View {
       let data = try await core.control(["action": "updateAudioSettings", "enabled": value.enabled, "dsp": dsp])
       value = try JSONDecoder().decode(NativeAudioSettings.self, from: data)
       message = nil
-      DialogAPI.shared.showTransientNotice("已保存，下次录音生效。")
-    } catch { message = "保存失败，当前修改尚未应用。" }
+      if !silentToast {
+        DialogAPI.shared.showTransientNotice("已保存，下次录音生效。")
+      }
+    } catch {
+      message = "保存失败，当前修改尚未应用。"
+      DialogAPI.shared.showTransientNotice("保存失败，请重试。", isError: true)
+    }
   }
 }
 
@@ -721,7 +738,8 @@ private struct AccountSettingsDestination: View {
   var body: some View {
     AccountSettingsView(
       core: controller.styleLibraryCore,
-      isBusy: controller.styleLibraryActivityBusy || productLibrary.busy || developer.busy
+      isBusy: controller.styleLibraryActivityBusy || productLibrary.busy || developer.busy,
+      onResetLocalSyncState: { await controller.resetLocalSyncStateAndReload() }
     )
   }
 }
