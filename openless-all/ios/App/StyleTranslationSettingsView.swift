@@ -79,6 +79,26 @@ struct StyleTranslationSettingsView: View {
           }
         }
 
+        Section {
+          Button {
+            InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+            dialogAPI.sheet("translation.picker") {
+              TranslationTargetPickerView(library: library)
+            }
+          } label: {
+            Text("添加目标语言")
+              .font(.body)
+              .foregroundStyle(AppDesign.accent)
+              .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .disabled(library.blocked || editMode.isEditing || library.translation == nil)
+          .opacity(editMode.isEditing ? 0.35 : 1)
+          .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: editMode.isEditing)
+          .accessibilityIdentifier("addTranslationTarget")
+        }
+
         translationModelSection
       } else if library.translationError != nil || !library.ready {
         Section("目标语言") {
@@ -130,10 +150,16 @@ struct StyleTranslationSettingsView: View {
       await library.loadTranslation()
     }
     .onChange(of: editing) { next in
-      let targetMode: EditMode = next ? .active : .inactive
-      guard editMode != targetMode else { return }
-      withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
-        editMode = targetMode
+      if next {
+        guard !editMode.isEditing else { return }
+        withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+          editMode = .active
+        }
+      } else {
+        guard editMode != .inactive else { return }
+        withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+          editMode = .inactive
+        }
       }
     }
     .onChange(of: editMode) { next in

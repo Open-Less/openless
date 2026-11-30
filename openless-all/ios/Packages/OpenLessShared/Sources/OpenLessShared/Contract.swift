@@ -21,6 +21,15 @@ public enum SpaceHoldAction: String, Codable, CaseIterable, Sendable {
   case cursor, recording
   public var title: String { self == .cursor ? "移动光标" : "按住录音" }
 }
+public enum VoiceButtonPlacement: String, Codable, CaseIterable, Sendable {
+  case toolbar, bottomRight
+  public var title: String {
+    switch self {
+    case .toolbar: "顶栏"
+    case .bottomRight: "键盘右下角"
+    }
+  }
+}
 public enum VoiceCaptureRoutePreference: String, Codable, CaseIterable, Sendable {
   case automatic, wkWebView, pip
   public var title: String {
@@ -65,6 +74,7 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public var keyboardScale = 1.0
   public var experience: KeyboardExperience = .singleKeyboard
   public var voiceCaptureRoute: VoiceCaptureRoutePreference = .automatic
+  public var voiceButtonPlacement: VoiceButtonPlacement = .toolbar
   public var translationOutputLanguage: String?
   public var usesSpaceRecording: Bool { spaceHold == .recording }
   public var opensVoicePage: Bool { false }
@@ -88,6 +98,7 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     keyboardScale = KeyboardSizing.validScale(try values.decodeIfPresent(Double.self, forKey: .keyboardScale) ?? 1)
     experience = try values.decodeIfPresent(KeyboardExperience.self, forKey: .experience) ?? .singleKeyboard
     voiceCaptureRoute = try values.decodeIfPresent(VoiceCaptureRoutePreference.self, forKey: .voiceCaptureRoute) ?? .automatic
+    voiceButtonPlacement = try values.decodeIfPresent(VoiceButtonPlacement.self, forKey: .voiceButtonPlacement) ?? .toolbar
     translationOutputLanguage = try values.decodeIfPresent(String.self, forKey: .translationOutputLanguage)
   }
 }

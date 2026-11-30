@@ -47,6 +47,8 @@ struct StyleLibraryView: View {
   @Binding var section: StyleLibrarySection
   @Namespace private var styleZoomNS
   @State private var importing = false
+  @State private var stylesEditing = false
+  @State private var pendingInlineDeleteStyleID: String? = nil
   @State private var translationEditing = false
   @State private var marketQuery = ""
   @State private var installedQuery = ""
@@ -90,6 +92,10 @@ struct StyleLibraryView: View {
 
   private var visibleTranslationTargets: [String] {
     (library.translation?.orderedTargets ?? []).filter { !dialogAPI.isOptimisticallyDeleted("tr-\($0)") }
+  }
+
+  private var hasRemovableStyles: Bool {
+    filteredStyles.contains(where: \.canRemove)
   }
 
   private var hasDetailOpen: Bool {
@@ -176,46 +182,33 @@ struct StyleLibraryView: View {
     .navigationBarTitleDisplayMode(.large)
     .toolbar {
       if section == .library {
-        ToolbarItem(placement: .topBarTrailing) {
-          TopBarCircleButton(
-            icon: .plus,
-            iconSize: 21,
-            strokeWidth: 2.1,
-            tint: .primary,
-            disabled: library.blocked || library.snapshot == nil,
-            label: "导入风格",
-            identifier: "styleImportChoose"
-          ) {
-            importing = true
+        if #available(iOS 26.0, *) {
+          ToolbarItem(placement: .topBarTrailing) {
+            stylesEditToggleButton
+          }
+          .sharedBackgroundVisibility(.hidden)
+          if !stylesEditing {
+            ToolbarItem(placement: .topBarTrailing) {
+              stylesImportButton
+            }
+          }
+        } else {
+          ToolbarItemGroup(placement: .topBarTrailing) {
+            stylesEditToggleButton
+            if !stylesEditing {
+              stylesImportButton
+            }
           }
         }
       } else if section == .translation {
-        ToolbarItemGroup(placement: .topBarTrailing) {
-          TopBarCircleButton(
-            icon: translationEditing ? .check : .pencil,
-            iconSize: 19,
-            strokeWidth: 2.0,
-            tint: translationEditing ? AppDesign.accent : .primary,
-            disabled: library.blocked || visibleTranslationTargets.isEmpty,
-            label: translationEditing ? "完成" : "编辑",
-            identifier: "translationEditToggle"
-          ) {
-            InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
-            withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
-              translationEditing.toggle()
-            }
+        if #available(iOS 26.0, *) {
+          ToolbarItem(placement: .topBarTrailing) {
+            translationEditToggleButton
           }
-
-          TopBarCircleButton(
-            icon: .plus,
-            iconSize: 20,
-            strokeWidth: 2.1,
-            tint: .primary,
-            disabled: library.blocked || library.translation == nil,
-            label: "添加翻译目标",
-            identifier: "addTranslationTarget"
-          ) {
-            openTranslationPicker()
+          .sharedBackgroundVisibility(.hidden)
+        } else {
+          ToolbarItem(placement: .topBarTrailing) {
+            translationEditToggleButton
           }
         }
       }
@@ -249,9 +242,19 @@ struct StyleLibraryView: View {
     .onChange(of: hasDetailOpen) { open in onDetailActiveChanged(open) }
     .onChange(of: section) { next in
       visitedSections.insert(next)
+      stylesEditing = false
+      pendingInlineDeleteStyleID = nil
       translationEditing = false
       if next == .translation && searchOpen {
         searchOpen = false
+      }
+    }
+    .onChange(of: hasRemovableStyles) { hasRemovable in
+      if !hasRemovable && stylesEditing {
+        withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+          stylesEditing = false
+          pendingInlineDeleteStyleID = nil
+        }
       }
     }
     .onChange(of: isLocalInitialLoading) { loading in
@@ -270,6 +273,8 @@ struct StyleLibraryView: View {
       marketLoadGate.update(loading: isMarketInitialLoading)
     }
     .onDisappear {
+      stylesEditing = false
+      pendingInlineDeleteStyleID = nil
       translationEditing = false
       onSearchActiveChanged(false)
       if !hasDetailOpen { onDetailActiveChanged(false) }
@@ -304,9 +309,47 @@ struct StyleLibraryView: View {
     }
   }
 
-  private func openTranslationPicker() {
-    dialogAPI.sheet("translation.picker") {
-      TranslationTargetPickerView(library: library)
+  private var stylesEditToggleButton: some View {
+    TopBarEditToggleButton(
+      editing: stylesEditing,
+      disabled: library.blocked || (!hasRemovableStyles && !stylesEditing),
+      identifier: "stylesEditToggle"
+    ) {
+      InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+      withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+        stylesEditing.toggle()
+        pendingInlineDeleteStyleID = nil
+        if stylesEditing {
+          searchOpen = false
+        }
+      }
+    }
+  }
+
+  private var stylesImportButton: some View {
+    TopBarCircleButton(
+      icon: .plus,
+      iconSize: 21,
+      strokeWidth: 2.1,
+      tint: .primary,
+      disabled: library.blocked || library.snapshot == nil,
+      label: "导入风格",
+      identifier: "styleImportChoose"
+    ) {
+      importing = true
+    }
+  }
+
+  private var translationEditToggleButton: some View {
+    TopBarEditToggleButton(
+      editing: translationEditing,
+      disabled: library.blocked || (visibleTranslationTargets.isEmpty && !translationEditing),
+      identifier: "translationEditToggle"
+    ) {
+      InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+      withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+        translationEditing.toggle()
+      }
     }
   }
 
@@ -364,6 +407,8 @@ struct StyleLibraryView: View {
                 library: library,
                 style: style,
                 hiddenForLift: dialogAPI.liftedHiddenCardID == "style-\(style.id)" || peelingStyleIDs.contains(style.id),
+                editing: stylesEditing,
+                showingInlineDelete: stylesEditing && pendingInlineDeleteStyleID == style.id,
                 hapticsEnabled: hapticsEnabled,
                 onTapDetail: {
                   guard !library.blocked else { return }
@@ -373,6 +418,27 @@ struct StyleLibraryView: View {
                 onLongPress: { rect in
                   styleCardFrames[style.id] = rect
                   presentStyleContextMenu(for: style, rect: rect, index: idx)
+                },
+                onToggleInlineDelete: {
+                  withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+                    pendingInlineDeleteStyleID = (pendingInlineDeleteStyleID == style.id) ? nil : style.id
+                  }
+                },
+                onDismissInlineDelete: {
+                  guard pendingInlineDeleteStyleID != nil else { return }
+                  withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+                    pendingInlineDeleteStyleID = nil
+                  }
+                },
+                onConfirmInlineDelete: { rect in
+                  styleCardFrames[style.id] = rect
+                  InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+                  withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+                    pendingInlineDeleteStyleID = nil
+                  }
+                  Task { @MainActor in
+                    await performPeelRemoveStyle(style, rect: rect, index: idx)
+                  }
                 },
                 onFrameUpdated: { rect in styleCardFrames[style.id] = rect }
               )
@@ -420,7 +486,20 @@ struct StyleLibraryView: View {
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
       .padding(.bottom, 20)
+      .background {
+        if stylesEditing && pendingInlineDeleteStyleID != nil {
+          Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture {
+              withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+                pendingInlineDeleteStyleID = nil
+              }
+            }
+        }
+      }
       .animation(library.snapshot != nil ? ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion) : nil, value: filteredStyles.map(\.id))
+      .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: stylesEditing)
+      .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: pendingInlineDeleteStyleID)
     }
     .scrollDismissesKeyboard(.interactively)
     .refreshable { await library.load(silent: true) }
@@ -496,47 +575,51 @@ struct StyleLibraryView: View {
         destructive: true
       )
       guard confirmed else { return }
-      let frame = rect ?? styleCardFrames[style.id] ?? .zero
-      let idx = index ?? filteredStyles.firstIndex(where: { $0.id == style.id }) ?? 0
-      let startedPeel = peelCoordinator.triggerPeel(
-        itemID: "style-\(style.id)",
-        scope: "styles",
-        itemIndex: idx,
-        frameInOverlay: frame,
-        cornerRadius: AppDesign.Radius.card,
-        backTint: AppDesign.teal,
-        colorScheme: colorScheme,
-        reduceMotion: reduceMotion,
-        cardSnapshotView: StyleCardContent(library: library, style: style, interactiveControls: false)
-      )
-      if startedPeel {
-        peelingStyleIDs.insert(style.id)
+      await performPeelRemoveStyle(style, rect: rect, index: index)
+    }
+  }
+
+  private func performPeelRemoveStyle(_ style: InstalledStyle, rect: CGRect? = nil, index: Int? = nil) async {
+    let frame = rect ?? styleCardFrames[style.id] ?? .zero
+    let idx = index ?? filteredStyles.firstIndex(where: { $0.id == style.id }) ?? 0
+    let startedPeel = peelCoordinator.triggerPeel(
+      itemID: "style-\(style.id)",
+      scope: "styles",
+      itemIndex: idx,
+      frameInOverlay: frame,
+      cornerRadius: AppDesign.Radius.card,
+      backTint: AppDesign.teal,
+      colorScheme: colorScheme,
+      reduceMotion: reduceMotion,
+      cardSnapshotView: StyleCardContent(library: library, style: style, interactiveControls: false)
+    )
+    if startedPeel {
+      peelingStyleIDs.insert(style.id)
+      dialogAPI.scheduleUndoableDeletion(
+        ids: [],
+        message: "已移除风格",
+        onRollback: {
+          peelingStyleIDs.remove(style.id)
+          peelCoordinator.cancel(itemIDs: ["style-\(style.id)"])
+        }
+      ) {
+        await library.remove(style)
+        return library.error == nil
+      }
+      try? await Task.sleep(for: PeelDeleteCoordinator.gapCloseDelay)
+      guard peelingStyleIDs.contains(style.id) else { return }
+      peelingStyleIDs.remove(style.id)
+      withAnimation(PeelDeleteCoordinator.gapCloseSpring) {
+        dialogAPI.markOptimisticallyDeleted("style-\(style.id)")
+      }
+    } else {
+      withAnimation(ProductMotion.easeOut(PeelDeleteCoordinator.fallbackFadeDuration)) {
         dialogAPI.scheduleUndoableDeletion(
-          ids: [],
-          message: "已移除风格",
-          onRollback: {
-            peelingStyleIDs.remove(style.id)
-            peelCoordinator.cancel(itemIDs: ["style-\(style.id)"])
-          }
+          ids: ["style-\(style.id)"],
+          message: "已移除风格"
         ) {
           await library.remove(style)
           return library.error == nil
-        }
-        try? await Task.sleep(for: PeelDeleteCoordinator.gapCloseDelay)
-        guard peelingStyleIDs.contains(style.id) else { return }
-        peelingStyleIDs.remove(style.id)
-        withAnimation(PeelDeleteCoordinator.gapCloseSpring) {
-          dialogAPI.markOptimisticallyDeleted("style-\(style.id)")
-        }
-      } else {
-        withAnimation(ProductMotion.easeOut(PeelDeleteCoordinator.fallbackFadeDuration)) {
-          dialogAPI.scheduleUndoableDeletion(
-            ids: ["style-\(style.id)"],
-            message: "已移除风格"
-          ) {
-            await library.remove(style)
-            return library.error == nil
-          }
         }
       }
     }
@@ -757,6 +840,7 @@ private struct StyleCardContent: View {
   @ObservedObject var library: StyleLibrary
   let style: InstalledStyle
   var interactiveControls: Bool = true
+  var hideActionControl: Bool = false
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -767,12 +851,16 @@ private struct StyleCardContent: View {
       if typeSize.isAccessibilitySize {
         VStack(alignment: .leading, spacing: 10) {
           leftInfo
-          actionControl
+          if !hideActionControl {
+            actionControl
+          }
         }
       } else {
         HStack(alignment: .center, spacing: 12) {
           leftInfo
-          actionControl
+          if !hideActionControl {
+            actionControl
+          }
         }
       }
     }
@@ -823,25 +911,94 @@ private struct StyleCardRow: View {
   @ObservedObject var library: StyleLibrary
   let style: InstalledStyle
   let hiddenForLift: Bool
+  let editing: Bool
+  let showingInlineDelete: Bool
   let hapticsEnabled: Bool
   let onTapDetail: () -> Void
   let onLongPress: (CGRect) -> Void
+  let onToggleInlineDelete: () -> Void
+  let onDismissInlineDelete: () -> Void
+  let onConfirmInlineDelete: (CGRect) -> Void
   var onFrameUpdated: ((CGRect) -> Void)? = nil
 
   @State private var frameBox = ViewFrameBox()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    StyleCardContent(library: library, style: style)
-      .opacity(hiddenForLift ? 0 : 1)
+    HStack(alignment: .center, spacing: 8) {
+      if editing && style.canRemove {
+        Button {
+          InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+          onToggleInlineDelete()
+        } label: {
+          ZStack {
+            Circle()
+              .fill(AppDesign.danger)
+              .frame(width: 24, height: 24)
+            RoundedRectangle(cornerRadius: 1.25, style: .continuous)
+              .fill(.white)
+              .frame(width: 12, height: 2.4)
+          }
+          .frame(width: 44, height: 44)
+          .contentShape(Circle())
+        }
+        .padding(.leading, -8)
+        .buttonStyle(PressFeedbackStyle(scale: 0.90))
+        .disabled(library.blocked)
+        .opacity(library.blocked ? 0.45 : 1)
+        .accessibilityLabel("删除")
+        .accessibilityIdentifier("styleEditDeleteToggle-\(style.id)")
+        .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+      }
+
+      StyleCardContent(
+        library: library,
+        style: style,
+        interactiveControls: !editing,
+        hideActionControl: editing && showingInlineDelete
+      )
       .background(FrameCaptureAnchor(box: frameBox))
       .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
-      .onTapGesture { onTapDetail() }
+      .onTapGesture {
+        if editing {
+          onDismissInlineDelete()
+        } else {
+          onTapDetail()
+        }
+      }
       .onLongPressGesture(minimumDuration: 0.36) {
+        guard !editing else { return }
         let rect = frameBox.globalFrame
         onFrameUpdated?(rect)
         onLongPress(rect)
       }
       .accessibilityIdentifier("styleDetail-\(style.id)")
+
+      if editing && style.canRemove && showingInlineDelete {
+        Button {
+          let rect = frameBox.globalFrame
+          onFrameUpdated?(rect)
+          onConfirmInlineDelete(rect)
+        } label: {
+          Text("删除")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 40)
+            .background(AppDesign.danger, in: Capsule())
+        }
+        .buttonStyle(PressFeedbackStyle(scale: 0.94))
+        .disabled(library.blocked)
+        .accessibilityLabel("删除")
+        .accessibilityIdentifier("styleInlineDeleteConfirm-\(style.id)")
+        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+      }
+    }
+    .opacity(hiddenForLift ? 0 : 1)
+    .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: editing)
+    .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: showingInlineDelete)
   }
 }
 

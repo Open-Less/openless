@@ -75,11 +75,20 @@ struct ContractTests {
   }
   @Test func preferenceRoundTrip() throws {
     var prefs = KeyboardPreferences()
+    #expect(prefs.voiceButtonPlacement == .toolbar)
     prefs.appearance = .typingFirst
     prefs.spaceHold = .recording
+    prefs.voiceButtonPlacement = .bottomRight
     #expect(
       try SharedContract.decode(KeyboardPreferences.self, from: SharedContract.encode(prefs))
         == prefs)
+  }
+  @Test func legacyPreferencesDefaultVoiceButtonPlacementToToolbar() throws {
+    let legacyJSON = Data(#"{"version":1,"appearance":"voiceFirst","language":"chinese","backgroundKeepAlive":true,"spaceHold":"cursor","haptics":true,"keySound":true,"keyboardScale":1.0,"experience":"singleKeyboard","voiceCaptureRoute":"automatic"}"#.utf8)
+    let decoded = try SharedContract.decode(KeyboardPreferences.self, from: legacyJSON)
+    #expect(decoded.voiceButtonPlacement == .toolbar)
+    #expect(VoiceButtonPlacement.toolbar.title == "顶栏")
+    #expect(VoiceButtonPlacement.bottomRight.title == "键盘右下角")
   }
   @Test func oversizedPayloadIsRejected() {
     #expect(throws: ContractError.tooLarge) {

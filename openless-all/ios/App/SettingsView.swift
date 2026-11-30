@@ -55,6 +55,7 @@ struct SettingsView: View {
   private var showAddKeyboard: Bool { matches("添加 openless 键盘 安装 键盘设置 keyboard install") }
   private var showKeyboardPrefs: Bool {
     matches("键盘布局与反馈 键盘设置 翻译输出语言 默认打字布局 键盘高度 大小 长按空格 轻触反馈 震动 按键声音 免跳转 后台保活 画中画 keyboard height layout haptics sound pip keep alive translation")
+      || matches("语音按钮位置 顶栏 右下角 voice button")
   }
   private var showKeyboardGroup: Bool { showAddKeyboard || showKeyboardPrefs }
 
@@ -1048,7 +1049,7 @@ private struct PrivacyView: View {
 
 private struct LicenseView: View {
   let names = [
-    "sherpa-onnx", "onnxruntime", "librime", "rime-ice",
+    "Dictus-iOS", "sherpa-onnx", "onnxruntime", "librime", "rime-ice",
     "SymSpell", "prediction-data", "pinyin-simp", "boost", "marisa-trie",
     "yaml-cpp", "leveldb", "opencc", "rapidjson", "darts", "OpenLess",
   ]
@@ -1057,6 +1058,22 @@ private struct LicenseView: View {
       LiquidGlassSubpageNavBar(title: "开源许可")
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
+          SettingsCard(title: "特别鸣谢") {
+            acknowledgementRow(
+              name: "Dictus-iOS",
+              displayTitle: "Dictus iOS",
+              meta: "getdictus/dictus-ios · MIT",
+              detail: "键盘 UI 布局、按键视觉与交互参考"
+            )
+            Divider().padding(.leading, 16)
+            acknowledgementRow(
+              name: "GlobalRefresh-PiP",
+              displayTitle: "GlobalRefresh-PiP",
+              meta: "Yoroin/GlobalRefresh-PiP · CaiWanFeng/PiP",
+              detail: "画中画保活与共存适配参考"
+            )
+          }
+
           SettingsCard(title: "第三方开源组件") {
             ForEach(Array(names.enumerated()), id: \.element) { index, name in
               if index > 0 { Divider().padding(.leading, 16) }
@@ -1087,6 +1104,36 @@ private struct LicenseView: View {
     .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .navigationBar)
   }
+
+  private func acknowledgementRow(name: String, displayTitle: String, meta: String, detail: String) -> some View {
+    NavigationLink {
+      LicenseDetailView(name: name)
+    } label: {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 6) {
+            Text(verbatim: displayTitle)
+              .font(.body.weight(.medium))
+              .foregroundStyle(.primary)
+            Text(verbatim: meta)
+              .font(.caption)
+              .foregroundStyle(AppDesign.ink2)
+              .lineLimit(1)
+          }
+          Text(LocalizedStringKey(detail))
+            .font(.footnote)
+            .foregroundStyle(AppDesign.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 8)
+        KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
 }
 
 private struct LicenseDetailView: View {
@@ -1096,6 +1143,7 @@ private struct LicenseDetailView: View {
       LiquidGlassSubpageNavBar(title: name)
       ScrollView {
         let url = Bundle.main.url(forResource: name + "-LICENSE", withExtension: "txt", subdirectory: "Licenses")
+          ?? Bundle.main.url(forResource: name + "-NOTICE", withExtension: "txt", subdirectory: "Licenses")
         Text(url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "请参阅工程中的许可文件。")
           .font(.footnote)
           .textSelection(.enabled)

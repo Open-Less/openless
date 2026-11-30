@@ -9453,6 +9453,54 @@
         "App/StyleLibraryView.swift:247"
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.rawEmpty"
+    },
+    "语音按钮位置": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "顶栏": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "键盘右下角": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "语音按钮位置 顶栏 右下角 voice button": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "特别鸣谢": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "键盘 UI 布局、按键视觉与交互参考": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "画中画保活与共存适配参考": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "分词": {
+      "callsites": [
+        "Keyboard/TypingKeyboard.swift"
+      ],
+      "translationSource": "Native iOS translation"
     }
   },
   "infoPlistEntries": {

@@ -411,6 +411,56 @@ struct TopBarCircleButton: View {
   }
 }
 
+/// iOS 26 Settings-style top-right edit toggle button:
+/// - Inactive (`editing == false`): Liquid Glass capsule displaying `"编辑"` (`Edit`).
+/// - Active (`editing == true`): solid iOS blue circular button (`AppDesign.accent`) with a crisp white checkmark.
+struct TopBarEditToggleButton: View {
+  let editing: Bool
+  var disabled: Bool = false
+  var identifier: String? = nil
+  let action: () -> Void
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var checkTrigger = 0
+
+  var body: some View {
+    Button {
+      if !editing {
+        checkTrigger &+= 1
+      }
+      action()
+    } label: {
+      ZStack {
+        if editing {
+          KubaiIconView(.check, size: 17, strokeWidth: 2.6, color: .white, trigger: checkTrigger)
+            .frame(width: 38, height: 38)
+            .background(AppDesign.accent, in: Circle())
+            .shadow(color: AppDesign.accent.opacity(0.28), radius: 8, x: 0, y: 3)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.78).combined(with: .opacity))
+        } else {
+          Text("编辑")
+            .font(.body.weight(.medium))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 38)
+            .liquidGlass(in: Capsule(), interactive: true)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.90).combined(with: .opacity))
+        }
+      }
+      .frame(minWidth: 44, minHeight: 44)
+      .contentShape(Capsule())
+      .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: editing)
+    }
+    .buttonStyle(PressFeedbackStyle(scale: 0.92))
+    .disabled(disabled)
+    .opacity(disabled ? 0.42 : 1)
+    .accessibilityLabel(LocalizedStringKey(editing ? "完成" : "编辑"))
+    .accessibilityIdentifier(identifier ?? (editing ? "doneEditing" : "editToggle"))
+  }
+}
+
 // MARK: - Subpage Top Navigation Bar (Consistent Liquid Glass Header)
 
 struct LiquidGlassSubpageNavBar<Trailing: View>: View {

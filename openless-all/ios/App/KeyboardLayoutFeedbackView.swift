@@ -124,6 +124,33 @@ struct KeyboardLayoutFeedbackView: View {
             }
             .buttonStyle(.plain)
             .disabled(controller.snapshot.phase.isBusy || controller.preparing)
+
+            Divider().padding(.leading, 56)
+
+            NavigationLink {
+              SettingsOptionSelectionView(
+                title: "语音按钮位置",
+                options: VoiceButtonPlacement.allCases.map { .init(value: $0, title: $0.title, localized: true) },
+                selection: $controller.preferences.voiceButtonPlacement,
+                hapticsEnabled: controller.preferences.haptics
+              )
+            } label: {
+              HStack(spacing: 12) {
+                IconTile(icon: .mic, size: 28)
+                Text("语音按钮位置").foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Text(LocalizedStringKey(controller.preferences.voiceButtonPlacement.title))
+                  .font(.body)
+                  .foregroundStyle(AppDesign.ink2)
+                  .lineLimit(1)
+                KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
+              }
+              .padding(.horizontal, 16)
+              .frame(minHeight: AppDesign.rowMinHeight)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("voiceButtonPlacementPicker")
           }
 
           SettingsCard(title: "高度与手感") {

@@ -54,9 +54,10 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private enum DeleteTiming {
-    static let delay: TimeInterval = 0.36
-    static let interval: TimeInterval = 0.07
-    static let wordEscalation: TimeInterval = 1.15
+    static let delay: TimeInterval = 0.5
+    static let interval: TimeInterval = 0.1
+    static let wordInterval: TimeInterval = 0.35
+    static let wordModeThreshold = 20
   }
 
   // MARK: - Core Identity & IPC
@@ -173,7 +174,8 @@ final class KeyboardViewController: UIInputViewController {
   private var startAcknowledgementDeadline: Date?
   private var deleteTimer: Timer?
   private var deleteDocumentID: UUID?
-  private var deleteStartedAt: TimeInterval = 0
+  private var deleteRepeatCount = 0
+  private var deleteWordModeActive = false
   private var lastReturnKeyType: UIReturnKeyType?
   private var lastPrimaryKeyEnabled: Bool?
   private let lightKeyFeedback = UIImpactFeedbackGenerator(style: .light)
@@ -189,12 +191,14 @@ final class KeyboardViewController: UIInputViewController {
   private let header = UIView()
   private let toolbar = UIStackView()
   private let brandButton = UIButton(type: .system)
-  private let globeButton = UIButton(type: .system)
   private let undoButton = UIButton(type: .system)
   private let proposalButton = UIButton(type: .system)
   private let helpWriteButton = UIButton(type: .system)
   private let outputLanguageButton = UIButton(type: .system)
   private let styleButton = UIButton(type: .system)
+  private let toolbarMicButton = UIButton(type: .custom)
+  private let toolbarMicSpinner = UIActivityIndicatorView(style: .medium)
+  private var toolbarMicHoldActive = false
   private let dismissButton = UIButton(type: .system)
 
   private let candidateScroll = UIScrollView()
@@ -266,13 +270,19 @@ final class KeyboardViewController: UIInputViewController {
   override func loadView() {
     let keyboard = KeyboardAudioInputView(frame: .zero, inputViewStyle: .keyboard)
     keyboard.allowsSelfSizing = true
+    keyboard.backgroundColor = .clear
+    keyboard.isOpaque = false
     inputView = keyboard
   }
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    hasDictationKey = true
+    inputView?.backgroundColor = .clear
+    inputView?.isOpaque = false
     view.backgroundColor = .clear
     view.isOpaque = false
+    view.clipsToBounds = false
     setupLayout()
     bindCanvasCallbacks()
     voiceBackend.onLocalSpeechProbeFinished = { [weak self] _, _ in
@@ -287,6 +297,7 @@ final class KeyboardViewController: UIInputViewController {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     hasDictationKey = true
+    keyboardCanvas.needsGlobe = needsInputModeSwitchKey
     reconnect()
     updateReturnKey()
     updateAutoCapitalization()
@@ -309,6 +320,8 @@ final class KeyboardViewController: UIInputViewController {
     clearPendingVoiceProbe()
     stopForDestinationChange()
     endDelete()
+    toolbarMicHoldActive = false
+    toolbarMicButton.layer.removeAnimation(forKey: "openless.toolbarMicPulse")
     keyboardCanvas.cancelAllTouches()
     voiceBackend.teardownWebView()
     requestTimeout?.invalidate(); requestTimeout = nil
@@ -349,11 +362,13 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewWillLayoutSubviews() {
     super.viewWillLayoutSubviews()
-    guard view.window != nil, DocumentIdentity.read(from: textDocumentProxy) != nil else {
-      globeButton.isHidden = true
-      return
-    }
-    globeButton.isHidden = !needsInputModeSwitchKey
+    guard view.window != nil, DocumentIdentity.read(from: textDocumentProxy) != nil else { return }
+    keyboardCanvas.needsGlobe = needsInputModeSwitchKey
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    updateToolbarMicAppearance(for: currentVoicePresentation())
   }
 
   override func textDidChange(_ textInput: (any UITextInput)?) {
@@ -376,11 +391,12 @@ final class KeyboardViewController: UIInputViewController {
   private func setupLayout() {
     root.axis = .vertical
     root.spacing = 4
+    root.clipsToBounds = false
     root.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(root)
     NSLayoutConstraint.activate([
-      root.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 3),
-      root.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -3),
+      root.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      root.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       root.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
       root.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -4),
     ])
@@ -488,7 +504,7 @@ final class KeyboardViewController: UIInputViewController {
     toolbar.alignment = .center
     toolbar.spacing = 4
     toolbar.isLayoutMarginsRelativeArrangement = true
-    toolbar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
+    toolbar.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
     toolbar.translatesAutoresizingMaskIntoConstraints = false
     header.addSubview(toolbar)
     NSLayoutConstraint.activate([
@@ -513,21 +529,11 @@ final class KeyboardViewController: UIInputViewController {
     brandButton.configuration = brandCfg
     brandButton.accessibilityLabel = "打开 OpenLess 设置"
     brandButton.accessibilityIdentifier = "keyboardBrand"
-    brandButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
+    brandButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
     brandButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
     brandButton.addAction(UIAction { [weak self] _ in self?.openApp() }, for: .touchUpInside)
     addButtonFeedback(brandButton, kind: .control)
     toolbar.addArrangedSubview(brandButton)
-
-    // System globe (shown only when required by iOS)
-    globeButton.setImage(UIImage(systemName: "globe"), for: .normal)
-    globeButton.tintColor = .label
-    globeButton.accessibilityLabel = "切换输入法"
-    globeButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
-    globeButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-    globeButton.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
-    addButtonFeedback(globeButton, kind: .control, event: .touchDown)
-    toolbar.addArrangedSubview(globeButton)
 
     // Contextual Undo (appears briefly after voice insertion)
     var undoCfg = UIButton.Configuration.tinted()
@@ -568,7 +574,7 @@ final class KeyboardViewController: UIInputViewController {
     helpWriteButton.configuration = helpCfg
     helpWriteButton.accessibilityIdentifier = "keyboardHelpWrite"
     helpWriteButton.accessibilityLabel = "帮我写"
-    helpWriteButton.widthAnchor.constraint(equalToConstant: 38).isActive = true
+    helpWriteButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
     helpWriteButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
     helpWriteButton.addAction(UIAction { [weak self] _ in self?.startVoice(kind: .helpWrite) }, for: .touchUpInside)
     addButtonFeedback(helpWriteButton, kind: .control)
@@ -609,11 +615,38 @@ final class KeyboardViewController: UIInputViewController {
     addButtonFeedback(styleButton, kind: .control)
     toolbar.addArrangedSubview(styleButton)
 
+    // Top-bar voice mic pill (36pt capsule; tap toggles dictation, hold-and-slide opens voice fan)
+    toolbarMicButton.layer.cornerRadius = 18
+    toolbarMicButton.layer.cornerCurve = .continuous
+    toolbarMicButton.accessibilityIdentifier = "keyboardToolbarMic"
+    toolbarMicButton.accessibilityLabel = uiText.text("语音输入")
+    toolbarMicButton.widthAnchor.constraint(equalToConstant: 50).isActive = true
+    toolbarMicButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    toolbarMicButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+    toolbarMicButton.setContentHuggingPriority(.required, for: .horizontal)
+    toolbarMicButton.addAction(UIAction { [weak self] _ in self?.handleToolbarMicTap() }, for: .touchUpInside)
+    addButtonFeedback(toolbarMicButton, kind: .control, event: .touchDown)
+    let micHold = UILongPressGestureRecognizer(target: self, action: #selector(handleToolbarMicLongPress(_:)))
+    micHold.minimumPressDuration = 0.28
+    micHold.cancelsTouchesInView = true
+    toolbarMicButton.addGestureRecognizer(micHold)
+
+    toolbarMicSpinner.hidesWhenStopped = true
+    toolbarMicSpinner.isUserInteractionEnabled = false
+    toolbarMicSpinner.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+    toolbarMicSpinner.translatesAutoresizingMaskIntoConstraints = false
+    toolbarMicButton.addSubview(toolbarMicSpinner)
+    NSLayoutConstraint.activate([
+      toolbarMicSpinner.centerXAnchor.constraint(equalTo: toolbarMicButton.centerXAnchor),
+      toolbarMicSpinner.centerYAnchor.constraint(equalTo: toolbarMicButton.centerYAnchor),
+    ])
+    toolbar.addArrangedSubview(toolbarMicButton)
+
     // Dismiss keyboard button
     dismissButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
     dismissButton.tintColor = .secondaryLabel
     dismissButton.accessibilityLabel = "收起键盘"
-    dismissButton.widthAnchor.constraint(equalToConstant: 38).isActive = true
+    dismissButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
     dismissButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
     dismissButton.addAction(UIAction { [weak self] _ in self?.dismissFromUser() }, for: .touchUpInside)
     addButtonFeedback(dismissButton, kind: .control)
@@ -687,7 +720,7 @@ final class KeyboardViewController: UIInputViewController {
     voiceStrip.alignment = .center
     voiceStrip.spacing = 8
     voiceStrip.isLayoutMarginsRelativeArrangement = true
-    voiceStrip.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
+    voiceStrip.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
     voiceStrip.translatesAutoresizingMaskIntoConstraints = false
     voiceStrip.isHidden = true
     voiceStrip.alpha = 0
@@ -824,9 +857,12 @@ final class KeyboardViewController: UIInputViewController {
       switch kind {
       case .character: self.feedback(kind: .input)
       case .space, .shift, .page, .languageToggle, .primary: self.feedback(kind: .modifier)
-      case .mic: self.feedback(kind: .control)
-      case .backspace: break
+      case .mic, .globe: self.feedback(kind: .control)
+      case .backspace, .spacer: break
       }
+    }
+    keyboardCanvas.onGlobeTouch = { [weak self] sender, event in
+      self?.handleInputModeList(from: sender, with: event)
     }
     keyboardCanvas.onCharacter = { [weak self] text in self?.handleCharacterInput(text) }
     keyboardCanvas.onShiftTap = { [weak self] in self?.toggleShift() }
@@ -907,6 +943,9 @@ final class KeyboardViewController: UIInputViewController {
     keyboardCanvas.language = preferences.language
     keyboardCanvas.interfaceLanguage = interfacePreferences.language
     keyboardCanvas.spaceHoldRecording = preferences.usesSpaceRecording
+    keyboardCanvas.voiceButtonPlacement = preferences.voiceButtonPlacement
+    keyboardCanvas.isComposingPinyin = !preedit.isEmpty
+    toolbarMicButton.isHidden = preferences.voiceButtonPlacement != .toolbar
     if preferences.language == .chinese { keyboardCanvas.shiftState = .lowercased }
     else { updateAutoCapitalization() }
     view.setNeedsLayout()
@@ -1050,6 +1089,7 @@ final class KeyboardViewController: UIInputViewController {
       lastDocumentID = nil
       _ = rime?.clearComposition()
       preedit = ""; rawInput = ""; candidates = []; hasMarkedText = false; hasNextPage = false
+      keyboardCanvas.isComposingPinyin = false
       updateCandidates()
       refreshVoice()
       return
@@ -1066,6 +1106,7 @@ final class KeyboardViewController: UIInputViewController {
       lastDocumentID = documentID
       _ = rime?.clearComposition()
       preedit = ""; rawInput = ""; candidates = []; hasMarkedText = false; hasNextPage = false
+      keyboardCanvas.isComposingPinyin = false
       updateCandidates()
     }
     if let activeTarget, activeTarget != target { stopForDestinationChange() }
@@ -1248,6 +1289,7 @@ final class KeyboardViewController: UIInputViewController {
     }
     preedit = result.preedit
     rawInput = result.rawInput
+    keyboardCanvas.isComposingPinyin = !preedit.isEmpty
     candidateScroll.accessibilityValue = rawInput
     nativeCandidates = result.candidates
     hasNextPage = result.hasNextPage
@@ -1316,41 +1358,73 @@ final class KeyboardViewController: UIInputViewController {
     return max(1, deleted)
   }
 
+  private var hasContentToDelete: Bool {
+    if !preedit.isEmpty || textDocumentProxy.selectedText?.isEmpty == false {
+      return true
+    }
+    if textDocumentProxy.isSecureTextEntry == true {
+      return textDocumentProxy.hasText
+    }
+    guard textDocumentProxy.hasText else { return false }
+    if let before = textDocumentProxy.documentContextBeforeInput {
+      return !before.isEmpty
+    }
+    return true
+  }
+
   private func beginDelete() {
     endDelete()
     guard let documentID = DocumentIdentity.read(from: textDocumentProxy) else { return }
     deleteDocumentID = documentID
-    deleteStartedAt = ProcessInfo.processInfo.systemUptime
+    deleteRepeatCount = 0
+    deleteWordModeActive = false
     prepareFeedback()
     feedback(kind: .delete)
     delete()
     let delay = Timer(timeInterval: DeleteTiming.delay, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, self.repeatDelete() else { return }
-        let repeating = Timer(timeInterval: DeleteTiming.interval, repeats: true) { [weak self] _ in
-          MainActor.assumeIsolated { _ = self?.repeatDelete() }
-        }
-        self.deleteTimer = repeating
-        RunLoop.main.add(repeating, forMode: .common)
+        self.scheduleDeleteRepeatTimer(interval: DeleteTiming.interval)
       }
     }
     deleteTimer = delay
     RunLoop.main.add(delay, forMode: .common)
   }
 
+  private func scheduleDeleteRepeatTimer(interval: TimeInterval) {
+    deleteTimer?.invalidate()
+    let repeating = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { _ = self?.repeatDelete() }
+    }
+    deleteTimer = repeating
+    RunLoop.main.add(repeating, forMode: .common)
+  }
+
   private func repeatDelete() -> Bool {
     guard let deleteDocumentID, deleteDocumentID == DocumentIdentity.read(from: textDocumentProxy),
       keyboardIsVisible else { endDelete(); return false }
-    let elapsed = ProcessInfo.processInfo.systemUptime - deleteStartedAt
+    guard hasContentToDelete else {
+      endDelete()
+      return false
+    }
+    deleteRepeatCount += 1
+    let wordMode = preedit.isEmpty && deleteRepeatCount > DeleteTiming.wordModeThreshold
     feedback(kind: .delete)
-    delete(byWord: preedit.isEmpty && elapsed >= DeleteTiming.wordEscalation)
-    return self.deleteDocumentID != nil
+    delete(byWord: wordMode)
+    guard self.deleteDocumentID != nil else { return false }
+    if wordMode && !deleteWordModeActive {
+      deleteWordModeActive = true
+      scheduleDeleteRepeatTimer(interval: DeleteTiming.wordInterval)
+    }
+    return true
   }
 
   private func endDelete() {
     deleteTimer?.invalidate()
     deleteTimer = nil
     deleteDocumentID = nil
+    deleteRepeatCount = 0
+    deleteWordModeActive = false
   }
 
   private var primaryKeyEnabled: Bool {
@@ -1800,6 +1874,34 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   // MARK: - Dual-Mode Voice Trigger & Routing
+  private func handleToolbarMicTap() {
+    guard !toolbarMicHoldActive else { return }
+    handleMicTap()
+  }
+
+  @objc private func handleToolbarMicLongPress(_ gesture: UILongPressGestureRecognizer) {
+    switch gesture.state {
+    case .began:
+      guard !localPhase.isBusy, spaceSessionID == nil, pendingVoiceProbe == nil else { return }
+      toolbarMicHoldActive = true
+      feedback(kind: .control)
+      beginSpaceVoice()
+    case .changed:
+      guard toolbarMicHoldActive else { return }
+      moveSpaceVoice(to: gesture.location(in: view))
+    case .ended:
+      guard toolbarMicHoldActive else { return }
+      toolbarMicHoldActive = false
+      endSpaceVoice(at: gesture.location(in: view))
+    case .cancelled, .failed:
+      guard toolbarMicHoldActive else { return }
+      toolbarMicHoldActive = false
+      cancelSpaceVoice()
+    default:
+      break
+    }
+  }
+
   private func handleMicTap() {
     if localPhase == .recording {
       voiceAction(.stop)
@@ -3136,6 +3238,7 @@ final class KeyboardViewController: UIInputViewController {
     voiceProgress.reset()
     let wasSpaceSession = spaceSessionID != nil
     spaceHoldTouchActive = false
+    toolbarMicHoldActive = false
     spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil
     awaitingSpaceTranslation = false; submitIntent = nil
     clearPendingVoiceProbe()
@@ -3227,13 +3330,14 @@ final class KeyboardViewController: UIInputViewController {
     root.layer.opacity = showingSpace ? 0 : 1
     root.accessibilityElementsHidden = showingSpace
 
-    // Update integrated Mic button visual state inside bottom row spacebar bay
+    // Update Mic button visual state (bottom-right key and top-bar pill)
     keyboardCanvas.micState = switch presentation {
     case .idle: .idle
     case .preparing: .preparing
     case .recording: .recording
     case .processing: .processing
     }
+    updateToolbarMicAppearance(for: presentation)
 
     // Update live top voice strip
     let isRecording = presentation == .recording
@@ -3301,6 +3405,67 @@ final class KeyboardViewController: UIInputViewController {
     updateStyleMenu()
     updateOutputLanguageMenu()
     updateHeaderPresentation()
+  }
+
+  private func updateToolbarMicAppearance(for presentation: KeyboardVoicePresentation) {
+    toolbarMicButton.isHidden = preferences.voiceButtonPlacement != .toolbar
+    toolbarMicButton.accessibilityLabel = uiText.text("语音输入")
+    let pulseKey = "openless.toolbarMicPulse"
+    let resolvedAccent = KeyboardStyle.accent.resolvedColor(with: traitCollection)
+    let resolvedMicSurface = KeyboardStyle.micSurface.resolvedColor(with: traitCollection)
+    let resolvedMicBorder = KeyboardStyle.micBorder.resolvedColor(with: traitCollection)
+    let iconConfig = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+
+    switch presentation {
+    case .idle:
+      toolbarMicSpinner.stopAnimating()
+      toolbarMicButton.setImage(UIImage(systemName: "mic.fill", withConfiguration: iconConfig), for: .normal)
+      toolbarMicButton.tintColor = resolvedAccent
+      toolbarMicButton.backgroundColor = resolvedMicSurface
+      toolbarMicButton.layer.borderColor = resolvedMicBorder.cgColor
+      toolbarMicButton.layer.borderWidth = 1.0
+      toolbarMicButton.alpha = hasFullAccess ? 1.0 : 0.45
+      toolbarMicButton.layer.removeAnimation(forKey: pulseKey)
+
+    case .preparing:
+      toolbarMicButton.setImage(nil, for: .normal)
+      toolbarMicSpinner.color = resolvedAccent
+      toolbarMicSpinner.startAnimating()
+      toolbarMicButton.backgroundColor = resolvedAccent.withAlphaComponent(0.20)
+      toolbarMicButton.layer.borderColor = resolvedMicBorder.cgColor
+      toolbarMicButton.layer.borderWidth = 1.0
+      toolbarMicButton.alpha = 1.0
+      toolbarMicButton.layer.removeAnimation(forKey: pulseKey)
+
+    case .recording:
+      toolbarMicSpinner.stopAnimating()
+      toolbarMicButton.setImage(UIImage(systemName: "stop.fill", withConfiguration: iconConfig), for: .normal)
+      toolbarMicButton.tintColor = .white
+      toolbarMicButton.backgroundColor = KeyboardStyle.micRecording
+      toolbarMicButton.layer.borderColor = nil
+      toolbarMicButton.layer.borderWidth = 0
+      toolbarMicButton.alpha = 1.0
+      if !UIAccessibility.isReduceMotionEnabled, toolbarMicButton.layer.animation(forKey: pulseKey) == nil {
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1.0
+        pulse.toValue = 0.72
+        pulse.duration = 0.65
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        toolbarMicButton.layer.add(pulse, forKey: pulseKey)
+      }
+
+    case .processing:
+      toolbarMicButton.setImage(nil, for: .normal)
+      toolbarMicSpinner.color = resolvedAccent
+      toolbarMicSpinner.startAnimating()
+      toolbarMicButton.backgroundColor = resolvedAccent.withAlphaComponent(0.16)
+      toolbarMicButton.layer.borderColor = resolvedMicBorder.cgColor
+      toolbarMicButton.layer.borderWidth = 1.0
+      toolbarMicButton.alpha = 1.0
+      toolbarMicButton.layer.removeAnimation(forKey: pulseKey)
+    }
   }
 
   private func updateStyleMenu() {
