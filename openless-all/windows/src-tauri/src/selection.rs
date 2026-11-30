@@ -820,7 +820,7 @@ fn windows_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissR
         return Err(SelectionCaptureMissReason::ClipboardReadFailed);
     };
     let mut clipboard = match arboard::Clipboard::new() {
-        Ok(c) => c,
+        Ok(c) => WindowsArboardClipboard(c),
         Err(e) => {
             log::warn!("[selection] clipboard init failed: {e}");
             return Err(SelectionCaptureMissReason::ClipboardInitFailed);
@@ -848,11 +848,13 @@ fn windows_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissR
     }
 }
 
-impl clipboard_capture::ClipboardCapture for arboard::Clipboard {
+struct WindowsArboardClipboard(arboard::Clipboard);
+
+impl clipboard_capture::ClipboardCapture for WindowsArboardClipboard {
     type Error = arboard::Error;
 
     fn backup_text(&mut self) -> Result<Option<String>, Self::Error> {
-        match self.get_text() {
+        match self.0.get_text() {
             Ok(text) => Ok(Some(text)),
             // Only a missing text format may be treated as an absent text backup. Contention
             // and other access failures must stop capture before Ctrl+C overwrites the user data.
@@ -871,7 +873,7 @@ impl clipboard_capture::ClipboardCapture for arboard::Clipboard {
             log::warn!("[selection] post_copy_shortcut failed");
         }
         let (outcome, sequence) =
-            windows_poll_clipboard_after_copy(self, baseline_sequence, &mut post_ok);
+            windows_poll_clipboard_after_copy(&mut self.0, baseline_sequence, &mut post_ok);
         (post_ok, outcome, sequence)
     }
 

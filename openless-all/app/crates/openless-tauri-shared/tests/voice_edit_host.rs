@@ -300,9 +300,11 @@ fn fixture() -> (tempfile::TempDir, Arc<Inner>, Arc<GatedEngine>) {
 
 fn fixture_with_transcript(transcript: &str) -> (tempfile::TempDir, Arc<Inner>, Arc<GatedEngine>) {
     let directory = tempfile::tempdir().unwrap();
-    let mut preferences = openless_core::shared_types::UserPreferences::default();
-    preferences.voice_edit_enabled = true;
-    preferences.history_retention_days = 0;
+    let preferences = openless_core::shared_types::UserPreferences {
+        voice_edit_enabled: true,
+        history_retention_days: 0,
+        ..Default::default()
+    };
     openless_core::PreferencesStore::open(directory.path().join("preferences.json"))
         .unwrap()
         .set(preferences)

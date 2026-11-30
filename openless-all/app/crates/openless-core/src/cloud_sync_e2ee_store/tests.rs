@@ -2248,7 +2248,8 @@ async fn failed_peer_restore_removes_a_nested_field_absent_from_the_before_image
 async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync_rights() {
     let profile = step3_profile(crate::PlatformProfile::windows());
     assert!(!profile.preference_extension("privateKey").unwrap().permits_sync());
-    let fixture = Fixture::with_profile(profile, "fixture-device", "windows");
+    let device_id = uuid::Uuid::new_v4().to_string();
+    let fixture = Fixture::with_profile(profile, &device_id, "windows");
     let changes = fixture.store.changes();
     let generation = fixture.store.generation().unwrap();
     for key in ["visible", "localRules", "privateKey", "roSync"] {
@@ -2275,7 +2276,10 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
     for key in ["visible", "localRules", "privateKey", "roSync"] {
         assert!(!set.documents.iter().any(|doc| doc.kind == DocumentKind::Preferences && doc.id == key));
     }
-    assert!(step3_doc(set, DocumentKind::DeviceProfile, "fixture-device").value["preferences"].get("hostRules").is_none());
+    assert!(step3_doc(set, DocumentKind::DeviceProfile, &device_id).value["preferences"].get("hostRules").is_none());
+    let sync_root = fixture._temp.0.join("encrypted-sync");
+    std::fs::create_dir_all(&sync_root).unwrap();
+    std::fs::write(sync_root.join("device-id"), &device_id).unwrap();
     let backend = crate::OpenLessBackend::new_with_repositories(
         crate::BackendConfig {
             data_dir: fixture._temp.0.clone(),

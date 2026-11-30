@@ -168,7 +168,6 @@ fn same(path: impl Into<PathBuf>, faces: [u32; 3]) -> Slot {
 
 /// `--ol-font-sans` (system-ui, -apple-system, 'PingFang SC', 'Microsoft
 /// YaHei') followed by the system fallbacks for Hangul and symbols.
-
 fn font_slots() -> Vec<Slot> {
     // PingFang SC ships as an on-demand font asset; the UI copy
     // (PingFangUI.ttc) uses an outline format egui cannot draw.

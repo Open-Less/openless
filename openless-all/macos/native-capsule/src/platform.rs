@@ -164,7 +164,7 @@ mod macos {
 
 /// The system "reduce motion" setting, as WebView's `prefers-reduced-motion`.
 pub fn reduce_motion() -> bool {
-    return macos::reduce_motion();
+    macos::reduce_motion()
 }
 
 pub fn place(window: &winit::window::Window, bounds: [i32; 4]) {

@@ -17,10 +17,10 @@ pub struct Backdrop {
 
 impl Backdrop {
     pub fn new(window: &winit::window::Window) -> Self {
-        return Self {
+        Self {
             effect: unsafe { macos::create(window) },
             last: std::cell::Cell::new(None),
-        };
+        }
     }
 
     pub fn update(

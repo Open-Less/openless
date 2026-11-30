@@ -77,7 +77,7 @@ unsafe extern "system" fn keep_overlay_style(
 
 /// The system "reduce motion" setting, as WebView's `prefers-reduced-motion`.
 pub fn reduce_motion() -> bool {
-    return windows_reduce_motion();
+    windows_reduce_motion()
 }
 
 /// Chromium maps `prefers-reduced-motion` to "Show animations in Windows".
