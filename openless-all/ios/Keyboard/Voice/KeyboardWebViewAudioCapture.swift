@@ -141,7 +141,7 @@ import WebKit
     heartbeat?.invalidate()
     heartbeat = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
       Task { @MainActor [weak self] in
-        self?.webView?.evaluateJavaScript("captureHeartbeat()", completionHandler: nil)
+        _ = try? await self?.webView?.evaluateJavaScript("captureHeartbeat()")
       }
     }
     scheduleFirstFrameDeadline()
@@ -345,7 +345,7 @@ extension KeyboardWebViewAudioCapture: WKUIDelegate, WKNavigationDelegate {
     requestMediaCapturePermissionFor origin: WKSecurityOrigin,
     initiatedByFrame frame: WKFrameInfo,
     type: WKMediaCaptureType,
-    decisionHandler: @escaping (WKPermissionDecision) -> Void
+    decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
   ) {
     decisionHandler(type == .microphone ? .grant : .deny)
   }

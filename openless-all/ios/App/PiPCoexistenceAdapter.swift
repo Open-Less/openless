@@ -193,12 +193,13 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
 
   /// Post-start native coexistence flow (GlobalRefresh-PiP `schedulePostStartUpdateIfRequested`
   /// with `useNativePostStart = true`). Never called before `didStart`.
+  @MainActor
   func schedulePostStartCoexistence(
     controller: AVPictureInPictureController,
     isStillActive: @escaping @Sendable () -> Bool,
     onApplied: (@Sendable () -> Void)? = nil
   ) {
-    guard Thread.isMainThread, controller.isPictureInPictureActive,
+    guard controller.isPictureInPictureActive,
       (15...27).contains(ProcessInfo.processInfo.operatingSystemVersion.majorVersion),
       controller.contentSource?.sampleBufferDisplayLayer == nil else { return }
     guard !scheduled else { return }
@@ -214,6 +215,7 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
     prepareNativePostStart(token: token, deadline: deadline, isStillActive: isStillActive, onApplied: onApplied)
   }
 
+  @MainActor
   private func prepareNativePostStart(
     token: UUID,
     deadline: TimeInterval,
@@ -229,13 +231,16 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
     } else if preparationAttempts < 3 {
       let delay = preparationAttempts == 1 ? 0.5 : 1.0
       let item = DispatchWorkItem { [weak self] in
-        self?.prepareNativePostStart(token: token, deadline: deadline, isStillActive: isStillActive, onApplied: onApplied)
+        MainActor.assumeIsolated {
+          self?.prepareNativePostStart(token: token, deadline: deadline, isStillActive: isStillActive, onApplied: onApplied)
+        }
       }
       workItems.append(item)
       DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
   }
 
+  @MainActor
   private func installAfterNativeStart(controller: AVPictureInPictureController, token: UUID) -> Bool {
     guard Thread.isMainThread,
       let candidate = PiPRuntime.object(controller, "platformAdapter"),
@@ -293,6 +298,7 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
     }
   }
 
+  @MainActor
   @discardableResult
   func maintainControlsHidden(controller: AVPictureInPictureController, resubmitAfterTransition: Bool = false) -> Bool {
     guard Thread.isMainThread,

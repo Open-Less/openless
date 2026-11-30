@@ -51,7 +51,7 @@ final class KeyboardViewController: UIInputViewController {
   private let urlBridge = KeyboardOpenURLBridge()
   private let voiceBackend = KeyboardVoiceBackendCoordinator()
   private var cachedConfiguredCapabilities: KeyboardVoiceCapabilities?
-  private var currentProposalGeneration: Int?
+  private var currentProposalGeneration: UInt64?
 
   // MARK: - Dictus UI Hierarchy
   private let chromeModel = OpenLessKeyboardChromeModel()
@@ -152,9 +152,6 @@ final class KeyboardViewController: UIInputViewController {
   private let voiceStopFeedback = UIImpactFeedbackGenerator(style: .medium)
   private let voiceErrorFeedback = UINotificationFeedbackGenerator()
 
-  // Hide iOS's native dictation button in the system chin since OpenLess supplies its own.
-  override var hasDictationKey: Bool { true }
-
   private var uiText: InterfaceLocalizer { InterfaceLocalizer(language: interfacePreferences.language) }
 
   private var target: InputTarget? {
@@ -176,6 +173,7 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    hasDictationKey = true
 
     let kbInputView = KeyboardAudioInputView(frame: .zero, inputViewStyle: .keyboard)
     kbInputView.backgroundColor = .clear
@@ -258,6 +256,7 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    hasDictationKey = true
     keyboardIsVisible = true
     disableWindowGestureDelay()
     refreshConnectionIfNeeded(force: true)
