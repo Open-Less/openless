@@ -44,7 +44,9 @@
   width: 100%;
   transform: translate3d(-100%, 0, 0);
   will-change: transform;
-  animation: ol-wave-advance 4.2s linear forwards;
+  /* Fast initial advance with continuous download-bar deceleration toward ~93%;
+     completion dynamically surges from the live position to 100%. */
+  animation: ol-wave-advance 4.2s cubic-bezier(0.16, 0.82, 0.3, 1) forwards;
 }
 .ol-capsule-wave-svg {
   position: absolute;
@@ -76,7 +78,7 @@
     transform: translate3d(-100%, 0, 0);
   }
   100% {
-    transform: translate3d(0%, 0, 0);
+    transform: translate3d(-7%, 0, 0);
   }
 }
 @keyframes ol-wave-bob {
@@ -211,7 +213,7 @@
   transform: scale(1);
   transform-origin: center center;
   will-change: transform, opacity;
-  animation: ol-char-wave-lens 0.95s var(--ease-in-out) both;
+  animation: ol-char-wave-lens 0.68s var(--ease-in-out) both;
 }
 @keyframes ol-char-wave-lens {
   0% {
