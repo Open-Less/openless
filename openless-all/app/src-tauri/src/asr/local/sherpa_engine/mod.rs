@@ -23,6 +23,7 @@ pub(crate) enum Phase {
     Extracting,
     Loading,
     Ready,
+    Removed,
     Cancelled,
     Error,
 }
@@ -106,6 +107,26 @@ pub(crate) fn cancel() {
             job.cancel.send_replace(true);
         }
     }
+}
+
+pub(crate) async fn remove() -> Result<()> {
+    cancel();
+    let active_done = STATE.lock().job.as_ref().map(|job| job.done.clone());
+    if let Some(mut done) = active_done {
+        let _ = done.wait_for(Option::is_some).await;
+    }
+    let root = crate::persistence::data_dir()?.join("runtimes/sherpa-onnx");
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        if root.try_exists()? {
+            fs::remove_dir_all(&root).with_context(|| {
+                format!("Failed to delete Sherpa support library at {}", root.display())
+            })?;
+        }
+        Ok(())
+    })
+    .await??;
+    update_status(Phase::Removed, 0, None);
+    Ok(())
 }
 
 /// All UI windows and backend model requests await the same job and terminal result.

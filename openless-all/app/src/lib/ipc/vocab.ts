@@ -1,5 +1,5 @@
 import type { CorrectionRule, DictionaryEntry, VocabPreset, VocabPresetStore } from '../types';
-import { invokeOrMock } from './shared';
+import { invokeOrMock, isTauriNow } from './shared';
 import { mockVocab, mockCorrectionRules } from './mock-data';
 
 export function listVocab(): Promise<DictionaryEntry[]> {
@@ -231,5 +231,24 @@ export function appendVocabPhrases(groupId: string | null, phrases: string[]): P
     );
     if (additions.length > 0) window.dispatchEvent(new Event('vocab:updated'));
     return additions.length;
+  });
+}
+
+export async function deleteVocabGroup(id: string): Promise<void> {
+  if (!isTauriNow()) {
+    updatePreviewGroups((state) => {
+      state[1] = state[1].filter((group) => group.id !== id);
+      if (state[0] === id) state[0] = null;
+    });
+    return;
+  }
+  const [activeId] = await listVocabGroups();
+  if (activeId === id) {
+    await setActiveVocabGroup(null);
+  }
+  const store = await listVocabPresets();
+  await saveVocabPresets({
+    ...store,
+    custom: store.custom.filter((group) => group.id !== id),
   });
 }

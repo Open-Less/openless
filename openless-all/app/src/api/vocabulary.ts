@@ -9,6 +9,7 @@ export {
   listVocabGroups,
   setActiveVocabGroup,
   writeVocabGroup,
+  deleteVocabGroup,
   appendVocabPhrases,
   addLearnedVocab,
   acceptPendingCorrection,

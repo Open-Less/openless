@@ -7,6 +7,9 @@ pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_SESSION_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_REFERENCES: usize = 64;
 pub const INLINE_CHARS: usize = 80;
+pub const LONG_TEXT_PASSTHROUGH_CHARS: usize = 100;
+const LONG_TEXT_PREVIEW_HEAD_CHARS: usize = 48;
+const LONG_TEXT_PREVIEW_TAIL_CHARS: usize = 48;
 static INPUT_ACTIVITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static INPUT_MONITORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static INPUT_MONITOR_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -450,10 +453,42 @@ fn image_url(url: &str) -> bool {
     let lower = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
     lower.starts_with("https://") && [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|ext| lower.ends_with(ext))
 }
+fn link_uris(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter(|token| ["https://", "http://", "file://"].iter().any(|scheme| token.contains(scheme)))
+        .filter_map(|token| {
+            let start = ["https://", "http://", "file://"].iter().filter_map(|scheme| token.find(scheme)).min()?;
+            let uri = token[start..].trim_end_matches(|c: char| ",.;:!?)]}>\"'，。；：！？）】》”’".contains(c));
+            (!uri.is_empty()).then(|| uri.to_owned())
+        })
+        .collect()
+}
+pub fn is_long_passthrough_text(reference: &Reference) -> bool {
+    matches!(reference.kind, ReferenceKind::ClipboardText | ReferenceKind::Link)
+        && reference
+            .inline
+            .as_ref()
+            .is_some_and(|text| text.chars().count() > LONG_TEXT_PASSTHROUGH_CHARS)
+}
+pub fn is_passthrough_text(reference: &Reference) -> bool {
+    is_long_passthrough_text(reference)
+}
 pub fn is_model_optimized_text(reference: &Reference) -> bool {
-    matches!(reference.kind, ReferenceKind::ClipboardText | ReferenceKind::Link) && reference.inline.is_some()
+    matches!(reference.kind, ReferenceKind::ClipboardText | ReferenceKind::Link)
+        && reference.inline.is_some()
+        && !is_passthrough_text(reference)
 }
 fn requires_marker(reference: &Reference) -> bool { !is_model_optimized_text(reference) }
+fn compressed_text_preview(text: &str) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = normalized.chars().collect();
+    if chars.len() <= LONG_TEXT_PREVIEW_HEAD_CHARS + LONG_TEXT_PREVIEW_TAIL_CHARS + 3 {
+        return normalized;
+    }
+    let head: String = chars[..LONG_TEXT_PREVIEW_HEAD_CHARS].iter().collect();
+    let tail: String = chars[chars.len() - LONG_TEXT_PREVIEW_TAIL_CHARS..].iter().collect();
+    format!("{head} ... {tail}")
+}
 
 pub fn render(reference: &Reference) -> String {
     let label = escaped(&reference.name);
@@ -713,6 +748,25 @@ impl PreparedMaterials {
                     "speechAfter": speech_chars[position..(position + 80).min(text_char_count)].iter().collect::<String>(),
                     "text": readable_text
                 })
+            } else if is_passthrough_text(reference) {
+                let char_count = reference.inline.as_deref().map_or(0, |t| t.chars().count());
+                let preview = reference.inline.as_deref().map(compressed_text_preview);
+                let (content_type, omitted_reason) = ("long_copied_text", "text_too_long");
+                serde_json::json!({
+                    "marker": material_marker(reference),
+                    "kind": reference.kind,
+                    "mode": "passthrough_marker",
+                    "contentType": content_type,
+                    "omittedReason": omitted_reason,
+                    "charCount": char_count,
+                    "capturedAtMs": reference.elapsed_ms,
+                    "recordingDurationMs": duration_ms,
+                    "speechOffset": reference.transcript_chars,
+                    "speechBefore": speech_chars[position.saturating_sub(80)..position].iter().collect::<String>(),
+                    "speechAfter": speech_chars[position..(position + 80).min(text_char_count)].iter().collect::<String>(),
+                    "preview": preview,
+                    "text": serde_json::Value::Null
+                })
             } else {
                 serde_json::json!({
                     "marker": material_marker(reference),
@@ -758,6 +812,28 @@ impl PreparedMaterials {
     /// Returns `(final_text_with_markers, ok)`. Falls back to `raw_fallback` only
     /// when the model returned empty output or erased all real speech.
     pub fn reconcile_output(&self, text: String, duration_ms: u64) -> (String, bool) {
+        let (out, ok) = self.reconcile_markers(text, duration_ms);
+        if !ok { return (out, ok); }
+        (self.restore_missing_links(out), ok)
+    }
+    /// Last-resort guard: the prompt asks the model to keep every copied link verbatim;
+    /// if a short copied link is still missing from the polished output, append it.
+    fn restore_missing_links(&self, mut text: String) -> String {
+        let mut missing = Vec::new();
+        for reference in self.references.iter().filter(|r| is_model_optimized_text(r)) {
+            for uri in reference.inline.as_deref().map(link_uris).unwrap_or_default() {
+                if !text.contains(&uri) && !missing.contains(&uri) { missing.push(uri); }
+            }
+        }
+        if missing.is_empty() { return text; }
+        log::info!("[references] restored {} copied link(s) omitted by the model", missing.len());
+        for uri in missing {
+            if !text.trim_end().is_empty() { text = format!("{}\n", text.trim_end()); }
+            text.push_str(&uri);
+        }
+        text
+    }
+    fn reconcile_markers(&self, text: String, duration_ms: u64) -> (String, bool) {
         if self.references.is_empty() || self.accepts(&text) {
             return (text, true);
         }
@@ -1233,5 +1309,63 @@ mod tests {
         assert!(matches!(&punctuated_plan[0], DeliveryPart::Text(text) if text == "我要测试一下这个功能了"));
         assert!(matches!(&punctuated_plan[1], DeliveryPart::Image { fallback, .. } if fallback.starts_with(' ')));
         assert!(matches!(&punctuated_plan[2], DeliveryPart::Text(text) if text == "。"));
+    }
+
+    #[test]
+    fn references_long_copied_text_uses_passthrough_marker_without_sending_full_body() {
+        let mut boundary = reference(1, 100);
+        boundary.kind = ReferenceKind::ClipboardText;
+        boundary.inline = Some("字".repeat(LONG_TEXT_PASSTHROUGH_CHARS));
+        assert!(is_model_optimized_text(&boundary));
+        assert!(!is_long_passthrough_text(&boundary));
+
+        let long_body = format!(
+            "HEADER_START {} MIDDLE_SECRET_PAYLOAD {} FOOTER_END",
+            "正".repeat(140),
+            "文".repeat(140),
+        );
+        let mut long_ref = reference(2, 500);
+        long_ref.kind = ReferenceKind::ClipboardText;
+        long_ref.inline = Some(long_body.clone());
+        long_ref.transcript_chars = Some(6);
+        assert!(is_long_passthrough_text(&long_ref));
+        assert!(!is_model_optimized_text(&long_ref));
+
+        let prepared = PreparedMaterials::new("请帮我把下面这段发给对方。", vec![long_ref.clone()], 2000);
+        let marker = material_marker(&long_ref);
+        assert!(prepared.marked_text.contains(&marker));
+        assert!(prepared.model_input.contains("\"mode\":\"passthrough_marker\""));
+        assert!(prepared.model_input.contains("\"contentType\":\"long_copied_text\""));
+        assert!(prepared.model_input.contains("\"omittedReason\":\"text_too_long\""));
+        assert!(prepared.model_input.contains("HEADER_START"));
+        assert!(prepared.model_input.contains("FOOTER_END"));
+        assert!(!prepared.model_input.contains("MIDDLE_SECRET_PAYLOAD"));
+
+        let polished = format!("请帮我把以下内容发给对方：\n{marker}\n谢谢。");
+        assert_eq!(prepared.validated_output(polished.clone()), polished);
+        let restored = prepared.display(&polished);
+        assert!(restored.contains(&long_body));
+        assert!(!restored.contains(&marker));
+
+        let (reconciled, ok) = prepared.reconcile_output("请帮我把以下内容发给对方。".into(), 2000);
+        assert!(ok);
+        assert!(prepared.display(&reconciled).contains(&long_body));
+
+        // Short copied links stay readable to the model (optimize_in_context); a missing URL is only restored as a fallback.
+        let mut link_ref = reference(3, 700);
+        link_ref.kind = ReferenceKind::Link;
+        link_ref.inline = Some("https://icons.kubai.design/zh/".into());
+        link_ref.original_url = Some("https://icons.kubai.design/zh/".into());
+        link_ref.transcript_chars = Some(4);
+        assert!(is_model_optimized_text(&link_ref));
+        let link_prepared = PreparedMaterials::new("用这个图标库。", vec![link_ref.clone()], 1500);
+        assert!(link_prepared.model_input.contains("optimize_in_context"));
+        assert!(link_prepared.model_input.contains("https://icons.kubai.design/zh/"));
+        let (kept, kept_ok) = link_prepared.reconcile_output("请使用 https://icons.kubai.design/zh/ 这个图标库。".into(), 1500);
+        assert!(kept_ok);
+        assert_eq!(kept, "请使用 https://icons.kubai.design/zh/ 这个图标库。");
+        let (restored_link, restored_ok) = link_prepared.reconcile_output("请使用这个图标库。".into(), 1500);
+        assert!(restored_ok);
+        assert!(restored_link.contains("https://icons.kubai.design/zh/"));
     }
 }

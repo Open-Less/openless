@@ -26,6 +26,14 @@ pub(crate) async fn sherpa_engine_cancel(window: Window) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[tauri::command]
+pub(crate) async fn sherpa_engine_delete(window: Window) -> Result<sherpa_engine::Status, String> {
+    ensure_main_window(&window)?;
+    sherpa_engine::remove().await.map_err(|e| format!("{e:#}"))?;
+    Ok(sherpa_engine::status())
+}
+
 use openless_core::{LocalAsrMirror, LocalAsrRuntime, LocalAsrTarget};
 
 fn core_error(error: openless_core::BackendError) -> String {

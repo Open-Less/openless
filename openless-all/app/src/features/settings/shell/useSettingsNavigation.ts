@@ -5,14 +5,19 @@ import { ensureLocaleLoaded, SUPPORTED_LOCALES } from '../../../i18n';
 import { isTauriHost, type OS } from '../../../runtime/environment';
 import { getCachedPlatformCapabilities, getPlatformCapabilities } from '../../../runtime/platform';
 import {
+  ABOUT_PAGES,
   SETTINGS_SECTIONS,
+  SETTINGS_SUBPAGE_KEYWORDS,
   advancedPageDescriptionKey,
-  searchSettingsSections,
+  availableServiceViews,
+  searchSettingsTargets,
   visibleAdvancedPages,
   visibleGeneralPages,
   visibleSettingsSections,
+  type AboutPageId,
   type AdvancedPageId,
   type GeneralPageId,
+  type SearchableSettingsTarget,
   type ServiceViewId,
   type SettingsSectionId,
 } from './navigation';
@@ -53,6 +58,7 @@ export function useSettingsNavigation({
   const [section, setSection] = useState(initialSettingsSection ?? 'general');
   const [generalPage, setGeneralPage] = useState<GeneralPageId | 'root'>('root');
   const [advancedPage, setAdvancedPage] = useState<AdvancedPageId | null>(null);
+  const [aboutPage, setAboutPage] = useState<AboutPageId | 'root'>('root');
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
   const [requestedServiceView, setRequestedServiceView] = useState(initialServiceView);
   const [asrNavigation, setAsrNavigation] = useState(0);
@@ -64,7 +70,7 @@ export function useSettingsNavigation({
   const surfaceRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingQuery = useRef('');
-  const returnEntry = useRef<GeneralPageId | AdvancedPageId | null>(null);
+  const returnEntry = useRef<GeneralPageId | AdvancedPageId | AboutPageId | null>(null);
   const focusHeading = useRef(false);
   const supportsShortcuts = platformCaps?.supportsDesktopHotkey ?? (os === 'mac' || os === 'win');
   const sections = visibleSettingsSections(supportsShortcuts, platformCaps?.platform).map(
@@ -75,9 +81,71 @@ export function useSettingsNavigation({
       keywords: `${t(`modal.searchKeywords.${item.id}`)} ${searchAliases[item.id] ?? ''}`,
     }),
   );
-  const searching = query.trim().length > 0;
-  const results = searchSettingsSections(sections, query);
+  const generalPages = visibleGeneralPages(platformCaps?.platform, os, isTauriHost());
   const advancedPages = visibleAdvancedPages(platformCaps?.platform, os, referencesSupported);
+  const serviceViews = availableServiceViews(platformCaps?.supportsLocalModels === true, os);
+  const serviceViewMeta: Record<ServiceViewId, { icon: string; titleKey: string }> = {
+    llm: { icon: 'sparkle', titleKey: 'settings.providers.llmTitle' },
+    asr: { icon: 'mic', titleKey: 'settings.providers.asrTitle' },
+    omni: { icon: 'bolt', titleKey: 'settings.providers.omniTitle' },
+    models: { icon: 'mic', titleKey: 'localAsr.title' },
+    connections: { icon: 'link', titleKey: 'settings.network.title' },
+  };
+  const searchableTargets: SearchableSettingsTarget[] = [
+    ...sections.map((item) => ({
+      key: `section:${item.id}`,
+      section: item.id,
+      icon: item.icon,
+      title: item.title,
+      description: item.description,
+      keywords: item.keywords,
+    })),
+    ...generalPages.map((page) => ({
+      key: `general:${page.id}`,
+      section: 'general' as const,
+      generalPage: page.id,
+      icon: page.icon,
+      title: t(page.titleKey),
+      parentTitle: t('modal.sections.general'),
+      description: t(page.descriptionKey),
+      keywords: SETTINGS_SUBPAGE_KEYWORDS[`general:${page.id}`] ?? '',
+    })),
+    ...serviceViews.map((view) => ({
+      key: `services:${view}`,
+      section: 'services' as const,
+      serviceView: view,
+      icon: serviceViewMeta[view].icon,
+      title: t(serviceViewMeta[view].titleKey),
+      parentTitle: t('modal.sections.services'),
+      description: t('modal.descriptions.services'),
+      keywords: SETTINGS_SUBPAGE_KEYWORDS[`services:${view}`] ?? '',
+    })),
+    ...advancedPages.map((page) => {
+      const descKey = advancedPageDescriptionKey(page.id);
+      return {
+        key: `advanced:${page.id}`,
+        section: 'advanced' as const,
+        advancedPage: page.id,
+        icon: page.icon,
+        title: t(page.titleKey),
+        parentTitle: t('modal.sections.advanced'),
+        description: descKey ? t(descKey) : '',
+        keywords: SETTINGS_SUBPAGE_KEYWORDS[`advanced:${page.id}`] ?? '',
+      };
+    }),
+    ...ABOUT_PAGES.map((page) => ({
+      key: `about:${page.id}`,
+      section: 'about' as const,
+      aboutPage: page.id,
+      icon: page.icon,
+      title: t(page.titleKey),
+      parentTitle: t('modal.sections.about'),
+      description: t(page.descriptionKey),
+      keywords: SETTINGS_SUBPAGE_KEYWORDS[`about:${page.id}`] ?? '',
+    })),
+  ];
+  const searching = query.trim().length > 0;
+  const results = searchSettingsTargets(searchableTargets, query);
   const activeAdvancedPage =
     section === 'advanced' && !searching
       ? advancedPages.find((page) => page.id === advancedPage)
@@ -85,9 +153,11 @@ export function useSettingsNavigation({
   const advancedDescriptionKey = activeAdvancedPage && advancedPageDescriptionKey(activeAdvancedPage.id);
   const activeGeneralPage =
     section === 'general' && !searching
-      ? visibleGeneralPages(platformCaps?.platform, os, isTauriHost()).find(
-          (page) => page.id === generalPage,
-        )
+      ? generalPages.find((page) => page.id === generalPage)
+      : undefined;
+  const activeAboutPage =
+    section === 'about' && !searching
+      ? ABOUT_PAGES.find((page) => page.id === aboutPage)
       : undefined;
   const showingVoiceSettings = activeAdvancedPage?.id === 'voiceEnhancement' && voiceSettingsOpen;
   const contentTitle = searching
@@ -98,7 +168,9 @@ export function useSettingsNavigation({
         ? t(activeAdvancedPage.titleKey)
         : activeGeneralPage
           ? t(activeGeneralPage.titleKey)
-          : t(`modal.sections.${section}`);
+          : activeAboutPage
+            ? t(activeAboutPage.titleKey)
+            : t(`modal.sections.${section}`);
   const contentDescription = searching
     ? t('modal.searchCount', { count: results.length })
     : showingVoiceSettings
@@ -107,7 +179,9 @@ export function useSettingsNavigation({
         ? advancedDescriptionKey ? t(advancedDescriptionKey) : ''
         : activeGeneralPage
           ? t(activeGeneralPage.descriptionKey)
-          : t(`modal.descriptions.${section}`);
+          : activeAboutPage
+            ? t(activeAboutPage.descriptionKey)
+            : t(`modal.descriptions.${section}`);
 
   useEffect(() => {
     let active = true;
@@ -136,7 +210,7 @@ export function useSettingsNavigation({
 
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [section, searching, advancedPage, generalPage, voiceSettingsOpen]);
+  }, [section, searching, advancedPage, generalPage, aboutPage, voiceSettingsOpen]);
 
   useEffect(() => {
     if (advancedPage !== 'voiceEnhancement' && voiceSettingsOpen) setVoiceSettingsOpen(false);
@@ -195,6 +269,16 @@ export function useSettingsNavigation({
     }
     setGeneralPage(page);
   };
+  const onAboutPageChange = (page: AboutPageId | 'root') => {
+    if (page === 'root') {
+      focusHeading.current = false;
+      returnEntry.current = activeAboutPage?.id ?? null;
+    } else {
+      returnEntry.current = null;
+      focusHeading.current = true;
+    }
+    setAboutPage(page);
+  };
   const focusReturnedEntry = () => {
     if (focusHeading.current) {
       // The heading belongs to the incoming surface and cannot receive focus while inert.
@@ -209,7 +293,12 @@ export function useSettingsNavigation({
     }
     const id = returnEntry.current;
     if (!id) return;
-    const attribute = section === 'general' ? 'data-ol-general-entry' : 'data-ol-advanced-entry';
+    const attribute =
+      section === 'general'
+        ? 'data-ol-general-entry'
+        : section === 'about'
+          ? 'data-ol-about-entry'
+          : 'data-ol-advanced-entry';
     const entry = scrollRef.current?.querySelector<HTMLElement>(`[${attribute}="${id}"]`);
     if (entry && !entry.closest('[inert]')) {
       entry.focus();
@@ -227,8 +316,22 @@ export function useSettingsNavigation({
       setRequestedServiceView(next === 'services' ? serviceView : undefined);
       setAdvancedPage(null);
       setGeneralPage('root');
+      setAboutPage('root');
       returnEntry.current = null;
       focusHeading.current = fromSearch;
+      setQuery('');
+    });
+  };
+  const openSearchResult = (target: SearchableSettingsTarget) => {
+    void beforeLeave(() => {
+      channelCloseRef.current?.();
+      setSection(target.section);
+      setRequestedServiceView(target.section === 'services' ? target.serviceView : undefined);
+      setGeneralPage(target.section === 'general' ? (target.generalPage ?? 'root') : 'root');
+      setAdvancedPage(target.section === 'advanced' ? (target.advancedPage ?? null) : null);
+      setAboutPage(target.section === 'about' ? (target.aboutPage ?? 'root') : 'root');
+      returnEntry.current = null;
+      focusHeading.current = true;
       setQuery('');
     });
   };
@@ -237,6 +340,7 @@ export function useSettingsNavigation({
     setQuery('');
     setAdvancedPage(null);
     setGeneralPage('root');
+    setAboutPage('root');
     returnEntry.current = null;
     focusHeading.current = false;
     setSection('services');
@@ -248,6 +352,7 @@ export function useSettingsNavigation({
       searchRef.current?.focus();
     } else if (activeAdvancedPage) backToAdvanced();
     else if (activeGeneralPage) onGeneralPageChange('root');
+    else if (activeAboutPage) onAboutPageChange('root');
     else closeSettings();
   };
 
@@ -256,7 +361,9 @@ export function useSettingsNavigation({
     advancedPages,
     activeAdvancedPage,
     activeGeneralPage,
+    activeAboutPage,
     onGeneralPageChange,
+    onAboutPageChange,
     focusReturnedEntry,
     asrNavigation,
     backToAdvanced,
@@ -264,11 +371,12 @@ export function useSettingsNavigation({
     closeRef,
     contentDescription,
     contentTitle,
-    destination: `${section}:${activeAdvancedPage?.id ?? activeGeneralPage?.id ?? ''}`,
+    destination: `${section}:${activeAdvancedPage?.id ?? activeGeneralPage?.id ?? activeAboutPage?.id ?? ''}`,
     jumpToAsr,
     onEscape,
     openAdvancedPage,
     openLocalModels: () => selectSection('services', false, 'models'),
+    openSearchResult,
     platformCaps,
     query,
     requestedServiceView,

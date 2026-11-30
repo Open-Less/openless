@@ -5,8 +5,10 @@ import type { Interaction } from '../../api/interaction';
 import { copyTextToClipboard } from '../../api/files';
 import { deleteHistoryReferenceImage, readHistoryReferenceImage } from '../../api/history';
 import { Icon } from '../../components/Icon';
+import { KubaiLineIcon } from '../../components/KubaiLineIcon';
 import { historyStore } from '../../data/history';
 import { Button as Btn } from '../../ui/controls/Button';
+import { CopyIconButton } from '../../ui/controls/CopyIconButton';
 import { formatHistoryImageLabel, resolveImageIndex } from './copiedMaterials';
 
 interface Props {
@@ -81,15 +83,10 @@ export function HistoryCopiedMaterials({
                   {ref.kind === 'link' && <Icon name="link" size={13} />}
                   <p className="ol-history-material-text-value">{value}</p>
                 </div>
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  icon={copied ? 'check' : 'copy'}
-                  aria-label={copied ? t('common.copied') : t('common.copy')}
+                <CopyIconButton
+                  copied={copied}
                   onClick={() => void onCopyText(ref.sequence, value)}
-                >
-                  {copied ? t('common.copied') : t('common.copy')}
-                </Btn>
+                />
               </div>
             );
           })}
@@ -264,7 +261,7 @@ function HistoryImageItem({
           disabled={deleting}
           onClick={() => void onDeleteImage()}
         >
-          <Icon name="trash" size={12} />
+          <KubaiLineIcon name="trash" size={12} />
         </button>
       </div>
     </div>

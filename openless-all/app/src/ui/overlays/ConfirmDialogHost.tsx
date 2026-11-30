@@ -2,6 +2,7 @@ import { useId, useRef, useState, useSyncExternalStore } from 'react';
 import { HeadingText } from '../layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { KubaiLineIcon } from '../../components/KubaiLineIcon';
 import { Dialog, DialogAction, DialogBody, DialogFooter, DialogHeader } from './Dialog';
 import { ExitPresence } from './Modal';
 import { REQUEST_LAYER } from './modalStack';
@@ -94,16 +95,20 @@ export function ConfirmDialogHost({ controller }: { controller: InteractionContr
                 aria-busy={busy}
               >
                 <DialogHeader>
-                  <div>
+                  <div className="ol-confirm-dialog-heading">
                     <span className="ol-confirm-dialog-icon" aria-hidden="true">
-                      <Icon
-                        name={
-                          request.kind === 'confirm'
-                            ? (request.options.icon ?? (danger ? 'alert' : 'info'))
-                            : 'info'
-                        }
-                        size={18}
-                      />
+                      {request.kind === 'confirm' && request.options.icon === 'trash' ? (
+                        <KubaiLineIcon name="trash" size={17} />
+                      ) : (
+                        <Icon
+                          name={
+                            request.kind === 'confirm'
+                              ? (request.options.icon ?? (danger ? 'alert' : 'info'))
+                              : 'info'
+                          }
+                          size={18}
+                        />
+                      )}
                     </span>
                     <h2 id={titleId} className="ol-confirm-dialog-title">
                       <HeadingText>{request.options.title}</HeadingText>
@@ -160,7 +165,8 @@ export function ConfirmDialogHost({ controller }: { controller: InteractionContr
                         disabled={busy}
                         onClick={() => void accept()}
                       >
-                        {request.options.confirmLabel ?? t('common.confirmAction')}
+                        {danger && <KubaiLineIcon name="trash" size={14} />}
+                        <span>{request.options.confirmLabel ?? t('common.confirmAction')}</span>
                       </DialogAction>
                     </>
                   )}

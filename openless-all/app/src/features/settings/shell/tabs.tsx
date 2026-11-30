@@ -766,15 +766,21 @@ export function AdvancedTab({
 }
 
 // About: version info · update channel · auto-update — "which version am I on and how do I update" in one place.
-export function AboutTab() {
+export function AboutTab({
+  page = 'root',
+  onPageChange,
+}: {
+  page?: import('./navigation').AboutPageId | 'root';
+  onPageChange?: (page: import('./navigation').AboutPageId | 'root') => void;
+}) {
   const platformCaps = usePlatformCaps();
   const showUpdateControls = platformCaps?.supportsAutoUpdate === true;
 
   return (
     <>
-      <AboutSection />
-      {showUpdateControls && <BetaChannelSection />}
-      {showUpdateControls && <AutoUpdateSection />}
+      <AboutSection page={page} onPageChange={onPageChange} />
+      {page === 'root' && showUpdateControls && <BetaChannelSection />}
+      {page === 'root' && showUpdateControls && <AutoUpdateSection />}
     </>
   );
 }

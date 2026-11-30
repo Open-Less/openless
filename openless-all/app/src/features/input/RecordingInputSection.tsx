@@ -50,6 +50,7 @@ import { useHotkeySettings } from '../../data/preferences';
 import { SelectLite } from '../../components/ui/SelectLite';
 
 import { Card } from '../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Segmented } from '../../components/ui/Segmented';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
@@ -250,7 +251,7 @@ export function RecordingInputSection({
   if (!prefs || !capability) {
     return (
       <Card>
-        <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+        <SettingsRowsSkeleton rows={4} label={t('common.loading')} />
       </Card>
     );
   }

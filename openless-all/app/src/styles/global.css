@@ -705,6 +705,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   height: var(--ol-field-icon-size);
   overflow: hidden;
   --ol-corner-radius: calc(var(--ol-field-icon-size) / 2);
+  corner-shape: round;
   cursor: default;
   padding: 0;
   gap: 0;

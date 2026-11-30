@@ -18,6 +18,7 @@ const phaseLabels = {
   extracting: 'localAsr.sherpaEngineExtracting',
   loading: 'common.loading',
   ready: 'localAsr.sherpaEngineReady',
+  removed: 'localAsr.sherpaEnginePreparing',
   cancelled: 'common.cancelled',
   error: 'localAsr.failed',
 } as const;
@@ -41,8 +42,8 @@ export function SherpaEngineStatus() {
   }, [attempt]);
   const phase = status?.phase ?? 'idle';
   const retry = !!error || phase === 'cancelled' || phase === 'error';
-  const active = !retry && phase !== 'ready';
-  const showBytes = !!status?.totalBytes && !['idle', 'checking', 'ready'].includes(phase);
+  const active = !retry && phase !== 'ready' && phase !== 'removed';
+  const showBytes = !!status?.totalBytes && !['idle', 'checking', 'ready', 'removed'].includes(phase);
   const format = Intl.NumberFormat(i18n.resolvedLanguage, { maximumFractionDigits: 1 });
   const percent = Intl.NumberFormat(i18n.resolvedLanguage, {
     style: 'percent',
@@ -50,7 +51,11 @@ export function SherpaEngineStatus() {
   });
   const repo = status?.repositoryUrl ?? SHERPA_REPOSITORY;
   return (
-    <Collapse open={!!error || (status !== undefined && status.phase !== 'ready')}>
+    <Collapse
+      open={
+        !!error || (status !== undefined && status.phase !== 'ready' && status.phase !== 'removed')
+      }
+    >
       <section
         aria-label={t('localAsr.sherpaEngineTitle')}
         style={{

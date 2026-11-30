@@ -502,6 +502,8 @@ macro_rules! app_invoke_handler_desktop {
             commands::sherpa_engine_prepare,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             commands::sherpa_engine_cancel,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_delete,
             commands::experimental_asr_set_enabled,
             commands::experimental_asr_delete,
             commands::experimental_asr_acknowledge,

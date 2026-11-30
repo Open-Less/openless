@@ -5,6 +5,7 @@ import { copyTextToClipboard } from '../../api/files';
 import { formatHistoryTime, formatLocaleDecimal } from '../../lib/localeFormat';
 import { useInitialListRows } from '../../lib/useInitialListRows';
 import { Button } from '../../ui/controls/Button';
+import { CopyIconButton } from '../../ui/controls/CopyIconButton';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Pill } from '../../ui/controls/Pill';
 import { Card } from '../../ui/layout/Card';
@@ -227,15 +228,7 @@ const RecentRow = memo(function RecentRow({
         <span style={{ fontSize: 12, color: 'var(--ol-ink-4)', fontFamily: 'var(--ol-font-mono)' }}>
           {formatDuration(session.durationMs ?? 0, t, locale)}
         </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          icon={copied ? 'check' : 'copy'}
-          onClick={() => void onCopy()}
-          style={{ padding: '4px 8px' }}
-        >
-          {copied ? t('common.copied') : t('common.copy')}
-        </Button>
+        <CopyIconButton copied={copied} onClick={() => void onCopy()} />
       </div>
     </div>
   );

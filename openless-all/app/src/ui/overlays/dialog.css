@@ -167,38 +167,40 @@
   min-height: 0;
 }
 
-/* Destructive decisions share the card surface and keep actions at its lower right. */
+/* Destructive decisions keep all copy left-aligned with icon beside title and actions at lower right. */
 .ol-dialog-overlay > .ol-dialog-card.ol-structured-dialog--decision {
   overflow: hidden;
-  padding: 24px;
+  padding: 22px 24px 20px;
 }
 .ol-structured-dialog--decision .ol-confirm-dialog {
   min-height: 0;
 }
 .ol-structured-dialog--decision .ol-dialog-header {
-  display: block;
-  padding: 0 26px 4px;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 0 12px;
+  text-align: start;
 }
 .ol-structured-dialog--decision .ol-dialog-header h2 {
-  font-size: 18px;
+  font-size: 16px;
 }
 .ol-structured-dialog--decision .ol-confirm-dialog-icon {
-  margin: 0 auto 8px;
-  border: 1px solid var(--ol-line);
-  border-radius: 50%;
-  color: var(--ol-ink-2);
-  background: transparent;
+  margin: 0;
+  border: 0.5px solid color-mix(in srgb, var(--ol-confirm-ink) 28%, transparent);
+  border-radius: 10px;
+  color: var(--ol-confirm-ink);
+  background: var(--ol-confirm-soft);
 }
 .ol-structured-dialog--decision .ol-dialog-icon-close {
-  position: absolute;
-  inset-block-start: 12px;
-  inset-inline-end: 12px;
-  margin: 0;
+  position: static;
+  margin: -4px -6px -4px 0;
+  flex-shrink: 0;
 }
 .ol-structured-dialog--decision .ol-dialog-body {
-  padding: 0 0 16px;
-  text-align: center;
+  padding: 0 0 18px;
+  text-align: start;
 }
 .ol-structured-dialog--decision .ol-dialog-footer {
   display: flex;

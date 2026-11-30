@@ -4,6 +4,7 @@ import { TextField } from '../../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../../data/preferences';
 import { Card } from '../../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../../ui/feedback/LoadingSkeleton';
 import { SettingRow } from '../../../ui/controls/SettingRow';
 import { SectionTitle } from '../../../ui/layout/SectionTitle';
 
@@ -18,7 +19,7 @@ export function DataStorageSection() {
   if (!prefs) {
     return (
       <Card>
-        <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} />
       </Card>
     );
   }

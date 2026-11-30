@@ -11,6 +11,7 @@ import { getRuntimeOS } from '../../runtime/environment';
 import { isDesktop } from '../../lib/platform';
 import { useHotkeySettings } from '../../data/preferences';
 import { Button as Btn } from '../../ui/controls/Button';
+import { CopyIconButton } from '../../ui/controls/CopyIconButton';
 import { BackButton } from '../../ui/controls/BackButton';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
@@ -73,6 +74,7 @@ export function HistoryDetail({
   );
   const contentScroll = useRef<HTMLDivElement>(null);
   const [repolishOpen, setRepolishOpen] = useState(false);
+  const [repolishRunKey, setRepolishRunKey] = useState(0);
   const [repolishSummary, setRepolishSummary] = useState<ActiveRepolishSummary | null>(null);
   const [retranscribeOpen, setRetranscribeOpen] = useState(false);
   const [playbackRequest, setPlaybackRequest] = useState(0);
@@ -217,6 +219,8 @@ export function HistoryDetail({
           onDelete={onDelete}
           onRepolish={() => {
             setRepolishOpen(true);
+            setRepolishSummary(null);
+            setRepolishRunKey((key) => key + 1);
             setContentView('repolish');
           }}
           onLearn={canLearn ? () => void openHistoryLearning() : undefined}
@@ -303,14 +307,9 @@ export function HistoryDetail({
                 mobile={mobile}
                 allPacks={allPacks}
                 packsError={packsError}
-                onClose={() => {
-                  setRepolishOpen(false);
-                  setRepolishSummary(null);
-                  setContentView('polished');
-                }}
                 persistOnApply={quickNotesOnly}
                 onActiveResultChange={setRepolishSummary}
-                key={`repolish-${item.id}`}
+                key={`repolish-${item.id}-${repolishRunKey}`}
               />
             </div>
           )}
@@ -345,28 +344,6 @@ export function HistoryDetail({
                 </div>
               ) : retranscribeText ? (
                 <div className="ol-history-retranscribe-pane">
-                  <div className="ol-history-retranscribe-toolbar">
-                    <Btn
-                      icon="refresh"
-                      variant="ghost"
-                      size="sm"
-                      disabled={audioMissing || !canRetranscribeHistoryEntry(item)}
-                      onClick={() => void onRetranscribe()}
-                    >
-                      {t('history.retranscribe')}
-                    </Btn>
-                    <Btn
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setRetranscribeOpen(false);
-                        clearRetranscription();
-                        setContentView(hasRaw ? 'raw' : 'polished');
-                      }}
-                    >
-                      {t('common.close')}
-                    </Btn>
-                  </div>
                   <AssistantMarkdown
                     markdown={retranscribeText.trim() || t('history.repolish.empty')}
                   />
@@ -400,20 +377,13 @@ export function HistoryDetail({
             )}
         </div>
         <div className="ol-history-content-footer">
-          <Btn
-            className={
-              copyingSelectionOriginal
-                ? 'ol-history-copy-btn ol-history-copy-btn--original'
-                : 'ol-history-copy-btn'
-            }
-            icon={activeCopied ? 'check' : 'copy'}
-            variant="ghost"
-            size="sm"
+          <CopyIconButton
+            className="ol-history-copy-btn"
+            copied={activeCopied}
             disabled={!canCopyActive}
+            label={copyLabel}
             onClick={() => void onCopy(activeView, activeCustomCopyText)}
-          >
-            {activeCopied ? t('common.copied') : copyLabel}
-          </Btn>
+          />
         </div>
       </div>
     </Card>

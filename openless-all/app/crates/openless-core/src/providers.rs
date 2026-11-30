@@ -939,7 +939,10 @@ mod tests {
         assert_eq!(messages[0]["role"], "system");
         assert!(messages[0]["content"].as_str().unwrap().contains(MATERIAL_POLISH_INSTRUCTIONS.trim()));
         let user = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(user.contains("passthrough_marker"));
+        assert!(user.contains("OPENLESS_MATERIAL_"));
         assert!(user.contains("UNIQUE_DIAGNOSTIC_TAIL"));
+        assert!(!user.contains(&"报错".repeat(200)));
         assert!(user.contains("&lt;/raw_transcript>"));
         assert!(user.contains("capturedAtMs") && user.contains("speechBefore"));
         assert!(!user.contains("[truncated]"));

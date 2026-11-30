@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { KubaiLineIcon } from '../../components/KubaiLineIcon';
 import { Button } from '../../ui/controls/Button';
 import { Segmented } from '../../ui/controls/Segmented';
+import { Select } from '../../ui/controls/Select';
+import { FieldFrame } from '../../ui/controls/TextField';
 import { VocabularyDialog } from './VocabularyDialog';
 import {
   jsonWords,
@@ -40,6 +43,7 @@ export function VocabularyBatchImport({
   const [column, setColumn] = useState(0);
   const [skipHeader, setSkipHeader] = useState(false);
   const [reading, setReading] = useState(false);
+  const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [fileError, setFileError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -122,33 +126,43 @@ export function VocabularyBatchImport({
         {mode !== 'file' ? (
           <label>
             {t(mode === 'json' ? 'vocabGroups.json' : 'vocabGroups.lines')}
-            <textarea
-              className="ol-field"
-              rows={7}
-              value={mode === 'json' ? json : paste}
-              disabled={saving}
-              onChange={(event) => {
-                setSaveError(null);
-                (mode === 'json' ? setJson : setPaste)(event.target.value);
-              }}
-            />
+            <FieldFrame className="ol-vocab-textarea-frame">
+              <textarea
+                className="ol-field-control ol-vocab-textarea"
+                rows={7}
+                value={mode === 'json' ? json : paste}
+                disabled={saving}
+                onChange={(event) => {
+                  setSaveError(null);
+                  (mode === 'json' ? setJson : setPaste)(event.target.value);
+                }}
+              />
+            </FieldFrame>
           </label>
         ) : (
           <>
             <label>
               {t('vocabGroups.file')}
-              <input
-                type="file"
-                accept=".csv,.xlsx"
-                disabled={saving}
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) {
-                    setSaveError(null);
-                    void loadFile(file);
-                  }
-                }}
-              />
+              <span className="ol-field ol-vocab-file-picker" data-disabled={saving || undefined}>
+                <KubaiLineIcon name="import" size={15} />
+                <span className="ol-vocab-file-name">
+                  {selectedFileName ?? 'CSV / XLSX'}
+                </span>
+                <input
+                  className="ol-vocab-file-input"
+                  type="file"
+                  accept=".csv,.xlsx"
+                  disabled={saving}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) {
+                      setSelectedFileName(file.name);
+                      setSaveError(null);
+                      void loadFile(file);
+                    }
+                  }}
+                />
+              </span>
             </label>
             {reading && (
               <p className="ol-vocab-group-status" role="status">
@@ -161,48 +175,47 @@ export function VocabularyBatchImport({
               </p>
             )}
             {sheets.length > 1 && (
-              <label>
-                {t('vocabGroups.sheet')}
-                <select
-                  className="ol-field"
-                  value={sheet}
+              <div className="ol-vocab-group-field">
+                <span className="ol-vocab-group-field-label">{t('vocabGroups.sheet')}</span>
+                <Select
+                  ariaLabel={t('vocabGroups.sheet')}
+                  value={String(sheet)}
                   disabled={saving}
-                  onChange={(event) => {
-                    setSheet(Number(event.target.value));
+                  style={{ width: '100%' }}
+                  onChange={(value) => {
+                    setSheet(Number(value));
                     setColumn(0);
                   }}
-                >
-                  {sheets.map(({ name }, index) => (
-                    <option key={name} value={index}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={sheets.map(({ name }, index) => ({
+                    value: String(index),
+                    label: name,
+                  }))}
+                />
+              </div>
             )}
             {columnCount > 0 && (
               <>
-                <label>
-                  {t('vocabGroups.column')}
-                  <select
-                    className="ol-field"
-                    value={column}
+                <div className="ol-vocab-group-field">
+                  <span className="ol-vocab-group-field-label">{t('vocabGroups.column')}</span>
+                  <Select
+                    ariaLabel={t('vocabGroups.column')}
+                    value={String(column)}
                     disabled={saving}
-                    onChange={(event) => setColumn(Number(event.target.value))}
-                  >
-                    {Array.from({ length: columnCount }, (_, index) => {
+                    style={{ width: '100%' }}
+                    onChange={(value) => setColumn(Number(value))}
+                    options={Array.from({ length: columnCount }, (_, index) => {
                       const first = rows?.[0]?.[index];
                       const label = t('vocabGroups.columnNumber', { number: index + 1 });
-                      return (
-                        <option key={index} value={index}>
-                          {typeof first === 'string' && first.trim()
+                      return {
+                        value: String(index),
+                        label:
+                          typeof first === 'string' && first.trim()
                             ? `${label} · ${first}`
-                            : label}
-                        </option>
-                      );
+                            : label,
+                      };
                     })}
-                  </select>
-                </label>
+                  />
+                </div>
                 <label className="ol-vocab-group-checkbox">
                   <input
                     type="checkbox"

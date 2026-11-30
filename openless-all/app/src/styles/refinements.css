@@ -567,8 +567,16 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  width: 72px;
-  min-width: 72px;
+  min-width: 36px;
+}
+.ol-experimental-model-delete {
+  color: var(--ol-err) !important;
+}
+.ol-settings-delete-support-btn {
+  margin-inline-start: auto;
+  color: var(--ol-err) !important;
+  gap: 6px;
+  white-space: nowrap;
 }
 .ol-model-state {
   position: relative;

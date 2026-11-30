@@ -5,9 +5,9 @@ import { applyQuickNoteRepolish } from '../../api/history';
 import { repolish } from '../../api/style-packs';
 import { copyTextToClipboard } from '../../api/files';
 import { AssistantMarkdown } from '../../components/chat/markdown';
-import { Hint } from '../../components/Tooltip';
-import { SelectLite } from '../../components/ui/SelectLite';
 import { Button as Btn } from '../../ui/controls/Button';
+import { CopyIconButton } from '../../ui/controls/CopyIconButton';
+import { Select } from '../../ui/controls/Select';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { toUserFacingError } from '../../lib/userFacingError';
 import { Pill } from '../../ui/controls/Pill';
@@ -57,7 +57,6 @@ export function RepolishPanel({
   mobile,
   allPacks,
   packsError,
-  onClose,
   persistOnApply,
   onActiveResultChange,
 }: {
@@ -66,7 +65,6 @@ export function RepolishPanel({
   /** **All** style packs loaded at the History top level (including disabled); null = loading. */
   allPacks: StylePack[] | null;
   packsError: string | null;
-  onClose: () => void;
   persistOnApply: boolean;
   onActiveResultChange?: (result: ActiveRepolishSummary | null) => void;
 }) {
@@ -185,7 +183,7 @@ export function RepolishPanel({
                 details={packsError}
               />
             ) : packs && packs.length > 0 ? (
-              <SelectLite
+              <Select
                 value={selectedPackId}
                 onChange={setSelectedPackId}
                 ariaLabel={t('history.repolish.pickStyle')}
@@ -199,7 +197,7 @@ export function RepolishPanel({
             ) : null}
             <Btn
               icon="sparkle"
-              variant="primary"
+              variant="secondary"
               size="md"
               disabled={running !== null || !canRun}
               onClick={() => void run(selectedPackId ? 'apply' : 'retry')}
@@ -227,69 +225,6 @@ export function RepolishPanel({
 
   return (
     <div className="ol-history-repolish-pane">
-      <div className="ol-history-repolish-toolbar">
-        <div className="ol-history-repolish-controls">
-          <Hint content={t('history.repolish.hint')}>
-            <Btn
-              icon="refresh"
-              variant="ghost"
-              size="sm"
-              disabled={running !== null || !canRun}
-              onClick={() => void run('retry')}
-            >
-              {running === 'retry' ? t('history.repolish.retrying') : t('history.repolish.retry')}
-            </Btn>
-          </Hint>
-          <span className="ol-history-repolish-divider" />
-          {packsError ? (
-            <EmptyState
-              size="row"
-              kind="failed"
-              title={t('emptyStates.failed.genericTitle')}
-              details={packsError}
-              style={{ flex: '1 1 200px' }}
-            />
-          ) : packs && packs.length === 0 ? (
-            <EmptyState
-              size="row"
-              kind="first-use"
-              title={t('emptyStates.firstUse.repolishNoPacksTitle')}
-              style={{ flex: '1 1 180px' }}
-            />
-          ) : (
-            <>
-              <SelectLite
-                value={selectedPackId}
-                onChange={setSelectedPackId}
-                ariaLabel={t('history.repolish.pickStyle')}
-                disabled={!packs || running !== null}
-                options={(packs ?? []).map((pack) => ({
-                  value: pack.id,
-                  label: packDisplayName(pack, MODE_LABEL),
-                }))}
-                style={{ maxWidth: mobile ? 150 : 200, minWidth: 0, height: 30, fontSize: 13 }}
-              />
-              <Btn
-                variant="ghost"
-                size="sm"
-                disabled={!selectedPackId || running !== null || !canRun}
-                onClick={() => void run('apply')}
-              >
-                {running === 'apply' ? t('history.repolish.applying') : t('history.repolish.apply')}
-              </Btn>
-            </>
-          )}
-        </div>
-        <span className="ol-history-repolish-actions">
-          <Btn size="sm" variant="ghost" onClick={() => setResults([])}>
-            {t('history.repolish.clear')}
-          </Btn>
-          <Btn size="sm" variant="ghost" onClick={onClose}>
-            {t('common.close')}
-          </Btn>
-        </span>
-      </div>
-
       {error && (() => {
         const friendly = toUserFacingError(error, 'generic');
         return (
@@ -380,14 +315,7 @@ export function HistoryResultCard({
           </Pill>
         </span>
         {text.trim() && (
-          <Btn
-            icon={copied ? 'check' : 'copy'}
-            variant="ghost"
-            size="sm"
-            onClick={() => void onCopy()}
-          >
-            {copied ? t('common.copied') : t('common.copy')}
-          </Btn>
+          <CopyIconButton copied={copied} onClick={() => void onCopy()} />
         )}
         {onApply && text.trim() && (
           <Btn variant="ghost" size="sm" disabled={applying} onClick={onApply}>

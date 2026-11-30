@@ -8,6 +8,7 @@ export type SherpaEnginePhase =
   | 'extracting'
   | 'loading'
   | 'ready'
+  | 'removed'
   | 'cancelled'
   | 'error';
 export interface SherpaEngineStatus {

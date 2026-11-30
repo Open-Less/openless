@@ -2,6 +2,7 @@ import { TextField } from '../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
 import { ExpandingSearch } from '../../components/ExpandingSearch';
 import { Icon } from '../../components/Icon';
+import { KubaiLineIcon } from '../../components/KubaiLineIcon';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Segmented } from '../../ui/controls/Segmented';
@@ -12,6 +13,7 @@ import { VocabularyDialog as ModalShell } from './VocabularyDialog';
 import { VocabularyGroups } from './VocabularyGroups';
 import { useVocabularyWorkspace } from './useVocabularyWorkspace';
 import {
+  VocabularyMoreMenu,
   VocabularySelectionFooter,
   VocabularySelectionToggle,
 } from './VocabularySelectionControls';
@@ -21,7 +23,7 @@ import './vocabulary.css';
 export function Vocab() {
   const { t } = useTranslation();
   const desktop = !getRuntimeEnvironment().isMobile;
-  const header = (right?: React.ReactNode) => (
+  const renderPageHeader = (right?: React.ReactNode) => (
     <PageHeader
       kicker={t('vocab.kicker')}
       title={t('vocab.title')}
@@ -33,20 +35,34 @@ export function Vocab() {
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {desktop ? (
         <VocabularyGroups
-          renderHeader={header}
-          renderDefault={() => <DefaultVocabulary officialPresetsOnly />}
+          renderPageHeader={renderPageHeader}
+          renderDefault={({ groupStrip, onOpenImport }) => (
+            <DefaultVocabulary
+              officialPresetsOnly
+              renderPageHeader={renderPageHeader}
+              groupStrip={groupStrip}
+              onOpenImport={onOpenImport}
+            />
+          )}
         />
       ) : (
-        <>
-          {header()}
-          <DefaultVocabulary />
-        </>
+        <DefaultVocabulary renderPageHeader={renderPageHeader} />
       )}
     </div>
   );
 }
 
-function DefaultVocabulary({ officialPresetsOnly = false }: { officialPresetsOnly?: boolean }) {
+function DefaultVocabulary({
+  officialPresetsOnly = false,
+  renderPageHeader,
+  groupStrip,
+  onOpenImport,
+}: {
+  officialPresetsOnly?: boolean;
+  renderPageHeader: (right?: React.ReactNode) => React.ReactNode;
+  groupStrip?: React.ReactNode;
+  onOpenImport?: () => void;
+}) {
   const {
     t,
     loading,
@@ -95,6 +111,17 @@ function DefaultVocabulary({ officialPresetsOnly = false }: { officialPresetsOnl
   const canSelectMore = visibleEntries.some((entry) => !selectedIds.has(entry.id));
   return (
     <>
+      {renderPageHeader(
+        onOpenImport ? (
+          <VocabularyMoreMenu
+            selecting={selecting}
+            disabled={batchBusy}
+            onToggleSelect={toggleSelectionMode}
+            onSelectAll={selectAllVisible}
+            onImport={onOpenImport}
+          />
+        ) : undefined,
+      )}
       <div className="ol-vocab-toolbar">
         <div className="ol-vocab-search-actions">
           <ExpandingSearch
@@ -106,6 +133,7 @@ function DefaultVocabulary({ officialPresetsOnly = false }: { officialPresetsOnl
           />
           <button
             type="button"
+            data-ol-round=""
             className="ol-field ol-field-icon-action ol-pressable ol-vocab-add"
             aria-label={t('vocab.newWord')}
             title={t('vocab.newWord')}
@@ -115,19 +143,10 @@ function DefaultVocabulary({ officialPresetsOnly = false }: { officialPresetsOnl
               setNewWordTemplateIds([]);
             }}
           >
-            <svg
-              className="ol-vocab-add-icon"
-              width={15}
-              height={15}
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              aria-hidden="true"
-              focusable="false"
-            >
-              <path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" />
-            </svg>
+            <KubaiLineIcon name="plus" size={16} className="ol-vocab-add-icon" />
           </button>
         </div>
+        {groupStrip}
         <div className="ol-vocab-filter-actions">
           <Segmented
             className="ol-vocab-filters"
@@ -149,12 +168,14 @@ function DefaultVocabulary({ officialPresetsOnly = false }: { officialPresetsOnl
               },
             ]}
           />
-          <VocabularySelectionToggle
-            selecting={selecting}
-            disabled={batchBusy}
-            onToggle={toggleSelectionMode}
-            onSelectAll={selectAllVisible}
-          />
+          {!onOpenImport && (
+            <VocabularySelectionToggle
+              selecting={selecting}
+              disabled={batchBusy}
+              onToggle={toggleSelectionMode}
+              onSelectAll={selectAllVisible}
+            />
+          )}
         </div>
       </div>
 

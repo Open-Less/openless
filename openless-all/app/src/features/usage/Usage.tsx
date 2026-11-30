@@ -7,6 +7,7 @@ import { refreshServiceUsage, useServiceUsage } from '../../data/usage';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { buildUsageDashboard } from './model';
@@ -164,15 +165,11 @@ export function Usage() {
           }}
         />
       )}
-      {history.data === null && history.loading && (
-        <p className="ol-usage-banner" role="status">
-          <span>{t('common.loading')}</span>
-        </p>
-      )}
-      {serviceUsage.data === null && serviceUsage.loading && (
-        <p className="ol-usage-banner" role="status">
-          <span>{t('common.loading')}</span>
-        </p>
+      {((history.data === null && history.loading) ||
+        (serviceUsage.data === null && serviceUsage.loading)) && (
+        <div className="ol-usage-banner">
+          <SettingsRowsSkeleton rows={2} label={t('common.loading')} />
+        </div>
       )}
       {view === 'overview' && <UsageOverview dashboard={dashboard} />}
       {view === 'services' && (
