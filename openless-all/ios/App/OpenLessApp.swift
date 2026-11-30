@@ -30,11 +30,10 @@ struct OpenLessApp: App {
         }
         .tint(AppDesign.accent)
         .modifier(InterfacePreferenceModifier(preferences: controller.interfacePreferences))
-        .overlay(alignment: .topTrailing) {
+        .overlay {
           if controller.preferences.backgroundKeepAlive {
             PiPInlineSource(keepAlive: controller.keepAlive)
-              .frame(width: 48, height: 27)
-              .padding(12)
+              .frame(width: 300, height: 1)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
           }
@@ -122,14 +121,12 @@ struct RootView: View {
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("词典", systemImage: "character.book.closed") }.tag(3)
 
-        NavigationStack {
-          StyleLibrarySettingsDestination(
-            controller: controller,
-            section: $styleSection,
-            onSearchActiveChanged: { searchDockHidden = $0 },
-            onDetailActiveChanged: { setDetailOpen($0, for: 4) }
-          )
-        }
+        StyleLibrarySettingsDestination(
+          controller: controller,
+          section: $styleSection,
+          onSearchActiveChanged: { searchDockHidden = $0 },
+          onDetailActiveChanged: { setDetailOpen($0, for: 4) }
+        )
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("风格", systemImage: "sparkles") }.tag(4)
 

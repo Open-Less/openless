@@ -150,12 +150,12 @@ public final class Mailbox: @unchecked Sendable {
   }
   /// Commits 'attempting' BEFORE UIKit is called. Retrying an uncertain write
   /// requires a separate explicit user action, never the same delivery ID.
-  public func claimInsertion(_ id: UUID, target: InputTarget, now: Date = Date()) throws
+  public func claimInsertion(_ id: UUID, target: InputTarget, allowAnyTarget: Bool = false, now: Date = Date()) throws
     -> InsertionRequest?
   {
     try transaction {
       guard var item = try insertion(id), item.state == .pending else { return nil }
-      guard item.target == target, now.timeIntervalSince(item.createdAt) <= 300,
+      guard (allowAnyTarget || item.target == target), now.timeIntervalSince(item.createdAt) <= 300,
         item.createdAt <= now.addingTimeInterval(2)
       else {
         try setInsertionState(id, .targetChanged)
@@ -205,10 +205,12 @@ public final class Mailbox: @unchecked Sendable {
   public func clearDeliveredInsertions() throws {
     try locked { try execute("DELETE FROM insertions WHERE state='submitted'") }
   }
-  public func requestHostVoice(_ request: HostVoiceActivation, now: Date = Date(), replacingUnresponsiveHost: Bool = false) throws {
+  public func requestHostVoice(_ request: HostVoiceActivation, now: Date = Date(),
+    replacingUnresponsiveHost: Bool = false, supersedeActive: Bool = false) throws {
     guard request.phase == .requested, request.isValid(at: now) else { throw ContractError.invalidTransition }
     try transaction {
-      if let current = try value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
+      if !supersedeActive,
+        let current = try value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
         current.isValid(at: now), [.starting, .recording, .processing].contains(current.phase) {
         // A terminated host cannot finish its old request. Only a caller that
         // already tried the live IPC handshake may replace it, and a renewed
@@ -240,11 +242,6 @@ public final class Mailbox: @unchecked Sendable {
       }
       guard handoff.phase == .ready, let text = handoff.text,
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ContractError.invalidTransition }
-      if handoff.isSilentHandoff {
-        guard let original = handoff.originalTarget, original == target else {
-          throw ContractError.invalidTransition
-        }
-      }
       let request = InsertionRequest(sessionID: id, target: target, text: text, now: now)
       try storeInsertion(request)
       handoff.phase = .consumed; handoff.insertionID = request.id

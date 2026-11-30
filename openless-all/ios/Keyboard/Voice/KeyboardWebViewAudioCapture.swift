@@ -1,461 +1,378 @@
-import AVFoundation
+// Rewritten from stephancill/ios-keyboard-dictation (MIT License):
+// Sources/KeyboardDictationDemoKeyboard/WebAudioCapture.swift
+import Foundation
 import OpenLessShared
 import UIKit
 import WebKit
 
-@MainActor
-final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegate {
-  private static let hostname = "capture.openless.local"
-  private static let handlerName = "openlessAudio"
-  private let firstFrameTimeout: TimeInterval
-  private var webView: WKWebView?
-  private var pageLoaded = false
-  private var session: UUID?
-  private var deadline: Task<Void, Never>?
-  private var stopCompletion: CheckedContinuation<Void, Never>?
-  private var receivedAudio = false
-  private var stopping = false
-  private var elapsedMs: UInt64 = 0
-  private var isCaptureAuthorized: Bool { session != nil && !stopping }
+/// Captures microphone audio from inside a keyboard extension by running `getUserMedia`
+/// in a hidden 1x1 `WKWebView`. WebKit runs the capture in its own processes, avoiding
+/// the keyboard-extension process audio restrictions that block direct extension audio capture.
+///
+/// Emits 16 kHz mono Int16 PCM chunks + RMS + elapsed ms through `onAudioChunk`.
+@MainActor final class KeyboardWebViewAudioCapture: NSObject {
+  static let sampleRate: Double = 16_000
+  private static let bridgeOrigin = URL(string: "https://capture.openless.local/")!
+  private static let handlerName = "capture"
 
   var onReady: (() -> Void)?
+  var onStarted: (() -> Void)?
   var onAudioChunk: ((Data, Float, UInt64) -> Void)?
   var onFailure: ((VoiceCaptureFailureKind, String) -> Void)?
 
-  init(firstFrameTimeoutSeconds: TimeInterval = 4.0) {
-    firstFrameTimeout = firstFrameTimeoutSeconds
-    super.init()
-  }
+  private(set) var isReady = false
+  private(set) var isCapturing = false
 
-  func start(in hostView: UIView) {
-    if let existing = webView, pageLoaded, existing.superview === hostView {
-      if session != nil { cancelSession() }
-      let next = UUID()
-      session = next
-      receivedAudio = false
-      stopping = false
-      elapsedMs = 0
-      startCaptureInPage(webView: existing, session: next)
+  private var webView: WKWebView?
+  private var messageHandler: WeakCaptureMessageHandler?
+  private weak var hostView: UIView?
+  private var heartbeat: Timer?
+  private var firstFrameDeadline: Task<Void, Never>?
+  private var loadDeadline: Task<Void, Never>?
+  private var pendingStart = false
+  private var receivedFirstFrame = false
+  private var captureStartedAt: TimeInterval = 0
+  private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+
+  /// Pre-attaches the hidden 1x1 WKWebView to the keyboard's view hierarchy so the
+  /// secure context page is ready before the user taps or holds the mic button.
+  func attach(to view: UIView) {
+    hostView = view
+    if let existing = webView {
+      if existing.superview !== view {
+        view.addSubview(existing)
+        view.sendSubviewToBack(existing)
+      }
       return
     }
-    teardown()
-    let next = UUID()
-    session = next
-    receivedAudio = false
-    stopping = false
-    elapsedMs = 0
-    let config = WKWebViewConfiguration()
-    config.websiteDataStore = .nonPersistent()
-    config.allowsInlineMediaPlayback = true
-    config.mediaTypesRequiringUserActionForPlayback = []
-    config.userContentController.add(WeakScriptMessageHandler(capture: self), name: Self.handlerName)
-    let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
-    view.alpha = 0.01
-    view.isUserInteractionEnabled = false
-    view.accessibilityElementsHidden = true
-    view.navigationDelegate = self
-    view.uiDelegate = self
-    webView = view
-    pageLoaded = false
-    hostView.insertSubview(view, at: 0)
-    view.loadHTMLString(Self.captureHTML, baseURL: URL(string: "https://capture.openless.local/"))
-    setDeadline(seconds: 3, kind: .bridgeLoadFailed)
+    let configuration = WKWebViewConfiguration()
+    configuration.allowsInlineMediaPlayback = true
+    configuration.mediaTypesRequiringUserActionForPlayback = []
+    configuration.websiteDataStore = .nonPersistent()
+
+    let proxy = WeakCaptureMessageHandler(self)
+    messageHandler = proxy
+    configuration.userContentController.add(proxy, name: Self.handlerName)
+
+    let created = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
+    created.uiDelegate = self
+    created.navigationDelegate = self
+    created.alpha = 0.01
+    created.isUserInteractionEnabled = false
+    created.accessibilityElementsHidden = true
+
+    view.addSubview(created)
+    view.sendSubviewToBack(created)
+    webView = created
+    isReady = false
+    created.loadHTMLString(Self.page, baseURL: Self.bridgeOrigin)
   }
 
-  func stop() {
-    guard let session, !stopping else { return }
-    guard let view = webView, pageLoaded else {
-      teardown()
-      return
+  func start(in view: UIView) {
+    attach(to: view)
+    pendingStart = true
+    receivedFirstFrame = false
+    if isReady {
+      beginCaptureInWebView()
+    } else {
+      scheduleLoadDeadline()
     }
-    stopping = true
-    deadline?.cancel()
-    view.evaluateJavaScript("window.__olStopCapture?.()") { [weak self] _, error in
-      if let self, self.session == session, error != nil { self.teardown() }
-    }
-    setDeadline(seconds: 0.3, kind: nil)
   }
 
   func stopAndDrain() async {
-    guard session != nil else { return }
-    await withCheckedContinuation { continuation in
-      guard stopCompletion == nil else { continuation.resume(); return }
-      stopCompletion = continuation
-      if receivedAudio { stop() }
-      else if webView != nil && pageLoaded { finishSession(sendStopToJS: true) }
-      else { teardown() }
+    pendingStart = false
+    loadDeadline?.cancel(); loadDeadline = nil
+    firstFrameDeadline?.cancel(); firstFrameDeadline = nil
+    guard isCapturing else { return }
+    heartbeat?.invalidate(); heartbeat = nil
+    isCapturing = false
+    guard let webView else { return }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      drainWaiters.append(continuation)
+      webView.evaluateJavaScript("stopCapture(); 0") { [weak self] _, _ in
+        Task { @MainActor [weak self] in
+          try? await Task.sleep(for: .milliseconds(120))
+          self?.resumeDrainWaiters()
+        }
+      }
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .milliseconds(350))
+        self?.resumeDrainWaiters()
+      }
     }
   }
 
-  /// Stops the active JS capture (tracks + AudioContext) immediately while
-  /// keeping a loaded idle WKWebView warm for fast subsequent starts.
   func cancelSession() {
-    guard session != nil else { return }
-    if webView != nil && pageLoaded {
-      finishSession(sendStopToJS: true)
-    } else {
-      teardown()
+    pendingStart = false
+    loadDeadline?.cancel(); loadDeadline = nil
+    firstFrameDeadline?.cancel(); firstFrameDeadline = nil
+    heartbeat?.invalidate(); heartbeat = nil
+    let wasCapturing = isCapturing
+    isCapturing = false
+    receivedFirstFrame = false
+    resumeDrainWaiters()
+    if wasCapturing {
+      webView?.evaluateJavaScript("stopCapture(); 0", completionHandler: nil)
     }
   }
 
-  /// Fully destroys the WKWebView (used on disappear, memory warning, process
-  /// termination, navigation failure, or fatal capture error).
   func teardown() {
-    deadline?.cancel()
-    deadline = nil
-    session = nil
-    pageLoaded = false
-    receivedAudio = false
-    if let view = webView {
-      if !stopping { view.evaluateJavaScript("window.__olStopCapture?.()", completionHandler: nil) }
-      view.configuration.userContentController.removeScriptMessageHandler(forName: Self.handlerName)
-      view.stopLoading()
-      view.navigationDelegate = nil
-      view.uiDelegate = nil
-      view.removeFromSuperview()
+    cancelSession()
+    isReady = false
+    if let webView {
+      webView.stopLoading()
+      webView.uiDelegate = nil
+      webView.navigationDelegate = nil
+      webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.handlerName)
+      webView.removeFromSuperview()
     }
     webView = nil
-    stopping = false
-    let completion = stopCompletion
-    stopCompletion = nil
-    completion?.resume()
+    messageHandler = nil
   }
 
-  private func finishSession(sendStopToJS: Bool = false) {
-    deadline?.cancel()
-    deadline = nil
-    session = nil
-    let wasStopping = stopping
-    stopping = false
-    receivedAudio = false
-    if sendStopToJS, !wasStopping, let view = webView, pageLoaded {
-      view.evaluateJavaScript("window.__olStopCapture?.()", completionHandler: nil)
+  private func beginCaptureInWebView() {
+    guard pendingStart, !isCapturing, let webView else { return }
+    pendingStart = false
+    loadDeadline?.cancel(); loadDeadline = nil
+    isCapturing = true
+    receivedFirstFrame = false
+    captureStartedAt = ProcessInfo.processInfo.systemUptime
+
+    heartbeat?.invalidate()
+    heartbeat = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.webView?.evaluateJavaScript("captureHeartbeat()", completionHandler: nil)
+      }
     }
-    let completion = stopCompletion
-    stopCompletion = nil
-    completion?.resume()
-  }
-
-  private func startCaptureInPage(webView: WKWebView, session: UUID) {
-    setDeadline(seconds: firstFrameTimeout, kind: .firstFrameTimeout)
-    webView.evaluateJavaScript("window.__olStartCapture('\(session.uuidString)')") { [weak self] _, error in
-      guard let self, self.session == session, let error, !self.stopping else { return }
-      self.fail(.bridgeLoadFailed, error.localizedDescription)
+    scheduleFirstFrameDeadline()
+    webView.evaluateJavaScript("startCapture(); 0") { [weak self] _, error in
+      if let error {
+        Task { @MainActor [weak self] in
+          self?.reportFailure(.bridgeLoadFailed, "start failed: \(error.localizedDescription)")
+        }
+      }
     }
   }
 
-  private func setDeadline(seconds: TimeInterval, kind: VoiceCaptureFailureKind?) {
-    deadline?.cancel()
-    let id = session
-    deadline = Task { [weak self] in
-      do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-      guard let self, self.session == id else { return }
-      if let kind { self.fail(kind, kind.diagnosticCode) }
-      else if self.pageLoaded && self.webView != nil { self.finishSession() }
-      else { self.teardown() }
+  private func scheduleLoadDeadline() {
+    loadDeadline?.cancel()
+    loadDeadline = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(3)) } catch { return }
+      guard let self, self.pendingStart, !self.isReady else { return }
+      self.reportFailure(.bridgeLoadFailed, "WKWebView capture page load timed out")
     }
   }
 
-  private func fail(_ kind: VoiceCaptureFailureKind, _ detail: String) {
-    guard session != nil else { return }
-    teardown()
+  private func scheduleFirstFrameDeadline() {
+    firstFrameDeadline?.cancel()
+    firstFrameDeadline = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(4)) } catch { return }
+      guard let self, self.isCapturing, !self.receivedFirstFrame else { return }
+      self.reportFailure(.firstFrameTimeout, "No PCM audio frame arrived from WKWebView")
+    }
+  }
+
+  private func resumeDrainWaiters() {
+    guard !drainWaiters.isEmpty else { return }
+    let waiters = drainWaiters
+    drainWaiters.removeAll()
+    for waiter in waiters { waiter.resume() }
+  }
+
+  private func reportFailure(_ kind: VoiceCaptureFailureKind, _ detail: String) {
+    let active = isCapturing || pendingStart
+    cancelSession()
+    guard active else { return }
     onFailure?(kind, detail)
   }
 
-  nonisolated static func classifyJSError(name: String, message: String) -> VoiceCaptureFailureKind {
-    VoiceCaptureErrorClassifier.classifyJSError(name: name, message: message)
+  fileprivate func handle(_ body: Any) {
+    guard let message = body as? [String: Any], let type = message["type"] as? String else { return }
+    switch type {
+    case "ready":
+      isReady = true
+      loadDeadline?.cancel(); loadDeadline = nil
+      onReady?()
+      if pendingStart { beginCaptureInWebView() }
+    case "started":
+      guard isCapturing else { return }
+      onStarted?()
+    case "audio":
+      guard isCapturing,
+        let base64 = message["data"] as? String,
+        let data = Data(base64Encoded: base64),
+        !data.isEmpty,
+        data.count.isMultiple(of: 2) else { return }
+      if !receivedFirstFrame {
+        receivedFirstFrame = true
+        firstFrameDeadline?.cancel(); firstFrameDeadline = nil
+      }
+      let rms = (message["rms"] as? NSNumber)?.floatValue ?? 0
+      let elapsedMs = UInt64(max(0, (ProcessInfo.processInfo.systemUptime - captureStartedAt) * 1000))
+      onAudioChunk?(data, rms, elapsedMs)
+    case "stopped":
+      resumeDrainWaiters()
+    case "interrupted":
+      let reason = message["reason"] as? String ?? "interrupted"
+      reportFailure(.aborted, reason)
+    case "failed":
+      let name = message["name"] as? String ?? ""
+      let detail = message["message"] as? String ?? (message["reason"] as? String ?? "unknown")
+      let kind = name.isEmpty ? VoiceCaptureFailureKind.bridgeLoadFailed : VoiceCaptureErrorClassifier.classifyJSError(name: name, message: detail)
+      reportFailure(kind, name.isEmpty ? detail : "\(name): \(detail)")
+    default:
+      break
+    }
   }
 
-  func webView(_ webView: WKWebView,
-    decidePolicyFor navigationAction: WKNavigationAction,
-    decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-    let url = navigationAction.request.url
-    decisionHandler(url?.absoluteString == "about:blank" ||
-      (url?.scheme == "https" && url?.host == Self.hostname) ? .allow : .cancel)
-  }
+  private static let page = """
+  <!doctype html><html><body><script>
+  const targetRate = \(Int(sampleRate));
+  const post = message => window.webkit.messageHandlers.capture.postMessage(message);
+  const encode = samples => {
+    const bytes = new Uint8Array(samples.buffer, 0, samples.length * 2);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+  };
+  let lastHeartbeat = performance.now();
+  window.captureHeartbeat = () => { lastHeartbeat = performance.now(); };
+  let stopCapture = () => { post({ type: 'stopped' }); };
+  window.stopCapture = () => stopCapture();
+  window.startCapture = async () => {
+    let stopping = false, stream, context, source, processor, sink, watchdog;
+    const audioSession = navigator.audioSession;
+    const previousType = audioSession?.type ?? 'auto';
+    const cleanup = (notifyStopped) => {
+      if (stopping) return;
+      stopping = true;
+      clearInterval(watchdog);
+      if (processor) { processor.onaudioprocess = null; processor.disconnect(); }
+      source?.disconnect();
+      sink?.disconnect();
+      stream?.getTracks().forEach(track => track.stop());
+      context?.close().catch(() => {});
+      try { if (audioSession) audioSession.type = previousType; } catch (_) {}
+      if (notifyStopped) post({ type: 'stopped' });
+    };
+    const interrupted = reason => {
+      if (!stopping) {
+        cleanup(false);
+        post({ type: 'interrupted', reason });
+      }
+    };
+    stopCapture = () => cleanup(true);
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw Object.assign(new Error('mediaDevices.getUserMedia unavailable'), { name: 'NotSupportedError' });
+      }
+      try { if (audioSession) audioSession.type = 'play-and-record'; } catch (_) {}
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (stopping) { stream.getTracks().forEach(track => track.stop()); return; }
+      const track = stream.getAudioTracks()[0];
+      if (track) track.onended = () => interrupted('track-ended');
+      // Defer AudioContext creation until capture starts so idle keyboard never takes audio focus.
+      context = new AudioContext({ latencyHint: 'interactive' });
+      await context.resume();
+      processor = context.createScriptProcessor(1024, 1, 1);
+      sink = context.createGain();
+      sink.gain.value = 0;
+      processor.connect(sink);
+      sink.connect(context.destination);
+      source = context.createMediaStreamSource(stream);
+      source.connect(processor);
+      context.onstatechange = () => { if (context.state !== 'running') interrupted('context-' + context.state); };
+      if (audioSession) {
+        audioSession.onstatechange = () => {
+          if (audioSession.state === 'interrupted') interrupted('audio-session-interrupted');
+        };
+      }
+      lastHeartbeat = performance.now();
+      watchdog = setInterval(() => {
+        if (performance.now() - lastHeartbeat > 3000) interrupted('native-heartbeat-expired');
+      }, 500);
+      const step = context.sampleRate / targetRate;
+      let position = 0, sum = 0, count = 0;
+      processor.onaudioprocess = event => {
+        if (stopping) return;
+        const input = event.inputBuffer.getChannelData(0);
+        const output = new Int16Array(Math.ceil(input.length / step) + 1);
+        let written = 0, energy = 0;
+        for (let i = 0; i < input.length; i++) {
+          const sample = input[i];
+          energy += sample * sample;
+          sum += sample;
+          count += 1;
+          position += 1;
+          if (position >= step) {
+            position -= step;
+            output[written++] = Math.max(-1, Math.min(1, sum / count)) * 32767;
+            sum = 0;
+            count = 0;
+          }
+        }
+        if (written > 0) {
+          post({
+            type: 'audio',
+            data: encode(output.subarray(0, written)),
+            rms: Math.sqrt(energy / input.length),
+          });
+        }
+      };
+      post({ type: 'started', sampleRate: context.sampleRate });
+    } catch (error) {
+      if (stopping) return;
+      cleanup(false);
+      post({
+        type: 'failed',
+        name: error?.name || 'Error',
+        message: error?.message || String(error),
+      });
+    }
+  };
+  post({ type: 'ready' });
+  </script></body></html>
+  """
+}
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    guard webView === self.webView else { return }
-    pageLoaded = true
-    guard let session, !stopping else { return }
-    startCaptureInPage(webView: webView, session: session)
-  }
-
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    guard webView === self.webView else { return }
-    if session != nil { fail(.webContentTerminated, "WebKit content process terminated") }
-    else { teardown() }
+extension KeyboardWebViewAudioCapture: WKUIDelegate, WKNavigationDelegate {
+  func webView(
+    _ webView: WKWebView,
+    requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+    initiatedByFrame frame: WKFrameInfo,
+    type: WKMediaCaptureType,
+    decisionHandler: @escaping (WKPermissionDecision) -> Void
+  ) {
+    decisionHandler(type == .microphone ? .grant : .deny)
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    guard webView === self.webView else { return }
-    if session != nil { fail(.bridgeLoadFailed, error.localizedDescription) }
-    else { teardown() }
+    isReady = false
+    reportFailure(.bridgeLoadFailed, error.localizedDescription)
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    guard webView === self.webView else { return }
-    if session != nil { fail(.bridgeLoadFailed, error.localizedDescription) }
-    else { teardown() }
+    isReady = false
+    reportFailure(.bridgeLoadFailed, error.localizedDescription)
   }
 
-  func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
-    initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-    decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
-    let allowed = webView === self.webView && frame.isMainFrame && type == .microphone
-      && origin.host == Self.hostname && origin.`protocol` == "https" && isCaptureAuthorized
-    decisionHandler(allowed ? .grant : .deny)
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    isReady = false
+    reportFailure(.webContentTerminated, "web content process terminated")
+    webView.loadHTMLString(Self.page, baseURL: Self.bridgeOrigin)
   }
+}
 
-  private func receive(_ message: WKScriptMessage) {
-    guard let session, message.webView === webView, message.frameInfo.isMainFrame,
-      message.frameInfo.securityOrigin.host == Self.hostname,
-      let body = message.body as? [String: Any], body["id"] as? String == session.uuidString,
-      let type = body["type"] as? String else { return }
-    switch type {
-    case "pcm":
-      guard let encoded = body["pcm"] as? String, encoded.utf8.count <= 4_268,
-        let pcm = Data(base64Encoded: encoded), !pcm.isEmpty, pcm.count <= 3_200, pcm.count.isMultiple(of: 2),
-        let rms = body["rms"] as? Double, rms.isFinite, (0...1).contains(rms) else {
-        fail(.invalidAudio, "Invalid PCM frame"); return
-      }
-      if !receivedAudio {
-        guard !stopping else { return }
-        receivedAudio = true
-        deadline?.cancel()
-        deadline = nil
-        onReady?()
-        guard self.session == session else { return }
-      }
-      if !stopping {
-        // Post-first-frame stall watchdog: fail boundedly if WebKit stops delivering audio.
-        setDeadline(seconds: 4.0, kind: .aborted)
-      }
-      elapsedMs += UInt64(pcm.count * 1_000 / 32_000)
-      onAudioChunk?(pcm, Float(rms), elapsedMs)
-    case "error":
-      guard !stopping else { return }
-      let name = body["name"] as? String ?? "Error"
-      let detail = body["message"] as? String ?? ""
-      var kind = Self.classifyJSError(name: name, message: detail)
-      if kind == .notAllowedByWebKit && Self.microphonePermissionDenied { kind = .userDeniedPermission }
-      fail(kind, detail.isEmpty ? name : detail)
-    case "stopped":
-      if stopping { finishSession() }
-    default: break
-    }
+/// Breaks the retain cycle between `WKUserContentController` and `KeyboardWebViewAudioCapture`.
+private final class WeakCaptureMessageHandler: NSObject, WKScriptMessageHandler {
+  weak var target: KeyboardWebViewAudioCapture?
+  init(_ target: KeyboardWebViewAudioCapture) { self.target = target }
+
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    MainActor.assumeIsolated { target?.handle(message.body) }
   }
-
-  private static var microphonePermissionDenied: Bool {
-    if #available(iOS 17.0, *) { return AVAudioApplication.shared.recordPermission == .denied }
-    return AVAudioSession.sharedInstance().recordPermission == .denied
-  }
-
-  @MainActor private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
-    weak var capture: KeyboardWebViewAudioCapture?
-    init(capture: KeyboardWebViewAudioCapture) { self.capture = capture }
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-      capture?.receive(message)
-    }
-  }
-
-  private static let captureHTML = #"""
-  <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
-  <script>
-    let session = null, stream = null, context = null, source = null, node = null, silent = null;
-    let workletURL = null, flushResolver = null, flushTimer = null;
-    let stopped = false, stopping = false, chunk = new Int16Array(1600), count = 0, squares = 0;
-    let sum = 0, weight = 0;
-    const post = (type, data = {}, targetSession = session) => {
-      if (!targetSession) return;
-      window.webkit.messageHandlers.openlessAudio.postMessage({type, id: targetSession, ...data});
-    };
-    function flush(targetSession = session) {
-      if (!count) return;
-      let bytes = '';
-      for (let i = 0; i < count; i++) bytes += String.fromCharCode(chunk[i] & 255, (chunk[i] >>> 8) & 255);
-      post('pcm', {pcm: btoa(bytes), rms: Math.min(1, Math.sqrt(squares / count))}, targetSession);
-      count = squares = 0;
-    }
-    function consume(samples, rate) {
-      const period = rate / 16000;
-      for (const sample of samples) {
-        let remaining = 1;
-        while (remaining > 1e-9) {
-          const portion = Math.min(remaining, period - weight);
-          sum += sample * portion;
-          weight += portion;
-          remaining -= portion;
-          if (weight >= period - 1e-9) {
-            const value = Math.max(-1, Math.min(1, sum / weight));
-            chunk[count++] = value < 0 ? value * 32768 : value * 32767;
-            squares += value * value;
-            sum = weight = 0;
-            if (count === chunk.length) flush();
-          }
-        }
-      }
-    }
-    function releaseResources() {
-      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-      flushResolver = null;
-      stream?.getTracks().forEach(track => track.stop());
-      if (node?.port) node.port.onmessage = null;
-      if (node && 'onaudioprocess' in node) node.onaudioprocess = null;
-      try { node?.disconnect(); } catch {}
-      try { source?.disconnect(); } catch {}
-      try { silent?.disconnect(); } catch {}
-      context?.close().catch(() => {});
-      if (workletURL) URL.revokeObjectURL(workletURL);
-      stream = null;
-      context = null;
-      source = null;
-      node = null;
-      silent = null;
-      workletURL = null;
-    }
-    function finalizeStop(targetSession = session) {
-      if (session !== targetSession || stopped) return;
-      stopped = true;
-      releaseResources();
-      flush(targetSession);
-      post('stopped', {}, targetSession);
-    }
-    window.__olStopCapture = () => {
-      const targetSession = session;
-      if (!targetSession || stopped || stopping) return;
-      stopping = true;
-      stream?.getTracks().forEach(track => track.stop());
-      if (node?.port) {
-        let done = false;
-        const finish = () => {
-          if (!done) {
-            done = true;
-            if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-            flushResolver = null;
-            finalizeStop(targetSession);
-          }
-        };
-        flushResolver = finish;
-        flushTimer = setTimeout(finish, 120);
-        try { node.port.postMessage('flush'); } catch { finish(); }
-      } else {
-        finalizeStop(targetSession);
-      }
-    };
-    window.__olStartCapture = id => {
-      releaseResources();
-      session = id;
-      stopped = false;
-      stopping = false;
-      count = 0;
-      squares = 0;
-      sum = 0;
-      weight = 0;
-      const activeSession = id;
-      void (async () => {
-        let localStream = null, localContext = null, localWorkletURL = null;
-        const cleanupLocal = () => {
-          localStream?.getTracks().forEach(track => track.stop());
-          localContext?.close().catch(() => {});
-          if (localWorkletURL) URL.revokeObjectURL(localWorkletURL);
-        };
-        try {
-          if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Microphone API unavailable', 'NotSupportedError');
-          localStream = await navigator.mediaDevices.getUserMedia({audio: {
-            echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1
-          }});
-          if (session !== activeSession || stopped || stopping) {
-            cleanupLocal();
-            if (session === activeSession) finalizeStop(activeSession);
-            return;
-          }
-          stream = localStream;
-          const Context = window.AudioContext || window.webkitAudioContext;
-          if (!Context) throw new DOMException('AudioContext unavailable', 'NotSupportedError');
-          try { localContext = new Context({sampleRate: 16000}); }
-          catch { localContext = new Context(); }
-          context = localContext;
-          source = localContext.createMediaStreamSource(localStream);
-          const rate = localContext.sampleRate;
-          if (localContext.audioWorklet) {
-            try {
-              const processor = `class OpenLessPCM extends AudioWorkletProcessor {
-                constructor() {
-                  super();
-                  this.batch = new Float32Array(1024);
-                  this.count = 0;
-                  this.port.onmessage = event => {
-                    if (event.data === 'flush') {
-                      if (this.count > 0) {
-                        this.port.postMessage(this.batch.slice(0, this.count));
-                        this.count = 0;
-                      }
-                      this.port.postMessage({flushed: true});
-                    }
-                  };
-                }
-                process(inputs) {
-                  if (!inputs[0]?.[0]) return true;
-                  for (const value of inputs[0][0]) {
-                    this.batch[this.count++] = value;
-                    if (this.count === this.batch.length) {
-                      this.port.postMessage(this.batch.slice());
-                      this.count = 0;
-                    }
-                  }
-                  return true;
-                }
-              }; registerProcessor('openless-pcm', OpenLessPCM);`;
-              localWorkletURL = URL.createObjectURL(new Blob([processor], {type: 'text/javascript'}));
-              workletURL = localWorkletURL;
-              await localContext.audioWorklet.addModule(localWorkletURL);
-              if (session !== activeSession || stopped || stopping) {
-                if (session === activeSession) finalizeStop(activeSession);
-                else cleanupLocal();
-                return;
-              }
-              node = new AudioWorkletNode(localContext, 'openless-pcm');
-              node.port.onmessage = event => {
-                if (session !== activeSession || stopped) return;
-                if (event.data && event.data.flushed) {
-                  if (flushResolver) flushResolver();
-                  return;
-                }
-                consume(event.data, rate);
-              };
-            } catch {
-              if (session !== activeSession || stopped || stopping) {
-                if (session === activeSession) finalizeStop(activeSession);
-                else cleanupLocal();
-                return;
-              }
-            }
-          }
-          if (!node) {
-            node = localContext.createScriptProcessor(1024, 1, 1);
-            node.onaudioprocess = event => {
-              if (session === activeSession && !stopped && !stopping) consume(event.inputBuffer.getChannelData(0), rate);
-            };
-          }
-          silent = localContext.createGain();
-          silent.gain.value = 0;
-          source.connect(node); node.connect(silent); silent.connect(localContext.destination);
-          await localContext.resume();
-          if (session !== activeSession || stopped || stopping) {
-            if (session === activeSession) finalizeStop(activeSession);
-            else cleanupLocal();
-          }
-        } catch (error) {
-          if (session === activeSession && !stopped && !stopping) {
-            releaseResources();
-            post('error', {name: error.name, message: error.message}, activeSession);
-          } else {
-            cleanupLocal();
-          }
-        }
-      })();
-    };
-  </script>
-  """#
 }

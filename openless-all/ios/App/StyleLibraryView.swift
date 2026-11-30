@@ -58,7 +58,6 @@ struct StyleLibraryView: View {
   @State private var selectedInstalledDetailID: String?
   @State private var selectedMarketItem: MarketStyle?
   @State private var marketRetrying = false
-  @State private var visitedSections: Set<StyleLibrarySection> = [.library]
   @State private var styleCardFrames: [String: CGRect] = [:]
   @State private var peelingStyleIDs: Set<String> = []
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
@@ -86,10 +85,6 @@ struct StyleLibraryView: View {
     _library = StateObject(wrappedValue: StyleLibrary(core: core))
   }
 
-  private var activeSearchText: Binding<String> {
-    section == .market ? $marketQuery : $installedQuery
-  }
-
   private var visibleTranslationTargets: [String] {
     (library.translation?.orderedTargets ?? []).filter { !dialogAPI.isOptimisticallyDeleted("tr-\($0)") }
   }
@@ -100,10 +95,6 @@ struct StyleLibraryView: View {
 
   private var hasDetailOpen: Bool {
     selectedInstalledDetailID != nil || selectedMarketItem != nil
-  }
-
-  private var activeSectionIndex: Int {
-    StyleLibrarySection.allCases.firstIndex(of: section) ?? 0
   }
 
   private var isLocalInitialLoading: Bool {
@@ -120,128 +111,104 @@ struct StyleLibraryView: View {
 
   var body: some View {
     Group {
-      if reduceMotion {
-        ZStack(alignment: .top) {
-          switch section {
-          case .library:
-            installedStyles
-          case .market:
-            marketplace
-          case .translation:
-            StyleTranslationSettingsView(
-              library: library,
-              editing: $translationEditing,
-              isActive: section == .translation,
-              hapticsEnabled: hapticsEnabled,
-              onConfigureModels: onConfigureModels
-            )
-          }
-        }
-        .animation(ProductMotion.reduced, value: section)
-      } else {
-        GeometryReader { geo in
-          let pageWidth = max(1, geo.size.width)
-          HStack(spacing: 0) {
-            installedStyles
-              .frame(width: pageWidth, height: geo.size.height)
-
-            Group {
-              if visitedSections.contains(.market) || section == .market {
-                marketplace
+      switch section {
+      case .library:
+        NavigationStack {
+          installedStyles
+            .background(AppDesign.canvas)
+            .navigationTitle("我的风格")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+              if #available(iOS 26.0, *) {
+                ToolbarItem(placement: .topBarTrailing) {
+                  stylesEditToggleButton
+                }
+                .sharedBackgroundVisibility(.hidden)
+                if !stylesEditing {
+                  ToolbarItem(placement: .topBarTrailing) {
+                    stylesImportButton
+                  }
+                }
               } else {
-                Color.clear
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                  stylesEditToggleButton
+                  if !stylesEditing {
+                    stylesImportButton
+                  }
+                }
               }
             }
-            .frame(width: pageWidth, height: geo.size.height)
-
-            Group {
-              if visitedSections.contains(.translation) || section == .translation {
-                StyleTranslationSettingsView(
-                  library: library,
-                  editing: $translationEditing,
-                  isActive: section == .translation,
-                  hapticsEnabled: hapticsEnabled,
-                  onConfigureModels: onConfigureModels
-                )
-              } else {
-                Color.clear
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+              FloatingBottomSearchBar(
+                text: $installedQuery,
+                isOpen: $searchOpen,
+                placeholder: "搜索风格",
+                searchIdentifier: "installedStyleQuery",
+                buttonIdentifier: "styleSearchToggle",
+                onKeyboardEditingChanged: { onSearchActiveChanged($0) },
+                hapticsEnabled: hapticsEnabled
+              )
+            }
+            .navigationDestinationCompat(item: $selectedInstalledDetailID) { id in
+              InstalledStyleDetailView(
+                library: library,
+                styleID: id,
+                hapticsEnabled: hapticsEnabled,
+                onRemoved: { selectedInstalledDetailID = nil }
+              )
+              .cardZoomNavigationTransition(sourceID: "style-\(id)", in: styleZoomNS)
+            }
+        }
+      case .market:
+        NavigationStack {
+          marketplace
+            .background(AppDesign.canvas)
+            .navigationTitle("风格市场")
+            .navigationBarTitleDisplayMode(.large)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+              FloatingBottomSearchBar(
+                text: $marketQuery,
+                isOpen: $searchOpen,
+                placeholder: "搜索风格",
+                searchIdentifier: "styleMarketQuery",
+                buttonIdentifier: "styleSearchToggle",
+                onKeyboardEditingChanged: { onSearchActiveChanged($0) },
+                hapticsEnabled: hapticsEnabled
+              )
+            }
+            .navigationDestinationCompat(item: $selectedMarketItem) { item in
+              MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled)
+                .cardZoomNavigationTransition(sourceID: "market-\(item.id)", in: styleZoomNS)
+            }
+        }
+      case .translation:
+        NavigationStack {
+          StyleTranslationSettingsView(
+            library: library,
+            editing: $translationEditing,
+            isActive: section == .translation,
+            hapticsEnabled: hapticsEnabled,
+            onConfigureModels: onConfigureModels
+          )
+          .navigationTitle("翻译目标")
+          .navigationBarTitleDisplayMode(.large)
+          .toolbar {
+            if #available(iOS 26.0, *) {
+              ToolbarItem(placement: .topBarTrailing) {
+                translationEditToggleButton
+              }
+              .sharedBackgroundVisibility(.hidden)
+            } else {
+              ToolbarItem(placement: .topBarTrailing) {
+                translationEditToggleButton
               }
             }
-            .frame(width: pageWidth, height: geo.size.height)
-          }
-          .frame(width: pageWidth * 3, height: geo.size.height, alignment: .leading)
-          .offset(x: -CGFloat(activeSectionIndex) * pageWidth)
-          .animation(ProductMotion.move, value: activeSectionIndex)
-        }
-        .clipped()
-      }
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .background(AppDesign.canvas.ignoresSafeArea())
-    .navigationTitle(LocalizedStringKey(section.navigationTitle))
-    .navigationBarTitleDisplayMode(.large)
-    .toolbar {
-      if section == .library {
-        if #available(iOS 26.0, *) {
-          ToolbarItem(placement: .topBarTrailing) {
-            stylesEditToggleButton
-          }
-          .sharedBackgroundVisibility(.hidden)
-          if !stylesEditing {
-            ToolbarItem(placement: .topBarTrailing) {
-              stylesImportButton
-            }
-          }
-        } else {
-          ToolbarItemGroup(placement: .topBarTrailing) {
-            stylesEditToggleButton
-            if !stylesEditing {
-              stylesImportButton
-            }
-          }
-        }
-      } else if section == .translation {
-        if #available(iOS 26.0, *) {
-          ToolbarItem(placement: .topBarTrailing) {
-            translationEditToggleButton
-          }
-          .sharedBackgroundVisibility(.hidden)
-        } else {
-          ToolbarItem(placement: .topBarTrailing) {
-            translationEditToggleButton
           }
         }
       }
-    }
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      if section != .translation {
-        FloatingBottomSearchBar(
-          text: activeSearchText,
-          isOpen: $searchOpen,
-          placeholder: "搜索风格",
-          searchIdentifier: section == .market ? "styleMarketQuery" : "installedStyleQuery",
-          buttonIdentifier: "styleSearchToggle",
-          onKeyboardEditingChanged: { onSearchActiveChanged($0) },
-          hapticsEnabled: hapticsEnabled
-        )
-      }
-    }
-    .navigationDestinationCompat(item: $selectedInstalledDetailID) { id in
-      InstalledStyleDetailView(
-        library: library,
-        styleID: id,
-        hapticsEnabled: hapticsEnabled,
-        onRemoved: { selectedInstalledDetailID = nil }
-      )
-      .cardZoomNavigationTransition(sourceID: "style-\(id)", in: styleZoomNS)
-    }
-    .navigationDestinationCompat(item: $selectedMarketItem) { item in
-      MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled)
-        .cardZoomNavigationTransition(sourceID: "market-\(item.id)", in: styleZoomNS)
     }
     .onChange(of: hasDetailOpen) { open in onDetailActiveChanged(open) }
     .onChange(of: section) { next in
-      visitedSections.insert(next)
       stylesEditing = false
       pendingInlineDeleteStyleID = nil
       translationEditing = false
@@ -267,7 +234,6 @@ struct StyleLibraryView: View {
       if empty && translationEditing { translationEditing = false }
     }
     .onAppear {
-      visitedSections.insert(section)
       if !hasDetailOpen { onDetailActiveChanged(false) }
       localLoadGate.update(loading: isLocalInitialLoading)
       marketLoadGate.update(loading: isMarketInitialLoading)

@@ -1,3 +1,4 @@
+// Legacy SFSpeechRecognizer fallback adapted from stephancill/ios-keyboard-dictation (MIT License).
 import AVFoundation
 import Foundation
 import OpenLessShared
@@ -192,6 +193,146 @@ nonisolated enum KeyboardPCMError: Error, LocalizedError, Equatable, Sendable {
     analysisTask = nil
     resultsTask = nil
     transcript = TranscriptAccumulator()
+  }
+}
+
+/// Fallback on-device SFSpeechRecognizer pipeline modeled on stephancill/ios-keyboard-dictation.
+/// Used when iOS 26 SpeechAnalyzer modules are not downloaded on the device.
+@MainActor final class KeyboardBufferSpeechRecognizer: KeyboardPCMRecognizer {
+  var onPartial: ((String) -> Void)?
+  var onFailure: ((String) -> Void)?
+
+  private var session: UUID?
+  private var recognizer: SFSpeechRecognizer?
+  private var request: SFSpeechAudioBufferRecognitionRequest?
+  private var task: SFSpeechRecognitionTask?
+  private let audioFormat = AVAudioFormat(
+    commonFormat: .pcmFormatInt16,
+    sampleRate: KeyboardWebViewAudioCapture.sampleRate,
+    channels: 1,
+    interleaved: true
+  )!
+  private var latestTranscript = ""
+  private var finished = false
+  private var finishingContinuation: CheckedContinuation<String, Error>?
+
+  static func isAvailable(localeIdentifier: String) -> Bool {
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return false }
+    guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) else { return false }
+    return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
+  }
+
+  func start(language: KeyboardLanguage) async throws {
+    guard session == nil else { throw ContractError.invalidTransition }
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+      let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language.locale)),
+      recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+      throw KeyboardPCMError.unavailable
+    }
+    let id = UUID()
+    session = id
+    self.recognizer = recognizer
+    latestTranscript = ""
+    finished = false
+
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.shouldReportPartialResults = true
+    request.addsPunctuation = true
+    request.requiresOnDeviceRecognition = true
+    self.request = request
+
+    task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+      let text = result?.bestTranscription.formattedString
+      let isFinal = result?.isFinal ?? false
+      let errorMessage = error?.localizedDescription
+      Task { @MainActor [weak self] in
+        self?.handleCallback(id: id, text: text, isFinal: isFinal, errorMessage: errorMessage)
+      }
+    }
+  }
+
+  private func handleCallback(id: UUID, text: String?, isFinal: Bool, errorMessage: String?) {
+    guard session == id else { return }
+    if let text {
+      latestTranscript = text
+      onPartial?(text)
+      if isFinal {
+        finished = true
+        if let continuation = finishingContinuation {
+          finishingContinuation = nil
+          clear()
+          continuation.resume(returning: text)
+        }
+      }
+    } else if let errorMessage {
+      finished = true
+      if let continuation = finishingContinuation {
+        finishingContinuation = nil
+        let fallback = latestTranscript
+        clear()
+        if !fallback.isEmpty {
+          continuation.resume(returning: fallback)
+        } else {
+          continuation.resume(throwing: NSError(domain: "KeyboardBufferSpeechRecognizer", code: -1, userInfo: [NSLocalizedDescriptionKey: errorMessage]))
+        }
+      } else {
+        onFailure?(errorMessage)
+      }
+    }
+  }
+
+  func consume(_ pcm: Data) throws {
+    guard let request else { throw CancellationError() }
+    guard !pcm.isEmpty, pcm.count.isMultiple(of: 2), pcm.count <= ExternalAudioBridge.maxChunkBytes else {
+      throw KeyboardPCMError.invalidAudio
+    }
+    let frames = AVAudioFrameCount(pcm.count / 2)
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: frames),
+      let pointer = buffer.int16ChannelData?[0] else {
+      throw KeyboardPCMError.invalidAudio
+    }
+    buffer.frameLength = frames
+    pcm.copyBytes(to: UnsafeMutableRawBufferPointer(start: pointer, count: pcm.count))
+    request.append(buffer)
+  }
+
+  func finish() async throws -> String {
+    guard let id = session, let request else { throw CancellationError() }
+    request.endAudio()
+    if finished {
+      let text = latestTranscript
+      clear()
+      return text
+    }
+    return try await withCheckedThrowingContinuation { continuation in
+      finishingContinuation = continuation
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .seconds(4))
+        guard let self, self.session == id, let pending = self.finishingContinuation else { return }
+        self.finishingContinuation = nil
+        let text = self.latestTranscript
+        self.clear()
+        pending.resume(returning: text)
+      }
+    }
+  }
+
+  func cancel() async {
+    let pending = finishingContinuation
+    finishingContinuation = nil
+    request?.endAudio()
+    task?.cancel()
+    clear()
+    pending?.resume(throwing: CancellationError())
+  }
+
+  private func clear() {
+    session = nil
+    task = nil
+    request = nil
+    recognizer = nil
+    latestTranscript = ""
+    finished = false
   }
 }
 

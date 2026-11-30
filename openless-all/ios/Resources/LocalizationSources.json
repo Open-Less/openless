@@ -805,6 +805,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "交换语音与菜单位置": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusChrome.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
+    },
     "什么时候需要完全访问？": {
       "callsites": [
         "App/SettingsView.swift:160"
@@ -1358,6 +1364,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "关闭翻译": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusChrome.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
+    },
     "关闭自定义模型后，将使用本机语音识别。": {
       "callsites": [
         "App/DeveloperSettingsView.swift:32"
@@ -1480,6 +1492,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "分词": {
+      "callsites": [
+        "Keyboard/TypingKeyboard.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "切换": {
       "callsites": [
         "App/SettingsView.swift:100",
@@ -1518,12 +1536,24 @@
       ],
       "translationSource": "Native iOS v15 polish localization"
     },
+    "切换语言": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusModels.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
+    },
     "切换输入法": {
       "callsites": [
         "App/SettingsView.swift:157",
         "Keyboard/KeyboardViewController.swift:340"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "切换键盘": {
+      "callsites": [
+        "Keyboard/DictusEngine/GiellaKeyboardView.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
     },
     "创建加密备份": {
       "callsites": [
@@ -1873,6 +1903,18 @@
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.rawLabel",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
+    },
+    "原文与润色": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusChrome.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
+    },
+    "原文与翻译": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusChrome.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
     },
     "原记录未丢失，请重试读取。": {
       "callsites": [
@@ -4089,6 +4131,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "打开 OpenLess": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusChrome.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
+    },
     "打开 OpenLess 开始录音": {
       "callsites": [
         "Keyboard/KeyboardViewController.swift:1490"
@@ -5307,6 +5355,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
+    "松开完成，上滑取消": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusChrome.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
+    },
     "松手发送": {
       "callsites": [
         "PlatformShared/SpaceVoiceOverlay.swift:126"
@@ -5746,6 +5800,18 @@
       ],
       "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
+    "正在润色…": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS UX polish localization"
+    },
+    "正在生成内容…": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS UX polish localization"
+    },
     "正在生成润色结果…": {
       "callsites": [
         "App/HistoryView.swift"
@@ -5781,11 +5847,23 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
     },
+    "正在翻译…": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS UX polish localization"
+    },
     "正在聆听": {
       "callsites": [
         "App/HomeView.swift:15"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "正在聆听…": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusChrome.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
     },
     "正在获取恢复预览…": {
       "callsites": [
@@ -5804,6 +5882,12 @@
         "App/AccountSettingsView.swift:794"
       ],
       "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在识别语音…": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS UX polish localization"
     },
     "正在请求市场详情…": {
       "callsites": [
@@ -5927,6 +6011,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "正在连接语音…": {
+      "callsites": [
+        "Keyboard/DictusEngine/DictusChrome.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
+    },
     "正在退出并保存凭据变更…": {
       "callsites": [
         "App/AccountSettingsView.swift:149"
@@ -5941,30 +6031,6 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
-    },
-    "正在润色…": {
-      "callsites": [
-        "Keyboard/KeyboardViewController.swift"
-      ],
-      "translationSource": "Native iOS UX polish localization"
-    },
-    "正在生成内容…": {
-      "callsites": [
-        "Keyboard/KeyboardViewController.swift"
-      ],
-      "translationSource": "Native iOS UX polish localization"
-    },
-    "正在翻译…": {
-      "callsites": [
-        "Keyboard/KeyboardViewController.swift"
-      ],
-      "translationSource": "Native iOS UX polish localization"
-    },
-    "正在识别语音…": {
-      "callsites": [
-        "Keyboard/KeyboardViewController.swift"
-      ],
-      "translationSource": "Native iOS UX polish localization"
     },
     "正在重新润色…": {
       "callsites": [
@@ -6518,6 +6584,12 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "特别鸣谢": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "状态": {
       "callsites": [
         "App/VocabularyView.swift:287"
@@ -6536,6 +6608,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "画中画保活与共存适配参考": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS translation"
     },
     "画中画已结束；返回主应用可恢复免跳转": {
       "callsites": [
@@ -7715,6 +7793,18 @@
     "语音或服务操作进行中，暂时不能管理风格。": {
       "callsites": [
         "App/StyleLibraryView.swift:23"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "语音按钮位置": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "语音按钮位置 顶栏 右下角 voice button": {
+      "callsites": [
+        "App/SettingsView.swift"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -8960,6 +9050,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "键盘 UI 布局、按键视觉与交互参考": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "键盘 添加 默认面板 默认打字布局 中英混合 自动识别 免跳转 后台保活 长按空格 轻触反馈 按键声音 key sound keyboard typing layout mixed language automatic recognition no jump background keep alive haptics": {
       "callsites": [
         "App/SettingsView.swift:19"
@@ -9006,6 +9102,18 @@
     "键盘体验": {
       "callsites": [
         "App/SettingsView.swift:28"
+      ],
+      "translationSource": "Native iOS translation"
+    },
+    "键盘内嵌麦克风采集与识别参考": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS Dictus keyboard & voice rewrite localization"
+    },
+    "键盘右下角": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift"
       ],
       "translationSource": "Native iOS translation"
     },
@@ -9236,6 +9344,12 @@
       ],
       "translationSource": "Native iOS audio settings (2026-10-24)"
     },
+    "顶栏": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "频谱减法": {
       "callsites": [
         "App/SettingsView.swift:243"
@@ -9453,54 +9567,6 @@
         "App/StyleLibraryView.swift:247"
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.rawEmpty"
-    },
-    "语音按钮位置": {
-      "callsites": [
-        "App/KeyboardLayoutFeedbackView.swift"
-      ],
-      "translationSource": "Native iOS translation"
-    },
-    "顶栏": {
-      "callsites": [
-        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift"
-      ],
-      "translationSource": "Native iOS translation"
-    },
-    "键盘右下角": {
-      "callsites": [
-        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift"
-      ],
-      "translationSource": "Native iOS translation"
-    },
-    "语音按钮位置 顶栏 右下角 voice button": {
-      "callsites": [
-        "App/SettingsView.swift"
-      ],
-      "translationSource": "Native iOS translation"
-    },
-    "特别鸣谢": {
-      "callsites": [
-        "App/SettingsView.swift"
-      ],
-      "translationSource": "Native iOS translation"
-    },
-    "键盘 UI 布局、按键视觉与交互参考": {
-      "callsites": [
-        "App/SettingsView.swift"
-      ],
-      "translationSource": "Native iOS translation"
-    },
-    "画中画保活与共存适配参考": {
-      "callsites": [
-        "App/SettingsView.swift"
-      ],
-      "translationSource": "Native iOS translation"
-    },
-    "分词": {
-      "callsites": [
-        "Keyboard/TypingKeyboard.swift"
-      ],
-      "translationSource": "Native iOS translation"
     }
   },
   "infoPlistEntries": {

@@ -1,3 +1,4 @@
+// Adapted from Yoroin/GlobalRefresh-PiP (ViewController.swift VideoCall PiP lifecycle).
 import AVKit
 import Combine
 import SwiftUI
@@ -23,12 +24,14 @@ struct PiPInlineSource: UIViewRepresentable {
   func updateUIView(_ uiView: PiPSourceView, context: Context) {}
 }
 
-/// Maintains a transparent 0.1pt VideoCall Picture-in-Picture controller for
-/// Option A background keep-alive. Audio ownership stays with NoJumpAudioSession,
-/// and private AVKit enhancements are strictly optional and non-blocking.
+/// Transparent 300x0.1 VideoCall Picture-in-Picture keep-alive rewritten from
+/// Yoroin/GlobalRefresh-PiP: native construction, bounded readiness polling for
+/// `sourceView.window != nil && isPictureInPicturePossible`, and post-start
+/// coexistence/controls-hiding installed only after `didStart`.
 @MainActor final class ExperimentalPiPKeepAlive: NSObject, ObservableObject {
   @Published private(set) var shouldMountSource: Bool = false
   let sourceView = PiPSourceView()
+
   private var controller: AVPictureInPictureController?
   private var videoCallController: AVPictureInPictureVideoCallViewController?
   private var pulseView: UIView?
@@ -37,6 +40,7 @@ struct PiPInlineSource: UIViewRepresentable {
   private let usePrivateHooks: Bool
   private var observations: [NSKeyValueObservation] = []
   private var notifications: [NSObjectProtocol] = []
+  private var startRetryTask: Task<Void, Never>?
   private var startTimeout: Task<Void, Never>?
   private var lastError: String?
   private var enabled = false
@@ -49,9 +53,9 @@ struct PiPInlineSource: UIViewRepresentable {
   private var audioPrepared = false
   private var inForeground = UIApplication.shared.applicationState == .active
   private var didEnterBackgroundWhileArmed = false
-  private var foregroundStopRecoveryUsed = false
   private var contentTimer: Timer?
   private var generation = UUID()
+
   var onChange: (() -> Void)?
   var onPrepareStart: (() throws -> Void)?
   var onSettled: (() -> Void)?
@@ -65,7 +69,7 @@ struct PiPInlineSource: UIViewRepresentable {
   private(set) var hiddenControlsApplied = false
   private(set) var coexistenceApplied = false
   private(set) var needsReestablish = false
-  var isRecovering: Bool { enabled && (startTimeout != nil || inlineStartPending) }
+  var isRecovering: Bool { enabled && (startTimeout != nil || inlineStartPending || startRetryTask != nil) }
   var isReady: Bool {
     enabled && isSupported && isActive && controller?.isPictureInPictureSuspended == false
       && !protectedDataUnavailable && UIApplication.shared.isProtectedDataAvailable
@@ -100,9 +104,10 @@ struct PiPInlineSource: UIViewRepresentable {
       guard let self, self.enabled else { return }
       let created = self.controller == nil
       self.makeControllerIfNeeded()
-      let wasStarting = self.starting
-      self.attemptManualStart()
-      if created || self.starting != wasStarting { self.onChange?() }
+      if self.manualStartRequested && !self.starting && !self.isActive {
+        self.requestPiPStartWhenReady(attempt: 0)
+      }
+      if created { self.onChange?() }
     }
     for name in [UIApplication.protectedDataWillBecomeUnavailableNotification,
                  UIApplication.protectedDataDidBecomeAvailableNotification] {
@@ -132,7 +137,7 @@ struct PiPInlineSource: UIViewRepresentable {
 
   func startIfPossible() { prepareStart(manually: true) }
 
-  /// Silent handoff leaves the actual start to AVKit when the app leaves inline.
+  /// Silent handoff leaves the transition to AVKit when returning to the source app.
   func prepareAutomaticStart() { prepareStart(manually: false) }
 
   private func prepareStart(manually: Bool) {
@@ -154,15 +159,14 @@ struct PiPInlineSource: UIViewRepresentable {
       onChange?()
       return
     }
-    // Bound startup wait: tighter 5s timeout once backgrounded/manual,
-    // 12s ceiling while awaiting foreground return.
-    scheduleStartTimeout(seconds: (manually || !inForeground) ? 5 : 12)
-    attemptManualStart()
+    scheduleStartTimeout(seconds: (manually || !inForeground) ? 6 : 12)
+    if manually {
+      requestPiPStartWhenReady(attempt: 0)
+    }
     onChange?()
   }
 
-  /// Releases any pending inline PiP audio preparation lease when foreground
-  /// return does not happen (e.g. OLHostApplicationReturn failed/cancelled).
+  /// Releases pending inline PiP audio lease if foreground return does not happen.
   func cancelPendingPreparation(reason: String) {
     guard inlineStartPending && !isActive else { return }
     lastError = reason
@@ -174,7 +178,38 @@ struct PiPInlineSource: UIViewRepresentable {
     onChange?()
   }
 
-  private func scheduleStartTimeout(seconds: Int = 5) {
+  /// Bounded readiness polling matching GlobalRefresh-PiP's `requestPiPStartWhenReady`:
+  /// waits for `sourceView.window != nil && !sourceView.bounds.isEmpty && isPictureInPicturePossible`.
+  private func requestPiPStartWhenReady(attempt: Int) {
+    startRetryTask?.cancel()
+    startRetryTask = nil
+    guard enabled, manualStartRequested, !starting, !isActive, !protectedDataUnavailable else { return }
+    let token = generation
+    let delayMs: Int = attempt == 0 ? 0 : (attempt < 4 ? 50 : 150)
+    startRetryTask = Task { [weak self] in
+      if delayMs > 0 {
+        do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
+      }
+      guard let self, self.generation == token else { return }
+      self.startRetryTask = nil
+      guard self.enabled, self.manualStartRequested, !self.starting, !self.isActive,
+        !self.protectedDataUnavailable, let controller = self.controller else { return }
+
+      let sourceReady = self.sourceView.window != nil && !self.sourceView.bounds.isEmpty
+      if sourceReady && controller.isPictureInPicturePossible {
+        self.manualStartRequested = false
+        self.starting = true
+        controller.startPictureInPicture()
+        self.onChange?()
+        return
+      }
+      if attempt < 12 {
+        self.requestPiPStartWhenReady(attempt: attempt + 1)
+      }
+    }
+  }
+
+  private func scheduleStartTimeout(seconds: Int = 6) {
     startTimeout?.cancel()
     startTimeout = nil
     let token = generation
@@ -206,12 +241,13 @@ struct PiPInlineSource: UIViewRepresentable {
     }
     if foreground {
       protectedDataUnavailable = !UIApplication.shared.isProtectedDataAvailable
-      if entered { foregroundStopRecoveryUsed = false }
       didEnterBackgroundWhileArmed = false
-      // Keep 0 Hz timer in foreground while preserving armed inline mount.
       updateContentRefresh()
-      if isActive { scheduleCoexistenceTransition() }
-      else if entered && !inlineStartPending { startIfPossible() }
+      if isActive {
+        installPostStartEnhancements()
+      } else if entered && !inlineStartPending {
+        startIfPossible()
+      }
     } else {
       if inlineStartPending && !isActive {
         scheduleStartTimeout(seconds: 5)
@@ -260,6 +296,8 @@ struct PiPInlineSource: UIViewRepresentable {
     videoCall.preferredContentSize = CGSize(width: 300, height: 0.1)
     videoCall.view.backgroundColor = .clear
     videoCall.view.isOpaque = false
+    videoCall.view.layer.backgroundColor = UIColor.clear.cgColor
+    videoCall.view.layer.isOpaque = false
     videoCall.view.clipsToBounds = true
     let pulse = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     pulse.backgroundColor = UIColor(white: 1, alpha: 0.001)
@@ -272,10 +310,17 @@ struct PiPInlineSource: UIViewRepresentable {
       activeVideoCallSourceView: sourceView,
       contentViewController: videoCall
     )
-    let enhanced = usePrivateHooks ? PiPHiddenControls.makeController(source: source) : nil
-    let candidate = enhanced ?? AVPictureInPictureController(contentSource: source)
-    hiddenControlsApplied = enhanced != nil
-    coexistenceApplied = usePrivateHooks && coexistence.prepare(controller: candidate)
+    let candidate: AVPictureInPictureController
+    if usePrivateHooks {
+      let built = PiPHiddenControls.makeNativeController(source: source)
+      candidate = built.controller
+      hiddenControlsApplied = built.hiddenControlsApplied
+      _ = PiPCoexistenceAdapter.setControlsStyleIfSupported(2, on: candidate)
+    } else {
+      candidate = AVPictureInPictureController(contentSource: source)
+      hiddenControlsApplied = false
+    }
+    coexistenceApplied = false
     candidate.delegate = self
     candidate.requiresLinearPlayback = true
     candidate.canStartPictureInPictureAutomaticallyFromInline = true
@@ -287,7 +332,9 @@ struct PiPInlineSource: UIViewRepresentable {
         let identity = ObjectIdentifier(candidate)
         Task { @MainActor [weak self] in
           guard let self, self.matchesController(identity) else { return }
-          self.attemptManualStart()
+          if self.manualStartRequested && !self.starting && !self.isActive {
+            self.requestPiPStartWhenReady(attempt: 0)
+          }
           self.onChange?()
         }
       },
@@ -307,29 +354,36 @@ struct PiPInlineSource: UIViewRepresentable {
     controller.map { ObjectIdentifier($0) == identity } == true
   }
 
-  private func attemptManualStart() {
-    guard enabled, manualStartRequested, !starting, !isActive, !protectedDataUnavailable,
-      sourceView.window != nil, !sourceView.bounds.isEmpty, isPossible, let controller else { return }
-    manualStartRequested = false
-    starting = true
-    controller.startPictureInPicture()
-  }
-
   private func playbackChanged(_ identity: ObjectIdentifier) {
     guard matchesController(identity) else { return }
-    if isReady { scheduleCoexistenceTransition() }
+    if isReady { installPostStartEnhancements() }
     updateContentRefresh()
     updateMountState()
     onChange?()
   }
 
-  private func scheduleCoexistenceTransition() {
-    guard coexistenceApplied else { return }
+  private func installPostStartEnhancements() {
+    guard usePrivateHooks, let controller, controller.isPictureInPictureActive else { return }
     let token = generation
-    coexistence.scheduleTransition { [weak self] in
-      guard Thread.isMainThread else { return false }
-      return MainActor.assumeIsolated { self?.generation == token && self?.isReady == true }
-    }
+    let controllerID = ObjectIdentifier(controller)
+    let hidden = coexistence.maintainControlsHidden(controller: controller, resubmitAfterTransition: false)
+    if hidden { hiddenControlsApplied = true }
+    coexistenceApplied = true
+    coexistence.schedulePostStartCoexistence(
+      controller: controller,
+      isStillActive: { [weak self] in
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { self?.generation == token && self?.isReady == true }
+      },
+      onApplied: { [weak self] in
+        Task { @MainActor [weak self] in
+          guard let self, self.generation == token, let current = self.controller,
+            ObjectIdentifier(current) == controllerID else { return }
+          _ = self.coexistence.maintainControlsHidden(controller: current, resubmitAfterTransition: true)
+          self.onChange?()
+        }
+      }
+    )
   }
 
   private func protectedDataChanged(locked: Bool) {
@@ -344,7 +398,7 @@ struct PiPInlineSource: UIViewRepresentable {
     } else {
       let recover = lockRecovery.consumeOnUnlock(generation: generation, active: isActive)
       if enabled {
-        if isActive { scheduleCoexistenceTransition() }
+        if isActive { installPostStartEnhancements() }
         else if recover || inForeground { startIfPossible() }
       }
     }
@@ -353,8 +407,6 @@ struct PiPInlineSource: UIViewRepresentable {
   }
 
   private func updateMountState() {
-    // Keep the transparent inline source mounted whenever armed so
-    // isPictureInPicturePossible is already true before any silent handoff returns.
     let next = enabled
     if shouldMountSource != next {
       shouldMountSource = next
@@ -362,8 +414,6 @@ struct PiPInlineSource: UIViewRepresentable {
   }
 
   private func updateContentRefresh() {
-    // Keep 0 Hz in foreground; run lightweight 1 Hz transparent layer refresh
-    // only while PiP is actively sustaining background execution.
     let shouldRefresh = isReady && !inForeground
       && (didEnterBackgroundWhileArmed || UIApplication.shared.applicationState == .background)
     guard shouldRefresh else {
@@ -400,6 +450,7 @@ struct PiPInlineSource: UIViewRepresentable {
   }
 
   private func clearStartup() {
+    startRetryTask?.cancel(); startRetryTask = nil
     startTimeout?.cancel(); startTimeout = nil
     starting = false
     manualStartRequested = false
@@ -429,7 +480,7 @@ struct PiPInlineSource: UIViewRepresentable {
     clearStartup()
     needsReestablish = false
     lastError = nil
-    scheduleCoexistenceTransition()
+    installPostStartEnhancements()
     updateContentRefresh()
     updateMountState()
     settleAudio()
@@ -451,15 +502,6 @@ struct PiPInlineSource: UIViewRepresentable {
     NSLog("OPENLESS_PIP_STOPPED %@", diagnosticReport)
     onChange?()
     onStopped?()
-    if error == nil, needsReestablish, inForeground, !foregroundStopRecoveryUsed {
-      foregroundStopRecoveryUsed = true
-      startIfPossible()
-    }
-  }
-
-  isolated deinit {
-    contentTimer?.invalidate()
-    notifications.forEach(NotificationCenter.default.removeObserver)
   }
 }
 
@@ -467,24 +509,23 @@ extension ExperimentalPiPKeepAlive: AVPictureInPictureControllerDelegate {
   nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
     let identity = ObjectIdentifier(controller)
     Task { @MainActor [weak self] in
-      guard let self, self.matchesController(identity), self.enabled else { return }
+      guard let self, self.matchesController(identity) else { return }
       self.started()
+    }
+  }
+
+  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+    let identity = ObjectIdentifier(controller)
+    let message = error.localizedDescription
+    Task { @MainActor [weak self] in
+      self?.stopped(identity, error: message)
     }
   }
 
   nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
     let identity = ObjectIdentifier(controller)
-    Task { @MainActor [weak self] in self?.stopped(identity) }
-  }
-
-  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
-    failedToStartPictureInPictureWithError error: Error) {
-    let identity = ObjectIdentifier(controller), detail = error.localizedDescription
-    Task { @MainActor [weak self] in self?.stopped(identity, error: detail) }
-  }
-
-  nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
-    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-    completionHandler(false)
+    Task { @MainActor [weak self] in
+      self?.stopped(identity)
+    }
   }
 }

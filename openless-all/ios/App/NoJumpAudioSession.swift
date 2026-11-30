@@ -439,10 +439,12 @@ struct SystemKeyboardAudioSessionDriver: KeyboardAudioSessionDriver {
   }
   func preparePiP() throws {
     try session.setCategory(.playAndRecord, mode: .default, options: playAndRecordOptions)
+    try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
     try session.setActive(true)
   }
   func configureCapture() throws {
     try session.setCategory(.playAndRecord, mode: .measurement, options: playAndRecordOptions)
+    try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
     try session.setActive(true)
   }
   func configurePlayback() throws {

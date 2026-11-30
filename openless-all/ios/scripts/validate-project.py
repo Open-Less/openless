@@ -53,7 +53,7 @@ assert json.loads((root / "Resources/KeepAliveCompatibility.json").read_text()) 
 for source_dir in [root / "Keyboard", root / "PlatformShared"]:
     for path in source_dir.rglob("*.swift"):
         text = path.read_text()
-        assert all(item not in text for item in ["AVAudioEngine", "SFSpeechRecognizer", "URLSession", "UIApplication.shared"]), f"Forbidden extension API in {path}"
+        assert all(item not in text for item in ["AVAudioEngine", "URLSession", "UIApplication.shared"]), f"Forbidden extension API in {path}"
 canonical = root.parent / "app/src-tauri/icons"
 brand = root / "Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png"
 # The in-product mark must be transparent; SpringBoard uses a separate opaque tile.

@@ -19,10 +19,7 @@ final class AppController: ObservableObject {
       SharedContainer.post(SharedContainer.stateNotification)
       if oldValue.backgroundKeepAlive != preferences.backgroundKeepAlive {
         if preferences.backgroundKeepAlive {
-          if keyboardAudio.hasActivationIntent {
-            keepAlive.arm()
-            keepAlive.startIfPossible()
-          }
+          ensureBackgroundKeepAliveArmed()
         } else {
           keepAlive.stop()
           keyboardAudio.deactivate()
@@ -345,6 +342,7 @@ final class AppController: ObservableObject {
       drainCommands()
       presentPendingHostActivation()
       scheduleAutomaticHostActivation()
+      ensureBackgroundKeepAliveArmed()
       publish(force: true)
     } catch {
       errorMessage = error.localizedDescription
@@ -437,6 +435,39 @@ final class AppController: ObservableObject {
     }
   }
 
+  /// Arms local SenseVoice preparation and GlobalRefresh-PiP background keep-alive
+  /// automatically in the foreground when the user has enabled background keep-alive
+  /// and already granted microphone permission, without prompting unsolicited alerts.
+  func ensureBackgroundKeepAliveArmed() {
+    guard preferences.backgroundKeepAlive, coreReady, inForeground, !restarting, active == nil,
+      activeHostActivation == nil else { return }
+    let localSenseVoice = !developerMode || currentProviderType == "ios-sensevoice"
+    if !speechPrepared && !preparing && localSenseVoice {
+      Task { [weak self] in
+        guard let self else { return }
+        await self.prepareSpeech(allowDownload: false, activateKeyboardSession: MicrophoneAccess.isGranted)
+      }
+      return
+    }
+    guard MicrophoneAccess.isGranted else { return }
+    if !keyboardAudio.hasActivationIntent {
+      Task { [weak self] in
+        guard let self, self.preferences.backgroundKeepAlive, self.inForeground, self.active == nil else { return }
+        do {
+          try await self.keyboardAudio.activate()
+          self.keepAlive.arm()
+          self.keepAlive.startIfPossible()
+          self.publish(force: true)
+        } catch {
+          self.publish(force: true)
+        }
+      }
+    } else if !keepAlive.isActive {
+      keepAlive.arm()
+      keepAlive.startIfPossible()
+    }
+  }
+
   func toggleKeyboardVoice() async {
     guard active == nil, !preparing, !restarting, inForeground else { return }
     cancelDeferredKeyboardStart()
@@ -517,6 +548,9 @@ final class AppController: ObservableObject {
     if foreground {
       presentPendingHostActivation()
       scheduleAutomaticHostActivation()
+      if active == nil && activeHostActivation == nil {
+        ensureBackgroundKeepAliveArmed()
+      }
       if let request = silentHostActivation, request.phase == .failed { scheduleReturnToSource(request.id) }
       // The first PCM callback can arrive during scene activation. Recheck on
       // activation as well, so return does not depend on another level event.
@@ -1356,10 +1390,13 @@ final class AppController: ObservableObject {
       let id = UUID(uuidString: value), let mailbox,
       let request = try? mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
       request.id == id, request.isValid(), request.phase == .requested,
-      active == nil, automaticActivationTask == nil,
       automaticActivationID != id, automaticReturnID != id else { return }
+    if active != nil || automaticActivationTask != nil {
+      // A fresh explicit keyboard request supersedes any lingering previous session.
+      closeHostActivation()
+    }
     if request.isSilentHandoff {
-      guard request.permitsAutomaticStart(from: url), request.originalTarget != nil else { return }
+      guard request.permitsAutomaticStart(from: url) else { return }
       silentHostActivation = request
       hostActivation = nil
     } else {

@@ -1476,3 +1476,16 @@
 "键盘 UI 布局、按键视觉与交互参考" = "Keyboard UI layout, key visuals, and interaction reference";
 "画中画保活与共存适配参考" = "PiP keep-alive and coexistence adaptation reference";
 "分词" = "Split";
+
+// Dictus keyboard chrome & voice capture acknowledgements
+"正在连接语音…" = "Connecting voice…";
+"松开完成，上滑取消" = "Release to finish, swipe up to cancel";
+"正在聆听…" = "Listening…";
+"原文与润色" = "Original & Polish";
+"关闭翻译" = "Turn Off Translation";
+"交换语音与菜单位置" = "Swap Voice & Menu";
+"打开 OpenLess" = "Open OpenLess";
+"原文与翻译" = "Original & Translate";
+"切换语言" = "Switch Language";
+"切换键盘" = "Switch Keyboard";
+"键盘内嵌麦克风采集与识别参考" = "In-keyboard microphone capture and speech reference";

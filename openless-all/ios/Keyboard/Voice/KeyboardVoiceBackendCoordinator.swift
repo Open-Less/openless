@@ -48,7 +48,15 @@ import UIKit
 
   var isWebKitCircuitBroken: Bool { circuitBreaker().isTripped }
 
+  /// Pre-attaches the hidden WKWebView in `viewDidLoad()` so capture is warm before the user taps mic.
+  func attachWebView(to hostView: UIView) {
+    capture.attach(to: hostView)
+  }
+
   func localSpeechState(for language: KeyboardLanguage, now: Date = Date()) -> LocalSpeechProbeState {
+    if KeyboardBufferSpeechRecognizer.isAvailable(localeIdentifier: language.locale) {
+      return .available
+    }
     guard #available(iOS 26.0, *) else { return .unavailable }
     if probes[language] != nil { return .probing }
     if let cached = availability[language], now.timeIntervalSince(cached.checkedAt) < 30 {
@@ -135,8 +143,13 @@ import UIKit
     onFailure: @escaping (VoiceCaptureFailureKind, String) -> Void = { _, _ in }) async throws {
     try Task.checkCancellation()
     let recognizer: (any KeyboardPCMRecognizer)?
-    if #available(iOS 26.0, *) { recognizer = KeyboardModernSpeechRecognizer() }
-    else { recognizer = nil }
+    if #available(iOS 26.0, *), await KeyboardModernSpeechRecognizer.checkAvailability(localeIdentifier: language.locale) {
+      recognizer = KeyboardModernSpeechRecognizer()
+    } else if KeyboardBufferSpeechRecognizer.isAvailable(localeIdentifier: language.locale) {
+      recognizer = KeyboardBufferSpeechRecognizer()
+    } else {
+      recognizer = nil
+    }
     recognizer?.onPartial = onPartial
     start(in: hostView, language: language, session: Session(recognizer: recognizer, preferences: preferences,
       onReady: onReady, onAudioChunk: onAudioChunk, onFailure: onFailure))

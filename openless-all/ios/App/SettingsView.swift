@@ -1049,7 +1049,7 @@ private struct PrivacyView: View {
 
 private struct LicenseView: View {
   let names = [
-    "Dictus-iOS", "sherpa-onnx", "onnxruntime", "librime", "rime-ice",
+    "Dictus-iOS", "ios-keyboard-dictation", "sherpa-onnx", "onnxruntime", "librime", "rime-ice",
     "SymSpell", "prediction-data", "pinyin-simp", "boost", "marisa-trie",
     "yaml-cpp", "leveldb", "opencc", "rapidjson", "darts", "OpenLess",
   ]
@@ -1064,6 +1064,13 @@ private struct LicenseView: View {
               displayTitle: "Dictus iOS",
               meta: "getdictus/dictus-ios · MIT",
               detail: "键盘 UI 布局、按键视觉与交互参考"
+            )
+            Divider().padding(.leading, 16)
+            acknowledgementRow(
+              name: "ios-keyboard-dictation",
+              displayTitle: "ios-keyboard-dictation",
+              meta: "stephancill/ios-keyboard-dictation · MIT",
+              detail: "键盘内嵌麦克风采集与识别参考"
             )
             Divider().padding(.leading, 16)
             acknowledgementRow(
