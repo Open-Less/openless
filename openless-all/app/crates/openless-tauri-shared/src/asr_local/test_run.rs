@@ -61,8 +61,10 @@ pub fn decode_wav_16k_mono(bytes: &[u8]) -> Result<Vec<f32>> {
     let data_end = (data_offset + data_size).min(bytes.len());
     let samples_i16 = &bytes[data_offset..data_end];
     let samples: Vec<f32> = samples_i16
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
         .collect();
     Ok(samples)
 }

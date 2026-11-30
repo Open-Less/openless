@@ -25,7 +25,7 @@ fn can_commit_capsule_payload(
     captured_revision: u64,
 ) -> bool {
     captured_revision == current_revision
-        && pending_revision.map_or(true, |pending| pending == current_revision)
+        && pending_revision.is_none_or(|pending| pending == current_revision)
 }
 
 fn payload_matches_backend_event(payload: &CapsulePayload, event: &BackendEventKind) -> bool {

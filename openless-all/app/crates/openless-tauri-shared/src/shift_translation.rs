@@ -68,9 +68,7 @@ impl ShiftTranslationGesture {
             self.invalidate();
             return None;
         }
-        let Some((pressed_key, at)) = self.press else {
-            return None;
-        };
+        let (pressed_key, at) = self.press?;
         if pressed_key != key {
             return None;
         }

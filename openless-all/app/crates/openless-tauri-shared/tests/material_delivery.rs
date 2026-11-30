@@ -97,6 +97,7 @@ fn unknown_dispatch_new_user_copy_or_target_change_never_replays_or_writes_remai
     assert_eq!(moved.sent, ["speech before"]);
 }
 #[test]
+#[allow(non_snake_case)]
 fn write_receipt_never_adopts_external_B_and_definite_image_not_sent_keeps_path() {
     let mut replaced = Board { foreign_after_write: true, ..Default::default() };
     let gate = Gate(replaced.target.clone());
