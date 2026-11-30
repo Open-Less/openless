@@ -2,6 +2,20 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
+## iOS 开发测试包：b556313a（2026-11-30，分支 `design/mobile-ios-ui-baseline`）
+
+- 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-b556313a-unsigned.ipa`，207,835,001 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。
+- 制品对应提交：`b556313acc8b139cacf6e137fbcbcd5379478839`（基于上一交付包 `9b703108` / `18f067fb`，累计包含 `b6625d85`、`6f7a6c4b`、`b556313a`）。
+- SHA256：`e3f5d501f1b066d2f096fb6d417db132ee7db3a875015dbd397f6d8f4cab5dfa`（已与云端 `SHA256SUMS.txt` 及下载副本逐字节核对一致）。
+- 云端构建：[iOS Dev IPA #46420789974](https://github.com/Open-Less/openless/actions/runs/46420789974)（[云端 IPA 制品](https://github.com/Open-Less/openless/actions/runs/46420789974/artifacts/15379753657)）双任务一次全部通过：`iOS Tests`（6m6s，覆盖 OpenLessShared SwiftPM 契约单测、CoreHost Rust 单元测试、mobile Core `clippy -D warnings`、中英文资源与离线预测/原生音频测试、`openless-all/app` 零修改校验）与 `iOS Unsigned Device IPA`（19m9s，Xcode Release `arm64` 真机编译、`validate-project.py`、`validate-product.py`、`validate-deployment.py`、`package-ipa.py`）。中间提交 `b6625d85`（`#46408992384`）未单独交付、`6f7a6c4b`（`#46414738250`）应需求补充已主动取消，均不计为交付包。
+- 下载校验：ZIP 572 个条目完整无损；`PlugIns` 仅含 `OpenLessKeyboard.appex`；主 App（`app.openless.ios` `0.1.0 (16)`）与键盘扩展（`app.openless.ios.keyboard`）均为 `MinimumOSVersion = 16.0`；键盘扩展包含 `NSMicrophoneUsageDescription`、`NSSpeechRecognitionUsageDescription`、`Rime/build/pinyin_simp.table.bin` 与 `Prediction/lexicon.sqlite3`，主 App 包含 `SenseVoice/model.int8.onnx` 与新增的 `Licenses/Dictus-iOS-LICENSE.txt`；本机临时下载目录与外部参考克隆目录均已清理。
+- 相对上一交付包 `9b703108` 的主要变更：
+  - **底栏、避让、切换方向与动效修复（`b6625d85`）**：底栏恢复 iOS 26 官方原生双 `UITabBar` 宿主（62pt 高度与原生横滑透镜，移除 `CIGaussianBlur`）；移除失效的 `DockSafeAreaBridge`，改为 `@Environment(\.productDockClearance)` 修复全站 `+`/`🔍` 掉入底栏下方问题；「我的风格 → 风格市场 → 翻译目标」改为 3 页横向平铺轨道修复滑动方向相反问题；收紧 `ProductMotion` 时长与按钮弹簧曲线对齐 iOS HIG；精简英文分段标签消除省略号截断。
+  - **PiP 方案 A 重构、死占麦修复与 WebView 通道优化（`6f7a6c4b`）**：清理 `AVSampleBufferDisplayLayer` 残余与 `shouldProhibitBackgroundAudioPlayback = true`，恢复与 `GlobalRefresh-PiP` 对齐的 `VideoCall` PiP（私有 Hook 失败自动降级、开启 `backgroundKeepAlive` 时源视图常驻挂载、前台 0 Hz）；`AudioCapture.stopHardware` 补齐 `engine.reset()` 立即释麦，`NoJumpAudioSession` 改为方案 A 后台会话配 180 秒有界闲置自动释放；静默闪跳补齐 `originalTarget` 租约看门狗并移除 `KeyboardViewController.stopForDestinationChange()` 对 `activeHostActivationID` 的停麦豁免，根治切框/收起后后台死占麦克风；`WKWebView` 首帧超时放宽至 4.0s 并改为键盘存活期热复用（停麦立刻断轨熄灯）。
+  - **全站空状态与加载项彻底整改（`6f7a6c4b`）**：清除 `AccountSettingsView`、`StyleLibraryView`、`VocabularyView`、`OpenLessApp` 全部竖排大菊花 `ProgressView("...")` 独立卡片；「账户与云同步」首次加载接入 `DelayedLoadingGate` 骨架屏，行操作改为右侧内联小菊花 + 20 秒超时与即时取消；修复 `StyleTranslationSettingsView` 在原生 `List` 内的嵌套卡片骨架与 `OverviewMetricsView`、`HistoryView`、`StyleLibraryView` 首载/搜索状态闪烁。
+  - **迁移封装 Dictus 风格原生键盘 UI + 右下角原生麦隐藏 + iOS 26 编辑删除与开源鸣谢（`b556313a`）**：参考外部 `getdictus/dictus-ios`（MIT，含 `giellakbd-ios` 架构）提炼封装 iOS 26/16–25 按键视觉（10pt 圆角、无重影键帽、精准字号与 `-2pt` 小写视觉偏移、10 单位 QWERTY 行距、连续弧颈按键放大气泡、空格触控板隐藏键帽标签、`0.5s / 0.1s / 0.35s` 原生删词节奏、`UIInputView` 透明防闪灰），叠加 OpenLess 自有中文全拼与离线联想；设置 `hasDictationKey = true` 隐藏系统原生右下角听写按钮，并在「键盘布局与反馈」新增「语音按钮位置」（顶栏 / 键盘右下角）；按 iOS 26 系统设置落地 `TopBarEditToggleButton`（液态玻璃「编辑」胶囊 ↔ 实心蓝圆白勾 `✓`）到「翻译目标」（配下方蓝字「添加目标语言」分组行）与「我的风格」（编辑态红圆减号 `⊖` + 右侧圆角红底「删除」触发 Peel 离场与撤销）；在「开源许可」新增「特别鸣谢」并附 `Dictus-iOS-LICENSE.txt`（MIT）。
+- 边界与待真机确认项：未签名 IPA 需个人开发者证书重签后安装；真机 iOS 26 下 PiP 方案 A 后台免跳转录音与 180 秒自动释麦、`WKWebView` 连续热复用、`hasDictationKey = true` 隐去原生麦标与顶栏/右下角双位置切换、新键盘中英文手感及 iOS 26 编辑删除交互需真机实测确认。
+
 ## iOS 开发测试包：9b703108（2026-11-30，分支 `design/mobile-ios-ui-baseline`）
 
 - 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-9b703108-unsigned.ipa`，207,666,938 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。
