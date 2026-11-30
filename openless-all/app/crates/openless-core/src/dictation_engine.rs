@@ -1420,13 +1420,14 @@ impl PipelineDictationEngine {
             // before polishing or returning text for insertion.
             if let Some(before_polish) = before_polish {
                 match before_polish(session_id).await {
-                    Ok(refreshed) => {
+                    Ok(Some(refreshed)) => {
                         context = refreshed;
                         *session
                             .context
                             .write()
                             .expect("pipeline context lock poisoned") = Arc::clone(&context);
                     }
+                    Ok(None) => {}
                     Err(error) => {
                         remove_session(&sessions, session_id, &session);
                         let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);

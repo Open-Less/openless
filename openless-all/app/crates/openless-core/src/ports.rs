@@ -347,9 +347,13 @@ pub trait EngineProgressSink: Send + Sync {
 /// The hook acquires the backend's strict FIFO delivery turn (waiting for all
 /// earlier submitted segments to complete polishing, insertion, and history
 /// persistence), refreshes the session context (e.g., latest `prior_turns`),
-/// prepares deferred text insertion, and returns the refreshed context.
+/// prepares deferred text insertion, and returns `Some(context)` only when the
+/// session context actually changed (or `None` when unchanged).
 pub type BeforePolishHook = Box<
-    dyn FnOnce(SessionId) -> BoxFuture<'static, Result<Arc<DictationContext>, BackendError>> + Send,
+    dyn FnOnce(
+            SessionId,
+        ) -> BoxFuture<'static, Result<Option<Arc<DictationContext>>, BackendError>>
+        + Send,
 >;
 
 pub trait DictationEngine: Send + Sync + 'static {
@@ -414,13 +418,15 @@ pub trait DictationEngine: Send + Sync + 'static {
         before_polish: BeforePolishHook,
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
         Box::pin(async move {
-            let refreshed = before_polish(session_id)
+            if let Some(refreshed) = before_polish(session_id)
                 .await
-                .map_err(EngineFailure::from)?;
-            match self.update_context(session_id, refreshed).await {
-                Ok(()) => {}
-                Err(error) if error.code == BackendErrorCode::Unsupported => {}
-                Err(error) => return Err(EngineFailure::from(error)),
+                .map_err(EngineFailure::from)?
+            {
+                match self.update_context(session_id, refreshed).await {
+                    Ok(()) => {}
+                    Err(error) if error.code == BackendErrorCode::Unsupported => {}
+                    Err(error) => return Err(EngineFailure::from(error)),
+                }
             }
             self.finish(session_id, progress).await
         })

@@ -9850,7 +9850,8 @@ impl OpenLessBackend {
                 // Refresh `prior_turns` now that every earlier submitted segment has
                 // finished polishing, insertion, and history persistence. The static
                 // system prompt prefix stays intact to preserve Prompt Cache routing.
-                let mut refreshed_context = {
+                let mut refreshed_context: Option<Arc<DictationContext>> = None;
+                let current_context = {
                     let guard = delivery_state
                         .read()
                         .expect("backend state lock poisoned");
@@ -9859,33 +9860,34 @@ impl OpenLessBackend {
                         .cloned()
                         .unwrap_or_else(|| Arc::clone(&delivery_fallback_context))
                 };
-                if refreshed_context.output_target != DictationOutputTarget::AskComposer
-                    && refreshed_context.polish.context_window_minutes > 0
+                if current_context.output_target != DictationOutputTarget::AskComposer
+                    && current_context.polish.context_window_minutes > 0
                 {
                     match delivery_history
-                        .recent_within_minutes(refreshed_context.polish.context_window_minutes)
+                        .recent_within_minutes(current_context.polish.context_window_minutes)
                     {
                         Ok(sessions) => {
                             let refreshed_turns =
                                 crate::dictation_context::eligible_polish_context_turns(
                                     sessions,
-                                    &refreshed_context.polish.style_pack_id,
-                                    refreshed_context.polish.translation_active,
+                                    &current_context.polish.style_pack_id,
+                                    current_context.polish.translation_active,
                                 );
-                            if refreshed_turns != refreshed_context.polish.prior_turns {
-                                let mut updated = (*refreshed_context).clone();
+                            if refreshed_turns != current_context.polish.prior_turns {
+                                let mut updated = (*current_context).clone();
                                 updated.polish.prior_turns = refreshed_turns;
-                                refreshed_context = Arc::new(updated);
+                                let updated = Arc::new(updated);
                                 let mut guard = delivery_state
                                     .write()
                                     .expect("backend state lock poisoned");
                                 if let Some(task) =
                                     guard.processing_dictations.get_mut(&session_id)
                                 {
-                                    task.context = Arc::clone(&refreshed_context);
+                                    task.context = Arc::clone(&updated);
                                 } else if guard.dictation.session_id == Some(session_id) {
-                                    guard.dictation_context = Some(Arc::clone(&refreshed_context));
+                                    guard.dictation_context = Some(Arc::clone(&updated));
                                 }
+                                refreshed_context = Some(updated);
                             }
                         }
                         Err(error) => {
