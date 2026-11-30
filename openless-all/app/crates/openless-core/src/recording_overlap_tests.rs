@@ -297,6 +297,7 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
             }
             prefs.expression_learning_enabled = true;
             prefs.cursor_context_enabled = true;
+            prefs.polish_context_window_minutes = 0;
             prefs.stable_transcription_enabled = stable;
             prefs.active_asr_provider = "sherpa-onnx-local".into();
             prefs.translation_target_language = "English".into();
@@ -961,6 +962,7 @@ async fn async_cloud_startup_enters_recording_immediately_and_preserves_pcm_on_e
     let mut deps = BackendDependencies::unsupported();
     deps.task_spawner = Arc::new(TokioTaskSpawner);
     deps.host_actions = Arc::new(FakeHost::default());
+    deps.text_inserter = Arc::new(FakeInserter);
     deps.credential_store = llm_configured_credentials();
     deps.dictation_engine = Arc::new(crate::DictationEngineRouter::new(Arc::new(
         crate::PipelineDictationEngine::new(
@@ -1138,6 +1140,7 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
     let mut deps = BackendDependencies::unsupported();
     deps.task_spawner = Arc::new(TokioTaskSpawner);
     deps.host_actions = Arc::new(FakeHost::default());
+    deps.text_inserter = Arc::new(FakeInserter);
     deps.credential_store = llm_configured_credentials();
     deps.dictation_engine = Arc::new(crate::DictationEngineRouter::new(Arc::new(
         crate::PipelineDictationEngine::new(
@@ -1300,6 +1303,7 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
     let mut deps = BackendDependencies::unsupported();
     deps.task_spawner = Arc::new(TokioTaskSpawner);
     deps.host_actions = Arc::new(FakeHost::default());
+    deps.text_inserter = Arc::new(FakeInserter);
     deps.credential_store = llm_configured_credentials();
     deps.dictation_engine = Arc::new(crate::DictationEngineRouter::new(Arc::new(
         crate::PipelineDictationEngine::new(

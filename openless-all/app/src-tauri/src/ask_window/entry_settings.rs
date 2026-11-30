@@ -192,10 +192,10 @@ mod tests {
         for (settings, mode) in [
             (
                 AskEntrySettings {
-                    intent_mode: AskEntryIntentMode::SemanticHybrid,
+                    intent_mode: AskEntryIntentMode::MainModelTool,
                     ..AskEntrySettings::default()
                 },
-                "semanticHybrid",
+                "mainModelTool",
             ),
             (
                 AskEntrySettings {
@@ -207,9 +207,9 @@ mod tests {
             (
                 AskEntrySettings {
                     auto_voice_on_open: true,
-                    intent_mode: AskEntryIntentMode::MainModelTool,
+                    intent_mode: AskEntryIntentMode::SemanticHybrid,
                 },
-                "mainModelTool",
+                "semanticHybrid",
             ),
         ] {
             assert_eq!(store.write(full(settings)).unwrap(), settings);

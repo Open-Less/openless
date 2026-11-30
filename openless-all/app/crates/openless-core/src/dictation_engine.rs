@@ -4215,11 +4215,13 @@ mod tests {
             None,
         );
         let session_id = SessionId::new();
+        let mut context = DictationContext::default();
+        context.recording.archive_successful_recording = false;
         fixture
             .engine
             .start(
                 session_id,
-                Arc::new(DictationContext::default()),
+                Arc::new(context),
                 fixture.progress.clone(),
             )
             .await

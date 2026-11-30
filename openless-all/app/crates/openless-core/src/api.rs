@@ -11865,6 +11865,9 @@ mod tests {
         }
         assert_eq!(profile.stable_directions().unwrap().len(), 1);
         let options = DictationStartOptions::default();
+        let mut opt_out_prefs = backend.get_preferences();
+        opt_out_prefs.expression_learning_enabled = false;
+        backend.set_preferences(opt_out_prefs).unwrap();
         let capture =
             || backend.capture_dictation_context(&options, DictationContextPurpose::Dictation);
         assert!(!capture()
@@ -16552,6 +16555,7 @@ mod tests {
         )
         .unwrap();
         let mut prefs = backend.get_preferences();
+        prefs.vocabulary_learning_enabled = false;
         prefs.expression_learning_enabled = true;
         backend.set_preferences(prefs).unwrap();
         backend.start().await.unwrap();
@@ -16599,6 +16603,7 @@ mod tests {
             .unwrap();
             let mut preferences = backend.get_preferences();
             preferences.vocabulary_learning_enabled = true;
+            preferences.expression_learning_enabled = false;
             preferences.streaming_insert = streaming;
             backend.set_preferences(preferences).unwrap();
             backend.start().await.unwrap();
@@ -18327,6 +18332,9 @@ mod tests {
             );
             let backend = backend_with_dictation_engine(data_dir.clone(), Arc::new(engine));
             backend.start().await.unwrap();
+            let mut prefs = backend.get_preferences();
+            prefs.record_audio_for_debug = false;
+            backend.set_preferences(prefs).unwrap();
             let session = backend.start_external_dictation().await.unwrap();
             let path = data_dir.join("recordings").join(format!("{session}.wav"));
             for second in 0..120 {
@@ -18844,6 +18852,9 @@ mod tests {
         )
         .unwrap();
         backend.start().await.unwrap();
+        let mut prefs = backend.get_preferences();
+        prefs.record_audio_for_debug = false;
+        backend.set_preferences(prefs).unwrap();
         // Configure the default LLM channel so the polish call is actually dispatched
         // and fails; an unconfigured channel now runs as Raw (issue #1032).
         backend

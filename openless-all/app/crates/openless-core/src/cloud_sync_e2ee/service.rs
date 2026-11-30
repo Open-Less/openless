@@ -3042,7 +3042,7 @@ mod sync_policy_tests {
                 "preferences": { "hotkey": { "key": hotkey_key } },
                 "channels": [],
                 "providerCredentials": [],
-                "windowPositions": {}
+                "windowPositions": []
             }),
         }
     }
@@ -3114,7 +3114,7 @@ mod sync_policy_tests {
                     id: "defaultMode".into(),
                     kind: DocumentKind::Preferences,
                     schema_version: 1,
-                    value: json!("casual"),
+                    value: json!("light"),
                 },
                 device_profile_doc(&win, "RightAlt"),
             ],
