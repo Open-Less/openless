@@ -5,13 +5,13 @@ const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
 const [pinModule, coreRemote, coreContract, tauriAdapter, coordinator, command, appCargo, ci] =
   await Promise.all([
-    read('src-tauri/src/remote_server/pin_persistence.rs'),
+    read('../macos/src-tauri/src/remote_server/pin_persistence.rs'),
     read('crates/openless-core/src/remote_input_service.rs'),
     read('crates/openless-core/tests/remote_input_contract.rs'),
-    read('src-tauri/src/core_adapters.rs'),
-    read('src-tauri/src/coordinator.rs'),
-    read('src-tauri/src/commands/remote_input.rs'),
-    read('src-tauri/Cargo.toml'),
+    read('../macos/src-tauri/src/core_adapters.rs'),
+    read('../macos/src-tauri/src/coordinator.rs'),
+    read('../macos/src-tauri/src/commands/remote_input.rs'),
+    read('../macos/src-tauri/Cargo.toml'),
     read('../../.github/workflows/ci.yml'),
   ]);
 
@@ -30,6 +30,8 @@ assert.match(
   'reads must remain bounded after fstat',
 );
 
+const windowsPin = await read('../windows/src-tauri/src/remote_server/pin_persistence.rs');
+const windowsCargo = await read('../windows/src-tauri/Cargo.toml');
 for (const token of [
   'FILE_FLAG_OPEN_REPARSE_POINT',
   'GetFileInformationByHandle',
@@ -39,16 +41,17 @@ for (const token of [
   'ReplaceFileW',
   'MoveFileExW',
 ]) {
-  assert.match(pinModule, new RegExp(token), `Windows implementation must use ${token}`);
+  assert.match(windowsPin, new RegExp(token), `Windows implementation must use ${token}`);
 }
 assert.doesNotMatch(
   pinModule,
   /remove_file\(path\)/,
   'replacement must never delete the destination before installing the new PIN',
 );
-assert.match(pinModule, /backup_path/, 'Windows replacement must retain a rollback path');
+assert.doesNotMatch(windowsPin, /remove_file\(path\)/);
+assert.match(windowsPin, /backup_path/, 'Windows replacement must retain a rollback path');
 
-assert.match(appCargo, /"Win32_Storage_FileSystem"/, 'Windows file APIs must be enabled');
+assert.match(windowsCargo, /"Win32_Storage_FileSystem"/, 'Windows file APIs must be enabled');
 assert.match(
   pinModule,
   /#\[cfg\(test\)\][\s\S]*mod tests[\s\S]*hard_link_pin_path_is_rejected/,
@@ -56,14 +59,14 @@ assert.match(
 );
 assert.match(
   ci,
-  /if: runner\.os != 'Windows'[\s\S]*cargo test --locked --manifest-path src-tauri\/Cargo\.toml --lib/,
+  /cargo test --locked --manifest-path \.\.\/macos\/src-tauri\/Cargo\.toml --lib/,
   'non-Windows CI must execute the owning Tauri module tests',
 );
 assert.match(
   ci,
   // `--bins` was folded in when the duplicate `cargo check` pass was removed;
   // the requirement is only that Windows compiles the owning module's tests.
-  /if: runner\.os == 'Windows'[\s\S]*cargo test --locked --manifest-path src-tauri\/Cargo\.toml --lib(?: --bins)? --no-run/,
+  /cargo test --locked --manifest-path \.\.\/windows\/src-tauri\/Cargo\.toml --lib --bins --tests --no-run/,
   'Windows CI must at least compile the owning Tauri module tests when native runtime DLLs prevent execution',
 );
 

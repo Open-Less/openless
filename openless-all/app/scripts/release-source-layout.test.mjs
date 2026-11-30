@@ -92,7 +92,7 @@ try {
     10,
     'four macOS scripts and six Harmony inputs require source-tree fallback',
   );
-  assert.equal(pwshCount, 2, 'both Windows source build scripts require source-tree fallback');
+  assert.equal(pwshCount, 0, 'both Windows release scripts use the standalone source layout');
   const tauri = readFileSync(
     new URL('../../../.github/workflows/release-tauri.yml', import.meta.url),
     'utf8',

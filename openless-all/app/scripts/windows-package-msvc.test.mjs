@@ -21,7 +21,7 @@ const imeSolutionPath = join(appRoot, '../windows/ime', 'OpenLessIme.sln');
 const imeProjectPath = join(appRoot, '../windows/ime', 'OpenLessIme.vcxproj');
 const imeEditSessionPath = join(appRoot, '../windows/ime', 'src', 'edit_session.cpp');
 const imeTextServicePath = join(appRoot, '../windows/ime', 'src', 'text_service.cpp');
-const tauriConfigPath = join(appRoot, 'src-tauri', 'tauri.conf.json');
+const tauriConfigPath = join(appRoot, '..', 'windows', 'src-tauri', 'tauri.conf.json');
 const nsisHookPath = join(appRoot, '../windows/nsis', 'openless-ime-hooks.nsh');
 const wixFragmentPath = join(appRoot, '../windows/wix', 'openless-ime.wxs');
 
@@ -52,7 +52,7 @@ const requiredFragments = [
   'OPENLESS_IME_DLL_X64',
   'OPENLESS_IME_DLL_X86',
   'OpenLessIme.dll',
-  'tauri build -- --target x86_64-pc-windows-msvc --bundles msi',
+  'build --target x86_64-pc-windows-msvc --config `"$capsuleConfig`" --bundles msi -- --locked',
   'Repair-TauriMsiBundle',
   'light.exe',
   'main.wixobj',
@@ -140,7 +140,7 @@ assert.match(
 assert.match(imeBuild, /\/p:Platform=\$Platform/, 'IME build should pass Platform to MSBuild');
 assert.match(
   imeBuild,
-  /\$defaultOutputDirectory = Join-Path \$appRoot "\.\.\\windows\\ime\\\$defaultPlatformFolder\\\$Configuration"/,
+  /\$defaultOutputDirectory = Join-Path \$windowsRoot "ime\\\$defaultPlatformFolder\\\$Configuration"/,
   'IME build should force stable default OutDir per platform',
 );
 assert.match(imeBuild, /\/p:OutDir=/, 'IME build should pass OutDir to MSBuild');
@@ -206,9 +206,7 @@ assert.doesNotMatch(
   'IME unregister must not only derive legacy build-output DLL paths',
 );
 
-assert.deepEqual(tauriConfig.bundle.windows.wix.fragmentPaths, [
-  '../../windows/wix/openless-ime.wxs',
-]);
+assert.deepEqual(tauriConfig.bundle.windows.wix.fragmentPaths, ['../wix/openless-ime.wxs']);
 assert.deepEqual(tauriConfig.bundle.windows.wix.componentRefs, [
   'OpenLessImeDllX64Component',
   'OpenLessImeDllX86Component',
@@ -220,7 +218,7 @@ assert.equal(
 );
 assert.equal(
   tauriConfig.bundle.windows.nsis.installerHooks,
-  '../../windows/nsis/openless-ime-hooks.nsh',
+  '../nsis/openless-ime-hooks.nsh',
   'NSIS must install and register the TSF DLLs',
 );
 

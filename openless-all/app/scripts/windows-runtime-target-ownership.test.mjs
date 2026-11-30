@@ -5,9 +5,9 @@ import yaml from 'js-yaml';
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const runtime = read('../vendor/tauri-runtime-wry/src/lib.rs');
 const owner = read('../vendor/tauri-runtime-wry/src/owner_thread.rs');
-const manifest = read('../src-tauri/Cargo.toml');
-const lock = read('../src-tauri/Cargo.lock').replace(/\r\n/g, '\n');
-const host = read('../src-tauri/src/tauri_coordinator_host.rs');
+const manifest = read('../../windows/src-tauri/Cargo.toml');
+const lock = read('../../windows/src-tauri/Cargo.lock').replace(/\r\n/g, '\n');
+const host = read('../../windows/src-tauri/src/tauri_coordinator_host.rs');
 const harness = read('../../windows/scripts/test-windows-runtime-target.py');
 const ci = yaml.load(read('../../../.github/workflows/ci.yml'));
 
@@ -24,7 +24,7 @@ assert.equal(hasOwnerBoundTarget('pub window_target: EventLoopWindowTarget<Messa
 assert.ok(hasOwnerBoundTarget(runtime));
 assert.match(
   manifest,
-  /\[patch\.crates-io\]\s*tauri-runtime-wry = \{ path = "\.\.\/vendor\/tauri-runtime-wry" \}/,
+  /\[patch\.crates-io\]\s*tauri-runtime-wry = \{ path = "\.\.\/\.\.\/app\/vendor\/tauri-runtime-wry" \}/,
 );
 const locked = lock.match(
   /name = "tauri-runtime-wry"\nversion = "2\.12\.2"([\s\S]*?)(?=\n\[\[package\]\])/,
@@ -69,14 +69,12 @@ assert.match(harness, /cargo\(root, 'test', '--lib'\)/);
 assert.match(harness, /cargo\(root, 'build', '--locked'\)/);
 assert.match(harness, /package\['source'\] is None/);
 assert.match(harness, /'tracing' not in/);
-const steps = Object.values(ci.jobs).flatMap((job) => job.steps ?? []);
+const steps = ci.jobs.windows.steps;
 assert.ok(
   steps.some((step) => step.run === 'python ../windows/scripts/test-windows-runtime-target.py'),
 );
 assert.ok(
   steps.some(
-    (step) =>
-      step.run === 'python ../windows/scripts/test-windows-runtime-target.py --runtime' &&
-      step.if === "runner.os == 'Windows'",
+    (step) => step.run === 'python ../windows/scripts/test-windows-runtime-target.py --runtime',
   ),
 );

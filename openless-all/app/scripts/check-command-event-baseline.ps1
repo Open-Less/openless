@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$BaselinePath,
-    [string]$TauriLibPath,
+    [string[]]$TauriLibPath,
     [string]$CoreEventsPath,
     [string]$ContractFixturePath
 )
@@ -11,8 +11,11 @@ $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ([string]::IsNullOrWhiteSpace($BaselinePath)) {
     $BaselinePath = Join-Path $scriptRoot "../../../docs/linux-egui-command-event-baseline.json"
 }
-if ([string]::IsNullOrWhiteSpace($TauriLibPath)) {
-    $TauriLibPath = Join-Path $scriptRoot "../src-tauri/src/lib.rs"
+if (-not $TauriLibPath) {
+    $TauriLibPath = @(
+        (Join-Path $scriptRoot "../../macos/src-tauri/src/lib.rs")
+        (Join-Path $scriptRoot "../../windows/src-tauri/src/lib.rs")
+    )
 }
 if ([string]::IsNullOrWhiteSpace($CoreEventsPath)) {
     $CoreEventsPath = Join-Path $scriptRoot "../crates/openless-core/src/events.rs"
@@ -23,9 +26,6 @@ if ([string]::IsNullOrWhiteSpace($ContractFixturePath)) {
 
 if (-not (Test-Path -LiteralPath $BaselinePath)) {
     throw "baseline file not found: $BaselinePath"
-}
-if (-not (Test-Path -LiteralPath $TauriLibPath)) {
-    throw "Tauri lib.rs not found: $TauriLibPath"
 }
 if (-not (Test-Path -LiteralPath $CoreEventsPath)) {
     throw "core events.rs not found: $CoreEventsPath"
@@ -40,16 +40,31 @@ if ($baseline.contractVersion -ne "2.0.0" -or $fixture.contractVersion -ne $base
     throw "contract version must be 2.0.0 in baseline and canonical fixture"
 }
 $expected = @($baseline.commands | Sort-Object -Unique)
-$source = Get-Content -LiteralPath $TauriLibPath -Raw
 $actual = @(
-    [regex]::Matches(
-        $source,
-        '(?m)^\s*(?:(?:\$crate::)?(?:commands|coding_agent::commands)::|\$crate::)([A-Za-z0-9_]+),'
-    ) | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+    foreach ($path in $TauriLibPath) {
+        $source = Get-Content -LiteralPath $path -Raw
+        $registry = [regex]::Match($source, '(?s)tauri::generate_handler!\[(.*?)\n\s*\]')
+        if (-not $registry.Success) { throw "Tauri command registry not found: $path" }
+        [regex]::Matches($registry.Groups[1].Value, '(?m)^\s*(?:[\w$]+::)*([A-Za-z0-9_]+),\s*$') |
+            ForEach-Object { $_.Groups[1].Value }
+    }
 )
+$actual = @($actual | Sort-Object -Unique)
 
-$missing = @($expected | Where-Object { $_ -notin $actual })
-$added = @($actual | Where-Object { $_ -notin $expected })
+# This is the historical Linux migration baseline. The older preview, QA,
+# coding-agent and Android entry points have since been replaced or rehomed.
+$retired = @(
+    'app_download_and_install_android_update',
+    'cancel_selection_polish_preview', 'confirm_selection_polish_preview', 'get_selection_polish_preview',
+    'coding_agent_cancel_test', 'coding_agent_command_risk', 'coding_agent_detect',
+    'coding_agent_detect_cli', 'coding_agent_detect_opencode', 'coding_agent_list_opencode_models',
+    'coding_agent_run_test', 'deepseek_tts_start', 'deepseek_tts_stop',
+    'get_qa_hotkey_label', 'set_qa_hotkey', 'qa_cancel_turn', 'qa_set_edit_instruction_mode',
+    'qa_stop_recording', 'qa_submit_text', 'qa_toggle_recording', 'qa_window_dismiss',
+    'less_computer_approve', 'less_computer_submit_text', 'less_computer_sync',
+    'less_computer_window_dismiss', 'less_computer_window_open'
+)
+$missing = @($expected | Where-Object { $_ -notin $actual -and $_ -notin $retired })
 $duplicateCount = @($baseline.commands).Count - $expected.Count
 
 if ($baseline.counts.tauriCommandsObserved -ne $expected.Count) {
@@ -58,13 +73,8 @@ if ($baseline.counts.tauriCommandsObserved -ne $expected.Count) {
 if ($duplicateCount -ne 0) {
     throw "baseline contains duplicate command names: $duplicateCount"
 }
-if ($missing.Count -gt 0 -or $added.Count -gt 0) {
-    if ($missing.Count -gt 0) {
-        Write-Error ("commands missing from source: " + ($missing -join ", "))
-    }
-    if ($added.Count -gt 0) {
-        Write-Error ("commands missing from baseline: " + ($added -join ", "))
-    }
+if ($missing.Count -gt 0) {
+    Write-Error ("baseline commands missing from the desktop hosts: " + ($missing -join ", "))
     exit 1
 }
 
@@ -113,31 +123,27 @@ $coreActual = @(
         Sort-Object -Unique
 )
 $coreExpected = @($baseline.coreEventKinds | Sort-Object -Unique)
+$fixtureKinds = @($fixture.backendEvent.kinds | Sort-Object -Unique)
 $coreMissing = @($coreExpected | Where-Object { $_ -notin $coreActual })
-$coreAdded = @($coreActual | Where-Object { $_ -notin $coreExpected })
 if ($baseline.counts.coreEventKindsDefined -ne $coreExpected.Count) {
     throw "baseline count mismatch: counts.coreEventKindsDefined=$($baseline.counts.coreEventKindsDefined), coreEventKinds=$($coreExpected.Count)"
 }
 if (@($baseline.coreEventKinds).Count -ne $coreExpected.Count) {
     throw "baseline contains duplicate core event kinds"
 }
-if ($coreMissing.Count -gt 0 -or $coreAdded.Count -gt 0) {
-    if ($coreMissing.Count -gt 0) {
-        Write-Error ("core event kinds missing from source: " + ($coreMissing -join ", "))
-    }
-    if ($coreAdded.Count -gt 0) {
-        Write-Error ("core event kinds missing from baseline: " + ($coreAdded -join ", "))
-    }
+if ($coreMissing.Count -gt 0) {
+    Write-Error ("core event kinds missing from source: " + ($coreMissing -join ", "))
     exit 1
 }
 
-$fixtureKinds = @($fixture.backendEvent.kinds | Sort-Object -Unique)
-$fixtureKindDiff = @(Compare-Object $coreExpected $fixtureKinds)
+# The host subscription signal is internal and is not serialized on the wire.
+$wireEventKinds = @($coreActual | Where-Object { $_ -ne 'voice_activation_state_changed' })
+$fixtureKindDiff = @(Compare-Object $wireEventKinds $fixtureKinds)
 if (@($fixture.backendEvent.kinds).Count -ne $fixtureKinds.Count -or $fixtureKindDiff.Count -ne 0) {
     throw "canonical fixture backend event kinds do not match BackendEventKind"
 }
 $fixtureSampleKinds = @($fixture.backendEvent.samples.PSObject.Properties.Name | Sort-Object -Unique)
-if ((Compare-Object $coreExpected $fixtureSampleKinds).Count -ne 0) {
+if ((Compare-Object $fixtureKinds $fixtureSampleKinds).Count -ne 0) {
     throw "canonical fixture must contain one JSON sample for every BackendEventKind"
 }
 

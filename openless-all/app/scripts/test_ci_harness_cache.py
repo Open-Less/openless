@@ -44,7 +44,7 @@ class HarnessCacheTests(unittest.TestCase):
 
     def test_owner_local_default_is_still_isolated(self):
         calls, namespace = self.run_harness("test-windows-runtime-target.py")
-        expected = (SCRIPTS.parent / "src-tauri/target/ownership-harness").resolve()
+        expected = (SCRIPTS.parent.parent / "windows/src-tauri/target/ownership-harness").resolve()
         self.assertEqual(namespace["target"], expected)
         self.assertTrue(all(value == str(expected) for _, value in calls))
 

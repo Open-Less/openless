@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const adapters = await readFile(
-  new URL('../src-tauri/src/core_adapters.rs', import.meta.url),
+  new URL('../../windows/src-tauri/src/core_adapters.rs', import.meta.url),
   'utf8',
 );
-const events = await readFile(new URL('../src-tauri/src/tauri_events.rs', import.meta.url), 'utf8');
+const events = await readFile(
+  new URL('../../windows/src-tauri/src/tauri_events.rs', import.meta.url),
+  'utf8',
+);
 const capsuleFeedback = await readFile(
-  new URL('../src-tauri/src/capsule_feedback.rs', import.meta.url),
+  new URL('../crates/openless-tauri-shared/src/capsule/capsule_feedback.rs', import.meta.url),
   'utf8',
 );
 const capsule = await readFile(
@@ -34,33 +37,71 @@ const ordinaryInserter = adapters.match(
   /impl CoreTextInserter for TauriTextInserter \{[\s\S]*?(?=\n#\[derive\(Clone\)\]\nstruct TauriTextInsertionSession)/,
 )?.[0];
 assert.ok(ordinaryInserter);
-assert.match(ordinaryInserter,
-  /fn defer_preparation_until_stop\(&self\) -> bool\s*\{\s*true\s*\}/);
+assert.match(ordinaryInserter, /fn defer_preparation_until_stop\(&self\) -> bool\s*\{\s*true\s*\}/);
 const captureRoute = ordinaryInserter.match(/fn capture_target\([\s\S]*?(?=\n    fn begin)/)?.[0];
-assert.match(captureRoute ?? '', /fn capture_target\(&self\)[\s\S]*?self\.capture_bound_target\(None, None\)/);
-assert.match(captureRoute ?? '', /fn capture_target_with_preferences\([\s\S]*?self\.capture_bound_target\(Some\(session_id\), Some\(preferences\)\)/);
-const captureTarget = adapters.match(/fn capture_bound_target\([\s\S]*?(?=\nimpl CoreTextInserter)/)?.[0];
+assert.match(
+  captureRoute ?? '',
+  /fn capture_target\(&self\)[\s\S]*?self\.capture_bound_target\(None, None\)/,
+);
+assert.match(
+  captureRoute ?? '',
+  /fn capture_target_with_preferences\([\s\S]*?self\.capture_bound_target\(Some\(session_id\), Some\(preferences\)\)/,
+);
+const captureTarget = adapters.match(
+  /fn capture_bound_target\([\s\S]*?(?=\nimpl CoreTextInserter)/,
+)?.[0];
 assert.match(captureTarget ?? '', /insertion_target: Some\(insertion_target.clone\(\)\)/);
 assert.match(captureTarget ?? '', /let ime_target = insertion_target\.ime_submit_target\(\)/);
-assert.doesNotMatch(ordinaryInserter + captureTarget, /capture_ime_submit_target|GetForegroundWindow/);
-assert.match(ordinaryInserter, /let ime_target = ime_target\.or_else\(\|\| insertion_target\.ime_submit_target\(\)\)/);
+assert.doesNotMatch(
+  ordinaryInserter + captureTarget,
+  /capture_ime_submit_target|GetForegroundWindow/,
+);
+assert.match(
+  ordinaryInserter,
+  /let ime_target = ime_target\.or_else\(\|\| insertion_target\.ime_submit_target\(\)\)/,
+);
 assert.doesNotMatch(captureTarget ?? '', /capture_dictation_insertion_target/);
 const ordinaryTargetCheck = adapters.match(
   /fn restore_insertion_target\([\s\S]*?(?=\n    async fn write_chunk)/,
 )?.[0];
 assert.match(ordinaryTargetCheck ?? '', /reactivate_dictation_insertion_target/);
 assert.match(finalInsert, /if let Err\(error\) = self.restore_insertion_target\(\)/);
-assert.match(finalInsert, /let request = crate::windows_ime_ipc::ImeSubmitRequest::plain_commit\([\s\S]*?self\.ime_target,[\s\S]*?let status = loop \{\s*match self\.windows_ime\.submit\(request\.clone\(\)\)/);
+assert.match(
+  finalInsert,
+  /let request = crate::windows_ime_ipc::ImeSubmitRequest::plain_commit\([\s\S]*?self\.ime_target,[\s\S]*?let status = loop \{\s*match self\.windows_ime\.submit\(request\.clone\(\)\)/,
+);
 assert.doesNotMatch(finalInsert, /capture_ime_submit_target|GetForegroundWindow/);
-const textService = await readFile(new URL('../../windows/ime/src/text_service.cpp', import.meta.url), 'utf8');
-assert.match(textService, /op == OpenLessEditOp::kCommit \|\| starts_composition\)[\s\S]*?!TargetWindowIsFocused\(target_window\)[\s\S]*?return E_ABORT;[\s\S]*?thread_mgr_->GetFocus\(/,
-  'a posted commit must reject a different focused child on the same TSF thread');
-assert.doesNotMatch(finalInsert, /KeyboardDelivery::capture|insert_confirmed/,
-  'stable ordinary paste must not depend on an AX receipt');
-assert.match(finalInsert, /InsertStatus::PasteSent[\s\S]*?InsertStatus::Inserted/,
-  'macOS stable treats a successful paste dispatch as inserted');
-assert.match(adapters, /fn supports_streaming[\s\S]*?self.streaming_ready/,
-  'native polish chunks must remain enabled when stable preferences permit them');
+const textService = await readFile(
+  new URL('../../windows/ime/src/text_service.cpp', import.meta.url),
+  'utf8',
+);
+assert.match(
+  textService,
+  /op == OpenLessEditOp::kCommit \|\| starts_composition\)[\s\S]*?!TargetWindowIsFocused\(target_window\)[\s\S]*?return E_ABORT;[\s\S]*?thread_mgr_->GetFocus\(/,
+  'a posted commit must reject a different focused child on the same TSF thread',
+);
+assert.doesNotMatch(
+  finalInsert,
+  /KeyboardDelivery::capture|insert_confirmed/,
+  'stable ordinary paste must not depend on an AX receipt',
+);
+const macosAdapters = await readFile(
+  new URL('../../macos/src-tauri/src/core_adapters.rs', import.meta.url),
+  'utf8',
+);
+const macosInsert = macosAdapters.match(
+  /async fn insert_final\([\s\S]*?(?=\n    async fn copy_fallback)/,
+)?.[0];
+assert.match(
+  macosInsert ?? '',
+  /InsertStatus::PasteSent[\s\S]*?InsertStatus::Inserted/,
+  'macOS stable treats a successful paste dispatch as inserted',
+);
+assert.match(
+  macosAdapters,
+  /fn supports_streaming[\s\S]*?self.streaming_ready/,
+  'native polish chunks must remain enabled when stable preferences permit them',
+);
 assert.match(
   finalInsert,
   /InsertStatus::Failed\s*&& self\.frozen_params\.allow_non_tsf_fallback[\s\S]*?windows_unicode_fallback\(&self\.frozen_params/,
@@ -111,9 +152,12 @@ assert.match(
   'the copied text must remain visible in the fallback card',
 );
 
-const selection = await readFile(new URL('../src-tauri/src/selection.rs', import.meta.url), 'utf8');
+const selection = await readFile(
+  new URL('../../windows/src-tauri/src/selection.rs', import.meta.url),
+  'utf8',
+);
 const selectionApply = adapters.match(
-  /impl SelectionPlatformBridge for NativeSelectionPlatformBridge[\s\S]*?(?=\n#\[cfg\(not\(mobile\)\)\]\nstruct TauriSelectionRuntime)/,
+  /impl SelectionPlatformBridge for NativeSelectionPlatformBridge[\s\S]*?(?=\nstruct TauriSelectionRuntime|\n}\n)/,
 )?.[0];
 assert.match(
   selectionApply ?? '',
@@ -142,7 +186,7 @@ assert.match(
   'selection target validation must retain the exact live-range comparison',
 );
 const restoreTarget = selection.match(
-  /fn reactivate_insertion_target[\s\S]*?(?=\n    #\[cfg\(target_os = "macos"\)\])/,
+  /fn reactivate_insertion_target[\s\S]*?(?=\n    (?:pub\(crate\) )?fn |\n\})/,
 )?.[0];
 assert.ok(restoreTarget, 'the production Windows target restore path must exist');
 assert.match(

@@ -19,9 +19,10 @@
 // failure to classify.
 //
 // Areas:
-//   tauri        macOS / Windows desktop shells and the Android build that
-//                shares their dependency graph.
-//   msrv         The pinned Rust 1.99 compile.
+//   macos, windows, android  Standalone native hosts.
+//   macos-msrv, windows-msrv  The pinned Rust 1.99 checks.
+//   macos-capsule, windows-capsule  The standalone native companions.
+//   core_browser The shared Core, desktop support and browser validation.
 //   linux        The Linux egui host, its tests and the deb/rpm chain.
 //   harmony      The HarmonyOS host (ArkTS contracts, Rust host, HAP).
 //   frontend     Browser-rendered surface: the Chromium/WebKit motion suite.
@@ -39,36 +40,58 @@ const REPO_ROOT = resolve(SCRIPT_DIR, '../../..');
 /** Everything runs. */
 const ALL = Symbol('all');
 
-const AREAS = ['tauri', 'msrv', 'linux', 'harmony', 'frontend', 'android', 'capsule', 'ios-device'];
+const AREAS = [
+  'macos',
+  'windows',
+  'macos-msrv',
+  'windows-msrv',
+  'macos-capsule',
+  'windows-capsule',
+  'core_browser',
+  'linux',
+  'harmony',
+  'frontend',
+  'android',
+  'ios-device',
+];
 
 /** Cargo workspaces that describe this repository's own packages. */
-const WORKSPACES = ['openless-all/app/Cargo.toml', 'openless-all/app/src-tauri/Cargo.toml'];
-
-/**
- * Platform roots: the package each platform actually builds. The closure is
- * walked from here, so a crate only counts if the platform really links it.
- *
- * `openless-native-capsule` is not linked by the app binary — it is compiled
- * into the desktop shells — so it is listed explicitly, on desktop only.
- * iOS copies `openless-core` into its own tree (see ios/scripts/prepare-core.py)
- * and never sees the Tauri crate.
- */
-const PLATFORM_ROOTS = {
-  macos: ['openless', 'openless-native-capsule'],
-  windows: ['openless', 'openless-native-capsule'],
-  android: ['openless'],
-  // Preserve the Linux validation graph's Harmony host coverage while Linux
-  // automated build/release workflows remain paused.
-  linux: ['openless-linux-egui', 'openless-harmony-host'],
-  harmony: ['openless-harmony-host'],
-  ios: ['openless-core'],
+const SHARED_WORKSPACE = 'openless-all/app/Cargo.toml';
+const PLATFORM_PATHS = {
+  macos: 'openless-all/macos/src-tauri',
+  windows: 'openless-all/windows/src-tauri',
+  android: 'openless-all/app/src-tauri',
+  linux: 'openless-all/linux/egui',
+  harmony: 'openless-all/harmony/rust',
+  'ios-device': 'openless-all/app/crates/openless-core',
+  core_browser: 'openless-all/app/crates/openless-core',
 };
 
 /**
- * Capsule crates: compiled into the desktop shells and covered by their own
- * macOS + Windows runners, which only earn their keep when these change.
+ * Apply these rules before looking at Cargo metadata. A platform directory owns
+ * its config, sources, lockfiles and packaging inputs. The two native capsules
+ * have the same Cargo name, but distinct paths and gates.
  */
-const CAPSULE_PACKAGES = new Set(['openless-capsule', 'openless-native-capsule']);
+const OWNERS = [
+  ['openless-all/macos/native-capsule/', ['macos', 'macos-capsule']],
+  ['openless-all/windows/native-capsule/', ['windows', 'windows-capsule']],
+  ['openless-all/macos/', ['macos']],
+  ['openless-all/windows/', ['windows']],
+  ['openless-all/linux/', ['linux']],
+  ['openless-all/app/src-tauri/', ['android']],
+  ['openless-all/app/crates/openless-tauri-shared/', ['core_browser', 'macos', 'windows']],
+  [
+    'openless-all/app/crates/openless-capsule/',
+    ['core_browser', 'macos', 'windows', 'macos-capsule', 'windows-capsule', 'android'],
+  ],
+  ...['openless-core', 'micyou-dsp', 'micyou-infer'].map((name) => [
+    `openless-all/app/crates/${name}/`,
+    Object.keys(PLATFORM_PATHS),
+  ]),
+  ['openless-all/app/vendor/tauri-runtime-wry/', ['macos', 'windows', 'android']],
+  ['openless-all/app/vendor/cpal/', ['core_browser', 'macos', 'windows', 'android']],
+  ['openless-all/ios/', ['ios-device']],
+];
 
 /** Rust target_os names used when evaluating `cfg(...)` guards. */
 const PLATFORM_TARGET_OS = {
@@ -77,16 +100,8 @@ const PLATFORM_TARGET_OS = {
   android: 'android',
   linux: 'linux',
   harmony: 'ohos',
-  ios: 'ios',
-};
-
-const rust = () => {
-  try {
-    execFileSync('cargo', ['--version'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
+  'ios-device': 'ios',
+  core_browser: 'linux',
 };
 
 function cargoMetadata(manifestRelativePath) {
@@ -152,41 +167,49 @@ function splitTopLevel(inner) {
 }
 
 /** Package directory → package name, plus intra-repo dependency edges. */
-function buildGraph() {
+function buildGraph(readMetadata = cargoMetadata) {
   const packages = new Map();
   const edges = new Map();
-  for (const manifest of WORKSPACES) {
+  const manifests = [
+    SHARED_WORKSPACE,
+    ...['macos', 'windows', 'android'].map((platform) => `${PLATFORM_PATHS[platform]}/Cargo.toml`),
+  ];
+  for (const manifest of manifests) {
     let metadata;
     try {
-      metadata = cargoMetadata(manifest);
+      metadata = readMetadata(manifest);
     } catch {
       return null;
     }
-    if (!metadata) continue;
+    if (!metadata) return null;
     for (const pkg of metadata.packages) {
       const dir = relative(REPO_ROOT, dirname(pkg.manifest_path)).split(sep).join('/');
-      packages.set(pkg.name, { dir, manifest: `${dir}/Cargo.toml` });
+      packages.set(dir, { manifest: `${dir}/Cargo.toml` });
       const deps = (pkg.dependencies ?? [])
         .filter((dep) => dep.path)
-        .map((dep) => ({ name: dep.name, target: dep.target ?? null }));
-      edges.set(pkg.name, deps);
+        .map((dep) => ({
+          dir: relative(REPO_ROOT, dep.path).split(sep).join('/'),
+          target: dep.target ?? null,
+        }));
+      edges.set(dir, deps);
     }
   }
-  return packages.size ? { packages, edges } : null;
+  return Object.values(PLATFORM_PATHS).every((dir) => packages.has(dir))
+    ? { packages, edges }
+    : null;
 }
 
 function closureFor(graph, platform) {
   const targetOs = PLATFORM_TARGET_OS[platform];
   const seen = new Set();
-  const queue = [...(PLATFORM_ROOTS[platform] ?? [])];
+  const queue = [PLATFORM_PATHS[platform]];
   while (queue.length) {
-    const name = queue.pop();
-    if (seen.has(name) || !graph.packages.has(name)) continue;
-    seen.add(name);
-    for (const dep of graph.edges.get(name) ?? []) {
-      if (!graph.packages.has(dep.name)) continue;
+    const dir = queue.pop();
+    if (seen.has(dir) || !graph.packages.has(dir)) continue;
+    seen.add(dir);
+    for (const dep of graph.edges.get(dir) ?? []) {
       if (!evaluateCfg(dep.target, targetOs)) continue;
-      queue.push(dep.name);
+      queue.push(dep.dir);
     }
   }
   return seen;
@@ -195,14 +218,16 @@ function closureFor(graph, platform) {
 function changedFiles(base) {
   if (!base) return null;
   try {
-    const out = execFileSync('git', ['diff', '--name-only', `${base}...HEAD`], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const files = out
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
+    if (!/^[0-9a-f]{7,40}$/i.test(base)) return null;
+    const out = execFileSync(
+      'git',
+      ['diff', '--no-renames', '--name-only', '-z', `${base}...HEAD`],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    const files = out.split('\0').filter(Boolean);
     return files.length ? files : null;
   } catch {
     return null;
@@ -248,104 +273,70 @@ const motionSurface = (file) =>
   /^openless-all\/app\/[^/]+\.css$/.test(file) ||
   file.startsWith('openless-all/app/playwright');
 
-const iosProject = (file) => file.startsWith('openless-all/ios/');
-
 /**
  * Platforms a file's change can reach. `ALL` when the file is tooling or a
  * shared resource whose native consumers cannot be proven by one package.
  */
-function classify(file, context) {
+function classify(file, loadGraph) {
   // Generated index refreshes cannot reach product code; other AOCI paths
   // remain unclassified so configuration and new tooling still fail open.
   if (file === '.aoci/baseline.json' || file === 'aoci.code.txt') return new Set();
   if (prose(file)) return new Set();
+  for (const [prefix, tags] of OWNERS) {
+    if (file.startsWith(prefix)) return new Set(tags);
+  }
+  if (file.startsWith('openless-all/harmony/')) return new Set(['harmony']);
   if (contractSuite(file)) return ALL;
-  if (workflowOrTooling(file)) return ALL;
-  if (iosProject(file)) return new Set(['ios', 'ios-device']);
   if (nativeResource(file)) return ALL;
-  // Harmony packaging and verification read versionCode from this revision.
-  if (file === 'openless-all/linux/egui/package-revision') return new Set(['linux', 'harmony']);
   if (file.startsWith('openless-all/app/mobile-ime/')) return new Set(['android', 'harmony']);
-  if (file.startsWith('openless-all/windows/') || file.startsWith('openless-all/macos/'))
-    return ALL;
-  if (
-    file.startsWith('openless-all/linux/fcitx5-plugin/') ||
-    file.startsWith('openless-all/linux/scripts/')
-  )
-    return new Set(['linux']);
   if (file.startsWith('openless-all/android/') && !motionSurface(file)) return new Set(['android']);
-  if (androidTooling(file)) return new Set(['frontend', 'macos', 'windows', 'harmony', 'android']);
-
-  const tags = new Set();
+  if (androidTooling(file))
+    return new Set(['core_browser', 'frontend', 'macos', 'windows', 'harmony', 'android']);
   if (motionSurface(file)) {
     // The bundle is embedded in every shell that renders it. The Linux host uses
     // a native egui UI and does not consume `dist/` at all, and the Android job
     // only compiles the Rust crate (`npm run build` there just satisfies
     // `generate_context!`), so neither is in scope for a bundle-only change.
-    for (const tag of ['frontend', 'macos', 'windows', 'harmony']) tags.add(tag);
+    return new Set(['core_browser', 'frontend', 'macos', 'windows', 'harmony']);
   }
+  if (workflowOrTooling(file) && !file.startsWith('openless-all/app/crates/')) return ALL;
 
-  const owner = ownerPackage(file, context);
-  if (owner) {
-    if (CAPSULE_PACKAGES.has(owner)) tags.add('capsule');
-    for (const [platform, packages] of context.closures) {
-      if (packages.has(owner)) {
-        tags.add(platform);
-        if (platform === 'ios') tags.add('ios-device');
+  if (file.startsWith('openless-all/app/crates/')) {
+    const graph = loadGraph();
+    if (graph) {
+      const owner = ownerPackage(file, graph);
+      if (owner) {
+        const tags = Object.keys(PLATFORM_PATHS).filter((platform) =>
+          closureFor(graph, platform).has(owner),
+        );
+        if (tags.length) return new Set(tags);
       }
     }
   }
-  // Files outside every package still have to be evaluated by the shells that
-  // embed them (assets, fixtures, icons).
-  if (tags.size === 0) {
-    if (file.startsWith('openless-all/harmony/')) return new Set(['harmony']);
-    if (file.startsWith('openless-all/linux/egui/')) return new Set(['linux']);
-    return ALL;
-  }
-  return tags;
+  return ALL;
 }
 
-function ownerPackage(file, context) {
-  let best = null;
-  for (const [name, pkg] of context.graph.packages) {
-    if (file === pkg.manifest || file.startsWith(`${pkg.dir}/`)) {
-      if (!best || pkg.dir.length > best.dir.length) best = { name, dir: pkg.dir };
-    }
+function ownerPackage(file, graph) {
+  let best = '';
+  for (const [dir, pkg] of graph.packages) {
+    if ((file === pkg.manifest || file.startsWith(`${dir}/`)) && dir.length > best.length)
+      best = dir;
   }
-  return best?.name ?? null;
+  return best;
 }
 
 function isRustSource(file) {
   return file.endsWith('.rs') || file.endsWith('Cargo.toml') || file.endsWith('Cargo.lock');
 }
 
-function decide(area, context, files) {
-  const reached = new Set();
+function decide(area, loadGraph, files) {
   for (const file of files) {
-    const tags = classify(file, context);
+    const tags = classify(file, loadGraph);
     if (tags === ALL) return true;
-    for (const tag of tags) reached.add(tag);
+    if (tags.has(area)) return true;
+    if (area.endsWith('-msrv') && tags.has(area.slice(0, -5)) && isRustSource(file)) return true;
   }
-  switch (area) {
-    case 'msrv':
-      return files.some(isRustSource) || files.some(workflowOrTooling);
-    case 'tauri':
-      return ['macos', 'windows', 'android'].some((tag) => reached.has(tag));
-    case 'linux':
-      return reached.has('linux');
-    case 'harmony':
-      return reached.has('harmony');
-    case 'frontend':
-      return reached.has('frontend');
-    case 'android':
-      return reached.has('android');
-    case 'capsule':
-      return reached.has('capsule');
-    case 'ios-device':
-      return reached.has('ios-device');
-    default:
-      return true;
-  }
+  return false;
 }
 
 function main() {
@@ -357,14 +348,9 @@ function main() {
   if (!AREAS.includes(area)) run();
   const files = changedFiles(base);
   if (!files) run();
-  if (!rust()) run();
-  const graph = buildGraph();
-  if (!graph) run();
-  const closures = new Map();
-  for (const platform of Object.keys(PLATFORM_ROOTS)) {
-    closures.set(platform, closureFor(graph, platform));
-  }
-  const verdict = decide(area, { graph, closures }, files);
+  let graph;
+  const loadGraph = () => (graph === undefined ? (graph = buildGraph()) : graph);
+  const verdict = decide(area, loadGraph, files);
   process.stdout.write(`${verdict ? 'true' : 'false'}\n`);
 }
 

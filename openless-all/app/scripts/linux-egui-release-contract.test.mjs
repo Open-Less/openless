@@ -82,7 +82,7 @@ for (const [file, size] of [
 ]) {
   const [copy, shared] = await Promise.all([
     readFile(join(root, 'openless-all/linux/egui/packaging/icons', file)),
-    readFile(join(root, 'openless-all/app/src-tauri/icons', file)),
+    readFile(join(root, 'openless-all/macos/src-tauri/icons', file)),
   ]);
   assert.deepEqual(copy, shared, `${file} must match the shared icon`);
   assert.ok(pack.includes(`${size}:${file}`));

@@ -79,11 +79,14 @@ const sandbox = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'openless-dev-c
 try {
   const bin = join(sandbox, 'bin');
   mkdirSync(bin);
-  writeFileSync(
-    join(bin, 'npm'),
-    '#!/bin/bash\nprintf "%s\\n" "$*" "$CARGO_BUILD_JOBS:$CARGO_PROFILE_RELEASE_LTO:$CARGO_PROFILE_RELEASE_CODEGEN_UNITS:$CARGO_PROFILE_RELEASE_STRIP" "$RUSTC_WRAPPER" >> "$CAPTURE"\n',
-    { mode: 0o755 },
-  );
+  const macos = join(sandbox, 'macos');
+  const frontendBin = join(sandbox, 'app/node_modules/.bin');
+  mkdirSync(macos);
+  mkdirSync(frontendBin, { recursive: true });
+  const captureCommand =
+    '#!/bin/bash\nprintf "%s\\n" "$*" "$CARGO_BUILD_JOBS:$CARGO_PROFILE_RELEASE_LTO:$CARGO_PROFILE_RELEASE_CODEGEN_UNITS:$CARGO_PROFILE_RELEASE_STRIP" "$RUSTC_WRAPPER" >> "$CAPTURE"\n';
+  writeFileSync(join(bin, 'npm'), captureCommand, { mode: 0o755 });
+  writeFileSync(join(frontendBin, 'tauri'), captureCommand, { mode: 0o755 });
   const githubEnv = join(sandbox, 'github-env');
   const configured = spawnSync('bash', ['../macos/scripts/macos-build-env.sh'], {
     cwd: join(root, 'openless-all/app'),
@@ -103,7 +106,7 @@ try {
   for (const official of ['true', 'false']) {
     const capture = join(sandbox, `npm-${official}`);
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', build], {
-      cwd: join(root, 'openless-all/app'),
+      cwd: macos,
       env: {
         ...process.env,
         ...buildEnv,
@@ -113,6 +116,7 @@ try {
         CAPTURE: capture,
       },
       encoding: 'utf8',
+      timeout: 5000,
     });
     assert.equal(result.status, 0, result.stderr);
     const calls = readFileSync(capture, 'utf8');

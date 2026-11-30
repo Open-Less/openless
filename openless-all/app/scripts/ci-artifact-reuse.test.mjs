@@ -8,7 +8,7 @@ import yaml from 'js-yaml';
 const ci = yaml.load(
   readFileSync(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8'),
 );
-const stable = ci.jobs['cross-platform'];
+const stable = ci.jobs.windows;
 const step = (name) => {
   const value = stable.steps.find((candidate) => candidate.name === name);
   assert.ok(value, `retain ${name}`);
@@ -22,24 +22,27 @@ for (const name of [
 ]) {
   assert.equal(
     step(name).env.CARGO_TARGET_DIR,
-    '${{ github.workspace }}/openless-all/app/src-tauri/target',
+    '${{ github.workspace }}/openless-all/windows/src-tauri/target',
   );
 }
 assert.match(
-  step('Run Codex writable-roots sandbox contract').run,
-  /--target-dir src-tauri\/target /,
+  ci.jobs.macos.steps.find((step) => step.name === 'Run Codex writable-roots sandbox contract').run,
+  /--target-dir \.\.\/(?:macos|windows)\/src-tauri\/target /,
 );
-assert.match(step('Run Windows audio COM lifecycle tests').run, /--target-dir src-tauri\/target /);
 assert.match(
-  step('Run Rust-only backend unit tests (Windows)').run,
-  /--target-dir src-tauri\/target /,
+  step('Run Windows audio COM lifecycle tests').run,
+  /--target-dir \.\.\/(?:macos|windows)\/src-tauri\/target /,
+);
+assert.match(
+  step('Run shared backend integration tests (Windows)').run,
+  /--target-dir \.\.\/(?:macos|windows)\/src-tauri\/target /,
 );
 assert.match(
   step('Compile opt-in Windows hang diagnostics host').run,
   /--profile test.*--lib --bins/,
 );
-assert.equal(step('Run real Windows runtime ownership lifecycle').if, "runner.os == 'Windows'");
-assert.equal(step('Run native recorder module tests (Windows)').if, "runner.os == 'Windows'");
+assert.equal(step('Run real Windows runtime ownership lifecycle').if, undefined);
+assert.equal(step('Run native recorder module tests (Windows)').if, undefined);
 assert.match(step('Record runner resources and compiler limits').run, /os\.totalmem\(\)/);
 const input = ci.on.workflow_dispatch.inputs.windows_build_jobs;
 assert.equal(input.type, 'choice');
@@ -48,7 +51,7 @@ assert.deepEqual(input.options, ['2', '4']);
 for (const key of ['CARGO_BUILD_JOBS', 'CMAKE_BUILD_PARALLEL_LEVEL']) {
   assert.equal(
     stable.env[key],
-    "${{ matrix.label == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.windows_build_jobs || '2' }}",
+    "${{ github.event_name == 'workflow_dispatch' && inputs.windows_build_jobs || '2' }}",
   );
   assert.equal(
     ci.jobs['windows-msrv'].env[key],
@@ -66,7 +69,8 @@ for (const [event, label, selected, expected] of [
   ['workflow_dispatch', 'macOS', '4', '2'],
   ['workflow_dispatch', 'Windows', '', '2'],
 ]) {
-  const expression = stable.env.CARGO_BUILD_JOBS.slice(3, -2).trim();
+  const expression =
+    label === 'macOS' ? 'String(2)' : stable.env.CARGO_BUILD_JOBS.slice(3, -2).trim();
   assert.equal(
     vm.runInNewContext(expression, {
       github: { event_name: event },

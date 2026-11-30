@@ -89,15 +89,19 @@ assert.ok(sharedKeys(androidApk).some((key) => key.startsWith('android-')));
 // gate and save only from beta, so a run costs ~40 s and the common PR pays no
 // runner for them at all.
 {
-  const capsuleJob = ci.match(/\n  native-capsule:[\s\S]*?(?=\n  [a-z-]+:\n)/)?.[0] ?? '';
-  assert.ok(capsuleJob, 'ci.yml must run the capsule crates as the native-capsule job');
-  assert.match(capsuleJob, /shared-key: native-capsule/);
-  assert.match(capsuleJob, /save-if: \$\{\{ github\.ref == 'refs\/heads\/beta'/);
-  assert.match(
-    capsuleJob,
-    /if: needs\.changes\.outputs\.capsule != 'false'/,
-    'the capsule job must be gated on its own area, not run for every desktop change',
-  );
+  for (const platform of ['macos', 'windows']) {
+    const capsuleJob =
+      ci.match(new RegExp(`\\n  ${platform}-capsule:[\\s\\S]*?(?=\\n  [a-z-]+:\\n)`))?.[0] ?? '';
+    assert.ok(capsuleJob.includes(`openless-all/${platform}/native-capsule -> target`));
+    assert.ok(capsuleJob, 'ci.yml must run the capsule crates as the native-capsule job');
+    assert.match(capsuleJob, /shared-key: native-capsule/);
+    assert.match(capsuleJob, /save-if: \$\{\{ github\.ref == 'refs\/heads\/beta'/);
+    assert.match(
+      capsuleJob,
+      new RegExp(`if: needs\\.changes\\.outputs\\.${platform}-capsule != 'false'`),
+      'the capsule job must be gated on its own area, not run for every desktop change',
+    );
+  }
   assert.ok(
     !existsSync(join(root, '.github/workflows/native-capsule.yml')),
     'native-capsule.yml must stay merged into ci.yml',

@@ -165,7 +165,14 @@ def main():
         RCLONE_CONFIG_OSS_ENDPOINT=os.environ.get('OSS_ENDPOINT', 'oss-cn-zhangjiakou.aliyuncs.com'))
     root = Path(os.environ.get('RUNNER_TEMP', tempfile.gettempdir())) / 'openless-release-mirror'
     root.mkdir(parents=True, exist_ok=True)
-    pubkey = json.loads((Path(__file__).parent / '../src-tauri/tauri.conf.json').read_text())['plugins']['updater']['pubkey']
+    platform_root = Path(__file__).resolve().parents[2]
+    keys = [
+        json.loads((platform_root / platform / 'src-tauri/tauri.conf.json').read_text())['plugins']['updater']['pubkey']
+        for platform in ('macos', 'windows')
+    ]
+    pubkey, windows_pubkey = keys
+    if pubkey != windows_pubkey:
+        raise ValueError('The macOS and Windows updater public keys differ')
     public = root / 'updater.pub'
     public.write_bytes(base64.b64decode(pubkey, validate=True))
     def verify(payload, signature):

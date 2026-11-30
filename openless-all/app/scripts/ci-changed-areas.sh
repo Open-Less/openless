@@ -4,7 +4,8 @@
 #
 #   ci-changed-areas.sh <area> [base-sha]
 #
-# Areas: tauri | msrv | linux | harmony | frontend | android | capsule | ios-device
+# Areas: core_browser | macos | windows | macos-msrv | windows-msrv |
+#        macos-capsule | windows-capsule | linux | harmony | frontend | android | ios-device
 #
 # The decision is made by scripts/ci-impact.mjs, which walks Cargo's own package
 # graph (`cargo metadata`) from each platform's root package: a file is in scope
@@ -24,7 +25,7 @@
 # cannot reach it, never of a failure to read the change set.
 set -uo pipefail
 
-area=${1:?usage: ci-changed-areas.sh <tauri|msrv|linux|harmony|frontend|android|capsule|ios-device> [base-sha]}
+area=${1:?usage: ci-changed-areas.sh <area> [base-sha]}
 base=${2:-}
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 script="$repo_root/openless-all/app/scripts/ci-impact.mjs"

@@ -4,12 +4,17 @@ name: Focused Core and browser validation
 # where this new workflow has not been merged to the default branch yet.
 on:
   workflow_call:
+    inputs:
+      shared-only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   core-tests:
+    if: '!inputs.shared-only'
     name: Full shared Core / ${{ matrix.configuration }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -101,7 +106,7 @@ jobs:
   core:
     name: Full shared Core (default + desktop attachments)
     needs: [core-tests]
-    if: always()
+    if: always() && !inputs.shared-only
     runs-on: ubuntu-24.04
     steps:
       - name: Require both full Core configurations
@@ -110,9 +115,34 @@ jobs:
         run: test "$CORE_RESULT" = success
 
   linux:
+    if: '!inputs.shared-only'
     uses: ./.github/workflows/linux-clipboard-validation.yml
 
+  tauri-shared:
+    name: Shared desktop backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux-dependencies
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: openless-all/app/crates/openless-tauri-shared -> target
+          shared-key: tauri-shared-linux
+          save-if: ${{ github.ref == 'refs/heads/beta' && github.event_name == 'push' }}
+      - run: cargo test --manifest-path openless-all/app/crates/openless-tauri-shared/Cargo.toml --locked
+      - run: cargo clippy --manifest-path openless-all/app/crates/openless-tauri-shared/Cargo.toml --locked --all-targets -- -D warnings
+
   browsers:
+    if: '!inputs.shared-only'
     name: Focused browser / ${{ matrix.browser }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -151,6 +181,7 @@ jobs:
         run: |
           node scripts/ci-consolidation.test.mjs
           node scripts/ci-changed-areas.test.mjs
+          node scripts/desktop-platform-isolation-contract.test.mjs
       - run: npm run build
         timeout-minutes: 10
       - name: Resolve Playwright browser version

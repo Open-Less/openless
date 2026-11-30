@@ -2936,7 +2936,7 @@ fn classify_build_stream_err(err: cpal::BuildStreamError) -> RecorderError {
 
 /// Whether the error string implies "no usable input device right now" (as opposed to
 /// permission denied). Keyword set kept in sync with permissions.rs::is_no_device_error; the
-/// backend-tests harness compiles this module standalone, so no cross-module reference.
+/// Keep this conversion local so the recorder can be tested independently.
 fn is_no_device_error(lower: &str) -> bool {
     [
         "no default input device",

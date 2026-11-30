@@ -44,7 +44,11 @@ function resolveBundleDir() {
     }
     return apkDir;
   }
-  return fileURLToPath(new URL('../src-tauri/target/release/bundle/', import.meta.url));
+  const platform = { darwin: 'macos', windows: 'windows' }[target];
+  if (!platform) throw new Error(`Unknown updater target: ${target}`);
+  return fileURLToPath(
+    new URL(`../../${platform}/src-tauri/target/release/bundle/`, import.meta.url),
+  );
 }
 
 const bundleDir = resolveBundleDir();

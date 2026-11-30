@@ -29,7 +29,7 @@ assert.match(manifest.run, /source_sha/);
 assert.match(manifest.run, /protocol_revision/);
 assert.match(
   manifest.run,
-  /windows\\ime\\src\\text_service\.cpp[\s\S]*kStatusProtocolVersion/,
+  /ime\\src\\text_service\.cpp[\s\S]*kStatusProtocolVersion/,
   'Windows provenance manifest must derive protocol_revision from text_service.cpp rather than a stale literal',
 );
 assert.doesNotMatch(
@@ -99,7 +99,7 @@ for (const version of ['256.0.0', '1.256.0', '1.0.65536', 'invalid'])
 assert.equal(
   (
     build.run.match(
-      /bundle "\$\{diagnostic_args\[@\]\}" --bundles msi --config src-tauri\/tauri.msi-version.json/g,
+      /bundle "\$\{diagnostic_args\[@\]\}" --bundles msi --config "\$capsule_config" --config src-tauri\/tauri.msi-version.json/g,
     ) ?? []
   ).length,
   2,

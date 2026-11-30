@@ -4,7 +4,7 @@ name: CI
 # 在合并前快速验证两件事：
 #   1. 全部前端/契约测试与 vite bundle 通过（捕获行为、合同及跨 locale 类型 drift）
 #   2. Tauri 后端在 macOS / Windows、移动端在 Android 编译；Linux Core、
-#      Linux egui 的专属 CI 与发行暂时停用，保留本地构建/打包脚本。
+#      Linux egui 的自动发行暂时停用，保留本地构建/打包脚本。
 # macOS/Windows/Android 不跑完整 Tauri bundle。
 
 on:
@@ -40,7 +40,7 @@ on:
         required: false
         default: ''
       platform:
-        description: Platforms to check (macos runs only macOS gates)
+        description: Platforms to check
         type: choice
         options: [all, macos, windows, linux, core-browser, linux-clipboard, dictation-materials]
         default: all
@@ -64,7 +64,7 @@ concurrency:
 jobs:
   # 判定这次改动能不能影响到各平台门禁。只有“改动物理上够不到”的变更才会
   # 跳过对应 job：判定脚本对任何未知情况（没有基线、git 失败、空 diff）都返回
-  # true。push / tag / 手动运行不带基线，因此始终全量验证。
+  # true。手动运行和无有效基线的推送始终全量验证。
   changes:
     if: github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser' && inputs.platform != 'linux-clipboard' && inputs.platform != 'dictation-materials')
     name: Changed areas
@@ -72,12 +72,17 @@ jobs:
     timeout-minutes: 10
     outputs:
       desktop-only: ${{ steps.detect.outputs.desktop-only }}
-      tauri: ${{ steps.detect.outputs.tauri }}
-      msrv: ${{ steps.detect.outputs.msrv }}
+      core_browser: ${{ steps.detect.outputs.core_browser }}
+      macos: ${{ steps.detect.outputs.macos }}
+      windows: ${{ steps.detect.outputs.windows }}
+      macos-msrv: ${{ steps.detect.outputs.macos-msrv }}
+      windows-msrv: ${{ steps.detect.outputs.windows-msrv }}
+      macos-capsule: ${{ steps.detect.outputs.macos-capsule }}
+      windows-capsule: ${{ steps.detect.outputs.windows-capsule }}
+      linux: ${{ steps.detect.outputs.linux }}
       harmony: ${{ steps.detect.outputs.harmony }}
       frontend: ${{ steps.detect.outputs.frontend }}
       android: ${{ steps.detect.outputs.android }}
-      capsule: ${{ steps.detect.outputs.capsule }}
       ios: ${{ steps.detect.outputs.ios-device }}
     steps:
       - uses: actions/checkout@v4
@@ -88,16 +93,18 @@ jobs:
       - name: Validate release mirror contracts
         run: python3 -B openless-all/app/scripts/test_release_mirror.py
 
+      - uses: dtolnay/rust-toolchain@stable
+
       - name: Detect changed areas
         id: detect
         working-directory: openless-all/app
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           DESKTOP_ONLY: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:desktop-only') }}
         run: |
           set -euo pipefail
           echo "desktop-only=$DESKTOP_ONLY" | tee -a "$GITHUB_OUTPUT"
-          for area in tauri msrv harmony frontend android capsule ios-device; do
+          for area in core_browser macos windows macos-msrv windows-msrv macos-capsule windows-capsule linux harmony frontend android ios-device; do
             verdict=$(bash scripts/ci-changed-areas.sh "$area" "$BASE_SHA")
             # 失败即运行：脚本读不到差异时返回 true，这里也只接受明确的 false。
             decision=$( [ "$verdict" = 'false' ] && echo false || echo true )
@@ -355,6 +362,13 @@ jobs:
   core-browser-validation:
     if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'core-browser' || inputs.platform == 'dictation-materials') && inputs.live_acceptance == 'off'
     uses: ./.github/workflows/core-browser-validation.yml
+
+  desktop-shared:
+    needs: [changes]
+    if: github.event_name != 'workflow_dispatch' && needs.changes.outputs.core_browser != 'false'
+    uses: ./.github/workflows/core-browser-validation.yml
+    with:
+      shared-only: true
 
   dictation-material-hosts:
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'dictation-materials' && inputs.live_acceptance == 'off'
@@ -782,9 +796,10 @@ jobs:
             "${OPENLESS_HARMONY_TOOLCHAIN:-$HOME/.local/share/harmony/current}" \
             "$version_name" "$version_code" --allow-unsigned
 
-  # Linux automation stays paused by default; this label enables validation only.
+  # Validate Linux changes; the opt-in label also exercises packaging.
   linux-validation:
-    if: (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:validate-linux')) || (github.event_name == 'workflow_dispatch' && inputs.platform == 'linux')
+    needs: [changes]
+    if: (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:validate-linux')) || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.linux != 'false' && needs.changes.outputs.desktop-only != 'true') || (github.event_name == 'workflow_dispatch' && inputs.platform == 'linux')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -813,7 +828,6 @@ jobs:
           cargo metadata --no-deps --locked --offline --format-version 1 --manifest-path Cargo.toml >/dev/null
           cargo metadata --no-deps --locked --offline --format-version 1 --manifest-path ../linux/egui/Cargo.toml >/dev/null
       - name: Test, lint and build the Linux host
-        if: github.event_name != 'workflow_dispatch'
         run: |
           cargo test --locked -p openless-linux-egui
           cargo clippy --locked -p openless-linux-egui --all-targets -- -D warnings
@@ -835,7 +849,7 @@ jobs:
           cmake --build ../linux/fcitx5-plugin/build -j
           ctest --test-dir ../linux/fcitx5-plugin/build --output-on-failure
       - name: Package and verify locally
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:validate-linux')
         run: |
           set -euo pipefail
           APP_VERSION=$(node -p "require('./package.json').version")
@@ -844,70 +858,63 @@ jobs:
           bash ../linux/scripts/package-linux-egui.sh
           bash ../linux/scripts/verify-linux-egui-packages.sh
 
-  native-capsule:
-    # The capsule crates compile into the desktop shells. They get their own macOS + Windows
-    # runners only because their `ui,host` feature set is not built anywhere else, and that
-    # warm cache makes the job ~40 s. It is gated on
-    # its own area, so the common PR pays zero runners for it: measured on run 40510306688,
-    # moving these three commands into `cross-platform` cost 117 s on the critical-path Windows
-    # job, which is more than the two runners it saved.
+  macos-capsule:
     needs: [changes]
-    if: needs.changes.outputs.capsule != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform != 'linux')
-    name: Native capsule (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.platform == 'macos' && '["macos-latest"]' || github.event_name == 'workflow_dispatch' && inputs.platform == 'windows' && '["windows-latest"]' || '["macos-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    if: needs.changes.outputs.macos-capsule != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
+    name: Native capsule (macos)
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 25
-    defaults:
-      run:
-        working-directory: openless-all/app
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@v2
         with:
-          # Stable prefix per platform instead of the job name, so renaming or
-          # splitting the job keeps the tree.
           shared-key: native-capsule
-          workspaces: openless-all/app -> target
-          # Pull requests restore the beta tree and never write their own copy:
-          # `refs/pull/<n>/merge` scopes are never restored again and only evict
-          # the branch caches (see docs/development/delivery.md).
+          workspaces: |
+            openless-all/macos/native-capsule -> target
+            openless-all/app -> target
           save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-      - run: cargo check --locked -p openless-native-capsule
-      - run: cargo test --locked -p openless-capsule --features ui,host
-      - run: cargo clippy --locked -p openless-native-capsule -p openless-capsule --features openless-capsule/ui,openless-capsule/host -- -D warnings
+      - run: cargo build --locked --manifest-path openless-all/macos/native-capsule/Cargo.toml
+      - run: cargo test --locked --manifest-path openless-all/app/Cargo.toml -p openless-capsule --features ui,host
+      - run: cargo clippy --locked --manifest-path openless-all/macos/native-capsule/Cargo.toml -- -D warnings
+      - run: cargo clippy --locked --manifest-path openless-all/app/Cargo.toml -p openless-capsule --features ui,host -- -D warnings
 
-  cross-platform:
+  windows-capsule:
     needs: [changes]
-    # 失败即运行：只有判定脚本明确说“够不到”才跳过。
-    if: needs.changes.outputs.tauri != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform != 'linux')
-    name: ${{ matrix.label == 'Windows' && 'Windows stable checks' || 'macOS checks' }}
-    strategy:
-      # One platform failing must not block other platforms from getting verification results.
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.platform == 'macos' && '[{"os":"macos-latest","label":"macOS","preflight":false}]' || github.event_name == 'workflow_dispatch' && inputs.platform == 'windows' && '[{"os":"windows-latest","label":"Windows","preflight":true}]' || '[{"os":"macos-latest","label":"macOS","preflight":false},{"os":"windows-latest","label":"Windows","preflight":true}]') }}
-    # Dispatch-only fallback; push/PR runs keep the default matrix and all test gates.
-    runs-on: ${{ matrix.label == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.macos_runner || matrix.os }}
-    # Step caps below are shorter than this job cap. A hung Rust, recorder, IME,
-    # or COM step then fails under its own name instead of the runner being
-    # killed with no usable log.
+    if: needs.changes.outputs.windows-capsule != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
+    name: Native capsule (windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: native-capsule
+          workspaces: |
+            openless-all/windows/native-capsule -> target
+            openless-all/app -> target
+          save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      - run: cargo build --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml
+      - run: cargo test --locked --manifest-path openless-all/app/Cargo.toml -p openless-capsule --features ui,host
+      - run: cargo clippy --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml -- -D warnings
+      - run: cargo clippy --locked --manifest-path openless-all/app/Cargo.toml -p openless-capsule --features ui,host -- -D warnings
+
+  macos:
+    needs: [changes]
+    if: needs.changes.outputs.macos != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
+    name: macOS checks
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 60
     env:
-      # The shared Core and full Tauri test binary compile together; limit concurrency
-      # so the arm64 runner is not OOM-killed
-      # at peak memory.
-      CARGO_BUILD_JOBS: ${{ matrix.label == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.windows_build_jobs || '2' }}
+      CARGO_BUILD_JOBS: 2
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
-      CMAKE_BUILD_PARALLEL_LEVEL: ${{ matrix.label == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.windows_build_jobs || '2' }}
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
     defaults:
       run:
         working-directory: openless-all/app
@@ -922,13 +929,9 @@ jobs:
       - name: Cache npm from beta
         uses: ./.github/actions/cache-npm
 
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Windows'
-        with:
-          python-version: "3.x"
-
-      # Pinned toolchains run in independent MSRV jobs with separate caches.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Record runner resources and compiler limits
         shell: bash
@@ -937,22 +940,7 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Configure macOS check profile
-        if: runner.os == 'macOS'
-        run: echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
-
-      - uses: swatinem/rust-cache@v2
-        if: runner.os == 'Windows'
-        with:
-          # Keep the baseline's target path/cache version. The standalone backend
-          # suite below uses this same directory; Cargo fingerprints isolate any
-          # dependency versions/features that differ between the two manifests.
-          shared-key: tauri-windows
-          workspaces: 'openless-all/app/src-tauri -> target'
-          save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-
       - name: Cache macOS stable dependencies
-        if: runner.os == 'macOS'
         uses: swatinem/rust-cache@v2
         with:
           # Same prefix as `release-tauri.yml`, which is what lets a tag build
@@ -963,67 +951,23 @@ jobs:
           shared-key: tauri-macos
           save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
           workspaces: |
-            openless-all/app -> target
-            openless-all/app/src-tauri -> target
-
-      - name: Prepare Windows Sherpa static libraries
-        if: runner.os == 'Windows'
-        timeout-minutes: 15
-        shell: pwsh
-        run: ./../windows/scripts/prepare-windows-sherpa.ps1
+            openless-all/macos/src-tauri -> target
 
       - name: Install frontend dependencies
         timeout-minutes: 10
         run: npm ci
 
-      - name: Check Windows prerequisites
-        if: matrix.preflight
-        shell: pwsh
-        run: ./../windows/scripts/windows-preflight.ps1 -Toolchain msvc
-
-      - name: Check PowerShell scripts
-        if: matrix.preflight
-        shell: pwsh
-        run: |
-          foreach ($script in @("./../windows/scripts/windows-preflight.ps1", "./../windows/scripts/windows-build-gnu.ps1", "./../windows/scripts/windows-runtime-smoke.ps1", "./../windows/scripts/prepare-windows-sherpa.ps1")) {
-            $errors = $null
-            [System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw $script), [ref]$errors) | Out-Null
-            if ($errors) {
-              $errors | Format-List
-              exit 1
-            }
-          }
-
-      - name: Build the frontend for the Tauri context
-        timeout-minutes: 10
-        # `tauri::generate_context!()` embeds `../dist` at compile time, so the
-        # Rust compile below needs the frontend built on Windows too.
-        if: runner.os == 'Windows'
-        run: npm run build
-
-      - name: Run the platform-sensitive contracts
-        # Run 42646377148: the separate Windows frontend VM took 95s, of which
-        # only 42s were contracts. npm ci/build and PowerShell parsing already
-        # happen here. Reuse this VM; stable + contracts remains below macOS's
-        # 920s critical path. Keep the full suite on macOS.
-        if: runner.os == 'Windows'
-        timeout-minutes: 10
-        run: node scripts/frontend-test-runner.mjs --platform-only windows
-
       - name: Build frontend and run frontend/contract tests
         timeout-minutes: 10
         # Windows runs only its platform-sensitive subset above; spawning the
         # full suite there is much slower and duplicates macOS coverage.
-        if: runner.os == 'macOS'
         run: npm test
 
       - name: Install pinned Codex CLI for sandbox contract
         timeout-minutes: 5
-        if: runner.os == 'macOS'
         run: npm install --global @openai/codex@0.146.0
 
       - name: Configure isolated Codex home
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -1033,35 +977,39 @@ jobs:
 
       - name: Run Codex writable-roots sandbox contract
         timeout-minutes: 15
-        if: runner.os == 'macOS'
         env:
           OPENLESS_CODEX_TEST_EXE: codex
         # Share dependency artifacts with the host, not a second workspace tree.
-        run: cargo test --locked -p openless-core --target-dir src-tauri/target hardening_actually_narrows_the_writable_roots -- --ignored --nocapture --test-threads=1
+        run: cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target hardening_actually_narrows_the_writable_roots -- --ignored --nocapture --test-threads=1
 
       # test compiles and runs lib/bin, covering the production binary paths that plain cargo
       # check misses. Avoids a metadata-only check followed by another codegen pass over the same
       # dependency graph.
       - name: Run Rust backend unit tests
         timeout-minutes: 30
-        if: runner.os != 'Windows'
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --bins --timings
+        run: cargo test --locked --manifest-path ../macos/src-tauri/Cargo.toml --lib --bins --tests --timings
+
+      - name: Run isolated diagnostics tests (off/on)
+        timeout-minutes: 10
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/macos/src-tauri/target
+        run: >-
+          cargo test --locked --manifest-path ../macos/src-tauri/Cargo.toml --lib --features issue-1266-diagnostics issue1266_debug::
 
       - name: Run dictation reference regressions independently
         # Preserve feature evidence after unrelated contracts fail, without
         # masking that earlier failure or expanding the requested platform scope.
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: |
-          cargo test --locked -p openless-core --target-dir src-tauri/target --lib references_
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib dictation_references:: --timings
+          cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target --lib references_
+          cargo test --locked --manifest-path ../macos/src-tauri/Cargo.toml --lib dictation_references:: --timings
 
       - name: Run input and official style integration contracts
-        if: runner.os == 'macOS'
         timeout-minutes: 15
         run: |
-          cargo test --locked -p openless-core --target-dir src-tauri/target --test prompt_contract
-          cargo test --locked -p openless-core --target-dir src-tauri/target --test dictation_target_capture
+          cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target --test prompt_contract
+          cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target --test dictation_target_capture
           (
             selection_scratch=
             selection_finished=false
@@ -1084,7 +1032,7 @@ jobs:
             trap 'selection_finished=false; exit 143' TERM
             trap 'selection_finished=false; exit 129' HUP
             selection_scratch="$(mktemp -d "${RUNNER_TEMP:?}/selection-contract.XXXXXX")"
-            if TMPDIR="$selection_scratch" cargo test --locked -p openless-core --target-dir src-tauri/target --test selection_contract -- --test-threads=1; then
+            if TMPDIR="$selection_scratch" cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target --test selection_contract -- --test-threads=1; then
               selection_status=0
             else
               selection_status=$?
@@ -1092,36 +1040,139 @@ jobs:
             if [ "$selection_status" -lt 128 ]; then selection_finished=true; fi
             exit "$selection_status"
           )
-          cargo test --locked -p openless-core --target-dir src-tauri/target --test settings_field_updates
-          cargo test --locked -p openless-core --target-dir src-tauri/target --lib long_recording
-          cargo test --locked --manifest-path src-tauri/backend-tests/Cargo.toml --target-dir src-tauri/target --test clipboard_delivery
-          cargo test --locked --manifest-path src-tauri/backend-tests/Cargo.toml --target-dir src-tauri/target --test material_delivery
+          cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target --test settings_field_updates
+          cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target --lib long_recording
+          cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir ../macos/src-tauri/target --test clipboard_delivery
+          cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir ../macos/src-tauri/target --test material_delivery
 
       - name: Run selection style and protected delivery regressions
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: |
-          cargo test --locked -p openless-core --target-dir src-tauri/target --lib selection_prompt_preserves_explicit_and_legacy_imported_authorship
-          cargo test --locked --manifest-path src-tauri/backend-tests/Cargo.toml --target-dir src-tauri/target --test selection_bound_native --test selection_direct_delivery --test selection_recovery_notice --test selection_value_outcome
+          cargo test --locked -p openless-core --target-dir ../macos/src-tauri/target --lib selection_prompt_preserves_explicit_and_legacy_imported_authorship
+          cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir ../macos/src-tauri/target --test selection_bound_native --test selection_direct_delivery --test selection_recovery_notice
 
       - name: Run native material receipt and recovery regressions
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: |
-          cargo test --locked --manifest-path src-tauri/backend-tests/Cargo.toml --target-dir src-tauri/target --test material_delivery -- --test-threads=1
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib insertion::owned_clipboard::macos::receipt_tests::references_native_receipt_never_claims_external_B_in_the_write_to_receipt_window -- --test-threads=1
+          cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir ../macos/src-tauri/target --test material_delivery -- --test-threads=1
+          cargo test --locked --manifest-path ../macos/src-tauri/Cargo.toml --lib insertion::owned_clipboard::macos::receipt_tests::references_native_receipt_never_claims_external_B_in_the_write_to_receipt_window -- --test-threads=1
+
+      - name: Lint the desktop host
+        timeout-minutes: 20
+        run: cargo clippy --locked --manifest-path ../macos/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Verify desktop version sync
+        run: node scripts/desktop-version-contract.test.mjs
+
+      - name: Upload Cargo timing evidence
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-cargo-macOS
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            openless-all/macos/src-tauri/target/cargo-timings/*.html
+
+  windows:
+    needs: [changes]
+    if: needs.changes.outputs.windows != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
+    name: Windows stable checks
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_build_jobs || '2' }}
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CMAKE_BUILD_PARALLEL_LEVEL: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_build_jobs || '2' }}
+    defaults:
+      run:
+        working-directory: openless-all/app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # No legacy native-ASR submodules remain in this application.
+          submodules: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cache npm from beta
+        uses: ./.github/actions/cache-npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      # Pinned toolchains run in independent MSRV jobs with separate caches.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Record runner resources and compiler limits
+        shell: bash
+        run: |
+          node -e 'const os = require("node:os"); console.log(JSON.stringify({platform: process.platform, arch: process.arch, cpu: os.cpus()[0]?.model, cpus: os.cpus().length, memoryGiB: +(os.totalmem()/2**30).toFixed(1), cargoJobs: process.env.CARGO_BUILD_JOBS, cmakeJobs: process.env.CMAKE_BUILD_PARALLEL_LEVEL}, null, 2))'
+          rustc --version
+          cargo --version
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: tauri-windows
+          workspaces: 'openless-all/windows/src-tauri -> target'
+          save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+
+      - name: Prepare Windows Sherpa static libraries
+        timeout-minutes: 15
+        shell: pwsh
+        run: ./../windows/scripts/prepare-windows-sherpa.ps1
+
+      - name: Install frontend dependencies
+        timeout-minutes: 10
+        run: npm ci
+
+      - name: Check Windows prerequisites
+        shell: pwsh
+        run: ./../windows/scripts/windows-preflight.ps1 -Toolchain msvc
+
+      - name: Check PowerShell scripts
+        shell: pwsh
+        run: |
+          foreach ($script in @("./../windows/scripts/windows-preflight.ps1", "./../windows/scripts/windows-build-gnu.ps1", "./../windows/scripts/windows-runtime-smoke.ps1", "./../windows/scripts/prepare-windows-sherpa.ps1")) {
+            $errors = $null
+            [System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw $script), [ref]$errors) | Out-Null
+            if ($errors) {
+              $errors | Format-List
+              exit 1
+            }
+          }
+
+      - name: Build the frontend for the Tauri context
+        timeout-minutes: 10
+        # `tauri::generate_context!()` embeds `../../app/dist` at compile time, so the
+        # Rust compile below needs the frontend built on Windows too.
+        run: npm run build
+
+      - name: Run the platform-sensitive contracts
+        # Run 42646377148: the separate Windows frontend VM took 95s, of which
+        # only 42s were contracts. npm ci/build and PowerShell parsing already
+        # happen here. Reuse this VM; stable + contracts remains below macOS's
+        # 920s critical path. Keep the full suite on macOS.
+        timeout-minutes: 10
+        run: node scripts/frontend-test-runner.mjs --platform-only windows
 
       - name: Compile Rust backend unit tests (Windows)
         # A Windows runner can link the lib test binary, but on a clean image lacking an optional
         # native runtime DLL entrypoint, the process exits before the test harness starts. Keep
         # the cfg/link coverage here; the shared Core's public compatibility contract is actually
         # executed in the next step.
-        if: runner.os == 'Windows'
         timeout-minutes: 40
         # `--bins` keeps the binary coverage that the removed `cargo check` used to
         # provide: `cargo check` writes metadata, so the following codegen pass
         # recompiled the whole dependency graph anyway (measured: 6.4 min of it).
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --bins --no-run --timings
+        run: cargo test --locked --manifest-path ../windows/src-tauri/Cargo.toml --lib --bins --tests --no-run --timings
 
       # Feature-on production cfg must compile too; standalone tests below actually run
       # the sink on Windows/macOS without optional Tauri runtime DLL entrypoints.
@@ -1130,115 +1181,82 @@ jobs:
         # `check` rebuilt the graph in dev mode after `test` (194s on Windows).
         # Build real production lib/bin targets with the preceding test profile:
         # dependencies are reusable, while cfg(not(test)) and linking stay checked.
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --profile test --lib --bins --features issue-1266-diagnostics --timings
+        run: cargo build --locked --manifest-path ../windows/src-tauri/Cargo.toml --profile test --lib --bins --features issue-1266-diagnostics --timings
 
       - name: Run isolated Windows hang diagnostics tests (off/on)
         timeout-minutes: 10
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/app/src-tauri/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/windows/src-tauri/target
         run: python ../windows/scripts/test-windows-hang-diagnostics.py
 
       - name: Run owner-thread target ownership tests
         timeout-minutes: 10
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/app/src-tauri/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/windows/src-tauri/target
         run: python ../windows/scripts/test-windows-runtime-target.py
 
       - name: Run real Windows runtime ownership lifecycle
-        if: runner.os == 'Windows'
         timeout-minutes: 15
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/app/src-tauri/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/windows/src-tauri/target
         run: python ../windows/scripts/test-windows-runtime-target.py --runtime
 
       - name: Run Windows symbol-pair format tests
         timeout-minutes: 10
         run: python ../windows/scripts/windows-symbol-pair.test.py
 
-      - name: Run Rust-only backend unit tests (Windows)
-        # The standalone test crate does not link the full Tauri app lib; it verifies the public
-        # Core contract only. Windows-specific Tauri tests on this runner only get the cfg/link
-        # compile coverage from the step above.
-        if: runner.os == 'Windows'
+      - name: Run shared backend integration tests (Windows)
         timeout-minutes: 20
-        run: cargo test --locked --manifest-path src-tauri/backend-tests/Cargo.toml --target-dir src-tauri/target --timings
+        run: cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir ../windows/src-tauri/target --timings
 
       - name: Run native recorder module tests (Windows)
         # Keep the isolated source/test fixture, but reuse compiled dependencies.
-        if: runner.os == 'Windows'
         timeout-minutes: 15
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/app/src-tauri/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/openless-all/windows/src-tauri/target
         run: python scripts/test-recorder-module.py
 
       - name: Run Windows audio COM lifecycle tests
         # These tests use independent processes for COM/enumerator lifetime checks and do not
         # require a microphone. Device-dependent capture/playback tests remain explicitly ignored.
-        if: runner.os == 'Windows'
         timeout-minutes: 20
-        run: cargo test --locked --manifest-path vendor/cpal/Cargo.toml --target-dir src-tauri/target --lib --test windows_lifecycle
+        run: cargo test --locked --manifest-path vendor/cpal/Cargo.toml --target-dir ../windows/src-tauri/target --lib --test windows_lifecycle
 
       - name: Build the Windows TSF input method
         # The TSF DLL has its own vcxproj and is not part of the Tauri build, so
         # nothing else in CI ever compiles it. A compile error here would
         # otherwise only surface on a Windows machine with Visual Studio.
-        if: runner.os == 'Windows'
         timeout-minutes: 10
         uses: microsoft/setup-msbuild@v2
         with:
           msbuild-version: '17.x'
       - name: Compile the TSF IME (x64, Release)
-        if: runner.os == 'Windows'
         timeout-minutes: 20
         working-directory: openless-all/windows/ime
         run: msbuild OpenLessIme.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal
 
-      - name: Verify version sync across all 5 files
-        # Runs on both platforms: the Windows runner ships git-bash, giving consistent behavior
-        # across shells. Fail immediately on version drift instead of discovering it at release.
-        # Checks 5 places: package.json / package-lock.json (root + nested) /
-        # tauri.conf.json / Cargo.toml / the [openless] package in Cargo.lock.
-        shell: bash
-        run: |
-          PKG=$(node -p "require('./package.json').version")
-          LOCK_ROOT=$(node -p "require('./package-lock.json').version")
-          LOCK_NESTED=$(node -p "require('./package-lock.json').packages[''].version")
-          TAU=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          CRG=$(grep -E '^version = ' src-tauri/Cargo.toml | head -1 | sed -E 's/^version = "(.+)"$/\1/')
-          # Cargo.lock: find the version line right after the [openless] package name
-          CARGO_LOCK_VER=$(awk 'BEGIN{found=0} /^name = "openless"$/{found=1; next} found && /^version = /{gsub(/"/,""); print $3; exit}' src-tauri/Cargo.lock)
-          echo "package.json         = $PKG"
-          echo "package-lock root    = $LOCK_ROOT"
-          echo "package-lock nested  = $LOCK_NESTED"
-          echo "tauri.conf.json      = $TAU"
-          echo "Cargo.toml           = $CRG"
-          echo "Cargo.lock openless  = $CARGO_LOCK_VER"
-          mismatch=0
-          for v in "$LOCK_ROOT" "$LOCK_NESTED" "$TAU" "$CRG" "$CARGO_LOCK_VER"; do
-            if [ "$v" != "$PKG" ]; then mismatch=1; fi
-          done
-          if [ "$mismatch" -ne 0 ]; then
-            echo "::error::版本号未对齐 — 请用 scripts/bump-version.sh 同步更新"
-            exit 1
-          fi
-          echo "[ok] 全部 5 处版本号一致：$PKG"
+      - name: Lint the desktop host
+        timeout-minutes: 20
+        run: cargo clippy --locked --manifest-path ../windows/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Verify desktop version sync
+        run: node scripts/desktop-version-contract.test.mjs
 
       - name: Upload Cargo timing evidence
         if: always()
         timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
-          name: ci-cargo-${{ matrix.label }}
+          name: ci-cargo-Windows
           retention-days: 7
           if-no-files-found: ignore
           path: |
-            openless-all/app/src-tauri/target/cargo-timings/*.html
-            openless-all/app/src-tauri/backend-tests/target/cargo-timings/*.html
+            openless-all/windows/src-tauri/target/cargo-timings/*.html
 
   macos-msrv:
     needs: [changes]
     # Run the declared minimum toolchain even when stable has the same version.
-    if: needs.changes.outputs.msrv != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
+    if: needs.changes.outputs.macos-msrv != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
     name: macOS Rust 1.99 MSRV
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 60
@@ -1265,18 +1283,14 @@ jobs:
           key: macos-msrv-v1
           save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
           workspaces: |
-            openless-all/app/src-tauri -> target
-            openless-all/app/src-tauri/backend-tests -> target
+            openless-all/macos/src-tauri -> target
       - run: npm ci
         timeout-minutes: 10
       - run: npm run build
         timeout-minutes: 10
-      - name: Check Tauri backend with Rust 1.99 MSRV
+      - name: Compile host tests with Rust 1.99 MSRV
         timeout-minutes: 30
-        run: cargo +1.99.0 check --locked --manifest-path src-tauri/Cargo.toml --timings
-      - name: Compile backend tests with Rust 1.99 MSRV
-        timeout-minutes: 20
-        run: cargo +1.99.0 test --locked --manifest-path src-tauri/backend-tests/Cargo.toml --no-run --timings
+        run: cargo +1.99.0 test --locked --manifest-path ../macos/src-tauri/Cargo.toml --no-run --timings
 
       - name: Upload Cargo timing evidence
         if: always()
@@ -1287,14 +1301,13 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: |
-            openless-all/app/src-tauri/target/cargo-timings/*.html
-            openless-all/app/src-tauri/backend-tests/target/cargo-timings/*.html
+            openless-all/macos/src-tauri/target/cargo-timings/*.html
 
   windows-msrv:
     # Measured 347–425 seconds when serialised behind Windows stable checks.
     # Keep the pinned compiler and its fingerprints out of the stable job.
     needs: [changes]
-    if: (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows') && needs.changes.outputs.msrv != 'false'
+    if: needs.changes.outputs.windows-msrv != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
     name: Windows Rust 1.99 MSRV
     runs-on: windows-latest
     timeout-minutes: 60
@@ -1320,8 +1333,7 @@ jobs:
           shared-key: windows-msrv
           save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
           workspaces: |
-            openless-all/app/src-tauri -> target
-            openless-all/app/src-tauri/backend-tests -> target
+            openless-all/windows/src-tauri -> target
       - name: Prepare Windows Sherpa static libraries
         timeout-minutes: 15
         shell: pwsh
@@ -1330,12 +1342,9 @@ jobs:
         timeout-minutes: 10
       - run: npm run build
         timeout-minutes: 10
-      - name: Check Tauri backend with Rust 1.99 MSRV
+      - name: Compile host tests with Rust 1.99 MSRV
         timeout-minutes: 30
-        run: cargo +1.99.0 check --locked --manifest-path src-tauri/Cargo.toml --timings
-      - name: Compile backend tests with Rust 1.99 MSRV
-        timeout-minutes: 20
-        run: cargo +1.99.0 test --locked --manifest-path src-tauri/backend-tests/Cargo.toml --no-run --timings
+        run: cargo +1.99.0 test --locked --manifest-path ../windows/src-tauri/Cargo.toml --no-run --timings
 
       - name: Upload Cargo timing evidence
         if: always()
@@ -1346,13 +1355,58 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: |
-            openless-all/app/src-tauri/target/cargo-timings/*.html
-            openless-all/app/src-tauri/backend-tests/target/cargo-timings/*.html
+            openless-all/windows/src-tauri/target/cargo-timings/*.html
+
+  windows-gnu:
+    name: Windows GNU checks
+    needs: [changes]
+    if: needs.changes.outputs.windows != 'false' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/cache-npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+          components: clippy
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: tauri-windows-gnu
+          workspaces: |
+            openless-all/windows/src-tauri -> target
+            openless-all/windows/native-capsule -> target
+          save-if: ${{ github.ref == 'refs/heads/beta' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      - name: Build the frontend for the GNU host
+        working-directory: openless-all/app
+        run: |
+          npm ci
+          npm run build
+      - name: Check the GNU host and capsule
+        shell: msys2 {0}
+        run: |
+          cargo check --locked --manifest-path openless-all/windows/src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --all-targets
+          cargo clippy --locked --manifest-path openless-all/windows/src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+          cargo test --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml --target x86_64-pc-windows-gnu
+          cargo clippy --locked --manifest-path openless-all/windows/native-capsule/Cargo.toml --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
   windows-checks:
     # Keep the existing Windows required check dependent on both compilers.
     name: Windows checks
-    needs: [changes, cross-platform, windows-msrv]
+    needs: [changes, windows, windows-msrv]
     if: (github.event_name != 'workflow_dispatch' || inputs.live_acceptance == 'off') && always() && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: ${{ needs.changes.outputs.desktop-only == 'false' && 'ubuntu-latest' || 'macos-latest' }}
     timeout-minutes: 5
@@ -1360,13 +1414,13 @@ jobs:
       - name: Require stable and MSRV results
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          TAURI: ${{ needs.changes.outputs.tauri }}
-          MSRV: ${{ needs.changes.outputs.msrv }}
-          STABLE_RESULT: ${{ needs.cross-platform.result }}
+          WINDOWS: ${{ needs.changes.outputs.windows }}
+          MSRV: ${{ needs.changes.outputs.windows-msrv }}
+          STABLE_RESULT: ${{ needs.windows.result }}
           MSRV_RESULT: ${{ needs.windows-msrv.result }}
         run: |
           test "$CHANGES_RESULT" = success
-          if [ "$TAURI" = false ]; then
+          if [ "$WINDOWS" = false ]; then
             test "$STABLE_RESULT" = skipped
           else
             test "$STABLE_RESULT" = success

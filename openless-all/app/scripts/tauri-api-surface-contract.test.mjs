@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const config = JSON.parse(
-  await readFile(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
+  await readFile(new URL('../../macos/src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
 );
 const lifecycleE2e = await readFile(
   new URL('../../windows/scripts/windows-openless-lifecycle-e2e.py', import.meta.url),
   'utf8',
 );
 const miscCommands = await readFile(
-  new URL('../src-tauri/src/commands/misc.rs', import.meta.url),
+  new URL('../../macos/src-tauri/src/commands/misc.rs', import.meta.url),
   'utf8',
 );
 

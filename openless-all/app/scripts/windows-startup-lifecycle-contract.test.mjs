@@ -12,7 +12,10 @@ function assertMatch(source, pattern, name) {
   }
 }
 
-const raw = await readFile(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf-8');
+const raw = await readFile(
+  new URL('../../windows/src-tauri/tauri.conf.json', import.meta.url),
+  'utf-8',
+);
 const config = JSON.parse(raw);
 const mainWindow = config.app.windows.find((window) => window.label === 'main');
 const startup = await readFile(new URL('../src/app/startup.ts', import.meta.url), 'utf-8');

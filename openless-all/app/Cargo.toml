@@ -6,7 +6,6 @@ members = [
     "crates/micyou-infer",
     "../linux/egui",
     "crates/openless-capsule",
-    "native-capsule",
     "../harmony/rust",
 ]
 exclude = [
@@ -14,5 +13,4 @@ exclude = [
     "vendor/cpal",
     "vendor/tauri-runtime-wry",
     "src-tauri",
-    "src-tauri/backend-tests",
 ]

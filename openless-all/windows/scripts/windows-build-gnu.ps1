@@ -42,7 +42,7 @@ if ($appRoot -match "\s") {
       # Never treat reusable dependencies or build outputs as source inputs,
       # even if an interrupted/old manifest happens to contain one.
       $normalized = $relative -replace '\\', '/'
-      if ($normalized -match '(^|/)node_modules(/|$)|^(?:app/)?(?:target|dist|\.artifacts)(?:/|$)|^(?:app|windows)/(?:src-tauri/(?:backend-tests/)?|native-capsule/)target(?:/|$)|^(?:ios/CoreHost|linux/egui|harmony/rust)/target(?:/|$)') {
+      if ($normalized -match '(^|/)node_modules(/|$)|^(?:app/)?(?:target|dist|\.artifacts)(?:/|$)|^(?:macos|windows)/(?:src-tauri|native-capsule)/target(?:/|$)|^(?:ios/CoreHost|linux/egui|harmony/rust)/target(?:/|$)') {
         throw "Mirror input points to a protected cache: $relative"
       }
       # Refuse junctions/symlinks before copying or removing through them.

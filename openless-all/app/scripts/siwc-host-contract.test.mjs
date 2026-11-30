@@ -3,14 +3,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read = (path) =>
   readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const commands = read('src-tauri/src/commands/siwc.rs');
+const commands = read('../macos/src-tauri/src/commands/siwc.rs');
 assert(/app\s*\.shell\(\)\s*\.open\(launch\.authorization_url\(\),\s*None\)/.test(commands));
-assert(commands.includes('siwc_authorization_lease(true)'));
-assert(commands.includes('siwc_authorization_lease(false)'));
+const androidCommands = read(['src-tauri', 'src/commands/siwc.rs'].join('/'));
+assert(androidCommands.includes('siwc_authorization_lease(true)'));
+assert(androidCommands.includes('siwc_authorization_lease(false)'));
 assert.equal((commands.match(/ensure_main_window/g) || []).length, 3);
-const registry = read('src-tauri/src/lib.rs');
-for (const name of ['siwc_status', 'siwc_models', 'siwc_action'])
-  assert.equal((registry.match(new RegExp('commands::' + name + ',', 'g')) || []).length, 2);
+for (const platform of ['macos', 'windows']) {
+  const registry = read(`../${platform}/src-tauri/src/lib.rs`);
+  for (const name of ['siwc_status', 'siwc_models', 'siwc_action'])
+    assert.equal((registry.match(new RegExp('commands::' + name + ',', 'g')) || []).length, 1);
+}
 const runtime = read('../android/kotlin/OpenLessRuntimeService.kt');
 for (const method of ['acquireAuthorization', 'releaseAuthorization'])
   assert(new RegExp('@androidx.annotation.Keep\\s+@JvmStatic fun ' + method).test(runtime));
@@ -31,13 +34,20 @@ assert(assets.includes('OH_Asset_Update'));
 assert(assets.includes('blob(VERSION, previous)'));
 assert(assets.includes('number(SYNC, 0)'));
 assert(!assets.includes('__credential_writes'));
-const vault = read('src-tauri/src/persistence/siwc.rs');
+const vault = read('../macos/src-tauri/src/persistence/siwc.rs');
 assert(vault.includes('keyring::Entry::new(crate::build_identity::SIWC_SERVICE, key)'));
-const identity = read('src-tauri/src/build_identity.rs');
-assert.match(identity, /pub\(crate\) const DEV: bool = cfg!\(all\(feature = "dev-build", target_os = "macos"\)\)/);
-assert.match(identity, /pub\(crate\) const SIWC_SERVICE: &str = if DEV \{\s*"com\.openless\.app\.dev\.siwc"\s*\} else \{\s*"com\.openless\.app\.siwc"\s*\}/);
+const identity = read('../macos/src-tauri/src/build_identity.rs');
+assert.match(identity, /pub\(crate\) const DEV: bool = cfg!\(feature = "dev-build"\)/);
+assert.match(
+  identity,
+  /pub\(crate\) const SIWC_SERVICE: &str = if DEV \{\s*"com\.openless\.app\.dev\.siwc"\s*\} else \{\s*"com\.openless\.app\.siwc"\s*\}/,
+);
 assert(vault.includes('entry("vault.v1")'));
-assert(vault.includes('write_verified'));
+assert.match(vault, /locked_head\(&lock[^]*?entry\("vault\.v1"\)\?\s*\.set_password\(&payload\)/);
+assert.match(
+  read('../windows/src-tauri/src/persistence/siwc.rs'),
+  /locked_head\(&lock[^]*?self\.read\("head"\)[^]*?self\.write\("head", next\)/,
+);
 assert(!read('src/lib/ipc/siwc.ts').includes('authorizationUrl'));
 console.log(
   'SIWC host contracts: desktop/mobile commands, Android lease, local-only vaults and native CAS passed',

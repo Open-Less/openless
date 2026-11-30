@@ -9,7 +9,10 @@ const textService = readFileSync(join(imeRoot, 'text_service.cpp'), 'utf8');
 const editSession = readFileSync(join(imeRoot, 'edit_session.cpp'), 'utf8');
 const displayAttribute = readFileSync(join(imeRoot, 'display_attribute.cpp'), 'utf8');
 const registry = readFileSync(join(imeRoot, 'registry.cpp'), 'utf8');
-const protocol = readFileSync(join(appRoot, 'src-tauri', 'src', 'windows_ime_protocol.rs'), 'utf8');
+const protocol = readFileSync(
+  join(appRoot, '..', 'windows', 'src-tauri', 'src', 'windows_ime_protocol.rs'),
+  'utf8',
+);
 
 // The TSF DLL is a standalone vcxproj that the Tauri build never touches, so the
 // only thing that can catch a compile error before a maintainer opens Visual
@@ -20,8 +23,11 @@ assert.match(
   /msbuild OpenLessIme\.sln \/p:Configuration=Release \/p:Platform=x64/,
   'CI must compile the Windows TSF IME',
 );
-const ipc = readFileSync(join(appRoot, 'src-tauri', 'src', 'windows_ime_ipc.rs'), 'utf8');
-const tauriLib = readFileSync(join(appRoot, 'src-tauri', 'src', 'lib.rs'), 'utf8');
+const ipc = readFileSync(
+  join(appRoot, '..', 'windows', 'src-tauri', 'src', 'windows_ime_ipc.rs'),
+  'utf8',
+);
+const tauriLib = readFileSync(join(appRoot, '..', 'windows', 'src-tauri', 'src', 'lib.rs'), 'utf8');
 
 // The IME runs inside every host process. It must not own threads or block the
 // host UI thread: joining a worker from Deactivate deadlocked hosts whenever
@@ -154,7 +160,8 @@ assert.doesNotMatch(
   'Separate install paths must not bypass the shared single-instance guard',
 );
 assert.equal(
-  JSON.parse(readFileSync(join(appRoot, 'src-tauri', 'tauri.conf.json'), 'utf8')).identifier,
+  JSON.parse(readFileSync(join(appRoot, '..', 'windows', 'src-tauri', 'tauri.conf.json'), 'utf8'))
+    .identifier,
   'com.openless.app',
   'All OpenLess copies must share the same single-instance identity',
 );

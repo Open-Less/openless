@@ -37,9 +37,9 @@ assert.match(
   read('crates/openless-core/src/shared_types.rs'),
   /rename = "windowsShowOpenlessInKeyboardList"/,
 );
-const profile = read('src-tauri/src/windows_ime_profile.rs');
+const profile = read('../windows/src-tauri/src/windows_ime_profile.rs');
 const start = profile.indexOf('pub fn apply_windows_openless_keyboard_list(');
-const end = profile.indexOf('\n#[cfg(target_os = "windows")]\nmod windows_impl', start);
+const end = profile.indexOf('\nmod windows_impl', start);
 assert.ok(start >= 0 && end > start, 'locate the profile-application boundary');
 const applyProfile = profile.slice(start, end);
 assert.match(applyProfile, /set_openless_language_profile_enabled\(true\)/);

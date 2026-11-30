@@ -28,7 +28,7 @@ const template = cask.match(/^  url "(.*)"$/m)?.[1];
 assert.ok(template);
 assert.match(cask, /depends_on macos: \(version\.major\.to_i >= 2 \? :sonoma : :monterey\)/);
 const tauri = JSON.parse(
-  readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../macos/src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
 );
 assert.equal(
   tauri.bundle.macOS.minimumSystemVersion,

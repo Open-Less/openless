@@ -2,46 +2,41 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
-const adapters = read('src-tauri/src/core_adapters.rs');
-assert.match(adapters, /cfg!\(target_os = "macos"\)[^]*?ExperimentalNativeRuntime::new/);
+const adapters = read('../macos/src-tauri/src/core_adapters.rs');
+assert.match(adapters, /ExperimentalNativeRuntime::new/);
 assert.match(
   adapters,
   /store\.models_root_dir\(\)[^]*?default_models_root\(\)[^]*?retire_macos_local_models/,
 );
 assert.doesNotMatch(adapters, /register\(provider_type[^]*?qwen_cache/);
 const router = adapters.slice(
-  adapters.indexOf('let native_asr:'),
+  adapters.indexOf('let transcription ='),
   adapters.indexOf('let polisher ='),
 );
 assert.doesNotMatch(router, /LOCAL_QWEN3|LOCAL_WHISPER|Qwen|Whisper/);
-assert.match(router, /cfg\(target_os = "macos"\)[^]*?apple_speech::PROVIDER_ID/);
+assert.match(router, /apple_speech::PROVIDER_ID/);
 assert.match(router, /apple_speech::AppleSpeechTranscriptionEngine/);
-const apple = read('src-tauri/src/asr/apple_speech.rs');
+const apple = read('../macos/src-tauri/src/asr/apple_speech.rs');
 assert.doesNotMatch(apple, /ModelStore|ExperimentalNativeRuntime|download_model/);
 assert.match(read('../macos/Info.plist'), /NSSpeechRecognitionUsageDescription/);
-// The native Sherpa/Foundry engine compiles only where build.rs sets
-// `local_asr_sherpa` (Windows, arm64 Android) — never on macOS.
-assert.match(adapters, /cfg\(local_asr_sherpa\)\]\s+struct TauriNativeTranscriptionEngine/);
-const buildScript = read('src-tauri/build.rs');
-const sherpaCfg = buildScript.slice(
-  buildScript.indexOf('rustc-check-cfg=cfg(local_asr_sherpa)'),
-  buildScript.indexOf('cargo:rustc-cfg=local_asr_sherpa'),
-);
+// macOS registers Apple Speech and its own Sherpa adapter; Foundry stays in Windows.
+assert.doesNotMatch(adapters, /TauriNativeTranscriptionEngine|FoundryNativeRuntime/);
 assert.match(
-  sherpaCfg,
-  /cargo_target_os == "windows" \|\| \(target_os == "android" && target_arch == "aarch64"\)/,
+  read('../windows/src-tauri/src/core_adapters.rs'),
+  /struct TauriNativeTranscriptionEngine/,
 );
-assert.doesNotMatch(sherpaCfg, /macos/);
+const buildScript = read('../macos/src-tauri/build.rs');
+assert.doesNotMatch(buildScript, /local_asr_sherpa|cfg\(target_os/);
 const availability = adapters.slice(
-  adapters.indexOf('impl openless_core::ModelRuntimeAdapter'),
-  adapters.indexOf('fn inspect_native_models'),
+  adapters.indexOf('fn runtime_status('),
+  adapters.indexOf('fn release(', adapters.indexOf('fn runtime_status(')),
 );
-assert.match(availability, /LocalAsrRuntime::Generic => false/);
+assert.match(availability, /LocalAsrRuntime::Generic => Err\(BackendError::new/);
 
 // Foundry is a desktop adapter; mobile must not compile its file-manager calls.
-const commands = read('src-tauri/src/commands/mod.rs');
-assert.match(commands, /#\[cfg\(not\(mobile\)\)\]\s+mod foundry_asr;/);
-assert.match(commands, /#\[cfg\(not\(mobile\)\)\]\s+pub use foundry_asr::\*;/);
+const commands = read('../macos/src-tauri/src/commands/mod.rs');
+assert.match(commands, /mod foundry_asr;/);
+assert.match(commands, /pub use foundry_asr::\*;/);
 
 const service = read('crates/openless-core/src/experimental_asr.rs');
 const run = service.slice(
@@ -50,7 +45,7 @@ const run = service.slice(
 );
 assert.doesNotMatch(run, /runtime\.prepare/);
 assert.match(service, /saved\.download_pending/);
-const native = read('src-tauri/src/asr/local/experimental.rs');
+const native = read('../macos/src-tauri/src/asr/local/experimental.rs');
 assert.match(native, /models\.lease\(model\)[^]*?runtime\.prepare\(model[^]*?models\.check_lease/);
 
 const channels = read('src/features/providers/ChannelList.tsx');
@@ -65,6 +60,6 @@ assert.match(page, /experimentalAsr\.memoryHint/);
 assert.match(page, /controller/);
 const controller = read('src/lib/useExperimentalAsr.ts');
 assert.match(controller, /deleteExperimentalAsr/);
-const vault = read('src-tauri/src/persistence/credentials.rs');
+const vault = read('../macos/src-tauri/src/persistence/credentials.rs');
 assert.match(vault, /retire_macos_local_asr\(\)[^]*?ChangeOrigin::LocalOnly/);
 console.log('macOS legacy ASR retirement and lazy experimental runtime contracts passed');

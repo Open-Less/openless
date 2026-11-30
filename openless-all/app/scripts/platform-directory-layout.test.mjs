@@ -31,21 +31,52 @@ const required = [
   'app/mobile-ime/CMakeLists.txt',
   'app/scripts/build-mobile-rime.py',
   'app/src-tauri/icons/android',
+  'app/src-tauri/src/android/jni.rs',
+  'app/src-tauri/tauri.conf.json',
+  'app/src-tauri/tauri.android.conf.json',
+  'app/crates/openless-tauri-shared/Cargo.toml',
+  'app/vendor/cpal/Cargo.toml',
+  'app/vendor/tauri-runtime-wry/Cargo.toml',
+  'macos/src-tauri/Cargo.toml',
+  'macos/native-capsule/Cargo.toml',
+  'windows/src-tauri/Cargo.toml',
+  'windows/native-capsule/Cargo.toml',
 ];
 for (const path of required) assert.ok(existsSync(resolve(all, path)), path);
 
-const config = JSON.parse(read('app/src-tauri/tauri.conf.json'));
-const macConfig = JSON.parse(read('app/src-tauri/tauri.macos.conf.json'));
+for (const path of ['app/native-capsule', 'app/src-tauri/backend-tests']) {
+  assert.ok(!existsSync(resolve(all, path)), `retired desktop directory: ${path}`);
+}
+const macBundle = JSON.parse(read('macos/src-tauri/tauri.conf.json')).bundle;
+const windowsBundle = JSON.parse(read('windows/src-tauri/tauri.conf.json')).bundle;
 const layout = JSON.parse(read('macos/dmg/layout.json'));
-for (const path of [
-  config.bundle.macOS.infoPlist,
-  config.bundle.macOS.entitlements,
-  config.bundle.windows.nsis.installerHooks,
-  ...config.bundle.windows.wix.fragmentPaths,
-  macConfig.bundle.macOS.dmg.background,
-  layout.retinaBackground,
+for (const [platform, paths] of [
+  [
+    'macos',
+    [
+      macBundle.macOS.infoPlist,
+      macBundle.macOS.entitlements,
+      macBundle.macOS.dmg.background,
+      layout.retinaBackground,
+      ...macBundle.icon,
+      ...Object.keys(macBundle.resources),
+    ],
+  ],
+  [
+    'windows',
+    [
+      windowsBundle.windows.nsis.installerHooks,
+      ...windowsBundle.windows.wix.fragmentPaths,
+      ...windowsBundle.icon,
+      ...Object.keys(windowsBundle.resources),
+    ],
+  ],
 ]) {
-  assert.ok(existsSync(resolve(app, 'src-tauri', path)), `Tauri asset: ${path}`);
+  for (const path of paths)
+    assert.ok(
+      existsSync(resolve(all, platform, 'src-tauri', path)),
+      `${platform} Tauri asset: ${path}`,
+    );
 }
 for (const member of ['linux/egui', 'harmony/rust']) {
   assert.match(read(`${member}/Cargo.toml`), /workspace = "\.\.\/\.\.\/app"/);
@@ -258,7 +289,7 @@ for (const [good, bad] of [
 
 const mirror = read('windows/scripts/windows-build-gnu.ps1');
 assert.match(mirror, /git -c core\.quotePath=false ls-files --cached --others --exclude-standard/);
-assert.match(mirror, /Join-Path \$MirrorRoot "app"/);
+assert.match(mirror, /Join-Path \$MirrorRoot "windows"/);
 assert.match(mirror, /Copy-Item -LiteralPath \(Join-Path \$allRoot \$relative\)/);
 const frontend = read('harmony/scripts/build-harmony-frontend.sh');
 assert.match(frontend, /"\$APP_ROOT\/mobile-ime"/);

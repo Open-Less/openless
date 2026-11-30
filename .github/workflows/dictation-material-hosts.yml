@@ -14,12 +14,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          - os: macos-latest
+            platform: macos
+          - os: windows-latest
+            platform: windows
     defaults:
       run:
         shell: bash
         working-directory: openless-all/app
     env:
+      HOST_DIR: ../${{ matrix.platform }}/src-tauri
       CARGO_BUILD_JOBS: 2
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -49,21 +54,19 @@ jobs:
         if: runner.os == 'Windows'
         with:
           shared-key: tauri-windows
-          workspaces: 'openless-all/app/src-tauri -> target'
+          workspaces: openless-all/windows/src-tauri -> target
           save-if: false
       - uses: swatinem/rust-cache@v2
         if: runner.os == 'macOS'
         with:
           prefix-key: v0-rust-${{ runner.arch == 'ARM64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
           shared-key: tauri-macos
-          workspaces: |
-            openless-all/app -> target
-            openless-all/app/src-tauri -> target
+          workspaces: openless-all/macos/src-tauri -> target
           save-if: false
       - name: Isolate restored host compile output
         run: |
           set -euo pipefail
-          if [ -d src-tauri/target ]; then mv src-tauri/target "$CARGO_TARGET_DIR"; fi
+          if [ -d "$HOST_DIR/target" ]; then mv "$HOST_DIR/target" "$CARGO_TARGET_DIR"; fi
           git rev-parse HEAD | tee "$VALIDATION_SCRATCH/reports/source-sha.txt"
       - name: Prepare Windows speech libraries
         if: runner.os == 'Windows'
@@ -80,7 +83,8 @@ jobs:
       - name: Run production host collector regressions
         run: |
           set -euo pipefail
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib dictation_references:: 2>&1 | tee "$VALIDATION_SCRATCH/reports/host.log"
+          cargo test --locked --manifest-path "$HOST_DIR/Cargo.toml" --lib dictation_references:: 2>&1 | tee "$VALIDATION_SCRATCH/reports/host.log"
+          cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --test material_delivery 2>&1 | tee "$VALIDATION_SCRATCH/reports/material-delivery.log"
       - name: Verify native capsule feedback
         if: ${{ !cancelled() }}
         run: |
@@ -103,7 +107,7 @@ jobs:
           if (path.dirname(dir) !== path.resolve(process.env.RUNNER_TEMP) || !path.basename(dir).startsWith('openless-material-host-') || fs.lstatSync(dir).isSymbolicLink() || fs.readFileSync(path.join(dir, 'owner'), 'utf8') !== expected) throw new Error('Unowned validation output');
           const app = path.join(process.env.GITHUB_WORKSPACE, 'openless-all', 'app');
           if (path.resolve(process.cwd()) !== path.resolve(app)) throw new Error('Unexpected checkout');
-          for (const output of [dir, path.join(app, 'target'), path.join(app, 'src-tauri', 'target'), path.join(app, 'dist'), path.join(app, 'node_modules')]) {
+          for (const output of [dir, path.resolve(app, process.env.HOST_DIR, 'target'), path.join(app, 'dist'), path.join(app, 'node_modules')]) {
             if (fs.existsSync(output) && fs.lstatSync(output).isSymbolicLink()) throw new Error('Unexpected linked output');
             fs.rmSync(output, { recursive: true, force: true });
           }
