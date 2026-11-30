@@ -21,6 +21,48 @@ public enum SpaceHoldAction: String, Codable, CaseIterable, Sendable {
   case cursor, recording
   public var title: String { self == .cursor ? "移动光标" : "按住录音" }
 }
+public enum VoiceButtonPlacement: String, Codable, CaseIterable, Sendable {
+  case toolbar, bottomRight
+  public var title: String {
+    switch self {
+    case .toolbar: "顶栏"
+    case .bottomRight: "键盘右下角"
+    }
+  }
+}
+public enum VoiceCaptureRoutePreference: String, Codable, CaseIterable, Sendable {
+  case automatic, wkWebView, pip
+  public var title: String {
+    switch self {
+    case .automatic: "自动（推荐）"
+    case .wkWebView: "WKWebView 独立进程"
+    case .pip: "PiP 后台保活"
+    }
+  }
+}
+
+public enum VoiceCaptureMode: String, Codable, Equatable, Sendable {
+  case wkWebView, pip, unavailable
+}
+
+public struct VoiceCaptureDiagnostics: Codable, Equatable, Sendable {
+  public static let mailboxKey = "voice.capture.diagnostics.v1"
+  public var activeMode: VoiceCaptureMode
+  public var preferredRoute: VoiceCaptureRoutePreference
+  public var wkWebViewCircuitBroken: Bool
+  public var lastFallbackReason: String?
+  public var updatedAt: Date
+
+  public init(activeMode: VoiceCaptureMode = .unavailable, preferredRoute: VoiceCaptureRoutePreference = .automatic,
+    wkWebViewCircuitBroken: Bool = false, lastFallbackReason: String? = nil, updatedAt: Date = Date()) {
+    self.activeMode = activeMode
+    self.preferredRoute = preferredRoute
+    self.wkWebViewCircuitBroken = wkWebViewCircuitBroken
+    self.lastFallbackReason = lastFallbackReason
+    self.updatedAt = updatedAt
+  }
+}
+
 public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public var version = 1
   public var appearance: KeyboardAppearance = .voiceFirst
@@ -30,10 +72,12 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public var haptics = true
   public var keySound = true
   public var keyboardScale = 1.0
-  public var experience: KeyboardExperience = .voiceFocused
+  public var experience: KeyboardExperience = .singleKeyboard
+  public var voiceCaptureRoute: VoiceCaptureRoutePreference = .automatic
+  public var voiceButtonPlacement: VoiceButtonPlacement = .toolbar
   public var translationOutputLanguage: String?
-  public var usesSpaceRecording: Bool { experience == .singleKeyboard || spaceHold == .recording }
-  public var opensVoicePage: Bool { experience == .voiceFocused && appearance == .voiceFirst }
+  public var usesSpaceRecording: Bool { spaceHold == .recording }
+  public var opensVoicePage: Bool { false }
 
   /// A removed or unavailable choice never falls back to a different language.
   public func translationOutput(in capabilities: KeyboardVoiceCapabilities?) -> KeyboardVoiceOption? {
@@ -52,7 +96,9 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     haptics = try values.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
     keySound = try values.decodeIfPresent(Bool.self, forKey: .keySound) ?? true
     keyboardScale = KeyboardSizing.validScale(try values.decodeIfPresent(Double.self, forKey: .keyboardScale) ?? 1)
-    experience = try values.decodeIfPresent(KeyboardExperience.self, forKey: .experience) ?? .voiceFocused
+    experience = try values.decodeIfPresent(KeyboardExperience.self, forKey: .experience) ?? .singleKeyboard
+    voiceCaptureRoute = try values.decodeIfPresent(VoiceCaptureRoutePreference.self, forKey: .voiceCaptureRoute) ?? .automatic
+    voiceButtonPlacement = try values.decodeIfPresent(VoiceButtonPlacement.self, forKey: .voiceButtonPlacement) ?? .toolbar
     translationOutputLanguage = try values.decodeIfPresent(String.self, forKey: .translationOutputLanguage)
   }
 }
@@ -98,6 +144,7 @@ public struct VoiceCommand: Codable, Equatable, Sendable {
   public var vocabularyDecision: VocabularyDecision?
   public var deferredSpaceVoice: Bool?
   public var spaceVoiceFinish: SpaceVoiceFinish?
+  public var externalAudioStreamID: UUID?
 
   public init(
     kind: CommandKind, sessionID: UUID?, hostEpoch: UUID?,
@@ -158,6 +205,7 @@ public struct VoiceSnapshot: Codable, Equatable, Sendable {
   public var capabilities: KeyboardVoiceCapabilities?
   public var activeIntent: KeyboardVoiceIntent?
   public var generatedPreview: KeyboardGeneratedPreview?
+  public var captureDiagnostics: VoiceCaptureDiagnostics?
   public init(hostEpoch: UUID) { self.hostEpoch = hostEpoch }
 
   /// Public choices may offer an explicit foreground handoff after a liveness

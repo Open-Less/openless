@@ -1,10 +1,12 @@
 import UIKit
 
-/// Reuse Apple's generators so consecutive choices can keep the Taptic Engine prepared.
+/// Reuse Apple's generators so consecutive choices keep the Taptic Engine prepared.
 @MainActor
 enum InterfaceFeedback {
   private static let selection = UISelectionFeedbackGenerator()
-  private static let impact = UIImpactFeedbackGenerator(style: .light)
+  private static let lightImpact = UIImpactFeedbackGenerator(style: .light)
+  private static let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+  private static let notification = UINotificationFeedbackGenerator()
 
   static func selectionChanged(enabled: Bool) {
     guard enabled else { return }
@@ -14,7 +16,25 @@ enum InterfaceFeedback {
 
   static func expansionChanged(enabled: Bool) {
     guard enabled else { return }
-    impact.impactOccurred()
-    impact.prepare()
+    lightImpact.impactOccurred()
+    lightImpact.prepare()
+  }
+
+  static func cardLifted(enabled: Bool) {
+    guard enabled else { return }
+    mediumImpact.impactOccurred()
+    mediumImpact.prepare()
+  }
+
+  static func success(enabled: Bool) {
+    guard enabled else { return }
+    notification.notificationOccurred(.success)
+    notification.prepare()
+  }
+
+  static func error(enabled: Bool) {
+    guard enabled else { return }
+    notification.notificationOccurred(.error)
+    notification.prepare()
   }
 }

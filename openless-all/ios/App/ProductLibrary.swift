@@ -88,6 +88,7 @@ final class ProductLibrary: ObservableObject {
     return URL(fileURLWithPath: asset.path)
   }
   @discardableResult func mutate(_ action: [String: Any]) async -> Bool {
+    await waitWhileBusy()
     guard !busy else { return false }
     busy = true; error = nil; defer { busy = false }
     do {
@@ -98,6 +99,50 @@ final class ProductLibrary: ObservableObject {
       return true
     } catch is CancellationError { return false }
       catch { self.error = error.localizedDescription; return false }
+  }
+
+  /// Transactionally deletes an exact snapshot of history entry IDs (and their
+  /// matching audio recordings) without disturbing newer recordings created
+  /// after confirmation.
+  @discardableResult func deleteHistoryEntries(_ ids: [String]) async -> Bool {
+    guard !ids.isEmpty else { return true }
+    await waitWhileBusy()
+    guard !busy else { return false }
+    busy = true; error = nil; defer { busy = false }
+    do {
+      guard let core else { throw DeveloperError.unavailable }
+      for id in ids {
+        _ = try await core.control(["action": "deleteHistory", "id": id])
+        guard self.core === core else { throw CancellationError() }
+      }
+      await refresh()
+      return true
+    } catch is CancellationError { return false }
+      catch { self.error = error.localizedDescription; await refresh(); return false }
+  }
+
+  /// Deletes a confirmed snapshot of vocabulary entries in one busy window.
+  @discardableResult func deleteVocabularyEntries(_ ids: [String]) async -> Bool {
+    guard !ids.isEmpty else { return true }
+    await waitWhileBusy()
+    guard !busy else { return false }
+    busy = true; error = nil; defer { busy = false }
+    do {
+      guard let core else { throw DeveloperError.unavailable }
+      for id in ids {
+        _ = try await core.control(["action": "removeVocabulary", "id": id])
+        guard self.core === core else { throw CancellationError() }
+      }
+      await refresh()
+      return true
+    } catch is CancellationError { return false }
+      catch { self.error = error.localizedDescription; await refresh(); return false }
+  }
+
+  private func waitWhileBusy() async {
+    for _ in 0..<25 where busy {
+      try? await Task.sleep(for: .milliseconds(80))
+    }
   }
   func vocabularyMatches(query: String, source: VocabularySource) -> Bool {
     vocabularySelection == VocabularySelection(query: query, source: source)

@@ -22,6 +22,10 @@ final class NativeSpeechService {
       return
     }
     guard await AppleSpeechService.microphonePermission() else { throw VoiceFailure.permission }
+    try await prepareLocalModel(provider: provider)
+  }
+
+  private func prepareLocalModel(provider: String) async throws {
     if provider == "sensevoice" || provider == "ios-sensevoice" {
       guard let model = Bundle.main.url(forResource: "model.int8", withExtension: "onnx", subdirectory: "SenseVoice"),
         let tokens = Bundle.main.url(forResource: "tokens", withExtension: "txt", subdirectory: "SenseVoice")
@@ -33,7 +37,7 @@ final class NativeSpeechService {
     // required and no cloud call is made merely by preparing microphone access.
   }
   func start(
-    id: String, provider: String,
+    id: String, provider: String, externalAudio: Bool = false,
     preview: @escaping @MainActor @Sendable (String) -> Void,
     failed: @escaping @MainActor @Sendable (String) -> Void
   ) async throws {
@@ -45,6 +49,8 @@ final class NativeSpeechService {
       try pcmBuffer.begin(id: id, forwardsToMain: provider == "apple-speech")
       if provider == "apple-speech" {
         try await apple.start(id: id, preview: preview, failed: failed)
+      } else if externalAudio {
+        try await prepareLocalModel(provider: provider)
       } else {
         try await prepare(provider: provider, allowDownload: false)
       }

@@ -2,14 +2,14 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-This directory contains the native Swift iPhone app, Chinese/English keyboard extension, recording widget, and `CoreHost` Rust bridge. For general end-user installation and IPA download notes, see <https://openless.top/en/docs/installation/>.
+This directory contains the native Swift iPhone app, unified Chinese/English voice keyboard extension, and `CoreHost` Rust bridge. For general end-user installation and IPA download notes, see <https://openless.top/en/docs/installation/>.
 
 ## Platform & Version Baseline
 
-- **Deployment targets**: iOS **16.0+** for the main app and keyboard extension; iOS **18.0+** for `RecordingWidget` (Live Activity / recording controls).
+- **Deployment targets**: iOS **16.0+** for the main app and keyboard extension.
 - **Architecture & language**: `arm64`, Swift 6.0 (strict concurrency), C++17 (for `RimeBridge`).
 - **Versioning**: iOS maintains independent versioning in `Config/Version.xcconfig` (included by `Config/Base.xcconfig`).
-- **Default identifiers**: Bundle ID `app.openless.ios`, App Group `group.app.openless.ios` (all three targets must share the same App Group when customized).
+- **Default identifiers**: Bundle ID `app.openless.ios`, App Group `group.app.openless.ios` (both targets must share the same App Group when customized).
 
 ## Input Modes & Runtime Architecture
 

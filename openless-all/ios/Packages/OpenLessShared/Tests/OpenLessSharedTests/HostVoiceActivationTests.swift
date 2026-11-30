@@ -35,9 +35,56 @@ struct HostVoiceActivationTests {
     var json = try #require(JSONSerialization.jsonObject(with: SharedContract.encode(request)) as? [String: Any])
     json.removeValue(forKey: "startOnOpen")
     json.removeValue(forKey: "sourceApplication")
+    json.removeValue(forKey: "silentHandoff")
     let old = try SharedContract.decode(HostVoiceActivation.self, from: JSONSerialization.data(withJSONObject: json))
     #expect(old.startOnOpen == nil)
+    #expect(old.silentHandoff == nil && !old.isSilentHandoff)
     #expect(!old.permitsAutomaticStart(from: old.activationURL))
+  }
+
+  @Test func silentHandoffSurvivesRoundTripAndStillRequiresMatchingURL() throws {
+    let request = HostVoiceActivation(target: target(), language: .english,
+      startOnOpen: true, sourceApplication: "com.apple.mobilesafari", silentHandoff: true)
+    let decoded = try SharedContract.decode(HostVoiceActivation.self, from: SharedContract.encode(request))
+    #expect(decoded == request)
+    #expect(decoded.isSilentHandoff)
+    #expect(decoded.permitsAutomaticStart(from: request.activationURL))
+    #expect(!decoded.permitsAutomaticStart(from: URL(string: "openless-ios://activate")!))
+    let manual = HostVoiceActivation(target: target(), language: .english, silentHandoff: true)
+    #expect(!manual.permitsAutomaticStart(from: manual.activationURL))
+  }
+
+  @Test func silentHandoffBindsCurrentTargetInMailboxTransaction() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let mailbox = try Mailbox(url: root.appendingPathComponent("ipc.sqlite"))
+    let origin = target(1)
+    let other = target(2)
+    var request = HostVoiceActivation(target: origin, language: .english,
+      startOnOpen: true, sourceApplication: "com.apple.mobilesafari", silentHandoff: true)
+    try mailbox.requestHostVoice(request)
+    request.phase = .ready; request.text = "silent result"
+    try mailbox.updateHostVoice(request)
+    let bound = try mailbox.prepareHostVoiceInsertion(request.id, target: other)
+    #expect(bound.target == other && bound.text == "silent result")
+    #expect(try mailbox.claimInsertion(bound.id, target: target(3), allowAnyTarget: true)?.text == "silent result")
+  }
+  @Test func explicitUserRequestCanSupersedeActiveHostVoice() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let mailbox = try Mailbox(url: root.appendingPathComponent("ipc.sqlite"))
+    let now = Date()
+    var first = HostVoiceActivation(target: target(1), language: .chinese, now: now)
+    try mailbox.requestHostVoice(first, now: now)
+    first.phase = .recording
+    try mailbox.updateHostVoice(first)
+    var snapshot = VoiceSnapshot(hostEpoch: UUID())
+    snapshot.updatedAt = now
+    try mailbox.set(snapshot, for: SharedContract.snapshotKey)
+    let fresh = HostVoiceActivation(target: target(2), language: .english, startOnOpen: true, now: now)
+    try mailbox.requestHostVoice(fresh, now: now, replacingUnresponsiveHost: true, supersedeActive: true)
+    #expect(try mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey)?.id == fresh.id)
+    #expect(throws: (any Error).self) { try mailbox.updateHostVoice(first) }
   }
   @Test func readyResultBindsCurrentTargetAndCreatesOnlyOneDurableInsertion() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

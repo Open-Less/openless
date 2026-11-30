@@ -19,6 +19,7 @@ const workflow = (name) =>
   load(readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), 'utf8'));
 const ci = workflow('ci.yml');
 const desktop = workflow('release-tauri.yml');
+assert.equal(ci.jobs['ui-motion'], undefined, 'UI motion gate CI is removed');
 const windowsGate = ci.jobs['windows-checks'].steps[0].run;
 const runGate = (script, env) =>
   spawnSync('bash', ['-e', '-c', script], {

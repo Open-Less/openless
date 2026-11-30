@@ -2,24 +2,29 @@ import AVFoundation
 import Foundation
 import UIKit
 
-/// Owns audio only while recording, playing history, or starting PiP. Idle
-/// eligibility belongs to the live PiP controller, never a silent render loop.
+/// Manages AVAudioSession ownership for foreground capture, history playback,
+/// and Option A PiP background keep-alive with a strictly bounded idle timeout.
 @MainActor
 final class NoJumpAudioSession {
-  enum CaptureAdmission { case foreground, system, keyboard(UUID) }
+  enum CaptureAdmission { case foreground, keyboard(UUID) }
   static let shared = NoJumpAudioSession()
+  nonisolated static let defaultIdleKeepAliveTimeout: TimeInterval = 180
 
   private let driver: any KeyboardAudioSessionDriver
   private let permission: () -> Bool
   private let unlocked: () -> Bool
   private let foreground: () -> Bool
+  private let idleKeepAliveTimeout: TimeInterval
   private var observers: [NSObjectProtocol] = []
   private var activationGeneration: UUID?
   private var captureToken: UUID?
   private var playbackToken: UUID?
   private var releaseTask: Task<Void, Never>?
   private var releaseRevision = UUID()
+  private var idleExpiryTask: Task<Void, Never>?
+  private var idleExpiryRevision = UUID()
   private var preparingPiP = false
+  private var pipSettlement: Task<Void, Never>?
   private var systemInterrupted = false
   private var protectedDataUnavailable = false
   private var mediaServicesAvailable = true
@@ -27,30 +32,46 @@ final class NoJumpAudioSession {
   var isBackgroundCaptureAvailable: () -> Bool = { false }
   var onChange: (() -> Void)?
   var onInterruption: (() -> Void)?
+  var onIdleExpired: (() -> Void)?
 
   var hasActivationIntent: Bool { activationGeneration != nil }
+  var isHoldingIdleKeepAlive: Bool {
+    ownsAudioSession && captureToken == nil && playbackToken == nil && !preparingPiP && idleExpiryTask != nil
+  }
   var isReady: Bool {
     hasActivationIntent && permission() && unlocked() && !protectedDataUnavailable
       && !systemInterrupted && mediaServicesAvailable && playbackToken == nil
-      && !(ownsAudioSession && captureToken == nil && !preparingPiP)
+      && releaseTask == nil
       && (foreground() || isBackgroundCaptureAvailable())
   }
   var generation: UUID? { isReady ? activationGeneration : nil }
   var diagnosticReport: String {
     "ready=\(isReady) activation=\(activationGeneration?.uuidString ?? "none") "
       + "pip=\(isBackgroundCaptureAvailable()) idleAudio=\(ownsAudioSession && captureToken == nil && playbackToken == nil) "
-      + "capturing=\(captureToken != nil) playback=\(playbackToken != nil) preparingPiP=\(preparingPiP) "
-      + "interrupted=\(systemInterrupted) unlocked=\(unlocked() && !protectedDataUnavailable) "
-      + "mediaServices=\(mediaServicesAvailable) foreground=\(foreground()) \(driver.diagnosticReport)"
+      + "idleTimer=\(idleExpiryTask != nil) capturing=\(captureToken != nil) playback=\(playbackToken != nil) "
+      + "preparingPiP=\(preparingPiP) interrupted=\(systemInterrupted) "
+      + "unlocked=\(unlocked() && !protectedDataUnavailable) mediaServices=\(mediaServicesAvailable) "
+      + "foreground=\(foreground()) \(driver.diagnosticReport)"
+  }
+
+  private var shouldRetainWarmIdleAudio: Bool {
+    hasActivationIntent && isBackgroundCaptureAvailable()
+      && permission() && unlocked() && !protectedDataUnavailable
+      && !systemInterrupted && mediaServicesAvailable
+      && ownsAudioSession
   }
 
   init(driver: any KeyboardAudioSessionDriver = SystemKeyboardAudioSessionDriver(),
     permission: @escaping () -> Bool = { MicrophoneAccess.isGranted },
     unlocked: @escaping () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
     foreground: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
+    idleKeepAliveTimeout: TimeInterval = NoJumpAudioSession.defaultIdleKeepAliveTimeout,
     observeSystem: Bool = true) {
-    self.driver = driver; self.permission = permission
-    self.unlocked = unlocked; self.foreground = foreground
+    self.driver = driver
+    self.permission = permission
+    self.unlocked = unlocked
+    self.foreground = foreground
+    self.idleKeepAliveTimeout = idleKeepAliveTimeout
     if observeSystem { observeNotifications() }
   }
 
@@ -60,7 +81,18 @@ final class NoJumpAudioSession {
       throw VoiceFailure.cancelled
     }
     if activationGeneration == nil { activationGeneration = UUID() }
-    // No AVAudioEngine, input node, render timer or active audio session here.
+    if isBackgroundCaptureAvailable() && !ownsAudioSession {
+      cancelIdleRelease()
+      do {
+        try driver.preparePiP()
+        ownsAudioSession = true
+        scheduleIdleKeepAliveExpiry()
+      } catch {
+        ownsAudioSession = true
+        releaseIdleAudio()
+        throw error
+      }
+    }
     NSLog("OPENLESS_AUDIO_ARM %@", diagnosticReport)
     onChange?()
   }
@@ -71,6 +103,8 @@ final class NoJumpAudioSession {
 
   func deactivate() {
     activationGeneration = nil
+    pipSettlement?.cancel(); pipSettlement = nil
+    cancelIdleKeepAliveExpiry()
     preparingPiP = false
     releaseIdleAudio()
     onChange?()
@@ -81,13 +115,17 @@ final class NoJumpAudioSession {
     deactivate()
   }
 
-  /// AVKit may need a playback session during startup, but it must not leave
-  /// the route in playAndRecord or keep audio active after PiP has started.
+  /// Prepares an active `.playAndRecord` session for Option A PiP startup so
+  /// background keyboard captures can start without cold-starting `.playAndRecord`.
   func preparePiPStart() throws {
     guard hasActivationIntent, permission(), unlocked(), !protectedDataUnavailable,
       !systemInterrupted, mediaServicesAvailable else { throw VoiceFailure.cancelled }
-    guard captureToken == nil, playbackToken == nil else { return }
+    pipSettlement?.cancel(); pipSettlement = nil
+    cancelIdleKeepAliveExpiry()
+    if captureToken != nil { preparingPiP = true; return }
+    guard playbackToken == nil else { return }
     cancelIdleRelease()
+    preparingPiP = false
     do {
       try driver.preparePiP()
       ownsAudioSession = true
@@ -100,24 +138,49 @@ final class NoJumpAudioSession {
     }
   }
 
-  func settlePiPStart() {
+  func settlePiPStart(pipActive: Bool? = nil, after delay: TimeInterval = 0) {
+    pipSettlement?.cancel(); pipSettlement = nil
+    if delay > 0 && preparingPiP {
+      pipSettlement = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+        self?.settlePiPStart(pipActive: pipActive)
+      }
+      return
+    }
     preparingPiP = false
-    releaseIdleAudio()
+    let keepAliveActive = pipActive ?? isBackgroundCaptureAvailable()
+    if hasActivationIntent && keepAliveActive
+      && permission() && unlocked() && !protectedDataUnavailable
+      && !systemInterrupted && mediaServicesAvailable {
+      // Option A: keep the audio session warm for a strictly bounded idle window.
+      if captureToken == nil && playbackToken == nil && ownsAudioSession {
+        scheduleIdleKeepAliveExpiry()
+      }
+    } else {
+      cancelIdleKeepAliveExpiry()
+      releaseIdleAudio()
+    }
     onChange?()
   }
 
   func backgroundCapabilityDidChange() {
-    // Capability changes affect the next request; they do not restart a mic.
+    if !preparingPiP && !shouldRetainWarmIdleAudio {
+      cancelIdleKeepAliveExpiry()
+      releaseIdleAudio()
+    }
     onChange?()
   }
 
   func foregroundChanged() {
-    if !preparingPiP { releaseIdleAudio() }
+    if !preparingPiP && !shouldRetainWarmIdleAudio {
+      cancelIdleKeepAliveExpiry()
+      releaseIdleAudio()
+    }
     onChange?()
   }
 
   func acquireCapture(admission: CaptureAdmission) throws -> UUID {
-    guard captureToken == nil, playbackToken == nil, permission(),
+    guard captureToken == nil, playbackToken == nil, permission(), unlocked(), !protectedDataUnavailable,
       !systemInterrupted, mediaServicesAvailable else {
       throw VoiceFailure.cancelled
     }
@@ -126,19 +189,23 @@ final class NoJumpAudioSession {
       guard admits(generation), isBackgroundCaptureAvailable() else { throw VoiceFailure.cancelled }
     case .foreground:
       guard foreground() else { throw VoiceFailure.cancelled }
-    case .system: break // AppController separately holds system recording admission.
     }
     cancelIdleRelease()
+    cancelIdleKeepAliveExpiry()
     do {
       try driver.configureCapture()
       ownsAudioSession = true
-      preparingPiP = false
       let token = UUID(); captureToken = token
       NSLog("OPENLESS_AUDIO_CAPTURE_ACQUIRE %@", diagnosticReport)
       return token
     } catch {
       ownsAudioSession = true
-      releaseIdleAudio()
+      if preparingPiP {
+        do { try driver.preparePiP() }
+        catch { preparingPiP = false; releaseIdleAudio() }
+      } else {
+        releaseIdleAudio()
+      }
       throw error
     }
   }
@@ -146,16 +213,32 @@ final class NoJumpAudioSession {
   func releaseCapture(_ token: UUID) {
     guard captureToken == token else { return }
     captureToken = nil
-    preparingPiP = false
-    releaseIdleAudio()
+    restoreAudioAfterCapture()
     NSLog("OPENLESS_AUDIO_CAPTURE_RELEASE %@", diagnosticReport)
     onChange?()
+  }
+
+  private func restoreAudioAfterCapture() {
+    if preparingPiP {
+      // Keep PiP's startup lease active while AVKit finishes transitioning.
+      do { try driver.preparePiP(); return }
+      catch { preparingPiP = false }
+    }
+    if shouldRetainWarmIdleAudio {
+      // Hardware AVAudioEngine is already stopped & reset by AudioCapture.stopHardware().
+      // Keep the session warm in background only for the bounded idle timeout window.
+      scheduleIdleKeepAliveExpiry()
+      return
+    }
+    cancelIdleKeepAliveExpiry()
+    releaseIdleAudio()
   }
 
   func acquirePlayback() throws -> UUID {
     guard captureToken == nil, playbackToken == nil, !systemInterrupted,
       mediaServicesAvailable else { throw VoiceFailure.cancelled }
     cancelIdleRelease()
+    cancelIdleKeepAliveExpiry()
     do {
       try driver.configurePlayback()
       ownsAudioSession = true
@@ -173,8 +256,35 @@ final class NoJumpAudioSession {
   func releasePlayback(_ token: UUID) {
     guard playbackToken == token else { return }
     playbackToken = nil
+    cancelIdleKeepAliveExpiry()
     releaseIdleAudio()
     onChange?()
+  }
+
+  private func scheduleIdleKeepAliveExpiry() {
+    cancelIdleKeepAliveExpiry()
+    guard idleKeepAliveTimeout > 0 else {
+      deactivate()
+      onIdleExpired?()
+      return
+    }
+    let revision = idleExpiryRevision
+    let timeout = idleKeepAliveTimeout
+    idleExpiryTask = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
+      guard let self, self.idleExpiryRevision == revision else { return }
+      self.idleExpiryTask = nil
+      guard self.captureToken == nil, self.playbackToken == nil, !self.preparingPiP else { return }
+      NSLog("OPENLESS_AUDIO_IDLE_EXPIRED timeout=%.1fs %@", timeout, self.diagnosticReport)
+      self.deactivate()
+      self.onIdleExpired?()
+    }
+  }
+
+  private func cancelIdleKeepAliveExpiry() {
+    idleExpiryRevision = UUID()
+    idleExpiryTask?.cancel()
+    idleExpiryTask = nil
   }
 
   private func releaseIdleAudio(scheduleRetry: Bool = true) {
@@ -282,18 +392,23 @@ final class NoJumpAudioSession {
         AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue,
         AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue].contains(reason ?? 0) {
         // Idle output selection in another app must never reactivate our audio.
-        interruptCapture()
+        if captureToken != nil { interruptCapture() }
       }
     } else if #available(iOS 27, *), name == AVAudioSession.didBecomeInactiveNotification {
       if appDeactivation { return }
       ownsAudioSession = false
       interruptCapture()
     }
-    if !preparingPiP { releaseIdleAudio() }
+    if !preparingPiP && !shouldRetainWarmIdleAudio {
+      cancelIdleKeepAliveExpiry()
+      releaseIdleAudio()
+    }
     onChange?()
   }
 
   private func interruptCapture() {
+    pipSettlement?.cancel(); pipSettlement = nil
+    cancelIdleKeepAliveExpiry()
     preparingPiP = false
     if captureToken != nil { onInterruption?() }
   }
@@ -311,21 +426,25 @@ protocol KeyboardAudioSessionDriver {
 @MainActor
 struct SystemKeyboardAudioSessionDriver: KeyboardAudioSessionDriver {
   private var session: AVAudioSession { .sharedInstance() }
+  private var playAndRecordOptions: AVAudioSession.CategoryOptions {
+    let bluetooth: AVAudioSession.CategoryOptions
+    if #available(iOS 26, *) { bluetooth = .allowBluetoothHFP }
+    else { bluetooth = .allowBluetooth }
+    return [.mixWithOthers, .defaultToSpeaker, bluetooth, .allowBluetoothA2DP]
+  }
   var diagnosticReport: String {
     "category=\(session.category.rawValue) mode=\(session.mode.rawValue) options=\(session.categoryOptions.rawValue) "
       + "routeIn=\(session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")) "
       + "routeOut=\(session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")) volume=\(session.outputVolume)"
   }
   func preparePiP() throws {
-    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+    try session.setCategory(.playAndRecord, mode: .default, options: playAndRecordOptions)
+    try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
     try session.setActive(true)
   }
   func configureCapture() throws {
-    let bluetooth: AVAudioSession.CategoryOptions
-    if #available(iOS 26, *) { bluetooth = .allowBluetoothHFP }
-    else { bluetooth = .allowBluetooth }
-    try session.setCategory(.playAndRecord, mode: .measurement,
-      options: [.mixWithOthers, .defaultToSpeaker, bluetooth])
+    try session.setCategory(.playAndRecord, mode: .measurement, options: playAndRecordOptions)
+    try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
     try session.setActive(true)
   }
   func configurePlayback() throws {

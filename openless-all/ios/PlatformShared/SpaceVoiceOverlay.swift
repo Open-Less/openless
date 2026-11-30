@@ -141,7 +141,7 @@ final class SpaceVoiceOverlay: UIView {
     self.fixedOutput = fixedOutput
     self.outputTitle = outputTitle
     locale = InterfaceLocalizer(language: language)
-    buttons[0].1.configuration?.title = locale.text("撤回输入")
+    buttons[0].1.configuration?.title = locale.text("撤回")
     buttons[1].1.configuration?.title = locale.text("翻译")
     buttons[1].1.configuration?.subtitle = fixedOutput ? (outputTitle ?? locale.text("未选择语言")) : nil
     buttons[2].1.configuration?.title = locale.text(canSend ? "发送" : "完成输入")
@@ -162,6 +162,7 @@ final class SpaceVoiceOverlay: UIView {
     let recording = presentation == .recording
     if processing { gesture.cancel() }
     caption.text = locale.text(presentation.title)
+    caption.isHidden = presentation.title.isEmpty
     waveform.isHidden = !recording
     instruction.isHidden = processing
     buttons.forEach { $0.1.isHidden = processing }
@@ -176,7 +177,11 @@ final class SpaceVoiceOverlay: UIView {
     setNeedsLayout()
     if UIAccessibility.isReduceMotionEnabled { waveform.layoutIfNeeded() }
     else {
-      UIView.animate(withDuration: 0.09, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+      UIView.animate(
+        withDuration: PlatformMotion.durationWaveform,
+        delay: 0,
+        options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+      ) {
         self.waveform.layoutIfNeeded()
       }
     }

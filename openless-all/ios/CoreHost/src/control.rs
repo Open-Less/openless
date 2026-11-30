@@ -181,6 +181,36 @@ pub(super) fn supported(kind: ProviderKind, provider: &str) -> bool {
     }
 }
 
+fn requires_exclusive_control(action: &ControlAction) -> bool {
+    match action {
+        ControlAction::AudioSettings
+        | ControlAction::Snapshot
+        | ControlAction::Library
+        | ControlAction::SearchHistory { .. }
+        | ControlAction::HistoryDetail { .. }
+        | ControlAction::AudioAsset { .. }
+        | ControlAction::Vocabulary { .. }
+        | ControlAction::StyleLibrary
+        | ControlAction::StyleDetail { .. }
+        | ControlAction::CapabilitySnapshot
+        | ControlAction::TranslationConfiguration
+        | ControlAction::MarketplaceList { .. }
+        | ControlAction::MarketplaceDetail { .. }
+        | ControlAction::ListModels { .. }
+        | ControlAction::Validate { .. }
+        | ControlAction::Rewrite { .. } => false,
+        ControlAction::VocabularyBridge { request } => !matches!(
+            request.get("command").and_then(Value::as_str),
+            Some("snapshot" | "proposals")
+        ),
+        ControlAction::AccountSync { request } => matches!(
+            request.get("command").and_then(Value::as_str),
+            Some("applyRestore")
+        ),
+        _ => true,
+    }
+}
+
 impl Host {
     fn vocabulary_metadata_directory(&self) -> Result<&std::path::Path, BackendError> {
         self.recordings_directory.parent().ok_or_else(|| invalid("vocabulary metadata directory unavailable"))
@@ -217,17 +247,24 @@ impl Host {
         }
         // Admission and management share a synchronous gate, including the
         // interval before Core has installed its own session. No start/save race.
+        let exclusive = requires_exclusive_control(&action);
         let admission = self.admission.lock().unwrap();
         if admission.is_some() && !matches!(action,
             ControlAction::AudioSettings | ControlAction::Snapshot | ControlAction::Library | ControlAction::SearchHistory { .. }
             | ControlAction::HistoryDetail { .. } | ControlAction::Vocabulary { .. }
             | ControlAction::StyleLibrary | ControlAction::StyleDetail { .. }
-            | ControlAction::CapabilitySnapshot | ControlAction::TranslationConfiguration) {
+            | ControlAction::CapabilitySnapshot | ControlAction::TranslationConfiguration
+            | ControlAction::AccountSync { .. }) {
             drop(admission);
             fail("recording or processing is active");
             return;
         }
-        if self.control_busy.swap(true, Ordering::AcqRel) {
+        if admission.is_some() && exclusive {
+            drop(admission);
+            fail("recording or processing is active");
+            return;
+        }
+        if exclusive && self.control_busy.swap(true, Ordering::AcqRel) {
             drop(admission);
             fail("another control request is active");
             return;
@@ -239,7 +276,9 @@ impl Host {
         self.executor.spawn(async move {
             let result = owner.control(action).await;
             // Release before invoking Swift so it can immediately send Start.
-            owner.control_busy.store(false, Ordering::Release);
+            if exclusive {
+                owner.control_busy.store(false, Ordering::Release);
+            }
             match result {
                 Ok(value) => owner.broker.emit(json!({"kind":"controlResult","requestID":request_id,"ok":true,"json":value.to_string()})),
                 // Provider errors can contain URLs/server responses. Never echo
@@ -664,6 +703,22 @@ impl Host {
     }
 }
 
+fn sync_state_reason(state: openless_core::cloud_sync_e2ee::SyncState) -> &'static str {
+    use openless_core::cloud_sync_e2ee::SyncState;
+    match state {
+        SyncState::Disabled => "disabled",
+        SyncState::SignInRequired => "sign_in_required",
+        SyncState::UnlockRequired => "unlock_required",
+        SyncState::Ready => "ready",
+        SyncState::Pending => "pending",
+        SyncState::Syncing => "syncing",
+        SyncState::Conflict => "conflict",
+        SyncState::Failed => "failed",
+        SyncState::OutcomeUnknown => "outcome_unknown",
+        SyncState::RecoveryRequired => "recovery_required",
+    }
+}
+
 pub(crate) fn forward_previews(
     backend: &Arc<OpenLessBackend>,
     broker: Arc<Broker>,
@@ -675,10 +730,47 @@ pub(crate) fn forward_previews(
         loop {
             let event = match subscription.recv().await {
                 Ok(event) => event,
-                Err(EventRecvError::Lagged(_)) => { texts.clear(); continue; },
+                Err(EventRecvError::Lagged(_)) => {
+                    texts.clear();
+                    if !broker.closed.load(Ordering::Acquire) {
+                        broker.emit(json!({
+                            "kind": "syncStateChanged",
+                            "event": "syncStateChanged",
+                            "reason": "lagged"
+                        }));
+                    }
+                    continue;
+                }
                 Err(_) => break,
             };
             if broker.closed.load(Ordering::Acquire) { break; }
+            match &event.kind {
+                BackendEventKind::CloudSyncStateChanged(sync_event) => {
+                    broker.emit(json!({
+                        "kind": "syncStateChanged",
+                        "event": "syncStateChanged",
+                        "reason": sync_state_reason(sync_event.status.sync_state)
+                    }));
+                    continue;
+                }
+                BackendEventKind::CloudSyncConflictDetected(_) => {
+                    broker.emit(json!({
+                        "kind": "syncStateChanged",
+                        "event": "syncStateChanged",
+                        "reason": "conflict_detected"
+                    }));
+                    continue;
+                }
+                BackendEventKind::CloudSyncRestoreCompleted(_) => {
+                    broker.emit(json!({
+                        "kind": "syncRestoreCommitted",
+                        "event": "syncRestoreCommitted",
+                        "reason": "restore_committed"
+                    }));
+                    continue;
+                }
+                _ => {}
+            }
             let Some(session) = event.session_id else { continue; };
             let (stage, delta) = match event.kind {
                 BackendEventKind::TranscriptDelta(delta) => ("asr", delta),
