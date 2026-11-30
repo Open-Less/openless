@@ -19,6 +19,13 @@ enum StyleLibrarySection: String, CaseIterable, Identifiable {
     case .translation: "character.bubble"
     }
   }
+  var dockTitle: String {
+    switch self {
+    case .library: "我的风格"
+    case .market: "风格市场"
+    case .translation: "翻译"
+    }
+  }
   var navigationTitle: String { title }
 }
 
@@ -49,8 +56,7 @@ struct StyleLibraryView: View {
   @State private var selectedInstalledDetailID: String?
   @State private var selectedMarketItem: MarketStyle?
   @State private var marketRetrying = false
-  @State private var sectionGoingForward = true
-  @State private var lastSectionIndex = 0
+  @State private var visitedSections: Set<StyleLibrarySection> = [.library]
   @State private var styleCardFrames: [String: CGRect] = [:]
   @State private var peelingStyleIDs: Set<String> = []
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
@@ -90,34 +96,68 @@ struct StyleLibraryView: View {
     selectedInstalledDetailID != nil || selectedMarketItem != nil
   }
 
-  private var sectionTransition: AnyTransition {
-    if reduceMotion { return .opacity }
-    return .asymmetric(
-      insertion: .move(edge: sectionGoingForward ? .trailing : .leading).combined(with: .opacity),
-      removal: .move(edge: sectionGoingForward ? .leading : .trailing).combined(with: .opacity)
-    )
+  private var activeSectionIndex: Int {
+    StyleLibrarySection.allCases.firstIndex(of: section) ?? 0
   }
 
   var body: some View {
-    ZStack(alignment: .top) {
-      switch section {
-      case .library:
-        installedStyles
-          .transition(sectionTransition)
-      case .market:
-        marketplace
-          .transition(sectionTransition)
-      case .translation:
-        StyleTranslationSettingsView(
-          library: library,
-          editing: $translationEditing,
-          hapticsEnabled: hapticsEnabled,
-          onConfigureModels: onConfigureModels
-        )
-        .transition(sectionTransition)
+    Group {
+      if reduceMotion {
+        ZStack(alignment: .top) {
+          switch section {
+          case .library:
+            installedStyles
+          case .market:
+            marketplace
+          case .translation:
+            StyleTranslationSettingsView(
+              library: library,
+              editing: $translationEditing,
+              isActive: section == .translation,
+              hapticsEnabled: hapticsEnabled,
+              onConfigureModels: onConfigureModels
+            )
+          }
+        }
+        .animation(ProductMotion.reduced, value: section)
+      } else {
+        GeometryReader { geo in
+          let pageWidth = max(1, geo.size.width)
+          HStack(spacing: 0) {
+            installedStyles
+              .frame(width: pageWidth, height: geo.size.height)
+
+            Group {
+              if visitedSections.contains(.market) || section == .market {
+                marketplace
+              } else {
+                Color.clear
+              }
+            }
+            .frame(width: pageWidth, height: geo.size.height)
+
+            Group {
+              if visitedSections.contains(.translation) || section == .translation {
+                StyleTranslationSettingsView(
+                  library: library,
+                  editing: $translationEditing,
+                  isActive: section == .translation,
+                  hapticsEnabled: hapticsEnabled,
+                  onConfigureModels: onConfigureModels
+                )
+              } else {
+                Color.clear
+              }
+            }
+            .frame(width: pageWidth, height: geo.size.height)
+          }
+          .frame(width: pageWidth * 3, height: geo.size.height, alignment: .leading)
+          .offset(x: -CGFloat(activeSectionIndex) * pageWidth)
+          .animation(ProductMotion.move, value: activeSectionIndex)
+        }
+        .clipped()
       }
     }
-    .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: section)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .background(AppDesign.canvas.ignoresSafeArea())
     .navigationTitle(LocalizedStringKey(section.navigationTitle))
@@ -196,9 +236,7 @@ struct StyleLibraryView: View {
     }
     .onChange(of: hasDetailOpen) { open in onDetailActiveChanged(open) }
     .onChange(of: section) { next in
-      let nextIdx = StyleLibrarySection.allCases.firstIndex(of: next) ?? 0
-      sectionGoingForward = nextIdx >= lastSectionIndex
-      lastSectionIndex = nextIdx
+      visitedSections.insert(next)
       translationEditing = false
       if next == .translation && searchOpen {
         searchOpen = false
@@ -214,6 +252,7 @@ struct StyleLibraryView: View {
       if empty && translationEditing { translationEditing = false }
     }
     .onAppear {
+      visitedSections.insert(section)
       if !hasDetailOpen { onDetailActiveChanged(false) }
     }
     .onDisappear {
@@ -366,7 +405,7 @@ struct StyleLibraryView: View {
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
-      .padding(.bottom, 84)
+      .padding(.bottom, 20)
       .animation(library.snapshot != nil ? ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion) : nil, value: filteredStyles.map(\.id))
     }
     .scrollDismissesKeyboard(.interactively)
@@ -625,7 +664,7 @@ struct StyleLibraryView: View {
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
-      .padding(.bottom, 84)
+      .padding(.bottom, 20)
     }
     .scrollDismissesKeyboard(.interactively)
     .task(id: "\(marketQuery)|\(library.ready)|\(section == .market)") {

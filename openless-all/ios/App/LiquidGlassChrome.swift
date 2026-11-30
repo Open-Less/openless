@@ -650,11 +650,13 @@ struct FloatingBottomSearchBar: View {
   @Namespace private var searchMorphNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.productDockClearance) private var dockClearance
 
   var body: some View {
     barContainer
       .padding(.horizontal, AppDesign.Space.page)
-      .padding(.vertical, 10)
+      .padding(.top, 8)
+      .padding(.bottom, isOpen ? 10 : (dockClearance + 10))
       .animation(
         ProductMotion.resolve(isOpen ? ProductMotion.move : ProductMotion.exitPanel, reduce: reduceMotion),
         value: isOpen
@@ -890,7 +892,7 @@ struct CornerOriginMenuOverlay: View {
               .animation(
                 reduceMotion
                   ? ProductMotion.reduced
-                  : ProductMotion.settle.delay(0.10 + Double(index) * 0.025),
+                  : ProductMotion.settle.delay(0.02 + Double(min(index, 4)) * 0.012),
                 value: appeared
               )
             }
@@ -1100,7 +1102,7 @@ struct MidLayerLiftedCardOverlay: View {
               .animation(
                 reduceMotion
                   ? ProductMotion.reduced
-                  : ProductMotion.settle.delay(0.10 + Double(index) * 0.025),
+                  : ProductMotion.settle.delay(0.02 + Double(min(index, 4)) * 0.012),
                 value: lifted
               )
             }

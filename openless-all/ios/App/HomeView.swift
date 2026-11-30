@@ -9,6 +9,7 @@ struct HomeView: View {
   @ObservedObject var controller: AppController
   var onOpenHistory: () -> Void = {}
   var onOpenInstallation: () -> Void = {}
+  @Environment(\.productDockClearance) private var dockClearance
 
   private var brandHeader: some View {
     HStack(spacing: 10) {
@@ -33,7 +34,10 @@ struct HomeView: View {
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
-      .padding(.bottom, 28)
+      .padding(.bottom, 20)
+    }
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      Color.clear.frame(height: dockClearance)
     }
     .background(AppDesign.canvas)
     .navigationBarTitleDisplayMode(.inline)

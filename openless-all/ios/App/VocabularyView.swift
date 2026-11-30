@@ -21,6 +21,7 @@ struct VocabularyView: View {
   @GestureState private var filterDragIndex: Int? = nil
   @State private var filterTrackWidth: CGFloat = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.productDockClearance) private var dockClearance
 
   private var locked: Bool { library.busy || controller.snapshot.phase.isBusy || !controller.coreReady }
   private var currentPage: Bool { library.vocabularyMatches(query: query, source: source) }
@@ -138,7 +139,7 @@ struct VocabularyView: View {
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
-      .padding(.bottom, 88)
+      .padding(.bottom, 20)
     }
     .scrollDismissesKeyboard(.interactively)
     .refreshable { await reload() }
@@ -267,11 +268,11 @@ struct VocabularyView: View {
             source = filter
           }
         } label: {
-          HStack(spacing: 5) {
+          HStack(spacing: 4) {
             if filter != .all {
               KubaiIconView(
                 filter == .learned ? .sparkle : .leaf,
-                size: 14,
+                size: 13,
                 strokeWidth: 1.9,
                 color: active ? tint : tint.opacity(0.72)
               )
@@ -283,7 +284,7 @@ struct VocabularyView: View {
               .minimumScaleFactor(0.85)
           }
           .frame(maxWidth: .infinity, minHeight: 36)
-          .padding(.horizontal, 6)
+          .padding(.horizontal, 4)
           .background {
             if active {
               Capsule(style: .continuous)
@@ -395,7 +396,8 @@ struct VocabularyView: View {
     .frame(minHeight: 56)
     .liquidGlass(in: Capsule(), interactive: true)
     .padding(.horizontal, AppDesign.Space.page)
-    .padding(.vertical, 10)
+    .padding(.top, 8)
+    .padding(.bottom, dockClearance + 10)
   }
 
   // MARK: - Menus & DialogAPI Actions

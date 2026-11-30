@@ -211,7 +211,7 @@ struct HistoryView: View {
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
-      .padding(.bottom, 84)
+      .padding(.bottom, 20)
     }
     .scrollDismissesKeyboard(.interactively)
     .refreshable { await library.refresh() }

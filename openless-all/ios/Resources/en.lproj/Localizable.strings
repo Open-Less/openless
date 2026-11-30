@@ -242,7 +242,7 @@
 "录音文件无法解码。" = "The recording file could not be decoded.";
 "待确认文字" = "Text awaiting confirmation";
 "所有" = "All";
-"手动添加" = "Manually Added";
+"手动添加" = "Manual";
 "打字优先" = "Typing first";
 "打开 GitHub 授权网页" = "Open GitHub authorization page";
 "打开 OpenLess 设置" = "Open OpenLess settings";
@@ -422,7 +422,7 @@
 "翻译目标" = "Translation targets";
 "翻译需要启用并配置可用的 LLM；添加目标不会自动启用后处理。" = "Translation requires an enabled, configured LLM. Adding a target does not automatically enable post-processing.";
 "能力与配置" = "Capabilities and configuration";
-"自动添加" = "Automatically added";
+"自动添加" = "Auto";
 "自定义 Messages API" = "Custom Messages API";
 "自定义 Responses API" = "Custom Responses API";
 "自定义兼容 API" = "Custom compatible API";

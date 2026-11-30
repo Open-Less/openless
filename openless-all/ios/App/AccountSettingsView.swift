@@ -97,8 +97,9 @@ struct AccountSettingsView: View {
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 8)
-        .padding(.bottom, 32)
+        .padding(.bottom, 24)
       }
+      .dockScrollClearance()
     }
     .background(AppDesign.canvas)
     .background(InteractivePopEnabler().frame(width: 0, height: 0))

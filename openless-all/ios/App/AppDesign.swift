@@ -90,8 +90,8 @@ enum AppDesign {
   static let success = Color(uiColor: .systemGreen)
   static let danger = Color(uiColor: .systemRed)
 
-  /// 56pt dock + 8pt above + 10pt below.
-  static let dockClearance: CGFloat = 74
+  /// 62pt official UITabBar dock + 6pt bottom + 12pt clearance above.
+  static let dockClearance: CGFloat = 80
   static let navButtonSize: CGFloat = 44
   static let rowMinHeight: CGFloat = 52
 
@@ -115,21 +115,19 @@ enum AppDesign {
   }
 }
 
-/// Canonical motion duration & easing curve tokens.
-/// Uses strictly the 7 role-based curves (`easeOut`, `easeOutStrong`, `easeIn`,
-/// `easeInOut`, `overshoot`, `spring`, `linear`). Reduce Motion collapses
-/// movement/springs/overshoots to a plain 150ms fade.
+/// Canonical motion duration & easing curve tokens aligned with iOS HIG spring timings.
+/// Reduce Motion collapses movement/springs/overshoots to a plain 140ms fade.
 enum ProductMotion {
-  // MARK: Duration tokens
-  static let durationPress: Double = 0.12
-  static let durationSmIn: Double = 0.22
-  static let durationSmOut: Double = 0.16
-  static let durationMd: Double = 0.30
-  static let durationMdOut: Double = 0.22
-  static let durationLg: Double = 0.40
-  static let durationReduced: Double = 0.15
+  // MARK: Duration tokens (snappy iOS HIG cadence)
+  static let durationPress: Double = 0.09
+  static let durationSmIn: Double = 0.18
+  static let durationSmOut: Double = 0.13
+  static let durationMd: Double = 0.23
+  static let durationMdOut: Double = 0.17
+  static let durationLg: Double = 0.28
+  static let durationReduced: Double = 0.14
 
-  // MARK: Canonical curves (7 tokens only)
+  // MARK: Canonical curves
   /// `--ease-out`: cubic-bezier(0, 0, .58, 1) — entrances.
   static func easeOut(_ duration: Double) -> Animation {
     .timingCurve(0.0, 0.0, 0.58, 1.0, duration: duration)
@@ -150,8 +148,8 @@ enum ProductMotion {
   static func overshoot(_ duration: Double) -> Animation {
     .timingCurve(0.34, 1.56, 0.64, 1.0, duration: duration)
   }
-  /// `--ease-spring`: gesture-release rebound & snap-back settle.
-  static let spring = Animation.spring(response: 0.36, dampingFraction: 0.80)
+  /// Snappy iOS spring for interactive controls, press rebounds & gesture settle.
+  static let spring = Animation.spring(response: 0.25, dampingFraction: 0.86)
   /// `linear`: continuous running sweeps/spinners only.
   static func linear(_ duration: Double) -> Animation {
     .linear(duration: duration)
@@ -164,15 +162,43 @@ enum ProductMotion {
   static let exit = easeIn(durationSmOut)
   static let exitPanel = easeIn(durationMdOut)
   static let settle = easeOutStrong(durationSmIn)
-  static let move = easeInOut(durationMd)
-  static let confirm = overshoot(durationSmIn * 1.35)
-  static let cornerMorph = enterPanel
+  static let move = Animation.spring(response: 0.24, dampingFraction: 0.90)
+  static let confirm = overshoot(durationSmIn * 1.2)
+  static let cornerMorph = Animation.spring(response: 0.24, dampingFraction: 0.88)
   static let quick = easeOutStrong(durationPress)
   static let standard = settle
   static let reduced = easeOut(durationReduced)
 
   static func resolve(_ animation: Animation, reduce: Bool) -> Animation {
     reduce ? reduced : animation
+  }
+}
+
+private struct ProductDockClearanceKey: EnvironmentKey {
+  static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+  /// Bottom clearance reserved for the floating official UITabBar dock on root tab screens only.
+  var productDockClearance: CGFloat {
+    get { self[ProductDockClearanceKey.self] }
+    set { self[ProductDockClearanceKey.self] = newValue }
+  }
+}
+
+private struct DockScrollClearanceModifier: ViewModifier {
+  @Environment(\.productDockClearance) private var dockClearance
+  func body(content: Content) -> some View {
+    content.safeAreaInset(edge: .bottom, spacing: 0) {
+      Color.clear.frame(height: dockClearance)
+    }
+  }
+}
+
+extension View {
+  /// Reserves bottom scroll clearance for screens where the floating official `UITabBar` dock stays visible.
+  func dockScrollClearance() -> some View {
+    modifier(DockScrollClearanceModifier())
   }
 }
 
@@ -830,16 +856,19 @@ extension View {
   }
 }
 
-/// Consistent tactile press response for buttons and interactive cards.
+/// Consistent tactile press response matching iOS HIG (snappy press-in, spring rebound).
 struct PressFeedbackStyle: ButtonStyle {
-  var scale: CGFloat = 0.975
+  var scale: CGFloat = 0.965
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
       .opacity(configuration.isPressed ? 0.84 : 1)
-      .animation(ProductMotion.resolve(ProductMotion.press, reduce: reduceMotion), value: configuration.isPressed)
+      .animation(
+        ProductMotion.resolve(configuration.isPressed ? ProductMotion.press : ProductMotion.spring, reduce: reduceMotion),
+        value: configuration.isPressed
+      )
   }
 }
 
@@ -1158,8 +1187,9 @@ struct SettingsOptionSelectionView<Value: Hashable>: View {
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 8)
-        .padding(.bottom, 32)
+        .padding(.bottom, 24)
       }
+      .dockScrollClearance()
     }
     .background(AppDesign.canvas)
     .background(InteractivePopEnabler().frame(width: 0, height: 0))

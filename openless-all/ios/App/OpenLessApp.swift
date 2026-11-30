@@ -137,22 +137,15 @@ struct RootView: View {
         .tabItem { Label("设置", systemImage: "slider.horizontal.3") }.tag(2)
       }
       .toolbar(.hidden, for: .tabBar)
-      .background(
-        DockSafeAreaBridge(
-          height: stableDockInsetHeight,
-          selectedTab: tab,
-          openDetailCount: openDetailTabs.count
-        )
-        .frame(width: 0, height: 0)
-      )
+      .environment(\.productDockClearance, stableDockInsetHeight)
 
-      // Layer 2: Persistent floating Liquid Glass Dock & Centered Blue Undo Pill (#12)
+      // Layer 2: Persistent floating Official UITabBar Liquid Glass Dock & Centered Blue Undo Pill (#12)
       ZStack(alignment: .bottom) {
         ZStack(alignment: .bottom) {
           DockScrim()
           ProductDock(tab: $tab, section: $styleSection, hapticsEnabled: controller.preferences.haptics)
             .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.top, 6)
             .padding(.bottom, 6)
         }
         .opacity(dockVisible ? 1 : 0)
@@ -163,7 +156,7 @@ struct RootView: View {
           LiquidGlassUndoBar(state: undo) {
             dialogAPI.triggerUndo()
           }
-          .padding(.bottom, AppDesign.dockClearance + 13)
+          .padding(.bottom, AppDesign.dockClearance + 12)
           .transition(
             reduceMotion
               ? .opacity

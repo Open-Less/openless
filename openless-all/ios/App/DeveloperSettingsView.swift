@@ -204,8 +204,9 @@ struct DeveloperSettingsView: View {
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 8)
-        .padding(.bottom, 32)
+        .padding(.bottom, 24)
       }
+      .dockScrollClearance()
     }
     .disabled(controller.restarting)
     .background(AppDesign.canvas)
