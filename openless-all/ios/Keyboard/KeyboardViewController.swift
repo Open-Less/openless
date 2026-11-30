@@ -910,7 +910,7 @@ final class KeyboardViewController: UIInputViewController {
     guard !lexiconRequestPending, Date().timeIntervalSince(lastLexiconRequest) > 60 else { return }
     lexiconRequestPending = true
     lastLexiconRequest = Date()
-    let completion: @Sendable (UILexicon) -> Void = { [weak self] lexicon in
+    requestSupplementaryLexicon { [weak self] lexicon in
       let entries = lexicon.entries.prefix(2048).map {
         KeyboardPredictionEngine.SupplementaryEntry(input: $0.userInput, text: $0.documentText)
       }
@@ -931,7 +931,6 @@ final class KeyboardViewController: UIInputViewController {
         else { self.updateCompositionCandidates() }
       }
     }
-    requestSupplementaryLexicon(completion: completion)
   }
 
   private func refreshRimeVocabulary() {

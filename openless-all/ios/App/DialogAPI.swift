@@ -322,7 +322,7 @@ final class DialogAPI: ObservableObject {
     message: String,
     actionTitle: String = "撤销",
     duration: TimeInterval = 4.5,
-    onRollback: (() -> Void)? = nil,
+    onRollback: (@MainActor () -> Void)? = nil,
     commit: @escaping @MainActor () async -> Bool
   ) {
     flushPendingDeletionImmediately()

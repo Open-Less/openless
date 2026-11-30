@@ -154,8 +154,8 @@ struct KubaiIconView: View {
       let scale = min(canvasSize.width, canvasSize.height) / 24.0
       let line = strokeWidth * scale
       let strokeStyle = StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round)
-      let primary = context.resolve(color)
-      let accent = context.resolve(secondaryColor ?? color)
+      let primary = context.resolve(.color(color))
+      let accent = context.resolve(.color(secondaryColor ?? color))
       KubaiVectorDrawer.draw(
         name: name,
         in: &context,

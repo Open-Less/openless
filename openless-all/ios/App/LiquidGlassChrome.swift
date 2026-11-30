@@ -206,7 +206,13 @@ struct LiquidGlassSubpageNavBar<Trailing: View>: View {
   var onBack: (() -> Void)? = nil
   @ViewBuilder var trailing: Trailing
 
-  init(title: String, onBack: (() -> Void)? = nil, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
+  init(title: String, @ViewBuilder trailing: () -> Trailing) {
+    self.title = title
+    self.onBack = nil
+    self.trailing = trailing()
+  }
+
+  init(title: String, onBack: @escaping () -> Void, @ViewBuilder trailing: () -> Trailing) {
     self.title = title
     self.onBack = onBack
     self.trailing = trailing()
@@ -237,6 +243,14 @@ struct LiquidGlassSubpageNavBar<Trailing: View>: View {
       )
       .ignoresSafeArea(edges: .top)
     )
+  }
+}
+
+extension LiquidGlassSubpageNavBar where Trailing == EmptyView {
+  init(title: String, onBack: (() -> Void)? = nil) {
+    self.title = title
+    self.onBack = onBack
+    self.trailing = EmptyView()
   }
 }
 

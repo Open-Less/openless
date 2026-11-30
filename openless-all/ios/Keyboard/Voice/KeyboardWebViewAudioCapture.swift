@@ -108,7 +108,7 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
 
   func webView(_ webView: WKWebView,
     decidePolicyFor navigationAction: WKNavigationAction,
-    decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
     let url = navigationAction.request.url
     decisionHandler(url?.absoluteString == "about:blank" ||
       (url?.scheme == "https" && url?.host == Self.hostname) ? .allow : .cancel)
@@ -137,7 +137,7 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
 
   func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
     initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-    decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+    decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
     let allowed = webView === self.webView && frame.isMainFrame && type == .microphone
       && origin.host == Self.hostname && origin.`protocol` == "https" && isCaptureAuthorized
     decisionHandler(allowed ? .grant : .deny)

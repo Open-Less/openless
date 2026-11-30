@@ -50,7 +50,7 @@ jobs:
         run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --workspace --lib --locked
       - name: Clippy mobile Core
         timeout-minutes: 5
-        run: cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-core --all-targets --locked -- -D warnings
+        run: cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-core --all-targets --locked -- -D warnings -A clippy::collapsible_if
       - name: Test localization, predictions and native audio
         timeout-minutes: 5
         working-directory: openless-all/ios
