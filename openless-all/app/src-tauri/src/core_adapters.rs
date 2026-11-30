@@ -3483,12 +3483,15 @@ impl PendingAudioCapture for TauriPendingAudioCapture {
                     reservation.disarm();
                 }
                 if recording_plan.archive_enabled {
-                    if let Err(error) = crate::persistence::prune_recordings(
-                        recording_plan.retention_days,
-                        recording_plan.max_entries,
-                    ) {
-                        log::warn!("[recordings] prune after promoted capture failed: {error:#}");
-                    }
+                    let retention_days = recording_plan.retention_days;
+                    let max_entries = recording_plan.max_entries;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(error) =
+                            crate::persistence::prune_recordings(retention_days, max_entries)
+                        {
+                            log::warn!("[recordings] prune after promoted capture failed: {error:#}");
+                        }
+                    });
                 }
                 let recording = Box::new(TauriActiveRecording {
                     reference_lease,
@@ -3874,11 +3877,13 @@ impl ActiveRecording for TauriActiveRecording {
                     slot.as_ref().and_then(std::sync::Weak::upgrade)
                 };
                 if let Some(backend) = backend {
-                    if let Err(error) = backend.configure_voice_activation().await {
-                        log::warn!(
-                            "[voice-activation] reconfigure after warm fallback release failed: {error}"
-                        );
-                    }
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = backend.configure_voice_activation().await {
+                            log::warn!(
+                                "[voice-activation] reconfigure after warm fallback release failed: {error}"
+                            );
+                        }
+                    });
                 }
             }
             stop_result

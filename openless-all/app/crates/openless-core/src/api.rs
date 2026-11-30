@@ -9011,6 +9011,16 @@ impl OpenLessBackend {
                 return Err(error);
             }
         }
+        if let Err(error) = self
+            .deps
+            .host_actions
+            .request(HostAction::ShowDictationFeedback)
+        {
+            self.schedule_pending_audio_capture_discard(pending_capture.take());
+            self.mark_dictation_failed(session_id, &error);
+            self.reset_dictation_session(session_id);
+            return Err(error);
+        }
         let context = match self
             .capture_dictation_context_with_host(
                 &options,
@@ -9027,6 +9037,7 @@ impl OpenLessBackend {
             Err(error) => {
                 self.schedule_pending_audio_capture_discard(pending_capture.take());
                 self.mark_dictation_failed(session_id, &error);
+                let _ = self.hide_dictation_feedback(session_id);
                 self.reset_dictation_session(session_id);
                 return Err(error);
             }
@@ -9131,16 +9142,6 @@ impl OpenLessBackend {
             context.polish.translation_active,
             context.recording.silence_after_ms,
         );
-        if let Err(error) = self
-            .deps
-            .host_actions
-            .request(HostAction::ShowDictationFeedback)
-        {
-            self.schedule_pending_audio_capture_discard(pending_capture.take());
-            self.mark_dictation_failed(session_id, &error);
-            self.reset_dictation_session(session_id);
-            return Err(error);
-        }
         if context.insertion.enabled {
             let defer_preparation = inserter.defer_preparation_until_stop();
             let insertion_context = Arc::clone(&context);

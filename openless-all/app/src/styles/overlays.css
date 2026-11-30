@@ -28,8 +28,16 @@
 .ol-app-viewport {
   --ol-dialog-content-filter: blur(6px);
 }
-.ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay) {
+.ol-viewport-content {
+  transition: filter var(--ol-motion-sm, 180ms) var(--ol-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay:not(.is-closing)) {
   filter: var(--ol-dialog-content-filter);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-viewport-content {
+    transition: none;
+  }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .ol-app-viewport {

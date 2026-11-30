@@ -426,5 +426,5 @@
 }
 
 :root:not([data-ol-theme='dark']) .ol-vocab-add > .ol-vocab-add-icon {
-  color: #000;
+  color: var(--ol-blue);
 }

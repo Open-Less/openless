@@ -134,6 +134,7 @@ export function Vocab() {
               details={friendly.details}
               primaryAction={{
                 label: t('emptyStates.tryAgain'),
+                variant: 'blue',
                 onClick: () => void refresh(),
                 retry: true,
                 loading,
@@ -201,6 +202,7 @@ export function Vocab() {
                   details={friendly.details}
                   primaryAction={{
                     label: t('emptyStates.tryAgain'),
+                    variant: 'blue',
                     onClick: () => void refresh(),
                     retry: true,
                     loading,
@@ -224,6 +226,7 @@ export function Vocab() {
                   description={t('emptyStates.noResults.vocabDesc')}
                   primaryAction={{
                     label: needle ? t('emptyStates.clearSearch') : t('emptyStates.clearFilters'),
+                    variant: 'blue',
                     onClick: () => {
                       setQuery('');
                       setFilter('all');
@@ -247,6 +250,7 @@ export function Vocab() {
                   description={t('emptyStates.firstUse.vocabDesc')}
                   primaryAction={{
                     label: t('emptyStates.firstUse.vocabAdd'),
+                    variant: 'blue',
                     icon: 'plus',
                     onClick: () => {
                       setNewWordOpen(true);
@@ -331,7 +335,7 @@ export function Vocab() {
             <Btn variant="ghost" onClick={() => setEditingEntry(null)}>
               {t('common.cancel')}
             </Btn>
-            <Btn variant="primary" onClick={() => void saveEdit()}>
+            <Btn variant="blue" onClick={() => void saveEdit()}>
               {t('vocab.editSave')}
             </Btn>
           </div>
@@ -361,7 +365,7 @@ export function Vocab() {
               style={{ height: 38, flex: 1 }}
             />
             <Btn
-              variant="primary"
+              variant="blue"
               icon={wordAdded ? 'check' : 'plus'}
               onClick={() => void addNewWord()}
               style={{
@@ -453,7 +457,7 @@ export function Vocab() {
               {t('common.close')}
             </Btn>
             <Btn
-              variant="primary"
+              variant="blue"
               onClick={() => void applyNewWordTemplates()}
               disabled={newWordTemplateIds.length === 0}
             >
@@ -486,7 +490,6 @@ function ModalShell({ title, desc, closing = false, onClose, children }: ModalSh
       width="min(440px, 100%)"
       style={{ padding: 20 }}
       motionVariant="pop"
-      backdrop="blur-only"
       cardClassName="ol-vocab-dialog"
       labelledBy={titleId}
       describedBy={desc ? descId : undefined}

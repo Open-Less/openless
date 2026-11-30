@@ -1,3 +1,18 @@
+.ol-dialog-overlay.ol-style-editor-overlay {
+  place-items: stretch end;
+  padding: 16px;
+}
+
+.ol-dialog-overlay.ol-style-editor-overlay--mobile {
+  place-items: stretch;
+  padding: 0;
+}
+
+.ol-dialog-overlay > .ol-dialog-card.ol-style-editor-dialog {
+  height: 100%;
+  max-height: 100%;
+}
+
 .ol-style-editor-card {
   position: relative;
   height: 100%;

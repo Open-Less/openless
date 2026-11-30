@@ -1,13 +1,14 @@
 import { TextField } from '../../ui/controls/TextField';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence } from 'framer-motion';
 import type { TFunction } from 'i18next';
-import { memo, useCallback, useRef, type CSSProperties } from 'react';
+import { memo, useCallback, useId, useRef, type CSSProperties } from 'react';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import type { PolishMode, StylePack } from '../../api/contracts';
 import { Icon } from '../../components/Icon';
 import { StylePackIconPicker } from './StylePackIconPicker';
 import { ExpandableText } from '../../components/ui/Disclosure';
 import { DismissibleCard } from '../../components/ui/DismissibleCard';
+import { PresenceModal } from '../../ui/overlays/Modal';
 import { getStylePackPresentation } from '../../lib/stylePackPresentation';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
@@ -23,6 +24,7 @@ function modeTone(mode: PolishMode): 'default' | 'blue' | 'ok' | 'outline' | 'da
 }
 
 export function Style() {
+  const editorTitleId = useId();
   const {
     t,
     mobile,
@@ -377,72 +379,28 @@ export function Style() {
         />
       </Card>
 
-      <AnimatePresence>
-        {editorOpen && (
-          <>
-            <motion.div
-              aria-hidden="true"
-              className="ol-modal-backdrop"
-              onClick={closeEditor}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{
-                opacity: 0,
-                transition: {
-                  duration: (reducedMotion ? motionDuration.reduced : motionDuration.exitSm) / 1000,
-                  ease: motionCurve.in,
-                },
-              }}
-              transition={{
-                duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
-                ease: motionCurve.strong,
-              }}
-              style={{
-                position: 'fixed',
-                inset: 0,
-                background: 'var(--ol-dialog-backdrop)',
-                willChange: 'opacity',
-                zIndex: mobile ? 70 : 40,
-              }}
-            />
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label={t('style.pack.editorTitle')}
-              initial={{ x: reducedMotion ? 0 : mobile ? 40 : 28, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{
-                x: reducedMotion ? 0 : mobile ? 32 : 20,
-                opacity: 0,
-                transition: {
-                  duration: (reducedMotion ? motionDuration.reduced : motionDuration.exitMd) / 1000,
-                  ease: motionCurve.in,
-                },
-              }}
-              transition={{
-                duration: (reducedMotion ? motionDuration.reduced : motionDuration.md) / 1000,
-                ease: motionCurve.strong,
-              }}
-              style={
-                mobile
-                  ? {
-                      position: 'fixed',
-                      inset: 0,
-                      width: '100%',
-                      willChange: 'transform, opacity',
-                      zIndex: 71,
-                    }
-                  : {
-                      position: 'fixed',
-                      top: 16,
-                      right: 16,
-                      bottom: 16,
-                      width: 'min(760px, calc(100vw - 32px))',
-                      willChange: 'transform, opacity',
-                      zIndex: 41,
-                    }
-              }
-            >
+      <PresenceModal
+        open={editorOpen}
+        onClose={closeEditor}
+        zIndex={mobile ? 70 : 40}
+        motionVariant={mobile ? 'sheet' : 'side-panel'}
+        overlayClassName={
+          mobile
+            ? 'ol-style-editor-overlay ol-style-editor-overlay--mobile'
+            : 'ol-style-editor-overlay'
+        }
+        cardClassName="ol-style-editor-dialog"
+        width={mobile ? '100%' : 'min(760px, calc(100vw - 32px))'}
+        labelledBy={editorTitleId}
+        style={{
+          padding: 0,
+          height: '100%',
+          overflow: 'hidden',
+          background: 'transparent',
+          boxShadow: mobile ? 'none' : 'var(--ol-dialog-shadow)',
+          borderRadius: mobile ? 0 : 'var(--ol-dialog-radius)',
+        }}
+        render={() => (
               <Card
                 padding={0}
                 className="ol-style-editor-card"
@@ -471,6 +429,7 @@ export function Style() {
                         }}
                       >
                         <div
+                          id={editorTitleId}
                           style={{
                             fontSize: 15,
                             fontWeight: 'var(--ol-font-weight-semibold)',
@@ -1072,10 +1031,8 @@ export function Style() {
                   </div>
                 )}
               </Card>
-            </motion.div>
-          </>
         )}
-      </AnimatePresence>
+      />
     </>
   );
 }
