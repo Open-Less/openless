@@ -2,6 +2,20 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
+## iOS 开发测试包：9b703108（2026-11-30，分支 `design/mobile-ios-ui-baseline`）
+
+- 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-9b703108-unsigned.ipa`，207,666,938 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。
+- 制品对应提交：`9b70310874c0ae5da922a7833e8013134495ddbd`（基于上一交付包 `5f2a63a6` / `b9f23de7`）。
+- SHA256：`dfb4ed02809d1e0ce2a720821d04fb12520c6c988a71fa7b8b7e0f5d30d8a73a`（已与云端 `SHA256SUMS.txt` 及下载副本逐字节核对一致）。
+- 云端构建：[iOS Dev IPA #46402340331](https://github.com/Open-Less/openless/actions/runs/46402340331)（[云端 IPA 制品](https://github.com/Open-Less/openless/actions/runs/46402340331/artifacts/15370669021)）双任务一次全部通过：`iOS Tests`（11m45s，覆盖 OpenLessShared SwiftPM 契约单测、CoreHost Rust 单元测试、mobile Core `clippy -D warnings`、中英文资源与离线预测/原生音频测试、`openless-all/app` 零修改校验）与 `iOS Unsigned Device IPA`（15m41s，Xcode 27 Release `arm64` 真机编译、`validate-project.py`、`validate-product.py`、`validate-deployment.py`、`package-ipa.py`）。
+- 下载校验：ZIP 571 个条目完整无损；`PlugIns` 仅含 `OpenLessKeyboard.appex`；主 App（`app.openless.ios` `0.1.0 (16)`）与键盘扩展（`app.openless.ios.keyboard`）均为 `MinimumOSVersion = 16.0`；键盘扩展包含 `NSMicrophoneUsageDescription`、`NSSpeechRecognitionUsageDescription`、`Rime/build/pinyin_simp.table.bin` 与 `Prediction/lexicon.sqlite3`，主 App 包含 `SenseVoice/model.int8.onnx`；本机临时缓存与下载目录已清理。
+- 相对上一交付包 `5f2a63a6` 的主要变更：
+  - **v15 视觉与交互基线落地（20 项真机实测问题整改 + 模拟器终稿细调）**：对齐 iOS 26 官方尺寸与分组底色、顶级 Tab 34pt 大标题、44pt 顶栏玻璃圆钮、52pt 设置行高与 Kubai 双色矢量图标、卡片原位缩放全屏详情（含右滑与下拉跟手返回及 `DockSafeAreaBridge` 仅作用于根列表页修复底部主操作按钮过高问题）、翻译目标编辑态减号移除按钮、词典新增/编辑切换为 `DialogAPI.prompt` 居中弹窗、概览趋势指标菜单切换为 `DialogAPI.menu` 右侧勾选对齐、移除概览最近记录「全部」入口、居中纯蓝「撤销」胶囊及共享容器原位展开/收回搜索栏。
+  - **键盘稳定性与发热治理（#10 / #18）**：新增 ObjC 桥接 `LexiconBridge.{h,m}` 修复 Swift 6 `@MainActor` 后台 XPC 回调导致的键盘闪退；清除空闲心跳定时器、统一邮箱与前台 PiP 定时器守卫并消除列表滚动每帧状态写入。
+  - **端到端加密云同步与后端审查修复（#11 / #14 / #17 + GPT 6.2SOL 19 项修复）**：在 iOS `CoreHost` 启用 `openless-core` 完整 E2EE 云同步并打通桌面端互通；修复恢复优先启动与 `blocked_startup`（P0-1）、桌面 Omni 元数据与 ASR/LLM 顺序保真（P0-2）、Mode 2 PiP 闲置回切保活（P0-3）、单事务原子 Keychain `Vault::update`（P0-4），以及 `CoreBridge` 取消看门狗、风格市场独立三态加载与重试、翻译目标独立加载与乐观重排、键盘首击路由短路径、GitHub 冷启非破坏性 403/5xx/断网分类与离线缓存重验、OAuth 轮询对账与无会话同步事件转发、自定义同步登出、按 Tab 归属的 Dock 显隐、交互式收起键盘联动搜索栏与概览跨日缓存失效等 11 项 P1 与 4 项 P2。
+  - **6 项 UX 专项打磨**：统一 7 条标准缓动曲线 token 与减弱动态回退；全站 4pt 网格同心连续圆角（`sheet 28 / card 24 / panel 20 / control 12 / inner 8 / chip 4`）；补齐音频 DSP 滑块与 EQ `.monospacedDigit()` + 不换行空格；统一 4 档空状态并修复词典/开发者设置无限转圈；落地 300ms/500ms 延迟骨架屏门控、顶部确认吐司、右上角浮层进度卡、乐观切换、预留高度 AI 重新润色卡与键盘分阶段处理文案；新增基于 Metal 的 3D 圆柱卷曲撕页删除动效（`DeletePeelEffect.swift`，含邻项磁吸回弹、撤销即刻中止、3 并发上限及减弱动态淡出回退）与键盘候选/帮写预览可打断连续转场。
+- 边界与待真机确认项：未签名 IPA 需个人开发者证书重签后方可在真机安装；真机端 Mode 1/Mode 2 语音录制、E2EE 云同步跨端端到端实测与 Metal 撕页删卡真机帧率需安装后实测确认。
+
 ## iOS 开发测试包：5f2a63a6（2026-11-30，分支 `design/mobile-ios-ui-baseline`）
 
 - 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-5f2a63a6-unsigned.ipa`，206,411,894 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。

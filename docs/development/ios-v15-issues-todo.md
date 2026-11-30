@@ -13,7 +13,7 @@
   3. [x] 基于 v15 设计稿 1:1 实现 iOS 前端、动效、键盘闪退修复、发热治理与 GitHub 登录/云同步
   4. [x] 在本地 iOS Simulator（开发机）启动并完成 UI 验收及 5 项终稿细调 + 6 项 UX 规范落地
   5. [x] 使用 Chris 233 的 `GPT 6.2SOL`（通过 OpenCode）执行全量代码逻辑检查与 Review，修复全部 19 项问题（4 P0 + 11 P1 + 4 P2）
-  6. [ ] 清理本机缓存、推送分支、云端构建并校验新真机 IPA，更新 `docs/development/dev-package-changes.md`
+  6. [x] 清理本机缓存、推送分支、云端构建并校验新真机 IPA（`9b703108`，Run `#46402340331`），更新 `docs/development/dev-package-changes.md`
 
 ---
 
