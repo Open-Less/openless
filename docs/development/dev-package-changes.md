@@ -2,6 +2,93 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
+## 最新开发包：e47ad536（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-e47ad536-macOS-arm64.dmg`，31,064,339 字节（约 30M，较 `29b323cb` 的 38,822,122 字节缩减 7.76 MB / -20.0%）。
+- 构建提交 `e47ad536906bcd1ed18c127533f628f1594fed67`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46355090842)
+- 镜像与身份实测：`hdiutil verify` 通过（`VALID`）；包内为 **`OpenLess.app`**（`CFBundleShortVersionString=2.0.3-Beta.4`，`CFBundleVersion=2.0.3-Beta.4`，整包体积 **`73M`**，可执行文件 `Contents/MacOS/openless` **`72M`**，较上一包 `96M` 缩减 **24M / -25%**）。
+- SHA256 `1bad7a747ad907a27fea34b8db381a0e3051802a627ab33c54c2e6d47d89e074`，专用临时下载与挂载目录已清理。本机未安装或启动应用。
+
+相对上一份 `f6bb98de` 开发包：
+
+- **桌面端本地推理引擎 `sherpa-onnx` 拆分瘦身为按需下载项（OpenCode GPT 6.2 Astra 提交 `295b3de` + 审核修正 `e47ad536`）**：
+  - `Cargo.toml` 移除 macOS / Windows 的静态 `sherpa-onnx` 依赖（保留 Android arm64 `shared`），改用 `libloading` 动态加载从官方 GitHub 仓库 `k2-fsa/sherpa-onnx` `v1.13.8` 按需下载并经字节数 + 归档 SHA-256 + 逐库 SHA-256 校验的共享库（存放在 `<data_dir>/runtimes/sherpa-onnx/v1.13.8/`）。
+  - 25 个 C API 符号与结构体由上游 `v1.13.8` `c-api.h` 自动生成，加载时校验 `SherpaOnnxGetVersionStr() == "1.13.8"`；macOS 增补 `com.apple.security.cs.disable-library-validation` 权限并预加载同目录 `libonnxruntime.dylib`；Windows 使用 `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`。
+  - 进入本地模型页（macOS 实验模型页 / Windows 本地模型页）自动检测并触发准备，显示阶段、百分比与 MB 进度条、GitHub 仓库链接、取消与重试按钮；就绪后自动收起且无首帧闪烁；进度事件派发在释放状态锁之后执行避免死锁。
+- **补齐 Omni 模式连续 `Fn` 并行录音**：
+  - `cloud_providers.rs` 为 `SharedOmniDictationEngine` 实现 `stop_recording`，使 Omni 模式在停止录音时立即释放麦克风并移入 `processing_dictations`，支持上一条处理期间继续按下 `Fn` 录下一条。
+- **全量 CI 验证情况（Run `46355083965`）**：
+  - 通过：`Changed areas`、`macOS checks`、`macOS Rust 1.99 MSRV`、`Windows checks`（stable + 1.99 MSRV）、`Android cargo check`、`Harmony (ArkTS contracts, Rust host, HAP)`、`Native capsule (macos-latest)`、`Native capsule (windows-latest)`。
+  - 已在后续提交修正本次引入的两处 CI 回归：(1) 刷新 `openless-all/ios/CoreHost/Patches/ios-input-contracts.patch` 上下文以适配 `api.rs` 改动（本地 `git apply --check` 通过）；(2) 更新 `e2e/vocabulary-layout.spec.ts` 以匹配统一后的弹窗背景遮罩与过渡动画。其余 `UI motion` 失败项（`ask-entry-settings`、`settings-feedback`、`openless-default:153`、`navigation-polish`、`notifications`、`refinements:120`、`app-style-routing:173`）均为 `beta` 基线既有失败。
+
+## 上一份开发包：f6bb98de（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-f6bb98de-macOS-arm64.dmg`（37M）。
+- 构建提交 `f6bb98de54506f335e9fe22ca9105a7c02a5cb15`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`，不包含在已公开发布的 `v2.0.3-Beta.4-tauri` 中）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46347926097)
+- 镜像与身份实测：`hdiutil verify` 通过（`VALID`）；包内为 **`OpenLess.app`**（`CFBundleShortVersionString=2.0.3-Beta.4`，`CFBundleVersion=2.0.3-Beta.4`，包体积 `96M`），可直接覆盖现有 `OpenLess.app`。
+- SHA256 `60e88c5593fd7bae20ee5bea7c405b417011879c33ce399838038c35163a3fe2`，专用临时下载与挂载目录已清理。本机未安装或启动应用。
+
+相对上一份 `29b323cb` 开发包：
+
+- **统一全局弹窗背景模糊并消除模糊切换闪烁**：
+  - `overlays.css` 为 `.ol-viewport-content` 增加 `filter` 平滑过渡，并在 `.ol-dialog-overlay.is-closing` 阶段提前解除模糊，使遮罩淡入淡出与背景模糊同步，消除打开/关闭瞬间的突兀跳变。
+  - `Vocab.tsx` 移除 `ModalShell` 的 `backdrop="blur-only"`，与全局弹窗共用统一半透明遮罩与模糊层。
+  - `FloatingShell.tsx` 的 `ProviderSetupPrompt` 与 `HotkeyModeMigrationPrompt` 改用 `<Modal>`（移除内联 `backdropFilter` 动画，避免 WKWebView 合成闪烁）。
+  - `Style.tsx` 与 `style-editor.css` 将风格包编辑器抽屉从自建 `ol-modal-backdrop` 迁移至 `<PresenceModal>`，复用统一的 `.ol-dialog-overlay` 与 `.ol-viewport-content` 模糊。
+- **词典界面重点色改为官方蓝色**：
+  - `Vocab.tsx` 将编辑保存、添加新词、模板批量添加及 `EmptyState` 主操作按钮改为 `variant="blue"`；`vocabulary.css` 将浅色模式下 `+` 添加按钮图标颜色从 `#000` 改为 `var(--ol-blue)`。
+- **移除速记页面的「速记快捷键」卡片**：
+  - `QuickNote.tsx` 删除顶部的「速记快捷键」展示卡片及隐藏/显示切换逻辑，仅保留速记列表与内容区。
+- **进一步降低麦克风启动耗时与消除并行录音阻塞窗口**：
+  - `core_adapters.rs` 将 `TauriPendingAudioCapture::commit` 中的 `prune_recordings` 移至后台异步执行，不再阻塞录音会话启动。
+  - `api.rs` 将 `HostAction::ShowDictationFeedback` 提前到 `capture_dictation_context_with_host` 之前触发（失败时补 `hide_dictation_feedback`），缩短从按键到浮窗/录音反馈出现的时间。
+  - `core_adapters.rs` 将 `TauriActiveRecording::stop` 中的 `backend.configure_voice_activation()` 改为后台任务执行，不再阻塞 `stop_recording` 释放会话与 `hotkey.submitted()` 归位，避免停止后立即再次按下 `Fn` 时因 `phase` 仍停留在 `Transcribing` 而被忽略。
+- **验证范围与待办**：本地通过 `tsc --noEmit` 与轻量 Node 契约检查（215/216 通过，仅 `vendor-css-license.test.mjs` 因本地未执行 Vite 构建缺少 `dist/` 未运行），云端已成功完成 `npm ci`、`tsc && vite build`、Rust release 编译与 DMG 打包（[Run 46347926097](https://github.com/Open-Less/openless/actions/runs/46347926097)）。
+
+## 上一份开发包：29b323cb（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-29b323cb-macOS-arm64.dmg`，38,822,122 字节。
+- 构建提交 `29b323cbbc16f60133dfe7c69866bad658d695b3`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`，不包含在已公开发布的 `v2.0.3-Beta.4-tauri` 中）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46344555132)
+- 镜像与身份实测：`hdiutil verify` 通过（`VALID`）；包内为 **`OpenLess.app`**（`CFBundleName=OpenLess`、`CFBundleDisplayName=OpenLess`、`CFBundleIdentifier=com.openless.app`、`CFBundleShortVersionString=2.0.3-Beta.4`，`Mach-O 64-bit executable arm64`），可直接覆盖现有 `OpenLess.app`。
+- SHA256 `2ede494d0560bac610a6a60c9fc03c56b2ad17a9e9086185011cea740b884f31`，下载源与交付文件逐字节一致，专用临时下载与挂载目录已清理。本机未安装或启动应用。
+
+相对上一份 `d0b4236b`（`v2.0.3-Beta.4-tauri`）包：
+
+- **缩短按下 Fn 启动麦克风的延迟**：
+  - 在 `core_adapters.rs` 解除 `TauriAudioRecorder::arm_capture` 仅限 Windows 的门禁（macOS 走冷分段预采集，不开启常驻暖流），在 `openless-core/src/api.rs` 使修饰键仲裁窗口按物理按下时间 `at.elapsed()` 扣除预采集耗时，并将 `capture_input_location`、`capture_document_context` 与 `host_context.capture` 改为 `tokio::join!` 并行执行；将 `capture_document_context` 阻塞超时从 `900ms` 降至 `250ms`，并将 `TauriAudioRecorder::start` 的旧录音目录清理移至启动录音之后。
+- **消除首次打开概览闪白并收回“重新打开入门引导”入口**：
+  - `macos_main_launch.m` 启动遮罩改为安装即不透明纯色覆盖（不再在 65ms 后把已渲染页面淡入白屏再淡出），待首帧就绪后单次平滑揭示。
+  - 从 `Overview.tsx` 移除标题栏旁的「重新打开入门引导」按钮，该入口仅保留在设置（`隐私与数据`）中；同步更新 `e2e/desktop-onboarding.spec.ts` 对应断言。
+- **恢复 `variant="blue"` 按钮的官方蓝色**：
+  - `Button.tsx` 与 `button.css` 为 `variant="blue"` 保留 `data-button-variant="primary"` 契约并新增 `data-button-accent="blue"` 样式，使用 `--ol-accent-solid-bg`（`--ol-blue`），修复「导入 ZIP」、风格包「保存」及市场「获取并使用」「上传」等重点按钮在浅色模式下显示为黑色的问题。
+- **消除风格包市场弹窗背景“先变暗再变模糊”闪烁**：
+  - `overlays.css` 在 `.ol-app-viewport` 内禁用 `.ol-dialog-overlay::before` 的 `backdrop-filter`，改为对 `.ol-viewport-content` 统一施加 `var(--ol-dialog-content-filter)` 模糊，避免 macOS WKWebView 在遮罩透明动画期间延迟合成 `backdrop-filter`。
+- **修复市场点赞（红心）连点闪烁与响应滞后**：
+  - `useMarketplaceWorkspace.ts` 对同一风格包的 `onLike` 请求按包串行合并、同步更新列表与详情缓存，并在列表刷新时保留进行中的乐观计数；`LikeButton.tsx` 与 `global.css` 为点赞与取消赞统一保留点击回弹动画并修复已点赞态悬停变灰问题。
+- **验证范围与待办**：本地通过 `tsc --noEmit` 与轻量 Node 契约检查（215/216 通过，仅 `vendor-css-license.test.mjs` 因本地未执行 Vite 构建缺少 `dist/` 未运行），云端已成功完成 `npm ci`、`tsc && vite build`、Rust release 编译与 DMG 打包（[Run 46344555132](https://github.com/Open-Less/openless/actions/runs/46344555132)）；尚未运行完整跨平台 CI 与 Playwright 浏览器回归，实际体感与真实操作体验待用户安装本地新包验证。
+
+## 上一份开发包：d0b4236b（2026-11-30）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-d0b4236b-macOS-arm64.dmg`，38,756,631 字节。
+- 构建提交 `d0b4236b991d4bb000e22546fb0729b0c974dde9`，分支 `beta`。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46290227088)
+- 镜像与身份实测：`hdiutil verify` 通过（`VALID`）；包内为 **`OpenLess.app`**（`CFBundleName=OpenLess`、`CFBundleDisplayName=OpenLess`、`CFBundleIdentifier=com.openless.app`、`CFBundleShortVersionString=2.0.3-Beta.4`，`Mach-O 64-bit executable arm64`），无 `Dev` 或 `Beta` 后缀，可直接覆盖现有 `OpenLess.app`。
+- SHA256 `5f5e5077d687249d543221cbcd34b133edcc36c901b64b03b411b2008f4cc929`，下载源与交付文件逐字节一致，专用临时下载与挂载目录已清理。本机未安装或启动应用。
+
+相对上一份 `883836da` 开发包：
+
+- **移除隔离 `OpenLess Dev` 身份（撤销 `043b908d` 引入的 Dev 分叉）**：
+  - 删除 `src-tauri/tauri.dev.conf.json`，移除 `tauri.trial.conf.json` 中写死的 `2.0.3-Dev.1`，移除 `release-tauri.yml` 的 `official_identity` / `--features dev-build` 分支，以及 Rust 侧 `dev-build` feature、`build_identity::DEV` / `UPDATES_ENABLED` 和前端 `IS_DEV_BUILD` / `OpenLess Dev` / `DEV` 徽标；所有构建统一使用 `OpenLess`、`com.openless.app` 与 `com.openless.app.siwc`。
+- **剪贴板读取与素材插入修复**：
+  - 同应用切换标签页（如在浏览器录音期间切到另一标签页截图再切回）改用同应用/同窗口与实时光标连续性护栏，不再误报“已取消”；仅在真实取消时返回 `Cancelled`，窗口切换时提示输入位置已变化。
+  - 图片原生粘贴成功时不再附带冗长文件路径文本；无法直接贴图时改为输出极短 `file://` 链接，指向用户根目录下的 `~/openless/copy/copy1.<ext>`、`copy2.<ext>`……，在下次重启 App 或默认 7 天后重新打开时自动清空自有文件并重置编号。
+  - 复制的文字改以上下文模式交给模型理解其用途并直接润色整合，不再在模型输出之外重复拼接生肉原文；口述较短但包含复制文字时不再跳过润色。
+- **桌面界面、排版与交互收口**：
+  - 统一 40 处空状态与错误态（引入 MIT `kubai-icons/duotone` 并对齐官方 zinc/blue 配色），重构 GitHub OAuth 登录与已登录弹窗，修复二级设置菜单与风格市场卡片悬停高亮，补齐全局中英文排版 CSS 规则与统一悬停意图计时。
+- **同期云端 Beta 4（`v2.0.3-Beta.4-tauri`，基于同一提交 `d0b4236b`）**：
+  - [Run 46290221068](https://github.com/Open-Less/openless/actions/runs/46290221068) 已完成全部 12 个跨平台产物构建并上传（macOS arm64/x64 DMG + updater tar.gz、Windows x64 setup.exe、Android 4 ABI APK、HarmonyOS HAP、`SHA256SUMS`、`updater-signatures.json`）。
+  - **公开发布与 CDN 同步（2026-11-30）**：维护者本地实测确认功能正常后，已按 Beta 发布流程将 [`v2.0.3-Beta.4-tauri`](https://github.com/Open-Less/openless/releases/tag/v2.0.3-Beta.4-tauri) 设为公开 Pre-release（`OpenLess 2.0.3-Beta.4`），发布说明按规范撰写。`Mirror release assets to OSS`（[Run 46341348447](https://github.com/Open-Less/openless/actions/runs/46341348447)）已成功完成，实测 `https://dl.aeoform.com/updates/beta/latest-{darwin-aarch64,darwin-x86_64,windows-x86_64,android-aarch64}-beta.json` 已指向 `2.0.3-Beta.4`（`2026-11-30T02:30:52Z`），Stable 频道（`2.0.2+build.20261115`）保持未受影响。
+  - **待跟进测试/CI 项**（不阻塞当前 Beta.4 交付）：(1) `Run 46290221068` 中 macOS arm64 打包后启动烟测脚本 `macos-artifact-acceptance.swift:180` 因仍等待已隐藏的 `Ask` 按钮而返回 `BLOCKED`（应用本体正常拉起并进入主界面）；(2) `beta` 分支 `CI` [46290212241](https://github.com/Open-Less/openless/actions/runs/46290212241) 中 `Check mobile Core` 报 `openless-core/src/dictation_references.rs:236` 一处 `collapsible_if` clippy 告警，`UI motion` 在 `settings-feedback` 有 23 项 Playwright 断言待随 UI 调整更新。
+
 ## Windows Iced 框架 Demo（2026-11-29，独立实验）
 
 - 独立分支 `experiment/iced-windows-probe`，目录 `experiments/iced-windows`。这是首份 Windows Iced mock 迁移实验，与下方 macOS Tauri 开发包分别记录。

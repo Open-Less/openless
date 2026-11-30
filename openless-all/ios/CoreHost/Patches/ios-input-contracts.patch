@@ -215,9 +215,9 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
      ) -> Result<SessionId, BackendError> {
          let DictationReservation {
              session_id,
-@@ -8765,7 +8943,17 @@
-                 return Err(error);
-             }
+@@ -9021,7 +9167,17 @@
+             self.reset_dictation_session(session_id);
+             return Err(error);
          }
 -        let context = match self
 +        let captured = match raw_provider {
@@ -282,7 +282,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
      async fn capture_dictation_context(
          &self,
          options: &DictationStartOptions,
-@@ -10480,6 +10700,11 @@
+@@ -10786,6 +11006,11 @@
              assigned_ids.iter().map(String::as_str), active_id, &preferences.active_style_pack_id,
          )?;
          let mut captured_options = options.clone();
@@ -291,9 +291,9 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +                crate::settings::validate_session_translation_target(&preferences, target)?,
 +            );
 +        }
-         let document_context = if foreground_output
-             && document_permission.as_ref().is_some_and(|permit| permit.is_valid()) {
-             host_context.capture_document_context().await
+         if !allow_document_context {
+             // This switch controls document text, including text supplied by
+             // callers. Front-application metadata is still needed for history,
 @@ -14018,6 +14243,285 @@
      }
  
