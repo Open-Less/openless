@@ -2,7 +2,29 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：24a3f63d（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：76e5515e（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-76e5515e-macOS-arm64.dmg`，31,090,836 字节（约 29.6 MiB）。
+- 构建提交 `76e5515ea6c67a20b2235ba4c4c932e65a13d301`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46379135572)
+- 镜像与身份实测：`hdiutil verify` 通过（`VALID`）；包内为 **`OpenLess.app`**（`CFBundleIdentifier=com.openless.app`、`CFBundleShortVersionString=2.0.3-Beta.4`、`CFBundleVersion=2.0.3-Beta.4`）。
+- SHA256 `5285f8e3c73ab96515683d5980f602c71e5b7ed574606f8740b5354fb1eb2ef3`，下载源与交付文件逐字节一致，专用临时下载与挂载目录已清理。本机未安装或启动应用。
+
+相对上一份 `24a3f63d` 开发包（含 `723c396d`、`2eda9084`、`03d92142`、`37bbc541`、`76e5515e`）：
+
+- **历史记录持久保存复制素材与编号图片归档（`2eda9084`）**：
+  - 在口述与「边输入边修改」等场景的历史记录中，完整保留原文、润色结果及录音期间复制的文字、链接、文件与图片素材（`HistoryEntryReference`）。
+  - 复制的图片按序号以「图片一 / 图片二…」展示并归档至 `<data_dir>/history-materials/<session_id>/`；在历史详情中支持预览大图与单独删除图片（删除后仅保留编号占位，不再留存图片文件）；云端同步与快照序列化自动剔除本地 `storedFile` 路径；同步补齐 8 语种文案并刷新 Harmony IPC 审计（`37bbc541`）。
+- **历史详情横向挤压式「重新润色」与「重新转录」标签切换（`03d92142`）**：
+  - 点击菜单「重新润色」后，不再在底部堆叠抽屉，而是在内容头部原有切换胶囊最左侧以挤压动画插入 **`待确定`**（润色后更新为对应风格名称），与原有「润色 · …」「原文」组成横向切换栏；进入最左侧标签后，初始态在正文区正中间提供风格选择与「重新润色」按钮，润色完成后展示与既有版本一致的结果卡片、重试/切换风格及速记应用操作，并在切换至「润色/原文」对比时保留状态。
+  - 点击菜单「重新转录」后，在「原文」右侧以同样挤压动画插入 **`转录`** 标签，转录过程与结果直接在横向正文区内滚动呈现并复用底部复制按钮。
+- **修复长录音带复制素材时润色结果被整段丢弃的问题（`03d92142`、`76e5515e`）**：
+  - `openless-core/src/dictation_references.rs` 新增 `PreparedMaterials::reconcile_output`（`dictation_engine.rs` 与 `cloud_providers.rs` Omni 路径同步接入）：当模型返回有效润色正文、但遗漏/重复/损坏个别 `[OPENLESS_MATERIAL_...]` 占位标记时，去重并按原说话位置比例回填至句末边界，保留完整润色结果不再整段回退为原始 ASR 文本；若模型回显 `<openless_copied_materials>` 协议信封或返回空内容，仍保持严格回退原文。
+- **修复切换应用返回后多段素材插入中途漏插内容的问题（`03d92142`）**：
+  - `src-tauri/src/insertion/material_delivery.rs` 调整 `TargetContinuity::before` / `after`：在零物理输入（`activity == epoch`）与前台目标一致（`identity()`）前提下，容忍富文本/Electron/WebView 编辑器对换行规范化、图片插入导致的光标多单位前移及短暂 AX 光标不可读（`None`），同时继续拦截非空选区重选（`sel_len != 0`）、光标回退及缺失活动监控时的图片粘贴。
+- **验证情况**：
+  - 云端 macOS CI（[Run 46379124835](https://github.com/Open-Less/openless/actions/runs/46379124835)）全部通过：`Changed areas`、`macOS checks`（全部前端/契约测试、Rust 后端单测、素材回归、多段投递回归）、`macOS Rust 1.99 MSRV`、`Native capsule (macos-latest)`、`UI motion (Chromium + WebKit)`。尚未运行全平台跨端 CI；实际长录音、跨应用切回与历史横向切换体感需安装本开发包确认。
+
+## 上一份开发包：24a3f63d（2026-11-30，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-24a3f63d-macOS-arm64.dmg`，30,832,706 字节（约 29.4 MiB）。
 - 构建提交 `24a3f63df6b14766639d0954a5b26bd2005b2a50`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46368858236)
