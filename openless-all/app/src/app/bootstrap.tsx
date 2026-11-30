@@ -53,7 +53,9 @@ export function bootstrap() {
           kind={kind}
           os={environment.os}
           previewFrame={previewFrame}
-          previewOnboarding={environment.host === 'preview' && params.get('onboarding') === '1'}
+          previewOnboarding={
+            environment.host === 'preview' && ['1', 'tutorial'].includes(params.get('onboarding') ?? '')
+          }
           languageError={languageError}
         />
       </StrictMode>,

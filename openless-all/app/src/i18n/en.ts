@@ -2380,7 +2380,7 @@ export const en: typeof zhCN = {
       title: 'Remote Input',
       enableLabel: 'Enable remote input',
       enableDesc:
-        "Record from a phone/tablet browser on your LAN; speech is typed at your computer's cursor (HTTPS required; trust the certificate on first visit)",
+        'Record from a phone or tablet browser; text is typed at your computer’s cursor.',
       portLabel: 'Port',
       defaultModeLabel: 'Default recording mode',
       modeToggle: 'Tap to toggle',
@@ -2393,18 +2393,18 @@ export const en: typeof zhCN = {
       securityHint:
         'Reachable only on the same LAN and requires the pairing code; turn it off when not in use.',
       certHint:
-        'Verify the root certificate fingerprint before trusting it on first use. Older versions require one-time setup; subsequent restarts and IP changes preserve trust.',
+        'Verify the certificate fingerprint before trusting it on first use.',
       certFingerprintLabel: "This computer's root CA SHA-256",
       certFingerprintCopy: 'Copy full fingerprint',
       certFingerprintCopied: 'Fingerprint copied',
       certFingerprintUnavailable:
         'The full fingerprint is unavailable. Do not install or trust a downloaded certificate.',
       certVerifyHint:
-        "Find SHA-256 in the phone's system certificate details and compare all 64 characters with this value (ignore spaces and colons) before enabling full trust. A web page, profile name or identifier cannot prove identity. If the fingerprint differs or cannot be viewed in full, stop and remove the downloaded or installed profile.",
+        'Compare the SHA-256 in your phone’s certificate details with all 64 characters above before trusting. If it differs or cannot be fully viewed, stop and remove the certificate.',
       certProfileHint:
-        'Expect exactly one root certificate. Do not install a profile containing additional certificates, VPN or device management settings.',
+        'The profile should contain only this one root certificate.',
       certTrustWarning:
-        "The initial certificate download cannot verify the computer's identity; a malicious device on the LAN could replace the root certificate in a man-in-the-middle attack. Install it only on a trusted home or private network, never on a public or shared network. The root CA can issue certificates and its private key stays on this computer; remove it from your phone when no longer needed.",
+        'Install only on a trusted private network; remove the certificate from your phone when no longer needed.',
       certSetupLink: 'Copy iPhone certificate link',
       waitingStart:
         'The service is not running yet. Turn the switch off, then on again. Do not restart the app.',

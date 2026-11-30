@@ -2251,7 +2251,7 @@ export const zhTW: typeof zhCN = {
       title: '遠端輸入',
       enableLabel: '啟用遠端輸入',
       enableDesc:
-        '手機/平板瀏覽器連到電腦錄音，語音即時落到電腦遊標處（需 HTTPS，首次存取要信任憑證）',
+        '手機或平板透過瀏覽器遠端錄音，文字輸入到電腦游標處。',
       portLabel: '監聽連線埠',
       defaultModeLabel: '預設錄音方式',
       modeToggle: '點選切換',
@@ -2262,16 +2262,18 @@ export const zhTW: typeof zhCN = {
       portInUse: '連線埠 {{port}} 被佔用，請更換',
       startError: '遠端輸入服務啟動失敗：{{reason}}',
       securityHint: '僅同一區域網路可存取，需輸入配對碼；不用時建議關閉。',
-      certHint: '首次存取瀏覽器會提示憑證不受信任，按提示選擇「繼續存取」。',
+      certHint:
+        '首次連線需先核對憑證指紋，再選擇信任。',
       certFingerprintLabel: '本機根憑證 SHA-256',
       certFingerprintCopy: '複製完整指紋',
       certFingerprintCopied: '已複製指紋',
       certFingerprintUnavailable: '完整指紋無法取得。請勿安裝或信任下載的憑證。',
       certVerifyHint:
-        '在手機系統的憑證詳細資訊中找到 SHA-256，與此處全部 64 個字元逐一核對（忽略空格和冒號）。必須在開啟完全信任前完成。網頁、描述檔名稱與識別碼不能證明憑證身分；若不一致或無法查看完整指紋，請停止並移除已下載或安裝的描述檔。',
-      certProfileHint: '描述檔應只包含一張根憑證。若有其他憑證、VPN 或裝置管理設定，請勿安裝。',
+        '在手機的憑證詳細資料中核對 SHA-256，與上方 64 個字元完全一致後再信任；不一致或無法查看完整指紋時，請停止並移除憑證。',
+      certProfileHint:
+        '描述檔只應包含這一張根憑證。',
       certTrustWarning:
-        '該憑證僅用於本機遠端輸入服務（無法簽發其他憑證），請勿信任來源不明的憑證；不再使用時可在手機系統設定中移除。',
+        '僅在可信的私人網路中安裝；不再使用時，請從手機移除憑證。',
       certSetupLink: '複製 iPhone 憑證連結',
       waitingStart: '服務尚未啟動。請關閉開關再開啟一次，不要重啟軟體。',
       starting: '正在啟動遠端輸入服務…',

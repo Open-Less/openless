@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fixtureOrigin } from './support/server';
 import { expect, test, type Page } from '@playwright/test';
 import {
@@ -10,9 +11,12 @@ import {
   desktopGuideZhCN,
   desktopGuideZhTW,
 } from '../src/i18n/desktopGuide';
+import { GUIDE_VIDEOS } from '../src/features/onboarding/guideVideos';
 
 const active = (page: Page) =>
   page.locator('.ol-guide-reading:not([aria-hidden="true"]) .ol-guide-turn');
+const fixtureUrl = `${fixtureOrigin}/e2e/fixtures/desktop-onboarding.html?os=mac`;
+const tutorialMedia = 'https://openless.top/assets/docs/media/*.mp4';
 async function start(page: Page) {
   await page.goto('/?onboarding=1&os=mac');
   await page.getByRole('button', { name: '开始吧', exact: true }).click();
@@ -43,13 +47,12 @@ for (const os of ['mac', 'win']) {
   }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
+    await page.route(tutorialMedia, (route) => route.abort());
     await page.goto(`/?onboarding=1&os=${os}`);
-    await expect(page.locator('.ol-guide-interaction')).toContainText(
-      `共 ${os === 'mac' ? 9 : 8} 步`,
-    );
+    await expect(page.locator('.ol-guide-history')).toHaveCount(0);
+    await expect(page.locator('.ol-guide-interaction')).not.toContainText('共');
     await page.getByRole('textbox', { name: '怎么称呼你？（选填）' }).fill('Ada');
     await page.getByRole('button', { name: '开始吧', exact: true }).click();
-    await expect(page.locator('.ol-guide-history-answer')).toHaveText('Ada');
     await page.getByRole('button', { name: '体验授权' }).click();
     await expect(active(page)).toHaveAttribute('data-guide-step', 'microphone');
     await page.getByRole('button', { name: '继续', exact: true }).click();
@@ -82,19 +85,21 @@ for (const os of ['mac', 'win']) {
     await page.keyboard.press('F8');
     await expect(recorder).toContainText('F8');
     await page.getByRole('button', { name: '就用这个快捷键', exact: true }).click();
-    await expect(active(page)).toHaveAttribute('data-guide-step', 'features');
-    await expect(active(page).getByRole('heading', { name: '自动风格', exact: true })).toBeVisible();
-    await expect(active(page).getByRole('heading', { name: '自动插入素材', exact: true })).toBeVisible();
-    await expect(active(page)).toContainText('默认开启');
-    await expect(active(page).locator('video')).toHaveCount(0);
+    await expect(active(page)).toHaveAttribute('data-guide-step', 'tutorialShortcut');
+    await expect(active(page).getByRole('heading', { name: '按下 F8 使用', exact: true })).toBeVisible();
+    await expect(active(page).locator('.ol-guide-video[data-empty="true"]')).toBeVisible();
     await expect(page.getByRole('button', { name: '稍后配置', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '上一步', exact: true }).click();
     await expect(active(page)).toHaveAttribute('data-guide-step', 'shortcut');
     await page.getByRole('button', { name: '就用这个快捷键', exact: true }).click();
     await page.getByRole('button', { name: '继续', exact: true }).click();
+    await expect(active(page)).toHaveAttribute('data-guide-step', 'tutorialAdvanced');
+    await expect(active(page).getByRole('heading', { name: '让听写更顺手', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '继续', exact: true }).click();
+    await expect(active(page)).toHaveAttribute('data-guide-step', 'tutorialMaterials');
+    await expect(active(page).getByRole('heading', { name: '自动插入素材', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '继续', exact: true }).click();
     await expect(active(page)).toHaveAttribute('data-guide-step', 'finish');
-    await expect(page.locator('.ol-guide-history-answer')).toHaveText('准备好了');
-    await expect(active(page).locator('.ol-guide-summary')).not.toContainText('让听写更顺手');
     await expect(active(page).getByRole('heading')).toHaveAccessibleName('准备好慢慢探索了，Ada');
     await expect(active(page)).toContainText('还有一些内容留待配置');
     await page.getByRole('button', { name: '进入 OpenLess', exact: true }).click();
@@ -146,7 +151,63 @@ test('a narrow reduced-motion guide preserves controls, answers, and keyboard fo
   await expect(active(page).getByRole('textbox')).toBeVisible();
 });
 
-const fixtureUrl = `${fixtureOrigin}/e2e/fixtures/desktop-onboarding.html?os=mac`;
+for (const entry of ['setup', 'tutorial-only']) {
+  test(`${entry}: tutorial videos preload before navigation and play without a click`, async ({
+    page,
+  }) => {
+    const clip = readFileSync(new URL('./fixtures/media/tutorial-playback.webm', import.meta.url));
+    const requested = new Set<string>();
+    const firstVideo = Promise.withResolvers<void>();
+    await page.route(tutorialMedia, async (route) => {
+      const request = route.request();
+      requested.add(request.url());
+      // Withhold the first clip while checking that both later clips have started.
+      if (request.url() === GUIDE_VIDEOS.shortcut.src) await firstVideo.promise;
+      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range ?? '');
+      if (!range) {
+        await route.fulfill({ contentType: 'video/webm', body: clip });
+        return;
+      }
+      const start = Number(range[1]);
+      const end = range[2] ? Math.min(Number(range[2]), clip.length - 1) : clip.length - 1;
+      await route.fulfill({
+        status: 206,
+        contentType: 'video/webm',
+        headers: { 'content-range': `bytes ${start}-${end}/${clip.length}` },
+        body: clip.subarray(start, end + 1),
+      });
+    });
+    try {
+      if (entry === 'setup') {
+        await page.addInitScript(() => {
+          localStorage.setItem('ol.desktopOnboarding.v1', JSON.stringify({ version: 1, step: 'shortcut' }));
+        });
+        await page.goto(fixtureUrl, { waitUntil: 'domcontentloaded' });
+        await expect(active(page)).toHaveAttribute('data-guide-step', 'shortcut');
+        await expect(page.locator('.ol-guide video')).toHaveCount(0);
+      } else {
+        await page.goto('/?onboarding=tutorial&os=mac', { waitUntil: 'domcontentloaded' });
+      }
+      await expect
+        .poll(() => [...requested].sort())
+        .toEqual(Object.values(GUIDE_VIDEOS).map(({ src }) => src).sort());
+    } finally {
+      firstVideo.resolve();
+    }
+
+    if (entry === 'setup') {
+      await page.getByRole('button', { name: '就用这个快捷键', exact: true }).click();
+    }
+    const video = active(page).locator('video');
+    for (const key of ['shortcut', 'advanced', 'materials'] as const) {
+      await expect(video).toHaveAttribute('src', GUIDE_VIDEOS[key].src!);
+      await expect
+        .poll(() => video.evaluate((element) => element.muted && !element.paused && element.currentTime))
+        .toBeGreaterThan(0.1);
+      if (key !== 'materials') await page.getByRole('button', { name: '继续', exact: true }).click();
+    }
+  });
+}
 
 for (const [locale, guide] of Object.entries({
   en: desktopGuideEn,
@@ -158,23 +219,21 @@ for (const [locale, guide] of Object.entries({
   fr: desktopGuideFr,
   de: desktopGuideDe,
 })) {
-  test(`teaching cards and Continue fit the scaled narrow guide in ${locale}`, async ({ page }) => {
+  test(`tutorial page and Continue fit the scaled narrow guide in ${locale}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 700 });
     await page.addInitScript((language) => {
       localStorage.setItem('ol.locale', language);
-      localStorage.setItem('ol.desktopOnboarding.v1', JSON.stringify({ version: 1, step: 'features' }));
+      localStorage.setItem('ol.desktopOnboarding.v1', JSON.stringify({ version: 1, step: 'tutorialAdvanced' }));
     }, locale);
     await page.goto(fixtureUrl);
     await page.addStyleTag({ content: '.ol-guide { zoom: 1.2; }' });
     for (const theme of ['light', 'dark']) {
       await page.locator('html').evaluate((root, value) => root.setAttribute('data-ol-theme', value), theme);
-      await expect(active(page)).toHaveAttribute('data-guide-step', 'features');
-      await expect(active(page).getByRole('heading', { name: guide.featuresTitle })).toBeVisible();
-      for (const title of [guide.autoStyleTitle, guide.materialsTitle]) {
-        const cardTitle = active(page).getByRole('heading', { name: title, exact: true });
-        await cardTitle.scrollIntoViewIfNeeded();
-        await expect(cardTitle).toBeInViewport();
-      }
+      await expect(active(page)).toHaveAttribute('data-guide-step', 'tutorialAdvanced');
+      await expect(active(page).getByRole('heading', { name: guide.tutorialAdvancedTitle })).toBeVisible();
+      const video = active(page).locator('.ol-guide-video');
+      await video.scrollIntoViewIfNeeded();
+      await expect(video).toBeInViewport();
       await expect(page.getByRole('button', { name: guide.next, exact: true })).toBeInViewport({ ratio: 1 });
       expect(await page.locator('.ol-guide-reading').evaluate((region) => region.scrollWidth - region.clientWidth)).toBeLessThanOrEqual(1);
     }

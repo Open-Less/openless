@@ -1,34 +1,22 @@
-// About → version info / check updates / font size / doc links.
+// About → version info / check updates / website, docs and community links.
 // "Personalization" was once its own tab but was left with only font size, so it merged into "About".
 // "Join the Beta channel" moved to the bottom of the Advanced page (see BetaChannelSection); here the
 // icon area keeps only the stable-channel "check updates" button.
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../../components/Icon';
 import { Row } from '../../../components/ui/Row';
 import { getPlatformCapabilities } from '../../../runtime/platform';
 import { openExternal } from '../../../api/files';
 import type { PlatformCapabilities } from '../../../api/contracts';
 import { APP_VERSION_LABEL } from '../../../lib/appVersion';
 import { Card } from '../../../ui/layout/Card';
-import { HeadingText } from '../../../ui/layout/HeadingText';
 import { useConservativeLayout, useLayoutStack } from '../../../lib/useMobileLayout';
-import { SectionTitle } from '../../../ui/layout/SectionTitle';
 import { officialLinks } from '../../../lib/officialLinks';
-import type { AboutPageId } from '../shell/navigation';
 import { CheckUpdateButton } from './CheckUpdateButton';
 import { Button } from '../../../ui/controls/Button';
 
-const RELEASE_NOTES_URL = 'https://github.com/Open-Less/openless/releases';
-
-export function AboutSection({
-  page = 'root',
-  onPageChange,
-}: {
-  page?: AboutPageId | 'root';
-  onPageChange?: (page: AboutPageId | 'root') => void;
-}) {
+export function AboutSection() {
   const { t, i18n } = useTranslation();
   const links = officialLinks(i18n.language);
   const baseLayoutStack = useLayoutStack();
@@ -49,10 +37,79 @@ export function AboutSection({
     };
   }, []);
 
-  if (page === 'resources') {
-    return (
+  return (
+    <>
+      {/* ─── Version info + check updates (stable) ─────────────────────── */}
       <Card>
-        <SectionTitle>{t('settings.about.linksTitle')}</SectionTitle>
+        <div
+          className="ol-inline-composite"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: compactLayout ? 4 : 14,
+            minWidth: 0,
+            flexWrap: 'nowrap',
+          }}
+        >
+          <img
+            src="AppIcon.png"
+            alt=""
+            style={{
+              width: appIconSize,
+              height: appIconSize,
+              flexShrink: 0,
+              borderRadius: 'var(--ol-radius)',
+              boxShadow: '0 4px 10px rgba(0,0,0,.10), 0 0 0 0.5px rgba(0,0,0,.06)',
+            }}
+          />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div
+              style={{
+                fontSize: 17,
+                fontWeight: 'var(--ol-font-weight-semibold)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              OpenLess
+            </div>
+            <div
+              style={{
+                fontSize: 12,
+                color: 'var(--ol-ink-3)',
+                marginTop: 2,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {t('modal.about.tagline')} · {APP_VERSION_LABEL}
+            </div>
+          </div>
+          {/* Top right of the icon: stable-channel check-updates button. The Beta section has its own channel check. */}
+          {platformCaps?.supportsAutoUpdate === true && (
+            <CheckUpdateButton channel="stable" compact={compactLayout} />
+          )}
+        </div>
+      </Card>
+
+      {/* ─── Official website and docs ──────────────────────────────────── */}
+      <Card>
+        <Row label={t('aboutResources.website')}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(links.home)}>
+            openless.top ↗
+          </Button>
+        </Row>
+        <Row label={t('aboutResources.docs')}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
+            {t('modal.about.docs')} ↗
+          </Button>
+        </Row>
+      </Card>
+
+      {/* ─── Source, feedback, community, credits ───────────────────────── */}
+      <Card>
         <Row label={t('modal.about.source')}>
           <Button
             variant="secondary"
@@ -60,11 +117,6 @@ export function AboutSection({
             onClick={() => openExternal('https://github.com/Open-Less/openless')}
           >
             GitHub
-          </Button>
-        </Row>
-        <Row label={t('modal.about.docs')}>
-          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
-            {t('modal.about.docs')}
           </Button>
         </Row>
         <Row label={t('modal.about.feedback')}>
@@ -126,100 +178,6 @@ export function AboutSection({
           </div>
         </Row>
       </Card>
-    );
-  }
-
-  return (
-    <>
-      {/* ─── Version info + check updates (stable) ─────────────────────── */}
-      <Card>
-        <div
-          className="ol-inline-composite"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: compactLayout ? 4 : 14,
-            minWidth: 0,
-            flexWrap: 'nowrap',
-          }}
-        >
-          <img
-            src="AppIcon.png"
-            alt=""
-            style={{
-              width: appIconSize,
-              height: appIconSize,
-              flexShrink: 0,
-              borderRadius: 'var(--ol-radius)',
-              boxShadow: '0 4px 10px rgba(0,0,0,.10), 0 0 0 0.5px rgba(0,0,0,.06)',
-            }}
-          />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                fontSize: 17,
-                fontWeight: 'var(--ol-font-weight-semibold)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              OpenLess
-            </div>
-            <div
-              style={{
-                fontSize: 12,
-                color: 'var(--ol-ink-3)',
-                marginTop: 2,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {t('modal.about.tagline')} · {APP_VERSION_LABEL}
-            </div>
-          </div>
-          {/* Top right of the icon: stable-channel check-updates button. The Beta section has its own channel check. */}
-          {platformCaps?.supportsAutoUpdate === true && (
-            <CheckUpdateButton channel="stable" compact={compactLayout} />
-          )}
-        </div>
-      </Card>
-
-      {/* ─── Help Center & Release Notes ───────────────────────────────── */}
-      <Card>
-        <Row label={t('modal.sections.helpCenter')}>
-          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
-            {t('modal.sections.helpCenter')}
-          </Button>
-        </Row>
-        <Row label={t('modal.sections.releaseNotes')}>
-          <Button variant="secondary" size="sm" onClick={() => openExternal(RELEASE_NOTES_URL)}>
-            {t('modal.sections.releaseNotes')}
-          </Button>
-        </Row>
-      </Card>
-
-      {/* ─── Drill-down subpage: Docs, Source, Feedback, QQ, Credits ───── */}
-      <div className="ol-advanced-settings-list">
-        <button
-          type="button"
-          data-ol-about-entry="resources"
-          className="ol-advanced-settings-entry"
-          onClick={() => onPageChange?.('resources')}
-        >
-          <span className="ol-advanced-entry-icon">
-            <Icon name="doc" size={19} />
-          </span>
-          <span className="ol-advanced-entry-copy">
-            <span className="ol-advanced-entry-title">
-              <HeadingText>{t('aboutResources.title')}</HeadingText>
-            </span>
-            <span className="ol-advanced-entry-description">{t('aboutResources.desc')}</span>
-          </span>
-          <Icon name="chevRight" size={17} className="ol-advanced-entry-arrow" />
-        </button>
-      </div>
     </>
   );
 }
