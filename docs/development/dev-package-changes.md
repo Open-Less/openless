@@ -2,6 +2,19 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
+## iOS 开发测试包：5f2a63a6（2026-11-30，分支 `design/mobile-ios-ui-baseline`）
+
+- 文件：`/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-5f2a63a6-unsigned.ipa`，206,411,894 字节（未签名真机构建，需使用个人开发者证书重签后安装到 iPhone）。
+- 制品对应提交：`5f2a63a6e67067e371633a8ef59e480888d9d43c`（基于 `beta` `d0b4236b` 与设计基线 `63a24061`）。
+- SHA256：`cf20b6c7840cabfb664882285b43de1e6a60e2010ca0d0a5e85248ad42bab957`（已与云端 `SHA256SUMS.txt` 及下载副本逐字节核对一致）。
+- 云端构建：[iOS Dev IPA #46365133046](https://github.com/Open-Less/openless/actions/runs/46365133046)（[云端 IPA 制品](https://github.com/Open-Less/openless/actions/runs/46365133046/artifacts/15352154353)）双任务全部通过：`iOS Tests`（OpenLessShared SwiftPM 契约单测、CoreHost Rust 单测、mobile Core clippy、中英文资源与离线预测/原生音频测试、`openless-all/app` 未改动检查）与 `iOS Unsigned Device IPA`（Xcode 27.1 Release `arm64` 真机编译、`validate-project.py`、`validate-product.py --unsigned-device`、`validate-deployment.py`、`package-ipa.py`）。首轮 [46363600818](https://github.com/Open-Less/openless/actions/runs/46363600818)（`08707d77`）因两处 Swift 6 编译错误及只读 `openless-core` 的 Rust 1.99 `collapsible_if` 告警失败，不计为通过。
+- 下载校验：ZIP 571 个条目完整无损；`PlugIns` 仅含 `OpenLessKeyboard.appex`（已移除 `OpenLessRecordingWidget` 与 `NSSupportsLiveActivities`）；主 App（`app.openless.ios` `0.1.0 (16)`）与键盘扩展（`app.openless.ios.keyboard`）均为 `MinimumOSVersion = 16.0`；键盘扩展包含 `NSMicrophoneUsageDescription`、`NSSpeechRecognitionUsageDescription`、`Rime/build/pinyin_simp.table.bin` 与 `Prediction/lexicon.sqlite3`，主 App 包含已校验的 `SenseVoice/model.int8.onnx`；本机未执行任何 Xcode/Cargo 编译，下载临时目录已自动清理。
+- 相对基线 `63a24061` 的主要变更：
+  - **主 App 前端重构（任务一）**：基于 v14 设计稿完成 5 Tab 伴侣应用高保真重构，落地 iOS 26 原生 Liquid Glass（`.glassEffect`）与 iOS 16–25 / 降低透明度一致回退、统一可编程 `DialogAPI`（确认框、输入框、角落形态菜单、中层模糊抬起卡片菜单、序列化+后台任务保护的 4.5 秒可撤销删除条）、Kubai Line 双色/线框矢量图标，移除应用内录音卡、试用键盘、`HostVoiceActivationView` 与 `RecordingWidget`；概览补齐 2×2 今日指标、7/30 天交互柱状图与日均、18 周 5 档年度热力图与最近 3 条记录，词典补齐对称底部 `+`/搜索球与多选批量删除，设置聚合账户卡与统一「键盘布局与反馈」子页并在开发者模式接入双模采集诊断。
+  - **键盘重构与双模免跳转语音底层（任务二）**：移除 `KeyboardKit` SwiftUI 视图与独立语音面板，改用纯 UIKit `NativeKeyboardCanvasView`（中/英/数字/符号布局、有序多指 rollover、12pt 边缘容错、气泡与长按候选、44pt 统一顶栏工具/候选/实时语音波形条、空格+集成麦克风胶囊）；接入 `UILexicon` + `UITextChecker` + `OLRimeSession` + SQLite 离线预测/纠错；落地模式 1（iOS 26+ 隐藏 1×1 `WKWebView` `getUserMedia` + `AudioWorklet` 16kHz PCM + iOS 26 `SpeechAnalyzer` / 2 MB 有界 App Group PCM 中继 + 按系统版本熔断）与模式 2（iOS 16–26 `AVSampleBufferDisplayLayer` 内联自动 PiP + 私有 Hook 解耦 + 静默闪跳回切）。
+  - **GPT 6.2SOL 全量审查与修复**：修复 4 项 P0（移除过期 `OpenLess.xcodeproj`、静默回切目标/上下文绑定防误写、按住空格/麦手势归属权、清空历史仅删确认快照 ID）与 13 项 P1（先提交拼音再冻结目标、终态幂等停麦与断流超时、Mode 1B 宿主空闲校验与晚发错误不重启、AudioWorklet `flush` 握手与严谨 EOF、Mode 2 严格等待首帧 PCM 再回切、PiP 音频租约超时收敛、`DialogAPI` 并发与 sheet/overlay 生命周期隔离、有序多指与按住隔离、UI 测试选择器刷新），并修复 `WKNavigationDelegate`/`WKUIDelegate` `@MainActor @Sendable` 签名与 `LiquidGlassSubpageNavBar` 尾随槽重载。
+- 边界与待真机确认项：未签名 IPA 需重签后方可在真机安装；模式 1 在 iOS 26+ 键盘扩展内 `WKWebView` `getUserMedia` / 权限弹窗 / Jetsam 内存水位、模式 2 真机 PiP 自动切入与锁屏/来电中断恢复，以及 XCUITest 真机/模拟器交互验收仍需在真机/模拟器实测确认。
+
 ## Windows Iced 框架 Demo（2026-11-29，独立实验）
 
 - 独立分支 `experiment/iced-windows-probe`，目录 `experiments/iced-windows`。这是首份 Windows Iced mock 迁移实验，与下方 macOS Tauri 开发包分别记录。
