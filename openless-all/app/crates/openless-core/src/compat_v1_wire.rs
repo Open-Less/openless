@@ -306,7 +306,41 @@ struct UserPreferencesWire {
     #[serde(default)]
     sync_custom_server_origin: Option<String>,
     #[serde(flatten)]
-    extensions: BTreeMap<String, serde_json::Value>,
+    extensions: UniqueExtensions,
+}
+
+struct UniqueExtensions(BTreeMap<String, serde_json::Value>);
+
+impl<'de> Deserialize<'de> for UniqueExtensions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ExtensionsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ExtensionsVisitor {
+            type Value = UniqueExtensions;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("unique preference keys")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut extensions = BTreeMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if extensions.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!(
+                            "duplicate preference key: {key}"
+                        )));
+                    }
+                    extensions.insert(key, map.next_value()?);
+                }
+                Ok(UniqueExtensions(extensions))
+            }
+        }
+
+        deserializer.deserialize_map(ExtensionsVisitor)
+    }
 }
 
 // Distinguish an absent field (use the supplied profile/default) from a present
@@ -670,6 +704,7 @@ impl UserPreferencesWire {
             sync_custom_server_origin: wire.sync_custom_server_origin,
             host_extensions: wire
                 .extensions
+                .0
                 .into_iter()
                 .filter(|(key, _)| profile.preference_extension(key).is_some())
                 .collect(),
@@ -749,6 +784,10 @@ const PREFERENCE_ALIASES: [(&str, &str); 2] = [
 
 pub(crate) fn is_preference_alias(key: &str) -> bool {
     PREFERENCE_ALIASES.iter().any(|(_, alias)| *alias == key)
+}
+
+pub(crate) fn is_retired_preference_key(key: &str) -> bool {
+    matches!(key, "dictationReferenceKey" | "lowMemoryBackgroundEnabled")
 }
 
 fn normalize_preference_aliases(map: &mut serde_json::Map<String, serde_json::Value>) {

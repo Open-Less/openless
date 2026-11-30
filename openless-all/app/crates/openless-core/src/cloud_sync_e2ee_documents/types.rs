@@ -348,6 +348,14 @@ pub trait RestoreBackend: Send + Sync {
 }
 
 pub trait RestoreLease: Send {
+    /// Project a validated journal image onto the receiving host's current sync policy.
+    fn normalize_recovery_documents(
+        &self,
+        documents: ValidatedSyncDocuments,
+    ) -> DocumentResult<ValidatedSyncDocuments> {
+        Ok(documents)
+    }
+
     /// Release a local Host fence after the durable Core receipt, before removing the journal.
     fn finish_local_state(&mut self) -> DocumentResult<()> {
         Ok(())

@@ -2079,7 +2079,7 @@ mod local_migration;
 fn step3_profile(profile: crate::PlatformProfile) -> crate::PlatformProfile {
     profile.with_preference_extensions(
         [("visible", false, false), ("localRules", true, false),
-            ("hostRules", true, true), ("privateKey", true, true)]
+            ("hostRules", true, true), ("privateKey", true, true), ("roSync", false, true)]
             .map(|(key, editable, syncable)| crate::PreferenceExtensionSpec {
                 key: key.into(), editable, syncable,
             }).into(),
@@ -2152,13 +2152,60 @@ fn strict_update_reread_and_sync_replace_use_the_stores_profile_and_validate_bef
 }
 
 #[tokio::test]
+async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sync() {
+    let receiver = Fixture::with_profile(crate::PlatformProfile::linux(), "receiver", "linux");
+    let path = receiver._temp.0.join("preferences.json");
+    let local = json!({"futureRules": [{"v": 1}], "localApiToken": "secret", "privateKey": "local"});
+    let mut raw = serde_json::to_value(receiver.repo.preferences.get()).unwrap();
+    raw.as_object_mut().unwrap().extend(local.as_object().unwrap().clone());
+    raw["customStylePrompts"]["futureMode"] = json!("keep");
+    raw["audioDsp"]["gainDb"] = json!(7);
+    std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+    let peer = Fixture::with_profile(crate::PlatformProfile::linux(), "peer", "linux");
+    let remote = peer.store.export_scope(peer.scope.clone()).await.unwrap();
+    for from_peer in [false, true] {
+        let current = receiver.store.export_scope(receiver.scope.clone()).await.unwrap();
+        for key in local.as_object().unwrap().keys() {
+            assert!(current.documents.documents().documents.iter().all(|doc| &doc.id != key));
+        }
+        let incoming = if from_peer {
+            let mut incoming = remote.documents.documents().clone();
+            set_doc(&mut incoming, DocumentKind::Preferences, "remoteFuture", json!([2]));
+            incoming
+        } else {
+            current.documents.documents().clone()
+        };
+        let restored = receiver.store.restore_scope(validate(incoming), receiver.context(&current)).await.unwrap();
+        let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let retained = state::ScopeState::decode(
+            &receiver.scope, receiver.extensions.read_scope(receiver.scope.clone()).await.unwrap(),
+        ).unwrap();
+        for (key, value) in local.as_object().unwrap() {
+            assert_eq!(disk.get(key), Some(value));
+            assert!(retained.retained_documents.iter().all(|doc| &doc.id != key));
+            assert!(restored.documents.documents().documents.iter().all(|doc| &doc.id != key));
+        }
+        assert_eq!(disk["customStylePrompts"]["futureMode"], "keep");
+        assert_eq!(disk["audioDsp"]["gainDb"], 7);
+        assert_eq!(receiver.repo.preferences.get().audio_dsp.gain_db, 7);
+        assert!(disk.get("remoteFuture").is_none());
+        if from_peer {
+            let remote_doc = step3_doc(restored.documents.documents(), DocumentKind::Preferences, "remoteFuture");
+            assert_eq!(remote_doc.value, json!([2]));
+            assert!(retained.retained_documents.contains(remote_doc));
+        }
+    }
+}
+
+#[tokio::test]
 async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync_rights() {
     let profile = step3_profile(crate::PlatformProfile::windows());
     assert!(!profile.preference_extension("privateKey").unwrap().permits_sync());
     let fixture = Fixture::with_profile(profile, "fixture-device", "windows");
     let changes = fixture.store.changes();
     let generation = fixture.store.generation().unwrap();
-    for key in ["visible", "localRules", "privateKey"] {
+    for key in ["visible", "localRules", "privateKey", "roSync"] {
         fixture.repo.preferences.update(|prefs| {
             prefs.host_extensions.insert(key.into(), json!({"local":key}));
         }).unwrap();
@@ -2166,6 +2213,11 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
         // LocalOnly commits deliberately do not publish a sync wake-up.
         assert!(!changes.has_changed().unwrap());
     }
+    let mut edit = fixture.repo.preferences.get();
+    assert_eq!(serde_json::to_value(&edit).unwrap()["roSync"], json!({"local": "roSync"}));
+    edit.host_extensions.insert("roSync".into(), json!("user edit"));
+    assert_eq!(fixture.repo.preferences.set(edit).unwrap_err().code, BackendErrorCode::InvalidArgument);
+    assert_eq!(fixture.store.generation().unwrap(), generation);
     fixture.repo.preferences.update(|prefs| {
         prefs.host_extensions.insert("hostRules".into(), json!([{"rule":"local"}]));
     }).unwrap();
@@ -2174,7 +2226,7 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
     let captured = fixture.store.export_scope(fixture.scope.clone()).await.unwrap();
     let set = captured.documents.documents();
     assert_eq!(step3_doc(set, DocumentKind::Preferences, "hostRules").value, json!([{"rule":"local"}]));
-    for key in ["visible", "localRules", "privateKey"] {
+    for key in ["visible", "localRules", "privateKey", "roSync"] {
         assert!(!set.documents.iter().any(|doc| doc.kind == DocumentKind::Preferences && doc.id == key));
     }
     assert!(step3_doc(set, DocumentKind::DeviceProfile, "fixture-device").value["preferences"].get("hostRules").is_none());
@@ -2191,7 +2243,7 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
         let before = fixture.store.export_scope(fixture.scope.clone()).await.unwrap();
         let mut desired = before.documents.documents().clone();
         set_doc(&mut desired, DocumentKind::Preferences, "hostRules", json!([{"rule":"remote"}]));
-        for key in ["visible", "localRules"] {
+        for key in ["visible", "localRules", "roSync"] {
             if tombstone {
                 desired.tombstones.push(crate::cloud_sync_e2ee_protocol::types::Tombstone {
                     id:key.into(), kind:DocumentKind::Preferences,
@@ -2205,18 +2257,32 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
         let live = fixture.repo.preferences.get();
         assert_eq!(live.host_extensions["hostRules"], json!([{"rule":"remote"}]));
         assert_eq!(backend.get_preferences().host_extensions["hostRules"], json!([{"rule":"remote"}]));
-        for key in ["visible", "localRules", "privateKey"] {
+        for key in ["visible", "localRules", "privateKey", "roSync"] {
             assert_eq!(live.host_extensions[key], json!({"local":key}));
         }
         let saved: Value = serde_json::from_slice(&std::fs::read(fixture._temp.0.join("preferences.json")).unwrap()).unwrap();
         assert_eq!(saved["hostRules"], live.host_extensions["hostRules"]);
         let again = fixture.store.export_scope(fixture.scope.clone()).await.unwrap();
-        assert!(again.documents.documents().tombstones.iter().all(|mark| mark.id != "localRules" && mark.id != "visible"));
+        assert!(again.documents.documents().tombstones.iter().all(|mark| !matches!(mark.id.as_str(), "localRules" | "visible" | "roSync")));
+        assert!(again.documents.documents().documents.iter().all(|doc| doc.id != "roSync"));
     }
     // Excluded names cannot enter a validated remote set, even as tombstones.
     let mut invalid = captured.documents.documents().clone();
     set_doc(&mut invalid, DocumentKind::Preferences, "privateKey", json!("remote"));
     assert_eq!(validate_sync_documents(invalid, Revision::new(3)).unwrap_err(), DocumentError::ExcludedField);
+    for (kind, id) in [
+        (DocumentKind::Preferences, "privateKey"),
+        (DocumentKind::Preferences, "macosCompositionInput"),
+        (DocumentKind::Preferences, "microphoneDeviceName"),
+        (DocumentKind::UiPreferences, "privateKey"),
+    ] {
+        let mut invalid = captured.documents.documents().clone();
+        invalid.tombstones.push(Tombstone {
+            id: id.into(), kind, deleted_at: "2026-11-30T00:00:00Z".into(), base_revision: Revision::new(0),
+        });
+        assert_eq!(validate_sync_documents(invalid, Revision::new(3)).unwrap_err(), DocumentError::ExcludedField);
+        assert!(!fixture.store.permits_sync_document(kind, id));
+    }
 }
 
 #[tokio::test]
@@ -2285,6 +2351,32 @@ async fn macos_to_windows_restore_transfers_portable_extensions_and_retains_fore
     assert_eq!(disk["hostRules"], json!([{"portable":true}]));
 }
 
+async fn persist_pending_journal(
+    fixture: &Fixture,
+    revision: Revision,
+    before: &DocumentSet,
+    after: &DocumentSet,
+    committed: bool,
+) {
+    let operation = uuid::Uuid::new_v4().to_string();
+    let permit = fixture.store.inner.gate.try_exclusive().unwrap();
+    let local_before = fixture.store.capture_local_rollback_state(&permit).unwrap();
+    let journal = json!({
+        "schemaVersion": 1, "scope": fixture.scope, "operationId": operation,
+        "observedRevision": revision, "phase": if committed { "committed" } else { "prepared" },
+        "before": before, "after": after, "localBefore": local_before,
+    });
+    let scope_id = state::scope_id(&fixture.scope).unwrap();
+    permit.mark_restore_pending(&operation, &scope_id, &fixture.scope).unwrap();
+    let ciphertext = fixture.extensions.protector
+        .seal(&fixture.scope, &operation, &serde_json::to_vec(&journal).unwrap()).unwrap();
+    fixture.store.journal().save(
+        fixture.scope.clone(),
+        SealedJournal { operation_id: operation.clone(), ciphertext },
+    ).await.unwrap();
+    permit.mark_journal_ready(&operation, &scope_id).unwrap();
+}
+
 #[tokio::test]
 async fn prepared_journal_rolls_back_and_committed_journal_replays_profile_extensions_after_restart() {
     for committed in [false, true] {
@@ -2298,22 +2390,11 @@ async fn prepared_journal_rolls_back_and_committed_journal_replays_profile_exten
         let mut after = before.clone();
         set_doc(&mut after, DocumentKind::Preferences, "hostRules", json!({"after":true}));
         set_doc(&mut after, DocumentKind::Preferences, "themeMode", json!("dark"));
-        let operation = uuid::Uuid::new_v4().to_string();
-        let permit = fixture.store.inner.gate.try_exclusive().unwrap();
-        let local_before = fixture.store.capture_local_rollback_state(&permit).unwrap();
-        let journal = json!({"schemaVersion":1,"scope":fixture.scope,"operationId":operation,
-            "observedRevision":captured.documents.observed_revision(),
-            "phase":if committed {"committed"} else {"prepared"},
-            "before":before,"after":after,"localBefore":local_before});
-        permit.mark_restore_pending(&operation, &state::scope_id(&fixture.scope).unwrap(), &fixture.scope).unwrap();
-        let ciphertext = fixture.extensions.protector.seal(&fixture.scope, &operation, &serde_json::to_vec(&journal).unwrap()).unwrap();
-        fixture.store.journal().save(fixture.scope.clone(), SealedJournal {operation_id:operation.clone(),ciphertext}).await.unwrap();
-        permit.mark_journal_ready(&operation, &state::scope_id(&fixture.scope).unwrap()).unwrap();
+        persist_pending_journal(&fixture, captured.documents.observed_revision(), &before, &after, committed).await;
         // Model a process dying with a partially installed native preferences file.
         let mut partial = serde_json::to_value(fixture.repo.preferences.get()).unwrap();
         partial["hostRules"] = json!({"partial":true});
         std::fs::write(fixture._temp.0.join("preferences.json"), serde_json::to_vec(&partial).unwrap()).unwrap();
-        drop(permit);
         let fixture = fixture.reopened();
         assert!(fixture.store.is_recovering());
         assert!(fixture.repo.preferences.update(|prefs| prefs.show_capsule = false).is_err());
@@ -2325,6 +2406,67 @@ async fn prepared_journal_rolls_back_and_committed_journal_replays_profile_exten
         assert_eq!(fixture.store.generation().unwrap().get(), captured.generation.get() + u64::from(committed));
         assert!(!fixture.store.is_recovering());
         assert!(fixture.store.journal().load(fixture.scope.clone()).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn recovery_applies_the_durable_phase_under_the_upgraded_receiver_profile() {
+    for committed in [false, true] {
+        let profile = step3_profile(crate::PlatformProfile::windows());
+        let fixture = Fixture::with_profile(profile.clone(), "receiver", "windows");
+        fixture.repo.preferences.update(|prefs| {
+            prefs.host_extensions.insert("hostRules".into(), json!("before"));
+            prefs.audio_dsp.gain_db = -9;
+        }).unwrap();
+        let captured = fixture.store.export_scope(fixture.scope.clone()).await.unwrap();
+        let mut before = captured.documents.documents().clone();
+        let receiver = before.documents.iter_mut()
+            .find(|doc| doc.kind == DocumentKind::DeviceProfile && doc.id == "receiver").unwrap();
+        receiver.value["preferences"]["dictationReferenceKey"] = json!({"legacy": true});
+        let mut foreign = receiver.clone();
+        foreign.id = "foreign".into();
+        foreign.value["device"]["id"] = json!("foreign");
+        foreign.value["preferences"]["dictationReferenceKey"] = json!({"foreign": true});
+        before.documents.push(foreign.clone());
+        before.tombstones.push(Tombstone {
+            kind: DocumentKind::Preferences,
+            id: "privateKey".into(),
+            deleted_at: "2026-11-30T00:00:00Z".into(),
+            base_revision: Revision::new(0),
+        });
+        let mut after = before.clone();
+        set_doc(&mut after, DocumentKind::Preferences, "hostRules", json!("after"));
+        set_doc(&mut after, DocumentKind::Preferences, "themeMode", json!("dark"));
+        persist_pending_journal(&fixture, captured.documents.observed_revision(), &before, &after, committed).await;
+
+        let path = fixture._temp.0.join("preferences.json");
+        let mut partial = serde_json::to_value(fixture.repo.preferences.get()).unwrap();
+        partial["hostRules"] = json!("receiver local");
+        partial["themeMode"] = json!("light");
+        std::fs::write(&path, serde_json::to_vec(&partial).unwrap()).unwrap();
+        let mut upgraded = profile;
+        upgraded.preference_extensions.iter_mut().find(|spec| spec.key == "hostRules").unwrap().syncable = false;
+        let fixture = fixture.reopened_with_profile(upgraded);
+        assert!(fixture.store.is_recovering());
+        fixture.store.recover_registered().await.unwrap();
+        assert!(!fixture.store.is_recovering());
+        assert!(fixture.store.journal().load(fixture.scope.clone()).await.unwrap().is_none());
+        let restored = fixture.store.export_scope(fixture.scope.clone()).await.unwrap();
+        let set = restored.documents.documents();
+        assert!(step3_doc(set, DocumentKind::DeviceProfile, "receiver").value["preferences"].get("dictationReferenceKey").is_none());
+        assert_eq!(step3_doc(set, DocumentKind::DeviceProfile, "foreign"), &foreign);
+        assert!(set.tombstones.iter().all(|mark| mark.id != "privateKey"));
+        assert!(set.documents.iter().all(|doc| doc.id != "hostRules"));
+        let live = fixture.repo.preferences.get();
+        assert_eq!(live.host_extensions["hostRules"], "receiver local");
+        assert_eq!(live.audio_dsp.gain_db, -9);
+        let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk["audioDsp"]["gainDb"], -9);
+        assert_eq!(disk["hostRules"], "receiver local");
+        assert_eq!(disk["themeMode"], if committed { "dark" } else { "system" });
+        assert_eq!(serde_json::to_value(&live).unwrap()["themeMode"], disk["themeMode"]);
+        assert_eq!(restored.generation.get(), captured.generation.get() + u64::from(committed));
+        fixture.repo.preferences.set(live).unwrap();
     }
 }
 

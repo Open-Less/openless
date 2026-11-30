@@ -144,7 +144,8 @@ pub struct PreferenceExtensionSpec {
 
 impl PreferenceExtensionSpec {
     pub(crate) fn permits_sync(&self) -> bool {
-        self.syncable
+        self.editable
+            && self.syncable
             && !crate::cloud_sync_e2ee_documents::registry::excluded_extension_key(&self.key)
     }
 }
@@ -309,6 +310,7 @@ impl PlatformProfile {
             && crate::cloud_sync_e2ee_documents::identifier(key).is_ok()
             && !self.deprecated_preference_keys.iter().any(|old| old == key)
             && !crate::compat_v1_wire::is_preference_alias(key)
+            && !crate::compat_v1_wire::is_retired_preference_key(key)
             && crate::cloud_sync_e2ee_documents::registry::preference_field(key).is_none())
         .then_some(spec)
     }
@@ -339,6 +341,18 @@ impl PlatformProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_names_cannot_be_declared_even_through_the_public_vector() {
+        for key in ["dictationReferenceKey", "lowMemoryBackgroundEnabled"] {
+            let spec = PreferenceExtensionSpec { key: key.into(), editable: true, syncable: true };
+            let mut profile = PlatformProfile::linux().with_preference_extensions(vec![spec.clone()]);
+            assert!(profile.preference_extensions.is_empty());
+            profile.preference_extensions.push(spec);
+            assert!(profile.preference_extension(key).is_none());
+            assert!(profile.declared_extensions().next().is_none());
+        }
+    }
 
     #[test]
     fn invalid_or_ambiguous_extension_declarations_grant_no_rights() {

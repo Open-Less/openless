@@ -36,6 +36,7 @@ mod cloud_sync_validation;
 pub mod coding_agent;
 mod correction_observation;
 pub mod coding_agent_guard;
+mod compat_v1_wire;
 pub mod config;
 pub mod correction;
 pub mod credentials;

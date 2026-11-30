@@ -1282,22 +1282,22 @@ diff --git a/crates/openless-core/src/preference_patch.rs b/crates/openless-core
 diff --git a/crates/openless-core/src/preferences.rs b/crates/openless-core/src/preferences.rs
 --- a/crates/openless-core/src/preferences.rs
 +++ b/crates/openless-core/src/preferences.rs
-@@ -339,6 +339,7 @@
-     }
- 
+@@ -380,6 +380,7 @@
      pub fn set(&self, mut preferences: UserPreferences) -> Result<(), BackendError> {
-+        crate::settings::reconcile_translation_settings(&self.get(), &mut preferences)?;
-         self.update(|current| {
+         self.try_update(|current| {
+             reconcile_whole_document_host_extensions(current, &mut preferences, &self.profile)?;
++            crate::settings::reconcile_translation_settings(current, &mut preferences)?;
              // The sync transaction owns this field; stale whole-document saves cannot reroute its token.
              preferences.sync_custom_server_origin = current.sync_custom_server_origin.clone();
-@@ -479,6 +480,7 @@
-         &self,
-         mut preferences: UserPreferences,
+             *current = preferences;
+@@ -542,6 +543,7 @@
      ) -> Result<(), BackendError> {
-+        crate::settings::reconcile_translation_settings(&self.get(), &mut preferences)?;
-         self.update(|current| {
+         self.try_update(|current| {
+             reconcile_whole_document_host_extensions(current, &mut preferences, &self.profile)?;
++            crate::settings::reconcile_translation_settings(current, &mut preferences)?;
              preferences.preserve_style_preferences_from(current);
              preferences.sync_custom_server_origin = current.sync_custom_server_origin.clone();
+             *current = preferences;
 diff --git a/crates/openless-core/src/provider_registry.rs b/crates/openless-core/src/provider_registry.rs
 --- a/crates/openless-core/src/provider_registry.rs
 +++ b/crates/openless-core/src/provider_registry.rs

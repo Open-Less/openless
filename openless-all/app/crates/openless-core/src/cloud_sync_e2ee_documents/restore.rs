@@ -14,7 +14,9 @@ use crate::cloud_sync_e2ee_protocol::{
 
 use super::export::export_snapshot;
 use super::types::*;
-use super::validate::{uuid_v4, validate_scope, validate_sync_documents};
+use super::validate::{
+    excluded_preference_document, uuid_v4, validate_scope, validate_sync_documents,
+};
 
 pub struct RestorePlan {
     desired: ValidatedSyncDocuments,
@@ -439,10 +441,17 @@ pub async fn recover_sync_restore(
     {
         return Err(DocumentError::RecoveryRequired);
     }
-    let before = validate_sync_documents(journal.before.clone(), journal.observed_revision)
-        .map_err(|_| DocumentError::RecoveryRequired)?;
-    let after = validate_sync_documents(journal.after.clone(), journal.observed_revision)
-        .map_err(|_| DocumentError::RecoveryRequired)?;
+    let recovery_image = |mut set: DocumentSet| {
+        // Older writers accepted these deletion markers. Ignore them only when reopening
+        // an authenticated local journal, before applying today's document validation.
+        set.tombstones
+            .retain(|mark| !excluded_preference_document(mark.kind, &mark.id));
+        validate_sync_documents(set, journal.observed_revision)
+            .and_then(|documents| lease.normalize_recovery_documents(documents))
+            .map_err(|_| DocumentError::RecoveryRequired)
+    };
+    let before = recovery_image(journal.before.clone())?;
+    let after = recovery_image(journal.after.clone())?;
     if let Some(mut receipt) = lease.completed_restore(&journal.operation_id)? {
         // New user mutations may exist after this receipt. Never replay an obsolete image.
         lease.prepare_target(if receipt.committed { &after } else { &before }, None)?;

@@ -612,7 +612,11 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "take_splash_playback" => json!(b.take_splash_playback("2")),
         "set_settings" => {
-            let prefs = serde_json::from_value(args["prefs"].clone()).map_err(|e| e.to_string())?;
+            let prefs = openless_core::UserPreferences::decode_value_with_profile(
+                args["prefs"].clone(),
+                b.platform_profile(),
+            )
+            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             json!(
                 b.update_settings(

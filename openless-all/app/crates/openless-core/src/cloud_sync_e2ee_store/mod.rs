@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use crate::cloud_sync_e2ee_documents::registry::{preference_field, PreferenceClass};
+use crate::cloud_sync_e2ee_documents::registry::{
+    excluded_extension_key, preference_field, PreferenceClass,
+};
 use crate::cloud_sync_e2ee_documents::{
     ConflictChoice, DocumentError, DocumentKind, DocumentResult, ExportedDocuments, RestoreBackend,
     RestoreContext, RestoreLease, SecretJson, SyncScope, ValidatedSyncDocuments,
@@ -292,14 +294,10 @@ impl CoreSyncStore {
             .await
     }
 
-    async fn restore_scope_with_android_revision(
+    fn normalize_receiver_documents(
         &self,
         mut desired: ValidatedSyncDocuments,
-        context: RestoreContext,
-        android_revision: Option<String>,
-    ) -> DocumentResult<ExportedDocuments> {
-        self.validate_local_scope(&context.scope)?;
-        let scope = context.scope.clone();
+    ) -> DocumentResult<ValidatedSyncDocuments> {
         // V1 accepted the obsolete screenshot shortcut in encrypted device profiles.
         // Retire it on this receiver before journalling and verifying the native image.
         if let Some(preferences) = desired
@@ -320,6 +318,21 @@ impl CoreSyncStore {
             .set
             .tombstones
             .retain(|mark| self.permits_sync_document(mark.kind, &mark.id));
+        crate::cloud_sync_e2ee_documents::validate_sync_documents(
+            desired.set.clone(),
+            desired.revision,
+        )
+    }
+
+    async fn restore_scope_with_android_revision(
+        &self,
+        desired: ValidatedSyncDocuments,
+        context: RestoreContext,
+        android_revision: Option<String>,
+    ) -> DocumentResult<ExportedDocuments> {
+        self.validate_local_scope(&context.scope)?;
+        let scope = context.scope.clone();
+        let desired = self.normalize_receiver_documents(desired)?;
         let desired = native::canonicalize_native_documents(desired)?;
         let plan = crate::cloud_sync_e2ee_documents::prepare_sync_restore(desired, context)?
             .with_android_revision(android_revision);
@@ -345,14 +358,19 @@ impl CoreSyncStore {
     }
 
     fn permits_sync_document(&self, kind: DocumentKind, id: &str) -> bool {
-        kind != DocumentKind::Preferences
-            || self
-                .inner
-                .repositories
-                .preferences
-                .platform_profile()
-                .preference_extension(id)
-                .is_none_or(|spec| spec.permits_sync())
+        match kind {
+            DocumentKind::Preferences => match preference_field(id) {
+                Some(field) => field.class == PreferenceClass::Portable,
+                None => {
+                    !excluded_extension_key(id)
+                        && self.inner.repositories.preferences.platform_profile()
+                            .preference_extension(id)
+                            .is_none_or(crate::PreferenceExtensionSpec::permits_sync)
+                }
+            },
+            DocumentKind::UiPreferences => !excluded_extension_key(id),
+            _ => true,
+        }
     }
 
     pub async fn record_baseline(
@@ -658,6 +676,13 @@ impl RestoreBackend for CoreSyncStore {
 }
 
 impl RestoreLease for NativeLease {
+    fn normalize_recovery_documents(
+        &self,
+        documents: ValidatedSyncDocuments,
+    ) -> DocumentResult<ValidatedSyncDocuments> {
+        self.store.normalize_receiver_documents(documents)
+    }
+
     fn finish_local_state(&mut self) -> DocumentResult<()> {
         if let Some(android) = &mut self.android {
             android

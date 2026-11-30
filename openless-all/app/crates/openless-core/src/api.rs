@@ -3386,7 +3386,7 @@ impl OpenLessBackend {
     }
 
     fn new_with_repositories_and_clock_and_restore_guard(
-        config: BackendConfig,
+        mut config: BackendConfig,
         mut deps: BackendDependencies,
         repositories: BackendRepositories,
         clock: Arc<dyn Clock>,
@@ -3398,6 +3398,16 @@ impl OpenLessBackend {
                 "data directory is required",
             ));
         }
+        // Both lists determine which extension names the settings decoder accepts.
+        let store_profile = repositories.preferences.platform_profile();
+        config
+            .platform_profile
+            .preference_extensions
+            .clone_from(&store_profile.preference_extensions);
+        config
+            .platform_profile
+            .deprecated_preference_keys
+            .clone_from(&store_profile.deprecated_preference_keys);
         let config = Arc::new(config);
         let app_styles = if restore_guard.is_some() {
             AppStyleStore::in_memory()
@@ -7756,28 +7766,11 @@ impl OpenLessBackend {
         preferences.vocabulary_learning_settings =
             preferences.vocabulary_learning_settings.normalized();
         let mut previous = self.preferences.get();
-        // Whole-document submissions from a v1 client can omit host-declared fields.
-        // Preserve those values and apply the same write policy as field patches.
-        for (key, value) in &preferences.host_extensions {
-            if !self
-                .platform_profile()
-                .preference_extension(key)
-                .is_some_and(|spec| {
-                    spec.editable || previous.host_extensions.get(key) == Some(value)
-                })
-            {
-                return Err(BackendError::new(
-                    BackendErrorCode::InvalidArgument,
-                    format!("unknown or read-only preference: {key}"),
-                ));
-            }
-        }
-        for (key, value) in &previous.host_extensions {
-            preferences
-                .host_extensions
-                .entry(key.clone())
-                .or_insert_with(|| value.clone());
-        }
+        crate::preferences::reconcile_whole_document_host_extensions(
+            &previous,
+            &mut preferences,
+            self.preferences.platform_profile(),
+        )?;
         preferences.capsule_display_mode_v2 =
             if preferences.capsule_display_mode != previous.capsule_display_mode {
                 Some(preferences.capsule_display_mode)

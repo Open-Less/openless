@@ -877,7 +877,7 @@ async fn interrupted_android_replace_fences_writers_until_prepared_or_committed_
         assert!(!state.0.lock().unwrap().leased);
         assert!(state.0.lock().unwrap().recovering);
         let target = target.reopened();
-        assert_eq!(state.capture().err().unwrap(), DocumentError::RuntimeBusy);
+        assert_eq!(AndroidMigrationState::capture(&state).err().unwrap(), DocumentError::RuntimeBusy);
         assert_eq!(state.ordinary_write(portable("system")).unwrap_err(), DocumentError::RuntimeBusy);
         assert!(target.repo.preferences.update(|prefs| prefs.show_capsule = false).is_err());
         target.store.recover_registered().await.unwrap();
@@ -905,7 +905,7 @@ async fn clean_android_bundle_completion_releases_the_lease_and_allows_the_next_
     assert!(!state.0.lock().unwrap().recovering);
     assert!(!target.store.is_recovering());
     assert!(target.store.journal().load(target.store.local_bundle_scope()).await.unwrap().is_none());
-    assert!(state.capture().is_ok());
+    assert!(AndroidMigrationState::capture(&state).is_ok());
     state.ordinary_write(portable("system")).unwrap();
     let target = target.reopened();
     target.store.recover_registered().await.unwrap();

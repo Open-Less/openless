@@ -317,6 +317,18 @@ async fn invalidate_llm_tests_if_thinking_changed(
 pub async fn set_settings(
     coord: CoordinatorState<'_>,
     app: AppHandle,
+    prefs: serde_json::Value,
+    edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<UserPreferences, String> {
+    let prefs = UserPreferences::decode_value_with_profile(prefs, coord.backend().platform_profile())
+        .map_err(|e| e.to_string())?;
+    set_settings_typed(coord, app, prefs, edits).await
+}
+
+#[cfg(not(mobile))]
+async fn set_settings_typed(
+    coord: CoordinatorState<'_>,
+    app: AppHandle,
     mut prefs: UserPreferences,
     edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<UserPreferences, String> {
@@ -405,6 +417,17 @@ pub async fn set_settings(
 #[cfg(mobile)]
 #[tauri::command]
 pub async fn set_settings(
+    coord: CoordinatorState<'_>,
+    prefs: serde_json::Value,
+    edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<UserPreferences, String> {
+    let prefs = UserPreferences::decode_value_with_profile(prefs, coord.backend().platform_profile())
+        .map_err(|e| e.to_string())?;
+    set_settings_typed(coord, prefs, edits).await
+}
+
+#[cfg(mobile)]
+async fn set_settings_typed(
     coord: CoordinatorState<'_>,
     mut prefs: UserPreferences,
     edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
@@ -1103,7 +1126,7 @@ pub async fn update_setting_fields(
     edits: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<SettingsSnapshot, String> {
     let prefs = coord.backend().get_preferences();
-    set_settings(coord.clone(), app, prefs, Some(edits)).await?;
+    set_settings_typed(coord.clone(), app, prefs, Some(edits)).await?;
     settings_snapshot(&coord.backend())
 }
 
@@ -1114,6 +1137,6 @@ pub async fn update_setting_fields(
     edits: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<SettingsSnapshot, String> {
     let prefs = coord.backend().get_preferences();
-    set_settings(coord.clone(), prefs, Some(edits)).await?;
+    set_settings_typed(coord.clone(), prefs, Some(edits)).await?;
     settings_snapshot(&coord.backend())
 }

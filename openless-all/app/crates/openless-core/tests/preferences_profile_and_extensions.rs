@@ -6,7 +6,7 @@ use openless_core::preference_patch::{
     patch_preferences_with_profile, update_fields_with_profile,
 };
 use openless_core::{
-    BackendConfig, BackendDependencies, BackendError, BackendErrorCode, BackendEventKind,
+    BackendConfig, BackendDependencies, BackendError, BackendErrorCode, BackendEventKind, BackendRepositories,
     InMemoryCredentialStore, NoopSettingsRuntime, OpenLessBackend, PlatformProfile,
     PreferenceExtensionSpec, PreferencesStore, SettingsUpdateOptions, SettingsUpdateOutcome,
     UserPreferences,
@@ -33,6 +33,15 @@ impl Directory {
 
     fn read(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.preferences()).unwrap()).unwrap()
+    }
+
+    fn corrupt_backups(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("preferences.corrupt-"))
+            .map(|entry| entry.path())
+            .collect()
     }
 }
 
@@ -361,13 +370,144 @@ fn corrupt_store_backs_up_original_bytes_and_preserves_tier_one_arrays_when_salv
         let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
         assert_eq!(store.get().active_asr_provider, "injected-salvage-provider");
         assert_eq!(store.get().hotkey.trigger, profile.hotkeys.default_legacy_trigger);
-        let backups: Vec<_> = std::fs::read_dir(&directory.0).unwrap().map(Result::unwrap)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("preferences.corrupt-"))
-            .collect();
+        let backups = directory.corrupt_backups();
         assert_eq!(backups.len(), 1);
-        assert_eq!(std::fs::read(backups[0].path()).unwrap(), original);
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), original);
         assert_eq!(directory.read()["diskOnly"], input["diskOnly"]);
         decode(directory.read(), &profile);
+    }
+}
+
+#[test]
+fn salvage_and_explicit_clearing_remove_omitted_optional_fields_from_disk() {
+    let directory = Directory::new();
+    let profile = PlatformProfile::linux();
+    let disk_only = json!([{"a": 1}]);
+    directory.write(&json!({"translationShiftTapCount": 0, "diskOnly": disk_only}));
+    let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+    assert!(store.get().translation_shift_tap_count.is_none());
+    assert!(directory.read().get("translationShiftTapCount").is_none());
+    assert_eq!(directory.read()["diskOnly"], disk_only);
+    let backups = directory.corrupt_backups();
+    assert_eq!(backups.len(), 1);
+    drop(store);
+
+    let bytes = std::fs::read(directory.preferences()).unwrap();
+    UserPreferences::decode_with_profile(&bytes, &profile).unwrap();
+    let reopened = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+    let mut next = reopened.get();
+    next.translation_shift_tap_count = std::num::NonZeroU8::new(2);
+    reopened.set(next).unwrap();
+    assert_eq!(directory.read()["translationShiftTapCount"], 2);
+    let mut next = reopened.get();
+    next.translation_shift_tap_count = None;
+    reopened.set(next).unwrap();
+    assert!(directory.read().get("translationShiftTapCount").is_none());
+    assert_eq!(directory.read()["diskOnly"], disk_only);
+    assert_eq!(directory.corrupt_backups(), backups);
+}
+
+#[test]
+fn duplicate_extension_keys_require_salvage_before_a_strict_reopen() {
+    let profile = extension_profile(PlatformProfile::linux());
+    for key in ["localRules", "diskOnly"] {
+        let bytes = format!(r#"{{"{key}": 1, "{key}": 2}}"#).into_bytes();
+        let error = UserPreferences::decode_with_profile(&bytes, &profile).unwrap_err();
+        assert!(error.to_string().contains(&format!("duplicate preference key: {key}")));
+        let directory = Directory::new();
+        std::fs::write(directory.preferences(), &bytes).unwrap();
+        let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+        let backups = directory.corrupt_backups();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), bytes);
+        let saved = directory.read();
+        assert_eq!(saved[key], 2);
+        let expected = (key == "localRules").then(|| json!(2));
+        assert_eq!(store.get().host_extensions.get(key), expected.as_ref());
+        let from_value = UserPreferences::decode_value_with_profile(saved, &profile).unwrap();
+        let strict = UserPreferences::decode_with_profile(&std::fs::read(directory.preferences()).unwrap(), &profile).unwrap();
+        assert_eq!(strict.host_extensions, from_value.host_extensions);
+        store.set(from_value).unwrap();
+        assert_eq!(directory.corrupt_backups(), backups);
+    }
+}
+
+#[test]
+fn whole_document_json_saves_use_the_repositorys_extension_policy() {
+    let directory = Directory::new();
+    directory.write(&json!({"visible": "receiver", "localRules": [1]}));
+    let store_profile = extension_profile(PlatformProfile::linux());
+    let repositories = BackendRepositories::open_with_profile(&directory.0, &store_profile).unwrap();
+    let mut config_profile = PlatformProfile::linux().with_preference_extensions(vec![PreferenceExtensionSpec {
+        key: "visible".into(), editable: true, syncable: true,
+    }]);
+    config_profile.deprecated_preference_keys.push("localRules".into());
+    let core = OpenLessBackend::new_with_repositories(
+        BackendConfig {
+            data_dir: directory.0.clone(),
+            platform_profile: config_profile,
+            ..BackendConfig::default()
+        },
+        BackendDependencies {
+            credential_store: Arc::new(InMemoryCredentialStore::default()),
+            ..BackendDependencies::unsupported()
+        },
+        repositories,
+    ).unwrap();
+    assert_eq!(core.platform_profile().preference_extensions, store_profile.preference_extensions);
+    let submit = |document| {
+        let prefs = UserPreferences::decode_value_with_profile(document, core.platform_profile()).unwrap();
+        core.update_settings(prefs, SettingsUpdateOptions::SETTINGS_DOCUMENT, &NoopSettingsRuntime)
+    };
+    let mut document = serde_json::to_value(core.get_preferences()).unwrap();
+    document["localRules"] = json!([{"edited": true}]);
+    submit(document.clone()).unwrap(); // Unchanged read-only echo accompanies the edit.
+    assert_eq!(core.get_preferences().host_extensions["localRules"], document["localRules"]);
+    assert_eq!(directory.read()["localRules"], document["localRules"]);
+    let original = std::fs::read(directory.preferences()).unwrap();
+    document["visible"] = json!("changed");
+    assert_eq!(submit(document.clone()).unwrap_err().code, BackendErrorCode::InvalidArgument);
+    assert_eq!(std::fs::read(directory.preferences()).unwrap(), original);
+    assert_eq!(core.get_preferences().host_extensions["visible"], "receiver");
+
+    let expected = core.get_preferences().host_extensions;
+    for key in expected.keys() {
+        document.as_object_mut().unwrap().remove(key);
+    }
+    document["showCapsule"] = json!(false);
+    submit(document).unwrap();
+    assert!(!core.get_preferences().show_capsule);
+    assert_eq!(core.get_preferences().host_extensions, expected);
+    for (key, value) in expected {
+        assert_eq!(directory.read()[&key], value);
+    }
+}
+
+#[test]
+fn public_whole_document_setters_enforce_read_only_and_preserve_omitted_extensions() {
+    for set in [PreferencesStore::set, PreferencesStore::set_preserving_current_style_preferences] {
+        let directory = Directory::new();
+        let profile = extension_profile(PlatformProfile::linux());
+        directory.write(&json!({"visible": "receiver", "localRules": 1}));
+        let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+        let mut edit = store.get();
+        edit.host_extensions.insert("localRules".into(), json!(2));
+        set(&store, edit).unwrap();
+        let bytes = std::fs::read(directory.preferences()).unwrap();
+        let expected = store.get().host_extensions;
+        for key in ["visible", "undeclared"] {
+            let mut invalid = store.get();
+            invalid.host_extensions.insert(key.into(), json!("replacement"));
+            assert_eq!(set(&store, invalid).unwrap_err().code, BackendErrorCode::InvalidArgument);
+            assert_eq!(std::fs::read(directory.preferences()).unwrap(), bytes);
+            assert_eq!(store.get().host_extensions, expected);
+        }
+        let mut legacy = store.get();
+        legacy.host_extensions.clear();
+        set(&store, legacy).unwrap();
+        assert_eq!(store.get().host_extensions, expected);
+        assert_eq!(directory.read()["visible"], "receiver");
+        assert_eq!(directory.read()["localRules"], 2);
     }
 }
 
