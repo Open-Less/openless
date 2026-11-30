@@ -145,6 +145,7 @@ struct StyleTranslationSettingsView: View {
           message: "已移除目标语言"
         ) {
           await library.changeTranslationTargets(action: "deleteTranslationTarget", target: target)
+          return library.error == nil
         }
       }
     }

@@ -131,8 +131,9 @@ struct RootView: View {
         MidLayerLiftedCardOverlay(
           state: lifted,
           dismissing: dialogAPI.liftedDismissing,
-          onDismiss: { dialogAPI.dismissLiftedContext(reduceMotion: reduceMotion) }
+          onDismiss: { id in dialogAPI.dismissLiftedContext(id: id, reduceMotion: reduceMotion) }
         )
+        .id(lifted.id)
         .zIndex(19)
       }
 
@@ -166,20 +167,25 @@ struct RootView: View {
 
       // Layer 4: Top-most Corner-Origin Morph Menus & Prompt Modals
       if let menu = dialogAPI.activeMenu {
-        CornerOriginMenuOverlay(menu: menu) {
-          dialogAPI.dismissMenu()
+        CornerOriginMenuOverlay(menu: menu) { id in
+          dialogAPI.dismissMenu(id: id)
         }
+        .id(menu.id)
         .zIndex(38)
       }
 
       if let prompt = dialogAPI.activePrompt {
-        DialogPromptOverlay(prompt: prompt) {
-          dialogAPI.dismissPrompt()
+        DialogPromptOverlay(prompt: prompt) { id in
+          dialogAPI.dismissPrompt(id: id)
         }
+        .id(prompt.id)
         .zIndex(45)
       }
     }
     .background(AppDesign.canvas)
+    .onDisappear {
+      dialogAPI.cancelAllConfirmations()
+    }
     .onChange(of: tab) { _ in
       searchDockHidden = false
       dialogAPI.dismissOverlays()
@@ -212,7 +218,7 @@ struct RootView: View {
       }
     }
     .sheet(item: $dialogAPI.activeSheet, onDismiss: {
-      dialogAPI.dismissSheet()
+      dialogAPI.handleSheetDismissed()
     }) { sheet in
       sheet.content
         .environmentObject(controller.interfacePreferences)
@@ -223,15 +229,15 @@ struct RootView: View {
       LocalizedStringKey(dialogAPI.activeConfirm?.title ?? ""),
       isPresented: Binding(
         get: { dialogAPI.activeConfirm != nil },
-        set: { if !$0 { dialogAPI.resolveConfirm(false) } }
+        set: { if !$0 { dialogAPI.resolveConfirm(id: dialogAPI.activeConfirm?.id, accepted: false) } }
       )
     ) {
       if let confirm = dialogAPI.activeConfirm {
         Button(LocalizedStringKey(confirm.cancelTitle), role: .cancel) {
-          dialogAPI.resolveConfirm(false)
+          dialogAPI.resolveConfirm(id: confirm.id, accepted: false)
         }
         Button(LocalizedStringKey(confirm.confirmTitle), role: confirm.destructive ? .destructive : nil) {
-          dialogAPI.resolveConfirm(true)
+          dialogAPI.resolveConfirm(id: confirm.id, accepted: true)
         }
       }
     } message: {

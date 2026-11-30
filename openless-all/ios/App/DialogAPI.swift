@@ -12,7 +12,7 @@ final class DialogAPI: ObservableObject {
   // MARK: - Models
 
   struct ConfirmState: Identifiable {
-    let id = UUID()
+    let id: UUID
     let key: String
     let title: String
     let message: String
@@ -114,9 +114,15 @@ final class DialogAPI: ObservableObject {
   @Published var liftedDismissing = false
 
   private var pendingCommitTask: Task<Void, Never>?
-  private var pendingCommitWork: (@MainActor () async -> Void)?
+  private var pendingCommitToken: UUID?
+  private var pendingCommitWork: (@MainActor () async -> Bool)?
   private var pendingUndoRollback: (@MainActor () -> Void)?
   private var pendingToastID: UUID?
+  private var optimisticDeletedByToken: [UUID: Set<String>] = [:]
+  private var commitTail: Task<Void, Never>?
+  private var retainedSheetCallbacks: [UUID: () -> Void] = [:]
+  private var lastPresentedSheetID: UUID?
+  private var postSheetAction: (@MainActor () -> Void)?
 
   private init() {}
 
@@ -131,28 +137,49 @@ final class DialogAPI: ObservableObject {
     destructive: Bool = false
   ) async -> Bool {
     if let previous = activeConfirm {
-      previous.resolve(false)
       activeConfirm = nil
+      previous.resolve(false)
     }
-    return await withCheckedContinuation { continuation in
-      activeConfirm = ConfirmState(
-        key: key,
-        title: title,
-        message: message,
-        confirmTitle: confirmTitle,
-        cancelTitle: cancelTitle,
-        destructive: destructive,
-        resolve: { accepted in
+    let requestID = UUID()
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        if Task.isCancelled {
+          continuation.resume(returning: false)
+          return
+        }
+        var resumed = false
+        let finish: (Bool) -> Void = { accepted in
+          guard !resumed else { return }
+          resumed = true
           continuation.resume(returning: accepted)
         }
-      )
+        activeConfirm = ConfirmState(
+          id: requestID,
+          key: key,
+          title: title,
+          message: message,
+          confirmTitle: confirmTitle,
+          cancelTitle: cancelTitle,
+          destructive: destructive,
+          resolve: finish
+        )
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.resolveConfirm(id: requestID, accepted: false)
+      }
     }
   }
 
-  func resolveConfirm(_ accepted: Bool) {
+  func resolveConfirm(id: UUID? = nil, accepted: Bool) {
     guard let current = activeConfirm else { return }
+    if let id, current.id != id { return }
     activeConfirm = nil
     current.resolve(accepted)
+  }
+
+  func cancelAllConfirmations() {
+    resolveConfirm(accepted: false)
   }
 
   // MARK: - Prompt API
@@ -180,7 +207,8 @@ final class DialogAPI: ObservableObject {
     )
   }
 
-  func dismissPrompt() {
+  func dismissPrompt(id: UUID? = nil) {
+    if let id, activePrompt?.id != id { return }
     activePrompt = nil
   }
 
@@ -195,10 +223,12 @@ final class DialogAPI: ObservableObject {
   ) {
     activeLiftedContext = nil
     liftedHiddenCardID = nil
+    liftedDismissing = false
     activeMenu = MenuState(key: key, anchor: anchor, origin: origin, width: width, items: items)
   }
 
-  func dismissMenu() {
+  func dismissMenu(id: UUID? = nil) {
+    if let id, activeMenu?.id != id { return }
     activeMenu = nil
   }
 
@@ -223,13 +253,15 @@ final class DialogAPI: ObservableObject {
     )
   }
 
-  func dismissLiftedContext(reduceMotion: Bool = false) {
-    guard activeLiftedContext != nil, !liftedDismissing else { return }
+  func dismissLiftedContext(id: UUID? = nil, reduceMotion: Bool = false) {
+    guard let current = activeLiftedContext else { return }
+    let targetID = id ?? current.id
+    guard current.id == targetID, !liftedDismissing else { return }
     liftedDismissing = true
     let delay: UInt64 = reduceMotion ? 120_000_000 : 240_000_000
     Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: delay)
-      guard let self else { return }
+      guard let self, self.activeLiftedContext?.id == targetID else { return }
       self.activeLiftedContext = nil
       self.liftedHiddenCardID = nil
       self.liftedDismissing = false
@@ -244,43 +276,66 @@ final class DialogAPI: ObservableObject {
     @ViewBuilder content: () -> Content
   ) {
     dismissOverlays()
-    activeSheet = SheetState(key: key, content: AnyView(content()), onDismiss: onDismiss)
+    let state = SheetState(key: key, content: AnyView(content()), onDismiss: onDismiss)
+    if let onDismiss { retainedSheetCallbacks[state.id] = onDismiss }
+    lastPresentedSheetID = state.id
+    activeSheet = state
   }
 
   func dismissSheet() {
-    let callback = activeSheet?.onDismiss
+    let id = activeSheet?.id ?? lastPresentedSheetID
     activeSheet = nil
-    callback?()
+    handleSheetDismissed(id: id)
+  }
+
+  /// Dismisses the active sheet and runs `action` once SwiftUI finishes dismissal,
+  /// avoiding root alert presentation conflicts while a sheet is still presented.
+  func dismissSheetAndThen(_ action: @escaping @MainActor () -> Void) {
+    if activeSheet == nil && lastPresentedSheetID == nil {
+      action()
+      return
+    }
+    postSheetAction = action
+    activeSheet = nil
+  }
+
+  func handleSheetDismissed(id: UUID? = nil) {
+    let resolvedID = id ?? lastPresentedSheetID
+    if lastPresentedSheetID == resolvedID { lastPresentedSheetID = nil }
+    if let resolvedID, let callback = retainedSheetCallbacks.removeValue(forKey: resolvedID) {
+      callback()
+    }
+    if activeSheet == nil, let action = postSheetAction {
+      postSheetAction = nil
+      action()
+    }
   }
 
   // MARK: - Deferred Destructive Commit + Liquid Glass Undo Toast
 
   /// Optimistically removes `ids` immediately so departure animations do not
   /// block user interaction, shows a Liquid Glass undo bar, and commits the
-  /// authoritative Core deletion when the window expires or app leaves foreground.
+  /// authoritative Core deletion via a serialized background-protected queue
+  /// when the window expires, another deletion starts, or the app leaves foreground.
   func scheduleUndoableDeletion(
     ids: [String],
     message: String,
     actionTitle: String = "撤销",
     duration: TimeInterval = 4.5,
     onRollback: (() -> Void)? = nil,
-    commit: @escaping @MainActor () async -> Void
+    commit: @escaping @MainActor () async -> Bool
   ) {
     flushPendingDeletionImmediately()
 
-    let idSet = Set(ids)
-    optimisticDeletedIDs.formUnion(idSet)
-
     let token = UUID()
+    let idSet = Set(ids)
+    optimisticDeletedByToken[token] = idSet
+    recomputeOptimisticIDs()
+
     pendingToastID = token
-    pendingCommitWork = { [weak self] in
-      await commit()
-      self?.optimisticDeletedIDs.subtract(idSet)
-    }
-    pendingUndoRollback = { [weak self] in
-      self?.optimisticDeletedIDs.subtract(idSet)
-      onRollback?()
-    }
+    pendingCommitToken = token
+    pendingCommitWork = commit
+    pendingUndoRollback = onRollback
     activeUndoToast = UndoToastState(id: token, message: message, actionTitle: actionTitle)
 
     pendingCommitTask = Task { @MainActor [weak self] in
@@ -290,16 +345,19 @@ final class DialogAPI: ObservableObject {
         return
       }
       guard let self, self.pendingToastID == token else { return }
-      let work = self.pendingCommitWork
-      self.clearPendingUndoState()
-      if let work { await work() }
+      self.enqueuePendingCommit(expectedToken: token)
     }
   }
 
   func triggerUndo() {
     pendingCommitTask?.cancel()
+    let token = pendingCommitToken
     let rollback = pendingUndoRollback
     clearPendingUndoState()
+    if let token {
+      optimisticDeletedByToken.removeValue(forKey: token)
+      recomputeOptimisticIDs()
+    }
     rollback?()
   }
 
@@ -321,26 +379,45 @@ final class DialogAPI: ObservableObject {
   func flushPendingDeletionImmediately() {
     pendingCommitTask?.cancel()
     pendingCommitTask = nil
-    guard let work = pendingCommitWork else {
+    guard let token = pendingCommitToken, pendingCommitWork != nil else {
       activeUndoToast = nil
       pendingToastID = nil
       return
     }
+    enqueuePendingCommit(expectedToken: token)
+  }
+
+  private func enqueuePendingCommit(expectedToken: UUID) {
+    guard pendingCommitToken == expectedToken, let work = pendingCommitWork else { return }
+    let rollback = pendingUndoRollback
     clearPendingUndoState()
-    var bgTask: UIBackgroundTaskIdentifier = .invalid
-    bgTask = UIApplication.shared.beginBackgroundTask(withName: "FlushPendingDeletion") {
-      if bgTask != .invalid {
-        UIApplication.shared.endBackgroundTask(bgTask)
-        bgTask = .invalid
+
+    let previous = commitTail
+    let nextTask = Task { @MainActor [weak self] in
+      var bgTask: UIBackgroundTaskIdentifier = .invalid
+      bgTask = UIApplication.shared.beginBackgroundTask(withName: "FlushPendingDeletion") {
+        if bgTask != .invalid {
+          UIApplication.shared.endBackgroundTask(bgTask)
+          bgTask = .invalid
+        }
+      }
+      defer {
+        if bgTask != .invalid {
+          UIApplication.shared.endBackgroundTask(bgTask)
+          bgTask = .invalid
+        }
+      }
+      if let previous { await previous.value }
+      let ok = await work()
+      guard let self else { return }
+      self.optimisticDeletedByToken.removeValue(forKey: expectedToken)
+      self.recomputeOptimisticIDs()
+      if !ok {
+        rollback?()
+        self.showTransientNotice("操作未完成，请稍后重试。")
       }
     }
-    Task { @MainActor in
-      await work()
-      if bgTask != .invalid {
-        UIApplication.shared.endBackgroundTask(bgTask)
-        bgTask = .invalid
-      }
-    }
+    commitTail = nextTask
   }
 
   func isOptimisticallyDeleted(_ id: String) -> Bool {
@@ -356,8 +433,15 @@ final class DialogAPI: ObservableObject {
     }
   }
 
+  private func recomputeOptimisticIDs() {
+    var union: Set<String> = []
+    for set in optimisticDeletedByToken.values { union.formUnion(set) }
+    optimisticDeletedIDs = union
+  }
+
   private func clearPendingUndoState() {
     pendingCommitTask = nil
+    pendingCommitToken = nil
     pendingCommitWork = nil
     pendingUndoRollback = nil
     pendingToastID = nil

@@ -488,7 +488,6 @@ final class AppController: ObservableObject {
     }
     if !foreground, active?.coreFinished == true { cancel() }
     else if !foreground, let active, active.externalAudioStreamID == nil, !activeBackgroundAudio,
-      !(active.silentHandoff && capture.isRunning),
       !keyboardAudio.admits(active.audioGeneration) {
       if active.stopping { beginProcessingBackgroundTime() }
       else { stop() }
@@ -1165,18 +1164,21 @@ final class AppController: ObservableObject {
   }
 
   private func finishExternalAudio(sessionID: String) async throws {
+    var reachedEOF = true
     if let relay = externalAudio, relay.sessionID == sessionID {
-      let deadline = ContinuousClock.now.advanced(by: .milliseconds(350))
+      let deadline = ContinuousClock.now.advanced(by: .milliseconds(600))
       while externalAudio === relay, !relay.reachedEOF, ContinuousClock.now < deadline {
         guard drainExternalAudio(relay) else {
           closeExternalAudio()
           throw VoiceFailure.format
         }
-        if !relay.reachedEOF { try await Task.sleep(for: .milliseconds(50)) }
+        if !relay.reachedEOF { try await Task.sleep(for: .milliseconds(40)) }
       }
+      reachedEOF = relay.reachedEOF
     }
     guard active?.coreID == sessionID else { throw VoiceFailure.cancelled }
-    guard closeExternalAudio(drain: true) else { throw VoiceFailure.format }
+    let drained = closeExternalAudio(drain: true)
+    guard drained && reachedEOF else { throw VoiceFailure.format }
   }
 
   @discardableResult private func closeExternalAudio(drain: Bool = false) -> Bool {
@@ -1279,9 +1281,9 @@ final class AppController: ObservableObject {
     guard let id = automaticReturnID, active?.activationID == id,
       let request = activeHostActivation, request.id == id,
       !automaticReturnStarted, inForeground else { return }
-    let receivedPCM = snapshot.captureReady && snapshot.phase == .recording
-    let armedAndCapturing = request.isSilentHandoff && capture.isRunning && keepAlive.isPossible
-    guard receivedPCM || armedAndCapturing else { return }
+    // Gate silent/automatic return strictly on real first PCM arrival so we
+    // never bounce back to the host app before capture has actually started.
+    guard snapshot.captureReady && snapshot.phase == .recording else { return }
     automaticReturnStarted = true
     NSLog("OPENLESS_VOICE_HANDOFF capture-ready request=%@ source=%@", id.uuidString,
       request.sourceApplication ?? "nil")
@@ -1321,6 +1323,8 @@ final class AppController: ObservableObject {
       } else {
         NSLog("OPENLESS_VOICE_HANDOFF return-not-observed request=%@ destination=%@ appState=%ld",
           id.uuidString, destination ?? "nil", UIApplication.shared.applicationState.rawValue)
+        // Release the inline PiP startup audio lease if we stayed in foreground.
+        self.keepAlive.cancelPendingPreparation(reason: "return_not_observed")
         // One further bounded attempt is allowed when the result becomes ready.
         self.automaticReturnTarget = OLHostApplicationCaptureReturnTarget(destination)
       }

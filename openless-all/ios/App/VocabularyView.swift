@@ -407,9 +407,9 @@ struct VocabularyView: View {
           ids: ["vocab-\(entry.id)"],
           message: "已删除词条"
         ) {
-          if await library.mutate(["action": "removeVocabulary", "id": entry.id]) {
-            await reload()
-          }
+          let ok = await library.mutate(["action": "removeVocabulary", "id": entry.id])
+          if ok { await reload() }
+          return ok
         }
       }
     }
@@ -434,10 +434,9 @@ struct VocabularyView: View {
           ids: ids,
           message: String(format: controller.interfacePreferences.localizer.text("已删除 %ld 个词条"), targets.count)
         ) {
-          for entry in targets {
-            _ = await library.mutate(["action": "removeVocabulary", "id": entry.id])
-          }
-          await reload()
+          let ok = await library.deleteVocabularyEntries(targets.map(\.id))
+          if ok { await reload() }
+          return ok
         }
       }
     }

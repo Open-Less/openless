@@ -92,20 +92,30 @@ public final class ExternalAudioStreamReader: @unchecked Sendable {
     let files = FileManager.default
     // Read the sentinel before listing so a concurrent final write can't be missed.
     let eof = files.fileExists(atPath: directory.appendingPathComponent("eof").path)
-    let urls = (try? ExternalAudioBridge.chunkFiles(in: directory)) ?? []
+    guard let urls = try? ExternalAudioBridge.chunkFiles(in: directory) else {
+      return ([], false)
+    }
     var chunks: [Data] = []
     var bytes = 0
+    var complete = true
     for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).prefix(ExternalAudioBridge.maxChunks) {
       guard let attributes = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
         attributes.isRegularFile == true, let size = attributes.fileSize,
-        size > 0, size <= ExternalAudioBridge.maxChunkBytes else { continue }
+        size > 0, size <= ExternalAudioBridge.maxChunkBytes else {
+        complete = false
+        continue
+      }
       guard size <= ExternalAudioBridge.maxBufferedBytes - bytes else { return (chunks, false) }
       guard let pcm = try? Data(contentsOf: url), pcm.count == size,
-        (try? files.removeItem(at: url)) != nil else { continue }
+        (try? files.removeItem(at: url)) != nil else {
+        complete = false
+        continue
+      }
       chunks.append(pcm)
       bytes += size
     }
-    return (chunks, eof)
+    let hasMore = urls.count > ExternalAudioBridge.maxChunks
+    return (chunks, eof && complete && !hasMore)
   }
 
   public func cleanup() {

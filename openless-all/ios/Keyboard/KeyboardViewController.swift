@@ -144,6 +144,8 @@ final class KeyboardViewController: UIInputViewController {
   private var spaceTranslationTargets: [KeyboardVoiceOption] = []
   private var spaceOutputTarget: KeyboardVoiceOption?
   private var submitIntent: KeyboardSubmitIntent?
+  private var spaceHoldTouchActive = false
+  private var webViewAcceptedPCM = false
 
   // MARK: - Timers & Haptics
   private var requestTimeout: Timer?
@@ -674,7 +676,7 @@ final class KeyboardViewController: UIInputViewController {
     cancelCfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
     cancelCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
     voiceCancelButton.configuration = cancelCfg
-    voiceCancelButton.accessibilityLabel = "取消录音"
+    voiceCancelButton.accessibilityLabel = uiText.text("取消录音")
     voiceCancelButton.accessibilityIdentifier = "keyboardVoiceCancel"
     voiceCancelButton.widthAnchor.constraint(equalToConstant: 32).isActive = true
     voiceCancelButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
@@ -724,7 +726,7 @@ final class KeyboardViewController: UIInputViewController {
     doneCfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
     doneCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
     voiceDoneButton.configuration = doneCfg
-    voiceDoneButton.accessibilityLabel = "完成"
+    voiceDoneButton.accessibilityLabel = uiText.text("完成")
     voiceDoneButton.accessibilityIdentifier = "keyboardVoiceDone"
     voiceDoneButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
     voiceDoneButton.addAction(UIAction { [weak self] _ in self?.voiceAction(.stop) }, for: .touchUpInside)
@@ -1101,8 +1103,11 @@ final class KeyboardViewController: UIInputViewController {
     }
     let now = ProcessInfo.processInfo.systemUptime
     if preferences.language == .english {
-      // Double-tap space inserts ". " when following a word character
-      if now - lastSpaceTapUptime < 0.36,
+      // Double-tap space inserts ". " when following a word character in non-sensitive fields
+      if predictionAllowed,
+        textDocumentProxy.autocorrectionType != .no,
+        textDocumentProxy.selectedText?.isEmpty != false,
+        now - lastSpaceTapUptime < 0.36,
         let before = textDocumentProxy.documentContextBeforeInput,
         before.hasSuffix(" "),
         let prev = before.dropLast().last,
@@ -1171,7 +1176,10 @@ final class KeyboardViewController: UIInputViewController {
       shouldCap = before.isEmpty || before.last?.isWhitespace == true || before.last?.isNewline == true
     case .sentences:
       let trimmed = before.trimmingCharacters(in: .whitespaces)
-      shouldCap = trimmed.isEmpty || (before.hasSuffix(" ") && trimmed.last.map { ".!?\n".contains($0) } == true) || before.hasSuffix("\n")
+      shouldCap = trimmed.isEmpty
+        || (before.hasSuffix(" ") && trimmed.last.map { ".!?。！？\n".contains($0) } == true)
+        || trimmed.last.map { "。！？".contains($0) } == true
+        || before.hasSuffix("\n")
     @unknown default: shouldCap = false
     }
     keyboardCanvas.shiftState = shouldCap ? .uppercased : .lowercased
@@ -1630,9 +1638,11 @@ final class KeyboardViewController: UIInputViewController {
     let decision = voiceBackend.decideRoute(preferences: preferences, intent: intent,
       snapshot: snapshot, hasFullAccess: hasFullAccess)
 
-    // If Mode 2 needs silent jump-once, hand off smoothly instead of dead-ending
+    // A hold gesture requires an in-place release owner; switching apps would
+    // sever touch-up delivery and create an unowned open-ended recording.
     if case .pipSilentHandoff = decision {
-      requestSilentHostHandoff(intent)
+      voiceFailureFeedback()
+      showNotice("请轻点麦克风以连接 OpenLess")
       return
     }
     if case .unavailable = decision {
@@ -1640,10 +1650,14 @@ final class KeyboardViewController: UIInputViewController {
       return
     }
 
+    spaceHoldTouchActive = true
     startingSpaceVoice = true
     defer { startingSpaceVoice = false }
     startVoice(kind: .dictation)
-    guard let client = activeClient else { return }
+    guard let client = activeClient else {
+      spaceHoldTouchActive = false
+      return
+    }
     spaceSessionID = client
     let caps = configuredCapabilities
     let canHostTranslate = (activeVoiceMode != .webViewLocal) && (caps?.canTranslate == true)
@@ -1667,7 +1681,11 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func endSpaceVoice(at point: CGPoint) {
-    guard let action = spaceVoiceOverlay.release(at: spaceVoiceOverlay.convert(point, from: view)) else { return }
+    spaceHoldTouchActive = false
+    guard let action = spaceVoiceOverlay.release(at: spaceVoiceOverlay.convert(point, from: view)) else {
+      if spaceSessionID != nil { cancelSpaceVoice() }
+      return
+    }
     finishSpaceVoice(action)
   }
 
@@ -1707,6 +1725,7 @@ final class KeyboardViewController: UIInputViewController {
 
   private func cancelSpaceVoice() {
     let hadSession = spaceSessionID != nil
+    spaceHoldTouchActive = false
     spaceVoiceOverlay.dismiss()
     awaitingSpaceTranslation = false
     spaceFinish = nil
@@ -1761,15 +1780,16 @@ final class KeyboardViewController: UIInputViewController {
 
   // MARK: - Mode 1 Path 1A: WKWebView + On-Device SpeechAnalyzer (Cold Zero-Jump)
   private func beginWebViewLocalVoice(intent: KeyboardVoiceIntent) {
+    clearNotice()
+    voiceProgress.reset()
+    hideTranslationArc()
+    // Commit marked Chinese text BEFORE freezing target so revision matches post-commit state.
+    commitComposition()
     guard let currentTarget = target, keyboardIsVisible else {
       showNotice("请先选择输入框。")
       return
     }
-    clearNotice()
-    voiceProgress.reset()
     voiceFeedback(starting: true)
-    hideTranslationArc()
-    commitComposition()
 
     let client = UUID()
     activeVoiceMode = .webViewLocal
@@ -1782,6 +1802,7 @@ final class KeyboardViewController: UIInputViewController {
     liveElapsedMs = 0
     livePartialText = ""
     webViewStopping = false
+    webViewAcceptedPCM = false
     if startingSpaceVoice { spaceSessionID = client }
     localPhase = .starting
     refreshVoice()
@@ -1798,11 +1819,13 @@ final class KeyboardViewController: UIInputViewController {
           preferences: prefs,
           onReady: { [weak self] in
             guard let self, self.activeClient == client, self.activeVoiceMode == .webViewLocal else { return }
+            self.webViewAcceptedPCM = true
             self.localPhase = .recording
             self.refreshVoice()
           },
           onAudioChunk: { [weak self] _, rms, elapsed in
             guard let self, self.activeClient == client, self.activeVoiceMode == .webViewLocal, !self.webViewStopping else { return }
+            self.webViewAcceptedPCM = true
             self.liveLevel = rms
             self.liveElapsedMs = elapsed
             if Int(elapsed / 1000) >= SharedContract.maxRecordingSeconds {
@@ -1828,17 +1851,24 @@ final class KeyboardViewController: UIInputViewController {
 
   // MARK: - Mode 1 Path 1B: WKWebView PCM -> Live Host App Core Pipeline
   private func beginWebViewHostRelayVoice(intent: KeyboardVoiceIntent) {
+    clearNotice()
+    voiceProgress.reset()
+    hideTranslationArc()
+    // Commit marked Chinese text BEFORE freezing target so mailbox revision matches.
+    commitComposition()
     guard let currentTarget = target, keyboardIsVisible, let caps = capabilities,
-      caps.allows(intent), snapshot.isFresh() else {
-      let fallback = voiceBackend.fallbackRoute(preferences: preferences, snapshot: snapshot, hasFullAccess: hasFullAccess)
+      caps.allows(intent), snapshot.isFresh(), snapshot.canStart, !snapshot.phase.isBusy else {
+      let fallback = voiceBackend.fallbackRoute(preferences: preferences, snapshot: snapshot,
+        hasFullAccess: hasFullAccess, after: .bridgeLoadFailed)
+      if startingSpaceVoice, case .pipSilentHandoff = fallback {
+        voiceFailureFeedback()
+        showNotice("请轻点麦克风以连接 OpenLess")
+        return
+      }
       executeVoiceDecision(fallback, intent: intent)
       return
     }
-    clearNotice()
-    voiceProgress.reset()
     voiceFeedback(starting: true)
-    hideTranslationArc()
-    commitComposition()
 
     let client = UUID()
     let streamID = UUID()
@@ -1852,6 +1882,7 @@ final class KeyboardViewController: UIInputViewController {
     activeHostActivationID = nil
     liveLevel = 0; liveElapsedMs = 0; livePartialText = ""
     webViewStopping = false
+    webViewAcceptedPCM = false
     if startingSpaceVoice { spaceSessionID = client }
     localPhase = .starting
     refreshVoice()
@@ -1877,11 +1908,13 @@ final class KeyboardViewController: UIInputViewController {
           preferences: prefs,
           onReady: { [weak self] in
             guard let self, self.activeClient == client, self.activeVoiceMode == .webViewHostRelay(streamID: streamID) else { return }
+            self.webViewAcceptedPCM = true
             self.localPhase = .recording
             self.refreshVoice()
           },
           onAudioChunk: { [weak self] _, rms, elapsed in
             guard let self, self.activeClient == client, self.activeVoiceMode == .webViewHostRelay(streamID: streamID), !self.webViewStopping else { return }
+            self.webViewAcceptedPCM = true
             self.liveLevel = rms
             self.liveElapsedMs = elapsed
             self.refreshVoice()
@@ -1901,13 +1934,52 @@ final class KeyboardViewController: UIInputViewController {
     let wasRelay = activeRelayStreamID != nil
     let priorTarget = activeTarget
     let wasSpace = spaceSessionID == client
+    let holdStillDown = wasSpace && spaceHoldTouchActive
+    // Only allow automatic restart on another backend while the original start
+    // is still pending and before any usable PCM was accepted.
+    let canAutoFallback = !webViewAcceptedPCM && !webViewStopping && localPhase == .starting
     if wasRelay, let priorTarget {
       _ = send(.cancel, session: client, target: priorTarget)
     }
     resetVoiceState(phase: .inactive)
-    if wasSpace { spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil; submitIntent = nil }
+
+    guard canAutoFallback else {
+      if wasSpace {
+        spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil; submitIntent = nil
+        spaceHoldTouchActive = false
+      }
+      voiceFailureFeedback()
+      showNotice(kind == .userDeniedPermission ? "请允许麦克风访问" : "本次语音未完成，请重试。")
+      _ = detail
+      return
+    }
 
     let next = voiceBackend.fallbackRoute(preferences: preferences, snapshot: snapshot, hasFullAccess: hasFullAccess, after: kind)
+    if wasSpace {
+      // Preserve single hold gesture ownership only for in-place PiP fallback
+      // while the finger is still down; never start an unowned capture or switch apps.
+      if case .pipDirect = next, holdStillDown {
+        startingSpaceVoice = true
+        defer { startingSpaceVoice = false }
+        beginHostPiPVoice(intent: intent, capabilities: capabilities ?? configuredCapabilities)
+        if let replacement = activeClient {
+          spaceSessionID = replacement
+          refreshVoice()
+          return
+        }
+      }
+      spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil; submitIntent = nil
+      spaceHoldTouchActive = false
+      voiceFailureFeedback()
+      if case .pipSilentHandoff = next {
+        showNotice("请轻点麦克风以连接 OpenLess")
+      } else {
+        showNotice(kind == .userDeniedPermission ? "请允许麦克风访问" : "语音暂时不可用，请重试。")
+      }
+      _ = detail
+      return
+    }
+
     switch next {
     case .unavailable:
       voiceFailureFeedback()
@@ -2035,9 +2107,15 @@ final class KeyboardViewController: UIInputViewController {
         refreshVoice()
         Task { [weak self] in
           guard let self else { return }
-          // Ensure final PCM chunks + EOF sentinel are flushed BEFORE sending .stop to host!
-          _ = await self.voiceBackend.stopWebViewSession()
+          // Require confirmed PCM drain + EOF sentinel BEFORE sending .stop to host!
+          let flushed = await self.voiceBackend.stopWebViewSession()
           guard self.activeClient == client else { return }
+          guard flushed != nil else {
+            _ = self.send(.cancel, session: client, target: target)
+            self.resetVoiceState(phase: .error)
+            self.showNotice("本次语音未完成，请重试。")
+            return
+          }
           _ = self.send(.stop, session: client, target: target)
           if self.awaitingSpaceTranslation, self.spaceSessionID == client, let output = self.spaceOutputTarget {
             self.chooseTranslation(output.id)
@@ -2155,6 +2233,12 @@ final class KeyboardViewController: UIInputViewController {
   private func resetVoiceState(phase: VoicePhase) {
     clearStartHandshake()
     webViewTask?.cancel(); webViewTask = nil
+    switch activeVoiceMode {
+    case .webViewLocal, .webViewHostRelay:
+      voiceBackend.cancelWebViewSession()
+    case .hostPiP, .none:
+      break
+    }
     heartbeat?.invalidate(); heartbeat = nil
     startAcknowledgementDeadline = nil
     pendingStart = nil
@@ -2167,6 +2251,7 @@ final class KeyboardViewController: UIInputViewController {
     activeHostEpoch = nil
     activeTranslationTitle = nil
     webViewStopping = false
+    webViewAcceptedPCM = false
     liveLevel = 0
     liveElapsedMs = 0
     livePartialText = ""
@@ -2246,9 +2331,15 @@ final class KeyboardViewController: UIInputViewController {
       sendStart(handshake.id)
     case .openHost:
       let wasSpace = spaceSessionID != nil
-      if wasSpace { cancelSpaceVoice() }
-      resetVoiceState(phase: .inactive)
-      requestSilentHostHandoff(intent)
+      if wasSpace {
+        cancelSpaceVoice()
+        resetVoiceState(phase: .inactive)
+        voiceFailureFeedback()
+        showNotice("请轻点麦克风以连接 OpenLess")
+      } else {
+        resetVoiceState(phase: .inactive)
+        requestSilentHostHandoff(intent)
+      }
     case .expired:
       voiceFailureFeedback(); resetVoiceState(phase: .inactive); showNotice("语音仍在处理中，请稍后再试。")
     case .unavailable:
@@ -2294,8 +2385,13 @@ final class KeyboardViewController: UIInputViewController {
           return true
         }
         if let deadline = self.startAcknowledgementDeadline, Date() >= deadline {
-          self.voiceFailureFeedback()
           self.startAcknowledgementDeadline = nil
+          if case .webViewHostRelay = self.activeVoiceMode, !self.webViewAcceptedPCM,
+            let intent = self.activeStart?.intent {
+            self.handleWebViewFailure(client: client, intent: intent, kind: .aborted, detail: "host_start_timeout")
+            return true
+          }
+          self.voiceFailureFeedback()
           self.voiceAction(.cancel)
           self.showNotice("主应用未确认本次录音，请重试。")
           return true
@@ -2363,6 +2459,8 @@ final class KeyboardViewController: UIInputViewController {
       updateReturnKey()
       updateStyleMenu()
       updateOutputLanguageMenu()
+      voiceCancelButton.accessibilityLabel = uiText.text("取消录音")
+      voiceDoneButton.accessibilityLabel = uiText.text("完成")
     }
   }
 
@@ -2383,7 +2481,8 @@ final class KeyboardViewController: UIInputViewController {
       let hostChanged = activeClient != nil && activeHostEpoch != nil && activeHostEpoch != next.hostEpoch
       snapshot = next
       if activeClient == nil, let live = liveHostActivation, live.id != ignoredHostActivationID,
-        next.sessionID == live.id, next.phase.isBusy, let target {
+        next.sessionID == live.id, next.phase.isBusy, let target,
+        matchesHandoffAnchor(for: live, currentTarget: target) {
         activeVoiceMode = .hostPiP
         activeClient = live.id; activeHostActivationID = live.id
         activeTarget = target; activeHostEpoch = next.hostEpoch
@@ -2470,8 +2569,15 @@ final class KeyboardViewController: UIInputViewController {
       }
       return false
     }
+    switch activeVoiceMode {
+    case .webViewLocal, .webViewHostRelay:
+      voiceBackend.cancelWebViewSession()
+    case .hostPiP, .none:
+      break
+    }
     activeVoiceMode = .none
     activeRelayStreamID = nil
+    webViewAcceptedPCM = false
     activeClient = nil; activeHostActivationID = nil
     activeTarget = nil; activeStart = nil; pendingStart = nil
     clearStartHandshake()
@@ -2598,11 +2704,31 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   // MARK: - Returned Host Voice Handoff
+  private func matchesHandoffAnchor(for handoff: HostVoiceActivation, currentTarget: InputTarget?) -> Bool {
+    guard let currentTarget, let original = handoff.originalTarget, original == currentTarget,
+      let anchor = handoffInputAnchor, anchor.target == currentTarget,
+      anchor.before == textDocumentProxy.documentContextBeforeInput,
+      anchor.after == textDocumentProxy.documentContextAfterInput,
+      anchor.selection == textDocumentProxy.selectedText else {
+      return false
+    }
+    return true
+  }
+
   private func readReturnedHostVoice() {
     guard hasFullAccess, let mailbox,
       let value = try? mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
       value.isValid(), value.id != ignoredHostActivationID else {
       liveHostActivation = nil; returnedHostActivation = nil; return
+    }
+    if value.phase == .failed && value.isSilentHandoff {
+      liveHostActivation = nil
+      returnedHostActivation = nil
+      ignoredHostActivationID = value.id
+      handoffInputAnchor = nil
+      voiceFailureFeedback()
+      showNotice(value.message ?? "本次语音未完成，请重试。")
+      return
     }
     liveHostActivation = [.starting, .recording, .processing].contains(value.phase) ? value : nil
     guard value.phase == .ready, value.text?.isEmpty == false else {
@@ -2628,13 +2754,31 @@ final class KeyboardViewController: UIInputViewController {
       let returned = returnedHostActivation, let mailbox, returned.isValid(), target != nil else { return }
     deliveringReturnedInsertion = true
     defer { deliveringReturnedInsertion = false }
+    // Verify original document, keyboard ownership, and cursor/selection context
+    // BEFORE committing or auto-inserting so results never write to the wrong field.
+    guard matchesHandoffAnchor(for: returned, currentTarget: target) else {
+      returnedHostActivation = nil
+      ignoredHostActivationID = returned.id
+      handoffInputAnchor = nil
+      showNotice("输入位置已变化，结果保留在主应用供复制。")
+      refreshVoice()
+      return
+    }
     commitComposition()
-    guard let destination = target else { return }
+    guard let destination = target, destination == returned.originalTarget else {
+      returnedHostActivation = nil
+      ignoredHostActivationID = returned.id
+      handoffInputAnchor = nil
+      showNotice("输入位置已变化，结果保留在主应用供复制。")
+      refreshVoice()
+      return
+    }
     do {
       let request = try mailbox.prepareHostVoiceInsertion(returned.id, target: destination)
       let didInsert = try insert(request)
       returnedHostActivation = nil
       ignoredHostActivationID = returned.id
+      handoffInputAnchor = nil
       if !didInsert {
         localPhase = .error
         showNotice("本次未再次写入；请核对输入框，结果保留在主应用供复制。")
@@ -2650,6 +2794,7 @@ final class KeyboardViewController: UIInputViewController {
   private func stopForDestinationChange() {
     voiceProgress.reset()
     let wasSpaceSession = spaceSessionID != nil
+    spaceHoldTouchActive = false
     spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil
     awaitingSpaceTranslation = false; submitIntent = nil
     foregroundHandoffID = nil
@@ -2658,8 +2803,14 @@ final class KeyboardViewController: UIInputViewController {
 
     if activeVoiceMode == .webViewLocal {
       voiceBackend.cancelWebViewSession()
+    } else if case .webViewHostRelay = activeVoiceMode {
+      // A relay detach closes the writer immediately, so always explicitly cancel
+      // rather than sending .stop with a truncated PCM stream.
+      voiceBackend.cancelWebViewSession()
+      if let client = activeClient, let activeTarget, pendingStart == nil {
+        send(.cancel, session: client, target: activeTarget)
+      }
     } else {
-      if case .webViewHostRelay = activeVoiceMode { voiceBackend.cancelWebViewSession() }
       if let client = activeClient, activeHostActivationID != client, let activeTarget, pendingStart == nil {
         let mayFinishDictation = !wasSpaceSession && localPhase == .recording && activeStart?.intent.kind == .dictation
         send(mayFinishDictation ? .stop : .cancel, session: client, target: activeTarget)

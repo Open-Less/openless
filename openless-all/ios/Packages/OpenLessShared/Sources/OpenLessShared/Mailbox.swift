@@ -240,6 +240,11 @@ public final class Mailbox: @unchecked Sendable {
       }
       guard handoff.phase == .ready, let text = handoff.text,
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ContractError.invalidTransition }
+      if handoff.isSilentHandoff {
+        guard let original = handoff.originalTarget, original == target else {
+          throw ContractError.invalidTransition
+        }
+      }
       let request = InsertionRequest(sessionID: id, target: target, text: text, now: now)
       try storeInsertion(request)
       handoff.phase = .consumed; handoff.insertionID = request.id

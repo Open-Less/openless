@@ -499,7 +499,13 @@ struct OverviewMetricsView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
               HStack(spacing: 8) {
-                Text(entry.date?.formatted(date: .abbreviated, time: .shortened) ?? "时间未知")
+                Group {
+                  if let date = entry.date {
+                    Text(verbatim: date.formatted(date: .abbreviated, time: .shortened))
+                  } else {
+                    Text("时间未知")
+                  }
+                }
                   .font(.caption)
                   .monospacedDigit()
                   .foregroundStyle(AppDesign.ink2)
@@ -538,7 +544,13 @@ struct OverviewMetricsView: View {
                   HistoryDetailView(summary: entry, library: library, controller: controller)
                 }
               } label: {
-                Text(entry.displayText.isEmpty ? "暂无文字" : entry.displayText)
+                Group {
+                  if entry.displayText.isEmpty {
+                    Text("暂无文字")
+                  } else {
+                    Text(verbatim: entry.displayText)
+                  }
+                }
                   .font(.subheadline)
                   .foregroundStyle(.primary)
                   .lineLimit(2)

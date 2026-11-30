@@ -53,6 +53,22 @@ struct HostVoiceActivationTests {
     let manual = HostVoiceActivation(target: target(), language: .english, silentHandoff: true)
     #expect(!manual.permitsAutomaticStart(from: manual.activationURL))
   }
+
+  @Test func silentHandoffRejectsMismatchedTargetInMailboxTransaction() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let mailbox = try Mailbox(url: root.appendingPathComponent("ipc.sqlite"))
+    let origin = target(1)
+    let other = target(2)
+    var request = HostVoiceActivation(target: origin, language: .english,
+      startOnOpen: true, sourceApplication: "com.apple.mobilesafari", silentHandoff: true)
+    try mailbox.requestHostVoice(request)
+    request.phase = .ready; request.text = "silent result"
+    try mailbox.updateHostVoice(request)
+    #expect(throws: (any Error).self) { try mailbox.prepareHostVoiceInsertion(request.id, target: other) }
+    let bound = try mailbox.prepareHostVoiceInsertion(request.id, target: origin)
+    #expect(bound.target == origin && bound.text == "silent result")
+  }
   @Test func readyResultBindsCurrentTargetAndCreatesOnlyOneDurableInsertion() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

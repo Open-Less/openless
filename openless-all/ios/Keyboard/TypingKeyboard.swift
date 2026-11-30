@@ -96,6 +96,8 @@ final class NativeKeyboardCanvasView: UIView {
 
   private final class TrackedTouch {
     var slotIndex: Int
+    var boundSpec: KeySpec
+    let downSerial: UInt64
     let origin: CGPoint
     var lastPoint: CGPoint
     var holdTimer: Timer?
@@ -106,8 +108,10 @@ final class NativeKeyboardCanvasView: UIView {
     var selectedAlternateIndex: Int = 0
     var committed = false
 
-    init(slotIndex: Int, origin: CGPoint) {
+    init(slotIndex: Int, spec: KeySpec, downSerial: UInt64, origin: CGPoint) {
       self.slotIndex = slotIndex
+      self.boundSpec = spec
+      self.downSerial = downSerial
       self.origin = origin
       self.lastPoint = origin
     }
@@ -118,11 +122,13 @@ final class NativeKeyboardCanvasView: UIView {
   private var keyContainer = UIView()
   private var spaceMicDivider = CALayer()
   private var tracked: [ObjectIdentifier: TrackedTouch] = [:]
+  private var touchSerial: UInt64 = 0
   private var lastShiftTapUptime: TimeInterval = 0
   private var calloutView = KeyCalloutView()
   private var alternatesView = KeyAlternatesPopupView()
   private var voiceHoldTouchID: ObjectIdentifier?
   private var cursorTouchID: ObjectIdentifier?
+  private var alternatesTouchID: ObjectIdentifier?
   private var cachedBoundsSize: CGSize = .zero
   private var a11yElements: [UIAccessibilityElement] = []
 
@@ -178,13 +184,14 @@ final class NativeKeyboardCanvasView: UIView {
       item.holdTimer = nil
       if item.cursorActive { onSpaceCursorStateChange?(false) }
       if item.voiceHoldActive { onVoiceHoldCancel?() }
-      if slots.indices.contains(item.slotIndex), slots[item.slotIndex].spec.kind == .backspace {
+      if item.boundSpec.kind == .backspace {
         onBackspaceUp?()
       }
     }
     tracked.removeAll()
     voiceHoldTouchID = nil
     cursorTouchID = nil
+    alternatesTouchID = nil
     calloutView.isHidden = true
     alternatesView.isHidden = true
     updateDynamicKeyVisuals()
@@ -581,6 +588,7 @@ final class NativeKeyboardCanvasView: UIView {
     }
 
     CATransaction.commit()
+    syncAccessibilityElements()
   }
 
   // MARK: - Nearest-Key Hit Testing (Sloppy-Typing Forgiveness)
@@ -604,28 +612,45 @@ final class NativeKeyboardCanvasView: UIView {
     return bestIndex
   }
 
-  // MARK: - Multi-Touch Pipeline (Zero-Latency Rollover)
+  // MARK: - Multi-Touch Pipeline (Zero-Latency Ordered Rollover)
+  private func commitEarlierPendingCharacters(before serial: UInt64) {
+    let candidates = tracked.values
+      .filter { !$0.committed && !$0.alternatesActive && !$0.cursorActive && !$0.voiceHoldActive && $0.downSerial < serial }
+      .sorted { $0.downSerial < $1.downSerial }
+    for earlier in candidates {
+      guard case .character = earlier.boundSpec.kind else { continue }
+      earlier.committed = true
+      earlier.holdTimer?.invalidate()
+      earlier.holdTimer = nil
+      commitSpec(earlier.boundSpec)
+    }
+  }
+
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    for touch in touches {
+    // Do not accept new canvas typing touches while a voice hold owns the canvas.
+    guard voiceHoldTouchID == nil else { return }
+    let ordered = touches.sorted { $0.timestamp < $1.timestamp }
+    for touch in ordered {
+      guard voiceHoldTouchID == nil else { break }
       let point = touch.location(in: self)
       guard let index = slotIndex(at: point) else { continue }
       let slot = slots[index]
       if slot.spec.kind == .primary && !primaryEnabled { continue }
 
-      // True two-thumb rollover: commit any earlier pending character touch immediately!
-      if case .character = slot.spec.kind {
-        for (_, earlier) in tracked where !earlier.committed && !earlier.alternatesActive && !earlier.cursorActive && !earlier.voiceHoldActive {
-          if slots.indices.contains(earlier.slotIndex), case .character = slots[earlier.slotIndex].spec.kind {
-            commitSlot(earlier.slotIndex)
-            earlier.committed = true
-            earlier.holdTimer?.invalidate()
-            earlier.holdTimer = nil
-          }
-        }
+      touchSerial &+= 1
+      let serial = touchSerial
+      let id = ObjectIdentifier(touch)
+
+      // Ordered two-thumb rollover: commit earlier pending characters in
+      // touch-down order before any subsequent text, space, page, or action key.
+      switch slot.spec.kind {
+      case .character, .space, .page, .languageToggle, .primary:
+        commitEarlierPendingCharacters(before: serial)
+      case .shift, .backspace, .mic:
+        break
       }
 
-      let id = ObjectIdentifier(touch)
-      let state = TrackedTouch(slotIndex: index, origin: point)
+      let state = TrackedTouch(slotIndex: index, spec: slot.spec, downSerial: serial, origin: point)
       tracked[id] = state
 
       switch slot.spec.kind {
@@ -693,14 +718,13 @@ final class NativeKeyboardCanvasView: UIView {
         continue
       }
 
-      if state.alternatesActive {
+      if state.alternatesActive && alternatesTouchID == id {
         let altIndex = alternatesView.select(at: alternatesView.convert(point, from: self))
         state.selectedAlternateIndex = altIndex
         continue
       }
 
-      guard slots.indices.contains(state.slotIndex) else { continue }
-      let currentKind = slots[state.slotIndex].spec.kind
+      let currentKind = state.boundSpec.kind
 
       // Quick upward slide from mic immediately activates voice hold without waiting!
       if currentKind == .mic && micState == .idle && (state.origin.y - point.y) > 18 {
@@ -725,6 +749,7 @@ final class NativeKeyboardCanvasView: UIView {
         state.holdTimer?.invalidate()
         state.holdTimer = nil
         state.slotIndex = nextIndex
+        state.boundSpec = slots[nextIndex].spec
         showCalloutIfEligible(for: slots[nextIndex])
         if !slots[nextIndex].spec.alternates.isEmpty {
           state.holdTimer = Timer.scheduledTimer(withTimeInterval: 0.36, repeats: false) { [weak self] _ in
@@ -738,7 +763,13 @@ final class NativeKeyboardCanvasView: UIView {
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-    for touch in touches {
+    // Process ended touches in touch-down serial order so simultaneous lifts preserve typing order.
+    let ordered = touches.sorted { lhs, rhs in
+      let lSerial = tracked[ObjectIdentifier(lhs)]?.downSerial ?? .max
+      let rSerial = tracked[ObjectIdentifier(rhs)]?.downSerial ?? .max
+      return lSerial < rSerial
+    }
+    for touch in ordered {
       let id = ObjectIdentifier(touch)
       guard let state = tracked.removeValue(forKey: id) else { continue }
       state.holdTimer?.invalidate()
@@ -758,24 +789,32 @@ final class NativeKeyboardCanvasView: UIView {
       }
 
       if state.alternatesActive {
-        let chosen = alternatesView.chosenCharacter(at: alternatesView.convert(point, from: self))
-        alternatesView.isHidden = true
-        if let chosen { onCharacter?(chosen) }
+        if alternatesTouchID == id {
+          let chosen = alternatesView.chosenCharacter(at: alternatesView.convert(point, from: self))
+          alternatesView.isHidden = true
+          alternatesTouchID = nil
+          if let chosen { onCharacter?(chosen) }
+        }
         continue
       }
 
       calloutView.isHidden = true
-      guard !state.committed, slots.indices.contains(state.slotIndex) else { continue }
-      let slot = slots[state.slotIndex]
+      guard !state.committed else { continue }
 
-      if slot.spec.kind == .backspace {
+      if state.boundSpec.kind == .backspace {
         onBackspaceUp?()
         continue
       }
 
-      // Forgiving release bounds (up to 16pt drift for letters)
-      let inside = slot.frame.insetBy(dx: -16, dy: -16).contains(point)
-      if inside { commitSlot(state.slotIndex) }
+      // Forgiving release bounds (up to 16pt drift for letters); fall back to boundSpec if layout changed.
+      let releaseFrame = slots.indices.contains(state.slotIndex) ? slots[state.slotIndex].frame : CGRect(origin: state.origin, size: CGSize(width: 44, height: 44)).insetBy(dx: -22, dy: -22)
+      let inside = releaseFrame.insetBy(dx: -16, dy: -16).contains(point)
+      if inside {
+        if case .page = state.boundSpec.kind {
+          commitEarlierPendingCharacters(before: state.downSerial)
+        }
+        commitSpec(state.boundSpec)
+      }
     }
     if tracked.isEmpty { calloutView.isHidden = true }
     updateDynamicKeyVisuals()
@@ -795,8 +834,11 @@ final class NativeKeyboardCanvasView: UIView {
         cursorTouchID = nil
         onSpaceCursorStateChange?(false)
       }
-      if state.alternatesActive { alternatesView.isHidden = true }
-      if slots.indices.contains(state.slotIndex), slots[state.slotIndex].spec.kind == .backspace {
+      if state.alternatesActive && alternatesTouchID == id {
+        alternatesView.isHidden = true
+        alternatesTouchID = nil
+      }
+      if state.boundSpec.kind == .backspace {
         onBackspaceUp?()
       }
     }
@@ -825,6 +867,19 @@ final class NativeKeyboardCanvasView: UIView {
 
   private func activateVoiceHold(for id: ObjectIdentifier) {
     guard voiceHoldTouchID == nil, cursorTouchID == nil, let state = tracked[id] else { return }
+    // Discard all non-owner tracked touches so a second resting finger cannot
+    // type through the overlay and cancel the newly started voice session.
+    for otherID in Array(tracked.keys) where otherID != id {
+      if let other = tracked.removeValue(forKey: otherID) {
+        other.holdTimer?.invalidate()
+        other.holdTimer = nil
+        if other.boundSpec.kind == .backspace { onBackspaceUp?() }
+      }
+    }
+    if alternatesTouchID != nil {
+      alternatesView.isHidden = true
+      alternatesTouchID = nil
+    }
     state.voiceHoldActive = true
     voiceHoldTouchID = id
     calloutView.isHidden = true
@@ -833,9 +888,15 @@ final class NativeKeyboardCanvasView: UIView {
   }
 
   private func activateAlternates(for id: ObjectIdentifier) {
-    guard let state = tracked[id], !state.committed, slots.indices.contains(state.slotIndex) else { return }
+    guard voiceHoldTouchID == nil, let state = tracked[id], !state.committed, slots.indices.contains(state.slotIndex) else { return }
     let slot = slots[state.slotIndex]
     guard !slot.spec.alternates.isEmpty else { return }
+    // Enforce single owner for the shared alternates popup.
+    if let previousID = alternatesTouchID, previousID != id, let previous = tracked[previousID] {
+      previous.alternatesActive = false
+      previous.committed = true
+    }
+    alternatesTouchID = id
     state.alternatesActive = true
     calloutView.isHidden = true
     alternatesView.configure(characters: slot.spec.alternates, anchor: slot.frame, in: bounds)
@@ -856,7 +917,10 @@ final class NativeKeyboardCanvasView: UIView {
 
   private func commitSlot(_ index: Int) {
     guard slots.indices.contains(index) else { return }
-    let spec = slots[index].spec
+    commitSpec(slots[index].spec)
+  }
+
+  private func commitSpec(_ spec: KeySpec) {
     switch spec.kind {
     case .character(let raw):
       let text: String
@@ -903,12 +967,33 @@ final class NativeKeyboardCanvasView: UIView {
       element.accessibilityTraits = [.keyboardKey, .button]
       return element
     }
+    syncAccessibilityElements()
     accessibilityElements = a11yElements
+  }
+
+  private func syncAccessibilityElements() {
+    guard a11yElements.count == slots.count else { return }
+    for (index, slot) in slots.enumerated() {
+      let element = a11yElements[index]
+      switch slot.spec.kind {
+      case .space:
+        element.accessibilityLabel = uiText.text(spaceHoldRecording ? "空格，按住说话" : "空格")
+        element.accessibilityTraits = [.keyboardKey, .button]
+      case .primary:
+        element.accessibilityLabel = uiText.text(primaryTitle.isEmpty ? "换行" : primaryTitle)
+        element.accessibilityTraits = primaryEnabled ? [.keyboardKey, .button] : [.keyboardKey, .button, .notEnabled]
+      default:
+        element.accessibilityLabel = slot.spec.accessibilityLabel
+        element.accessibilityTraits = [.keyboardKey, .button]
+      }
+    }
   }
 
   private func activateAccessibleSlot(_ index: Int) -> Bool {
     guard slots.indices.contains(index) else { return false }
-    if slots[index].spec.kind == .backspace {
+    let kind = slots[index].spec.kind
+    if kind == .primary && !primaryEnabled { return false }
+    if kind == .backspace {
       onBackspaceDown?()
       onBackspaceUp?()
       return true

@@ -27,20 +27,16 @@ final class UIAuditTests: XCTestCase {
     app.swipeUp(); shot("home-scrolled")
     app.swipeUp(); shot("home-bottom")
     app.swipeDown(); app.swipeDown()
-    if app.buttons["keyboardSetup"].exists { app.buttons["keyboardSetup"].tap(); shot("keyboard-install"); app.navigationBars.buttons.firstMatch.tap() }
-    if app.buttons["openKeyboardTrial"].exists || { app.swipeUp(); return app.buttons["openKeyboardTrial"].exists }() {
-      app.buttons["openKeyboardTrial"].tap(); shot("keyboard-trial")
-      app.navigationBars.buttons.firstMatch.tap()
-    }
+    if app.buttons["keyboardSetup"].exists { app.buttons["keyboardSetup"].tap(); shot("keyboard-install"); app.buttons["navBackButton"].tap() }
     dockTab(app, "历史"); shot("history")
     dockTab(app, "词典"); shot("dictionary")
     dockTab(app, "设置"); shot("settings")
     app.swipeUp(); shot("settings-scrolled")
     app.swipeDown()
-    if app.buttons["openAccountSettings"].exists { app.buttons["openAccountSettings"].tap(); shot("settings-account"); app.navigationBars.buttons.firstMatch.tap() }
-    if app.buttons["openInterfacePreferences"].exists { app.buttons["openInterfacePreferences"].tap(); shot("settings-interface"); app.navigationBars.buttons.firstMatch.tap() }
+    if app.buttons["openAccountSettings"].exists { app.buttons["openAccountSettings"].tap(); shot("settings-account"); app.buttons["navBackButton"].tap() }
+    if app.buttons["openInterfacePreferences"].exists { app.buttons["openInterfacePreferences"].tap(); shot("settings-interface"); app.buttons["navBackButton"].tap() }
     if app.buttons["openHelp"].exists || { app.swipeUp(); return app.buttons["openHelp"].exists }() {
-      app.buttons["openHelp"].tap(); shot("settings-help"); app.navigationBars.buttons.firstMatch.tap()
+      app.buttons["openHelp"].tap(); shot("settings-help"); app.buttons["navBackButton"].tap()
     }
     app.tabBars["styleDock"].buttons["dockStyles"].tap()
     shot("styles-library", wait: 1.5)
@@ -81,17 +77,17 @@ final class UIAuditTests: XCTestCase {
     XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 3), .completed, element.debugDescription)
   }
   private func openEditor(_ app: XCUIApplication) -> XCUIElement {
-    let link = app.buttons["openKeyboardTrial"]
-    show(link, in: app)
-    link.tap()
-    XCTAssertTrue(app.navigationBars["试用键盘"].waitForExistence(timeout: 5))
-    let editor = app.textViews["keyboardTestEditor"]
-    XCTAssertTrue(editor.waitForExistence(timeout: 5))
-    editor.tap()
-    return editor
+    let searchToggle = app.buttons["historySearchToggle"]
+    dockTab(app, "历史")
+    XCTAssertTrue(searchToggle.waitForExistence(timeout: 5))
+    searchToggle.tap()
+    let field = app.searchFields["historySearchField"].firstMatch
+    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    field.tap()
+    return field
   }
   private func selectOpenLess(_ app: XCUIApplication) {
-    if app.buttons["keyboardModePinyin"].waitForExistence(timeout: 3) { return }
+    if app.buttons["keyboardMic"].waitForExistence(timeout: 3) { return }
     for attempt in 0..<4 {
       let cont = app.buttons.matching(NSPredicate(format: "label IN %@", ["继续", "Continue"])).firstMatch
       if cont.exists { cont.tap(); Thread.sleep(forTimeInterval: 0.6) }
@@ -100,7 +96,7 @@ final class UIAuditTests: XCTestCase {
       shot("kb-globe-menu-\(attempt)", wait: 0.5)
       let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "OpenLess", "OpenLess")).firstMatch
       if item.waitForExistence(timeout: 2) { item.tap() }
-      if app.buttons["keyboardModePinyin"].waitForExistence(timeout: 4) { return }
+      if app.buttons["keyboardMic"].waitForExistence(timeout: 4) { return }
     }
     XCTFail("OpenLess keyboard not reachable")
   }
@@ -171,15 +167,13 @@ final class UIAuditTests: XCTestCase {
     _ = openEditor(app)
     shot("kb-editor-focused", wait: 2)
     selectOpenLess(app)
-    app.buttons["keyboardModeVoice"].tap(); shot("kb-voice", wait: 1.2)
-    app.buttons["keyboardModePinyin"].tap(); shot("kb-pinyin", wait: 1.0)
-    for letter in ["n", "i", "h", "a", "o"] { app.buttons[letter].firstMatch.tap() }
+    shot("kb-pinyin", wait: 1.0)
+    for letter in ["n", "i", "h", "a", "o"] { app.buttons["keyboardKey-\(letter)"].firstMatch.tap() }
     shot("kb-pinyin-candidates", wait: 1.0)
-    app.buttons["你好"].tap()
-    app.buttons["keyboardModeEnglish"].tap(); shot("kb-english", wait: 1.0)
-    app.buttons["keyboardModeVoice"].tap()
-    let speak = app.buttons["speakButton"].firstMatch
-    if speak.exists { speak.tap(); shot("kb-voice-tapped", wait: 1.5) }
+    if app.buttons["你好"].exists { app.buttons["你好"].tap() }
+    if app.buttons["keyboardLanguageToggle"].exists { app.buttons["keyboardLanguageToggle"].tap(); shot("kb-english", wait: 1.0) }
+    let mic = app.buttons["keyboardMic"].firstMatch
+    if mic.exists { mic.tap(); shot("kb-voice-tapped", wait: 1.5) }
   }
 
   func testProbeKeyboardSettings() {

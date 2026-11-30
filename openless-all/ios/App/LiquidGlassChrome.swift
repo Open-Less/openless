@@ -427,14 +427,19 @@ struct FloatingBottomSearchBar: View {
 
 struct CornerOriginMenuOverlay: View {
   let menu: DialogAPI.MenuState
-  let onDismiss: () -> Void
+  let onDismiss: (UUID) -> Void
   @State private var appeared = false
+  @State private var dismissed = false
   @State private var highlightedIndex: Int?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     GeometryReader { screen in
-      let position = menuPosition(in: screen.size)
+      let globalOrigin = screen.frame(in: .global).origin
+      let localAnchor = menu.anchor.offsetBy(dx: -globalOrigin.x, dy: -globalOrigin.y)
+      let maxMenuHeight = max(140, screen.size.height - 168)
+      let estimatedHeight = min(maxMenuHeight, CGFloat(menu.items.count) * 46 + 16)
+      let position = menuPosition(anchor: localAnchor, estimatedHeight: estimatedHeight, in: screen.size)
       let anchorPoint = unitPoint(for: menu.origin)
 
       ZStack(alignment: .topLeading) {
@@ -443,60 +448,69 @@ struct CornerOriginMenuOverlay: View {
           .ignoresSafeArea()
           .onTapGesture { dismissAnimated() }
 
-        VStack(spacing: 2) {
-          ForEach(Array(menu.items.enumerated()), id: \.element.id) { index, item in
-            if item.dividerBefore {
-              Rectangle()
-                .fill(AppDesign.separator.opacity(0.5))
-                .frame(height: 0.5)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 8)
-            }
-            Button {
-              guard !item.disabled else { return }
-              InterfaceFeedback.selectionChanged(enabled: true)
-              dismissAnimated()
-              DispatchQueue.main.async { item.action() }
-            } label: {
-              HStack(spacing: 10) {
-                Text(LocalizedStringKey(item.title))
-                  .font(.system(size: 15, weight: item.selected ? .semibold : .regular))
-                  .foregroundStyle(item.destructive ? AppDesign.danger : (item.selected ? AppDesign.accent : Color.primary))
-                  .lineLimit(1)
-                Spacer(minLength: 8)
-                if item.selected {
-                  KubaiIconView(.check, size: 14, strokeWidth: 2.4, color: AppDesign.accent)
-                } else if let icon = item.icon {
-                  KubaiIconView(icon, size: 15, strokeWidth: 1.85, color: item.destructive ? AppDesign.danger : AppDesign.ink2)
-                }
+        ScrollView(.vertical, showsIndicators: false) {
+          VStack(spacing: 2) {
+            ForEach(Array(menu.items.enumerated()), id: \.element.id) { index, item in
+              if item.dividerBefore {
+                Rectangle()
+                  .fill(AppDesign.separator.opacity(0.5))
+                  .frame(height: 0.5)
+                  .padding(.vertical, 4)
+                  .padding(.horizontal, 8)
               }
-              .padding(.horizontal, 14)
-              .frame(minHeight: 42)
-              .background(
-                RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous)
-                  .fill(item.selected || highlightedIndex == index ? AppDesign.surface2.opacity(0.55) : Color.clear)
+              Button {
+                guard !item.disabled, !dismissed else { return }
+                InterfaceFeedback.selectionChanged(enabled: true)
+                dismissAnimated()
+                DispatchQueue.main.async { item.action() }
+              } label: {
+                HStack(spacing: 10) {
+                  Text(LocalizedStringKey(item.title))
+                    .font(.subheadline.weight(item.selected ? .semibold : .regular))
+                    .foregroundStyle(item.destructive ? AppDesign.danger : (item.selected ? AppDesign.accent : Color.primary))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                  Spacer(minLength: 8)
+                  if item.selected {
+                    KubaiIconView(.check, size: 14, strokeWidth: 2.4, color: AppDesign.accent)
+                  } else if let icon = item.icon {
+                    KubaiIconView(icon, size: 15, strokeWidth: 1.85, color: item.destructive ? AppDesign.danger : AppDesign.ink2)
+                  }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(minHeight: 42)
+                .background(
+                  RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous)
+                    .fill(item.selected || highlightedIndex == index ? AppDesign.surface2.opacity(0.55) : Color.clear)
+                )
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .disabled(item.disabled || dismissed)
+              .opacity(item.disabled ? 0.42 : (appeared ? 1 : 0))
+              .offset(y: appeared || reduceMotion ? 0 : -4)
+              .animation(
+                reduceMotion
+                  ? ProductMotion.reduced
+                  : ProductMotion.enter.delay(Double(index) * 0.024),
+                value: appeared
               )
-              .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(item.disabled)
-            .opacity(item.disabled ? 0.42 : (appeared ? 1 : 0))
-            .offset(y: appeared || reduceMotion ? 0 : -4)
-            .animation(
-              reduceMotion
-                ? ProductMotion.reduced
-                : ProductMotion.enter.delay(Double(index) * 0.024),
-              value: appeared
-            )
           }
+          .padding(6)
         }
-        .padding(6)
-        .frame(width: menu.width)
+        .frame(width: min(menu.width, max(180, screen.size.width - 32)))
+        .frame(maxHeight: maxMenuHeight)
+        .fixedSize(horizontal: false, vertical: true)
         .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel + 4, style: .continuous))
         .scaleEffect(appeared || reduceMotion ? 1.0 : 0.72, anchor: anchorPoint)
         .opacity(appeared ? 1 : 0)
         .position(position)
       }
+      .allowsHitTesting(!dismissed)
+      .accessibilityHidden(dismissed)
     }
     .onAppear {
       withAnimation(ProductMotion.resolve(ProductMotion.cornerMorph, reduce: reduceMotion)) {
@@ -506,11 +520,14 @@ struct CornerOriginMenuOverlay: View {
   }
 
   private func dismissAnimated() {
+    guard !dismissed else { return }
+    dismissed = true
+    let id = menu.id
     withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
       appeared = false
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.12 : 0.18)) {
-      onDismiss()
+      onDismiss(id)
     }
   }
 
@@ -524,30 +541,30 @@ struct CornerOriginMenuOverlay: View {
     }
   }
 
-  private func menuPosition(in size: CGSize) -> CGPoint {
-    let estimatedHeight = CGFloat(menu.items.count) * 44 + 16
+  private func menuPosition(anchor: CGRect, estimatedHeight: CGFloat, in size: CGSize) -> CGPoint {
+    let clampedWidth = min(menu.width, max(180, size.width - 32))
     let margin: CGFloat = 16
-    let halfW = menu.width / 2
+    let halfW = clampedWidth / 2
     let halfH = estimatedHeight / 2
 
     let rawX: CGFloat
     switch menu.origin {
     case .topTrailing, .bottomTrailing:
-      rawX = menu.anchor.maxX - halfW
+      rawX = anchor.maxX - halfW
     case .topLeading, .bottomLeading:
-      rawX = menu.anchor.minX + halfW
+      rawX = anchor.minX + halfW
     case .center:
-      rawX = menu.anchor.midX
+      rawX = anchor.midX
     }
 
     let rawY: CGFloat
     switch menu.origin {
     case .topTrailing, .topLeading:
-      rawY = menu.anchor.maxY + 8 + halfH
+      rawY = anchor.maxY + 8 + halfH
     case .bottomTrailing, .bottomLeading:
-      rawY = menu.anchor.minY - 8 - halfH
+      rawY = anchor.minY - 8 - halfH
     case .center:
-      rawY = menu.anchor.midY
+      rawY = anchor.midY
     }
 
     let clampedX = min(max(rawX, margin + halfW), size.width - margin - halfW)
@@ -561,10 +578,12 @@ struct CornerOriginMenuOverlay: View {
 struct MidLayerLiftedCardOverlay: View {
   let state: DialogAPI.LiftedContextState
   let dismissing: Bool
-  let onDismiss: () -> Void
+  let onDismiss: (UUID) -> Void
   @State private var lifted = false
   @State private var allowBackdropTap = false
+  @State private var actionTriggered = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   var body: some View {
     GeometryReader { geo in
@@ -574,7 +593,8 @@ struct MidLayerLiftedCardOverlay: View {
         width: state.sourceRect.width,
         height: state.sourceRect.height
       )
-      let menuHeight = CGFloat(state.items.count) * 44 + 20
+      let maxMenuHeight = max(140, geo.size.height - AppDesign.dockClearance - 120)
+      let menuHeight = min(maxMenuHeight, CGFloat(state.items.count) * 46 + 20)
       let showAbove = localFrame.maxY + 12 + menuHeight > geo.size.height - AppDesign.dockClearance - 24
       let cardTargetY = showAbove
         ? max(80 + localFrame.height / 2, localFrame.midY - 24)
@@ -582,19 +602,24 @@ struct MidLayerLiftedCardOverlay: View {
       let menuY = showAbove
         ? max(80 + menuHeight / 2, cardTargetY - localFrame.height / 2 - 12 - menuHeight / 2)
         : min(geo.size.height - AppDesign.dockClearance - 24 - menuHeight / 2, cardTargetY + localFrame.height / 2 + 12 + menuHeight / 2)
-      let menuWidth: CGFloat = 228
+      let menuWidth: CGFloat = min(244, max(196, geo.size.width - 32))
       let menuX = min(max(localFrame.maxX - menuWidth / 2, 16 + menuWidth / 2), geo.size.width - 16 - menuWidth / 2)
 
       ZStack(alignment: .topLeading) {
-        // Mid-layer translucent blur scrim (dock sits above this overlay in RootView)
-        Rectangle()
-          .fill(.ultraThinMaterial)
-          .opacity(lifted && !dismissing ? 0.92 : 0)
-          .ignoresSafeArea()
-          .onTapGesture {
-            guard allowBackdropTap else { return }
-            onDismiss()
+        // Mid-layer scrim (dock sits above this overlay in RootView)
+        Group {
+          if reduceTransparency {
+            Rectangle().fill(AppDesign.canvas.opacity(0.92))
+          } else {
+            Rectangle().fill(.ultraThinMaterial)
           }
+        }
+        .opacity(lifted && !dismissing ? 0.92 : 0)
+        .ignoresSafeArea()
+        .onTapGesture {
+          guard allowBackdropTap, !dismissing, !actionTriggered else { return }
+          onDismiss(state.id)
+        }
 
         // Lifted opaque card — stays opacity 1 on settle back to prevent ghost flash
         state.cardView
@@ -610,57 +635,68 @@ struct MidLayerLiftedCardOverlay: View {
           .allowsHitTesting(false)
 
         // Floating Liquid Glass action menu
-        VStack(spacing: 2) {
-          ForEach(Array(state.items.enumerated()), id: \.element.id) { index, item in
-            if item.dividerBefore {
-              Rectangle()
-                .fill(AppDesign.separator.opacity(0.5))
-                .frame(height: 0.5)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 8)
-            }
-            Button {
-              guard !item.disabled else { return }
-              InterfaceFeedback.selectionChanged(enabled: true)
-              onDismiss()
-              DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                item.action()
+        ScrollView(.vertical, showsIndicators: false) {
+          VStack(spacing: 2) {
+            ForEach(Array(state.items.enumerated()), id: \.element.id) { _, item in
+              if item.dividerBefore {
+                Rectangle()
+                  .fill(AppDesign.separator.opacity(0.5))
+                  .frame(height: 0.5)
+                  .padding(.vertical, 4)
+                  .padding(.horizontal, 8)
               }
-            } label: {
-              HStack(spacing: 10) {
-                Text(LocalizedStringKey(item.title))
-                  .font(.system(size: 15, weight: .regular))
-                  .foregroundStyle(item.destructive ? AppDesign.danger : Color.primary)
-                  .lineLimit(1)
-                Spacer(minLength: 8)
-                if let icon = item.icon {
-                  KubaiIconView(icon, size: 15, strokeWidth: 1.85, color: item.destructive ? AppDesign.danger : AppDesign.ink2)
+              Button {
+                guard !item.disabled, !dismissing, !actionTriggered else { return }
+                actionTriggered = true
+                InterfaceFeedback.selectionChanged(enabled: true)
+                onDismiss(state.id)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                  item.action()
                 }
+              } label: {
+                HStack(spacing: 10) {
+                  Text(LocalizedStringKey(item.title))
+                    .font(.subheadline)
+                    .foregroundStyle(item.destructive ? AppDesign.danger : Color.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                  Spacer(minLength: 8)
+                  if let icon = item.icon {
+                    KubaiIconView(icon, size: 15, strokeWidth: 1.85, color: item.destructive ? AppDesign.danger : AppDesign.ink2)
+                  }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(minHeight: 42)
+                .contentShape(Rectangle())
               }
-              .padding(.horizontal, 14)
-              .frame(minHeight: 42)
-              .contentShape(Rectangle())
+              .buttonStyle(.plain)
+              .disabled(item.disabled || dismissing || actionTriggered)
+              .opacity(item.disabled ? 0.42 : 1)
             }
-            .buttonStyle(.plain)
-            .disabled(item.disabled)
-            .opacity(item.disabled ? 0.42 : 1)
           }
+          .padding(6)
         }
-        .padding(6)
         .frame(width: menuWidth)
+        .frame(maxHeight: maxMenuHeight)
+        .fixedSize(horizontal: false, vertical: true)
         .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel + 4, style: .continuous))
         .scaleEffect(lifted && !dismissing ? 1.0 : 0.84, anchor: showAbove ? .bottomTrailing : .topTrailing)
         .opacity(lifted && !dismissing ? 1 : 0)
         .position(x: menuX, y: menuY)
       }
+      .allowsHitTesting(!dismissing && !actionTriggered)
+      .accessibilityHidden(dismissing)
       .animation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion), value: lifted)
       .animation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion), value: dismissing)
     }
     .onAppear {
       lifted = true
+      let id = state.id
       // Prevent finger-up synthetic tap right after long press from immediately closing the menu.
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-        allowBackdropTap = true
+        if state.id == id { allowBackdropTap = true }
       }
     }
   }
@@ -711,7 +747,7 @@ struct LiquidGlassUndoBar: View {
 
 struct DialogPromptOverlay: View {
   let prompt: DialogAPI.PromptState
-  let onDismiss: () -> Void
+  let onDismiss: (UUID) -> Void
 
   @State private var text = ""
   @State private var saving = false
@@ -726,7 +762,7 @@ struct DialogPromptOverlay: View {
       Color.black.opacity(0.30)
         .ignoresSafeArea()
         .onTapGesture {
-          if !saving { onDismiss() }
+          if !saving { onDismiss(prompt.id) }
         }
 
       VStack(alignment: .leading, spacing: 18) {
@@ -767,7 +803,7 @@ struct DialogPromptOverlay: View {
         HStack(spacing: 10) {
           Spacer(minLength: 0)
           Button {
-            onDismiss()
+            onDismiss(prompt.id)
           } label: {
             Text(LocalizedStringKey(prompt.cancelTitle))
               .font(.subheadline.weight(.medium))
@@ -822,13 +858,17 @@ struct DialogPromptOverlay: View {
     guard !saving, validationError == nil else { return }
     saving = true
     errorMessage = nil
+    let submittedPromptID = prompt.id
+    let currentText = text
     Task { @MainActor in
-      if let failure = await prompt.onSubmit(text) {
+      let failure = await prompt.onSubmit(currentText)
+      guard prompt.id == submittedPromptID else { return }
+      if let failure {
         errorMessage = failure
         saving = false
       } else {
         saving = false
-        onDismiss()
+        onDismiss(submittedPromptID)
       }
     }
   }

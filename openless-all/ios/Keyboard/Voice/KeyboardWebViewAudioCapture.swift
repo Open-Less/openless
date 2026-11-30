@@ -163,6 +163,10 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
         onReady?()
         guard self.session == session else { return }
       }
+      if !stopping {
+        // Post-first-frame stall watchdog: fail boundedly if WebKit stops delivering audio.
+        setDeadline(seconds: 4.0, kind: .aborted)
+      }
       elapsedMs += UInt64(pcm.count * 1_000 / 32_000)
       onAudioChunk?(pcm, Float(rms), elapsedMs)
     case "error":
@@ -193,8 +197,8 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
   private static let captureHTML = #"""
   <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
   <script>
-    let session, stream, context, source, node, silent, workletURL;
-    let stopped = false, chunk = new Int16Array(1600), count = 0, squares = 0;
+    let session, stream, context, source, node, silent, workletURL, flushResolver;
+    let stopped = false, stopping = false, chunk = new Int16Array(1600), count = 0, squares = 0;
     let sum = 0, weight = 0;
     const post = (type, data = {}) => window.webkit.messageHandlers.openlessAudio.postMessage({type, id: session, ...data});
     function flush() {
@@ -231,12 +235,26 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
       context?.close().catch(() => {});
       if (workletURL) URL.revokeObjectURL(workletURL);
     }
-    window.__olStopCapture = () => {
+    function finalizeStop() {
       if (stopped) return;
       stopped = true;
       releaseResources();
       flush();
       post('stopped');
+    }
+    window.__olStopCapture = () => {
+      if (stopped || stopping) return;
+      stopping = true;
+      stream?.getTracks().forEach(track => track.stop());
+      if (node?.port) {
+        let done = false;
+        const finish = () => { if (!done) { done = true; flushResolver = null; finalizeStop(); } };
+        flushResolver = finish;
+        setTimeout(finish, 120);
+        try { node.port.postMessage('flush'); } catch { finish(); }
+      } else {
+        finalizeStop();
+      }
     };
     window.__olStartCapture = id => {
       session = id;
@@ -246,7 +264,7 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
           stream = await navigator.mediaDevices.getUserMedia({audio: {
             echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1
           }});
-          if (stopped) { stream.getTracks().forEach(track => track.stop()); return; }
+          if (stopped || stopping) { stream.getTracks().forEach(track => track.stop()); return; }
           const Context = window.AudioContext || window.webkitAudioContext;
           if (!Context) throw new DOMException('AudioContext unavailable', 'NotSupportedError');
           try { context = new Context({sampleRate: 16000}); }
@@ -256,13 +274,26 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
           if (context.audioWorklet) {
             try {
               const processor = `class OpenLessPCM extends AudioWorkletProcessor {
-                constructor() { super(); this.batch = new Float32Array(1024); this.count = 0; }
+                constructor() {
+                  super();
+                  this.batch = new Float32Array(1024);
+                  this.count = 0;
+                  this.port.onmessage = event => {
+                    if (event.data === 'flush') {
+                      if (this.count > 0) {
+                        this.port.postMessage(this.batch.slice(0, this.count));
+                        this.count = 0;
+                      }
+                      this.port.postMessage({flushed: true});
+                    }
+                  };
+                }
                 process(inputs) {
                   if (!inputs[0]?.[0]) return true;
                   for (const value of inputs[0][0]) {
                     this.batch[this.count++] = value;
                     if (this.count === this.batch.length) {
-                      this.port.postMessage(this.batch);
+                      this.port.postMessage(this.batch.slice());
                       this.count = 0;
                     }
                   }
@@ -271,21 +302,28 @@ final class KeyboardWebViewAudioCapture: NSObject, WKNavigationDelegate, WKUIDel
               }; registerProcessor('openless-pcm', OpenLessPCM);`;
               workletURL = URL.createObjectURL(new Blob([processor], {type: 'text/javascript'}));
               await context.audioWorklet.addModule(workletURL);
-              if (stopped) return;
+              if (stopped || stopping) { finalizeStop(); return; }
               node = new AudioWorkletNode(context, 'openless-pcm');
-              node.port.onmessage = event => { if (!stopped) consume(event.data, rate); };
-            } catch { if (stopped) return; }
+              node.port.onmessage = event => {
+                if (stopped) return;
+                if (event.data && event.data.flushed) {
+                  if (flushResolver) flushResolver();
+                  return;
+                }
+                consume(event.data, rate);
+              };
+            } catch { if (stopped || stopping) { finalizeStop(); return; } }
           }
           if (!node) {
             node = context.createScriptProcessor(1024, 1, 1);
-            node.onaudioprocess = event => { if (!stopped) consume(event.inputBuffer.getChannelData(0), rate); };
+            node.onaudioprocess = event => { if (!stopped && !stopping) consume(event.inputBuffer.getChannelData(0), rate); };
           }
           silent = context.createGain();
           silent.gain.value = 0;
           source.connect(node); node.connect(silent); silent.connect(context.destination);
           await context.resume();
         } catch (error) {
-          if (!stopped) { releaseResources(); post('error', {name: error.name, message: error.message}); }
+          if (!stopped && !stopping) { releaseResources(); post('error', {name: error.name, message: error.message}); }
         }
       })();
     };

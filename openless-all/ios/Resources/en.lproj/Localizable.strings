@@ -1236,3 +1236,5 @@
 "正常" = "Healthy";
 "采集通道偏好" = "Capture route preference";
 "重置熔断状态" = "Reset circuit breaker";
+"请轻点麦克风以连接 OpenLess" = "Tap the mic button to connect OpenLess";
+"输入位置已变化，结果保留在主应用供复制。" = "Input location changed. The result remains in OpenLess to copy.";

@@ -6833,6 +6833,15 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "请轻点麦克风以连接 OpenLess": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:1645",
+        "Keyboard/KeyboardViewController.swift:1865",
+        "Keyboard/KeyboardViewController.swift:1975",
+        "Keyboard/KeyboardViewController.swift:2338"
+      ],
+      "translationSource": "Native iOS review-fix localization"
+    },
     "请输入单词。": {
       "callsites": [
         "App/VocabularyModels.swift:57"
@@ -7030,6 +7039,13 @@
         "App/SettingsView.swift:223"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "输入位置已变化，结果保留在主应用供复制。": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:2763",
+        "Keyboard/KeyboardViewController.swift:2772"
+      ],
+      "translationSource": "Native iOS review-fix localization"
     },
     "输入位置已变化，请确认插入当前输入框。\n\n": {
       "callsites": [

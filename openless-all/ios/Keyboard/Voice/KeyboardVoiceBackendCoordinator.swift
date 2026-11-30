@@ -71,10 +71,12 @@ import UIKit
     snapshot: VoiceSnapshot?, hasFullAccess: Bool) -> VoiceCaptureRouteDecision {
     if hasFullAccess { probeLocalSpeech(language: preferences.language) }
     localSpeechReady = availability[preferences.language]?.ready ?? false
+    // A host is relay-ready only when fresh, idle (not busy), and capable of starting.
+    let hostRelayReady = snapshot?.isFresh() == true && snapshot?.canStart == true && snapshot?.phase.isBusy != true
     return VoiceCaptureRouter.decide(.init(preferredRoute: preferences.voiceCaptureRoute,
       osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
       circuitBreaker: circuitBreaker(), intent: intent, localSpeechReady: localSpeechReady,
-      hostLive: snapshot?.isFresh() == true, hostBackgroundReady: snapshot?.backgroundReady == true,
+      hostLive: hostRelayReady, hostBackgroundReady: snapshot?.backgroundReady == true,
       hostInForeground: snapshot?.inForeground == true, hasFullAccess: hasFullAccess))
   }
 

@@ -24,6 +24,8 @@ for name in ["OpenLess", "OpenLessKeyboard"]:
     assert str(target.get("deploymentTarget", global_floor)) == "16.0", f"{name} must retain iOS 16"
     assert str(target.get("settings", {}).get("base", {}).get("IPHONEOS_DEPLOYMENT_TARGET", global_floor)) == "16.0"
 assert "OpenLessRecordingWidget" not in targets, "RecordingWidget has been removed in the no-jump dual-mode architecture"
+assert "KeyboardKit" not in spec.get("packages", {}), "KeyboardKit dependency has been removed"
+assert targets["OpenLessKeyboard"]["settings"]["base"].get("APPLICATION_EXTENSION_API_ONLY") is True, "Keyboard must remain extension-API-only"
 for package in ["OpenLessShared", "LocalSpeech"]:
     assert ".iOS(.v16)" in (root / "Packages" / package / "Package.swift").read_text()
 for path in (root / "App").rglob("*.swift"):
@@ -48,9 +50,10 @@ assert keyboard.get("NSSpeechRecognitionUsageDescription"), "Keyboard extension 
 assert plist("App.entitlements")["com.apple.security.application-groups"] == plist("Keyboard.entitlements")["com.apple.security.application-groups"]
 assert not (root / "RecordingWidget").exists(), "RecordingWidget source directory should be deleted"
 assert json.loads((root / "Resources/KeepAliveCompatibility.json").read_text()) == [], "Do not fabricate device evidence"
-for path in (root / "Keyboard").rglob("*.swift"):
-    text = path.read_text()
-    assert "AVAudioEngine" not in text and "SFSpeechRecognizer" not in text and "URLSession" not in text, f"Forbidden extension API in {path}"
+for source_dir in [root / "Keyboard", root / "PlatformShared"]:
+    for path in source_dir.rglob("*.swift"):
+        text = path.read_text()
+        assert all(item not in text for item in ["AVAudioEngine", "SFSpeechRecognizer", "URLSession", "UIApplication.shared"]), f"Forbidden extension API in {path}"
 canonical = root.parent / "app/src-tauri/icons"
 brand = root / "Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png"
 # The in-product mark must be transparent; SpringBoard uses a separate opaque tile.

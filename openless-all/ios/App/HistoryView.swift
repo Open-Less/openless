@@ -380,7 +380,7 @@ struct HistoryView: View {
           ids: ["hist-\(item.id)"],
           message: "已删除记录"
         ) {
-          _ = await library.mutate(["action": "deleteHistory", "id": item.id])
+          await library.mutate(["action": "deleteHistory", "id": item.id])
         }
       }
     }
@@ -396,13 +396,17 @@ struct HistoryView: View {
         destructive: true
       )
       guard confirmed else { return }
-      let allIDs = library.history.map { "hist-\($0.id)" }
+      // Bind deletion strictly to the snapshot of confirmed entry IDs so any
+      // new recording completed during the undo window survives intact.
+      let targetEntryIDs = library.history.map(\.id)
+      guard !targetEntryIDs.isEmpty else { return }
+      let optimisticIDs = targetEntryIDs.map { "hist-\($0)" }
       withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
         dialogAPI.scheduleUndoableDeletion(
-          ids: allIDs,
+          ids: optimisticIDs,
           message: "已清空历史"
         ) {
-          _ = await library.mutate(["action": "clearLibraryHistory"])
+          await library.deleteHistoryEntries(targetEntryIDs)
         }
       }
     }
@@ -424,6 +428,7 @@ struct HistoryView: View {
           message: "已移除待确认文字"
         ) {
           controller.discardPending(item.id)
+          return true
         }
       }
     }
@@ -436,7 +441,13 @@ private struct HistoryCardContent: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .firstTextBaseline) {
-        Text(item.date?.formatted(date: .abbreviated, time: .shortened) ?? "时间未知")
+        Group {
+          if let date = item.date {
+            Text(verbatim: date.formatted(date: .abbreviated, time: .shortened))
+          } else {
+            Text("时间未知")
+          }
+        }
           .font(.caption)
           .monospacedDigit()
           .foregroundStyle(AppDesign.ink2)
@@ -448,7 +459,13 @@ private struct HistoryCardContent: View {
             .foregroundStyle(AppDesign.ink2)
         }
       }
-      Text(item.displayText.isEmpty ? "暂无文字" : item.displayText)
+      Group {
+        if item.displayText.isEmpty {
+          Text("暂无文字")
+        } else {
+          Text(verbatim: item.displayText)
+        }
+      }
         .font(.body)
         .lineSpacing(4)
         .lineLimit(3)
@@ -629,7 +646,11 @@ struct HistoryDetailView: View {
               Text(LocalizedStringKey(entry.statusTitle))
                 .font(.subheadline.weight(.semibold))
               HStack(spacing: 6) {
-                Text(entry.date?.formatted(date: .abbreviated, time: .shortened) ?? "时间未知")
+                if let date = entry.date {
+                  Text(verbatim: date.formatted(date: .abbreviated, time: .shortened))
+                } else {
+                  Text("时间未知")
+                }
                 if let duration = entry.durationMs {
                   Text("·")
                   Text(HistoryFormatting.duration(duration))
@@ -731,14 +752,32 @@ struct HistoryDetailView: View {
             }
 
             Button(role: .destructive) {
+              player.stop()
               if let onRequestDelete {
-                player.stop()
-                dismiss()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                dialogAPI.dismissSheetAndThen {
                   onRequestDelete()
                 }
               } else {
-                deleteDirectly()
+                let targetSummary = summary
+                let targetLibrary = library
+                dialogAPI.dismissSheetAndThen {
+                  Task { @MainActor in
+                    let confirmed = await DialogAPI.shared.confirm(
+                      "history.delete",
+                      title: "删除这条记录及其录音？",
+                      message: "删除后可在撤销条短暂恢复。",
+                      confirmTitle: "删除",
+                      destructive: true
+                    )
+                    guard confirmed else { return }
+                    DialogAPI.shared.scheduleUndoableDeletion(
+                      ids: ["hist-\(targetSummary.id)"],
+                      message: "已删除记录"
+                    ) {
+                      await targetLibrary.mutate(["action": "deleteHistory", "id": targetSummary.id])
+                    }
+                  }
+                }
               }
             } label: {
               Text("删除记录")
@@ -816,27 +855,6 @@ struct HistoryDetailView: View {
     rewriteTask = Task {
       do { repolished = try await library.repolish(entry.id, style: style.id) }
       catch is CancellationError {} catch { failure = error.localizedDescription }
-    }
-  }
-
-  private func deleteDirectly() {
-    Task { @MainActor in
-      let confirmed = await dialogAPI.confirm(
-        "history.delete",
-        title: "删除这条记录及其录音？",
-        message: "删除后可在撤销条短暂恢复。",
-        confirmTitle: "删除",
-        destructive: true
-      )
-      guard confirmed else { return }
-      player.stop()
-      dismiss()
-      dialogAPI.scheduleUndoableDeletion(
-        ids: ["hist-\(summary.id)"],
-        message: "已删除记录"
-      ) {
-        _ = await library.mutate(["action": "deleteHistory", "id": summary.id])
-      }
     }
   }
 }

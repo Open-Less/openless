@@ -390,6 +390,7 @@ struct StyleLibraryView: View {
           message: "已移除风格"
         ) {
           await library.remove(style)
+          return library.error == nil
         }
       }
     }
@@ -870,6 +871,7 @@ private struct InstalledStyleDetailView: View {
         message: "已移除风格"
       ) {
         await library.remove(style)
+        return library.error == nil
       }
     }
   }

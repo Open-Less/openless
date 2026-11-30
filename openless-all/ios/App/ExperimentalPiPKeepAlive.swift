@@ -138,17 +138,31 @@ struct PiPInlineSource: UIViewRepresentable {
       onChange?()
       return
     }
-    if manually || !inForeground { scheduleStartTimeout() }
+    // Always bound the audio preparation lease from acquisition: tighter 5s
+    // timeout once backgrounded/manual, 12s ceiling while awaiting foreground return.
+    scheduleStartTimeout(seconds: (manually || !inForeground) ? 5 : 12)
     enqueueFrame()
     attemptManualStart()
     onChange?()
   }
 
-  private func scheduleStartTimeout() {
-    guard startTimeout == nil else { return }
+  /// Releases any pending inline PiP audio preparation lease when foreground
+  /// return does not happen (e.g. OLHostApplicationReturn failed/cancelled).
+  func cancelPendingPreparation(reason: String) {
+    guard inlineStartPending && !isActive else { return }
+    lastError = reason
+    needsReestablish = true
+    clearStartup()
+    settleAudio()
+    onChange?()
+  }
+
+  private func scheduleStartTimeout(seconds: Int = 5) {
+    startTimeout?.cancel()
+    startTimeout = nil
     let token = generation
     startTimeout = Task { [weak self] in
-      do { try await Task.sleep(for: .seconds(5)) } catch { return }
+      do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
       guard let self, self.generation == token else { return }
       if self.isActive { self.started() }
       else {
@@ -170,7 +184,7 @@ struct PiPInlineSource: UIViewRepresentable {
       if isActive { scheduleCoexistenceTransition() }
       else if entered && !inlineStartPending { startIfPossible() }
     } else if inlineStartPending && !isActive {
-      scheduleStartTimeout()
+      scheduleStartTimeout(seconds: 5)
     }
     onChange?()
   }
