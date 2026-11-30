@@ -1,8 +1,8 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 200,
+  "total": 202,
   "wired": 108,
-  "missing": 92,
+  "missing": 94,
   "commands": [
     {
       "name": "accept_history_learning",
@@ -381,6 +381,13 @@
         "src/lib/ipc/history.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "delete_history_reference_image",
+      "calledFrom": [
+        "src/lib/ipc/history.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "delete_style_pack",
@@ -892,6 +899,13 @@
         "src/lib/ipc/asr-credentials.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "read_history_reference_image",
+      "calledFrom": [
+        "src/lib/ipc/history.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "read_style_pack_icon",
