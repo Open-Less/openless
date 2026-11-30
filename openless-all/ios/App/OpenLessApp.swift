@@ -18,13 +18,13 @@ struct OpenLessApp: App {
           if controller.restarting {
             ProgressView("正在重载应用…")
               .padding(24)
-              .liquidGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+              .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous))
           }
         }
         .tint(AppDesign.accent)
         .modifier(InterfacePreferenceModifier(preferences: controller.interfacePreferences))
         .overlay(alignment: .topTrailing) {
-          if controller.preferences.backgroundKeepAlive {
+          if controller.preferences.backgroundKeepAlive && controller.keepAlive.shouldMountSource {
             PiPInlineSource(keepAlive: controller.keepAlive)
               .frame(width: 48, height: 27)
               .padding(12)
@@ -55,10 +55,23 @@ struct RootView: View {
   @State private var styleSection = StyleLibrarySection.library
   @State private var keyboardVisible = false
   @State private var searchDockHidden = false
+  @State private var openDetailTabs: Set<Int> = []
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  /// Per-tab detail visibility prevents off-tab callbacks or URL tab switches from showing
+  /// the dock over an open detail or leaving the dock stuck hidden (P1-9).
   private var dockVisible: Bool {
-    !keyboardVisible && !searchDockHidden && !(tab == 0 && !homePath.isEmpty)
+    !keyboardVisible && !searchDockHidden && !openDetailTabs.contains(tab) && !(tab == 0 && !homePath.isEmpty)
+  }
+
+  /// Keeps ScrollView additionalSafeAreaInsets stable during card-expand zoom transitions
+  /// so source card frames never shift by 74pt on close/shrink-back (UI feedback #3).
+  private var stableDockInsetHeight: CGFloat {
+    (!keyboardVisible && !searchDockHidden && !(tab == 0 && !homePath.isEmpty)) ? AppDesign.dockClearance : 0
+  }
+
+  private func setDetailOpen(_ open: Bool, for tabID: Int) {
+    if open { openDetailTabs.insert(tabID) } else { openDetailTabs.remove(tabID) }
   }
 
   var body: some View {
@@ -85,7 +98,8 @@ struct RootView: View {
           HistoryView(
             controller: controller,
             library: controller.library,
-            onSearchActiveChanged: { searchDockHidden = $0 }
+            onSearchActiveChanged: { searchDockHidden = $0 },
+            onDetailActiveChanged: { setDetailOpen($0, for: 1) }
           )
         }
         .toolbar(.hidden, for: .tabBar)
@@ -105,7 +119,8 @@ struct RootView: View {
           StyleLibrarySettingsDestination(
             controller: controller,
             section: $styleSection,
-            onSearchActiveChanged: { searchDockHidden = $0 }
+            onSearchActiveChanged: { searchDockHidden = $0 },
+            onDetailActiveChanged: { setDetailOpen($0, for: 4) }
           )
         }
         .toolbar(.hidden, for: .tabBar)
@@ -122,34 +137,17 @@ struct RootView: View {
         .tabItem { Label("设置", systemImage: "slider.horizontal.3") }.tag(2)
       }
       .toolbar(.hidden, for: .tabBar)
-      .background(DockSafeAreaBridge(height: dockVisible ? AppDesign.dockClearance : 0).frame(width: 0, height: 0))
-
-      // Layer 2 (Mid-Layer): Long-press lifted card context menu.
-      // Sits above page content and below the floating Liquid Glass dock so
-      // the dock and bottom controls are never blurred.
-      if let lifted = dialogAPI.activeLiftedContext {
-        MidLayerLiftedCardOverlay(
-          state: lifted,
-          dismissing: dialogAPI.liftedDismissing,
-          onDismiss: { id in dialogAPI.dismissLiftedContext(id: id, reduceMotion: reduceMotion) }
+      .background(
+        DockSafeAreaBridge(
+          height: stableDockInsetHeight,
+          selectedTab: tab,
+          openDetailCount: openDetailTabs.count
         )
-        .id(lifted.id)
-        .zIndex(19)
-      }
+        .frame(width: 0, height: 0)
+      )
 
-      // Layer 3: Persistent floating Liquid Glass Dock & Undo Toast Bar
-      VStack(spacing: 10) {
-        Spacer(minLength: 0)
-        if let undo = dialogAPI.activeUndoToast {
-          LiquidGlassUndoBar(state: undo) {
-            dialogAPI.triggerUndo()
-          }
-          .transition(
-            reduceMotion
-              ? .opacity
-              : .move(edge: .bottom).combined(with: .opacity)
-          )
-        }
+      // Layer 2: Persistent floating Liquid Glass Dock & Centered Blue Undo Pill (#12)
+      ZStack(alignment: .bottom) {
         ZStack(alignment: .bottom) {
           DockScrim()
           ProductDock(tab: $tab, section: $styleSection, hapticsEnabled: controller.preferences.haptics)
@@ -160,10 +158,40 @@ struct RootView: View {
         .opacity(dockVisible ? 1 : 0)
         .allowsHitTesting(dockVisible)
         .accessibilityHidden(!dockVisible)
+
+        if let undo = dialogAPI.activeUndoToast {
+          LiquidGlassUndoBar(state: undo) {
+            dialogAPI.triggerUndo()
+          }
+          .padding(.bottom, AppDesign.dockClearance + 13)
+          .transition(
+            reduceMotion
+              ? .opacity
+              : .scale(scale: 0.88).combined(with: .opacity)
+          )
+        }
       }
-      .animation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion), value: dialogAPI.activeUndoToast)
-      .animation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion), value: dockVisible)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+      .animation(
+        ProductMotion.resolve(dialogAPI.activeUndoToast != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
+        value: dialogAPI.activeUndoToast
+      )
+      .animation(
+        ProductMotion.resolve(dockVisible ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
+        value: dockVisible
+      )
       .zIndex(25)
+
+      // Layer 3: Long-press lifted card context overlay (iOS Photos-style full-screen dark dim above Dock, #6).
+      if let lifted = dialogAPI.activeLiftedContext {
+        MidLayerLiftedCardOverlay(
+          state: lifted,
+          dismissing: dialogAPI.liftedDismissing,
+          onDismiss: { id in dialogAPI.dismissLiftedContext(id: id, reduceMotion: reduceMotion) }
+        )
+        .id(lifted.id)
+        .zIndex(35)
+      }
 
       // Layer 4: Top-most Corner-Origin Morph Menus & Prompt Modals
       if let menu = dialogAPI.activeMenu {
@@ -181,8 +209,45 @@ struct RootView: View {
         .id(prompt.id)
         .zIndex(45)
       }
+
+      // Layer 5: Top-center confirmation toast & top-right floating progress notification
+      VStack(spacing: 8) {
+        if let toast = dialogAPI.activeTopToast {
+          TopConfirmationToastView(state: toast)
+            .id(toast.id)
+            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        }
+        if let progress = dialogAPI.activeProgressNotification {
+          HStack {
+            Spacer(minLength: 0)
+            FloatingProgressNotificationCard(state: progress) {
+              dialogAPI.dismissProgressNotification(id: progress.id)
+            }
+            .id(progress.id)
+          }
+          .padding(.horizontal, AppDesign.Space.page)
+          .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .scale(scale: 0.96)).combined(with: .opacity))
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(.top, 8)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .animation(
+        ProductMotion.resolve(dialogAPI.activeTopToast != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
+        value: dialogAPI.activeTopToast
+      )
+      .animation(
+        ProductMotion.resolve(dialogAPI.activeProgressNotification != nil ? ProductMotion.enterPanel : ProductMotion.exitPanel, reduce: reduceMotion),
+        value: dialogAPI.activeProgressNotification?.id
+      )
+      .zIndex(48)
     }
     .background(AppDesign.canvas)
+    .onAppear {
+      dialogAPI.onUndoRestoredIDs = { ids in
+        PeelDeleteCoordinator.shared.cancel(itemIDs: ids)
+      }
+    }
     .onDisappear {
       dialogAPI.cancelAllConfirmations()
     }

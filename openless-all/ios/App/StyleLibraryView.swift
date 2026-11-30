@@ -22,11 +22,6 @@ enum StyleLibrarySection: String, CaseIterable, Identifiable {
   var navigationTitle: String { title }
 }
 
-private enum StyleNavigationRoute: Hashable {
-  case installed(String)
-  case market(String)
-}
-
 /// The tab and Settings shortcut share the same native surface and Core consumer.
 struct StyleLibraryView: View {
   let core: CoreBridge?
@@ -34,11 +29,16 @@ struct StyleLibraryView: View {
   let configurationRevision: Int
   let onConfigureModels: (() -> Void)?
   var onSearchActiveChanged: (Bool) -> Void = { _ in }
+  var onDetailActiveChanged: (Bool) -> Void = { _ in }
   var hapticsEnabled: Bool = true
 
   @StateObject private var library: StyleLibrary
+  @StateObject private var localLoadGate = DelayedLoadingGate()
+  @StateObject private var marketLoadGate = DelayedLoadingGate()
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @ObservedObject private var peelCoordinator = PeelDeleteCoordinator.shared
   @Binding var section: StyleLibrarySection
+  @Namespace private var styleZoomNS
   @State private var importing = false
   @State private var translationEditing = false
   @State private var marketQuery = ""
@@ -49,6 +49,12 @@ struct StyleLibraryView: View {
   @State private var selectedInstalledDetailID: String?
   @State private var selectedMarketItem: MarketStyle?
   @State private var marketRetrying = false
+  @State private var sectionGoingForward = true
+  @State private var lastSectionIndex = 0
+  @State private var styleCardFrames: [String: CGRect] = [:]
+  @State private var peelingStyleIDs: Set<String> = []
+  @EnvironmentObject private var interfacePreferences: InterfacePreferences
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
@@ -58,6 +64,7 @@ struct StyleLibraryView: View {
     configurationRevision: Int = 0,
     onConfigureModels: (() -> Void)? = nil,
     onSearchActiveChanged: @escaping (Bool) -> Void = { _ in },
+    onDetailActiveChanged: @escaping (Bool) -> Void = { _ in },
     hapticsEnabled: Bool = true
   ) {
     self._section = section
@@ -66,6 +73,7 @@ struct StyleLibraryView: View {
     self.configurationRevision = configurationRevision
     self.onConfigureModels = onConfigureModels
     self.onSearchActiveChanged = onSearchActiveChanged
+    self.onDetailActiveChanged = onDetailActiveChanged
     self.hapticsEnabled = hapticsEnabled
     _library = StateObject(wrappedValue: StyleLibrary(core: core))
   }
@@ -74,28 +82,92 @@ struct StyleLibraryView: View {
     section == .market ? $marketQuery : $installedQuery
   }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      topNavBar
+  private var visibleTranslationTargets: [String] {
+    (library.translation?.orderedTargets ?? []).filter { !dialogAPI.isOptimisticallyDeleted("tr-\($0)") }
+  }
 
-      Group {
-        switch section {
-        case .library: installedStyles
-        case .market: marketplace
-        case .translation:
-          StyleTranslationSettingsView(
-            library: library,
-            editing: $translationEditing,
-            hapticsEnabled: hapticsEnabled,
-            onConfigureModels: onConfigureModels
-          )
+  private var hasDetailOpen: Bool {
+    selectedInstalledDetailID != nil || selectedMarketItem != nil
+  }
+
+  private var sectionTransition: AnyTransition {
+    if reduceMotion { return .opacity }
+    return .asymmetric(
+      insertion: .move(edge: sectionGoingForward ? .trailing : .leading).combined(with: .opacity),
+      removal: .move(edge: sectionGoingForward ? .leading : .trailing).combined(with: .opacity)
+    )
+  }
+
+  var body: some View {
+    ZStack(alignment: .top) {
+      switch section {
+      case .library:
+        installedStyles
+          .transition(sectionTransition)
+      case .market:
+        marketplace
+          .transition(sectionTransition)
+      case .translation:
+        StyleTranslationSettingsView(
+          library: library,
+          editing: $translationEditing,
+          hapticsEnabled: hapticsEnabled,
+          onConfigureModels: onConfigureModels
+        )
+        .transition(sectionTransition)
+      }
+    }
+    .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: section)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .background(AppDesign.canvas.ignoresSafeArea())
+    .navigationTitle(LocalizedStringKey(section.navigationTitle))
+    .navigationBarTitleDisplayMode(.large)
+    .toolbar {
+      if section == .library {
+        ToolbarItem(placement: .topBarTrailing) {
+          TopBarCircleButton(
+            icon: .plus,
+            iconSize: 21,
+            strokeWidth: 2.1,
+            tint: .primary,
+            disabled: library.blocked || library.snapshot == nil,
+            label: "导入风格",
+            identifier: "styleImportChoose"
+          ) {
+            importing = true
+          }
+        }
+      } else if section == .translation {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          TopBarCircleButton(
+            icon: translationEditing ? .check : .pencil,
+            iconSize: 19,
+            strokeWidth: 2.0,
+            tint: translationEditing ? AppDesign.accent : .primary,
+            disabled: library.blocked || visibleTranslationTargets.isEmpty,
+            label: translationEditing ? "完成" : "编辑",
+            identifier: "translationEditToggle"
+          ) {
+            InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+            withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+              translationEditing.toggle()
+            }
+          }
+
+          TopBarCircleButton(
+            icon: .plus,
+            iconSize: 20,
+            strokeWidth: 2.1,
+            tint: .primary,
+            disabled: library.blocked || library.translation == nil,
+            label: "添加翻译目标",
+            identifier: "addTranslationTarget"
+          ) {
+            openTranslationPicker()
+          }
         }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
-    .background(AppDesign.canvas.ignoresSafeArea())
-    .navigationTitle("")
-    .toolbar(.hidden, for: .navigationBar)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if section != .translation {
         FloatingBottomSearchBar(
@@ -104,47 +176,59 @@ struct StyleLibraryView: View {
           placeholder: "搜索风格",
           searchIdentifier: section == .market ? "styleMarketQuery" : "installedStyleQuery",
           buttonIdentifier: "styleSearchToggle",
+          onKeyboardEditingChanged: { onSearchActiveChanged($0) },
           hapticsEnabled: hapticsEnabled
         )
       }
     }
-    .navigationDestination(isPresented: Binding(
-      get: { selectedInstalledDetailID != nil },
-      set: { if !$0 { selectedInstalledDetailID = nil } }
-    )) {
-      if let id = selectedInstalledDetailID {
-        InstalledStyleDetailView(
-          library: library,
-          styleID: id,
-          hapticsEnabled: hapticsEnabled,
-          onRemoved: { selectedInstalledDetailID = nil }
-        )
-      }
+    .navigationDestinationCompat(item: $selectedInstalledDetailID) { id in
+      InstalledStyleDetailView(
+        library: library,
+        styleID: id,
+        hapticsEnabled: hapticsEnabled,
+        onRemoved: { selectedInstalledDetailID = nil }
+      )
+      .cardZoomNavigationTransition(sourceID: "style-\(id)", in: styleZoomNS)
     }
-    .navigationDestination(isPresented: Binding(
-      get: { selectedMarketItem != nil },
-      set: { if !$0 { selectedMarketItem = nil } }
-    )) {
-      if let item = selectedMarketItem {
-        MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled)
-      }
+    .navigationDestinationCompat(item: $selectedMarketItem) { item in
+      MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled)
+        .cardZoomNavigationTransition(sourceID: "market-\(item.id)", in: styleZoomNS)
     }
-    .onChange(of: searchOpen) { open in onSearchActiveChanged(open) }
+    .onChange(of: hasDetailOpen) { open in onDetailActiveChanged(open) }
     .onChange(of: section) { next in
+      let nextIdx = StyleLibrarySection.allCases.firstIndex(of: next) ?? 0
+      sectionGoingForward = nextIdx >= lastSectionIndex
+      lastSectionIndex = nextIdx
       translationEditing = false
       if next == .translation && searchOpen {
         searchOpen = false
       }
     }
+    .onChange(of: library.localLoading || library.silentReading) { loading in
+      localLoadGate.update(loading: loading && library.snapshot == nil)
+    }
+    .onChange(of: library.marketLoading || !library.marketLoaded) { loading in
+      marketLoadGate.update(loading: loading && library.market.isEmpty)
+    }
+    .onChange(of: visibleTranslationTargets.isEmpty) { empty in
+      if empty && translationEditing { translationEditing = false }
+    }
+    .onAppear {
+      if !hasDetailOpen { onDetailActiveChanged(false) }
+    }
     .onDisappear {
       translationEditing = false
       onSearchActiveChanged(false)
+      if !hasDetailOpen { onDetailActiveChanged(false) }
     }
-    .task(id: core.map(ObjectIdentifier.init)) {
+    .task(id: "\(core.map(ObjectIdentifier.init).map(String.init(describing:)) ?? "nil")|\(isBusy)") {
       let nextCoreID = core.map(ObjectIdentifier.init)
       if connectedCoreID != nextCoreID { library.connect(core); connectedCoreID = nextCoreID }
       library.setActivityBusy(isBusy)
-      await library.load(silent: true)
+      if !isBusy && (library.snapshot == nil || configurationRefreshPending) {
+        configurationRefreshPending = false
+        await library.load(silent: true)
+      }
     }
     .onChange(of: isBusy) { busy in
       library.setActivityBusy(busy)
@@ -159,65 +243,12 @@ struct StyleLibraryView: View {
       switch result {
       case .success(let urls): if let url = urls.first { library.pendingImport = url }
       case .failure(let error):
-        if (error as NSError).code != NSUserCancelledError { library.error = error.localizedDescription }
+        if (error as NSError).code != NSUserCancelledError {
+          library.installedError = error.localizedDescription
+          library.error = error.localizedDescription
+        }
       }
     }
-  }
-
-  private var topNavBar: some View {
-    HStack(spacing: 8) {
-      Color.clear.frame(width: 44, height: 44)
-      Spacer(minLength: 4)
-      if section == .library {
-        LiquidGlassCircleButton(
-          icon: .plus,
-          size: 38,
-          iconSize: 18,
-          strokeWidth: 2.1,
-          disabled: library.blocked || library.snapshot == nil,
-          label: "导入风格",
-          identifier: "styleImportChoose"
-        ) {
-          importing = true
-        }
-      } else if section == .translation {
-        LiquidGlassNavCapsule {
-          Button(translationEditing ? "完成" : "编辑") {
-            InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
-            withAnimation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion)) {
-              translationEditing.toggle()
-            }
-          }
-          .font(.footnote.weight(translationEditing ? .semibold : .medium))
-          .foregroundStyle(translationEditing ? AppDesign.accent : .primary)
-          .padding(.horizontal, 10)
-          .frame(minHeight: 36)
-          .disabled(library.blocked)
-
-          Divider().frame(height: 16)
-
-          Button {
-            openTranslationPicker()
-          } label: {
-            KubaiIconView(.plus, size: 17, strokeWidth: 2.1, color: .primary)
-              .frame(width: 34, height: 36)
-          }
-          .disabled(library.blocked || library.translation == nil)
-          .accessibilityLabel("添加翻译目标")
-          .accessibilityIdentifier("addTranslationTarget")
-        }
-      } else {
-        Color.clear.frame(width: 44, height: 44)
-      }
-    }
-    .overlay {
-      Text(LocalizedStringKey(section.navigationTitle))
-        .font(.system(size: 17, weight: .semibold))
-        .allowsHitTesting(false)
-    }
-    .frame(height: 44)
-    .padding(.horizontal, 14)
-    .padding(.vertical, 4)
   }
 
   private func openTranslationPicker() {
@@ -239,56 +270,77 @@ struct StyleLibraryView: View {
 
   private var installedStyles: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
-        StyleOperationSection(library: library)
+      VStack(alignment: .leading, spacing: 12) {
+        StyleOperationSection(library: library, showErrors: true)
         availability
 
         if let snapshot = library.snapshot {
           if snapshot.packs.isEmpty {
             EmptyState(
-              illustration: .history,
+              illustration: .styles,
+              size: .page,
               title: "还没有已安装风格",
-              message: "前往风格市场挑选适合的润色风格。",
-              actionTitle: "逛风格市场"
-            ) {
-              section = .market
-            }
+              message: "前往风格市场挑选或导入 ZIP 风格包。",
+              actionTitle: "逛风格市场",
+              secondaryActionTitle: "导入风格",
+              action: { section = .market },
+              secondaryAction: { importing = true }
+            )
             .accessibilityIdentifier("stylesEmpty")
           } else if filteredStyles.isEmpty {
+            let trimmed = installedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             EmptyState(
               illustration: .search,
-              title: "没有匹配的风格",
+              size: .page,
+              title: String(format: interfacePreferences.localizer.text("没有匹配“%@”的风格"), trimmed),
+              titleVerbatim: true,
+              message: "可更换关键词，或去风格市场查找。",
               actionTitle: "清空搜索",
-              actionSecondary: true
-            ) {
-              installedQuery = ""
-            }
+              actionSecondary: true,
+              secondaryActionTitle: "去风格市场",
+              announceNoResults: true,
+              action: { installedQuery = "" },
+              secondaryAction: {
+                marketQuery = installedQuery
+                section = .market
+              }
+            )
           } else {
-            ForEach(filteredStyles) { style in
+            ForEach(Array(filteredStyles.enumerated()), id: \.element.id) { idx, style in
               StyleCardRow(
                 library: library,
                 style: style,
-                hiddenForLift: dialogAPI.liftedHiddenCardID == "style-\(style.id)",
+                hiddenForLift: dialogAPI.liftedHiddenCardID == "style-\(style.id)" || peelingStyleIDs.contains(style.id),
                 hapticsEnabled: hapticsEnabled,
                 onTapDetail: {
                   guard !library.blocked else { return }
+                  searchOpen = false
                   selectedInstalledDetailID = style.id
                 },
                 onLongPress: { rect in
-                  presentStyleContextMenu(for: style, rect: rect)
-                }
+                  styleCardFrames[style.id] = rect
+                  presentStyleContextMenu(for: style, rect: rect, index: idx)
+                },
+                onFrameUpdated: { rect in styleCardFrames[style.id] = rect }
               )
+              .peelNeighborReaction(coordinator: peelCoordinator, scope: "styles", itemIndex: idx)
+              .matchedCardSource(id: "style-\(style.id)", in: styleZoomNS)
               .transition(.peelDeparture(reduceMotion: reduceMotion))
             }
           }
-        } else if library.silentReading {
-          skeletonList
+        } else if (library.localLoading || library.silentReading) && library.installedError == nil {
+          if localLoadGate.visible {
+            CardSkeletonList(count: 3)
+          }
         } else if library.operation == nil {
           EmptyState(
             illustration: .alert,
-            title: "风格库暂不可用，请稍后重试。",
-            actionTitle: "重新载入",
-            actionSecondary: true
+            size: .page,
+            title: "无法载入风格库",
+            message: "本地已安装风格未丢失，请重试。",
+            actionTitle: "重试",
+            actionSecondary: true,
+            retrying: library.localLoading
           ) {
             Task { await library.load() }
           }
@@ -315,12 +367,18 @@ struct StyleLibraryView: View {
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
       .padding(.bottom, 84)
+      .animation(library.snapshot != nil ? ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion) : nil, value: filteredStyles.map(\.id))
     }
     .scrollDismissesKeyboard(.interactively)
     .refreshable { await library.load(silent: true) }
+    .overlay {
+      PeelMetalOverlayView(coordinator: peelCoordinator, scope: "styles")
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
   }
 
-  private func presentStyleContextMenu(for style: InstalledStyle, rect: CGRect) {
+  private func presentStyleContextMenu(for style: InstalledStyle, rect: CGRect, index: Int) {
     InterfaceFeedback.cardLifted(enabled: hapticsEnabled)
     var items: [DialogAPI.MenuItem] = [
       DialogAPI.MenuItem(
@@ -337,6 +395,7 @@ struct StyleLibraryView: View {
         }
       },
       DialogAPI.MenuItem(title: "查看详情", icon: .info, disabled: library.blocked) {
+        searchOpen = false
         selectedInstalledDetailID = style.id
       },
       DialogAPI.MenuItem(title: "复制语音提示词", icon: .copy, disabled: library.blocked) {
@@ -359,7 +418,7 @@ struct StyleLibraryView: View {
           disabled: library.blocked,
           dividerBefore: true
         ) {
-          confirmRemoveStyle(style)
+          confirmRemoveStyle(style, rect: rect, index: index)
         }
       )
     }
@@ -374,7 +433,7 @@ struct StyleLibraryView: View {
     }
   }
 
-  private func confirmRemoveStyle(_ style: InstalledStyle) {
+  private func confirmRemoveStyle(_ style: InstalledStyle, rect: CGRect? = nil, index: Int? = nil) {
     Task { @MainActor in
       let confirmed = await dialogAPI.confirm(
         "style.remove",
@@ -384,58 +443,128 @@ struct StyleLibraryView: View {
         destructive: true
       )
       guard confirmed else { return }
-      withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+      let frame = rect ?? styleCardFrames[style.id] ?? .zero
+      let idx = index ?? filteredStyles.firstIndex(where: { $0.id == style.id }) ?? 0
+      let startedPeel = peelCoordinator.triggerPeel(
+        itemID: "style-\(style.id)",
+        scope: "styles",
+        itemIndex: idx,
+        frameInOverlay: frame,
+        cornerRadius: AppDesign.Radius.card,
+        backTint: AppDesign.teal,
+        colorScheme: colorScheme,
+        reduceMotion: reduceMotion,
+        cardSnapshotView: StyleCardContent(library: library, style: style, interactiveControls: false)
+      )
+      if startedPeel {
+        peelingStyleIDs.insert(style.id)
         dialogAPI.scheduleUndoableDeletion(
-          ids: ["style-\(style.id)"],
-          message: "已移除风格"
+          ids: [],
+          message: "已移除风格",
+          onRollback: {
+            peelingStyleIDs.remove(style.id)
+            peelCoordinator.cancel(itemIDs: ["style-\(style.id)"])
+          }
         ) {
           await library.remove(style)
           return library.error == nil
+        }
+        try? await Task.sleep(for: PeelDeleteCoordinator.gapCloseDelay)
+        guard peelingStyleIDs.contains(style.id) else { return }
+        peelingStyleIDs.remove(style.id)
+        withAnimation(PeelDeleteCoordinator.gapCloseSpring) {
+          dialogAPI.markOptimisticallyDeleted("style-\(style.id)")
+        }
+      } else {
+        withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+          dialogAPI.scheduleUndoableDeletion(
+            ids: ["style-\(style.id)"],
+            message: "已移除风格"
+          ) {
+            await library.remove(style)
+            return library.error == nil
+          }
         }
       }
     }
   }
 
-  // MARK: - Style Marketplace (S15 / S16)
+  // MARK: - Style Marketplace (S15 / S16 — Independent Loader + Card-Expand Zoom)
 
   private var marketplace: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
+      VStack(alignment: .leading, spacing: 12) {
         availability
 
-        if library.error != nil && library.market.isEmpty {
+        if library.marketError != nil && !library.market.isEmpty {
           EmptyState(
             illustration: .alert,
-            title: "暂时无法加载风格市场",
-            message: "网络连接中断，本地已安装风格不受影响。",
-            actionTitle: marketRetrying ? "重试中…" : "重试",
+            size: .card,
+            title: "刷新失败，当前显示缓存内容",
+            actionTitle: "重试",
+            retrying: marketRetrying || library.marketLoading
+          ) {
+            retryMarket()
+          }
+          .productCard(padding: 4)
+        }
+
+        if library.marketError != nil && library.market.isEmpty {
+          EmptyState(
+            illustration: .alert,
+            size: .page,
+            title: "无法载入风格市场",
+            message: "网络连接中断，本地风格不受影响。",
+            actionTitle: "重试",
             actionSecondary: true,
-            retrying: marketRetrying
+            retrying: marketRetrying || library.marketLoading
           ) {
             retryMarket()
           }
           .accessibilityIdentifier("styleMarketFailed")
-        } else if !library.marketLoaded || library.marketQuery != marketQuery {
-          skeletonList
-        } else if library.market.isEmpty {
-          EmptyState(
-            illustration: .search,
-            title: "没有匹配的风格",
-            actionTitle: marketQuery.isEmpty ? nil : "清空搜索",
-            actionSecondary: true
-          ) {
-            marketQuery = ""
+        } else if (library.marketLoading || !library.marketLoaded) && library.market.isEmpty {
+          if marketLoadGate.visible {
+            CardSkeletonList(count: 3)
           }
-          .accessibilityIdentifier("styleMarketEmpty")
+        } else if library.market.isEmpty {
+          let trimmed = marketQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty {
+            EmptyState(
+              illustration: .search,
+              size: .page,
+              title: String(format: interfacePreferences.localizer.text("没有匹配“%@”的风格"), trimmed),
+              titleVerbatim: true,
+              message: "可尝试更简短的关键词。",
+              actionTitle: "清空搜索",
+              actionSecondary: true,
+              announceNoResults: true
+            ) {
+              marketQuery = ""
+            }
+            .accessibilityIdentifier("styleMarketEmpty")
+          } else {
+            EmptyState(
+              illustration: .styles,
+              size: .page,
+              title: "风格市场暂无内容",
+              message: "稍后可下拉刷新查看最新风格。",
+              actionTitle: "重试",
+              actionSecondary: true
+            ) {
+              retryMarket()
+            }
+            .accessibilityIdentifier("styleMarketEmpty")
+          }
         } else {
           ForEach(library.market) { item in
             Button {
               guard !library.blocked else { return }
+              searchOpen = false
               selectedMarketItem = item
             } label: {
               VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: StyleTextBudget.summary(item.name, limit: 100))
-                  .font(.callout.weight(.semibold))
+                  .font(.body.weight(.semibold))
                   .foregroundStyle(.primary)
                   .lineLimit(1)
                 if !item.description.isEmpty {
@@ -456,8 +585,41 @@ struct StyleLibraryView: View {
               .productCard()
             }
             .buttonStyle(PressFeedbackStyle())
+            .matchedCardSource(id: "market-\(item.id)", in: styleZoomNS)
             .disabled(library.blocked)
             .accessibilityIdentifier("styleMarketDetail-\(item.id)")
+          }
+
+          if library.marketHasMore {
+            Group {
+              if library.marketLoadingMore {
+                HStack(spacing: 8) {
+                  ProgressView()
+                    .controlSize(.small)
+                  Text("正在加载更多…")
+                    .font(.footnote)
+                    .foregroundStyle(AppDesign.ink2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+              } else {
+                Button {
+                  Task { await library.loadMoreMarket() }
+                } label: {
+                  Text("加载更多")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(AppDesign.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onAppear {
+                  Task { await library.loadMoreMarket() }
+                }
+              }
+            }
+            .accessibilityIdentifier("styleMarketLoadMore")
           }
         }
       }
@@ -466,26 +628,26 @@ struct StyleLibraryView: View {
       .padding(.bottom, 84)
     }
     .scrollDismissesKeyboard(.interactively)
-    .task(id: marketQuery + String(describing: core.map(ObjectIdentifier.init))) {
+    .task(id: "\(marketQuery)|\(library.ready)|\(section == .market)") {
+      guard section == .market, library.ready else { return }
       do {
-        if !marketQuery.isEmpty { try await Task.sleep(for: .milliseconds(300)) }
-        while library.blocked {
-          try Task.checkCancellation()
-          guard library.ready else { return }
-          try await Task.sleep(for: .milliseconds(100))
+        if !marketQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          try await Task.sleep(for: .milliseconds(280))
         }
         try Task.checkCancellation()
         await library.searchMarket(query: marketQuery)
       } catch {}
     }
-    .refreshable { await library.searchMarket(query: marketQuery) }
+    .refreshable {
+      await library.searchMarket(query: marketQuery, force: true)
+    }
   }
 
   private func retryMarket() {
     guard !marketRetrying else { return }
     marketRetrying = true
     Task { @MainActor in
-      await library.searchMarket(query: marketQuery)
+      await library.searchMarket(query: marketQuery, force: true)
       marketRetrying = false
     }
   }
@@ -511,28 +673,27 @@ struct StyleLibraryView: View {
   }
 
   @ViewBuilder private var availability: some View {
-    if !library.ready {
-      Text("风格库暂不可用，请稍后重试。")
-        .font(.footnote)
-        .foregroundStyle(AppDesign.ink2)
-        .accessibilityIdentifier("stylesUnavailable")
-    }
-    if let onConfigureModels, let capabilities = library.capabilities,
-      !capabilities.developerMode || !capabilities.llm.canAttemptPolish {
-      Button(action: onConfigureModels) {
-        HStack(spacing: 10) {
-          IconTile(icon: .sliders, size: 30)
-          Text("设置文字模型")
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.primary)
-          Spacer()
-          KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+    if let onConfigureModels, let capabilities = library.capabilities {
+      let textModelReady = capabilities.developerMode
+        && capabilities.pipelineMode == "traditional"
+        && capabilities.llm.configured
+        && capabilities.llm.providerSupported
+      if !textModelReady {
+        Button(action: onConfigureModels) {
+          HStack(spacing: 10) {
+            IconTile(icon: .sliders, size: 30)
+            Text("设置文字模型")
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(.primary)
+            Spacer()
+            KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
+          }
+          .productCard(padding: 12)
         }
-        .productCard(padding: 12)
+        .buttonStyle(PressFeedbackStyle())
+        .disabled(library.blocked || isBusy)
+        .accessibilityIdentifier("styleConfigureModels")
       }
-      .buttonStyle(PressFeedbackStyle())
-      .disabled(library.blocked || isBusy)
-      .accessibilityIdentifier("styleConfigureModels")
     }
   }
 }
@@ -564,12 +725,11 @@ private struct StyleCardContent: View {
     }
     .padding(14)
     .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
-    // Constant 1pt border placeholder so active state never alters card width/height
     .overlay(
       RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous)
         .strokeBorder(style.active ? AppDesign.accentBorder : AppDesign.outline, lineWidth: 1)
     )
-    .animation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion), value: style.active)
+    .animation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion), value: style.active)
   }
 
   private var leftInfo: some View {
@@ -577,7 +737,7 @@ private struct StyleCardContent: View {
       IconTile(icon: .sparkles, size: 36)
       VStack(alignment: .leading, spacing: 3) {
         Text(verbatim: StyleTextBudget.summary(style.name, limit: 100))
-          .font(.callout.weight(.semibold))
+          .font(.body.weight(.semibold))
           .foregroundStyle(.primary)
           .lineLimit(1)
         Text(verbatim: StyleTextBudget.summary(style.description))
@@ -595,7 +755,7 @@ private struct StyleCardContent: View {
     FixedActionPill(
       title: style.active ? "使用中" : "使用",
       active: style.active,
-      busy: activating,
+      busy: false,
       disabled: !interactiveControls || style.active || library.blocked || library.capabilities?.canActivate(style) != true,
       width: 80
     ) {
@@ -613,23 +773,20 @@ private struct StyleCardRow: View {
   let hapticsEnabled: Bool
   let onTapDetail: () -> Void
   let onLongPress: (CGRect) -> Void
+  var onFrameUpdated: ((CGRect) -> Void)? = nil
 
-  @State private var cardFrame: CGRect = .zero
+  @State private var frameBox = ViewFrameBox()
 
   var body: some View {
     StyleCardContent(library: library, style: style)
       .opacity(hiddenForLift ? 0 : 1)
-      .background(
-        GeometryReader { proxy in
-          Color.clear
-            .onAppear { cardFrame = proxy.frame(in: .global) }
-            .onChange(of: proxy.frame(in: .global)) { rect in cardFrame = rect }
-        }
-      )
+      .background(FrameCaptureAnchor(box: frameBox))
       .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
       .onTapGesture { onTapDetail() }
       .onLongPressGesture(minimumDuration: 0.36) {
-        onLongPress(cardFrame)
+        let rect = frameBox.globalFrame
+        onFrameUpdated?(rect)
+        onLongPress(rect)
       }
       .accessibilityIdentifier("styleDetail-\(style.id)")
   }
@@ -637,8 +794,14 @@ private struct StyleCardRow: View {
 
 struct StyleOperationSection: View {
   @ObservedObject var library: StyleLibrary
+  var showErrors: Bool = true
+
+  private var visibleError: String? {
+    showErrors ? (library.installedError ?? library.error) : nil
+  }
+
   var body: some View {
-    if library.operation != nil || library.error != nil || library.notice != nil {
+    if library.operation != nil || visibleError != nil || library.notice != nil {
       VStack(alignment: .leading, spacing: 8) {
         if let operation = library.operation {
           HStack {
@@ -651,7 +814,7 @@ struct StyleOperationSection: View {
             }
           }
         }
-        if library.error != nil {
+        if visibleError != nil {
           Text("暂时未能完成，请稍后重试。")
             .font(.footnote)
             .foregroundStyle(AppDesign.ink2)
@@ -671,7 +834,7 @@ struct StyleOperationSection: View {
   }
 }
 
-// MARK: - Installed Style Detail (S13) & Prompt/Examples Subpage (S14)
+// MARK: - Installed Style Detail (S13 — Card-Expand Fullscreen) & Prompt/Examples Subpage (S14 — Standard Push)
 
 private struct InstalledStyleDetailView: View {
   @ObservedObject var library: StyleLibrary
@@ -680,9 +843,12 @@ private struct InstalledStyleDetailView: View {
   let onRemoved: () -> Void
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @StateObject private var loadGate = DelayedLoadingGate()
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
+  @Environment(\.dismiss) private var dismiss
   @State private var detail: StyleDetail?
   @State private var error: String?
+  @State private var loading = false
   @State private var promptRouteTab: StylePromptSubpageTab?
 
   private var installed: InstalledStyle? {
@@ -690,28 +856,42 @@ private struct InstalledStyleDetailView: View {
   }
 
   private func load() async {
+    loading = true
+    loadGate.update(loading: detail == nil)
+    defer { loading = false; loadGate.update(loading: false) }
     do { detail = try await library.detail(styleID); error = nil }
     catch is CancellationError {} catch { self.error = error.localizedDescription }
   }
 
   var body: some View {
     VStack(spacing: 0) {
-      LiquidGlassSubpageNavBar(title: "风格详情")
+      LiquidGlassCardExpandNavBar(title: "风格详情") {
+        dismiss()
+      }
 
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
           StyleOperationSection(library: library)
-          if error != nil {
-            Text("详情暂时无法载入，请重试。")
-              .font(.footnote)
-              .foregroundStyle(AppDesign.danger)
-              .productCard(padding: 14)
-              .accessibilityIdentifier("styleDetailError")
+          if detail == nil && error != nil {
+            EmptyState(
+              illustration: .alert,
+              size: .page,
+              title: "无法载入风格详情",
+              message: "风格内容未受影响，请重试。",
+              actionTitle: "重试",
+              actionSecondary: true,
+              retrying: loading
+            ) {
+              Task { await load() }
+            }
+            .accessibilityIdentifier("styleDetailError")
+          } else if detail == nil && loadGate.visible {
+            DetailSkeletonView()
           }
           if let detail {
             VStack(alignment: .leading, spacing: 6) {
               Text(verbatim: StyleTextBudget.summary(detail.pack.name, limit: 100))
-                .font(.headline)
+                .font(.title3.weight(.semibold))
               if !detail.pack.description.isEmpty {
                 Text(verbatim: detail.pack.description)
                   .font(.subheadline)
@@ -725,17 +905,18 @@ private struct InstalledStyleDetailView: View {
               Button { promptRouteTab = .prompt } label: {
                 HStack(spacing: 12) {
                   VStack(alignment: .leading, spacing: 3) {
-                    Text("语音提示词").foregroundStyle(.primary)
+                    Text("语音提示词").font(.body).foregroundStyle(.primary)
                     Text(verbatim: StyleTextBudget.summary(detail.pack.prompt, limit: 80))
                       .font(.caption)
                       .foregroundStyle(AppDesign.ink2)
                       .lineLimit(2)
                   }
                   Spacer()
-                  KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+                  KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .frame(minHeight: AppDesign.rowMinHeight)
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
@@ -745,17 +926,18 @@ private struct InstalledStyleDetailView: View {
               Button { promptRouteTab = .examples } label: {
                 HStack(spacing: 12) {
                   VStack(alignment: .leading, spacing: 3) {
-                    Text("使用示例").foregroundStyle(.primary)
+                    Text("使用示例").font(.body).foregroundStyle(.primary)
                     Text(String(format: interfacePreferences.localizer.text("%ld 组输入输出示例"), detail.pack.examples.count))
                       .font(.caption)
                       .monospacedDigit()
                       .foregroundStyle(AppDesign.ink2)
                   }
                   Spacer()
-                  KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+                  KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .frame(minHeight: AppDesign.rowMinHeight)
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
@@ -782,8 +964,9 @@ private struct InstalledStyleDetailView: View {
                 Task { await library.setEnabled(installed, enabled: !installed.enabled) }
               } label: {
                 Text(installed.enabled ? "停用此风格" : "启用此风格")
+                  .font(.body)
                   .foregroundStyle(AppDesign.accent)
-                  .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                  .frame(maxWidth: .infinity, minHeight: AppDesign.rowMinHeight, alignment: .leading)
                   .padding(.horizontal, 16)
                   .contentShape(Rectangle())
               }
@@ -796,8 +979,9 @@ private struct InstalledStyleDetailView: View {
                   confirmRemove(installed)
                 } label: {
                   Text("移除此风格")
+                    .font(.body)
                     .foregroundStyle(AppDesign.danger)
-                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.rowMinHeight, alignment: .leading)
                     .padding(.horizontal, 16)
                     .contentShape(Rectangle())
                 }
@@ -815,7 +999,6 @@ private struct InstalledStyleDetailView: View {
       .refreshable { await load() }
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
     .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .navigationBar)
     .safeAreaInset(edge: .bottom) {
@@ -830,11 +1013,8 @@ private struct InstalledStyleDetailView: View {
         }
       }
     }
-    .navigationDestination(isPresented: Binding(
-      get: { promptRouteTab != nil },
-      set: { if !$0 { promptRouteTab = nil } }
-    )) {
-      if let detail, let initialTab = promptRouteTab {
+    .navigationDestinationCompat(item: $promptRouteTab) { initialTab in
+      if let detail {
         StylePromptExamplesView(
           detail: detail,
           initialTab: initialTab,
@@ -847,12 +1027,12 @@ private struct InstalledStyleDetailView: View {
 
   private func infoRow(_ title: String, value: String) -> some View {
     HStack {
-      Text(LocalizedStringKey(title)).foregroundStyle(.primary)
+      Text(LocalizedStringKey(title)).font(.body).foregroundStyle(.primary)
       Spacer()
-      Text(verbatim: value).foregroundStyle(AppDesign.ink2).monospacedDigit()
+      Text(verbatim: value).font(.body).foregroundStyle(AppDesign.ink2).monospacedDigit()
     }
     .padding(.horizontal, 16)
-    .frame(minHeight: 46)
+    .frame(minHeight: AppDesign.rowMinHeight)
   }
 
   private func confirmRemove(_ style: InstalledStyle) {
@@ -886,17 +1066,25 @@ private struct StylePromptExamplesView: View {
   let initialTab: StylePromptSubpageTab
   let hapticsEnabled: Bool
 
-  @State private var tab: StylePromptSubpageTab = .prompt
+  @State private var tab: StylePromptSubpageTab
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  init(detail: StyleDetail, initialTab: StylePromptSubpageTab, hapticsEnabled: Bool) {
+    self.detail = detail
+    self.initialTab = initialTab
+    self.hapticsEnabled = hapticsEnabled
+    _tab = State(initialValue: initialTab)
+  }
 
   var body: some View {
     VStack(spacing: 0) {
       LiquidGlassSubpageNavBar(title: tab == .examples ? "使用示例" : "语音提示词") {
         LiquidGlassCircleButton(
           icon: .copy,
-          size: 38,
-          iconSize: 17,
+          size: 44,
+          iconSize: 18,
           tint: .primary,
           label: "复制内容"
         ) {
@@ -962,7 +1150,12 @@ private struct StylePromptExamplesView: View {
               .productCard()
             }
           } else if detail.pack.examples.isEmpty {
-            EmptyState(illustration: .history, title: "暂无示例")
+            EmptyState(
+              illustration: .notes,
+              size: .page,
+              title: "暂无使用示例",
+              message: "此风格未附带输入输出示例。"
+            )
           } else {
             ForEach(Array(detail.pack.examples.enumerated()), id: \.offset) { idx, example in
               VStack(alignment: .leading, spacing: 10) {
@@ -987,17 +1180,17 @@ private struct StylePromptExamplesView: View {
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 8)
         .padding(.bottom, 28)
+        .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: tab)
       }
     }
     .background(AppDesign.canvas)
     .background(InteractivePopEnabler().frame(width: 0, height: 0))
     .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .navigationBar)
-    .onAppear { tab = initialTab }
   }
 }
 
-// MARK: - Market Style Detail (S16)
+// MARK: - Market Style Detail (S16 — Card-Expand Fullscreen Zoom Transition)
 
 private struct MarketStyleDetailView: View {
   @ObservedObject var library: StyleLibrary
@@ -1005,20 +1198,28 @@ private struct MarketStyleDetailView: View {
   let hapticsEnabled: Bool
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @StateObject private var loadGate = DelayedLoadingGate()
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
+  @Environment(\.dismiss) private var dismiss
   @State private var detail: MarketStyleDetail?
   @State private var error: String?
+  @State private var loading = false
 
   private var summary: MarketStyle { detail?.summary ?? item }
 
   private func load() async {
+    loading = true
+    loadGate.update(loading: detail == nil)
+    defer { loading = false; loadGate.update(loading: false) }
     do { detail = try await library.marketDetail(item.id); error = nil }
     catch is CancellationError {} catch { self.error = error.localizedDescription }
   }
 
   var body: some View {
     VStack(spacing: 0) {
-      LiquidGlassSubpageNavBar(title: "市场详情")
+      LiquidGlassCardExpandNavBar(title: "市场详情") {
+        dismiss()
+      }
 
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
@@ -1026,7 +1227,7 @@ private struct MarketStyleDetailView: View {
 
           VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: StyleTextBudget.summary(summary.name, limit: 100))
-              .font(.headline)
+              .font(.title3.weight(.semibold))
             if !summary.description.isEmpty {
               Text(verbatim: summary.description)
                 .font(.subheadline)
@@ -1042,11 +1243,19 @@ private struct MarketStyleDetailView: View {
           .productCard()
 
           if error != nil {
-            Text("详情暂时无法载入，请重试。")
-              .font(.footnote)
-              .foregroundStyle(AppDesign.danger)
-              .productCard(padding: 14)
-              .accessibilityIdentifier("styleMarketDetailError")
+            EmptyState(
+              illustration: .alert,
+              size: .card,
+              title: "无法载入风格详情",
+              actionTitle: "重试",
+              retrying: loading
+            ) {
+              Task { await load() }
+            }
+            .productCard(padding: 4)
+            .accessibilityIdentifier("styleMarketDetailError")
+          } else if detail == nil && loadGate.visible {
+            CardSkeletonList(count: 1)
           }
 
           if let detail {
@@ -1078,7 +1287,6 @@ private struct MarketStyleDetailView: View {
       .refreshable { await load() }
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
     .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .navigationBar)
     .safeAreaInset(edge: .bottom) {
@@ -1094,7 +1302,7 @@ private struct MarketStyleDetailView: View {
             confirmTitle: "下载并安装"
           )
           if confirmed {
-            await library.install(item.id)
+            _ = await library.install(item.id, displayName: summary.name)
           }
         }
       }
@@ -1104,12 +1312,12 @@ private struct MarketStyleDetailView: View {
 
   private func infoRow(_ title: String, value: String) -> some View {
     HStack {
-      Text(LocalizedStringKey(title)).foregroundStyle(.primary)
+      Text(LocalizedStringKey(title)).font(.body).foregroundStyle(.primary)
       Spacer()
-      Text(verbatim: value).foregroundStyle(AppDesign.ink2).monospacedDigit()
+      Text(verbatim: value).font(.body).foregroundStyle(AppDesign.ink2).monospacedDigit()
     }
     .padding(.horizontal, 16)
-    .frame(minHeight: 46)
+    .frame(minHeight: AppDesign.rowMinHeight)
   }
 }
 
@@ -1129,7 +1337,7 @@ private struct StylePrimaryAction: View {
         Text(LocalizedStringKey(title))
           .font(.body.weight(.semibold))
       }
-      .frame(maxWidth: .infinity, minHeight: 48)
+      .frame(maxWidth: .infinity, minHeight: 50)
     }
     .buttonStyle(PressFeedbackStyle())
     .foregroundStyle(.white)

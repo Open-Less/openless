@@ -36,6 +36,7 @@ import UIKit
   }
 
   var mailbox: Mailbox?
+  var onLocalSpeechProbeFinished: ((KeyboardLanguage, LocalSpeechProbeState) -> Void)?
   private let defaults = UserDefaults.standard
   private let osVersionKey = VoiceCaptureCircuitBreakerState.currentOSVersionKey()
   private let capture = KeyboardWebViewAudioCapture()
@@ -44,6 +45,35 @@ import UIKit
   private var availability: [KeyboardLanguage: (ready: Bool, checkedAt: Date)] = [:]
   private var probedLanguage: KeyboardLanguage?
   private(set) var localSpeechReady = false
+
+  var isWebKitCircuitBroken: Bool { circuitBreaker().isTripped }
+
+  func localSpeechState(for language: KeyboardLanguage, now: Date = Date()) -> LocalSpeechProbeState {
+    guard #available(iOS 26.0, *) else { return .unavailable }
+    if probes[language] != nil { return .probing }
+    if let cached = availability[language], now.timeIntervalSince(cached.checkedAt) < 30 {
+      return cached.ready ? .available : .unavailable
+    }
+    return .idle
+  }
+
+  func preRoutePlan(preferences: KeyboardPreferences, intent: KeyboardVoiceIntent,
+    snapshot: VoiceSnapshot?, hasFullAccess: Bool) -> VoiceCapturePreRoutePlan {
+    let hostFresh = snapshot?.isFresh() == true
+    let hostPossiblyReachable = snapshot.map {
+      $0.backgroundReady || $0.inForeground || $0.updatedAt != .distantPast
+    } ?? false
+    return VoiceCaptureRouter.preRoutePlan(
+      preferredRoute: preferences.voiceCaptureRoute,
+      osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+      circuitBreaker: circuitBreaker(),
+      intent: intent,
+      speechState: localSpeechState(for: preferences.language),
+      hostFresh: hostFresh,
+      hostPossiblyReachable: hostPossiblyReachable,
+      hasFullAccess: hasFullAccess
+    )
+  }
 
   init(mailbox: Mailbox? = nil) {
     self.mailbox = mailbox
@@ -55,27 +85,34 @@ import UIKit
 
   func probeLocalSpeech(language: KeyboardLanguage) {
     probedLanguage = language
-    localSpeechReady = availability[language]?.ready ?? false
-    guard #available(iOS 26.0, *), probes[language] == nil else { return }
-    if let cached = availability[language], Date().timeIntervalSince(cached.checkedAt) < 30 { return }
+    let currentState = localSpeechState(for: language)
+    localSpeechReady = currentState == .available
+    guard #available(iOS 26.0, *), currentState == .idle else { return }
     probes[language] = Task { [weak self] in
       let ready = await KeyboardModernSpeechRecognizer.checkAvailability(localeIdentifier: language.locale)
       guard let self, !Task.isCancelled else { return }
       self.availability[language] = (ready, Date())
       self.probes[language] = nil
+      let terminal: LocalSpeechProbeState = ready ? .available : .unavailable
       if self.probedLanguage == language { self.localSpeechReady = ready }
+      self.onLocalSpeechProbeFinished?(language, terminal)
     }
   }
 
   func decideRoute(preferences: KeyboardPreferences, intent: KeyboardVoiceIntent,
     snapshot: VoiceSnapshot?, hasFullAccess: Bool) -> VoiceCaptureRouteDecision {
-    if hasFullAccess { probeLocalSpeech(language: preferences.language) }
-    localSpeechReady = availability[preferences.language]?.ready ?? false
+    let breaker = circuitBreaker()
+    let raw = intent.kind == .dictation && intent.targetLanguage == nil
+      && (intent.stylePackID == nil || intent.stylePackID == "builtin.raw")
+    if hasFullAccess, preferences.voiceCaptureRoute == .automatic, !breaker.isTripped, raw {
+      probeLocalSpeech(language: preferences.language)
+    }
+    localSpeechReady = localSpeechState(for: preferences.language) == .available
     // A host is relay-ready only when fresh, idle (not busy), and capable of starting.
     let hostRelayReady = snapshot?.isFresh() == true && snapshot?.canStart == true && snapshot?.phase.isBusy != true
     return VoiceCaptureRouter.decide(.init(preferredRoute: preferences.voiceCaptureRoute,
       osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-      circuitBreaker: circuitBreaker(), intent: intent, localSpeechReady: localSpeechReady,
+      circuitBreaker: breaker, intent: intent, localSpeechReady: localSpeechReady,
       hostLive: hostRelayReady, hostBackgroundReady: snapshot?.backgroundReady == true,
       hostInForeground: snapshot?.inForeground == true, hasFullAccess: hasFullAccess))
   }

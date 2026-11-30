@@ -19,12 +19,13 @@ enum AppTheme: String, CaseIterable {
   }
 }
 
-/// Shared v14 design tokens for iOS screens, cards, typography and motion.
+/// Shared v15 design tokens aligned with iOS 26 official Settings/Photos measurements.
 enum AppDesign {
+  /// Matches iOS 26 official `.systemGroupedBackground` (`rgb(237, 236, 244)` in light mode).
   static let canvas = Color(uiColor: UIColor { traits in
     traits.userInterfaceStyle == .dark
       ? UIColor(red: 19.0 / 255.0, green: 20.0 / 255.0, blue: 23.0 / 255.0, alpha: 1)
-      : UIColor(red: 249.0 / 255.0, green: 249.0 / 255.0, blue: 252.0 / 255.0, alpha: 1)
+      : UIColor(red: 237.0 / 255.0, green: 236.0 / 255.0, blue: 244.0 / 255.0, alpha: 1)
   })
   static let surface = Color(uiColor: UIColor { traits in
     traits.userInterfaceStyle == .dark
@@ -89,21 +90,23 @@ enum AppDesign {
   static let success = Color(uiColor: .systemGreen)
   static let danger = Color(uiColor: .systemRed)
 
-  /// 62pt dock + 8pt above + 10pt below.
-  static let dockClearance: CGFloat = 80
+  /// 56pt dock + 8pt above + 10pt below.
+  static let dockClearance: CGFloat = 74
+  static let navButtonSize: CGFloat = 44
+  static let rowMinHeight: CGFloat = 52
 
   enum Space {
-    static let page: CGFloat = 20
+    static let page: CGFloat = 16
     static let section: CGFloat = 24
     static let card: CGFloat = 16
     static let tight: CGFloat = 12
   }
 
-  /// Concentric 4pt-grid continuous radii (inner r = outer R - p, min 4pt).
+  /// Concentric 4pt-grid continuous radii (`r = R - p` across sheets, cards, panels, controls & chips).
   enum Radius {
-    static let sheet: CGFloat = 24
+    static let sheet: CGFloat = 28
     static let card: CGFloat = 24
-    static let panel: CGFloat = 16
+    static let panel: CGFloat = 20
     static let control: CGFloat = 12
     static let tile: CGFloat = 12
     static let inner: CGFloat = 8
@@ -112,26 +115,61 @@ enum AppDesign {
   }
 }
 
-/// Six role-based motion curves aligned with DESIGN_SPEC v14.
-/// Reduce Motion always collapses to a short opacity-safe easeOut.
+/// Canonical motion duration & easing curve tokens.
+/// Uses strictly the 7 role-based curves (`easeOut`, `easeOutStrong`, `easeIn`,
+/// `easeInOut`, `overshoot`, `spring`, `linear`). Reduce Motion collapses
+/// movement/springs/overshoots to a plain 150ms fade.
 enum ProductMotion {
-  /// Elements entering the screen (`--ease-out`).
-  static let enter = Animation.timingCurve(0.0, 0.0, 0.58, 1.0, duration: 0.28)
-  /// Elements leaving the screen (`--ease-in`, shorter than enter).
-  static let exit = Animation.timingCurve(0.42, 0.0, 1.0, 1.0, duration: 0.20)
-  /// Cards/overlays settling into final position (`--ease-out-strong`).
-  static let settle = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.34)
-  /// In-screen layout/element repositioning (`--ease-in-out`).
-  static let move = Animation.timingCurve(0.42, 0.0, 0.58, 1.0, duration: 0.30)
-  /// Small confirmation feedback (`--ease-overshoot`).
-  static let confirm = Animation.timingCurve(0.34, 1.56, 0.64, 1.0, duration: 0.28)
-  /// Gesture rebound (`--ease-spring`).
+  // MARK: Duration tokens
+  static let durationPress: Double = 0.12
+  static let durationSmIn: Double = 0.22
+  static let durationSmOut: Double = 0.16
+  static let durationMd: Double = 0.30
+  static let durationMdOut: Double = 0.22
+  static let durationLg: Double = 0.40
+  static let durationReduced: Double = 0.15
+
+  // MARK: Canonical curves (7 tokens only)
+  /// `--ease-out`: cubic-bezier(0, 0, .58, 1) — entrances.
+  static func easeOut(_ duration: Double) -> Animation {
+    .timingCurve(0.0, 0.0, 0.58, 1.0, duration: duration)
+  }
+  /// `--ease-out-strong`: cubic-bezier(.22, 1, .36, 1) — responsive small parts settling after tap.
+  static func easeOutStrong(_ duration: Double) -> Animation {
+    .timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)
+  }
+  /// `--ease-in`: cubic-bezier(.42, 0, 1, 1) — exits only.
+  static func easeIn(_ duration: Double) -> Animation {
+    .timingCurve(0.42, 0.0, 1.0, 1.0, duration: duration)
+  }
+  /// `--ease-in-out`: cubic-bezier(.42, 0, .58, 1) — on-screen moves & resizes.
+  static func easeInOut(_ duration: Double) -> Animation {
+    .timingCurve(0.42, 0.0, 0.58, 1.0, duration: duration)
+  }
+  /// `--ease-overshoot`: cubic-bezier(.34, 1.56, .64, 1) — small (<=64px) confirmations only.
+  static func overshoot(_ duration: Double) -> Animation {
+    .timingCurve(0.34, 1.56, 0.64, 1.0, duration: duration)
+  }
+  /// `--ease-spring`: gesture-release rebound & snap-back settle.
   static let spring = Animation.spring(response: 0.36, dampingFraction: 0.80)
-  /// Corner-Origin Morph menu curve (cubic-bezier(.32, .72, 0, 1)).
-  static let cornerMorph = Animation.timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.42)
-  static let quick = Animation.timingCurve(0.0, 0.0, 0.58, 1.0, duration: 0.18)
+  /// `linear`: continuous running sweeps/spinners only.
+  static func linear(_ duration: Double) -> Animation {
+    .linear(duration: duration)
+  }
+
+  // MARK: Role presets
+  static let press = easeOut(durationPress)
+  static let enter = easeOut(durationSmIn)
+  static let enterPanel = easeOut(durationMd)
+  static let exit = easeIn(durationSmOut)
+  static let exitPanel = easeIn(durationMdOut)
+  static let settle = easeOutStrong(durationSmIn)
+  static let move = easeInOut(durationMd)
+  static let confirm = overshoot(durationSmIn * 1.35)
+  static let cornerMorph = enterPanel
+  static let quick = easeOutStrong(durationPress)
   static let standard = settle
-  static let reduced = Animation.easeOut(duration: 0.15)
+  static let reduced = easeOut(durationReduced)
 
   static func resolve(_ animation: Animation, reduce: Bool) -> Animation {
     reduce ? reduced : animation
@@ -195,45 +233,103 @@ struct IconTile: View {
   }
 }
 
+enum EmptyStateSize {
+  case page, card, row, menu
+}
+
 enum EmptyIllustrationKind {
   case chart
   case history
   case vocabulary
+  case styles
   case search
   case alert
+  case notes
+  case globe
+  case clock
 }
 
+/// Unified 4-size EmptyState (page / card / row / menu) with quiet-slate wireframes & two-tone icons,
+/// spinning reload button, 300ms fade+6pt rise (reduced-motion safe), and VoiceOver polite announcement.
 struct EmptyState: View {
   let symbol: String
   let illustration: EmptyIllustrationKind?
+  let size: EmptyStateSize
   let title: String
+  var titleVerbatim: Bool = false
   let message: String
   var actionTitle: String? = nil
   var actionSecondary: Bool = false
+  var secondaryActionTitle: String? = nil
   var retrying: Bool = false
+  var announceNoResults: Bool = false
   var action: (() -> Void)? = nil
+  var secondaryAction: (() -> Void)? = nil
+
+  @State private var appeared = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
     symbol: String = "tray",
     illustration: EmptyIllustrationKind? = nil,
+    size: EmptyStateSize = .page,
     title: String,
+    titleVerbatim: Bool = false,
     message: String = "",
     actionTitle: String? = nil,
     actionSecondary: Bool = false,
+    secondaryActionTitle: String? = nil,
     retrying: Bool = false,
-    action: (() -> Void)? = nil
+    announceNoResults: Bool = false,
+    action: (() -> Void)? = nil,
+    secondaryAction: (() -> Void)? = nil
   ) {
     self.symbol = symbol
     self.illustration = illustration
+    self.size = size
     self.title = title
+    self.titleVerbatim = titleVerbatim
     self.message = message
     self.actionTitle = actionTitle
     self.actionSecondary = actionSecondary
+    self.secondaryActionTitle = secondaryActionTitle
     self.retrying = retrying
+    self.announceNoResults = announceNoResults
     self.action = action
+    self.secondaryAction = secondaryAction
+  }
+
+  @ViewBuilder
+  private var titleText: some View {
+    if titleVerbatim {
+      Text(verbatim: title)
+    } else {
+      Text(LocalizedStringKey(title))
+    }
   }
 
   var body: some View {
+    Group {
+      switch size {
+      case .page: pageLayout
+      case .card: cardLayout
+      case .row: rowLayout
+      case .menu: menuLayout
+      }
+    }
+    .opacity(appeared ? 1 : 0)
+    .offset(y: appeared || reduceMotion ? 0 : 6)
+    .onAppear {
+      withAnimation(ProductMotion.resolve(ProductMotion.enterPanel, reduce: reduceMotion)) {
+        appeared = true
+      }
+      if announceNoResults {
+        UIAccessibility.post(notification: .announcement, argument: title)
+      }
+    }
+  }
+
+  private var pageLayout: some View {
     VStack(spacing: 12) {
       if let illustration {
         EmptySlateIllustration(kind: illustration)
@@ -246,7 +342,7 @@ struct EmptyState: View {
           .background(AppDesign.emptySlate.opacity(0.12), in: Circle())
           .accessibilityHidden(true)
       }
-      Text(LocalizedStringKey(title))
+      titleText
         .font(.headline)
         .foregroundStyle(.primary)
         .multilineTextAlignment(.center)
@@ -256,36 +352,139 @@ struct EmptyState: View {
           .foregroundStyle(AppDesign.ink2)
           .multilineTextAlignment(.center)
           .lineSpacing(3)
-          .frame(maxWidth: 260)
+          .frame(maxWidth: 268)
       }
-      if let actionTitle, let action {
-        Button(action: action) {
-          HStack(spacing: 6) {
-            if retrying {
-              ProgressView()
-                .controlSize(.small)
-                .tint(actionSecondary ? AppDesign.accent : .white)
+      if actionTitle != nil || secondaryActionTitle != nil {
+        HStack(spacing: 10) {
+          if let actionTitle, let action {
+            Button(action: action) {
+              HStack(spacing: 6) {
+                if retrying || illustration == .alert {
+                  TurningRefreshIcon(
+                    spinning: retrying,
+                    size: 14,
+                    color: actionSecondary ? AppDesign.accent : .white
+                  )
+                }
+                Text(LocalizedStringKey(actionTitle))
+                  .font(.subheadline.weight(.semibold))
+                  .lineLimit(1)
+              }
+              .padding(.horizontal, 18)
+              .frame(minHeight: 38)
+              .foregroundStyle(actionSecondary ? AppDesign.accent : Color.white)
+              .background(
+                actionSecondary ? AppDesign.accentSoft : AppDesign.accent,
+                in: Capsule()
+              )
             }
-            Text(LocalizedStringKey(actionTitle))
-              .font(.subheadline.weight(.semibold))
-              .lineLimit(1)
+            .buttonStyle(PressFeedbackStyle())
+            .disabled(retrying)
           }
-          .padding(.horizontal, 18)
-          .frame(minHeight: 38)
-          .foregroundStyle(actionSecondary ? AppDesign.accent : Color.white)
-          .background(
-            actionSecondary ? AppDesign.accentSoft : AppDesign.accent,
-            in: Capsule()
-          )
+          if let secondaryActionTitle, let secondaryAction {
+            Button(action: secondaryAction) {
+              Text(LocalizedStringKey(secondaryActionTitle))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(AppDesign.accent)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 38)
+            }
+            .buttonStyle(PressFeedbackStyle())
+          }
         }
-        .buttonStyle(PressFeedbackStyle())
-        .disabled(retrying)
         .padding(.top, 4)
       }
     }
     .frame(maxWidth: .infinity)
-    .padding(.vertical, 36)
+    .padding(.vertical, 32)
     .padding(.horizontal, 16)
+  }
+
+  private var cardLayout: some View {
+    HStack(spacing: 12) {
+      ZStack {
+        RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous)
+          .fill(AppDesign.emptySlate.opacity(0.12))
+        KubaiDuotoneIconView(duotoneIconForCard, size: 22, color: AppDesign.emptySlate)
+      }
+      .frame(width: 40, height: 40)
+      .accessibilityHidden(true)
+
+      titleText
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.primary)
+        .lineLimit(2)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+      if let actionTitle, let action {
+        Button(action: action) {
+          HStack(spacing: 5) {
+            if retrying || illustration == .alert {
+              TurningRefreshIcon(spinning: retrying, size: 13, color: AppDesign.accent)
+            }
+            Text(LocalizedStringKey(actionTitle))
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(AppDesign.accent)
+              .lineLimit(1)
+              .fixedSize(horizontal: true, vertical: false)
+          }
+          .padding(.horizontal, 8)
+          .frame(minHeight: 36)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(PressFeedbackStyle())
+        .disabled(retrying)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .frame(minHeight: 56)
+  }
+
+  private var rowLayout: some View {
+    HStack(spacing: 12) {
+      titleText
+        .font(.footnote)
+        .foregroundStyle(AppDesign.ink2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if let actionTitle, let action {
+        Button(action: action) {
+          Text(LocalizedStringKey(actionTitle))
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(AppDesign.accent)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(.horizontal, 16)
+    .frame(minHeight: 48)
+  }
+
+  private var menuLayout: some View {
+    titleText
+      .font(.footnote)
+      .foregroundStyle(AppDesign.ink2)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 14)
+  }
+
+  private var duotoneIconForCard: KubaiDuotoneIconName {
+    switch illustration {
+    case .alert: .alert
+    case .chart: .panelBottom
+    case .clock: .clock
+    case .globe: .globe
+    case .notes: .notes
+    case .search: .search
+    case .styles: .sparkles
+    case .vocabulary: .notes
+    case .history, .none: .clock
+    }
   }
 }
 
@@ -296,52 +495,317 @@ private struct EmptySlateIllustration: View {
     ZStack {
       switch kind {
       case .chart:
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
+        RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous)
           .fill(slate.opacity(0.10))
-          .frame(width: 64, height: 56)
+          .frame(width: 84, height: 64)
           .overlay {
             HStack(alignment: .bottom, spacing: 6) {
-              RoundedRectangle(cornerRadius: 3).fill(slate.opacity(0.32)).frame(width: 8, height: 14)
-              RoundedRectangle(cornerRadius: 3).fill(slate.opacity(0.45)).frame(width: 8, height: 24)
-              RoundedRectangle(cornerRadius: 3).fill(slate.opacity(0.28)).frame(width: 8, height: 18)
-              RoundedRectangle(cornerRadius: 3).fill(slate.opacity(0.55)).frame(width: 8, height: 30)
+              RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous).fill(slate.opacity(0.32)).frame(width: 10, height: 16)
+              RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous).fill(slate.opacity(0.45)).frame(width: 10, height: 28)
+              RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous).fill(slate.opacity(0.28)).frame(width: 10, height: 20)
+              RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous).fill(slate.opacity(0.55)).frame(width: 10, height: 34)
             }
             .padding(.bottom, 10)
           }
       case .history:
-        VStack(spacing: 6) {
+        // 120x90 miniature History card-stack wireframe
+        VStack(spacing: 8) {
           ForEach(0..<2, id: \.self) { index in
-            HStack(spacing: 8) {
-              Circle().fill(slate.opacity(index == 0 ? 0.35 : 0.22)).frame(width: 10, height: 10)
-              VStack(alignment: .leading, spacing: 4) {
-                RoundedRectangle(cornerRadius: 2).fill(slate.opacity(0.45)).frame(width: index == 0 ? 52 : 38, height: 5)
-                RoundedRectangle(cornerRadius: 2).fill(slate.opacity(0.22)).frame(width: index == 0 ? 74 : 58, height: 4)
+            VStack(alignment: .leading, spacing: 5) {
+              HStack {
+                RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous)
+                  .fill(slate.opacity(0.28)).frame(width: index == 0 ? 34 : 26, height: 4)
+                Spacer()
+                RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous)
+                  .fill(slate.opacity(0.18)).frame(width: 18, height: 4)
               }
+              RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous)
+                .fill(slate.opacity(0.52)).frame(width: index == 0 ? 78 : 64, height: 5)
+              RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous)
+                .fill(slate.opacity(0.24)).frame(width: index == 0 ? 62 : 48, height: 4)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(slate.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(8)
+            .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous).strokeBorder(AppDesign.outline, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 2)
           }
         }
+        .frame(width: 120, height: 90)
       case .vocabulary:
-        ZStack {
-          RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(slate.opacity(0.10))
-            .frame(width: 72, height: 64)
-          KubaiIconView(.book, size: 28, strokeWidth: 1.85, color: slate)
+        // 120x90 miniature grouped vocabulary list wireframe with quiet-slate + mark
+        ZStack(alignment: .bottomTrailing) {
+          VStack(spacing: 6) {
+            ForEach(0..<3, id: \.self) { idx in
+              HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous)
+                  .fill(slate.opacity(idx == 0 ? 0.32 : 0.20)).frame(width: 12, height: 12)
+                RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous)
+                  .fill(slate.opacity(idx == 0 ? 0.52 : 0.30)).frame(width: idx == 0 ? 54 : (idx == 1 ? 42 : 48), height: 5)
+                Spacer()
+              }
+              if idx < 2 { Divider().opacity(0.5) }
+            }
+          }
+          .padding(10)
+          .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous))
+          .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous).strokeBorder(AppDesign.outline, lineWidth: 1))
+          .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 2)
+
+          Circle()
+            .fill(slate)
+            .frame(width: 22, height: 22)
+            .overlay(KubaiIconView(.plus, size: 11, strokeWidth: 2.2, color: .white))
+            .offset(x: 4, y: 4)
         }
+        .frame(width: 112, height: 84)
+      case .styles:
+        // 120x90 miniature Style card wireframe with icon tile + pill button
+        VStack(spacing: 8) {
+          ForEach(0..<2, id: \.self) { idx in
+            HStack(spacing: 8) {
+              RoundedRectangle(cornerRadius: AppDesign.Radius.icon, style: .continuous)
+                .fill(slate.opacity(idx == 0 ? 0.28 : 0.16)).frame(width: 20, height: 20)
+              VStack(alignment: .leading, spacing: 4) {
+                RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous)
+                  .fill(slate.opacity(0.52)).frame(width: idx == 0 ? 40 : 32, height: 5)
+                RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous)
+                  .fill(slate.opacity(0.24)).frame(width: idx == 0 ? 50 : 42, height: 4)
+              }
+              Spacer(minLength: 4)
+              Capsule()
+                .fill(idx == 0 ? slate : slate.opacity(0.18))
+                .frame(width: 24, height: 12)
+            }
+            .padding(8)
+            .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous).strokeBorder(AppDesign.outline, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 2)
+          }
+        }
+        .frame(width: 120, height: 90)
       case .search:
-        ZStack {
-          Circle().fill(slate.opacity(0.10)).frame(width: 60, height: 60)
-          KubaiIconView(.search, size: 26, strokeWidth: 1.85, color: slate)
+        // Compact 80x60 search-over-card wireframe
+        ZStack(alignment: .bottomTrailing) {
+          VStack(alignment: .leading, spacing: 5) {
+            RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous).fill(slate.opacity(0.42)).frame(width: 44, height: 5)
+            RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous).fill(slate.opacity(0.22)).frame(width: 56, height: 4)
+            RoundedRectangle(cornerRadius: AppDesign.Radius.chip, style: .continuous).fill(slate.opacity(0.16)).frame(width: 36, height: 4)
+          }
+          .padding(10)
+          .frame(width: 72, height: 50, alignment: .leading)
+          .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous))
+          .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous).strokeBorder(AppDesign.outline, lineWidth: 1))
+          .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 2)
+
+          KubaiDuotoneIconView(.search, size: 22, color: slate)
+            .padding(4)
+            .background(AppDesign.canvas, in: Circle())
+            .offset(x: 6, y: 6)
         }
+        .frame(width: 80, height: 60)
       case .alert:
-        ZStack {
-          Circle().fill(AppDesign.danger.opacity(0.10)).frame(width: 60, height: 60)
-          KubaiIconView(.alert, size: 28, strokeWidth: 1.9, color: AppDesign.danger)
+        KubaiDuotoneIconView(.alert, size: 48, color: slate)
+      case .notes:
+        KubaiDuotoneIconView(.notes, size: 48, color: slate)
+      case .globe:
+        KubaiDuotoneIconView(.globe, size: 48, color: slate)
+      case .clock:
+        KubaiDuotoneIconView(.clock, size: 48, color: slate)
+      }
+    }
+  }
+}
+
+// MARK: - Waiting & Loading Primitives (300ms Delay / 500ms Min, Shimmer Skeletons, Turning Icons)
+
+/// Shared 300ms show-delay + 500ms minimum-duration gate so sub-300ms operations never flicker.
+@MainActor
+final class DelayedLoadingGate: ObservableObject {
+  @Published private(set) var visible = false
+  private var shownAt: Date?
+  private var task: Task<Void, Never>?
+
+  func update(loading: Bool, delayMs: UInt64 = 300, minVisibleMs: UInt64 = 500) {
+    task?.cancel()
+    if loading {
+      if visible { return }
+      task = Task { @MainActor [weak self] in
+        do { try await Task.sleep(nanoseconds: delayMs * 1_000_000) } catch { return }
+        guard let self else { return }
+        self.shownAt = Date()
+        self.visible = true
+      }
+    } else {
+      guard visible else { return }
+      let elapsedMs = UInt64(max(0, Date().timeIntervalSince(shownAt ?? Date())) * 1000)
+      if elapsedMs >= minVisibleMs {
+        visible = false
+        shownAt = nil
+      } else {
+        let remaining = minVisibleMs - elapsedMs
+        task = Task { @MainActor [weak self] in
+          do { try await Task.sleep(nanoseconds: remaining * 1_000_000) } catch { return }
+          guard let self else { return }
+          self.visible = false
+          self.shownAt = nil
         }
       }
     }
+  }
+}
+
+/// 1.2s shimmer sweep across skeleton shapes (collapses to soft opacity pulse under Reduce Motion).
+struct ShimmerModifier: ViewModifier {
+  @State private var phase: CGFloat = -0.6
+  @State private var pulse = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
+
+  func body(content: Content) -> some View {
+    if reduceMotion {
+      content
+        .opacity(pulse ? 0.55 : 0.92)
+        .onAppear {
+          withAnimation(ProductMotion.easeInOut(0.9).repeatForever(autoreverses: true)) {
+            pulse = true
+          }
+        }
+    } else {
+      content
+        .overlay {
+          GeometryReader { geo in
+            let bandWidth = max(140, geo.size.width * 0.65)
+            LinearGradient(
+              colors: [
+                Color.clear,
+                Color.white.opacity(colorScheme == .dark ? 0.14 : 0.72),
+                Color.clear,
+              ],
+              startPoint: .leading,
+              endPoint: .trailing
+            )
+            .frame(width: bandWidth)
+            .offset(x: phase * (geo.size.width + bandWidth) - bandWidth * 0.5)
+          }
+          .allowsHitTesting(false)
+        }
+        .clipped()
+        .onAppear {
+          phase = -0.4
+          withAnimation(ProductMotion.linear(1.2).repeatForever(autoreverses: false)) {
+            phase = 1.4
+          }
+        }
+    }
+  }
+}
+
+struct SkeletonBar: View {
+  var width: CGFloat? = nil
+  var height: CGFloat = 12
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: 6, style: .continuous)
+      .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color(red: 240/255, green: 240/255, blue: 242/255))
+      .frame(width: width, height: height)
+      .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
+  }
+}
+
+struct CardSkeletonList: View {
+  var count: Int = 3
+  var body: some View {
+    VStack(spacing: 12) {
+      ForEach(0..<count, id: \.self) { idx in
+        VStack(alignment: .leading, spacing: 10) {
+          SkeletonBar(width: idx % 2 == 0 ? 132 : 108, height: 14)
+          SkeletonBar(height: 12)
+          SkeletonBar(width: idx % 2 == 0 ? 196 : 156, height: 12)
+        }
+        .productCard()
+      }
+    }
+    .modifier(ShimmerModifier())
+    .accessibilityHidden(true)
+  }
+}
+
+struct GroupedRowSkeletonList: View {
+  var count: Int = 4
+  var showLeadingTile: Bool = true
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(0..<count, id: \.self) { idx in
+        if idx > 0 { Divider().padding(.leading, showLeadingTile ? 56 : 16) }
+        HStack(spacing: 12) {
+          if showLeadingTile {
+            SkeletonBar(width: 32, height: 32)
+              .clipShape(RoundedRectangle(cornerRadius: AppDesign.Radius.icon, style: .continuous))
+          }
+          SkeletonBar(width: idx % 2 == 0 ? 148 : 112, height: 14)
+          Spacer()
+          SkeletonBar(width: 42, height: 12)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: AppDesign.rowMinHeight)
+      }
+    }
+    .groupedInsetCard()
+    .modifier(ShimmerModifier())
+    .accessibilityHidden(true)
+  }
+}
+
+struct DetailSkeletonView: View {
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: 10) {
+        SkeletonBar(width: 140, height: 18)
+        SkeletonBar(height: 12)
+        SkeletonBar(width: 210, height: 12)
+      }
+      .productCard()
+      GroupedRowSkeletonList(count: 2, showLeadingTile: false)
+    }
+    .modifier(ShimmerModifier())
+    .accessibilityHidden(true)
+  }
+}
+
+/// Action icon (e.g. refresh / sync) that turns smoothly in whole turns while active,
+/// honoring Reduce Motion by keeping the icon static.
+struct TurningRefreshIcon: View {
+  let spinning: Bool
+  var size: CGFloat = 15
+  var strokeWidth: CGFloat = 2.0
+  var color: Color = AppDesign.accent
+
+  @State private var angle: Double = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    KubaiIconView(.refresh, size: size, strokeWidth: strokeWidth, color: color)
+      .rotationEffect(.degrees(reduceMotion ? 0 : angle))
+      .onChange(of: spinning) { active in
+        guard !reduceMotion else { return }
+        if active {
+          withAnimation(ProductMotion.linear(0.9).repeatForever(autoreverses: false)) {
+            angle += 360
+          }
+        } else {
+          let nextWhole = ceil(angle / 360.0) * 360.0
+          withAnimation(ProductMotion.easeOutStrong(0.32)) {
+            angle = nextWhole
+          }
+        }
+      }
+      .onAppear {
+        guard spinning, !reduceMotion else { return }
+        withAnimation(ProductMotion.linear(0.9).repeatForever(autoreverses: false)) {
+          angle = 360
+        }
+      }
   }
 }
 
@@ -375,7 +839,7 @@ struct PressFeedbackStyle: ButtonStyle {
     configuration.label
       .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
       .opacity(configuration.isPressed ? 0.84 : 1)
-      .animation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion), value: configuration.isPressed)
+      .animation(ProductMotion.resolve(ProductMotion.press, reduce: reduceMotion), value: configuration.isPressed)
   }
 }
 
@@ -419,7 +883,7 @@ struct FixedActionPill: View {
     .buttonStyle(PressFeedbackStyle())
     .opacity(!active && disabled ? 0.45 : 1)
     .disabled(disabled || busy)
-    .animation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion), value: active)
+    .animation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion), value: active)
   }
 }
 
@@ -547,22 +1011,29 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
   }
 }
 
-/// Reusable iOS segmented control with smooth spring thumb indicator.
+/// Reusable iOS 26 Capsule segmented control with spring thumb AND continuous horizontal drag-to-slide switching (#10).
 struct OpenLessSegmentedControl<Value: Hashable>: View {
   let items: [(value: Value, title: String)]
   @Binding var selection: Value
   var hapticsEnabled: Bool = true
   @Namespace private var namespace
+  @GestureState private var dragIndex: Int? = nil
+  @State private var trackWidth: CGFloat = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var activeIndex: Int {
+    if let dragIndex, items.indices.contains(dragIndex) { return dragIndex }
+    return items.firstIndex(where: { $0.value == selection }) ?? 0
+  }
 
   var body: some View {
     HStack(spacing: 2) {
-      ForEach(items, id: \.value) { item in
-        let selected = selection == item.value
+      ForEach(Array(items.enumerated()), id: \.element.value) { idx, item in
+        let selected = activeIndex == idx
         Button {
           guard selection != item.value else { return }
           InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
-          withAnimation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion)) {
+          withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
             selection = item.value
           }
         } label: {
@@ -571,22 +1042,151 @@ struct OpenLessSegmentedControl<Value: Hashable>: View {
             .foregroundStyle(selected ? Color.primary : AppDesign.ink2)
             .lineLimit(1)
             .minimumScaleFactor(0.85)
-            .frame(maxWidth: .infinity, minHeight: 32)
+            .frame(maxWidth: .infinity, minHeight: 34)
             .background {
               if selected {
-                RoundedRectangle(cornerRadius: AppDesign.Radius.inner, style: .continuous)
+                Capsule(style: .continuous)
                   .fill(AppDesign.surface)
                   .shadow(color: Color.black.opacity(0.08), radius: 3, x: 0, y: 1)
                   .matchedGeometryEffect(id: "segThumb", in: namespace)
               }
             }
-            .contentShape(Rectangle())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
       }
     }
     .padding(3)
-    .background(AppDesign.surface2, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    .background(AppDesign.surface2, in: Capsule(style: .continuous))
+    .background(
+      GeometryReader { geo in
+        Color.clear
+          .onAppear { trackWidth = geo.size.width }
+          .onChange(of: geo.size.width) { trackWidth = $0 }
+      }
+    )
+    .contentShape(Capsule())
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 8)
+        .updating($dragIndex) { value, state, _ in
+          guard items.count > 1, trackWidth > 1 else { return }
+          let idx = min(max(Int(floor((value.location.x / trackWidth) * CGFloat(items.count))), 0), items.count - 1)
+          if state != idx {
+            state = idx
+            InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+          }
+        }
+        .onEnded { value in
+          guard items.count > 1, trackWidth > 1 else { return }
+          let idx = min(max(Int(floor((value.location.x / trackWidth) * CGFloat(items.count))), 0), items.count - 1)
+          let chosen = items[idx].value
+          guard selection != chosen else { return }
+          withAnimation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion)) {
+            selection = chosen
+          }
+        }
+    )
+    .animation(
+      ProductMotion.resolve(dragIndex != nil ? ProductMotion.settle : ProductMotion.move, reduce: reduceMotion),
+      value: activeIndex
+    )
+  }
+}
+
+/// Standard iOS Settings horizontal push selection list with blue checkmarks (replaces popup menus).
+struct SettingsOptionSelectionView<Value: Hashable>: View {
+  struct Option: Identifiable {
+    let value: Value
+    let title: String
+    var localized: Bool = true
+    var id: Value { value }
+  }
+
+  let title: String
+  var caption: String? = nil
+  let options: [Option]
+  @Binding var selection: Value
+  var hapticsEnabled: Bool = true
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(spacing: 0) {
+      LiquidGlassSubpageNavBar(title: title)
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          if let caption, !caption.isEmpty {
+            Text(LocalizedStringKey(caption))
+              .font(.footnote)
+              .foregroundStyle(AppDesign.ink2)
+              .padding(.horizontal, 8)
+          }
+
+          VStack(spacing: 0) {
+            ForEach(Array(options.enumerated()), id: \.element.value) { idx, option in
+              if idx > 0 { Divider().padding(.leading, 16) }
+              let isSelected = selection == option.value
+              Button {
+                InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+                selection = option.value
+              } label: {
+                HStack(spacing: 12) {
+                  Group {
+                    if option.localized {
+                      Text(LocalizedStringKey(option.title))
+                    } else {
+                      Text(verbatim: option.title)
+                    }
+                  }
+                  .font(.body)
+                  .foregroundStyle(.primary)
+                  Spacer()
+                  if isSelected {
+                    KubaiIconView(.check, size: 17, strokeWidth: 2.3, color: AppDesign.accent)
+                  }
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: AppDesign.rowMinHeight)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+          }
+          .groupedInsetCard()
+        }
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, 32)
+      }
+    }
+    .background(AppDesign.canvas)
+    .background(InteractivePopEnabler().frame(width: 0, height: 0))
+    .navigationBarBackButtonHidden(true)
+    .toolbar(.hidden, for: .navigationBar)
+  }
+}
+
+extension View {
+  @ViewBuilder
+  func navigationDestinationCompat<V: Hashable, D: View>(
+    item: Binding<V?>,
+    @ViewBuilder destination: @escaping (V) -> D
+  ) -> some View {
+    if #available(iOS 17.0, *) {
+      navigationDestination(item: item, destination: destination)
+    } else {
+      navigationDestination(
+        isPresented: Binding(
+          get: { item.wrappedValue != nil },
+          set: { if !$0 { item.wrappedValue = nil } }
+        )
+      ) {
+        if let value = item.wrappedValue {
+          destination(value)
+        }
+      }
+    }
   }
 }

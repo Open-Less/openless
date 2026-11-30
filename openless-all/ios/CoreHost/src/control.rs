@@ -664,6 +664,22 @@ impl Host {
     }
 }
 
+fn sync_state_reason(state: openless_core::cloud_sync_e2ee::SyncState) -> &'static str {
+    use openless_core::cloud_sync_e2ee::SyncState;
+    match state {
+        SyncState::Disabled => "disabled",
+        SyncState::SignInRequired => "sign_in_required",
+        SyncState::UnlockRequired => "unlock_required",
+        SyncState::Ready => "ready",
+        SyncState::Pending => "pending",
+        SyncState::Syncing => "syncing",
+        SyncState::Conflict => "conflict",
+        SyncState::Failed => "failed",
+        SyncState::OutcomeUnknown => "outcome_unknown",
+        SyncState::RecoveryRequired => "recovery_required",
+    }
+}
+
 pub(crate) fn forward_previews(
     backend: &Arc<OpenLessBackend>,
     broker: Arc<Broker>,
@@ -675,10 +691,47 @@ pub(crate) fn forward_previews(
         loop {
             let event = match subscription.recv().await {
                 Ok(event) => event,
-                Err(EventRecvError::Lagged(_)) => { texts.clear(); continue; },
+                Err(EventRecvError::Lagged(_)) => {
+                    texts.clear();
+                    if !broker.closed.load(Ordering::Acquire) {
+                        broker.emit(json!({
+                            "kind": "syncStateChanged",
+                            "event": "syncStateChanged",
+                            "reason": "lagged"
+                        }));
+                    }
+                    continue;
+                }
                 Err(_) => break,
             };
             if broker.closed.load(Ordering::Acquire) { break; }
+            match &event.kind {
+                BackendEventKind::CloudSyncStateChanged(sync_event) => {
+                    broker.emit(json!({
+                        "kind": "syncStateChanged",
+                        "event": "syncStateChanged",
+                        "reason": sync_state_reason(sync_event.status.sync_state)
+                    }));
+                    continue;
+                }
+                BackendEventKind::CloudSyncConflictDetected(_) => {
+                    broker.emit(json!({
+                        "kind": "syncStateChanged",
+                        "event": "syncStateChanged",
+                        "reason": "conflict_detected"
+                    }));
+                    continue;
+                }
+                BackendEventKind::CloudSyncRestoreCompleted(_) => {
+                    broker.emit(json!({
+                        "kind": "syncRestoreCommitted",
+                        "event": "syncRestoreCommitted",
+                        "reason": "restore_committed"
+                    }));
+                    continue;
+                }
+                _ => {}
+            }
             let Some(session) = event.session_id else { continue; };
             let (stage, delta) = match event.kind {
                 BackendEventKind::TranscriptDelta(delta) => ("asr", delta),

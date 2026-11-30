@@ -6,7 +6,9 @@ struct NativeSearchField: UIViewRepresentable {
   var placeholder: String
   var identifier: String
   var focused: Bool = false
+  var hideBuiltInIcon: Bool = false
   var onIconTap: (() -> Void)? = nil
+  var onEndEditing: (() -> Void)? = nil
   @Environment(\.locale) private var locale
 
   func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
@@ -23,17 +25,25 @@ struct NativeSearchField: UIViewRepresentable {
     field.font = .preferredFont(forTextStyle: .body)
     field.adjustsFontForContentSizeCategory = true
     field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    if hideBuiltInIcon {
+      field.leftView = nil
+      field.leftViewMode = .never
+    }
     return field
   }
   func updateUIView(_ field: UISearchTextField, context: Context) {
     context.coordinator.text = $text
+    context.coordinator.onEndEditing = onEndEditing
     if field.text != text { field.text = text }
     let language = locale.language.languageCode?.identifier == "en" ? "en" : "zh-Hans"
     let bundle = Bundle.main.path(forResource: language, ofType: "lproj").flatMap(Bundle.init(path:)) ?? .main
     field.placeholder = bundle.localizedString(forKey: placeholder, value: placeholder, table: nil)
     field.accessibilityIdentifier = identifier
     context.coordinator.onIconTap = onIconTap
-    if onIconTap != nil, !(field.leftView is UIButton) {
+    if hideBuiltInIcon && onIconTap == nil {
+      field.leftView = nil
+      field.leftViewMode = .never
+    } else if onIconTap != nil, !(field.leftView is UIButton) {
       let icon = UIButton(type: .system)
       icon.setImage(KubaiIconView.uiImage(.search, size: 18, strokeWidth: 1.9), for: .normal)
       icon.tintColor = .label
@@ -56,10 +66,18 @@ struct NativeSearchField: UIViewRepresentable {
     var text: Binding<String>
     var requestedFocus = false
     var onIconTap: (() -> Void)?
+    var onEndEditing: (() -> Void)?
     @objc func iconTapped() { onIconTap?() }
     init(text: Binding<String>) { self.text = text }
     @objc func changed(_ field: UITextField) { text.wrappedValue = field.text ?? "" }
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool { textField.resignFirstResponder(); return true }
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+      textField.resignFirstResponder()
+      return true
+    }
+    func textFieldDidEndEditing(_ textField: UITextField) {
+      requestedFocus = false
+      onEndEditing?()
+    }
   }
 }
 

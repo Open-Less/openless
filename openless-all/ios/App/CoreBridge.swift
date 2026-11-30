@@ -39,6 +39,8 @@ struct CoreGeneratedPreview: Decodable {
 }
 struct CoreEvent: Decodable {
   let kind: String
+  let event: String?
+  let reason: String?
   let requestID: String?
   let operation: String?
   let sessionID: String?
@@ -56,6 +58,11 @@ struct CoreEvent: Decodable {
   let intent: KeyboardVoiceIntent?
   let outputDisposition: String?
   let preview: CoreGeneratedPreview?
+}
+
+private struct SyncHostNotificationPayload: Decodable {
+  let event: String
+  let reason: String?
 }
 
 private nonisolated let eventCallback: OLCoreEvent = { token, bytes, length in
@@ -114,12 +121,14 @@ final class CoreBridge {
   nonisolated let handle: UInt64
   private let token: UInt64
   private var controls: [String: CheckedContinuation<Data, any Error>] = [:]
-  private var controlTimeouts: [String: Task<Void, Never>] = [:]
+  private var controlWatchdog: Task<Void, Never>?
   private var queuedControls: [(id: String, command: [String: Any])] = []
   private var activeControlID: String?
+  private var activeControlTimedOut = false
+  private var busyRetryPending = false
   private var closed = false
   private var mutationRequests: Set<String> = []
-  var hasPendingControls: Bool { !controls.isEmpty }
+  var hasPendingControls: Bool { !controls.isEmpty || activeControlID != nil }
   var onConfigurationMutation: (() -> Void)?
   var onEvent: ((CoreEvent) -> Void)?
   var onAudio: ((String, Data) -> Void)?
@@ -154,55 +163,142 @@ final class CoreBridge {
     return bridge
   }
   fileprivate func receive(_ data: Data) {
+    if let syncEvent = try? JSONDecoder().decode(SyncHostNotificationPayload.self, from: data) {
+      if syncEvent.event == "syncStateChanged" {
+        NotificationCenter.default.post(name: Notification.Name("app.openless.ios.coreSyncStateChanged"), object: nil)
+        return
+      }
+      if syncEvent.event == "syncRestoreCommitted" {
+        NotificationCenter.default.post(name: Notification.Name("app.openless.ios.coreSyncRestoreCommitted"), object: nil)
+        return
+      }
+    }
     guard let event = try? JSONDecoder().decode(CoreEvent.self, from: data) else { return }
+    if event.kind == "syncStateChanged" {
+      NotificationCenter.default.post(name: Notification.Name("app.openless.ios.coreSyncStateChanged"), object: nil)
+      return
+    }
+    if event.kind == "syncRestoreCommitted" {
+      NotificationCenter.default.post(name: Notification.Name("app.openless.ios.coreSyncRestoreCommitted"), object: nil)
+      return
+    }
     if event.kind == "controlResult", let id = event.requestID {
       if event.ok == true, let data = event.json?.data(using: .utf8) {
-        completeControl(id, result: .success(data))
+        finishHostSlotAndComplete(id, result: .success(data))
       } else {
-        completeControl(id, result: .failure(DeveloperError.rejected(event.message ?? "核心请求未成功")))
+        let message = event.message ?? "核心请求未成功"
+        finishHostSlotAndComplete(id, result: .failure(DeveloperError.rejected(message)))
       }
       return
     }
     onEvent?(event)
   }
-  private func completeControl(_ id: String, result: Result<Data, any Error>) {
-    controlTimeouts.removeValue(forKey: id)?.cancel()
+
+  /// Releases the serialized Host slot upon authoritative Rust reply (or watchdog recovery)
+  /// and resolves the caller continuation if it was not already detached by cancellation/timeout.
+  private func finishHostSlotAndComplete(_ id: String, result: Result<Data, any Error>) {
     let continuation = controls.removeValue(forKey: id)
-    // Multi-field Host operations may partially commit before failure/timeout.
-    // Invalidate consumers on every terminal mutation result, not success only.
     if mutationRequests.remove(id) != nil { onConfigurationMutation?() }
-    if activeControlID == id { activeControlID = nil; sendNextControl() }
+    if activeControlID == id {
+      controlWatchdog?.cancel()
+      controlWatchdog = nil
+      activeControlID = nil
+      activeControlTimedOut = false
+      sendNextControl()
+    }
     continuation?.resume(with: result)
   }
+
+  private func completeQueuedControl(_ id: String, result: Result<Data, any Error>) {
+    let continuation = controls.removeValue(forKey: id)
+    if mutationRequests.remove(id) != nil { onConfigurationMutation?() }
+    continuation?.resume(with: result)
+  }
+
+  private func handleHostWatchdogTimeout(_ id: String) {
+    guard activeControlID == id else { return }
+    // Resume the waiting caller on timeout, but track that the Host slot timed out so a late reply is still drained cleanly.
+    if let continuation = controls.removeValue(forKey: id) {
+      if mutationRequests.remove(id) != nil { onConfigurationMutation?() }
+      continuation.resume(throwing: DeveloperError.timedOut)
+    }
+    if !activeControlTimedOut {
+      // Allow one bounded grace window (15s) for Rust to deliver its late response before forcing slot reset.
+      activeControlTimedOut = true
+      controlWatchdog = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(15)) } catch { return }
+        self?.forceReleaseStalledSlot(id)
+      }
+    } else {
+      forceReleaseStalledSlot(id)
+    }
+  }
+
+  private func forceReleaseStalledSlot(_ id: String) {
+    guard activeControlID == id else { return }
+    controlWatchdog?.cancel()
+    controlWatchdog = nil
+    activeControlID = nil
+    activeControlTimedOut = false
+    if mutationRequests.remove(id) != nil { onConfigurationMutation?() }
+    sendNextControl()
+  }
+
   private func sendNextControl() {
     guard !closed, activeControlID == nil, !queuedControls.isEmpty else { return }
     let next = queuedControls.removeFirst()
     activeControlID = next.id
-    controlTimeouts[next.id] = Task { [weak self] in
+    activeControlTimedOut = false
+    controlWatchdog?.cancel()
+    controlWatchdog = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(75)) } catch { return }
-      self?.completeControl(next.id, result: .failure(DeveloperError.timedOut))
+      self?.handleHostWatchdogTimeout(next.id)
     }
-    if !command(next.command) { completeControl(next.id, result: .failure(DeveloperError.unavailable)) }
+    if !command(next.command) {
+      finishHostSlotAndComplete(next.id, result: .failure(DeveloperError.unavailable))
+    }
+  }
+
+  private func cancelControl(_ id: String) {
+    if activeControlID != id {
+      queuedControls.removeAll { $0.id == id }
+      completeQueuedControl(id, result: .failure(CancellationError()))
+    } else {
+      // Detach caller immediately on cancellation, while keeping the Host watchdog active
+      // so a hung or dropped Rust reply can never wedge subsequent queued controls (P1-1).
+      let continuation = controls.removeValue(forKey: id)
+      continuation?.resume(throwing: CancellationError())
+    }
   }
   func control(_ action: [String: Any]) async throws -> Data {
     try Task.checkCancellation()
     guard !closed, controls.count < 32 else { throw DeveloperError.unavailable }
     let id = UUID().uuidString
-    return try await withCheckedThrowingContinuation { continuation in
-      controls[id] = continuation
-      let reads: Set<String> = ["audioSettings", "snapshot", "library", "searchHistory", "historyDetail", "audioAsset", "vocabulary", "styleLibrary", "styleDetail", "capabilitySnapshot", "translationConfiguration", "marketplaceList", "marketplaceDetail", "listModels", "validate"]
-      if let name = action["action"] as? String {
-        let nested = (action["request"] as? [String: Any])?["command"] as? String
-        let localRead = (name == "vocabularyBridge" && ["snapshot", "proposals"].contains(nested ?? ""))
-          || (name == "accountSync" && nested == "status")
-          || name == "rewrite" // Supplied-text processing does not mutate provider settings.
-        if !reads.contains(name), !localRead { mutationRequests.insert(id) }
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        if Task.isCancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        controls[id] = continuation
+        let reads: Set<String> = ["audioSettings", "snapshot", "library", "searchHistory", "historyDetail", "audioAsset", "vocabulary", "styleLibrary", "styleDetail", "capabilitySnapshot", "translationConfiguration", "marketplaceList", "marketplaceDetail", "listModels", "validate"]
+        if let name = action["action"] as? String {
+          let nested = (action["request"] as? [String: Any])?["command"] as? String
+          let localRead = (name == "vocabularyBridge" && ["snapshot", "proposals"].contains(nested ?? ""))
+            || (name == "accountSync" && nested == "status")
+            || name == "rewrite" // Supplied-text processing does not mutate provider settings.
+          if !reads.contains(name), !localRead { mutationRequests.insert(id) }
+        }
+        var command = action
+        command["operation"] = "control"
+        command["requestID"] = id
+        queuedControls.append((id, command))
+        sendNextControl()
       }
-      var command = action
-      command["operation"] = "control"
-      command["requestID"] = id
-      queuedControls.append((id, command))
-      sendNextControl()
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.cancelControl(id)
+      }
     }
   }
   @discardableResult func command(_ object: [String: Any]) -> Bool {
@@ -229,8 +325,12 @@ final class CoreBridge {
   func close() async {
     closed = true
     audioSinks.set(nil, token: token)
+    controlWatchdog?.cancel()
+    controlWatchdog = nil
+    activeControlID = nil
+    activeControlTimedOut = false
     queuedControls.removeAll()
-    for id in Array(controls.keys) { completeControl(id, result: .failure(CancellationError())) }
+    for id in Array(controls.keys) { completeQueuedControl(id, result: .failure(CancellationError())) }
     Self.receivers[token] = nil
     let handle = handle
     await Task.detached { ol_ios_destroy(handle) }.value

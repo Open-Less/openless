@@ -8,13 +8,18 @@ struct VocabularyView: View {
   var onSearchActiveChanged: (Bool) -> Void = { _ in }
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @StateObject private var loadGate = DelayedLoadingGate()
   @State private var query = ""
   @State private var source: VocabularySource = .all
   @State private var searchOpen = false
   @State private var selectMode = false
   @State private var selectedIDs: Set<String> = []
   @State private var actionError: String?
-  @State private var scrollOffset: CGFloat = 0
+  @State private var optimisticEnabledOverrides: [String: Bool] = [:]
+  @State private var batchConfirmTask: Task<Void, Never>?
+  @Namespace private var filterNS
+  @GestureState private var filterDragIndex: Int? = nil
+  @State private var filterTrackWidth: CGFloat = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var locked: Bool { library.busy || controller.snapshot.phase.isBusy || !controller.coreReady }
@@ -34,123 +39,109 @@ struct VocabularyView: View {
   }
 
   var body: some View {
-    ZStack(alignment: .top) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
-          ScrollOffsetTracker(coordinateSpace: "vocabScroll")
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        sourceFilters
 
-          CollapsibleLargeTitleText(title: "词典", scrollOffset: scrollOffset)
-            .padding(.top, 4)
-
-          sourceFilters
-
-          if actionError != nil || library.vocabularyError != nil {
-            HStack(spacing: 10) {
-              KubaiIconView(.alert, size: 16, strokeWidth: 1.9, color: AppDesign.ink2)
-              Text("词典暂时无法更新，请重试。").font(.footnote).foregroundStyle(AppDesign.ink2)
-              Spacer()
-              Button("重试读取") { actionError = nil; Task { await reload() } }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(AppDesign.accent)
-            }
-            .productCard(padding: 14)
-            .accessibilityIdentifier("vocabularyError")
+        if (actionError != nil || library.vocabularyError != nil) && library.vocabularyLoaded {
+          EmptyState(
+            illustration: .alert,
+            size: .card,
+            title: "无法载入词典",
+            actionTitle: "重试",
+            retrying: library.vocabularyLoading
+          ) {
+            actionError = nil
+            Task { await reload() }
           }
+          .productCard(padding: 4)
+          .accessibilityIdentifier("vocabularyError")
+        }
 
-          if !controller.coreReady || !currentPage || (library.vocabularyLoading && !library.vocabularyLoaded) {
-            ProgressView("正在读取词典…")
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 36)
-          } else if visibleEntries.isEmpty {
-            if query.isEmpty && source == .all {
+        if !controller.coreReady || (!library.vocabularyLoaded && library.vocabularyError != nil) {
+          EmptyState(
+            illustration: .alert,
+            size: .page,
+            title: "无法载入词典",
+            message: "已保存的词条未受影响，请重试。",
+            actionTitle: "重试",
+            actionSecondary: true,
+            retrying: library.vocabularyLoading
+          ) {
+            actionError = nil
+            Task { await reload() }
+          }
+          .accessibilityIdentifier("vocabularyError")
+        } else if !library.vocabularyLoaded {
+          if loadGate.visible {
+            GroupedRowSkeletonList(count: 5)
+          }
+        } else if visibleEntries.isEmpty {
+          if query.isEmpty && source == .all {
+            EmptyState(
+              illustration: .vocabulary,
+              size: .page,
+              title: "还没有词条",
+              message: "添加常用人名或术语，提升语音识别与候选准确度。",
+              actionTitle: "添加词条"
+            ) {
+              openEditor(entry: nil)
+            }
+            .accessibilityIdentifier("vocabularyEmpty")
+          } else {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
               EmptyState(
-                illustration: .vocabulary,
-                title: "还没有词条",
-                message: "添加常用人名或术语",
-                actionTitle: "添加词条"
-              ) {
-                openEditor(entry: nil)
-              }
+                illustration: .search,
+                size: .page,
+                title: String(format: controller.interfacePreferences.localizer.text("没有匹配“%@”的词条"), trimmed),
+                titleVerbatim: true,
+                message: "可检查拼写，或在所有分类中查找。",
+                actionTitle: "清空搜索",
+                actionSecondary: true,
+                secondaryActionTitle: source != .all ? "查看所有" : nil,
+                announceNoResults: true,
+                action: { query = "" },
+                secondaryAction: source != .all ? { source = .all } : nil
+              )
               .accessibilityIdentifier("vocabularyEmpty")
             } else {
               EmptyState(
                 illustration: .search,
-                title: query.isEmpty ? "当前分类下暂无词条" : "没有匹配的词条",
-                actionTitle: query.isEmpty ? "查看所有" : "清空搜索",
-                actionSecondary: true
+                size: .page,
+                title: "当前分类下暂无词条",
+                message: "切换至“所有”可查看全部词条。",
+                actionTitle: "查看所有",
+                actionSecondary: true,
+                announceNoResults: true
               ) {
-                if query.isEmpty { source = .all } else { query = "" }
+                source = .all
               }
               .accessibilityIdentifier("vocabularyEmpty")
             }
-          } else {
-            vocabularyList
-            if library.vocabulary.count < library.vocabularyTotal {
-              Button {
-                Task { await library.loadVocabulary(query: query, source: source, more: true) }
-              } label: {
-                if library.vocabularyLoading { ProgressView("正在读取…") } else { Text("加载更多") }
-              }
-              .font(.subheadline.weight(.medium))
-              .foregroundStyle(AppDesign.accent)
-              .disabled(library.vocabularyLoading)
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 8)
-            } else if library.vocabularyLoading {
-              ProgressView("正在刷新…").frame(maxWidth: .infinity)
-            }
           }
-        }
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 52)
-        .padding(.bottom, 88)
-      }
-      .coordinateSpace(name: "vocabScroll")
-      .onPreferenceChange(ScrollOffsetPreferenceKey.self) { scrollOffset = $0 }
-      .scrollDismissesKeyboard(.interactively)
-      .refreshable { await reload() }
-
-      CollapsibleLargeTitleBar(title: "词典", scrollOffset: scrollOffset) {
-        if selectMode {
-          LiquidGlassNavCapsule {
-            Button(allVisibleSelected ? "取消全选" : "全选") {
-              InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-              if allVisibleSelected {
-                selectedIDs.removeAll()
-              } else {
-                selectedIDs = Set(visibleEntries.map(\.id))
-              }
-            }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(AppDesign.accent)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 36)
-
-            Divider().frame(height: 16)
-
-            Button("完成") {
-              exitSelectMode()
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 36)
-          }
-          .accessibilityIdentifier("vocabSelectControls")
         } else {
-          LiquidGlassCircleButton(
-            icon: .more,
-            size: 38,
-            iconSize: 20,
-            tint: .primary,
-            label: "词典菜单",
-            identifier: "vocabularyMoreActions"
-          ) { anchor in
-            openMoreMenu(anchor: anchor)
+          vocabularyList
+          if library.vocabulary.count < library.vocabularyTotal {
+            Button {
+              Task { await library.loadVocabulary(query: query, source: source, more: true) }
+            } label: {
+              if library.vocabularyLoading { ProgressView("正在读取…") } else { Text("加载更多") }
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(AppDesign.accent)
+            .disabled(library.vocabularyLoading)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
           }
         }
       }
+      .padding(.horizontal, AppDesign.Space.page)
+      .padding(.top, 8)
+      .padding(.bottom, 88)
     }
+    .scrollDismissesKeyboard(.interactively)
+    .refreshable { await reload() }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if selectMode {
         multiSelectBar
@@ -167,15 +158,67 @@ struct VocabularyView: View {
           leadingButtonIdentifier: "addVocabulary",
           leadingButtonDisabled: locked,
           onLeadingTap: { openEditor(entry: nil) },
+          onKeyboardEditingChanged: { onSearchActiveChanged($0) },
           hapticsEnabled: controller.preferences.haptics
         )
       }
     }
-    .animation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion), value: selectMode)
+    .animation(
+      ProductMotion.resolve(selectMode ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
+      value: selectMode
+    )
     .background(AppDesign.canvas)
-    .navigationTitle("")
-    .toolbar(.hidden, for: .navigationBar)
-    .onChange(of: searchOpen) { open in onSearchActiveChanged(open) }
+    .navigationTitle("词典")
+    .navigationBarTitleDisplayMode(.large)
+    .toolbar {
+      if selectMode {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          Button(allVisibleSelected ? "取消全选" : "全选") {
+            InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
+            if allVisibleSelected {
+              selectedIDs.removeAll()
+            } else {
+              selectedIDs = Set(visibleEntries.map(\.id))
+            }
+          }
+          .foregroundStyle(AppDesign.accent)
+
+          Button("完成") {
+            exitSelectMode()
+          }
+          .fontWeight(.semibold)
+        }
+      } else {
+        ToolbarItem(placement: .topBarTrailing) {
+          PhotosLiquidGlassMenuButton(
+            icon: .more,
+            label: "词典菜单",
+            identifier: "vocabularyMoreActions",
+            insideToolbar: true,
+            items: [
+              DialogAPI.MenuItem(
+                title: "选择词条",
+                icon: .listCheck,
+                disabled: visibleEntries.isEmpty || locked
+              ) {
+                withAnimation(ProductMotion.resolve(ProductMotion.enter, reduce: reduceMotion)) {
+                  searchOpen = false
+                  selectedIDs.removeAll()
+                  selectMode = true
+                }
+              },
+              DialogAPI.MenuItem(
+                title: "全部确认用于键盘词典",
+                icon: .checkCircle,
+                disabled: visibleEntries.isEmpty || locked
+              ) {
+                confirmAllEntriesForKeyboard()
+              },
+            ]
+          )
+        }
+      }
+    }
     .onDisappear { onSearchActiveChanged(false) }
     .task(id: selection) {
       do { try await Task.sleep(for: .milliseconds(250)); try Task.checkCancellation() }
@@ -186,52 +229,114 @@ struct VocabularyView: View {
     .onChange(of: controller.coreReady) { ready in
       if ready { Task { await reload() } }
     }
+    .onChange(of: library.vocabularyLoading && !library.vocabularyLoaded) { loading in
+      loadGate.update(loading: loading)
+    }
+    .onAppear {
+      loadGate.update(loading: library.vocabularyLoading && !library.vocabularyLoaded)
+    }
+  }
+
+  private static let manualTint = Color(red: 0.14, green: 0.66, blue: 0.36)
+
+  private func filterTint(for filter: VocabularySource) -> Color {
+    switch filter {
+    case .all: AppDesign.accent
+    case .learned: AppDesign.teal
+    case .manual: Self.manualTint
+    case .unknown: AppDesign.ink2
+    }
+  }
+
+  private var activeFilterIndex: Int {
+    let filters = VocabularySource.filters
+    if let drag = filterDragIndex, filters.indices.contains(drag) { return drag }
+    return filters.firstIndex(of: source) ?? 0
   }
 
   private var sourceFilters: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 4) {
-        ForEach(VocabularySource.filters) { filter in
-          let active = source == filter
-          Button {
-            guard source != filter else { return }
-            InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-            withAnimation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion)) {
-              source = filter
+    let filters = VocabularySource.filters
+    return HStack(spacing: 2) {
+      ForEach(Array(filters.enumerated()), id: \.element.id) { idx, filter in
+        let active = activeFilterIndex == idx
+        let tint = filterTint(for: filter)
+        Button {
+          guard source != filter else { return }
+          InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
+          withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+            source = filter
+          }
+        } label: {
+          HStack(spacing: 5) {
+            if filter != .all {
+              KubaiIconView(
+                filter == .learned ? .sparkle : .leaf,
+                size: 14,
+                strokeWidth: 1.9,
+                color: active ? tint : tint.opacity(0.72)
+              )
             }
-          } label: {
-            HStack(spacing: 6) {
-              if filter != .all {
-                KubaiIconView(
-                  filter == .learned ? .sparkle : .leaf,
-                  size: 15,
-                  strokeWidth: 1.85,
-                  color: filter == .learned ? AppDesign.teal : AppDesign.ink2
+            Text(LocalizedStringKey(filter.title))
+              .font(.subheadline.weight(active ? .semibold : .medium))
+              .foregroundStyle(active ? (filter == .all ? AppDesign.accent : tint) : AppDesign.ink2)
+              .lineLimit(1)
+              .minimumScaleFactor(0.85)
+          }
+          .frame(maxWidth: .infinity, minHeight: 36)
+          .padding(.horizontal, 6)
+          .background {
+            if active {
+              Capsule(style: .continuous)
+                .fill(AppDesign.surface)
+                .overlay(
+                  Capsule(style: .continuous)
+                    .strokeBorder(tint.opacity(0.24), lineWidth: 1)
                 )
-              }
-              Text(LocalizedStringKey(filter.title))
-                .font(.subheadline.weight(active ? .semibold : .medium))
-                .foregroundStyle(active ? Color.primary : AppDesign.ink2)
-            }
-            .fixedSize()
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background {
-              if active {
-                Capsule()
-                  .fill(AppDesign.surface)
-                  .shadow(color: Color.black.opacity(0.06), radius: 3, x: 0, y: 1)
-              }
+                .shadow(color: tint.opacity(0.14), radius: 4, x: 0, y: 1.5)
+                .matchedGeometryEffect(id: "vocabFilterThumb", in: filterNS)
             }
           }
-          .buttonStyle(.plain)
-          .accessibilityAddTraits(active ? .isSelected : [])
-          .accessibilityIdentifier("vocabularySource-\(filter.rawValue)")
+          .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("vocabularySource-\(filter.rawValue)")
       }
-      .padding(4)
-      .background(AppDesign.surface2, in: Capsule())
     }
+    .padding(4)
+    .background(AppDesign.surface2, in: Capsule(style: .continuous))
+    .background(
+      GeometryReader { geo in
+        Color.clear
+          .onAppear { filterTrackWidth = geo.size.width }
+          .onChange(of: geo.size.width) { filterTrackWidth = $0 }
+      }
+    )
+    .contentShape(Capsule())
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 6)
+        .updating($filterDragIndex) { value, state, _ in
+          guard filters.count > 1, filterTrackWidth > 1 else { return }
+          let idx = min(max(Int(floor((value.location.x / filterTrackWidth) * CGFloat(filters.count))), 0), filters.count - 1)
+          if state != idx {
+            state = idx
+            InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
+          }
+        }
+        .onEnded { value in
+          guard filters.count > 1, filterTrackWidth > 1 else { return }
+          let idx = min(max(Int(floor((value.location.x / filterTrackWidth) * CGFloat(filters.count))), 0), filters.count - 1)
+          let chosen = filters[idx]
+          guard source != chosen else { return }
+          withAnimation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion)) {
+            source = chosen
+          }
+        }
+    )
+    .animation(
+      ProductMotion.resolve(filterDragIndex != nil ? ProductMotion.settle : ProductMotion.move, reduce: reduceMotion),
+      value: activeFilterIndex
+    )
   }
 
   private var vocabularyList: some View {
@@ -242,6 +347,7 @@ struct VocabularyView: View {
         }
         VocabularyEntryRow(
           entry: entry,
+          effectiveEnabled: optimisticEnabledOverrides[entry.id] ?? entry.enabled,
           selectMode: selectMode,
           checked: selectedIDs.contains(entry.id),
           onSelectToggle: {
@@ -257,6 +363,7 @@ struct VocabularyView: View {
         .accessibilityIdentifier("vocabularyRow-\(entry.id)")
       }
     }
+    .animation(library.vocabularyLoaded ? ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion) : nil, value: visibleEntries.map(\.id))
     .groupedInsetCard()
   }
 
@@ -276,7 +383,7 @@ struct VocabularyView: View {
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
-        .frame(minHeight: 36)
+        .frame(minHeight: 38)
         .background(selectedVisibleCount == 0 ? Color(uiColor: .systemGray3) : AppDesign.danger, in: Capsule())
       }
       .buttonStyle(PressFeedbackStyle())
@@ -285,43 +392,13 @@ struct VocabularyView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 10)
-    .frame(minHeight: 54)
+    .frame(minHeight: 56)
     .liquidGlass(in: Capsule(), interactive: true)
-    .padding(.horizontal, 20)
+    .padding(.horizontal, AppDesign.Space.page)
     .padding(.vertical, 10)
   }
 
   // MARK: - Menus & DialogAPI Actions
-
-  private func openMoreMenu(anchor: CGRect) {
-    InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-    dialogAPI.menu(
-      "vocab.more",
-      anchor: anchor,
-      origin: .topTrailing,
-      width: 224,
-      items: [
-        DialogAPI.MenuItem(
-          title: "选择词条",
-          icon: .listCheck,
-          disabled: visibleEntries.isEmpty || locked
-        ) {
-          withAnimation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion)) {
-            searchOpen = false
-            selectedIDs.removeAll()
-            selectMode = true
-          }
-        },
-        DialogAPI.MenuItem(
-          title: "全部确认用于键盘词典",
-          icon: .checkCircle,
-          disabled: visibleEntries.isEmpty || locked
-        ) {
-          confirmAllEntriesForKeyboard()
-        },
-      ]
-    )
-  }
 
   private func openRowMenu(for entry: CoreVocabularyEntry, anchor: CGRect) {
     InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
@@ -329,7 +406,7 @@ struct VocabularyView: View {
       "vocab.rowActions",
       anchor: anchor,
       origin: .topTrailing,
-      width: 224,
+      width: 232,
       items: [
         DialogAPI.MenuItem(title: "查看详情", icon: .info) {
           dialogAPI.sheet("vocab.detail") {
@@ -354,11 +431,11 @@ struct VocabularyView: View {
           openEditor(entry: entry)
         },
         DialogAPI.MenuItem(
-          title: entry.enabled ? "停用词条" : "启用词条",
-          icon: entry.enabled ? .stop : .play,
+          title: (optimisticEnabledOverrides[entry.id] ?? entry.enabled) ? "停用词条" : "启用词条",
+          icon: (optimisticEnabledOverrides[entry.id] ?? entry.enabled) ? .stop : .play,
           disabled: locked
         ) {
-          perform(["action": "setVocabularyEnabled", "id": entry.id, "enabled": !entry.enabled])
+          toggleEnabledOptimistic(entry)
         },
         DialogAPI.MenuItem(
           title: "删除词条",
@@ -374,22 +451,29 @@ struct VocabularyView: View {
   }
 
   private func openEditor(entry: CoreVocabularyEntry?) {
+    let title = entry == nil ? "添加到词典" : "编辑词条"
+    let confirmTitle = entry == nil ? "添加" : "保存"
+    let hapticsEnabled = controller.preferences.haptics
     dialogAPI.prompt(
-      "vocab.edit",
-      title: entry == nil ? "添加到词典" : "编辑词条",
+      entry == nil ? "vocab.add" : "vocab.edit",
+      title: title,
       placeholder: "输入词条",
       initialText: entry?.phrase ?? "",
-      confirmTitle: entry == nil ? "添加" : "保存",
-      validate: { VocabularyInput.validationMessage($0) },
-      onSubmit: { phrase in
-        guard !locked else { return "操作未完成，请重试。" }
-        if await library.saveVocabulary(phrase: phrase, entryID: entry?.id) {
-          await reload()
-          return nil
-        }
-        return library.error ?? "保存未完成，请重试。"
+      confirmTitle: confirmTitle,
+      validate: { VocabularyInput.validationMessage($0) }
+    ) { phrase in
+      guard !locked else {
+        InterfaceFeedback.error(enabled: hapticsEnabled)
+        return "操作未完成，请重试。"
       }
-    )
+      if await library.saveVocabulary(phrase: phrase, entryID: entry?.id) {
+        InterfaceFeedback.success(enabled: hapticsEnabled)
+        await reload()
+        return nil
+      }
+      InterfaceFeedback.error(enabled: hapticsEnabled)
+      return library.error ?? "保存未完成，请重试。"
+    }
   }
 
   private func confirmDelete(_ entry: CoreVocabularyEntry) {
@@ -402,7 +486,7 @@ struct VocabularyView: View {
         destructive: true
       )
       guard confirmed else { return }
-      withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+      withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
         dialogAPI.scheduleUndoableDeletion(
           ids: ["vocab-\(entry.id)"],
           message: "已删除词条"
@@ -429,7 +513,7 @@ struct VocabularyView: View {
       guard confirmed else { return }
       exitSelectMode()
       let ids = targets.map { "vocab-\($0.id)" }
-      withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+      withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
         dialogAPI.scheduleUndoableDeletion(
           ids: ids,
           message: String(format: controller.interfacePreferences.localizer.text("已删除 %ld 个词条"), targets.count)
@@ -442,27 +526,83 @@ struct VocabularyView: View {
     }
   }
 
-  private func confirmAllEntriesForKeyboard() {
-    let enabledEntries = visibleEntries.filter(\.enabled)
-    guard !enabledEntries.isEmpty else { return }
+  private func toggleEnabledOptimistic(_ entry: CoreVocabularyEntry) {
+    guard !locked else { return }
+    let nextEnabled = !(optimisticEnabledOverrides[entry.id] ?? entry.enabled)
+    optimisticEnabledOverrides[entry.id] = nextEnabled
     Task { @MainActor in
+      let ok = await library.mutate(["action": "setVocabularyEnabled", "id": entry.id, "enabled": nextEnabled])
+      if ok {
+        await reload()
+        optimisticEnabledOverrides.removeValue(forKey: entry.id)
+      } else {
+        optimisticEnabledOverrides.removeValue(forKey: entry.id)
+        dialogAPI.showTransientNotice("保存未完成，请重试。", isError: true)
+      }
+    }
+  }
+
+  private func confirmAllEntriesForKeyboard() {
+    let enabledEntries = visibleEntries.filter { optimisticEnabledOverrides[$0.id] ?? $0.enabled }
+    guard !enabledEntries.isEmpty else { return }
+    batchConfirmTask?.cancel()
+    let total = enabledEntries.count
+    let progressID = dialogAPI.beginProgressNotification(
+      "vocab.confirmAll",
+      icon: .keyboard,
+      title: "正在同步词典至键盘",
+      detail: "0 / \(total)",
+      progress: 0,
+      onCancel: {
+        batchConfirmTask?.cancel()
+        dialogAPI.dismissProgressNotification()
+      }
+    )
+    let startedAt = Date()
+    batchConfirmTask = Task { @MainActor in
       var anyFailure = false
-      for entry in enabledEntries {
+      for (idx, entry) in enabledEntries.enumerated() {
+        if Task.isCancelled { return }
         if !(await controller.confirmVocabularyEntry(id: entry.id, phrase: entry.phrase)) {
           anyFailure = true
         }
+        let done = idx + 1
+        let elapsed = Date().timeIntervalSince(startedAt)
+        let etaDetail: String
+        if elapsed >= 1.0 && done < total {
+          let remaining = max(1, Int((elapsed / Double(done) * Double(total - done)).rounded()))
+          etaDetail = "\(done) / \(total) · ~\(remaining)s"
+        } else {
+          etaDetail = "\(done) / \(total)"
+        }
+        dialogAPI.updateProgressNotification(
+          id: progressID,
+          detail: etaDetail,
+          progress: Double(done) / Double(total)
+        )
       }
+      if Task.isCancelled { return }
       if anyFailure {
         actionError = controller.errorMessage ?? "无法确认词条，请重试。"
+        dialogAPI.completeProgressNotification(
+          id: progressID,
+          title: "部分词条未能同步",
+          detail: "请稍后重试",
+          failed: true
+        )
       } else {
         actionError = nil
-        dialogAPI.showTransientNotice("已全部确认用于键盘词典")
+        dialogAPI.completeProgressNotification(
+          id: progressID,
+          title: "已同步词典至键盘",
+          detail: "\(total) / \(total)"
+        )
       }
     }
   }
 
   private func exitSelectMode() {
-    withAnimation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion)) {
+    withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
       selectMode = false
       selectedIDs.removeAll()
     }
@@ -481,17 +621,18 @@ struct VocabularyView: View {
 
 private struct VocabularyEntryRow: View {
   let entry: CoreVocabularyEntry
+  var effectiveEnabled: Bool = true
   let selectMode: Bool
   let checked: Bool
   let onSelectToggle: () -> Void
   let onTapRow: (CGRect) -> Void
 
-  @State private var rowFrame: CGRect = .zero
+  @State private var frameBox = ViewFrameBox()
 
   var body: some View {
     Button {
       if selectMode { onSelectToggle() }
-      else { onTapRow(rowFrame) }
+      else { onTapRow(frameBox.globalFrame) }
     } label: {
       HStack(alignment: .center, spacing: 14) {
         if selectMode {
@@ -504,42 +645,55 @@ private struct VocabularyEntryRow: View {
               KubaiIconView(.check, size: 12, strokeWidth: 2.6, color: .white)
             }
           }
-          .frame(width: 24)
+          .frame(width: 32)
         } else {
+          let isLearned = entry.classifiedSource == .learned
+          let tint = isLearned ? AppDesign.teal : Color(red: 0.14, green: 0.66, blue: 0.36)
           KubaiIconView(
-            entry.classifiedSource == .learned ? .sparkle : .leaf,
-            size: 17,
-            strokeWidth: 1.85,
-            color: entry.classifiedSource == .learned ? AppDesign.teal : AppDesign.ink2
+            isLearned ? .sparkle : .leaf,
+            size: 16,
+            strokeWidth: 1.9,
+            color: effectiveEnabled ? tint : AppDesign.ink3
           )
-          .frame(width: 24)
+          .frame(width: 32, height: 32)
+          .background(
+            (effectiveEnabled ? tint.opacity(0.14) : AppDesign.surface2),
+            in: RoundedRectangle(cornerRadius: AppDesign.Radius.icon, style: .continuous)
+          )
         }
 
         Text(entry.phrase)
           .font(.body)
-          .foregroundStyle(.primary)
+          .foregroundStyle(effectiveEnabled ? Color.primary : AppDesign.ink2)
           .multilineTextAlignment(.leading)
           .frame(maxWidth: .infinity, alignment: .leading)
 
-        if !entry.enabled {
+        if !effectiveEnabled {
           Text("已停用")
-            .font(.caption)
+            .font(.caption.weight(.medium))
             .foregroundStyle(AppDesign.ink2)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(AppDesign.surface2, in: Capsule())
+        } else if !selectMode {
+          let isLearned = entry.classifiedSource == .learned
+          let badgeTint = isLearned ? AppDesign.teal : Color(red: 0.14, green: 0.66, blue: 0.36)
+          Text(isLearned ? "自动" : "手动")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(badgeTint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(badgeTint.opacity(0.12), in: Capsule())
         }
       }
-      .padding(.horizontal, 18)
-      .padding(.vertical, 16)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 14)
+      .frame(minHeight: AppDesign.rowMinHeight)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .background(
-      GeometryReader { proxy in
-        Color.clear
-          .onAppear { rowFrame = proxy.frame(in: .global) }
-          .onChange(of: proxy.frame(in: .global)) { rect in rowFrame = rect }
-      }
-    )
-    .accessibilityLabel("\(entry.phrase)，\(entry.classifiedSource.title)\(entry.enabled ? "" : "，已停用")")
+    .background(FrameCaptureAnchor(box: frameBox))
+    .accessibilityLabel("\(entry.phrase)，\(entry.classifiedSource.title)\(effectiveEnabled ? "" : "，已停用")")
   }
 }
 
@@ -548,26 +702,7 @@ private struct VocabularyDetailsSheet: View {
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Color.clear.frame(width: 44, height: 44)
-        Spacer()
-        Text("词条详情").font(.system(size: 17, weight: .semibold))
-        Spacer()
-        LiquidGlassCircleButton(
-          icon: .check,
-          size: 36,
-          iconSize: 16,
-          strokeWidth: 2.3,
-          primaryFill: true,
-          label: "完成"
-        ) {
-          dismiss()
-        }
-      }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 10)
-
+    NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           SettingsCard(title: "词条") {
@@ -598,11 +733,21 @@ private struct VocabularyDetailsSheet: View {
             }
           }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 12)
         .padding(.bottom, 28)
       }
+      .background(AppDesign.canvas)
+      .navigationTitle("词条详情")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("完成") { dismiss() }
+            .fontWeight(.semibold)
+            .tint(AppDesign.accent)
+        }
+      }
     }
-    .background(AppDesign.canvas)
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
   }
@@ -610,13 +755,15 @@ private struct VocabularyDetailsSheet: View {
   private func detailRow(_ title: String, value: String) -> some View {
     HStack {
       Text(LocalizedStringKey(title))
+        .font(.body)
         .foregroundStyle(.primary)
       Spacer()
       Text(LocalizedStringKey(value))
+        .font(.body)
         .foregroundStyle(AppDesign.ink2)
         .monospacedDigit()
     }
     .padding(.horizontal, 16)
-    .frame(minHeight: 46)
+    .frame(minHeight: AppDesign.rowMinHeight)
   }
 }

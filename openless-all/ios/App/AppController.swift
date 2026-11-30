@@ -30,6 +30,7 @@ final class AppController: ObservableObject {
         publish(force: true)
       }
       if oldValue.voiceCaptureRoute != preferences.voiceCaptureRoute { publish(force: true) }
+      if oldValue.language != preferences.language { publishPingHeartbeatIfNeeded() }
     }
   }
   @Published var snapshot = VoiceSnapshot(hostEpoch: UUID())
@@ -105,6 +106,7 @@ final class AppController: ObservableObject {
   }
 
   private var developerObservation: AnyCancellable?
+  private var keepAliveObservation: AnyCancellable?
   let interfacePreferences = InterfacePreferences()
   var styleLibraryCore: CoreBridge? { coreReady && !restarting ? core : nil }
   var styleLibraryActivityBusy: Bool { active != nil || snapshot.phase.isBusy || preparing || restarting }
@@ -128,6 +130,7 @@ final class AppController: ObservableObject {
   private var insertionDelivery = KeyboardInsertionDelivery()
   private var notificationTokens: [NSObjectProtocol] = []
   private var lastPublish = Date.distantPast
+  private var lastPublishedSnapshot: VoiceSnapshot?
   private var lastTranscriptPublish = Date.distantPast
   private var lastPreview = ""
   private var automaticActivationID: UUID?
@@ -152,6 +155,7 @@ final class AppController: ObservableObject {
   private var speechPreparationRevision = UUID()
   private var keyboardPreparationPending = false
   private var keyboardPreparationTask: Task<Void, Never>?
+  private var syncRestoreRefreshTask: Task<Void, Never>?
 
   private func clearDeadlines() {
     startupDeadline?.cancel()
@@ -200,6 +204,12 @@ final class AppController: ObservableObject {
     developerObservation = developer.objectWillChange.sink { [weak self] _ in
       MainActor.assumeIsolated { self?.objectWillChange.send() }
     }
+    keepAliveObservation = keepAlive.$shouldMountSource
+      .removeDuplicates()
+      .dropFirst()
+      .sink { [weak self] _ in
+        MainActor.assumeIsolated { self?.objectWillChange.send() }
+      }
     if let data = UserDefaults.standard.data(forKey: SharedContract.preferencesKey),
       let saved = try? SharedContract.decode(KeyboardPreferences.self, from: data),
       saved.version == 1
@@ -257,6 +267,17 @@ final class AppController: ObservableObject {
       self.snapshot.message = "音频设备或系统会话发生变化，已停止录音，不会自动重开。"
       self.publish(force: true)
     }
+    notificationTokens.append(
+      NotificationCenter.default.addObserver(
+        forName: Notification.Name("app.openless.ios.coreSyncRestoreCommitted"),
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor [weak self] in
+          self?.handleCoreSyncRestoreCommitted()
+        }
+      }
+    )
     startTask = Task { await loadCore() }
   }
 
@@ -439,6 +460,7 @@ final class AppController: ObservableObject {
     previousKeyboardPreparation?.cancel(); keyboardPreparationTask = nil
     speechPreparationRevision = UUID(); keyboardPreparationPending = false
     capabilityTask?.cancel(); previewExpiryTask?.cancel()
+    syncRestoreRefreshTask?.cancel(); syncRestoreRefreshTask = nil
     capabilityRevision = UUID()
     let pendingNativeTasks = Array(nativeTasks.values)
     for task in pendingNativeTasks { task.cancel() }
@@ -461,6 +483,7 @@ final class AppController: ObservableObject {
     developerMode = enabled
     UserDefaults.standard.set(enabled, forKey: "ol.ios.developerMode")
     snapshot = VoiceSnapshot(hostEpoch: UUID())
+    lastPublishedSnapshot = nil
     await loadCore()
     runtimeID = UUID()
     publish(force: true)
@@ -472,9 +495,7 @@ final class AppController: ObservableObject {
       automaticReturnID?.uuidString ?? "nil", keyboardAudio.diagnosticReport)
     inForeground = foreground
     keyboardAudio.foregroundChanged()
-    if preferences.backgroundKeepAlive, keyboardAudio.hasActivationIntent {
-      keepAlive.foregroundChanged(foreground)
-    }
+    keepAlive.foregroundChanged(foreground)
     if !foreground, UIApplication.shared.applicationState == .background {
       automaticReturnID = nil; automaticReturnTarget = nil
     }
@@ -737,6 +758,45 @@ final class AppController: ObservableObject {
     }
     pending = (try? mailbox?.pendingInsertions()) ?? []
   }
+
+  private func handleCoreSyncRestoreCommitted() {
+    guard coreReady, !restarting else { return }
+    invalidateKeyboardCapabilities()
+    vocabularyBridge?.clearPublishedState()
+    SharedContainer.post(SharedContainer.stateNotification)
+    refreshVocabularyBridge()
+    pending = (try? mailbox?.pendingInsertions()) ?? []
+    syncRestoreRefreshTask?.cancel()
+    syncRestoreRefreshTask = Task { [weak self] in
+      guard let self, self.coreReady, !self.restarting else { return }
+      if self.developerMode {
+        let previousProvider = self.currentProviderType
+        await self.developer.refresh()
+        guard !Task.isCancelled, self.coreReady, !self.restarting else { return }
+        if self.currentProviderType != previousProvider {
+          self.invalidateSpeechPreparation()
+        }
+      }
+      // Wait briefly if a prior ProductLibrary refresh is already running so
+      // the post-restore refresh is never dropped by `guard !loading`.
+      for _ in 0..<25 where self.library.loading {
+        do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+      }
+      guard !Task.isCancelled, self.coreReady, !self.restarting else { return }
+      await self.library.refresh()
+      if self.library.vocabularyLoaded {
+        await self.library.loadVocabulary()
+      }
+      guard !Task.isCancelled, self.coreReady, !self.restarting else { return }
+      if self.active == nil, self.snapshot.capabilities == nil {
+        await self.refreshKeyboardCapabilities()
+      }
+      self.scheduleKeyboardPreparation()
+      self.refreshVocabularyBridge()
+      self.pending = (try? self.mailbox?.pendingInsertions()) ?? []
+      self.publish(force: true)
+    }
+  }
   func discardPending(_ id: UUID) {
     do {
       try mailbox?.discardInsertion(id)
@@ -755,33 +815,44 @@ final class AppController: ObservableObject {
   private func drainCommands() {
     guard let mailbox else { return }
     do {
+      var claimedAny = false
+      var stateMutated = false
       for _ in 0..<4 {
         let commands = try mailbox.claimCommands()
         if commands.isEmpty { break }
+        claimedAny = true
         for command in commands {
           if let reason = command.rejection(now: Date(), epoch: snapshot.hostEpoch) {
-            if active == nil { snapshot.message = reason }
+            if active == nil, snapshot.message != reason {
+              snapshot.message = reason
+              stateMutated = true
+            }
             continue
           }
           switch command.kind {
           case .ping:
             _ = keyboardLease?.observe(command)
-            try detachPreviousKeyboardDelivery(for: command, mailbox: mailbox)
+            if try detachPreviousKeyboardDelivery(for: command, mailbox: mailbox) {
+              stateMutated = true
+            }
             scheduleKeyboardPreparation()
             if active == nil, snapshot.capabilities == nil {
               capabilityTask?.cancel()
               capabilityTask = Task { [weak self] in await self?.refreshKeyboardCapabilities() }
             }
           case .prepare:
+            stateMutated = true
             guard inForeground else {
               snapshot.message = "请在 OpenLess 内完成首次语音准备。"; continue
             }
             Task { await self.prepareSpeech(allowDownload: false) }
           case .start:
+            stateMutated = true
             if let client = command.sessionID {
               begin(client: client, target: command.target, language: command.language, command: command)
             }
           case .stop:
+            stateMutated = true
             if deferredKeyboardCommand?.sessionID == command.sessionID,
               deferredKeyboardCommand?.target == command.target {
               cancelDeferredKeyboardStart(); continue
@@ -799,6 +870,7 @@ final class AppController: ObservableObject {
               completeSpaceVoiceIfReady()
             }
           case .finishSpaceTranslation:
+            stateMutated = true
             guard active?.client == command.sessionID, active?.target == command.target,
               let choice = command.spaceVoiceFinish, choice.kind == .translate, choice.isValid,
               let language = choice.targetLanguage,
@@ -807,6 +879,7 @@ final class AppController: ObservableObject {
               active?.spaceDelivery?.choose(choice) == true else { continue }
             completeSpaceVoiceIfReady()
           case .cancel:
+            stateMutated = true
             if deferredKeyboardCommand?.sessionID == command.sessionID,
               deferredKeyboardCommand?.target == command.target {
               cancelDeferredKeyboardStart(); continue
@@ -814,6 +887,7 @@ final class AppController: ObservableObject {
             if active?.client == command.sessionID,
               active?.target == command.target || active?.activationID == command.sessionID { cancel() }
           case .vocabularyDecision:
+            stateMutated = true
             guard active == nil, let decision = command.vocabularyDecision, let vocabularyBridge else { continue }
             Task {
               do { try await vocabularyBridge.apply(decision) }
@@ -821,8 +895,10 @@ final class AppController: ObservableObject {
               SharedContainer.post(SharedContainer.stateNotification)
             }
           case .confirmGeneratedPreview:
+            stateMutated = true
             confirmGeneratedPreview(command)
           case .insertionReceipt:
+            stateMutated = true
             if let current = active, current.coreFinished,
               let id = current.generatedInsertionID, command.insertionID == id,
               command.sessionID == current.client, command.target == current.target,
@@ -842,7 +918,12 @@ final class AppController: ObservableObject {
           }
         }
       }
-      publish(force: true)
+      guard claimedAny else { return }
+      if stateMutated {
+        publish(force: true)
+      } else {
+        publishPingHeartbeatIfNeeded()
+      }
     } catch { errorMessage = error.localizedDescription }
   }
 
@@ -851,15 +932,17 @@ final class AppController: ObservableObject {
     else { core?.reply(resolution.requestID, error: "输入目标已改变，文字保留待确认") }
   }
 
-  private func detachPreviousKeyboardDelivery(for command: VoiceCommand, mailbox: Mailbox) throws {
+  @discardableResult
+  private func detachPreviousKeyboardDelivery(for command: VoiceCommand, mailbox: Mailbox) throws -> Bool {
     guard let current = active, current.target != nil,
       let resolutions = try insertionDelivery.observeKeyboardOwnership(command, sessionID: current.client,
         startedAt: current.createdAt, recordingHasEnded: current.stopping || current.coreFinished,
-        mailbox: mailbox) else { return }
+        mailbox: mailbox) else { return false }
     resolutions.forEach(resolveKeyboardInsertion)
-    if current.coreFinished { cancel(); return }
+    if current.coreFinished { cancel(); return true }
     if snapshot.insertion?.sessionID == current.client { snapshot.insertion = nil }
     pending = try mailbox.pendingInsertions()
+    return true
   }
 
   private func finishKeyboardDelivery(sessionID: UUID?) {
@@ -1595,22 +1678,67 @@ final class AppController: ObservableObject {
     }
   }
 
-  private func publish(force: Bool = false) {
-    let now = Date()
-    guard force || now.timeIntervalSince(lastPublish) >= 0.1 else { return }
-    lastPublish = now
-    snapshot.updatedAt = now
-    snapshot.backgroundReady = activeBackgroundAudio || backgroundVoiceReady
-    snapshot.backgroundRecovering = keyboardAudio.hasActivationIntent && keepAlive.isRecovering
-    snapshot.inForeground = inForeground
-    snapshot.captureDiagnostics = voiceCaptureDiagnostics
-    snapshot.canStart =
+  private static func snapshotRuntimeStateChanged(from previous: VoiceSnapshot, to next: VoiceSnapshot) -> Bool {
+    var lhs = previous
+    var rhs = next
+    lhs.updatedAt = .distantPast
+    rhs.updatedAt = .distantPast
+    lhs.captureDiagnostics?.updatedAt = .distantPast
+    rhs.captureDiagnostics?.updatedAt = .distantPast
+    return lhs != rhs
+  }
+
+  private func currentSnapshot(at now: Date) -> VoiceSnapshot {
+    var next = snapshot
+    next.updatedAt = now
+    next.backgroundReady = activeBackgroundAudio || backgroundVoiceReady
+    next.backgroundRecovering = keyboardAudio.hasActivationIntent && keepAlive.isRecovering
+    next.inForeground = inForeground
+    next.captureDiagnostics = voiceCaptureDiagnostics
+    next.canStart =
       coreReady && speechPrepared && active == nil && deferredKeyboardCommand == nil && core?.hasPendingControls == false
-      && !preparing && !restarting && snapshot.capabilities?.isValid == true
+      && !preparing && !restarting && next.capabilities?.isValid == true
       && (inForeground || backgroundVoiceReady)
-    do { try mailbox?.set(snapshot, for: SharedContract.snapshotKey) } catch {
+    return next
+  }
+
+  private func persistSnapshot(_ value: VoiceSnapshot, at now: Date) {
+    var persisted = value
+    persisted.updatedAt = now
+    lastPublish = now
+    lastPublishedSnapshot = persisted
+    do { try mailbox?.set(persisted, for: SharedContract.snapshotKey) } catch {
       errorMessage = error.localizedDescription
     }
     SharedContainer.post(SharedContainer.stateNotification)
+  }
+
+  private func publishPingHeartbeatIfNeeded() {
+    let now = Date()
+    let next = currentSnapshot(at: now)
+    let derivedChanged = Self.snapshotRuntimeStateChanged(from: snapshot, to: next)
+    let persistedChanged = lastPublishedSnapshot.map {
+      Self.snapshotRuntimeStateChanged(from: $0, to: next)
+    } ?? true
+    if derivedChanged || persistedChanged {
+      if derivedChanged { snapshot = next }
+      persistSnapshot(next, at: now)
+      return
+    }
+    // Runtime state did not change: do not mutate `@Published var snapshot`
+    // (avoids invalidating RootView + all 5 SwiftUI tabs). Refresh the mailbox
+    // liveness timestamp only when the previous publish is aging toward stale.
+    guard now.timeIntervalSince(lastPublish) >= 1.5 else { return }
+    persistSnapshot(next, at: now)
+  }
+
+  private func publish(force: Bool = false) {
+    let now = Date()
+    guard force || now.timeIntervalSince(lastPublish) >= 0.1 else { return }
+    let next = currentSnapshot(at: now)
+    if Self.snapshotRuntimeStateChanged(from: snapshot, to: next) {
+      snapshot = next
+    }
+    persistSnapshot(next, at: now)
   }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-struct CoreHistoryEntry: Decodable, Identifiable {
+struct CoreHistoryEntry: Decodable, Identifiable, Hashable {
   let id: String
   let createdAt: String
   let finalText: String
@@ -115,13 +115,44 @@ enum HistoryFormatting {
   static func sum(_ values: [UInt64]) -> UInt64 {
     values.reduce(0) { sum, value in let result = sum.addingReportingOverflow(value); return result.overflow ? .max : result.partialValue }
   }
+  private static let dayFormatterLock = NSLock()
+  nonisolated(unsafe) private static var dayFormatters: [String: DateFormatter] = [:]
+  nonisolated(unsafe) private static var monthFormatters: [String: DateFormatter] = [:]
+
+  private static func dayKeyFormatter(timeZone: TimeZone) -> DateFormatter {
+    let key = timeZone.identifier
+    dayFormatterLock.lock()
+    defer { dayFormatterLock.unlock() }
+    if let existing = dayFormatters[key] { return existing }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = timeZone
+    formatter.dateFormat = "yyyy-MM-dd"
+    dayFormatters[key] = formatter
+    return formatter
+  }
+
+  private static func monthLabelFormatter(locale: Locale, calendar: Calendar) -> DateFormatter {
+    let key = "\(locale.identifier)|\(calendar.timeZone.identifier)"
+    dayFormatterLock.lock()
+    defer { dayFormatterLock.unlock() }
+    if let existing = monthFormatters[key] { return existing }
+    let formatter = DateFormatter()
+    formatter.locale = locale
+    formatter.calendar = calendar
+    formatter.timeZone = calendar.timeZone
+    formatter.setLocalizedDateFormatFromTemplate("MMM")
+    monthFormatters[key] = formatter
+    return formatter
+  }
+
   static func series(_ days: [CoreActivityDay], period: Int, now: Date = .now, calendar: Calendar = .current) -> [ActivityPoint] {
     let byDate = Dictionary(days.map { ($0.date, $0) }, uniquingKeysWith: { _, last in last })
-    let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = Calendar(identifier: .gregorian); formatter.timeZone = calendar.timeZone
-    formatter.dateFormat = "yyyy-MM-dd"
+    let formatter = dayKeyFormatter(timeZone: calendar.timeZone)
+    let startOfToday = calendar.startOfDay(for: now)
     return (0..<max(0, min(period, 30))).reversed().compactMap { offset in
-      guard let date = calendar.date(byAdding: .day, value: -offset, to: calendar.startOfDay(for: now)) else { return nil }
+      guard let date = calendar.date(byAdding: .day, value: -offset, to: startOfToday) else { return nil }
       let day = byDate[formatter.string(from: date)]
       return ActivityPoint(date: date, count: day?.count ?? 0, chars: day?.chars ?? 0, durationMs: day?.durationMs ?? 0)
     }
@@ -136,17 +167,8 @@ enum HistoryFormatting {
   ) -> AnnualHeatmapSummary {
     let totalDays = max(1, weekCount) * 7
     let byDate = Dictionary(days.map { ($0.date, $0) }, uniquingKeysWith: { _, last in last })
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.timeZone = calendar.timeZone
-    formatter.dateFormat = "yyyy-MM-dd"
-
-    let monthFormatter = DateFormatter()
-    monthFormatter.locale = locale
-    monthFormatter.calendar = calendar
-    monthFormatter.timeZone = calendar.timeZone
-    monthFormatter.setLocalizedDateFormatFromTemplate("MMM")
+    let formatter = dayKeyFormatter(timeZone: calendar.timeZone)
+    let monthFormatter = monthLabelFormatter(locale: locale, calendar: calendar)
 
     let today = calendar.startOfDay(for: now)
     let year = calendar.component(.year, from: today)

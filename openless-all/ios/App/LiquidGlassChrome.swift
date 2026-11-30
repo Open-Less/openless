@@ -61,10 +61,34 @@ extension View {
 
 // MARK: - Liquid Glass Floating Controls
 
+/// On-demand UIView global frame reader with zero per-scroll-frame SwiftUI state mutations (#18).
+@MainActor
+final class ViewFrameBox {
+  weak var view: UIView?
+  var globalFrame: CGRect {
+    guard let view, let window = view.window else { return .zero }
+    return view.convert(view.bounds, to: window)
+  }
+}
+
+struct FrameCaptureAnchor: UIViewRepresentable {
+  let box: ViewFrameBox
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView(frame: .zero)
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .clear
+    box.view = view
+    return view
+  }
+  func updateUIView(_ uiView: UIView, context: Context) {
+    box.view = uiView
+  }
+}
+
 struct LiquidGlassCircleButton: View {
   let icon: KubaiIconName
-  var size: CGFloat = 38
-  var iconSize: CGFloat = 18
+  var size: CGFloat = 44
+  var iconSize: CGFloat = 20
   var strokeWidth: CGFloat = 1.9
   var tint: Color = .primary
   var secondaryTint: Color? = nil
@@ -74,13 +98,14 @@ struct LiquidGlassCircleButton: View {
   var identifier: String? = nil
   let action: () -> Void
 
-  @State private var anchorRect: CGRect = .zero
+  @State private var frameBox = ViewFrameBox()
+  @State private var iconTrigger: Int = 0
   var onTapWithAnchor: ((CGRect) -> Void)? = nil
 
   init(
     icon: KubaiIconName,
-    size: CGFloat = 38,
-    iconSize: CGFloat = 18,
+    size: CGFloat = 44,
+    iconSize: CGFloat = 20,
     strokeWidth: CGFloat = 1.9,
     tint: Color = .primary,
     secondaryTint: Color? = nil,
@@ -106,8 +131,8 @@ struct LiquidGlassCircleButton: View {
 
   init(
     icon: KubaiIconName,
-    size: CGFloat = 38,
-    iconSize: CGFloat = 18,
+    size: CGFloat = 44,
+    iconSize: CGFloat = 20,
     strokeWidth: CGFloat = 1.9,
     tint: Color = .primary,
     secondaryTint: Color? = nil,
@@ -132,20 +157,21 @@ struct LiquidGlassCircleButton: View {
 
   var body: some View {
     Button {
+      iconTrigger &+= 1
       if let onTapWithAnchor {
-        onTapWithAnchor(anchorRect)
+        onTapWithAnchor(frameBox.globalFrame)
       } else {
         action()
       }
     } label: {
       Group {
         if primaryFill {
-          KubaiIconView(icon, size: iconSize, strokeWidth: strokeWidth, color: .white)
+          KubaiIconView(icon, size: iconSize, strokeWidth: strokeWidth, color: .white, trigger: iconTrigger)
             .frame(width: size, height: size)
             .background(AppDesign.accent, in: Circle())
             .shadow(color: AppDesign.accent.opacity(0.28), radius: 8, x: 0, y: 3)
         } else {
-          KubaiIconView(icon, size: iconSize, strokeWidth: strokeWidth, color: tint, secondaryColor: secondaryTint)
+          KubaiIconView(icon, size: iconSize, strokeWidth: strokeWidth, color: tint, secondaryColor: secondaryTint, trigger: iconTrigger)
             .frame(width: size, height: size)
             .liquidGlass(in: Circle(), interactive: true)
         }
@@ -156,13 +182,11 @@ struct LiquidGlassCircleButton: View {
     .buttonStyle(PressFeedbackStyle(scale: 0.92))
     .disabled(disabled)
     .opacity(disabled ? 0.45 : 1)
-    .background(
-      GeometryReader { proxy in
-        Color.clear
-          .onAppear { anchorRect = proxy.frame(in: .global) }
-          .onChange(of: proxy.frame(in: .global)) { rect in anchorRect = rect }
+    .background {
+      if onTapWithAnchor != nil {
+        FrameCaptureAnchor(box: frameBox)
       }
-    )
+    }
     .accessibilityLabel(LocalizedStringKey(label))
     .accessibilityIdentifier(identifier ?? label)
   }
@@ -175,8 +199,8 @@ struct LiquidGlassBackButton: View {
   var body: some View {
     LiquidGlassCircleButton(
       icon: .chevL,
-      size: 38,
-      iconSize: 18,
+      size: 44,
+      iconSize: 20,
       strokeWidth: 2.1,
       tint: .primary,
       label: "返回",
@@ -187,15 +211,203 @@ struct LiquidGlassBackButton: View {
   }
 }
 
+/// Top-right 44pt Liquid Glass close/back button for card-expanded fullscreen pages (#16).
+struct LiquidGlassCloseButton: View {
+  @Environment(\.dismiss) private var dismiss
+  var action: (() -> Void)? = nil
+
+  var body: some View {
+    LiquidGlassCircleButton(
+      icon: .xmark,
+      size: 44,
+      iconSize: 19,
+      strokeWidth: 2.2,
+      tint: .primary,
+      label: "返回",
+      identifier: "navCloseButton"
+    ) {
+      if let action { action() } else { dismiss() }
+    }
+  }
+}
+
 struct LiquidGlassNavCapsule<Content: View>: View {
   @ViewBuilder var content: Content
   var body: some View {
-    HStack(spacing: 2) {
+    HStack(spacing: 4) {
       content
     }
-    .padding(.horizontal, 6)
-    .frame(height: 38)
+    .padding(.horizontal, 8)
+    .frame(height: 44)
     .liquidGlass(in: Capsule(), interactive: true)
+  }
+}
+
+/// Official iOS 26 Photos-style top-right Liquid Glass `···` dropdown menu button (Part I).
+/// Uses native SwiftUI `Menu` on iOS 26+ for authentic 44pt circle -> droplet -> 250pt top-aligned
+/// Liquid Glass menu morph with zero background dimming scrim, and falls back to `DialogAPI.shared.menu` on older iOS.
+struct PhotosLiquidGlassMenuButton: View {
+  let icon: KubaiIconName
+  let label: String
+  var identifier: String? = nil
+  var tint: Color = .primary
+  var insideToolbar: Bool = false
+  let items: [DialogAPI.MenuItem]
+
+  @State private var triggerCount = 0
+
+  init(
+    icon: KubaiIconName = .more,
+    label: String,
+    identifier: String? = nil,
+    tint: Color = .primary,
+    insideToolbar: Bool = false,
+    items: [DialogAPI.MenuItem]
+  ) {
+    self.icon = icon
+    self.label = label
+    self.identifier = identifier
+    self.tint = tint
+    self.insideToolbar = insideToolbar
+    self.items = items
+  }
+
+  var body: some View {
+    if #available(iOS 26.0, *) {
+      Menu {
+        menuSections
+      } label: {
+        if insideToolbar {
+          Image(uiImage: KubaiIconView.uiImage(
+            icon,
+            size: 22,
+            strokeWidth: 2.0,
+            color: UIColor(tint),
+            renderingMode: .alwaysTemplate
+          ))
+        } else {
+          KubaiIconView(icon, size: 20, strokeWidth: 1.9, color: tint, trigger: triggerCount)
+            .frame(width: 44, height: 44)
+            .liquidGlass(in: Circle(), interactive: true)
+            .contentShape(Circle())
+        }
+      }
+      .accessibilityLabel(LocalizedStringKey(label))
+      .accessibilityIdentifier(identifier ?? label)
+    } else {
+      LiquidGlassCircleButton(
+        icon: icon,
+        size: insideToolbar ? 38 : 44,
+        iconSize: 20,
+        strokeWidth: 1.9,
+        tint: tint,
+        label: label,
+        identifier: identifier
+      ) { rect in
+        DialogAPI.shared.menu(
+          identifier ?? label,
+          anchor: rect,
+          origin: .topTrailing,
+          width: 250,
+          items: items
+        )
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var menuSections: some View {
+    let groups = splitGroups(items)
+    ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+      Section {
+        ForEach(group) { item in
+          Button(role: item.destructive ? .destructive : nil) {
+            triggerCount &+= 1
+            InterfaceFeedback.selectionChanged(enabled: true)
+            item.action()
+          } label: {
+            if item.selected {
+              Label(LocalizedStringKey(item.title), systemImage: "checkmark")
+            } else if let icon = item.icon {
+              Label(LocalizedStringKey(item.title), systemImage: icon.fallbackSymbol)
+            } else {
+              Text(LocalizedStringKey(item.title))
+            }
+          }
+          .disabled(item.disabled)
+        }
+      }
+    }
+  }
+
+  private func splitGroups(_ list: [DialogAPI.MenuItem]) -> [[DialogAPI.MenuItem]] {
+    var result: [[DialogAPI.MenuItem]] = []
+    var current: [DialogAPI.MenuItem] = []
+    for item in list {
+      if item.dividerBefore && !current.isEmpty {
+        result.append(current)
+        current = []
+      }
+      current.append(item)
+    }
+    if !current.isEmpty { result.append(current) }
+    return result
+  }
+}
+
+/// Shared top-right ToolbarItem icon button rendering an exact 44x44pt circular Liquid Glass
+/// button on iOS 26+ (avoiding oval stretching from custom SwiftUI frame wrappers).
+struct TopBarCircleButton: View {
+  let icon: KubaiIconName
+  var iconSize: CGFloat = 22
+  var strokeWidth: CGFloat = 2.0
+  var tint: Color = .primary
+  var secondaryTint: Color? = nil
+  var disabled: Bool = false
+  let label: String
+  var identifier: String? = nil
+  let action: () -> Void
+
+  var body: some View {
+    if #available(iOS 26.0, *) {
+      Button(action: action) {
+        if let secondaryTint {
+          Image(uiImage: KubaiIconView.uiImage(
+            icon,
+            size: iconSize,
+            strokeWidth: strokeWidth,
+            color: UIColor(tint),
+            secondaryColor: UIColor(secondaryTint),
+            renderingMode: .alwaysOriginal
+          ))
+        } else {
+          Image(uiImage: KubaiIconView.uiImage(
+            icon,
+            size: iconSize,
+            strokeWidth: strokeWidth,
+            color: UIColor(tint),
+            renderingMode: .alwaysTemplate
+          ))
+        }
+      }
+      .tint(tint)
+      .disabled(disabled)
+      .accessibilityLabel(LocalizedStringKey(label))
+      .accessibilityIdentifier(identifier ?? label)
+    } else {
+      LiquidGlassCircleButton(
+        icon: icon,
+        size: 38,
+        iconSize: iconSize,
+        strokeWidth: strokeWidth,
+        tint: tint,
+        secondaryTint: secondaryTint,
+        disabled: disabled,
+        label: label,
+        identifier: identifier,
+        action: action
+      )
+    }
   }
 }
 
@@ -251,6 +463,85 @@ extension LiquidGlassSubpageNavBar where Trailing == EmptyView {
     self.title = title
     self.onBack = onBack
     self.trailing = EmptyView()
+  }
+}
+
+/// Top navigation bar for card-expanded fullscreen pages (#3, #16):
+/// Places a 44pt Liquid Glass close button at top-right while keeping left-to-right swipe & pull-down zoom return.
+struct LiquidGlassCardExpandNavBar<Leading: View>: View {
+  let title: String
+  var onClose: (() -> Void)? = nil
+  @ViewBuilder var leading: Leading
+
+  init(title: String, onClose: (() -> Void)? = nil, @ViewBuilder leading: () -> Leading) {
+    self.title = title
+    self.onClose = onClose
+    self.leading = leading()
+  }
+
+  var body: some View {
+    HStack(spacing: 8) {
+      leading
+      Spacer(minLength: 4)
+      LiquidGlassCloseButton(action: onClose)
+    }
+    .overlay {
+      Text(LocalizedStringKey(title))
+        .font(.system(size: 17, weight: .semibold))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, 56)
+        .allowsHitTesting(false)
+    }
+    .frame(height: 44)
+    .padding(.horizontal, AppDesign.Space.page)
+    .padding(.vertical, 6)
+    .background(
+      LinearGradient(
+        colors: [AppDesign.canvas, AppDesign.canvas.opacity(0.92), AppDesign.canvas.opacity(0)],
+        startPoint: .top,
+        endPoint: .bottom
+      )
+      .ignoresSafeArea(edges: .top)
+    )
+  }
+}
+
+extension LiquidGlassCardExpandNavBar where Leading == EmptyView {
+  init(title: String, onClose: (() -> Void)? = nil) {
+    self.title = title
+    self.onClose = onClose
+    self.leading = EmptyView()
+  }
+}
+
+extension View {
+  /// Marks a card or circular FAB as the spatial origin for iOS 18+ zoom expansion (#3, #4, #8).
+  @ViewBuilder
+  func matchedCardSource(id: String, in namespace: Namespace.ID, isCircle: Bool = false) -> some View {
+    if #available(iOS 18.0, *) {
+      if isCircle {
+        self.matchedTransitionSource(id: id, in: namespace) { source in
+          source.clipShape(RoundedRectangle(cornerRadius: 22, style: .circular))
+        }
+      } else {
+        self.matchedTransitionSource(id: id, in: namespace) { source in
+          source.clipShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
+        }
+      }
+    } else {
+      self
+    }
+  }
+
+  /// Applies native iOS 18+ zoom transition from card rect to fullscreen, with both swipe-back and pull-down return (#3, #16).
+  @ViewBuilder
+  func cardZoomNavigationTransition(sourceID: String, in namespace: Namespace.ID) -> some View {
+    if #available(iOS 18.0, *) {
+      self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
+    } else {
+      self.background(InteractivePopEnabler().frame(width: 0, height: 0))
+    }
   }
 }
 
@@ -335,7 +626,7 @@ struct ScrollOffsetTracker: View {
   }
 }
 
-// MARK: - Floating Liquid Glass Bottom Controls (Search Ball & Symmetric Left +)
+// MARK: - Floating Liquid Glass Bottom Controls (Single-Container Trigger-Origin Morph, #8)
 
 struct FloatingBottomSearchBar: View {
   @Binding var text: String
@@ -347,20 +638,55 @@ struct FloatingBottomSearchBar: View {
   var leadingButtonLabel: String = ""
   var leadingButtonIdentifier: String = ""
   var leadingButtonDisabled: Bool = false
+  var leadingZoomSourceID: String? = nil
+  var leadingZoomNamespace: Namespace.ID? = nil
   var onLeadingTap: (() -> Void)? = nil
+  var onKeyboardEditingChanged: ((Bool) -> Void)? = nil
   var hapticsEnabled: Bool = true
 
   @State private var focused = false
+  @State private var searchIconTrigger = 0
+  @State private var leadingIconTrigger = 0
+  @Namespace private var searchMorphNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
+    barContainer
+      .padding(.horizontal, AppDesign.Space.page)
+      .padding(.vertical, 10)
+      .animation(
+        ProductMotion.resolve(isOpen ? ProductMotion.move : ProductMotion.exitPanel, reduce: reduceMotion),
+        value: isOpen
+      )
+      .onChange(of: isOpen) { open in
+        if !open && focused {
+          focused = false
+          onKeyboardEditingChanged?(false)
+        }
+      }
+  }
+
+  @ViewBuilder
+  private var barContainer: some View {
+    if #available(iOS 26.0, *) {
+      GlassEffectContainer(spacing: 12) {
+        barRow
+      }
+    } else {
+      barRow
+    }
+  }
+
+  private var barRow: some View {
     HStack(spacing: 12) {
       if let leadingButtonIcon, let onLeadingTap, !isOpen {
-        Button {
+        let fab = Button {
+          leadingIconTrigger &+= 1
           InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
           onLeadingTap()
         } label: {
-          KubaiIconView(leadingButtonIcon, size: 20, strokeWidth: 2.1, color: .primary)
+          KubaiIconView(leadingButtonIcon, size: 22, strokeWidth: 2.1, color: .primary, trigger: leadingIconTrigger)
             .frame(width: 52, height: 52)
             .liquidGlass(in: Circle(), interactive: true)
         }
@@ -369,70 +695,120 @@ struct FloatingBottomSearchBar: View {
         .opacity(leadingButtonDisabled ? 0.45 : 1)
         .accessibilityLabel(LocalizedStringKey(leadingButtonLabel))
         .accessibilityIdentifier(leadingButtonIdentifier)
-        .transition(.scale(scale: 0.85).combined(with: .opacity))
+        .transition(.scale(scale: 0.82).combined(with: .opacity))
+
+        if let zoomID = leadingZoomSourceID, let zoomNS = leadingZoomNamespace {
+          fab.matchedCardSource(id: zoomID, in: zoomNS, isCircle: true)
+        } else {
+          fab
+        }
       }
 
       if !isOpen {
         Spacer(minLength: 0)
-        Button {
-          openSearch()
-        } label: {
-          KubaiIconView(.search, size: 20, strokeWidth: 1.9, color: .primary)
-            .frame(width: 52, height: 52)
-            .liquidGlass(in: Circle(), interactive: true)
-        }
-        .buttonStyle(PressFeedbackStyle(scale: 0.92))
-        .accessibilityLabel(LocalizedStringKey(placeholder))
-        .accessibilityIdentifier(buttonIdentifier)
-        .transition(.scale(scale: 0.88).combined(with: .opacity))
-      } else {
-        HStack(spacing: 6) {
-          NativeSearchField(
-            text: $text,
-            placeholder: placeholder,
-            identifier: searchIdentifier,
-            focused: focused
-          )
-          .frame(height: 44)
-          Button {
-            closeSearch()
-          } label: {
-            KubaiIconView(.xmark, size: 14, strokeWidth: 2.2, color: AppDesign.ink2)
-              .frame(width: 32, height: 32)
-              .background(AppDesign.surface2.opacity(0.75), in: Circle())
-              .frame(width: 40, height: 44)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(PressFeedbackStyle(scale: 0.9))
-          .accessibilityLabel("关闭搜索")
-          .accessibilityIdentifier(buttonIdentifier + "Close")
-        }
-        .padding(.leading, 8)
-        .padding(.trailing, 6)
-        .frame(height: 52)
-        .liquidGlass(in: Capsule(), interactive: true)
-        .transition(.move(edge: .trailing).combined(with: .opacity))
       }
+
+      Group {
+        if isOpen {
+          HStack(spacing: 8) {
+            KubaiIconView(.search, size: 18, strokeWidth: 1.9, color: AppDesign.ink2, trigger: searchIconTrigger)
+              .frame(width: 22, height: 52)
+
+            NativeSearchField(
+              text: $text,
+              placeholder: placeholder,
+              identifier: searchIdentifier,
+              focused: focused,
+              hideBuiltInIcon: true,
+              onEndEditing: {
+                focused = false
+                onKeyboardEditingChanged?(false)
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                  withAnimation(ProductMotion.resolve(ProductMotion.exitPanel, reduce: reduceMotion)) {
+                    isOpen = false
+                  }
+                }
+              }
+            )
+            .frame(height: 44)
+            .frame(maxWidth: .infinity)
+            .transition(.opacity)
+
+            Button {
+              closeSearch()
+            } label: {
+              KubaiIconView(.xmark, size: 14, strokeWidth: 2.2, color: AppDesign.ink2)
+                .frame(width: 30, height: 30)
+                .background(AppDesign.surface2.opacity(0.85), in: Circle())
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressFeedbackStyle(scale: 0.9))
+            .accessibilityLabel("关闭搜索")
+            .accessibilityIdentifier(buttonIdentifier + "Close")
+            .transition(.opacity)
+          }
+          .padding(.leading, 14)
+          .padding(.trailing, 6)
+        } else {
+          Button {
+            openSearch()
+          } label: {
+            KubaiIconView(.search, size: 21, strokeWidth: 1.9, color: .primary, trigger: searchIconTrigger)
+              .frame(width: 52, height: 52)
+              .contentShape(Circle())
+          }
+          .buttonStyle(PressFeedbackStyle(scale: 0.92))
+          .accessibilityLabel(LocalizedStringKey(placeholder))
+          .accessibilityIdentifier(buttonIdentifier)
+        }
+      }
+      .frame(width: isOpen ? nil : 52, height: 52)
+      .frame(maxWidth: isOpen ? .infinity : 52)
+      .background {
+        if isOpen {
+          Capsule(style: .continuous)
+            .fill(colorScheme == .dark ? Color(red: 0.14, green: 0.15, blue: 0.18).opacity(0.90) : Color.white.opacity(0.90))
+        }
+      }
+      .modifier(SearchMorphGlassModifier(isOpen: isOpen, namespace: searchMorphNS))
     }
-    .padding(.horizontal, 24)
-    .padding(.vertical, 10)
-    .animation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion), value: isOpen)
   }
 
   private func openSearch() {
+    searchIconTrigger &+= 1
     InterfaceFeedback.expansionChanged(enabled: hapticsEnabled)
-    withAnimation(ProductMotion.resolve(ProductMotion.spring, reduce: reduceMotion)) {
+    withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
       isOpen = true
       focused = true
     }
+    onKeyboardEditingChanged?(true)
   }
 
   private func closeSearch() {
+    searchIconTrigger &+= 1
     InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
-    withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
-      focused = false
+    focused = false
+    onKeyboardEditingChanged?(false)
+    withAnimation(ProductMotion.resolve(ProductMotion.exitPanel, reduce: reduceMotion)) {
       text = ""
       isOpen = false
+    }
+  }
+}
+
+private struct SearchMorphGlassModifier: ViewModifier {
+  let isOpen: Bool
+  let namespace: Namespace.ID
+
+  func body(content: Content) -> some View {
+    if #available(iOS 26.0, *) {
+      content
+        .liquidGlass(in: Capsule(), interactive: true)
+        .glassEffectID("floatingSearchMorph", in: namespace)
+    } else {
+      content
+        .liquidGlass(in: Capsule(), interactive: true)
     }
   }
 }
@@ -445,7 +821,10 @@ struct CornerOriginMenuOverlay: View {
   @State private var appeared = false
   @State private var dismissed = false
   @State private var highlightedIndex: Int?
+  @Namespace private var highlightNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private let itemRowHeight: CGFloat = 44
 
   var body: some View {
     GeometryReader { screen in
@@ -495,10 +874,13 @@ struct CornerOriginMenuOverlay: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .frame(minHeight: 42)
-                .background(
-                  RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous)
-                    .fill(item.selected || highlightedIndex == index ? AppDesign.surface2.opacity(0.55) : Color.clear)
-                )
+                .background {
+                  if item.selected || highlightedIndex == index {
+                    RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous)
+                      .fill(AppDesign.surface2.opacity(0.65))
+                      .matchedGeometryEffect(id: "cornerMenuHighlight", in: highlightNS)
+                  }
+                }
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
@@ -508,17 +890,41 @@ struct CornerOriginMenuOverlay: View {
               .animation(
                 reduceMotion
                   ? ProductMotion.reduced
-                  : ProductMotion.enter.delay(Double(index) * 0.024),
+                  : ProductMotion.settle.delay(0.10 + Double(index) * 0.025),
                 value: appeared
               )
             }
           }
-          .padding(6)
+          .padding(8)
+          .simultaneousGesture(
+            DragGesture(minimumDistance: 6)
+              .onChanged { value in
+                let idx = Int(floor((value.location.y - 8) / itemRowHeight))
+                let clamped = menu.items.indices.contains(idx) ? idx : nil
+                if highlightedIndex != clamped {
+                  if clamped != nil { InterfaceFeedback.selectionChanged(enabled: true) }
+                  withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+                    highlightedIndex = clamped
+                  }
+                }
+              }
+              .onEnded { _ in
+                if let idx = highlightedIndex, menu.items.indices.contains(idx) {
+                  let item = menu.items[idx]
+                  if !item.disabled && !dismissed {
+                    InterfaceFeedback.selectionChanged(enabled: true)
+                    dismissAnimated()
+                    DispatchQueue.main.async { item.action() }
+                  }
+                }
+                highlightedIndex = nil
+              }
+          )
         }
         .frame(width: min(menu.width, max(180, screen.size.width - 32)))
         .frame(maxHeight: maxMenuHeight)
         .fixedSize(horizontal: false, vertical: true)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel + 4, style: .continuous))
+        .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous))
         .scaleEffect(appeared || reduceMotion ? 1.0 : 0.72, anchor: anchorPoint)
         .opacity(appeared ? 1 : 0)
         .position(position)
@@ -527,7 +933,7 @@ struct CornerOriginMenuOverlay: View {
       .accessibilityHidden(dismissed)
     }
     .onAppear {
-      withAnimation(ProductMotion.resolve(ProductMotion.cornerMorph, reduce: reduceMotion)) {
+      withAnimation(ProductMotion.resolve(ProductMotion.enterPanel, reduce: reduceMotion)) {
         appeared = true
       }
     }
@@ -540,7 +946,7 @@ struct CornerOriginMenuOverlay: View {
     withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
       appeared = false
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.12 : 0.18)) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? ProductMotion.durationReduced : ProductMotion.durationSmOut)) {
       onDismiss(id)
     }
   }
@@ -596,8 +1002,10 @@ struct MidLayerLiftedCardOverlay: View {
   @State private var lifted = false
   @State private var allowBackdropTap = false
   @State private var actionTriggered = false
+  @State private var highlightedIndex: Int?
+  @Namespace private var liftedHighlightNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     GeometryReader { geo in
@@ -607,33 +1015,27 @@ struct MidLayerLiftedCardOverlay: View {
         width: state.sourceRect.width,
         height: state.sourceRect.height
       )
-      let maxMenuHeight = max(140, geo.size.height - AppDesign.dockClearance - 120)
+      let maxMenuHeight = max(140, geo.size.height - 160)
       let menuHeight = min(maxMenuHeight, CGFloat(state.items.count) * 46 + 20)
-      let showAbove = localFrame.maxY + 12 + menuHeight > geo.size.height - AppDesign.dockClearance - 24
+      let showAbove = localFrame.maxY + 12 + menuHeight > geo.size.height - 48
       let cardTargetY = showAbove
         ? max(80 + localFrame.height / 2, localFrame.midY - 24)
         : localFrame.midY
       let menuY = showAbove
         ? max(80 + menuHeight / 2, cardTargetY - localFrame.height / 2 - 12 - menuHeight / 2)
-        : min(geo.size.height - AppDesign.dockClearance - 24 - menuHeight / 2, cardTargetY + localFrame.height / 2 + 12 + menuHeight / 2)
+        : min(geo.size.height - 48 - menuHeight / 2, cardTargetY + localFrame.height / 2 + 12 + menuHeight / 2)
       let menuWidth: CGFloat = min(244, max(196, geo.size.width - 32))
       let menuX = min(max(localFrame.maxX - menuWidth / 2, 16 + menuWidth / 2), geo.size.width - 16 - menuWidth / 2)
 
       ZStack(alignment: .topLeading) {
-        // Mid-layer scrim (dock sits above this overlay in RootView)
-        Group {
-          if reduceTransparency {
-            Rectangle().fill(AppDesign.canvas.opacity(0.92))
-          } else {
-            Rectangle().fill(.ultraThinMaterial)
+        // iOS Photos-style gradual full-screen dark dimming scrim (no blur), covering dock and background cleanly.
+        Rectangle()
+          .fill(Color.black.opacity(lifted && !dismissing ? (colorScheme == .dark ? 0.58 : 0.36) : 0.0))
+          .ignoresSafeArea()
+          .onTapGesture {
+            guard allowBackdropTap, !dismissing, !actionTriggered else { return }
+            onDismiss(state.id)
           }
-        }
-        .opacity(lifted && !dismissing ? 0.92 : 0)
-        .ignoresSafeArea()
-        .onTapGesture {
-          guard allowBackdropTap, !dismissing, !actionTriggered else { return }
-          onDismiss(state.id)
-        }
 
         // Lifted opaque card — stays opacity 1 on settle back to prevent ghost flash
         state.cardView
@@ -648,10 +1050,10 @@ struct MidLayerLiftedCardOverlay: View {
           .position(x: localFrame.midX, y: lifted && !dismissing ? cardTargetY : localFrame.midY)
           .allowsHitTesting(false)
 
-        // Floating Liquid Glass action menu
+        // Floating Liquid Glass action menu with sliding scrub highlight & 25ms item stagger
         ScrollView(.vertical, showsIndicators: false) {
           VStack(spacing: 2) {
-            ForEach(Array(state.items.enumerated()), id: \.element.id) { _, item in
+            ForEach(Array(state.items.enumerated()), id: \.element.id) { index, item in
               if item.dividerBefore {
                 Rectangle()
                   .fill(AppDesign.separator.opacity(0.5))
@@ -683,27 +1085,67 @@ struct MidLayerLiftedCardOverlay: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .frame(minHeight: 42)
+                .background {
+                  if highlightedIndex == index {
+                    RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous)
+                      .fill(AppDesign.surface2.opacity(0.65))
+                      .matchedGeometryEffect(id: "liftedMenuHighlight", in: liftedHighlightNS)
+                  }
+                }
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
               .disabled(item.disabled || dismissing || actionTriggered)
-              .opacity(item.disabled ? 0.42 : 1)
+              .opacity(item.disabled ? 0.42 : (lifted && !dismissing ? 1 : 0))
+              .animation(
+                reduceMotion
+                  ? ProductMotion.reduced
+                  : ProductMotion.settle.delay(0.10 + Double(index) * 0.025),
+                value: lifted
+              )
             }
           }
-          .padding(6)
+          .padding(8)
+          .simultaneousGesture(
+            DragGesture(minimumDistance: 6)
+              .onChanged { value in
+                let idx = Int(floor((value.location.y - 8) / 44.0))
+                let clamped = state.items.indices.contains(idx) ? idx : nil
+                if highlightedIndex != clamped {
+                  if clamped != nil { InterfaceFeedback.selectionChanged(enabled: true) }
+                  withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+                    highlightedIndex = clamped
+                  }
+                }
+              }
+              .onEnded { _ in
+                if let idx = highlightedIndex, state.items.indices.contains(idx) {
+                  let item = state.items[idx]
+                  if !item.disabled && !dismissing && !actionTriggered {
+                    actionTriggered = true
+                    InterfaceFeedback.selectionChanged(enabled: true)
+                    onDismiss(state.id)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                      item.action()
+                    }
+                  }
+                }
+                highlightedIndex = nil
+              }
+          )
         }
         .frame(width: menuWidth)
         .frame(maxHeight: maxMenuHeight)
         .fixedSize(horizontal: false, vertical: true)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel + 4, style: .continuous))
+        .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous))
         .scaleEffect(lifted && !dismissing ? 1.0 : 0.84, anchor: showAbove ? .bottomTrailing : .topTrailing)
         .opacity(lifted && !dismissing ? 1 : 0)
         .position(x: menuX, y: menuY)
       }
       .allowsHitTesting(!dismissing && !actionTriggered)
       .accessibilityHidden(dismissing)
-      .animation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion), value: lifted)
-      .animation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion), value: dismissing)
+      .animation(ProductMotion.resolve(ProductMotion.enterPanel, reduce: reduceMotion), value: lifted)
+      .animation(ProductMotion.resolve(ProductMotion.exitPanel, reduce: reduceMotion), value: dismissing)
     }
     .onAppear {
       lifted = true
@@ -716,44 +1158,50 @@ struct MidLayerLiftedCardOverlay: View {
   }
 }
 
-// MARK: - Liquid Glass Undo Toast Bar
+// MARK: - Centered Solid Royal-Blue Undo Pill (#12) & Compact Notice Pill
 
 struct LiquidGlassUndoBar: View {
   let state: DialogAPI.UndoToastState
   let onUndo: () -> Void
+  @State private var undoTrigger = 0
 
   var body: some View {
-    HStack(spacing: 12) {
+    if !state.actionTitle.isEmpty {
+      // Compact solid royal-blue pill containing ONLY white undo icon + "撤销",
+      // horizontally centered on the exact centerline of bottom + & Q circles (zero overlap).
+      Button {
+        undoTrigger &+= 1
+        InterfaceFeedback.selectionChanged(enabled: true)
+        onUndo()
+      } label: {
+        HStack(spacing: 6) {
+          KubaiIconView(.undo, size: 16, strokeWidth: 2.2, color: .white, trigger: undoTrigger)
+          Text(LocalizedStringKey(state.actionTitle))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 20)
+        .frame(minWidth: 102, minHeight: 46)
+        .background(AppDesign.accent, in: Capsule())
+        .shadow(color: AppDesign.accent.opacity(0.34), radius: 12, x: 0, y: 5)
+      }
+      .buttonStyle(PressFeedbackStyle(scale: 0.93))
+      .accessibilityLabel(LocalizedStringKey(state.actionTitle))
+      .accessibilityHint(LocalizedStringKey(state.message))
+      .accessibilityIdentifier("undoToastAction")
+    } else {
+      // Compact non-action status toast (e.g. "已复制").
       Text(LocalizedStringKey(state.message))
         .font(.subheadline.weight(.medium))
         .foregroundStyle(.primary)
         .lineLimit(2)
-      Spacer(minLength: 4)
-      if !state.actionTitle.isEmpty {
-        Button {
-          InterfaceFeedback.selectionChanged(enabled: true)
-          onUndo()
-        } label: {
-          HStack(spacing: 4) {
-            KubaiIconView(.undo, size: 14, strokeWidth: 2.1, color: AppDesign.accent)
-            Text(LocalizedStringKey(state.actionTitle))
-              .font(.subheadline.weight(.semibold))
-              .foregroundStyle(AppDesign.accent)
-          }
-          .padding(.horizontal, 12)
-          .frame(minHeight: 34)
-          .background(AppDesign.accentSoft, in: Capsule())
-        }
-        .buttonStyle(PressFeedbackStyle())
-        .accessibilityIdentifier("undoToastAction")
-      }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .frame(minHeight: 42)
+        .liquidGlass(in: Capsule(), interactive: false)
+        .accessibilityIdentifier("undoToastBar")
     }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 10)
-    .frame(minHeight: 48)
-    .liquidGlass(in: Capsule(), interactive: true)
-    .padding(.horizontal, 20)
-    .accessibilityIdentifier("undoToastBar")
   }
 }
 
@@ -770,6 +1218,9 @@ struct DialogPromptOverlay: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var validationError: String? { prompt.validate(text) }
+  private var canSubmit: Bool {
+    !saving && validationError == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 
   var body: some View {
     ZStack {
@@ -842,20 +1293,20 @@ struct DialogPromptOverlay: View {
             .padding(.horizontal, 18)
             .frame(minHeight: 40)
             .background(
-              validationError != nil || saving ? Color(uiColor: .systemGray3) : AppDesign.accent,
+              canSubmit ? AppDesign.accent : Color(uiColor: .systemGray3),
               in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous)
             )
           }
           .buttonStyle(PressFeedbackStyle())
-          .disabled(validationError != nil || saving)
+          .disabled(!canSubmit)
           .accessibilityIdentifier("saveVocabulary")
         }
       }
-      .padding(22)
+      .padding(16)
       .frame(maxWidth: 380)
-      .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
+      .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.sheet, style: .continuous))
       .overlay(
-        RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous)
+        RoundedRectangle(cornerRadius: AppDesign.Radius.sheet, style: .continuous)
           .strokeBorder(AppDesign.outline, lineWidth: 0.5)
       )
       .shadow(color: Color.black.opacity(0.20), radius: 28, x: 0, y: 12)
@@ -869,7 +1320,7 @@ struct DialogPromptOverlay: View {
   }
 
   private func submit() {
-    guard !saving, validationError == nil else { return }
+    guard canSubmit else { return }
     saving = true
     errorMessage = nil
     let submittedPromptID = prompt.id
@@ -908,10 +1359,121 @@ private struct PeelRemovalModifier: ViewModifier {
   let progress: CGFloat
   func body(content: Content) -> some View {
     content
-      .scaleEffect(1.0 - 0.06 * progress, anchor: .topLeading)
-      .rotationEffect(.degrees(Double(progress) * -3.5), anchor: .topLeading)
-      .rotation3DEffect(.degrees(Double(progress) * 16), axis: (x: 1, y: -0.6, z: 0), perspective: 0.6)
-      .offset(x: progress * 14, y: -progress * 18)
-      .opacity(Double(max(0, 1 - progress * 1.15)))
+      .scaleEffect(1.0 - 0.04 * progress)
+      .opacity(Double(max(0, 1 - progress)))
+  }
+}
+
+// MARK: - Top-Center Confirmation Toast (40pt height, 16pt corner, 3s)
+
+struct TopConfirmationToastView: View {
+  let state: DialogAPI.TopToastState
+
+  var body: some View {
+    HStack(spacing: 8) {
+      ZStack {
+        RoundedRectangle(cornerRadius: AppDesign.Radius.icon, style: .continuous)
+          .fill((state.isError ? AppDesign.danger : AppDesign.success).opacity(0.14))
+        KubaiIconView(
+          state.isError ? .alert : .check,
+          size: 13,
+          strokeWidth: 2.3,
+          color: state.isError ? AppDesign.danger : AppDesign.success
+        )
+      }
+      .frame(width: 24, height: 24)
+
+      Text(LocalizedStringKey(state.message))
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .truncationMode(.tail)
+    }
+    .padding(.leading, 8)
+    .padding(.trailing, 14)
+    .frame(height: 40)
+    .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 4)
+    .accessibilityIdentifier("topConfirmationToast")
+  }
+}
+
+// MARK: - Top-Right Floating Progress Notification (Long / Countable Background Jobs)
+
+struct FloatingProgressNotificationCard: View {
+  let state: DialogAPI.ProgressNotificationState
+  let onDismiss: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 12) {
+        ZStack {
+          RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous)
+            .fill(state.completed ? AppDesign.success : (state.failed ? AppDesign.danger.opacity(0.14) : AppDesign.accentSoft))
+          if state.completed {
+            KubaiIconView(.check, size: 17, strokeWidth: 2.5, color: .white)
+          } else if state.failed {
+            KubaiIconView(.alert, size: 17, strokeWidth: 2.1, color: AppDesign.danger)
+          } else {
+            KubaiDuotoneIconView(state.icon, size: 18, color: AppDesign.accent)
+          }
+        }
+        .frame(width: 32, height: 32)
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text(LocalizedStringKey(state.title))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+          Text(LocalizedStringKey(state.detail))
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(AppDesign.ink2)
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        Button {
+          if state.canCancel, let onCancel = state.onCancel {
+            onCancel()
+          } else {
+            onDismiss()
+          }
+        } label: {
+          KubaiIconView(.xmark, size: 12, strokeWidth: 2.2, color: AppDesign.ink2)
+            .frame(width: 28, height: 28)
+            .background(AppDesign.surface2.opacity(0.8), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(state.canCancel ? "取消" : "关闭")
+      }
+
+      if !state.completed && !state.failed {
+        GeometryReader { geo in
+          ZStack(alignment: .leading) {
+            Capsule()
+              .fill(AppDesign.accent.opacity(0.12))
+            Capsule()
+              .fill(AppDesign.accent)
+              .frame(width: max(18, geo.size.width * CGFloat(min(max(state.progress ?? 0.32, 0.08), 1.0))))
+          }
+        }
+        .frame(height: 4)
+      }
+    }
+    .padding(.leading, 14)
+    .padding(.trailing, 16)
+    .padding(.vertical, 14)
+    .frame(maxWidth: 344)
+    .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
+    .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 6)
+    .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
+    .onTapGesture {
+      if state.completed, let onTap = state.onTap {
+        onTap()
+        onDismiss()
+      }
+    }
+    .accessibilityIdentifier("floatingProgressNotification")
   }
 }

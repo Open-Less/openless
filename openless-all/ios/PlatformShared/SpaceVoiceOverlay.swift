@@ -177,7 +177,11 @@ final class SpaceVoiceOverlay: UIView {
     setNeedsLayout()
     if UIAccessibility.isReduceMotionEnabled { waveform.layoutIfNeeded() }
     else {
-      UIView.animate(withDuration: 0.09, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+      UIView.animate(
+        withDuration: PlatformMotion.durationWaveform,
+        delay: 0,
+        options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+      ) {
         self.waveform.layoutIfNeeded()
       }
     }

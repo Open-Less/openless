@@ -15,6 +15,32 @@ struct KeyboardLayoutFeedbackView: View {
     Int((KeyboardSizing.validScale(controller.preferences.keyboardScale) * 100).rounded())
   }
 
+  private var translationOutputSummary: String {
+    guard let selected = controller.preferences.translationOutputLanguage else {
+      return "选择目标语言"
+    }
+    return translationTargets.first(where: { $0.id == selected })?.title ?? "目标语言已不可用"
+  }
+
+  private var translationOutputOptions: [SettingsOptionSelectionView<String?>.Option] {
+    var items: [SettingsOptionSelectionView<String?>.Option] = [
+      .init(value: nil, title: "选择目标语言", localized: true)
+    ]
+    if let selected = controller.preferences.translationOutputLanguage,
+      !translationTargets.contains(where: { $0.id == selected }) {
+      items.append(.init(value: Optional(selected), title: "目标语言已不可用", localized: true))
+    }
+    for target in translationTargets {
+      items.append(.init(value: Optional(target.id), title: target.title, localized: false))
+    }
+    return items
+  }
+
+  private var bodySelectionTextLocalized: Bool {
+    guard let selected = controller.preferences.translationOutputLanguage else { return true }
+    return !translationTargets.contains(where: { $0.id == selected })
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       LiquidGlassSubpageNavBar(title: "键盘布局与反馈")
@@ -22,28 +48,38 @@ struct KeyboardLayoutFeedbackView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           SettingsCard(title: "输入与布局") {
-            HStack(spacing: 12) {
-              IconTile(icon: .translate, size: 28)
-              Text("翻译输出语言").foregroundStyle(.primary)
-              Spacer(minLength: 8)
-              Picker("", selection: $controller.preferences.translationOutputLanguage) {
-                Text("选择目标语言").tag(String?.none)
-                if let selected = controller.preferences.translationOutputLanguage,
-                  !translationTargets.contains(where: { $0.id == selected }) {
-                  Text("目标语言已不可用").tag(Optional(selected))
+            NavigationLink {
+              SettingsOptionSelectionView(
+                title: "翻译输出语言",
+                caption: translationTargets.isEmpty ? "尚未添加翻译目标语言" : nil,
+                options: translationOutputOptions,
+                selection: $controller.preferences.translationOutputLanguage,
+                hapticsEnabled: controller.preferences.haptics
+              )
+            } label: {
+              HStack(spacing: 12) {
+                IconTile(icon: .translate, size: 28)
+                Text("翻译输出语言").foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Group {
+                  if bodySelectionTextLocalized {
+                    Text(LocalizedStringKey(translationOutputSummary))
+                  } else {
+                    Text(verbatim: translationOutputSummary)
+                  }
                 }
-                ForEach(translationTargets, id: \.id) {
-                  Text(verbatim: $0.title).tag(Optional($0.id))
-                }
+                .font(.body)
+                .foregroundStyle(AppDesign.ink2)
+                .lineLimit(1)
+                KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
               }
-              .labelsHidden()
-              .pickerStyle(.menu)
-              .tint(AppDesign.ink2)
-              .accessibilityIdentifier("keyboardOutputLanguagePicker")
-              .disabled(controller.styleLibraryActivityBusy)
+              .padding(.horizontal, 16)
+              .frame(minHeight: AppDesign.rowMinHeight)
+              .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 50)
+            .buttonStyle(.plain)
+            .disabled(controller.styleLibraryActivityBusy)
+            .accessibilityIdentifier("keyboardOutputLanguagePicker")
 
             if controller.snapshot.configuredVoiceCapabilities?.canTranslate != true || translationTargets.isEmpty,
               let onOpenStyles {
@@ -53,10 +89,10 @@ struct KeyboardLayoutFeedbackView: View {
                   Color.clear.frame(width: 28, height: 28)
                   Text("配置翻译").foregroundStyle(AppDesign.accent)
                   Spacer()
-                  KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+                  KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
                 }
                 .padding(.horizontal, 16)
-                .frame(minHeight: 46)
+                .frame(minHeight: AppDesign.rowMinHeight)
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
@@ -64,22 +100,30 @@ struct KeyboardLayoutFeedbackView: View {
 
             Divider().padding(.leading, 56)
 
-            HStack(spacing: 12) {
-              IconTile(icon: .globe, size: 28)
-              Text("默认打字布局").foregroundStyle(.primary)
-              Spacer(minLength: 8)
-              Picker("", selection: $controller.preferences.language) {
-                ForEach(KeyboardLanguage.allCases, id: \.self) {
-                  Text(LocalizedStringKey($0.title)).tag($0)
-                }
+            NavigationLink {
+              SettingsOptionSelectionView(
+                title: "默认打字布局",
+                options: KeyboardLanguage.allCases.map { .init(value: $0, title: $0.title, localized: true) },
+                selection: $controller.preferences.language,
+                hapticsEnabled: controller.preferences.haptics
+              )
+            } label: {
+              HStack(spacing: 12) {
+                IconTile(icon: .globe, size: 28)
+                Text("默认打字布局").foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Text(LocalizedStringKey(controller.preferences.language.title))
+                  .font(.body)
+                  .foregroundStyle(AppDesign.ink2)
+                  .lineLimit(1)
+                KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
               }
-              .labelsHidden()
-              .pickerStyle(.menu)
-              .tint(AppDesign.ink2)
-              .disabled(controller.snapshot.phase.isBusy || controller.preparing)
+              .padding(.horizontal, 16)
+              .frame(minHeight: AppDesign.rowMinHeight)
+              .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 50)
+            .buttonStyle(.plain)
+            .disabled(controller.snapshot.phase.isBusy || controller.preparing)
           }
 
           SettingsCard(title: "高度与手感") {
@@ -120,7 +164,7 @@ struct KeyboardLayoutFeedbackView: View {
             }
             .tint(AppDesign.accent)
             .padding(.horizontal, 16)
-            .frame(minHeight: 50)
+            .frame(minHeight: AppDesign.rowMinHeight)
 
             Divider().padding(.leading, 56)
 
@@ -132,7 +176,7 @@ struct KeyboardLayoutFeedbackView: View {
             }
             .tint(AppDesign.accent)
             .padding(.horizontal, 16)
-            .frame(minHeight: 50)
+            .frame(minHeight: AppDesign.rowMinHeight)
           }
 
           SettingsCard(title: "后台运行") {
@@ -144,7 +188,7 @@ struct KeyboardLayoutFeedbackView: View {
             }
             .tint(AppDesign.accent)
             .padding(.horizontal, 16)
-            .frame(minHeight: 50)
+            .frame(minHeight: AppDesign.rowMinHeight)
             .accessibilityIdentifier("backgroundKeepAliveToggle")
           }
         }

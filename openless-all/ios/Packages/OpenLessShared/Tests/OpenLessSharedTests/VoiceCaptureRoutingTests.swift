@@ -98,4 +98,62 @@ struct VoiceCaptureRoutingTests {
       wkWebViewCircuitBroken: true, lastFallbackReason: "webkit.not_allowed")
     #expect(try SharedContract.decode(VoiceSnapshot.self, from: SharedContract.encode(snapshot)) == snapshot)
   }
+
+  @Test func preRoutePlanShortCircuitsKnownRoutesAndTerminalProbes() {
+    let healthy = VoiceCaptureCircuitBreakerState()
+    var tripped = VoiceCaptureCircuitBreakerState()
+    tripped.isTripped = true
+
+    // Cold Mode 1A: known available skips both speech and stale host wait.
+    let knownLocal = VoiceCaptureRouter.preRoutePlan(
+      preferredRoute: .automatic, osMajorVersion: 26, circuitBreaker: healthy,
+      intent: .init(), speechState: .available, hostFresh: false,
+      hostPossiblyReachable: true, hasFullAccess: true)
+    #expect(!knownLocal.needsWait)
+
+    // Cold Mode 1A: pending speech + stale host short-circuits as soon as speech becomes available.
+    let coldAuto = VoiceCaptureRouter.preRoutePlan(
+      preferredRoute: .automatic, osMajorVersion: 26, circuitBreaker: healthy,
+      intent: .init(), speechState: .idle, hostFresh: false,
+      hostPossiblyReachable: true, hasFullAccess: true)
+    #expect(coldAuto.probeLocalSpeech && coldAuto.probeHost && coldAuto.canShortCircuitOnLocalSpeech)
+    #expect(coldAuto.isSatisfied(speechState: .available, hostFresh: false))
+    #expect(!coldAuto.isSatisfied(speechState: .probing, hostFresh: true))
+    #expect(coldAuto.isSatisfied(speechState: .unavailable, hostFresh: true))
+
+    // Live Mode 1B: known unavailable never waits on Speech again.
+    let liveRelay = VoiceCaptureRouter.preRoutePlan(
+      preferredRoute: .automatic, osMajorVersion: 26, circuitBreaker: healthy,
+      intent: .init(), speechState: .unavailable, hostFresh: true,
+      hostPossiblyReachable: true, hasFullAccess: true)
+    #expect(!liveRelay.needsWait)
+
+    // Forced PiP and tripped circuit never probe Speech.
+    let forcedPiP = VoiceCaptureRouter.preRoutePlan(
+      preferredRoute: .pip, osMajorVersion: 26, circuitBreaker: healthy,
+      intent: .init(), speechState: .idle, hostFresh: false,
+      hostPossiblyReachable: true, hasFullAccess: true)
+    #expect(!forcedPiP.probeLocalSpeech && forcedPiP.probeHost)
+    #expect(forcedPiP.isSatisfied(speechState: .idle, hostFresh: true))
+
+    let circuitTripped = VoiceCaptureRouter.preRoutePlan(
+      preferredRoute: .automatic, osMajorVersion: 26, circuitBreaker: tripped,
+      intent: .init(), speechState: .idle, hostFresh: true,
+      hostPossiblyReachable: true, hasFullAccess: true)
+    #expect(!circuitTripped.needsWait)
+
+    // Non-raw intents never probe Speech.
+    let styled = VoiceCaptureRouter.preRoutePlan(
+      preferredRoute: .automatic, osMajorVersion: 26, circuitBreaker: healthy,
+      intent: KeyboardVoiceIntent(stylePackID: "style.custom"), speechState: .idle,
+      hostFresh: true, hostPossiblyReachable: true, hasFullAccess: true)
+    #expect(!styled.needsWait)
+
+    // Forced WKWebView with unreachable host skips both probes.
+    let forcedWebViewCold = VoiceCaptureRouter.preRoutePlan(
+      preferredRoute: .wkWebView, osMajorVersion: 26, circuitBreaker: healthy,
+      intent: .init(), speechState: .idle, hostFresh: false,
+      hostPossiblyReachable: false, hasFullAccess: true)
+    #expect(!forcedWebViewCold.needsWait)
+  }
 }

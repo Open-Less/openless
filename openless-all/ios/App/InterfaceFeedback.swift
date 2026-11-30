@@ -31,4 +31,10 @@ enum InterfaceFeedback {
     notification.notificationOccurred(.success)
     notification.prepare()
   }
+
+  static func error(enabled: Bool) {
+    guard enabled else { return }
+    notification.notificationOccurred(.error)
+    notification.prepare()
+  }
 }

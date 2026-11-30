@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// Ordered translation targets are persisted and validated by Core (S17 / S18).
+/// Uses independent loader + zero top-banner 96pt jump + explicit error retry (#5).
 struct StyleTranslationSettingsView: View {
   @ObservedObject var library: StyleLibrary
   @Binding var editing: Bool
@@ -8,12 +9,28 @@ struct StyleTranslationSettingsView: View {
   var onConfigureModels: (() -> Void)? = nil
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @StateObject private var loadGate = DelayedLoadingGate()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
-        StyleOperationSection(library: library)
+        if library.operation != nil || library.notice != nil {
+          StyleOperationSection(library: library, showErrors: false)
+        }
+
+        if library.translation != nil && library.translationError != nil {
+          EmptyState(
+            illustration: .alert,
+            size: .card,
+            title: "无法载入翻译目标",
+            actionTitle: "重试",
+            retrying: library.translationLoading
+          ) {
+            Task { await library.loadTranslation(force: true) }
+          }
+          .productCard(padding: 4)
+        }
 
         if let configuration = library.translation {
           let targets = configuration.orderedTargets.filter { !dialogAPI.isOptimisticallyDeleted("tr-\($0)") }
@@ -21,10 +38,10 @@ struct StyleTranslationSettingsView: View {
           SettingsCard(title: "目标语言") {
             if targets.isEmpty {
               EmptyState(
-                illustration: .history,
+                illustration: .globe,
+                size: .card,
                 title: "尚未添加目标语言",
-                actionTitle: "添加",
-                actionSecondary: true
+                actionTitle: "添加"
               ) {
                 dialogAPI.sheet("translation.picker") {
                   TranslationTargetPickerView(library: library)
@@ -35,8 +52,9 @@ struct StyleTranslationSettingsView: View {
                 if idx > 0 { Divider().padding(.leading, 16) }
                 HStack(spacing: 12) {
                   Text(verbatim: target)
+                    .font(.body)
                     .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.rowMinHeight, alignment: .leading)
 
                   if editing {
                     HStack(spacing: 10) {
@@ -45,7 +63,7 @@ struct StyleTranslationSettingsView: View {
                           move(target, by: -1, in: configuration.orderedTargets)
                         } label: {
                           KubaiIconView(.chevU, size: 15, strokeWidth: 2, color: AppDesign.ink2)
-                            .frame(width: 30, height: 30)
+                            .frame(width: 32, height: 32)
                         }
                         .buttonStyle(.plain)
                       }
@@ -54,19 +72,27 @@ struct StyleTranslationSettingsView: View {
                           move(target, by: 1, in: configuration.orderedTargets)
                         } label: {
                           KubaiIconView(.chevD, size: 15, strokeWidth: 2, color: AppDesign.ink2)
-                            .frame(width: 30, height: 30)
+                            .frame(width: 32, height: 32)
                         }
                         .buttonStyle(.plain)
                       }
-                      Button("移除", role: .destructive) {
+                      Button(role: .destructive) {
                         confirmRemove(target)
+                      } label: {
+                        KubaiIconView(.minus, size: 15, strokeWidth: 2.2, color: AppDesign.danger)
+                          .frame(width: 32, height: 32)
+                          .contentShape(Rectangle())
                       }
-                      .font(.footnote.weight(.medium))
-                      .foregroundStyle(AppDesign.danger)
+                      .buttonStyle(.plain)
                       .disabled(library.blocked)
+                      .opacity(library.blocked ? 0.42 : 1)
+                      .accessibilityLabel("移除")
+                      .accessibilityIdentifier("removeTranslationTarget-\(target)")
                     }
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                   } else {
                     KubaiIconView(.drag, size: 16, strokeWidth: 1.85, color: AppDesign.ink3)
+                      .transition(.opacity)
                   }
                 }
                 .padding(.horizontal, 16)
@@ -75,58 +101,100 @@ struct StyleTranslationSettingsView: View {
               }
             }
           }
+          .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: targets)
 
-          SettingsCard(title: "翻译模型") {
-            HStack(spacing: 10) {
-              KubaiIconView(
-                library.capabilities?.llm.canAttemptTranslation == true ? .checkCircle : .sliders,
-                size: 16,
-                strokeWidth: 1.85,
-                color: library.capabilities?.llm.canAttemptTranslation == true ? AppDesign.success : AppDesign.ink2
-              )
-              Text(library.capabilities?.llm.canAttemptTranslation == true ? "已设置" : "尚未设置")
-                .font(.subheadline)
-                .foregroundStyle(AppDesign.ink2)
-              Spacer()
+          translationModelCard
+        } else if library.translationError != nil || !library.ready {
+          SettingsCard(title: "目标语言") {
+            EmptyState(
+              illustration: .alert,
+              size: .card,
+              title: "无法载入翻译目标",
+              actionTitle: "重试",
+              retrying: library.translationLoading
+            ) {
+              Task { await library.loadTranslation(force: true) }
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 46)
-            .accessibilityIdentifier("translationAvailability")
+            .accessibilityIdentifier("translationLoadError")
+          }
 
-            if let onConfigureModels {
-              Divider().padding(.leading, 16)
-              Button(action: onConfigureModels) {
-                Text("配置翻译模型")
-                  .foregroundStyle(AppDesign.accent)
-                  .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                  .padding(.horizontal, 16)
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .disabled(library.blocked)
-              .accessibilityIdentifier("translationModelSettings")
+          translationModelCard
+        } else {
+          SettingsCard(title: "目标语言") {
+            if loadGate.visible {
+              GroupedRowSkeletonList(count: 2, showLeadingTile: false)
+                .accessibilityIdentifier("translationLoadingSkeleton")
+            } else {
+              Color.clear.frame(height: 104)
             }
           }
-        } else {
-          ProgressView("正在载入…")
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 48)
+
+          translationModelCard
         }
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
       .padding(.bottom, 32)
     }
+    .refreshable {
+      await library.loadTranslation(force: true)
+    }
+    .task(id: "\(library.ready)|\(library.activityBusy)") {
+      guard library.ready, !library.activityBusy else { return }
+      await library.loadTranslation()
+    }
+    .onChange(of: library.translationLoading && library.translation == nil) { loading in
+      loadGate.update(loading: loading)
+    }
+    .onAppear {
+      loadGate.update(loading: library.translationLoading && library.translation == nil)
+    }
+  }
+
+  private var translationModelCard: some View {
+    SettingsCard(title: "翻译模型") {
+      HStack(spacing: 10) {
+        KubaiIconView(
+          library.capabilities?.llm.canAttemptTranslation == true ? .checkCircle : .sliders,
+          size: 17,
+          strokeWidth: 1.85,
+          color: library.capabilities?.llm.canAttemptTranslation == true ? AppDesign.success : AppDesign.ink2
+        )
+        Text(library.capabilities?.llm.canAttemptTranslation == true ? "已设置" : "尚未设置")
+          .font(.body)
+          .foregroundStyle(AppDesign.ink2)
+        Spacer()
+      }
+      .padding(.horizontal, 16)
+      .frame(minHeight: AppDesign.rowMinHeight)
+      .accessibilityIdentifier("translationAvailability")
+
+      if let onConfigureModels {
+        Divider().padding(.leading, 16)
+        Button(action: onConfigureModels) {
+          Text("配置翻译模型")
+            .font(.body)
+            .foregroundStyle(AppDesign.accent)
+            .frame(maxWidth: .infinity, minHeight: AppDesign.rowMinHeight, alignment: .leading)
+            .padding(.horizontal, 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(library.blocked)
+        .accessibilityIdentifier("translationModelSettings")
+      }
+    }
   }
 
   private func move(_ target: String, by delta: Int, in current: [String]) {
-    guard !library.blocked,
+    guard !library.activityBusy,
       let index = current.firstIndex(of: target),
       current.indices.contains(index + delta) else { return }
     InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
     var updated = current
     updated.swapAt(index, index + delta)
-    Task { await library.changeTranslationTargets(action: "reorderTranslationTargets", targets: updated) }
+    let moveAnim = ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)
+    Task { await library.reorderTranslationTargetsOptimistic(updated, animation: moveAnim) }
   }
 
   private func confirmRemove(_ target: String) {
@@ -139,7 +207,7 @@ struct StyleTranslationSettingsView: View {
         destructive: true
       )
       guard confirmed else { return }
-      withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+      withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
         dialogAPI.scheduleUndoableDeletion(
           ids: ["tr-\(target)"],
           message: "已移除目标语言"
@@ -155,8 +223,10 @@ struct StyleTranslationSettingsView: View {
 /// Language picker sheet presented via `DialogAPI.sheet("translation.picker")` (S18).
 struct TranslationTargetPickerView: View {
   @ObservedObject var library: StyleLibrary
+  @EnvironmentObject private var interfacePreferences: InterfacePreferences
   @Environment(\.dismiss) private var dismiss
   @State private var search = ""
+  @State private var addingLanguage: String?
 
   private var availableLanguages: [StyleTranslationConfiguration.Language] {
     guard let configuration = library.translation else { return [] }
@@ -168,63 +238,75 @@ struct TranslationTargetPickerView: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        LiquidGlassCircleButton(
-          icon: .xmark,
-          size: 36,
-          iconSize: 15,
-          strokeWidth: 2.2,
-          label: "取消"
-        ) {
-          dismiss()
-        }
-        Spacer()
-        Text("添加目标语言").font(.system(size: 17, weight: .semibold))
-        Spacer()
-        Color.clear.frame(width: 44, height: 44)
-      }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 10)
+    NavigationStack {
+      VStack(spacing: 0) {
+        PinnedSearchBar(text: $search, placeholder: "搜索语言", identifier: "translationTargetSearch")
+          .padding(.top, 4)
 
-      PinnedSearchBar(text: $search, placeholder: "搜索语言", identifier: "translationTargetSearch")
-
-      ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          StyleOperationSection(library: library)
-          if library.translation != nil {
-            if availableLanguages.isEmpty {
-              EmptyState(illustration: .search, title: "没有匹配的语言")
-            } else {
-              VStack(spacing: 0) {
-                ForEach(Array(availableLanguages.enumerated()), id: \.element.id) { index, language in
-                  if index > 0 { Divider().padding(.leading, 16) }
-                  Button {
-                    Task {
-                      await library.changeTranslationTargets(action: "addTranslationTarget", target: language.nativeName)
-                      if library.translation?.orderedTargets.contains(language.nativeName) == true { dismiss() }
-                    }
-                  } label: {
-                    Text(verbatim: language.nativeName)
-                      .foregroundStyle(.primary)
-                      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            if library.translation != nil {
+              if availableLanguages.isEmpty {
+                let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                  EmptyState(size: .row, title: "已添加全部可选语言")
+                    .groupedInsetCard()
+                } else {
+                  EmptyState(
+                    size: .menu,
+                    title: String(format: interfacePreferences.localizer.text("没有匹配“%@”的语言"), trimmed),
+                    titleVerbatim: true,
+                    announceNoResults: true
+                  )
+                }
+              } else {
+                VStack(spacing: 0) {
+                  ForEach(Array(availableLanguages.enumerated()), id: \.element.id) { index, language in
+                    if index > 0 { Divider().padding(.leading, 16) }
+                    Button {
+                      addingLanguage = language.nativeName
+                      Task {
+                        await library.changeTranslationTargets(action: "addTranslationTarget", target: language.nativeName)
+                        addingLanguage = nil
+                        if library.translation?.orderedTargets.contains(language.nativeName) == true { dismiss() }
+                      }
+                    } label: {
+                      HStack {
+                        Text(verbatim: language.nativeName)
+                          .font(.body)
+                          .foregroundStyle(.primary)
+                        Spacer()
+                        if addingLanguage == language.nativeName {
+                          ProgressView().controlSize(.small)
+                        }
+                      }
+                      .frame(maxWidth: .infinity, minHeight: AppDesign.rowMinHeight, alignment: .leading)
                       .padding(.horizontal, 16)
                       .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(library.blocked || addingLanguage != nil)
                   }
-                  .buttonStyle(.plain)
-                  .disabled(library.blocked)
                 }
+                .groupedInsetCard()
               }
-              .groupedInsetCard()
             }
           }
+          .padding(.horizontal, AppDesign.Space.page)
+          .padding(.top, 12)
+          .padding(.bottom, 28)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 28)
+      }
+      .background(AppDesign.canvas)
+      .navigationTitle("添加目标语言")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("取消") { dismiss() }
+            .foregroundStyle(AppDesign.ink2)
+        }
       }
     }
-    .background(AppDesign.canvas)
     .presentationDragIndicator(.visible)
   }
 }

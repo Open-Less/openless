@@ -204,6 +204,49 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "GitHub 已登录 · E2EE 云同步已开启": {
+      "callsites": [
+        "App/AccountProfileHeader.swift:29",
+        "App/AccountProfileHeader.swift:35"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "GitHub 已登录 · E2EE 云同步待解锁": {
+      "callsites": [
+        "App/AccountProfileHeader.swift:31"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "GitHub 已登录 · E2EE 云同步未开启": {
+      "callsites": [
+        "App/AccountProfileHeader.swift:35"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "GitHub 已登录 · 云同步待处理冲突": {
+      "callsites": [
+        "App/AccountProfileHeader.swift:25"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "GitHub 已登录 · 云同步需要处理": {
+      "callsites": [
+        "App/AccountProfileHeader.swift:33"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "GitHub 已登录 · 正在加密云同步": {
+      "callsites": [
+        "App/AccountProfileHeader.swift:27"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "GitHub 已登录（离线缓存） · 待联网验证": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
     "GitHub 登录代码：": {
       "callsites": [
         "App/AccountSettingsView.swift:38"
@@ -223,6 +266,13 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "GitHub 账户待验证": {
+      "callsites": [
+        "App/AccountProfileHeader.swift",
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
     },
     "Keychain": {
       "callsites": [],
@@ -458,6 +508,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "一端已删除，另一端已修改": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1075"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "上一个": {
       "callsites": [
         "App/StyleLibraryView.swift",
@@ -596,6 +652,13 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "两次输入的同步密码不一致。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:913",
+        "App/AccountSettingsDTO.swift:243"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "中": {
       "callsites": [
         "Keyboard/TypingKeyboard.swift"
@@ -688,6 +751,54 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
+    "云端与本机存在差异，请先审阅恢复与冲突合并。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:248"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "云端同步结果待确认，请刷新或重试同步。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:254"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "云端备份内容": {
+      "callsites": [
+        "App/AccountSettingsView.swift:950"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "云端备份待解锁": {
+      "callsites": [
+        "App/AccountSettingsView.swift:741"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "云端已有加密备份": {
+      "callsites": [
+        "App/AccountSettingsView.swift:751"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "云端或本机状态已更新，请刷新状态后重试。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:247"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "云端替换本机": {
+      "callsites": [
+        "App/AccountSettingsView.swift:967"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "云端结果待确认": {
+      "callsites": [
+        "App/AccountSettingsView.swift:737"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "云端风格市场、翻译与帮写手势、词条建议、账户与加密同步、Rime 用户词典桥接及隐藏式免跳转。": {
       "callsites": [
         "App/HelpView.swift:39"
@@ -708,6 +819,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
+    },
+    "仅删除云端加密备份，本机词典、历史与设置会保留。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:691"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "仅在主动录音时采集": {
       "callsites": [
@@ -732,6 +849,12 @@
         "App/InterfacePreferencesView.swift:31"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "仅清除自建同步 Token 并关闭云同步，GitHub 账户和本地数据会保留。": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
     },
     "今天": {
       "callsites": [
@@ -814,6 +937,13 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "使用 GitHub 登录与云同步": {
+      "callsites": [
+        "App/AccountProfileHeader.swift:20",
+        "App/AccountProfileHeader.swift:43"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "使用 GitHub 登录；同步暂不可用": {
       "callsites": [
         "App/AccountProfileHeader.swift:40"
@@ -821,12 +951,30 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-20 existing zh/en resource inventory reconciliation"
     },
+    "使用 OpenLess 键盘语音输入后，转写与录音会保存在这里。": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "使用 Token 连接同步服务": {
+      "callsites": [
+        "App/AccountSettingsView.swift:370"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "使用中": {
       "callsites": [
         "App/StyleLibraryView.swift:252"
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-20 existing zh/en resource inventory reconciliation"
+    },
+    "使用云端": {
+      "callsites": [
+        "App/AccountSettingsView.swift:998"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "使用开发者模式配置的识别通道": {
       "callsites": [
@@ -924,6 +1072,18 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "保留本机": {
+      "callsites": [
+        "App/AccountSettingsView.swift:997"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "保留本机为主": {
+      "callsites": [
+        "App/AccountSettingsView.swift:966"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "信息": {
       "callsites": [
         "App/StyleLibraryView.swift",
@@ -932,6 +1092,13 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
+    },
+    "修改同步密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:358",
+        "App/AccountSettingsView.swift:629"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "修改后请先保存，再测试连接。": {
       "callsites": [
@@ -1167,6 +1334,24 @@
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.close",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
+    "关闭加密云同步？": {
+      "callsites": [
+        "App/AccountSettingsView.swift:559"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "关闭同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:561"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "关闭后将停止自动同步，云端加密备份和本机数据都会保留。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:560"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "关闭搜索": {
       "callsites": [
         "App/VocabularyView.swift:70"
@@ -1179,6 +1364,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "其他数据": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1068"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "其他语音或服务操作进行中；账户操作需要等待。": {
       "callsites": [
@@ -1236,6 +1427,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
+    "再次输入密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:867"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "写入结果不确定，请检查原输入框。": {
       "callsites": [
         "App/HistoryView.swift:84"
@@ -1248,6 +1445,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
+    },
+    "冲突项": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "准备": {
       "callsites": [
@@ -1303,12 +1506,30 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "切换时间范围可查看全部记录。": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "切换至“所有”可查看全部词条。": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "切换输入法": {
       "callsites": [
         "App/SettingsView.swift:157",
         "Keyboard/KeyboardViewController.swift:340"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "创建加密备份": {
+      "callsites": [
+        "App/AccountSettingsView.swift:586"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "删除": {
       "callsites": [
@@ -1318,6 +1539,19 @@
         "Keyboard/TypingKeyboard.swift:60"
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.delete"
+    },
+    "删除云端加密备份": {
+      "callsites": [
+        "App/AccountSettingsView.swift:393",
+        "App/AccountSettingsView.swift:692"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "删除云端加密备份？": {
+      "callsites": [
+        "App/AccountSettingsView.swift:690"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "删除后可在撤销条短暂恢复。": {
       "callsites": [
@@ -1382,6 +1616,24 @@
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.refresh"
     },
+    "刷新失败，当前显示缓存内容": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "刷新失败，当前显示缓存内容。": {
+      "callsites": [
+        "App/StyleLibraryView.swift:424"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "刷新失败，请稍后重试。": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:24"
+      ],
+      "translationSource": "Native iOS v15 UI localization"
+    },
     "刷新本地账户状态": {
       "callsites": [
         "App/AccountSettingsView.swift:30"
@@ -1424,6 +1676,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
     },
+    "刷新账户验证": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
     "刷新配置": {
       "callsites": [
         "App/StyleLibraryView.swift",
@@ -1432,6 +1690,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Codex independent Style tab UI patch"
+    },
+    "刷新风格市场": {
+      "callsites": [
+        "App/StyleLibraryView.swift:127"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "前往": {
       "callsites": [
@@ -1444,6 +1708,12 @@
         "App/HomeView.swift:120"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "前往风格市场挑选或导入 ZIP 风格包。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "前往风格市场挑选适合的润色风格。": {
       "callsites": [
@@ -1470,6 +1740,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "加密云同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:268"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "加密同步 · 当前不可用": {
       "callsites": [
         "App/AccountSettingsView.swift:69"
@@ -1484,6 +1760,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
+    },
+    "加密备份超出服务器大小限制。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:260"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "加载更多": {
       "callsites": [
@@ -1592,11 +1874,23 @@
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.rawLabel",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
+    "原记录未丢失，请重试读取。": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "原输入目标已改变。": {
       "callsites": [
         "App/HistoryView.swift:84"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "去风格市场": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "发布状态": {
       "callsites": [
@@ -1724,11 +2018,29 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "可在我的风格中选择使用": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "可在键盘布局与反馈中自定义键盘高度、默认打字布局、轻触反馈与按键声音。": {
       "callsites": [
         "App/HelpView.swift:30"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "可尝试更简短的关键词。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "可更换关键词，或去风格市场查找。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "可查看账户并按提示登录 GitHub；远程加密同步尚未开放。": {
       "callsites": [
@@ -1737,6 +2049,18 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight recording widget and foreground handoff integration"
+    },
+    "可检查关键词或放宽日期范围。": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "可检查拼写，或在所有分类中查找。": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "可添加语音和文字模型，密钥保存在此设备。": {
       "callsites": [
@@ -1784,6 +2108,12 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "合并并处理冲突": {
+      "callsites": [
+        "App/AccountSettingsView.swift:965"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "同步": {
       "callsites": [
         "App/StyleLibraryView.swift",
@@ -1793,10 +2123,54 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
     },
+    "同步任务正在执行，请稍候。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:250"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "同步即将推出": {
       "callsites": [],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "同步密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:864"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "同步密码不正确，或加密数据校验未通过。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:244"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "同步密码已更新": {
+      "callsites": [
+        "App/AccountSettings.swift:598"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "同步密码需 12–128 位，包含大小写字母和数字。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:909",
+        "App/AccountSettingsDTO.swift:242"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "同步已关闭": {
+      "callsites": [
+        "App/AccountSettingsView.swift:729",
+        "App/AccountSettingsView.swift:742"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "同步数据校验未通过，未修改本机数据。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:266"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "同步暂不可用": {
       "callsites": [
@@ -1807,11 +2181,30 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
     },
+    "同步服务器": {
+      "callsites": [
+        "App/AccountSettingsView.swift:381",
+        "App/AccountSettingsView.swift:1151"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "同步未启用": {
       "callsites": [
         "App/AccountSettingsView.swift:70"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "同步未完成": {
+      "callsites": [
+        "App/AccountSettingsView.swift:739"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "同步账户已变更，请刷新状态后再试。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:249"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "名称": {
       "callsites": [
@@ -1980,6 +2373,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "在此设备钥匙串记住密钥": {
+      "callsites": [
+        "App/AccountSettingsView.swift:877"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "在系统设置 → 通用 → 键盘中添加 OpenLess，然后在输入框长按地球键切换。基础中文和英文打字不需要完全访问；共享偏好和语音控制需要。": {
       "callsites": [
@@ -2235,11 +2634,29 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "存在冲突待处理": {
+      "callsites": [
+        "App/AccountSettingsView.swift:734"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "存在待确认的同步操作，暂无法删除云端备份。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:255"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "安装": {
       "callsites": [
         "App/StyleLibraryView.swift:237"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "安装未完成": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "安装由 Core 下载、校验并落库。不会自动激活；重复安装不是更新。公开市场不表示账户等级或模型权限。": {
       "callsites": [
@@ -2309,6 +2726,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
     },
+    "官方服务器": {
+      "callsites": [
+        "App/AccountSettingsView.swift:766"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "实时转写": {
       "callsites": [
         "App/HomeView.swift:128"
@@ -2363,6 +2786,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "导入未完成": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "导入风格": {
       "callsites": [
         "App/StyleLibraryView.swift:70",
@@ -2391,6 +2820,12 @@
         "App/DeveloperSettingsView.swift:16"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "将使用云端备份覆盖本机同步范围内的数据。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:975"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "将取消待处理登录并移除账户认证。本地数据和提供商密钥保留；若有操作正在进行，需等待完成。": {
       "callsites": [
@@ -2467,6 +2902,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "尚无共同同步基线": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1076"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "尚无已安装风格": {
       "callsites": [
         "App/StyleLibraryView.swift:36"
@@ -2493,11 +2934,23 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
     },
+    "尚未添加提供商": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "尚未添加目标语言": {
       "callsites": [
         "App/StyleTranslationSettingsView.swift:25"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "尚未添加翻译目标语言": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "尚未添加；不会预配 API Key 或 LLM。": {
       "callsites": [
@@ -2564,6 +3017,24 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
     },
+    "已保存登录凭据 · 待联网验证": {
+      "callsites": [
+        "App/AccountProfileHeader.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
+    "已保存的词条未受影响，请重试。": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "已保存自定义同步服务器": {
+      "callsites": [
+        "App/AccountSettings.swift:666"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "已保存，下次录音生效。": {
       "callsites": [
         "App/SettingsView.swift:327"
@@ -2602,11 +3073,23 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "已创建加密备份并开启同步": {
+      "callsites": [
+        "App/AccountSettings.swift:400"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "已删除 %ld 个词条": {
       "callsites": [
         "App/VocabularyView.swift:435"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "已删除云端加密备份，本机数据已保留。": {
+      "callsites": [
+        "App/AccountSettings.swift:638"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "已删除记录": {
       "callsites": [
@@ -2620,6 +3103,12 @@
         "App/VocabularyView.swift:408"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "已刷新云端备份状态": {
+      "callsites": [
+        "App/AccountSettings.swift:502"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "已取消": {
       "callsites": [
@@ -2641,6 +3130,18 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "已同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:731"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "已同步词典至键盘": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "已启用": {
       "callsites": [
@@ -2666,6 +3167,12 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "已安装到我的风格": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "已安装风格": {
       "callsites": [
         "App/StyleLibraryView.swift:34"
@@ -2677,6 +3184,24 @@
         "App/HistoryModels.swift:29"
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:lessComputer.activity.finished"
+    },
+    "已完成加密云同步": {
+      "callsites": [
+        "App/AccountSettings.swift:480"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "已完成恢复与合并同步": {
+      "callsites": [
+        "App/AccountSettings.swift:563"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "已导入风格包": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "已导入，但刷新失败；请勿重复导入，请先刷新。\n": {
       "callsites": [
@@ -2710,17 +3235,53 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "已开启自动云同步": {
+      "callsites": [
+        "App/AccountSettings.swift:461"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "已恢复官方同步服务器": {
+      "callsites": [
+        "App/AccountSettings.swift:666"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "已提交到当前输入框": {
       "callsites": [
         "App/AppController.swift:474"
       ],
       "translationSource": "Native iOS translation"
     },
+    "已断开自建同步连接，本地数据已保留。": {
+      "callsites": [
+        "App/AccountSettings.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
+    "已暂停自动云同步": {
+      "callsites": [
+        "App/AccountSettings.swift:461"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "已检测到登录凭据 · 请联网刷新验证": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
     "已添加": {
       "callsites": [
         "App/SettingsView.swift:774"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "已添加全部可选语言": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "已清空历史": {
       "callsites": [
@@ -2749,6 +3310,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
+    },
+    "已登录 · %@（离线）": {
+      "callsites": [
+        "App/AccountProfileHeader.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
     },
     "已确认用于键盘词典": {
       "callsites": [
@@ -2782,6 +3349,18 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "已解锁加密云同步": {
+      "callsites": [
+        "App/AccountSettings.swift:421"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "已解锁，请先审阅恢复与冲突合并": {
+      "callsites": [
+        "App/AccountSettings.swift:421"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "已设置": {
       "callsites": [
         "App/StyleTranslationSettingsView.swift:47",
@@ -2790,12 +3369,24 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
     },
+    "已读取原文": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "已连接": {
       "callsites": [
         "App/SettingsView.swift:218"
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "已连接自定义同步服务器": {
+      "callsites": [
+        "App/AccountSettings.swift:685"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "已退出账户。本地词典、历史、设置和提供商密钥保留。": {
       "callsites": [
@@ -2827,6 +3418,12 @@
         "App/StyleModels.swift:85"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "已锁定同步密钥": {
+      "callsites": [
+        "App/AccountSettings.swift:442"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "市场详情": {
       "callsites": [
@@ -2965,6 +3562,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "应用偏好": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1057"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "应用内识别已就绪": {
       "callsites": [
         "App/SettingsView.swift:59"
@@ -3016,6 +3619,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "开启加密云同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:312"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "开启并配置": {
       "callsites": [
         "App/StyleLibraryView.swift",
@@ -3039,6 +3648,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Codex independent Style tab UI patch"
+    },
+    "开启端到端加密云同步？": {
+      "callsites": [
+        "App/AccountSettingsView.swift:524"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "开始": {
       "callsites": [
@@ -3149,6 +3764,18 @@
         "App/VocabularyView.swift:78"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "当前同步密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:861"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "当前同步服务配置不受支持或暂不可用。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:241"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "当前客户端没有可用的有限范围同步契约；不会尝试初始化、恢复或上传。": {
       "callsites": [
@@ -3282,6 +3909,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
     },
+    "录音暂时无法读取": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "录音超过本地识别容量，已停止本次录音。": {
       "callsites": [
         "App/CoreBridge.swift:82"
@@ -3300,6 +3933,12 @@
         "App/SettingsView.swift:790"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "待处理": {
+      "callsites": [
+        "App/AccountSettingsView.swift:336"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "待开启": {
       "callsites": [
@@ -3325,6 +3964,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "待输入密码解锁": {
+      "callsites": [
+        "App/AccountSettingsView.swift:735"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "忽略": {
       "callsites": [
         "Keyboard/KeyboardViewController.swift:1113"
@@ -3332,12 +3977,38 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
+    "恢复与冲突合并": {
+      "callsites": [
+        "App/AccountSettingsView.swift:335",
+        "App/AccountSettingsView.swift:1017"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "恢复官方同步服务器": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1130"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "恢复推荐大小": {
       "translationSource": "ios: Build 11 keyboard presentation",
       "callsites": [
         "App/SettingsView.swift",
         "App/SettingsView.swift:41"
       ]
+    },
+    "恢复方式": {
+      "callsites": [
+        "App/AccountSettingsView.swift:963",
+        "App/AccountSettingsView.swift:964"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "恢复未完成，本机数据已自动回滚。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:259"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "恢复默认增强设置": {
       "callsites": [
@@ -3368,6 +4039,12 @@
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:vocab.filter.all"
     },
+    "所选日期内暂无记录": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "所选日期范围内暂无记录": {
       "callsites": [
         "App/HistoryView.swift:137"
@@ -3387,6 +4064,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight recording widget and foreground handoff integration"
+    },
+    "手动": {
+      "callsites": [
+        "App/VocabularyView.swift:577"
+      ],
+      "translationSource": "Native iOS v15 UI localization"
     },
     "手动添加": {
       "callsites": [
@@ -3538,6 +4221,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "排序保存失败，已恢复原顺序。": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "控制中心 → 添加控制 → OpenLess 录音": {
       "callsites": [
         "App/SettingsView.swift:220"
@@ -3673,6 +4362,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "搜索暂时无法完成": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "搜索暂时无法完成，请重试。": {
       "callsites": [
         "App/HistoryView.swift:44"
@@ -3736,6 +4431,12 @@
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.playRecording"
     },
+    "操作已取消。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:251"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "操作已失效，请重试": {
       "callsites": [
         "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:142"
@@ -3763,6 +4464,19 @@
         "App/VocabularyView.swift:187"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "操作未能完成，请刷新状态后重试。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:597",
+        "App/AccountSettingsView.swift:621",
+        "App/AccountSettingsView.swift:641",
+        "App/AccountSettingsView.swift:655",
+        "App/AccountSettingsView.swift:669",
+        "App/AccountSettingsView.swift:672",
+        "App/AccountSettingsView.swift:680",
+        "App/AccountSettingsDTO.swift:267"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "操作状态": {
       "callsites": [
@@ -3853,6 +4567,36 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Codex independent Style tab UI patch"
     },
+    "文本历史": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1065"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "断开自建同步连接": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
+    "断开自建同步连接？": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
+    "断开连接": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
+    "新同步密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:864"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "无法保存临时风格包；尚未发送导入请求。": {
       "callsites": [
         "App/StyleArchiveImport.swift:15"
@@ -3912,11 +4656,29 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
+    "无法访问系统钥匙串，请检查设备权限或取消记住密钥。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:245"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "无法读取模型配置": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "无法读取此文件，请重新选择文件。": {
       "callsites": [
         "App/StyleArchiveImport.swift:14"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "无法读取语音增强设置": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "无法读取账户状态。请稍后刷新；未验证任何云服务。": {
       "callsites": [
@@ -3936,6 +4698,60 @@
         "App/SettingsView.swift:317"
       ],
       "translationSource": "Native iOS audio settings (2026-10-24)"
+    },
+    "无法载入历史": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "无法载入统计": {
+      "callsites": [
+        "App/OverviewMetricsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "无法载入翻译目标": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "无法载入记录详情": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "无法载入词典": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "无法载入账户状态": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "无法载入风格市场": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "无法载入风格库": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "无法载入风格详情": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "无法连接语音。请手动打开 OpenLess 检查。": {
       "callsites": [
@@ -4073,11 +4889,23 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
     },
+    "暂无使用示例": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "暂无历史": {
       "callsites": [
         "App/HistoryView.swift:116"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "暂无年度活动": {
+      "callsites": [
+        "App/OverviewMetricsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "暂无年度活动记录": {
       "callsites": [
@@ -4138,6 +4966,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Codex independent Style tab UI patch"
     },
+    "暂时无法连接同步服务器，请检查网络后重试。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:252"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "暂时无法连接语音，请重试。": {
       "callsites": [
         "Keyboard/KeyboardViewController.swift:1165",
@@ -4181,6 +5015,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "更新密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:630"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "更新由 Core 能力决定。": {
       "callsites": [
         "App/StyleLibraryView.swift:65"
@@ -4217,6 +5057,18 @@
         "App/DeveloperSettingsView.swift:129"
       ],
       "translationSource": "Native iOS dual-mode capture diagnostics"
+    },
+    "服务凭据": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1060"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "服务渠道": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1059"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "未完成": {
       "callsites": [
@@ -4306,11 +5158,29 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "本地已安装风格未丢失，请重试。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "本地提供商与密钥未受影响，请重试。": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "本地模型": {
       "callsites": [
         "App/SettingsView.swift:334"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "本地记录与录音未受影响，请重试。": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "本地词典、历史和设置会保留。": {
       "callsites": [
@@ -4332,6 +5202,30 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "本机与云端均有修改": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1074"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "本机加密，端到端同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:753"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "本机同步状态需要恢复，请保留本机数据后重试。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:258"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "本机更改待同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:732"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "本机识别 · 离线可用": {
       "callsites": [
@@ -4358,6 +5252,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight recording widget and foreground handoff integration"
+    },
+    "本次未识别到文字": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "本次登录仅确认 GitHub 显示名；尚未解析可用于同步的数字身份。凭据仍可能过期或被撤销。": {
       "callsites": [
@@ -4582,12 +5482,24 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
     },
+    "正在下载并校验…": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "正在保存…": {
       "callsites": [
         "App/StyleLibrary.swift:109"
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "正在保存同步服务器…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:803"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "正在保存翻译目标…": {
       "callsites": [
@@ -4659,11 +5571,35 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "正在创建加密备份…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:793"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在删除云端备份…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:802"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "正在刷新…": {
       "callsites": [
         "App/VocabularyView.swift:103"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "正在刷新云端备份状态…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:798"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在加载更多…": {
+      "callsites": [
+        "App/StyleLibraryView.swift:486"
+      ],
+      "translationSource": "Native iOS v15 UI localization"
     },
     "正在取消待处理会话…": {
       "callsites": [
@@ -4680,6 +5616,24 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
     },
+    "正在同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:733"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在同步云端数据…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:797"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在同步词典至键盘": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "正在处理…": {
       "callsites": [
         "App/HostVoiceActivationView.swift:26"
@@ -4693,17 +5647,41 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "正在安装风格": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "正在安装风格…": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "正在完成识别": {
       "callsites": [
         "App/AppController.swift:332"
       ],
       "translationSource": "Native iOS translation"
     },
+    "正在导入风格包": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "正在导入风格包…": {
       "callsites": [
         "App/StyleLibrary.swift:125"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "正在应用恢复与合并…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:800"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "正在录音": {
       "callsites": [
@@ -4738,11 +5716,41 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "正在断开自建同步…": {
+      "callsites": [
+        "App/AccountSettings.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
+    "正在更新同步密码…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:801"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在更新同步设置…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:796"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "正在检查 GitHub 授权…": {
       "callsites": [
         "App/AccountSettingsView.swift:147"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "正在检查云端备份…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:792"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在生成润色结果…": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "正在确认…": {
       "callsites": [
@@ -4778,6 +5786,24 @@
         "App/HomeView.swift:15"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "正在获取恢复预览…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:799"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在解压与校验…": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "正在解锁云同步…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:794"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "正在请求市场详情…": {
       "callsites": [
@@ -4916,6 +5942,30 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight usability patches"
     },
+    "正在润色…": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS UX polish localization"
+    },
+    "正在生成内容…": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS UX polish localization"
+    },
+    "正在翻译…": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS UX polish localization"
+    },
+    "正在识别语音…": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS UX polish localization"
+    },
     "正在重新润色…": {
       "callsites": [
         "App/HistoryView.swift:147"
@@ -4927,6 +5977,18 @@
         "App/OpenLessApp.swift:14"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "正在锁定同步密钥…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:795"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "正在验证同步 Token…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:804"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "正常": {
       "callsites": [
@@ -4945,6 +6007,12 @@
       "callsites": [],
       "translationSource": "Native iOS translation"
     },
+    "此风格未附带输入输出示例。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "此风格需要文字模型，请在 OpenLess 中配置。": {
       "translationSource": "ios: keyboard style setup",
       "sources": [
@@ -4957,6 +6025,36 @@
         "App/OverviewMetricsView.swift:100"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "没有匹配“%@”的记录": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "没有匹配“%@”的设置": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "没有匹配“%@”的词条": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "没有匹配“%@”的语言": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "没有匹配“%@”的风格": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "没有匹配的市场风格": {
       "callsites": [
@@ -5007,6 +6105,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Codex independent Style tab UI patch"
     },
+    "没有发现冲突，可直接合并恢复": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "没有可返回的文字，或结果超过键盘容量。": {
       "callsites": [
         "App/AppController.swift:968"
@@ -5019,6 +6123,12 @@
         "App/AppController.swift:1438"
       ],
       "translationSource": "Native iOS translation (Build 12 space voice)"
+    },
+    "活动统计": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1066"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "活跃天数": {
       "callsites": [
@@ -5062,6 +6172,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Codex independent Style tab UI patch"
+    },
+    "润色暂时无法完成": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "润色未完成，原文已保留": {
       "callsites": [
@@ -5134,6 +6250,12 @@
         "App/VocabularyView.swift:69"
       ],
       "translationSource": "Native iOS v14 frontend localization"
+    },
+    "添加常用人名或术语，提升语音识别与候选准确度。": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "添加提供商": {
       "callsites": [
@@ -5427,6 +6549,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "界面设置": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1058"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "界面语言": {
       "callsites": [
         "App/InterfacePreferencesView.swift:25",
@@ -5461,6 +6589,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "留空恢复官方服务器；自定义地址需以 https:// 开头。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1125"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "登录 GitHub": {
       "callsites": [
         "App/StyleLibraryView.swift",
@@ -5483,6 +6617,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-20 existing zh/en resource inventory reconciliation"
+    },
+    "登录 Token": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1121"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "登录不会授予未返回的权限或订阅权益，也不会启用同步。": {
       "callsites": [
@@ -5587,6 +6727,18 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "确认并继续": {
+      "callsites": [
+        "App/AccountSettingsView.swift:526"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "确认应用": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1025"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "确认插入这里": {
       "callsites": [
@@ -5697,6 +6849,12 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "稍后可下拉刷新查看最新风格。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "空格": {
       "callsites": [
         "Keyboard/TypingKeyboard.swift"
@@ -5710,6 +6868,12 @@
         "Keyboard/KeyboardViewController.swift:1445"
       ],
       "translationSource": "Native iOS translation (Build 12 space voice)"
+    },
+    "立即同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:324"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "第 %lld 页": {
       "callsites": [
@@ -5881,6 +7045,12 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
+    "纠错规则": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1063"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "结束": {
       "callsites": [
         "App/HistoryView.swift:88"
@@ -5977,6 +7147,12 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "网络连接中断，本地风格不受影响。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "翻译": {
       "callsites": [
         "Keyboard/KeyboardViewController.swift:1313"
@@ -6046,6 +7222,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "翻译目标暂时无法载入": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:88"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "翻译输出语言": {
       "callsites": [
         "App/SettingsView.swift:45",
@@ -6081,6 +7263,18 @@
         "App/StyleLibraryView.swift:25"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "自动": {
+      "callsites": [
+        "App/VocabularyView.swift:577"
+      ],
+      "translationSource": "Native iOS v15 UI localization"
+    },
+    "自动加密同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:282"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "自动增益": {
       "callsites": [
@@ -6144,11 +7338,36 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "自建同步服务": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
+    "自建同步服务器已连接": {
+      "callsites": [
+        "App/AccountProfileHeader.swift:41"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "获取模型列表": {
       "callsites": [
         "App/DeveloperSettingsView.swift:118"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "解锁": {
+      "callsites": [
+        "App/AccountSettingsView.swift:606"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "解锁云同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:297",
+        "App/AccountSettingsView.swift:605"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "计划范围仅为已确认词条、模式与市场风格引用；这不是已实现或已启用的同步。历史、录音和 API 密钥不会由此页面上传。": {
       "callsites": [
@@ -6186,6 +7405,12 @@
       ],
       "translationSource": "Native iOS translation (Build 11 resource audit)"
     },
+    "设备配置": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1067"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "设置": {
       "callsites": [
         "App/SettingsView.swift:104",
@@ -6204,6 +7429,12 @@
         "App/SettingsView.swift:237"
       ],
       "translationSource": "Native iOS audio settings (2026-10-24)"
+    },
+    "设置同步密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:585"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "设置文字模型": {
       "callsites": [
@@ -6292,6 +7523,12 @@
         "App/VocabularyView.swift:62"
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:cloudSyncE2ee.categories.dictionary"
+    },
+    "词典、风格包、历史与配置会在本机加密后上传，同步密码不会上传且无法找回。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:525"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "词典与统计": {
       "callsites": [
@@ -6388,6 +7625,12 @@
         "App/VocabularyView.swift:296"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "词汇预设": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1062"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "试用键盘": {
       "callsites": [
@@ -6621,6 +7864,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "请为每项冲突选择保留本机或使用云端。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:262"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "请允许 OpenLess 实时活动后使用系统录音控制。": {
       "callsites": [
         "App/RecordingActivitySession.swift:69"
@@ -6692,11 +7941,35 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight recording widget and foreground handoff integration"
     },
+    "请先登录 GitHub 或配置同步 Token。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:239"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "请先确认删除云端加密备份。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:256"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "请先确认端到端加密同步范围。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:261"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "请先结束录音、识别或提供商请求。": {
       "callsites": [
         "App/AppController.swift:242"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "请先输入同步密码解锁云同步。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:240"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "请先返回刷新配置。": {
       "callsites": [
@@ -6801,6 +8074,18 @@
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "Overnight recording widget and foreground handoff integration"
     },
+    "请检查网络后重试": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "请检查风格包后重试": {
+      "callsites": [
+        "App/StyleLibrary.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "请求已过期": {
       "callsites": [
         "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift:75"
@@ -6812,6 +8097,12 @@
         "App/StyleLibraryView.swift:215"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "请求过于频繁，请稍后重试。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:253"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "请确认帮写结果后插入": {
       "callsites": [
@@ -6826,6 +8117,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-20 existing zh/en resource inventory reconciliation"
+    },
+    "请稍后重试": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "请等待当前操作完成。": {
       "callsites": [
@@ -6866,6 +8163,12 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "请选择保留版本": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1077"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "读取提供商配置…": {
       "callsites": [
         "App/DeveloperSettingsView.swift:36"
@@ -6895,6 +8198,12 @@
         "App/SettingsView.swift:43"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "账户与云同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:26"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "账户与同步": {
       "callsites": [
@@ -7447,6 +8756,12 @@
       ],
       "translationSource": "Native iOS v14 frontend localization"
     },
+    "部分词条未能同步": {
+      "callsites": [
+        "App/VocabularyView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
     "配置不等于服务验证。模型可用性与账户权限未验证；推荐模型不授予访问权限。": {
       "callsites": [
         "App/StyleLibraryView.swift:30"
@@ -7541,6 +8856,12 @@
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.repolish.title"
     },
+    "重新登录 GitHub": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
     "重新读取详情": {
       "callsites": [
         "App/StyleLibraryView.swift:194"
@@ -7554,6 +8875,12 @@
       ],
       "translationSource": "Native iOS translation",
       "sourceSnapshot": "2026-10-17 consumer interface redesign"
+    },
+    "重新验证账户": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
     },
     "重置": {
       "callsites": [
@@ -7620,6 +8947,12 @@
         "App/DeveloperSettingsView.swift:43"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "锁定同步密钥": {
+      "callsites": [
+        "App/AccountSettingsView.swift:347"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "键盘": {
       "callsites": [
@@ -7813,6 +9146,18 @@
       "callsites": [],
       "translationSource": "Native iOS translation"
     },
+    "需 12–128 位，包含大小写字母和数字，遗失无法找回。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:872"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "需先开启自动同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift"
+      ],
+      "translationSource": "Native iOS v15 account/sync localization"
+    },
     "需要下载系统语音资源": {
       "callsites": [
         "App/OpenLessApp.swift:52",
@@ -7825,6 +9170,18 @@
         "Keyboard/KeyboardViewController.swift:1626"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "需要恢复同步状态": {
+      "callsites": [
+        "App/AccountSettingsView.swift:738"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
+    "需要登录同步账户": {
+      "callsites": [
+        "App/AccountSettingsView.swift:736"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
     "需设置文字模型": {
       "translationSource": "ios: keyboard style setup",
@@ -7932,6 +9289,18 @@
       ],
       "translationSource": "Native iOS translation"
     },
+    "风格内容未受影响，请重试。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
+    },
+    "风格包": {
+      "callsites": [
+        "App/AccountSettingsView.swift:1064"
+      ],
+      "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
+    },
     "风格包不能超过 512 KiB（或 Core 返回的更小限制）。": {
       "callsites": [
         "App/StyleArchiveImport.swift:12"
@@ -7943,6 +9312,12 @@
         "App/StyleLibraryView.swift:84"
       ],
       "translationSource": "app/src/i18n/{zh-CN,en}.ts:nav.marketplace"
+    },
+    "风格市场暂无内容": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS v15 polish localization"
     },
     "风格库": {
       "callsites": [

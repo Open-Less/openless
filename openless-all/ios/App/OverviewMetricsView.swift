@@ -18,7 +18,15 @@ struct OverviewMetricsView: View {
   @State private var selectedChartIndex: Int?
   @State private var selectedHeatmapDay: HeatmapDayCell?
   @State private var copiedEntryID: String?
-  @State private var metricAnchor: CGRect = .zero
+  @State private var selectedRecentEntry: CoreHistoryEntry?
+  @State private var metricMenuFrame = ViewFrameBox()
+  @Namespace private var recentZoomNS
+  @State private var dayToken = Calendar.current.startOfDay(for: Date())
+  @State private var cachedToday = TodayMetrics(history: [])
+  @State private var cachedPoints: [ActivityPoint] = []
+  @State private var cachedHeatmap = AnnualHeatmapSummary(year: 2026, totalCount: 0, activeDays: 0, peakDayCount: 0, dailyAverage: 0, weeks: [])
+  @State private var cachedVisibleHistoryCount = 0
+  @State private var cachedRecentEntries: [CoreHistoryEntry] = []
 
   private enum Metric: String, CaseIterable {
     case count = "记录", characters = "字数", duration = "时长"
@@ -36,16 +44,47 @@ struct OverviewMetricsView: View {
   }
 
   private var localizer: InterfaceLocalizer { interfacePreferences.localizer }
-  private var visibleHistory: [CoreHistoryEntry] {
-    library.history.filter { !dialogAPI.isOptimisticallyDeleted("hist-\($0.id)") }
+  private var today: TodayMetrics { cachedToday }
+  private var points: [ActivityPoint] { cachedPoints }
+  private var total: UInt64 { HistoryFormatting.sum(cachedPoints.map { metric.value($0) }) }
+  private var heatmap: AnnualHeatmapSummary { cachedHeatmap }
+  private var recentEntries: [CoreHistoryEntry] { cachedRecentEntries }
+
+  private var cacheFingerprint: Int {
+    var hasher = Hasher()
+    hasher.combine(period)
+    hasher.combine(interfacePreferences.locale.identifier)
+    hasher.combine(dayToken)
+    hasher.combine(TimeZone.current.identifier)
+    hasher.combine(library.history.count)
+    for entry in library.history {
+      hasher.combine(entry.id)
+      hasher.combine(entry.createdAt)
+      hasher.combine(entry.finalText.count)
+      hasher.combine(entry.rawTranscript.count)
+      hasher.combine(entry.durationMs)
+    }
+    hasher.combine(library.activity.count)
+    for bucket in library.activity {
+      hasher.combine(bucket.date)
+      hasher.combine(bucket.count)
+      hasher.combine(bucket.chars)
+      hasher.combine(bucket.durationMs)
+    }
+    for deletedID in dialogAPI.optimisticDeletedIDs.sorted() {
+      hasher.combine(deletedID)
+    }
+    return hasher.finalize()
   }
-  private var today: TodayMetrics { TodayMetrics(history: visibleHistory) }
-  private var points: [ActivityPoint] { HistoryFormatting.series(library.activity, period: period) }
-  private var total: UInt64 { HistoryFormatting.sum(points.map { metric.value($0) }) }
-  private var heatmap: AnnualHeatmapSummary {
-    HistoryFormatting.heatmap(library.activity, weekCount: 18, locale: interfacePreferences.locale)
+
+  private func recomputeAggregates() {
+    let visible = library.history.filter { !dialogAPI.isOptimisticallyDeleted("hist-\($0.id)") }
+    cachedVisibleHistoryCount = visible.count
+    cachedRecentEntries = Array(visible.prefix(3))
+    cachedToday = TodayMetrics(history: visible)
+    cachedPoints = HistoryFormatting.series(library.activity, period: period)
+    cachedHeatmap = HistoryFormatting.heatmap(library.activity, weekCount: 18, locale: interfacePreferences.locale)
   }
-  private var recentEntries: [CoreHistoryEntry] { Array(visibleHistory.prefix(3)) }
 
   private var dailyAverageText: String {
     guard library.hasLoaded else { return localizer.text("日均 —") }
@@ -79,15 +118,34 @@ struct OverviewMetricsView: View {
         .accessibilityIdentifier("overviewHeading")
 
       if library.error != nil {
-        Label("统计暂时无法载入。", systemImage: "exclamationmark.circle")
-          .font(.footnote)
-          .foregroundStyle(AppDesign.ink2)
+        EmptyState(
+          illustration: .alert,
+          size: .card,
+          title: "无法载入统计",
+          actionTitle: "重试",
+          retrying: library.loading
+        ) {
+          Task { await library.refresh() }
+        }
+        .productCard(padding: 4)
       }
 
       metricsCard
       trendChartCard
       heatmapCard
       recentHistoryCard
+    }
+    .onAppear {
+      dayToken = Calendar.current.startOfDay(for: Date())
+      recomputeAggregates()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+      dayToken = Calendar.current.startOfDay(for: Date())
+    }
+    .onChange(of: cacheFingerprint) { _ in recomputeAggregates() }
+    .sheet(item: $selectedRecentEntry) { entry in
+      HistoryDetailView(summary: entry, library: library, controller: controller)
+        .cardZoomNavigationTransition(sourceID: "recent-\(entry.id)", in: recentZoomNS)
     }
   }
 
@@ -98,7 +156,7 @@ struct OverviewMetricsView: View {
       AnyView(tile("今日字数", value: today.characters.formatted(), detail: nil, id: "overviewTodayCharacters")),
       AnyView(tile("今日时长", value: localizer.duration(seconds: Int(today.durationMs / 1000)), detail: localizer.recordCount(today.count), id: "overviewTodayDuration")),
       AnyView(tile("段均时长", value: localizer.duration(seconds: Int(today.averageDurationMs / 1000)), detail: nil, id: "overviewAverage")),
-      AnyView(tile("累计记录", value: visibleHistory.count.formatted(), detail: nil, id: "overviewRecords")),
+      AnyView(tile("累计记录", value: cachedVisibleHistoryCount.formatted(), detail: nil, id: "overviewRecords")),
     ]
     return Group {
       if typeSize.isAccessibilitySize {
@@ -167,7 +225,7 @@ struct OverviewMetricsView: View {
           Text(library.hasLoaded ? (metric == .duration ? localizer.duration(seconds: Int(total / 1000)) : total.formatted()) : "—")
             .font(.system(size: 22, weight: .semibold))
             .monospacedDigit()
-            .contentTransition(.opacity)
+            .contentTransition(.numericText())
             .accessibilityIdentifier("overviewPeriodTotal")
           Text(dailyAverageText)
             .font(.caption)
@@ -176,7 +234,24 @@ struct OverviewMetricsView: View {
         }
         Spacer(minLength: 8)
         Button {
-          openMetricMenu()
+          InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
+          dialogAPI.menu(
+            "overviewMetricMenu",
+            anchor: metricMenuFrame.globalFrame,
+            origin: .topTrailing,
+            width: 168,
+            items: Metric.allCases.map { candidate in
+              DialogAPI.MenuItem(
+                title: candidate.rawValue,
+                selected: metric == candidate
+              ) {
+                withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+                  metric = candidate
+                  selectedChartIndex = nil
+                }
+              }
+            }
+          )
         } label: {
           HStack(spacing: 4) {
             Text(LocalizedStringKey(metric.displayTitle(includeUnit: true)))
@@ -184,18 +259,12 @@ struct OverviewMetricsView: View {
               .foregroundStyle(AppDesign.accent)
             KubaiIconView(.chevD, size: 13, strokeWidth: 2, color: AppDesign.accent)
           }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 6)
-          .background(AppDesign.accentSoft, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inner, style: .continuous))
+          .padding(.horizontal, 14)
+          .padding(.vertical, 8)
+          .background(AppDesign.accentSoft, in: Capsule(style: .continuous))
         }
         .buttonStyle(PressFeedbackStyle())
-        .background(
-          GeometryReader { proxy in
-            Color.clear
-              .onAppear { metricAnchor = proxy.frame(in: .global) }
-              .onChange(of: proxy.frame(in: .global)) { rect in metricAnchor = rect }
-          }
-        )
+        .background(FrameCaptureAnchor(box: metricMenuFrame))
         .accessibilityLabel("统计指标")
         .accessibilityIdentifier("overviewMetricMenu")
       }
@@ -203,12 +272,11 @@ struct OverviewMetricsView: View {
       if library.hasLoaded && total == 0 {
         EmptyState(
           illustration: .chart,
+          size: .card,
           title: "暂无趋势数据",
           actionTitle: "添加键盘",
-          actionSecondary: true,
           action: onOpenInstallation
         )
-        .padding(.vertical, -16)
       } else {
         interactiveChart
       }
@@ -306,6 +374,7 @@ struct OverviewMetricsView: View {
       }
     }
     .frame(height: 132)
+    .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: "\(period)-\(metric.rawValue)")
     .accessibilityIdentifier("overviewActivityChart")
   }
 
@@ -317,39 +386,35 @@ struct OverviewMetricsView: View {
     }
   }
 
-  private func openMetricMenu() {
-    InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-    dialogAPI.menu(
-      "overview.metric",
-      anchor: metricAnchor,
-      origin: .topTrailing,
-      width: 168,
-      items: Metric.allCases.map { candidate in
-        DialogAPI.MenuItem(
-          title: candidate.rawValue,
-          selected: metric == candidate
-        ) {
-          withAnimation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion)) {
-            metric = candidate
-            selectedChartIndex = nil
-          }
-        }
-      }
-    )
-  }
-
   // MARK: - Annual Activity Heatmap Card
 
   private var heatmapCard: some View {
     VStack(alignment: .leading, spacing: 12) {
-      HStack {
+      HStack(spacing: 8) {
         Text("年度活动")
           .font(.callout.weight(.semibold))
-        Spacer()
+        if let selected = selectedHeatmapDay {
+          HStack(spacing: 5) {
+            Text(selected.date.formatted(.dateTime.month().day()))
+              .font(.caption2)
+              .monospacedDigit()
+              .foregroundStyle(AppDesign.ink2)
+            Text(String(format: localizer.text("%lld 次"), Int64(selected.count)))
+              .font(.caption2.weight(.semibold))
+              .monospacedDigit()
+              .foregroundStyle(AppDesign.accent)
+          }
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(AppDesign.accentSoft, in: Capsule())
+          .transition(.opacity)
+        }
+        Spacer(minLength: 4)
         Text(String(format: localizer.text("%@ · %@ 次"), String(heatmap.year), heatmap.totalCount.formatted()))
           .font(.caption)
           .monospacedDigit()
           .foregroundStyle(AppDesign.ink2)
+          .lineLimit(1)
       }
 
       HStack(spacing: 12) {
@@ -360,30 +425,12 @@ struct OverviewMetricsView: View {
 
       if library.hasLoaded && heatmap.totalCount == 0 {
         EmptyState(
-          illustration: .chart,
-          title: "暂无年度活动记录",
-          actionTitle: "添加键盘",
-          actionSecondary: true,
-          action: onOpenInstallation
+          illustration: .clock,
+          size: .card,
+          title: "暂无年度活动"
         )
-        .padding(.vertical, -20)
       } else {
         VStack(alignment: .leading, spacing: 6) {
-          if let selected = selectedHeatmapDay {
-            HStack(spacing: 6) {
-              Text(selected.date.formatted(.dateTime.month().day()))
-                .font(.caption2)
-                .foregroundStyle(AppDesign.ink2)
-              Text(String(format: localizer.text("%lld 次"), Int64(selected.count)))
-                .font(.caption2.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(AppDesign.accent)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .liquidGlass(in: Capsule())
-            .transition(.opacity)
-          }
 
           GeometryReader { geo in
             let colCount = max(1, heatmap.weeks.count)
@@ -407,8 +454,9 @@ struct OverviewMetricsView: View {
                     ForEach(week.days) { day in
                       Button {
                         InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-                        withAnimation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion)) {
-                          selectedHeatmapDay = selectedHeatmapDay?.id == day.id ? nil : day
+                        let nextDay = selectedHeatmapDay?.id == day.id ? nil : day
+                        withAnimation(ProductMotion.resolve(nextDay != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion)) {
+                          selectedHeatmapDay = nextDay
                         }
                       } label: {
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -475,22 +523,11 @@ struct OverviewMetricsView: View {
 
   private var recentHistoryCard: some View {
     VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text("最近记录")
-          .font(.callout.weight(.semibold))
-        Spacer()
-        Button("全部", action: onOpenHistory)
-          .font(.footnote.weight(.medium))
-          .foregroundStyle(AppDesign.accent)
-          .accessibilityIdentifier("overviewViewAllHistory")
-      }
+      Text("最近记录")
+        .font(.callout.weight(.semibold))
 
       if recentEntries.isEmpty {
-        Text("暂无最近记录")
-          .font(.footnote)
-          .foregroundStyle(AppDesign.ink2)
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 16)
+        EmptyState(size: .row, title: "暂无最近记录")
       } else {
         VStack(spacing: 0) {
           ForEach(Array(recentEntries.enumerated()), id: \.element.id) { index, entry in
@@ -540,9 +577,7 @@ struct OverviewMetricsView: View {
                 .accessibilityLabel("复制记录")
               }
               Button {
-                dialogAPI.sheet("history.detail") {
-                  HistoryDetailView(summary: entry, library: library, controller: controller)
-                }
+                selectedRecentEntry = entry
               } label: {
                 Group {
                   if entry.displayText.isEmpty {
@@ -559,6 +594,7 @@ struct OverviewMetricsView: View {
               }
               .buttonStyle(.plain)
             }
+            .matchedCardSource(id: "recent-\(entry.id)", in: recentZoomNS)
           }
         }
       }

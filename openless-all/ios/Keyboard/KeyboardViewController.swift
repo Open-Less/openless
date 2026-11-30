@@ -25,6 +25,23 @@ final class KeyboardViewController: UIInputViewController {
     let selection: String?
   }
 
+  private struct PendingVoiceProbe {
+    enum Trigger {
+      case tap(KeyboardVoiceIntent)
+      case spaceHold(provisionalCanTranslate: Bool)
+    }
+    let id: UUID
+    let trigger: Trigger
+    let target: InputTarget
+    let language: KeyboardLanguage
+    let plan: VoiceCapturePreRoutePlan
+
+    var isSpaceHold: Bool {
+      if case .spaceHold = trigger { return true }
+      return false
+    }
+  }
+
   private struct CandidateRenderState: Equatable {
     let input: String
     let preedit: String
@@ -61,6 +78,9 @@ final class KeyboardViewController: UIInputViewController {
   }()
   private let urlBridge = KeyboardOpenURLBridge()
   private let voiceBackend = KeyboardVoiceBackendCoordinator()
+  private var hasTriggeredVoiceCapture = false
+  private var pendingVoiceProbe: PendingVoiceProbe?
+  private var voiceProbeTask: Task<Void, Never>?
   private var cachedConfiguredCapabilities: KeyboardVoiceCapabilities?
 
   // MARK: - Typing / Rime / Prediction State
@@ -150,7 +170,6 @@ final class KeyboardViewController: UIInputViewController {
   // MARK: - Timers & Haptics
   private var requestTimeout: Timer?
   private var heartbeat: Timer?
-  private var idleHeartbeat: Timer?
   private var startAcknowledgementDeadline: Date?
   private var deleteTimer: Timer?
   private var deleteDocumentID: UUID?
@@ -181,6 +200,7 @@ final class KeyboardViewController: UIInputViewController {
   private let candidateScroll = UIScrollView()
   private let candidateRow = UIStackView()
   private let candidateToggle = UIButton(type: .system)
+  private let candidateToggleDivider = UIView()
   private let candidatePanel = UIScrollView()
   private let candidateGrid = UIStackView()
   private var candidatePanelExpanded = false
@@ -207,6 +227,10 @@ final class KeyboardViewController: UIInputViewController {
   private var headerMode: HeaderMode = .toolbar
   private enum HeaderMode: Equatable { case toolbar, candidates, voice }
   private var headerMotion: UIViewPropertyAnimator?
+  private enum BodyOverlayState: Equatable { case keyboard, candidates, preview }
+  private var bodyOverlayState: BodyOverlayState = .keyboard
+  private var bodyOverlayMotion: UIViewPropertyAnimator?
+  private var bodyOverlayGeneration: UInt = 0
   private var bodyHeight: NSLayoutConstraint?
   private var rootHeight: NSLayoutConstraint?
 
@@ -251,6 +275,9 @@ final class KeyboardViewController: UIInputViewController {
     view.isOpaque = false
     setupLayout()
     bindCanvasCallbacks()
+    voiceBackend.onLocalSpeechProbeFinished = { [weak self] _, _ in
+      self?.handleVoiceProbeSignal()
+    }
     urlBridge.install(in: self)
     loadRime()
     reconnect()
@@ -261,8 +288,6 @@ final class KeyboardViewController: UIInputViewController {
     super.viewWillAppear(animated)
     hasDictationKey = true
     reconnect()
-    ping()
-    startIdleHeartbeat()
     updateReturnKey()
     updateAutoCapitalization()
   }
@@ -270,27 +295,33 @@ final class KeyboardViewController: UIInputViewController {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     keyboardIsVisible = true
-    if hasFullAccess { voiceBackend.probeLocalSpeech(language: preferences.language) }
     refreshSystemLexicon()
     prepareFeedback()
     refreshConnectionIfNeeded(force: true)
     readState()
-    if pendingStart == nil { ping() }
+    if pendingStart == nil, needsIdleHostSync { ping() }
     UIAccessibility.post(notification: .layoutChanged, argument: nil)
   }
 
   override func viewWillDisappear(_ animated: Bool) {
     keyboardIsVisible = false
     commitComposition()
+    clearPendingVoiceProbe()
     stopForDestinationChange()
     endDelete()
     keyboardCanvas.cancelAllTouches()
     voiceBackend.teardownWebView()
     requestTimeout?.invalidate(); requestTimeout = nil
     heartbeat?.invalidate(); heartbeat = nil
-    idleHeartbeat?.invalidate(); idleHeartbeat = nil
     noticeDismissTask?.cancel(); noticeDismissTask = nil
     headerMotion?.stopAnimation(true); headerMotion = nil
+    bodyOverlayGeneration &+= 1
+    if let motion = bodyOverlayMotion {
+      motion.stopAnimation(false)
+      if motion.state == .stopped { motion.finishAnimation(at: .current) }
+      bodyOverlayMotion = nil
+    }
+    applyBodyOverlayStateImmediately(bodyOverlayState)
     observer = nil
     super.viewWillDisappear(animated)
   }
@@ -397,6 +428,9 @@ final class KeyboardViewController: UIInputViewController {
     candidatePanel.translatesAutoresizingMaskIntoConstraints = false
     candidatePanel.accessibilityIdentifier = "keyboardExpandedCandidates"
     candidatePanel.isHidden = true
+    candidatePanel.alpha = 0
+    candidatePanel.isUserInteractionEnabled = false
+    candidatePanel.accessibilityElementsHidden = true
     candidatePanel.alwaysBounceVertical = true
     candidateGrid.axis = .vertical
     candidateGrid.spacing = 4
@@ -547,9 +581,6 @@ final class KeyboardViewController: UIInputViewController {
     outCfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
     outCfg.baseForegroundColor = .label
     outCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
-    outCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-      var out = attrs; out.font = .systemFont(ofSize: 12, weight: .medium); return out
-    }
     outputLanguageButton.configuration = outCfg
     outputLanguageButton.titleLabel?.lineBreakMode = .byTruncatingTail
     outputLanguageButton.accessibilityIdentifier = "keyboardOutputLanguage"
@@ -569,9 +600,6 @@ final class KeyboardViewController: UIInputViewController {
     styleCfg.imagePadding = 3
     styleCfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
     styleCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 9, bottom: 6, trailing: 7)
-    styleCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-      var out = attrs; out.font = .systemFont(ofSize: 12, weight: .medium); return out
-    }
     styleButton.configuration = styleCfg
     styleButton.accessibilityIdentifier = "keyboardStylePicker"
     styleButton.showsMenuAsPrimaryAction = true
@@ -615,6 +643,9 @@ final class KeyboardViewController: UIInputViewController {
 
     candidateToggle.translatesAutoresizingMaskIntoConstraints = false
     candidateToggle.tintColor = .label
+    candidateToggle.setImage(UIImage(systemName: "chevron.down"), for: .normal)
+    candidateToggle.accessibilityLabel = uiText.text("展开候选")
+    candidateToggle.accessibilityValue = "collapsed"
     candidateToggle.accessibilityIdentifier = "keyboardExpandCandidates"
     candidateToggle.isHidden = true
     candidateToggle.addAction(UIAction { [weak self] _ in
@@ -625,10 +656,10 @@ final class KeyboardViewController: UIInputViewController {
     }, for: .touchUpInside)
     header.addSubview(candidateToggle)
 
-    let divider = UIView()
-    divider.backgroundColor = .separator
-    divider.translatesAutoresizingMaskIntoConstraints = false
-    candidateToggle.addSubview(divider)
+    candidateToggleDivider.backgroundColor = .separator
+    candidateToggleDivider.translatesAutoresizingMaskIntoConstraints = false
+    candidateToggleDivider.isHidden = true
+    header.addSubview(candidateToggleDivider)
 
     NSLayoutConstraint.activate([
       candidateScroll.leadingAnchor.constraint(equalTo: header.leadingAnchor),
@@ -639,10 +670,10 @@ final class KeyboardViewController: UIInputViewController {
       candidateToggle.topAnchor.constraint(equalTo: header.topAnchor),
       candidateToggle.bottomAnchor.constraint(equalTo: header.bottomAnchor),
       candidateToggle.widthAnchor.constraint(equalToConstant: 44),
-      divider.widthAnchor.constraint(equalToConstant: 0.5),
-      divider.leadingAnchor.constraint(equalTo: candidateToggle.leadingAnchor),
-      divider.topAnchor.constraint(equalTo: candidateToggle.topAnchor, constant: 8),
-      divider.bottomAnchor.constraint(equalTo: candidateToggle.bottomAnchor, constant: -8),
+      candidateToggleDivider.widthAnchor.constraint(equalToConstant: 0.5),
+      candidateToggleDivider.leadingAnchor.constraint(equalTo: candidateScroll.trailingAnchor),
+      candidateToggleDivider.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
+      candidateToggleDivider.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -8),
       candidateRow.leadingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.leadingAnchor, constant: 6),
       candidateRow.trailingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.trailingAnchor, constant: -6),
       candidateRow.topAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.topAnchor),
@@ -744,6 +775,9 @@ final class KeyboardViewController: UIInputViewController {
     previewPanel.layer.cornerCurve = .continuous
     previewPanel.translatesAutoresizingMaskIntoConstraints = false
     previewPanel.isHidden = true
+    previewPanel.alpha = 0
+    previewPanel.isUserInteractionEnabled = false
+    previewPanel.accessibilityElementsHidden = true
 
     previewText.isEditable = false
     previewText.font = .preferredFont(forTextStyle: .body)
@@ -836,7 +870,7 @@ final class KeyboardViewController: UIInputViewController {
       snapshot.inForeground = false
     }
     reconnect()
-    ping()
+    if needsIdleHostSync { ping() }
   }
 
   private func reconnect() {
@@ -910,9 +944,11 @@ final class KeyboardViewController: UIInputViewController {
     guard !lexiconRequestPending, Date().timeIntervalSince(lastLexiconRequest) > 60 else { return }
     lexiconRequestPending = true
     lastLexiconRequest = Date()
-    requestSupplementaryLexicon { [weak self] lexicon in
-      let entries = lexicon.entries.prefix(2048).map {
-        KeyboardPredictionEngine.SupplementaryEntry(input: $0.userInput, text: $0.documentText)
+    OLRequestSupplementaryLexicon(self) { [weak self] pairs in
+      guard self != nil else { return }
+      let entries: [KeyboardPredictionEngine.SupplementaryEntry] = pairs.compactMap { pair in
+        guard pair.count >= 2 else { return nil }
+        return KeyboardPredictionEngine.SupplementaryEntry(input: pair[0], text: pair[1])
       }
       Task { @MainActor [weak self] in
         let prepared = await Task.detached(priority: .utility) {
@@ -991,7 +1027,8 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func sendVocabularyDecision(_ decision: VocabularyDecision) {
-    guard hasFullAccess, !localPhase.isBusy, snapshot.isFresh(), let target, let mailbox else { return }
+    refreshSnapshotFromMailbox()
+    guard hasFullAccess, !localPhase.isBusy, snapshot.updatedAt != .distantPast, let target, let mailbox else { return }
     var command = VoiceCommand(kind: .vocabularyDecision, sessionID: UUID(), hostEpoch: snapshot.hostEpoch,
       target: target, language: preferences.language)
     command.vocabularyDecision = decision
@@ -1032,7 +1069,7 @@ final class KeyboardViewController: UIInputViewController {
       updateCandidates()
     }
     if let activeTarget, activeTarget != target { stopForDestinationChange() }
-    if newlyAttached, keyboardIsVisible, pendingStart == nil { ping() }
+    if newlyAttached, keyboardIsVisible, pendingStart == nil, needsIdleHostSync { ping() }
     scheduleReturnedVoiceInsertion()
   }
 
@@ -1089,7 +1126,10 @@ final class KeyboardViewController: UIInputViewController {
     candidates = []
     keyboardCanvas.layoutPage = .alphabetic
     savePreferences()
-    if hasFullAccess { voiceBackend.probeLocalSpeech(language: preferences.language) }
+    if hasFullAccess && hasTriggeredVoiceCapture && preferences.voiceCaptureRoute == .automatic
+      && !voiceBackend.isWebKitCircuitBroken {
+      voiceBackend.probeLocalSpeech(language: preferences.language)
+    }
     applyPreferencesToCanvas()
   }
 
@@ -1465,6 +1505,12 @@ final class KeyboardViewController: UIInputViewController {
     updateHeaderPresentation()
   }
 
+  private static func attributedButtonTitle(_ text: String, size: CGFloat, weight: UIFont.Weight) -> AttributedString {
+    var attributes = AttributeContainer()
+    attributes.uiKit.font = .systemFont(ofSize: size, weight: weight)
+    return AttributedString(text, attributes: attributes)
+  }
+
   private func candidateButton(_ text: String, index: Int, expanded: Bool = false) -> UIButton {
     let anchor = candidateAnchor
     let composingInput = rawInput
@@ -1472,14 +1518,10 @@ final class KeyboardViewController: UIInputViewController {
     let choice = compositionChoices.indices.contains(index) ? compositionChoices[index] : nil
     let button = UIButton(type: .system)
     var cfg = UIButton.Configuration.plain()
-    cfg.title = text
-    cfg.baseForegroundColor = index == 0 && !preedit.isEmpty ? KeyboardStyle.accent : .label
+    let isPrimary = index == 0 && !preedit.isEmpty
+    cfg.attributedTitle = Self.attributedButtonTitle(text, size: 19, weight: isPrimary ? .semibold : .regular)
+    cfg.baseForegroundColor = isPrimary ? KeyboardStyle.accent : .label
     cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 9)
-    cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-      var out = attrs
-      out.font = .systemFont(ofSize: 19, weight: index == 0 && !self.preedit.isEmpty ? .semibold : .regular)
-      return out
-    }
     button.configuration = cfg
     button.heightAnchor.constraint(equalToConstant: 44).isActive = true
     button.titleLabel?.adjustsFontSizeToFitWidth = true
@@ -1528,54 +1570,196 @@ final class KeyboardViewController: UIInputViewController {
 
   private func closeCandidatePanel() {
     candidatePanelExpanded = false
-    candidatePanel.isHidden = true
-    candidateToggle.setImage(UIImage(systemName: "chevron.down"), for: .normal)
     candidateToggle.accessibilityLabel = uiText.text("展开候选")
     candidateToggle.accessibilityValue = "collapsed"
-    keyboardCanvas.alpha = 1
-    keyboardCanvas.accessibilityElementsHidden = false
     candidateRenderState = nil
+    updateBodyOverlayPresentation()
   }
 
   private func updateCandidatePanel() {
-    candidateToggle.setImage(UIImage(systemName: candidatePanelExpanded ? "chevron.up" : "chevron.down"), for: .normal)
     candidateToggle.accessibilityLabel = uiText.text(candidatePanelExpanded ? "收起候选" : "展开候选")
     candidateToggle.accessibilityValue = candidatePanelExpanded ? "expanded" : "collapsed"
-    candidatePanel.isHidden = !candidatePanelExpanded
-    keyboardCanvas.alpha = candidatePanelExpanded ? 0 : 1
-    keyboardCanvas.accessibilityElementsHidden = candidatePanelExpanded
-    guard candidatePanelExpanded else { return }
-    body.bringSubviewToFront(candidatePanel)
-    candidateGrid.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    let columns = candidates.allSatisfy { $0.count <= 4 } ? 4 : 2
-    for start in stride(from: 0, to: candidates.count, by: columns) {
-      let row = UIStackView()
-      row.axis = .horizontal; row.spacing = 4; row.distribution = .fillEqually
-      for index in start..<min(start + columns, candidates.count) {
-        row.addArrangedSubview(candidateButton(candidates[index], index: index, expanded: true))
+    if candidatePanelExpanded {
+      candidateGrid.arrangedSubviews.forEach { $0.removeFromSuperview() }
+      let columns = candidates.allSatisfy { $0.count <= 4 } ? 4 : 2
+      for start in stride(from: 0, to: candidates.count, by: columns) {
+        let row = UIStackView()
+        row.axis = .horizontal; row.spacing = 4; row.distribution = .fillEqually
+        for index in start..<min(start + columns, candidates.count) {
+          row.addArrangedSubview(candidateButton(candidates[index], index: index, expanded: true))
+        }
+        for _ in min(start + columns, candidates.count)..<(start + columns) { row.addArrangedSubview(UIView()) }
+        candidateGrid.addArrangedSubview(row)
       }
-      for _ in min(start + columns, candidates.count)..<(start + columns) { row.addArrangedSubview(UIView()) }
-      candidateGrid.addArrangedSubview(row)
+      if hasNextPage && !preedit.isEmpty {
+        let more = UIButton(type: .system)
+        more.setTitle(uiText.text("更多 ›"), for: .normal)
+        more.accessibilityIdentifier = "keyboardMoreCandidates"
+        more.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        more.addAction(UIAction { [weak self] _ in
+          guard let self, let rime = self.rime else { return }
+          self.apply(rime.nextPage())
+        }, for: .touchUpInside)
+        candidateGrid.addArrangedSubview(more)
+      }
+      candidatePanel.setContentOffset(.zero, animated: false)
     }
-    if hasNextPage && !preedit.isEmpty {
-      let more = UIButton(type: .system)
-      more.setTitle(uiText.text("更多 ›"), for: .normal)
-      more.accessibilityIdentifier = "keyboardMoreCandidates"
-      more.heightAnchor.constraint(equalToConstant: 44).isActive = true
-      more.addAction(UIAction { [weak self] _ in
-        guard let self, let rime = self.rime else { return }
-        self.apply(rime.nextPage())
-      }, for: .touchUpInside)
-      candidateGrid.addArrangedSubview(more)
+    updateBodyOverlayPresentation()
+  }
+
+  private func targetBodyOverlayState() -> BodyOverlayState {
+    if pendingGeneratedPreview != nil { return .preview }
+    if candidatePanelExpanded { return .candidates }
+    return .keyboard
+  }
+
+  private func applyBodyOverlayStateImmediately(_ state: BodyOverlayState) {
+    let showCandidates = state == .candidates
+    let showPreview = state == .preview
+    let showKeyboard = state == .keyboard
+
+    if showCandidates { body.bringSubviewToFront(candidatePanel) }
+    else if showPreview { body.bringSubviewToFront(previewPanel) }
+
+    candidatePanel.isHidden = !showCandidates
+    candidatePanel.alpha = showCandidates ? 1 : 0
+    candidatePanel.transform = .identity
+    candidatePanel.isUserInteractionEnabled = showCandidates
+    candidatePanel.accessibilityElementsHidden = !showCandidates
+
+    previewPanel.isHidden = !showPreview
+    previewPanel.alpha = showPreview ? 1 : 0
+    previewPanel.transform = .identity
+    previewPanel.isUserInteractionEnabled = showPreview
+    previewPanel.accessibilityElementsHidden = !showPreview
+
+    keyboardCanvas.alpha = showKeyboard ? 1 : 0
+    keyboardCanvas.transform = .identity
+    keyboardCanvas.isUserInteractionEnabled = showKeyboard
+    keyboardCanvas.accessibilityElementsHidden = !showKeyboard
+
+    candidateToggle.transform = showCandidates ? CGAffineTransform(rotationAngle: .pi) : .identity
+  }
+
+  private func updateBodyOverlayPresentation() {
+    let nextState = targetBodyOverlayState()
+    guard nextState != bodyOverlayState else { return }
+    bodyOverlayState = nextState
+    bodyOverlayGeneration &+= 1
+    let generation = bodyOverlayGeneration
+
+    if let motion = bodyOverlayMotion {
+      motion.stopAnimation(false)
+      if motion.state == .stopped { motion.finishAnimation(at: .current) }
+      bodyOverlayMotion = nil
     }
-    candidatePanel.setContentOffset(.zero, animated: false)
+
+    guard view.window != nil else {
+      applyBodyOverlayStateImmediately(nextState)
+      return
+    }
+
+    let opening = nextState != .keyboard
+    let reduceMotion = UIAccessibility.isReduceMotionEnabled
+    let candidateHiddenTransform: CGAffineTransform = reduceMotion ? .identity : CGAffineTransform(translationX: 0, y: -10)
+    let previewHiddenTransform: CGAffineTransform = reduceMotion ? .identity : CGAffineTransform(translationX: 0, y: 8).scaledBy(x: 0.97, y: 0.97)
+    let canvasRecessedTransform: CGAffineTransform = reduceMotion ? .identity : CGAffineTransform(scaleX: 0.96, y: 0.96)
+    let toggleTransform: CGAffineTransform = nextState == .candidates ? CGAffineTransform(rotationAngle: .pi) : .identity
+
+    if opening {
+      keyboardCanvas.cancelAllTouches()
+    }
+
+    candidatePanel.isUserInteractionEnabled = nextState == .candidates
+    candidatePanel.accessibilityElementsHidden = nextState != .candidates
+    previewPanel.isUserInteractionEnabled = nextState == .preview
+    previewPanel.accessibilityElementsHidden = nextState != .preview
+    keyboardCanvas.isUserInteractionEnabled = nextState == .keyboard
+    keyboardCanvas.accessibilityElementsHidden = nextState != .keyboard
+
+    if nextState == .candidates {
+      body.bringSubviewToFront(candidatePanel)
+      if candidatePanel.isHidden {
+        UIView.performWithoutAnimation {
+          candidatePanel.transform = .identity
+          candidatePanel.isHidden = false
+          candidatePanel.layoutIfNeeded()
+          candidatePanel.alpha = 0
+          candidatePanel.transform = candidateHiddenTransform
+        }
+      }
+    } else if nextState == .preview {
+      body.bringSubviewToFront(previewPanel)
+      if previewPanel.isHidden {
+        UIView.performWithoutAnimation {
+          previewPanel.transform = .identity
+          previewPanel.isHidden = false
+          previewPanel.layoutIfNeeded()
+          previewPanel.alpha = 0
+          previewPanel.transform = previewHiddenTransform
+        }
+      }
+    }
+
+    if reduceMotion {
+      UIView.performWithoutAnimation {
+        self.candidateToggle.transform = toggleTransform
+        self.candidatePanel.transform = .identity
+        self.previewPanel.transform = .identity
+        self.keyboardCanvas.transform = .identity
+      }
+    }
+
+    let duration: TimeInterval = reduceMotion ? 0.14 : (opening ? 0.26 : 0.20)
+    let timing: UICubicTimingParameters = reduceMotion
+      ? PlatformMotion.easeInOut
+      : UICubicTimingParameters(controlPoint1: CGPoint(x: 0.32, y: 0.72), controlPoint2: CGPoint(x: 0.0, y: 1.0))
+
+    let animator = UIViewPropertyAnimator(duration: duration, timingParameters: timing)
+    animator.addAnimations {
+      if !self.candidatePanel.isHidden {
+        self.candidatePanel.alpha = nextState == .candidates ? 1 : 0
+        self.candidatePanel.transform = nextState == .candidates ? .identity : candidateHiddenTransform
+      }
+      if !self.previewPanel.isHidden {
+        self.previewPanel.alpha = nextState == .preview ? 1 : 0
+        self.previewPanel.transform = nextState == .preview ? .identity : previewHiddenTransform
+      }
+      self.keyboardCanvas.alpha = nextState == .keyboard ? 1 : 0
+      self.keyboardCanvas.transform = nextState == .keyboard ? .identity : canvasRecessedTransform
+      if !reduceMotion {
+        self.candidateToggle.transform = toggleTransform
+      }
+    }
+    animator.addCompletion { [weak self] _ in
+      guard let self, self.bodyOverlayGeneration == generation else { return }
+      if self.bodyOverlayState != .candidates && !self.candidatePanelExpanded {
+        self.candidatePanel.isHidden = true
+        self.candidatePanel.alpha = 0
+        self.candidatePanel.transform = .identity
+      }
+      if self.bodyOverlayState != .preview && self.pendingGeneratedPreview == nil {
+        self.previewPanel.isHidden = true
+        self.previewPanel.alpha = 0
+        self.previewPanel.transform = .identity
+      }
+      if self.bodyOverlayState == .keyboard {
+        self.keyboardCanvas.alpha = 1
+        self.keyboardCanvas.transform = .identity
+      }
+      self.bodyOverlayMotion = nil
+    }
+    bodyOverlayMotion = animator
+    animator.startAnimation()
   }
 
   private func updateHeaderPresentation() {
     let voiceActive = currentVoicePresentation() != .idle && !isShowingSpaceOverlay()
     let hasCandidates = !candidates.isEmpty || (preferences.language == .chinese ? !preedit.isEmpty : !englishWord.isEmpty)
     let nextMode: HeaderMode = voiceActive ? .voice : (hasCandidates ? .candidates : .toolbar)
-    candidateToggle.isHidden = nextMode != .candidates || candidates.isEmpty
+    let hideCandidateToggle = nextMode != .candidates || candidates.isEmpty
+    candidateToggle.isHidden = hideCandidateToggle
+    candidateToggleDivider.isHidden = hideCandidateToggle
     guard nextMode != headerMode else { return }
     headerMode = nextMode
 
@@ -1609,7 +1793,7 @@ final class KeyboardViewController: UIInputViewController {
     guard view.window != nil, !UIAccessibility.isReduceMotionEnabled else {
       apply(); finish(); return
     }
-    let animator = UIViewPropertyAnimator(duration: 0.16, curve: .easeInOut, animations: apply)
+    let animator = PlatformMotion.moveAnimator(duration: PlatformMotion.durationSmOut, animations: apply)
     headerMotion = animator
     animator.addCompletion { _ in finish() }
     animator.startAnimation()
@@ -1627,10 +1811,36 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func beginSpaceVoice() {
-    guard !localPhase.isBusy, spaceSessionID == nil else { return }
+    guard !localPhase.isBusy, spaceSessionID == nil, pendingVoiceProbe == nil else { return }
     refreshConnectionIfNeeded(force: true)
     guard hasFullAccess, mailbox != nil else {
       showNotice("需要完全访问权限")
+      return
+    }
+    refreshSnapshotFromMailbox()
+    hasTriggeredVoiceCapture = true
+    let intent = KeyboardVoiceIntent(kind: .dictation, targetLanguage: nil, stylePackID: selectedStyleID)
+    spaceHoldTouchActive = true
+    let provisionalCaps = configuredCapabilities
+    let provisionalOutput = provisionalCaps.flatMap { preferences.translationOutput(in: $0) }
+    let provisionalCanTranslate = provisionalCaps?.canTranslate == true && provisionalOutput != nil
+    if beginPreRouteProbeIfNeeded(intent: intent, trigger: .spaceHold(provisionalCanTranslate: provisionalCanTranslate)) {
+      spaceVoiceOverlay.begin(canTranslate: provisionalCanTranslate,
+        canSend: textDocumentProxy.returnKeyType == .send,
+        language: interfacePreferences.language,
+        fixedOutput: true,
+        outputTitle: provisionalOutput?.title)
+      refreshVoice()
+      return
+    }
+    completeBeginSpaceVoice(provisionalCanTranslate: nil)
+  }
+
+  private func completeBeginSpaceVoice(provisionalCanTranslate: Bool?) {
+    guard spaceHoldTouchActive, !localPhase.isBusy, spaceSessionID == nil else {
+      spaceHoldTouchActive = false
+      spaceVoiceOverlay.dismiss()
+      refreshVoice()
       return
     }
     let intent = KeyboardVoiceIntent(kind: .dictation, targetLanguage: nil, stylePackID: selectedStyleID)
@@ -1640,21 +1850,28 @@ final class KeyboardViewController: UIInputViewController {
     // A hold gesture requires an in-place release owner; switching apps would
     // sever touch-up delivery and create an unowned open-ended recording.
     if case .pipSilentHandoff = decision {
+      spaceHoldTouchActive = false
+      spaceVoiceOverlay.dismiss()
       voiceFailureFeedback()
       showNotice("请轻点麦克风以连接 OpenLess")
+      refreshVoice()
       return
     }
     if case .unavailable = decision {
+      spaceHoldTouchActive = false
+      spaceVoiceOverlay.dismiss()
       showNotice("需要完全访问权限")
+      refreshVoice()
       return
     }
 
-    spaceHoldTouchActive = true
     startingSpaceVoice = true
     defer { startingSpaceVoice = false }
     startVoice(kind: .dictation)
     guard let client = activeClient else {
       spaceHoldTouchActive = false
+      spaceVoiceOverlay.dismiss()
+      refreshVoice()
       return
     }
     spaceSessionID = client
@@ -1663,16 +1880,19 @@ final class KeyboardViewController: UIInputViewController {
     spaceTranslationTargets = canHostTranslate ? (caps?.translationTargets ?? []) : []
     spaceOutputTarget = canHostTranslate ? preferences.translationOutput(in: caps) : nil
     spaceFinish = nil; awaitingSpaceTranslation = false; submitIntent = nil
-    spaceVoiceOverlay.begin(canTranslate: canHostTranslate && spaceOutputTarget != nil,
-      canSend: textDocumentProxy.returnKeyType == .send,
-      language: interfacePreferences.language,
-      fixedOutput: true,
-      outputTitle: spaceOutputTarget?.title)
+    let actualCanTranslate = canHostTranslate && spaceOutputTarget != nil
+    if spaceVoiceOverlay.isHidden || provisionalCanTranslate != actualCanTranslate {
+      spaceVoiceOverlay.begin(canTranslate: actualCanTranslate,
+        canSend: textDocumentProxy.returnKeyType == .send,
+        language: interfacePreferences.language,
+        fixedOutput: true,
+        outputTitle: spaceOutputTarget?.title)
+    }
     refreshVoice()
   }
 
   private func moveSpaceVoice(to point: CGPoint) {
-    guard spaceSessionID != nil, !spaceVoiceOverlay.isHidden else { return }
+    guard (spaceSessionID != nil || pendingVoiceProbe?.isSpaceHold == true), !spaceVoiceOverlay.isHidden else { return }
     if spaceVoiceOverlay.move(to: spaceVoiceOverlay.convert(point, from: view)),
       preferences.haptics && hasFullAccess {
       selectionFeedback.selectionChanged()
@@ -1681,11 +1901,28 @@ final class KeyboardViewController: UIInputViewController {
 
   private func endSpaceVoice(at point: CGPoint) {
     spaceHoldTouchActive = false
+    if pendingVoiceProbe != nil {
+      _ = spaceVoiceOverlay.release(at: spaceVoiceOverlay.convert(point, from: view))
+      cancelPendingSpaceProbe()
+      return
+    }
     guard let action = spaceVoiceOverlay.release(at: spaceVoiceOverlay.convert(point, from: view)) else {
       if spaceSessionID != nil { cancelSpaceVoice() }
       return
     }
     finishSpaceVoice(action)
+  }
+
+  private func cancelPendingSpaceProbe() {
+    clearPendingVoiceProbe()
+    spaceHoldTouchActive = false
+    spaceVoiceOverlay.dismiss()
+    awaitingSpaceTranslation = false
+    spaceFinish = nil
+    submitIntent = nil
+    spaceSessionID = nil
+    localPhase = .inactive
+    refreshVoice()
   }
 
   private func finishSpaceVoice(_ action: SpaceVoiceGesture.Action) {
@@ -1723,6 +1960,10 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func cancelSpaceVoice() {
+    if pendingVoiceProbe != nil && spaceSessionID == nil && activeClient == nil {
+      cancelPendingSpaceProbe()
+      return
+    }
     let hadSession = spaceSessionID != nil
     spaceHoldTouchActive = false
     spaceVoiceOverlay.dismiss()
@@ -1745,7 +1986,9 @@ final class KeyboardViewController: UIInputViewController {
       showNotice("暂时无法连接语音，请重试。")
       return
     }
-    guard activeClient == nil else { return }
+    guard activeClient == nil, pendingVoiceProbe == nil, foregroundHandoffID == nil else { return }
+
+    refreshSnapshotFromMailbox()
 
     let intent = KeyboardVoiceIntent(kind: kind, targetLanguage: targetLanguage,
       stylePackID: kind == .helpWrite ? nil : selectedStyleID)
@@ -1756,9 +1999,100 @@ final class KeyboardViewController: UIInputViewController {
       return
     }
 
+    hasTriggeredVoiceCapture = true
+    if !startingSpaceVoice, beginPreRouteProbeIfNeeded(intent: intent, trigger: .tap(intent)) {
+      return
+    }
+
     let decision = voiceBackend.decideRoute(preferences: preferences, intent: intent,
       snapshot: snapshot, hasFullAccess: hasFullAccess)
     executeVoiceDecision(decision, intent: intent)
+  }
+
+  private func clearPendingVoiceProbe() {
+    pendingVoiceProbe = nil
+    voiceProbeTask?.cancel()
+    voiceProbeTask = nil
+  }
+
+  private func beginPreRouteProbeIfNeeded(intent: KeyboardVoiceIntent, trigger: PendingVoiceProbe.Trigger) -> Bool {
+    var plan = voiceBackend.preRoutePlan(
+      preferences: preferences,
+      intent: intent,
+      snapshot: snapshot,
+      hasFullAccess: hasFullAccess
+    )
+    guard plan.needsWait, let currentTarget = target else { return false }
+
+    if plan.probeHost {
+      plan.probeHost = send(.ping, session: nil, target: currentTarget)
+    }
+    let language = preferences.language
+    if plan.probeLocalSpeech {
+      voiceBackend.probeLocalSpeech(language: language)
+      let state = voiceBackend.localSpeechState(for: language)
+      if plan.isSatisfied(speechState: state, hostFresh: snapshot.isFresh()) {
+        return false
+      }
+    }
+    guard plan.needsWait else { return false }
+
+    let probeID = UUID()
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(350))
+    pendingVoiceProbe = PendingVoiceProbe(
+      id: probeID,
+      trigger: trigger,
+      target: currentTarget,
+      language: language,
+      plan: plan
+    )
+    localPhase = .starting
+    refreshVoice()
+
+    voiceProbeTask?.cancel()
+    voiceProbeTask = Task { [weak self] in
+      do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+      guard let self, self.pendingVoiceProbe?.id == probeID else { return }
+      self.refreshSnapshotFromMailbox()
+      self.completePendingVoiceProbe(id: probeID)
+    }
+    return true
+  }
+
+  private func handleVoiceProbeSignal() {
+    guard let probe = pendingVoiceProbe else { return }
+    let speechState = voiceBackend.localSpeechState(for: probe.language)
+    if probe.plan.isSatisfied(speechState: speechState, hostFresh: snapshot.isFresh()) {
+      completePendingVoiceProbe(id: probe.id)
+    }
+  }
+
+  private func completePendingVoiceProbe(id: UUID) {
+    guard let probe = pendingVoiceProbe, probe.id == id else { return }
+    clearPendingVoiceProbe()
+    localPhase = .inactive
+    guard keyboardIsVisible, hasFullAccess, mailbox != nil, activeClient == nil,
+      foregroundHandoffID == nil, target == probe.target else {
+      if probe.isSpaceHold {
+        spaceHoldTouchActive = false
+        spaceVoiceOverlay.dismiss()
+      }
+      refreshVoice()
+      return
+    }
+    switch probe.trigger {
+    case .tap(let intent):
+      let decision = voiceBackend.decideRoute(preferences: preferences, intent: intent,
+        snapshot: snapshot, hasFullAccess: hasFullAccess)
+      executeVoiceDecision(decision, intent: intent)
+    case .spaceHold(let provisionalCanTranslate):
+      guard spaceHoldTouchActive else {
+        spaceVoiceOverlay.dismiss()
+        refreshVoice()
+        return
+      }
+      completeBeginSpaceVoice(provisionalCanTranslate: provisionalCanTranslate)
+    }
   }
 
   private func executeVoiceDecision(_ decision: VoiceCaptureRouteDecision, intent: KeyboardVoiceIntent) {
@@ -1766,6 +2100,7 @@ final class KeyboardViewController: UIInputViewController {
     case .unavailable:
       voiceFailureFeedback()
       showNotice("需要完全访问权限")
+      refreshVoice()
     case .wkWebViewLocalSpeech:
       beginWebViewLocalVoice(intent: intent)
     case .wkWebViewHostRelay:
@@ -2198,6 +2533,11 @@ final class KeyboardViewController: UIInputViewController {
     pendingGeneratedPreview = nil; confirmedPreviewID = nil
     hideTranslationArc()
 
+    if pendingVoiceProbe != nil {
+      clearPendingVoiceProbe()
+      resetVoiceState(phase: .cancelled)
+      return
+    }
     if foregroundHandoffID != nil {
       foregroundHandoffID = nil
       handoffInputAnchor = nil
@@ -2230,6 +2570,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func resetVoiceState(phase: VoicePhase) {
+    clearPendingVoiceProbe()
     clearStartHandshake()
     webViewTask?.cancel(); webViewTask = nil
     switch activeVoiceMode {
@@ -2259,21 +2600,16 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   // MARK: - Host Handshake & Heartbeat
-  private func startIdleHeartbeat() {
-    idleHeartbeat?.invalidate()
-    idleHeartbeat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
-      let finished = MainActor.assumeIsolated {
-        guard let self else { return true }
-        guard self.viewIfLoaded?.window != nil, self.activeClient == nil else { return false }
-        self.refreshConnectionIfNeeded()
-        if self.snapshot.isFresh(), self.hasFullAccess, self.mailbox != nil, let target = self.target {
-          self.send(.ping, session: nil, target: target)
-        }
-        self.scheduleReturnedVoiceInsertion()
-        self.refreshVoice()
-        return false
-      }
-      if finished { timer.invalidate() }
+  private var needsIdleHostSync: Bool {
+    hasFullAccess && mailbox != nil && (!snapshot.isFresh() || snapshot.phase.isBusy || snapshot.insertion != nil)
+  }
+
+  private func refreshSnapshotFromMailbox() {
+    guard hasFullAccess,
+      let next = try? mailbox?.value(VoiceSnapshot.self, for: SharedContract.snapshotKey) else { return }
+    cachedConfiguredCapabilities = next.configuredVoiceCapabilities
+    if next.isFresh() || next.updatedAt > snapshot.updatedAt {
+      snapshot = next
     }
   }
 
@@ -2479,6 +2815,11 @@ final class KeyboardViewController: UIInputViewController {
       guard next.isFresh() else { refreshVoice(); return }
       let hostChanged = activeClient != nil && activeHostEpoch != nil && activeHostEpoch != next.hostEpoch
       snapshot = next
+      if pendingVoiceProbe != nil {
+        handleVoiceProbeSignal()
+        if pendingVoiceProbe != nil { refreshVoice() }
+        return
+      }
       if activeClient == nil, let live = liveHostActivation, live.id != ignoredHostActivationID,
         next.sessionID == live.id, next.phase.isBusy, let target,
         matchesHandoffAnchor(for: live, currentTarget: target) {
@@ -2796,6 +3137,7 @@ final class KeyboardViewController: UIInputViewController {
     spaceHoldTouchActive = false
     spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil
     awaitingSpaceTranslation = false; submitIntent = nil
+    clearPendingVoiceProbe()
     foregroundHandoffID = nil
     clearStartHandshake()
     webViewTask?.cancel(); webViewTask = nil
@@ -2826,15 +3168,36 @@ final class KeyboardViewController: UIInputViewController {
     case .webViewHostRelay: captureReady = localPhase == .recording || (snapshot.isFresh() && snapshot.sessionID == activeClient && snapshot.captureReady)
     case .hostPiP, .none: captureReady = snapshot.isFresh() && snapshot.sessionID == activeClient && snapshot.captureReady
     }
-    return KeyboardVoicePresentation(phase: localPhase, hasSession: activeClient != nil || foregroundHandoffID != nil, captureReady: captureReady)
+    return KeyboardVoicePresentation(phase: localPhase, hasSession: activeClient != nil || foregroundHandoffID != nil || pendingVoiceProbe != nil, captureReady: captureReady)
   }
 
   private func isShowingSpaceOverlay() -> Bool {
-    spaceSessionID != nil && spaceSessionID == activeClient && currentVoicePresentation() != .idle && !awaitingSpaceTranslation
+    let ownsSpace = (spaceSessionID != nil && spaceSessionID == activeClient)
+      || (pendingVoiceProbe?.isSpaceHold == true)
+    return ownsSpace && currentVoicePresentation() != .idle && !awaitingSpaceTranslation
+  }
+
+  private func processingVoiceStatusText() -> String {
+    if activeStart?.intent.kind == .helpWrite {
+      return uiText.text("正在生成内容…")
+    }
+    if activeStart?.intent.kind == .translation || spaceFinish?.kind == .translate {
+      return uiText.text("正在翻译…")
+    }
+    let activeStyleID = activeStart?.intent.stylePackID ?? selectedStyleID
+    let isPolishing = activeVoiceMode != .webViewLocal
+      && activeStyleID.map { styleID in
+        styleID != "builtin.raw"
+          && (configuredCapabilities?.styles.contains(where: { $0.id == styleID }) ?? (activeStart != nil))
+      } == true
+    if isPolishing {
+      return uiText.text("正在润色…")
+    }
+    return uiText.text("正在识别语音…")
   }
 
   private func refreshVoice() {
-    if localPhase.isBusy && candidatePanelExpanded { closeCandidatePanel() }
+    if (localPhase.isBusy || pendingGeneratedPreview != nil) && candidatePanelExpanded { closeCandidatePanel() }
     if activeClient == nil, [.error, .cancelled, .done, .inactive].contains(localPhase) {
       spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil; submitIntent = nil
       awaitingSpaceTranslation = false
@@ -2884,7 +3247,11 @@ final class KeyboardViewController: UIInputViewController {
       }
       if UIAccessibility.isReduceMotionEnabled { voiceWaveform.layoutIfNeeded() }
       else {
-        UIView.animate(withDuration: 0.08, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+        UIView.animate(
+          withDuration: PlatformMotion.durationWaveform,
+          delay: 0,
+          options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+        ) {
           self.voiceWaveform.layoutIfNeeded()
         }
       }
@@ -2899,6 +3266,8 @@ final class KeyboardViewController: UIInputViewController {
       voiceLabel.text = uiText.text("选择翻译语言")
     } else if !partial.isEmpty {
       voiceLabel.text = String(partial.suffix(100))
+    } else if presentation == .processing {
+      voiceLabel.text = processingVoiceStatusText()
     } else if activeStart?.intent.kind == .helpWrite && isRecording {
       voiceLabel.text = uiText.text("描述要写的内容")
     } else if let title = activeTranslationTitle, activeStart?.intent.kind == .translation, presentation != .idle {
@@ -2908,14 +3277,13 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     // Help-Write preview overlay
-    previewPanel.isHidden = pendingGeneratedPreview == nil
-    if let preview = pendingGeneratedPreview {
+    if let preview = pendingGeneratedPreview, previewText.text != preview.text {
       previewText.text = preview.text
-      body.bringSubviewToFront(previewPanel)
     }
     previewCancel.configuration?.title = uiText.text("取消")
     insertPreview.configuration?.title = uiText.text(confirmedPreviewID == nil ? "插入" : "正在确认…")
     insertPreview.isEnabled = confirmedPreviewID == nil
+    updateBodyOverlayPresentation()
 
     // Contextual toolbar buttons
     let canUndo = !localPhase.isBusy && undoRecord?.matches(target: target,
@@ -2940,7 +3308,7 @@ final class KeyboardViewController: UIInputViewController {
     styleMenuLanguage = interfacePreferences.language
     let styles = caps?.styleCatalog ?? caps?.styles ?? []
     let title = styles.first { $0.id == selectedStyleID }?.title ?? (selectedStyleID == nil ? "原文" : "模式不可用")
-    styleButton.configuration?.title = uiText.text(title)
+    styleButton.configuration?.attributedTitle = Self.attributedButtonTitle(uiText.text(title), size: 12, weight: .medium)
     styleButton.accessibilityLabel = uiText.text("选择风格")
     styleButton.accessibilityValue = uiText.text(title)
     var actions = [UIAction(title: uiText.text("原文"), state: selectedStyleID == nil ? .on : .off) { [weak self] _ in
@@ -2974,7 +3342,7 @@ final class KeyboardViewController: UIInputViewController {
       || interfacePreferences.language != outputMenuLanguage else { return }
     outputMenuTargets = targets; outputMenuSelection = selected; outputMenuLanguage = interfacePreferences.language
     let title = targets.first(where: { $0.id == selected })?.title ?? uiText.text("翻译")
-    outputLanguageButton.configuration?.title = title
+    outputLanguageButton.configuration?.attributedTitle = Self.attributedButtonTitle(title, size: 12, weight: .medium)
     outputLanguageButton.accessibilityLabel = uiText.text("翻译输出语言")
     outputLanguageButton.accessibilityValue = title
     var actions: [UIMenuElement] = targets.map { option in

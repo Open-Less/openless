@@ -2,8 +2,12 @@ import SwiftUI
 
 extension AccountStatus {
   var profileLogin: String? {
-    guard case .verifiedLogin(let login) = authentication else { return nil }
-    return login
+    switch authentication {
+    case .verifiedLogin(let login), .cachedOfflineLogin(let login):
+      return login
+    default:
+      return nil
+    }
   }
 }
 
@@ -12,8 +16,46 @@ struct AccountProfileHeader: View {
   var compact = false
 
   private var login: String? { status?.profileLogin }
+  private var isUnverifiedToken: Bool { status?.authentication == .unverified }
+  private var isOfflineCached: Bool { status?.isOfflineCached == true }
+  private var isCustomServerSignedIn: Bool {
+    status?.sync.isCustomServerConfigured == true && status?.sync.e2ee?.authState == "signed_in"
+  }
   private var avatarURL: URL? {
     login.flatMap { URL(string: "https://github.com/\($0).png?size=256") }
+  }
+
+  private var subtitleKey: String {
+    guard let status else { return "使用 GitHub 登录与云同步" }
+    if isUnverifiedToken {
+      return "已检测到登录凭据 · 请联网刷新验证"
+    }
+    if login != nil {
+      if isOfflineCached {
+        return "GitHub 已登录（离线缓存） · 待联网验证"
+      }
+      if let e2ee = status.sync.e2ee {
+        switch e2ee.summaryState {
+        case .conflict:
+          return "GitHub 已登录 · 云同步待处理冲突"
+        case .syncing:
+          return "GitHub 已登录 · 正在加密云同步"
+        case .unlocked where e2ee.enabled:
+          return "GitHub 已登录 · E2EE 云同步已开启"
+        case .locked:
+          return "GitHub 已登录 · E2EE 云同步待解锁"
+        case .error:
+          return "GitHub 已登录 · 云同步需要处理"
+        case .unlocked, .disabled:
+          return e2ee.enabled ? "GitHub 已登录 · E2EE 云同步已开启" : "GitHub 已登录 · E2EE 云同步未开启"
+        }
+      }
+      return "GitHub 已登录"
+    }
+    if isCustomServerSignedIn {
+      return "自建同步服务器已连接"
+    }
+    return "使用 GitHub 登录与云同步"
   }
 
   private var avatar: some View {
@@ -28,71 +70,95 @@ struct AccountProfileHeader: View {
         avatarPlaceholder
       }
     }
-    .frame(width: compact ? 44 : 84, height: compact ? 44 : 84)
+    .frame(width: compact ? 60 : 84, height: compact ? 60 : 84)
     .clipShape(Circle())
     .overlay(Circle().strokeBorder(AppDesign.outline, lineWidth: compact ? 0.5 : 1))
     .accessibilityHidden(true)
   }
 
   private var avatarPlaceholder: some View {
-    ZStack {
+    let iconColor: Color = {
+      if login != nil { return isOfflineCached ? AppDesign.teal : AppDesign.accent }
+      if isUnverifiedToken || isCustomServerSignedIn { return AppDesign.teal }
+      return AppDesign.ink2
+    }()
+    let iconName: KubaiDuotoneIconName = {
+      if login != nil { return .userCheck }
+      if isCustomServerSignedIn { return .server }
+      return .user
+    }()
+    return ZStack {
       Circle()
-        .fill(login != nil ? AppDesign.accentSoft : AppDesign.surface2)
-      KubaiIconView(
-        login != nil ? .userCheck : .person,
-        size: compact ? 22 : 36,
-        strokeWidth: 1.85,
-        color: login != nil ? AppDesign.accent : AppDesign.ink2
+        .fill(login != nil && !isOfflineCached ? AppDesign.accentSoft : AppDesign.surface2)
+      KubaiDuotoneIconView(
+        iconName,
+        size: compact ? 30 : 40,
+        color: iconColor
       )
     }
   }
 
   var body: some View {
     if compact {
-      HStack(spacing: 12) {
+      HStack(spacing: 14) {
         avatar
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           Group {
             if let login {
               Text(verbatim: login)
+            } else if isUnverifiedToken {
+              Text("GitHub 账户待验证")
+            } else if isCustomServerSignedIn {
+              Text("自建同步服务")
             } else {
               Text("登录 OpenLess")
             }
           }
-            .font(.headline)
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .foregroundStyle(.primary)
-            .accessibilityIdentifier("profileName")
-          Text(LocalizedStringKey(login == nil ? "使用 GitHub 登录" : "GitHub 已登录"))
-            .font(.caption)
+          .font(.system(size: 20, weight: .semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+          .foregroundStyle(.primary)
+          .accessibilityIdentifier("profileName")
+
+          Text(LocalizedStringKey(subtitleKey))
+            .font(.system(size: 13))
             .foregroundStyle(AppDesign.ink2)
-            .lineLimit(1)
+            .lineLimit(2)
+            .minimumScaleFactor(0.85)
+            .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 0)
       }
-      .frame(minHeight: 48)
+      .frame(minHeight: 88)
     } else {
       VStack(spacing: 10) {
         avatar
         Group {
           if let login {
             Text(verbatim: login)
+          } else if isUnverifiedToken {
+            Text("GitHub 账户待验证")
+          } else if isCustomServerSignedIn {
+            Text("自建同步服务")
           } else {
             Text("欢迎使用 OpenLess")
           }
         }
-          .font(.title2.weight(.semibold))
-          .lineLimit(1)
-          .minimumScaleFactor(0.75)
-          .foregroundStyle(.primary)
-          .accessibilityIdentifier("profileName")
-        Text(LocalizedStringKey(login == nil ? "登录 GitHub" : "GitHub 账户"))
+        .font(.title2.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .foregroundStyle(.primary)
+        .accessibilityIdentifier("profileName")
+
+        Text(LocalizedStringKey(subtitleKey))
           .font(.subheadline)
           .foregroundStyle(AppDesign.ink2)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
       }
       .frame(maxWidth: .infinity)
       .padding(.vertical, 24)
+      .padding(.horizontal, 16)
       .background(
         LinearGradient(
           colors: [AppDesign.accentSoft, AppDesign.surface],

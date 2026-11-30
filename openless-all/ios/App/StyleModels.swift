@@ -14,6 +14,22 @@ struct InstalledStyle: Decodable, Identifiable {
   let originAuthorLogin: String?
   var isRaw: Bool { id == "builtin.raw" }
   var canRemove: Bool { kind == "imported" }
+
+  func replacing(enabled: Bool? = nil, active: Bool? = nil) -> InstalledStyle {
+    InstalledStyle(
+      id: id,
+      name: name,
+      description: description,
+      version: version,
+      kind: kind,
+      baseMode: baseMode,
+      enabled: enabled ?? self.enabled,
+      active: active ?? self.active,
+      recommendedModel: recommendedModel,
+      originPackId: originPackId,
+      originAuthorLogin: originAuthorLogin
+    )
+  }
 }
 
 struct StyleArchivePolicy: Decodable, Sendable {
@@ -29,6 +45,17 @@ struct StyleLibrarySnapshot: Decodable {
   let editorSupported: Bool
   let updateSupported: Bool
   let repeatImportBehavior: String
+
+  func replacing(packs: [InstalledStyle], activeStylePackId: String? = nil) -> StyleLibrarySnapshot {
+    StyleLibrarySnapshot(
+      packs: packs,
+      activeStylePackId: activeStylePackId ?? self.activeStylePackId,
+      archive: archive,
+      editorSupported: editorSupported,
+      updateSupported: updateSupported,
+      repeatImportBehavior: repeatImportBehavior
+    )
+  }
 }
 
 struct StyleDetail: Decodable {
@@ -94,7 +121,7 @@ struct StyleCapabilities: Decodable {
   func canChangeEnabled(_ style: InstalledStyle) -> Bool { developerMode || !style.isRaw }
 }
 
-struct MarketStyle: Decodable, Identifiable {
+struct MarketStyle: Decodable, Identifiable, Hashable {
   let id: String
   let name: String
   let description: String
@@ -139,4 +166,18 @@ struct StyleTranslationConfiguration: Decodable {
   let targetOrderingSupported: Bool
   let providerLanguageSupport: String
   let effective: Bool
+
+  func replacing(orderedTargets: [String]) -> StyleTranslationConfiguration {
+    StyleTranslationConfiguration(
+      catalog: catalog,
+      targetLanguage: orderedTargets.first ?? targetLanguage,
+      targetLanguages: orderedTargets,
+      workingLanguages: workingLanguages,
+      maxTargets: maxTargets,
+      multipleTargetsSupported: multipleTargetsSupported,
+      targetOrderingSupported: targetOrderingSupported,
+      providerLanguageSupport: providerLanguageSupport,
+      effective: effective
+    )
+  }
 }

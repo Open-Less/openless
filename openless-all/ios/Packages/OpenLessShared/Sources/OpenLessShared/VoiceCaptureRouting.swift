@@ -99,6 +99,33 @@ public enum VoiceCaptureRouteDecision: Equatable, Sendable {
   case unavailable(reason: String)
 }
 
+public enum LocalSpeechProbeState: String, Codable, Equatable, Sendable {
+  case idle, probing, available, unavailable
+}
+
+public struct VoiceCapturePreRoutePlan: Equatable, Sendable {
+  public var probeLocalSpeech: Bool
+  public var probeHost: Bool
+  public var canShortCircuitOnLocalSpeech: Bool
+
+  public var needsWait: Bool { probeLocalSpeech || probeHost }
+
+  public init(probeLocalSpeech: Bool = false, probeHost: Bool = false, canShortCircuitOnLocalSpeech: Bool = false) {
+    self.probeLocalSpeech = probeLocalSpeech
+    self.probeHost = probeHost
+    self.canShortCircuitOnLocalSpeech = canShortCircuitOnLocalSpeech
+  }
+
+  public func isSatisfied(speechState: LocalSpeechProbeState, hostFresh: Bool) -> Bool {
+    if canShortCircuitOnLocalSpeech && speechState == .available {
+      return true
+    }
+    let speechResolved = !probeLocalSpeech || speechState == .available || speechState == .unavailable
+    let hostResolved = !probeHost || hostFresh
+    return speechResolved && hostResolved
+  }
+}
+
 public struct VoiceCaptureRouteContext: Equatable, Sendable {
   public var preferredRoute: VoiceCaptureRoutePreference
   public var osMajorVersion: Int
@@ -138,5 +165,44 @@ public enum VoiceCaptureRouter {
       if context.hostLive { return .wkWebViewHostRelay }
     }
     return context.hostLive && (context.hostInForeground || context.hostBackgroundReady) ? .pipDirect : .pipSilentHandoff
+  }
+
+  public static func preRoutePlan(
+    preferredRoute: VoiceCaptureRoutePreference,
+    osMajorVersion: Int,
+    circuitBreaker: VoiceCaptureCircuitBreakerState,
+    intent: KeyboardVoiceIntent,
+    speechState: LocalSpeechProbeState,
+    hostFresh: Bool,
+    hostPossiblyReachable: Bool,
+    hasFullAccess: Bool
+  ) -> VoiceCapturePreRoutePlan {
+    guard hasFullAccess else { return .init() }
+    let raw = intent.kind == .dictation && intent.targetLanguage == nil
+      && (intent.stylePackID == nil || intent.stylePackID == "builtin.raw")
+    let automaticWebKitEligible = preferredRoute == .automatic
+      && osMajorVersion >= 26
+      && !circuitBreaker.isTripped
+    let localSpeechCanWin = automaticWebKitEligible && raw
+
+    // Mode 1A takes priority over host liveness once on-device speech is known available.
+    if localSpeechCanWin && speechState == .available {
+      return .init()
+    }
+
+    let probeSpeech = localSpeechCanWin && (speechState == .idle || speechState == .probing)
+    let probeHost: Bool
+    if hostFresh {
+      probeHost = false
+    } else if preferredRoute == .wkWebView {
+      probeHost = !raw || hostPossiblyReachable
+    } else {
+      probeHost = true
+    }
+    return VoiceCapturePreRoutePlan(
+      probeLocalSpeech: probeSpeech,
+      probeHost: probeHost,
+      canShortCircuitOnLocalSpeech: localSpeechCanWin
+    )
   }
 }

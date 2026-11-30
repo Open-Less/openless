@@ -16,19 +16,34 @@ enum HistoryDatePreset: String, CaseIterable, Identifiable {
   }
 }
 
+private enum HistoryChipFormatter {
+  static let monthDay: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "M/d"
+    return f
+  }()
+}
+
 struct HistoryView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var library: ProductLibrary
   var onSearchActiveChanged: (Bool) -> Void = { _ in }
+  var onDetailActiveChanged: (Bool) -> Void = { _ in }
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @ObservedObject private var peelCoordinator = PeelDeleteCoordinator.shared
+  @StateObject private var loadGate = DelayedLoadingGate()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
+  @Namespace private var historyZoomNS
   @State private var query = ""
   @State private var searchOpen = false
   @State private var datePreset: HistoryDatePreset = .all
   @State private var startDate = Calendar.current.date(byAdding: .day, value: -6, to: Date()) ?? Date()
   @State private var endDate = Date()
-  @State private var scrollOffset: CGFloat = 0
+  @State private var selectedDetailItem: CoreHistoryEntry?
+  @State private var cardFrames: [String: CGRect] = [:]
+  @State private var peelingCardIDs: Set<String> = []
 
   private var locked: Bool { library.busy || controller.snapshot.phase.isBusy }
 
@@ -72,116 +87,144 @@ struct HistoryView: View {
     case .last7Days: return "近 7 天"
     case .last30Days: return "近 30 天"
     case .custom:
-      let formatter = DateFormatter()
-      formatter.dateFormat = "M/d"
-      return "\(formatter.string(from: min(startDate, endDate))) – \(formatter.string(from: max(startDate, endDate)))"
+      let f = HistoryChipFormatter.monthDay
+      return "\(f.string(from: min(startDate, endDate))) – \(f.string(from: max(startDate, endDate)))"
     }
   }
 
   var body: some View {
-    ZStack(alignment: .top) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          ScrollOffsetTracker(coordinateSpace: "historyScroll")
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        if datePreset != .all {
+          activeDateChip
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+        }
 
-          CollapsibleLargeTitleText(title: "历史", scrollOffset: scrollOffset)
-            .padding(.top, 4)
+        pendingSection
 
-          if datePreset != .all {
-            activeDateChip
-              .transition(.scale(scale: 0.94).combined(with: .opacity))
+        if library.error != nil && library.hasLoaded {
+          EmptyState(
+            illustration: .alert,
+            size: .card,
+            title: "无法载入历史",
+            actionTitle: "重试",
+            retrying: library.loading
+          ) {
+            Task { await library.refresh() }
           }
+          .productCard(padding: 4)
+        }
 
-          pendingSection
-
-          if library.error != nil {
-            HStack(spacing: 10) {
-              KubaiIconView(.alert, size: 16, strokeWidth: 1.9, color: AppDesign.ink2)
-              Text("历史暂时无法载入。").font(.footnote).foregroundStyle(AppDesign.ink2)
-              Spacer()
-              Button("重新加载") { Task { await library.refresh() } }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(AppDesign.accent)
-            }
-            .productCard(padding: 14)
+        if !library.hasLoaded && library.error != nil {
+          EmptyState(
+            illustration: .alert,
+            size: .page,
+            title: "无法载入历史",
+            message: "本地记录与录音未受影响，请重试。",
+            actionTitle: "重试",
+            actionSecondary: true,
+            retrying: library.loading
+          ) {
+            Task { await library.refresh() }
           }
-
-          if library.loading && !library.hasLoaded {
-            ProgressView("正在读取历史…")
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 60)
-          } else if library.history.filter({ !dialogAPI.isOptimisticallyDeleted("hist-\($0.id)") }).isEmpty && library.hasLoaded && query.isEmpty && datePreset == .all {
+        } else if !library.hasLoaded {
+          if loadGate.visible {
+            CardSkeletonList(count: 3)
+          }
+        } else if library.history.filter({ !dialogAPI.isOptimisticallyDeleted("hist-\($0.id)") }).isEmpty && query.isEmpty && datePreset == .all {
+          EmptyState(
+            illustration: .history,
+            size: .page,
+            title: "暂无历史",
+            message: "使用 OpenLess 键盘语音输入后，转写与录音会保存在这里。"
+          )
+          .padding(.top, 16)
+        } else {
+          if library.historySearchError != nil && !query.isEmpty {
             EmptyState(
-              illustration: .history,
-              title: "暂无历史"
-            )
-            .padding(.top, 20)
-          } else {
-            if library.historySearchError != nil && !query.isEmpty {
-              HStack {
-                Text("搜索暂时无法完成，请重试。").font(.footnote).foregroundStyle(AppDesign.ink2)
-                Spacer()
-                Button("重试") { Task { await library.searchHistory(query) } }
-                  .font(.footnote.weight(.semibold))
-              }
-              .productCard(padding: 14)
+              illustration: .alert,
+              size: .card,
+              title: "搜索暂时无法完成",
+              actionTitle: "重试",
+              retrying: library.historySearching
+            ) {
+              Task { await library.searchHistory(query) }
             }
-            if library.historySearching {
-              ProgressView()
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-            }
-            if entries.isEmpty && (!query.isEmpty || datePreset != .all) && !library.historySearching {
+            .productCard(padding: 4)
+          }
+          if entries.isEmpty && (!query.isEmpty || datePreset != .all) && !library.historySearching {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
               EmptyState(
                 illustration: .search,
-                title: query.isEmpty ? "所选日期范围内暂无记录" : "没有匹配的记录",
-                actionTitle: query.isEmpty ? "清除筛选" : "清空搜索",
-                actionSecondary: true
-              ) {
-                if query.isEmpty {
-                  withAnimation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion)) {
+                size: .page,
+                title: String(format: controller.interfacePreferences.localizer.text("没有匹配“%@”的记录"), trimmed),
+                titleVerbatim: true,
+                message: "可检查关键词或放宽日期范围。",
+                actionTitle: "清空搜索",
+                actionSecondary: true,
+                secondaryActionTitle: datePreset != .all ? "清除筛选" : nil,
+                announceNoResults: true,
+                action: { query = "" },
+                secondaryAction: datePreset != .all ? {
+                  withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
                     datePreset = .all
                   }
-                } else {
-                  query = ""
+                } : nil
+              )
+            } else {
+              EmptyState(
+                illustration: .search,
+                size: .page,
+                title: "所选日期内暂无记录",
+                message: "切换时间范围可查看全部记录。",
+                actionTitle: "清除筛选",
+                actionSecondary: true,
+                announceNoResults: true
+              ) {
+                withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
+                  datePreset = .all
                 }
               }
             }
-            LazyVStack(spacing: 12) {
-              ForEach(entries) { item in
-                HistoryCardRow(
-                  item: item,
-                  hiddenForLift: dialogAPI.liftedHiddenCardID == "hist-\(item.id)",
-                  onTap: { openDetail(item) },
-                  onLongPress: { rect in presentLongPressMenu(for: item, rect: rect) }
-                )
-                .transition(.peelDeparture(reduceMotion: reduceMotion))
-                .accessibilityIdentifier("historyEntry-\(item.id)")
-              }
+          }
+          LazyVStack(spacing: 12) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { idx, item in
+              HistoryCardRow(
+                item: item,
+                hiddenForLift: dialogAPI.liftedHiddenCardID == "hist-\(item.id)" || peelingCardIDs.contains(item.id),
+                onTap: { openDetail(item) },
+                onLongPress: { rect in
+                  cardFrames[item.id] = rect
+                  presentLongPressMenu(for: item, rect: rect, index: idx)
+                },
+                onFrameUpdated: { rect in cardFrames[item.id] = rect }
+              )
+              .peelNeighborReaction(coordinator: peelCoordinator, scope: "history", itemIndex: idx)
+              .matchedCardSource(id: "hist-\(item.id)", in: historyZoomNS)
+              .transition(.peelDeparture(reduceMotion: reduceMotion))
+              .accessibilityIdentifier("historyEntry-\(item.id)")
             }
           }
-        }
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 52)
-        .padding(.bottom, 84)
-      }
-      .coordinateSpace(name: "historyScroll")
-      .onPreferenceChange(ScrollOffsetPreferenceKey.self) { scrollOffset = $0 }
-      .scrollDismissesKeyboard(.interactively)
-      .refreshable { await library.refresh() }
-
-      CollapsibleLargeTitleBar(title: "历史", scrollOffset: scrollOffset) {
-        LiquidGlassCircleButton(
-          icon: .more,
-          size: 38,
-          iconSize: 20,
-          tint: .primary,
-          label: "历史管理",
-          identifier: "historyActions"
-        ) { anchor in
-          openMoreMenu(anchor: anchor)
+          .animation(library.hasLoaded ? ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion) : nil, value: entries.map(\.id))
         }
       }
+      .padding(.horizontal, AppDesign.Space.page)
+      .padding(.top, 8)
+      .padding(.bottom, 84)
+    }
+    .scrollDismissesKeyboard(.interactively)
+    .refreshable { await library.refresh() }
+    .overlay {
+      PeelMetalOverlayView(coordinator: peelCoordinator, scope: "history")
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+    .onChange(of: library.loading && !library.hasLoaded) { loading in
+      loadGate.update(loading: loading)
+    }
+    .onAppear {
+      loadGate.update(loading: library.loading && !library.hasLoaded)
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       FloatingBottomSearchBar(
@@ -190,14 +233,58 @@ struct HistoryView: View {
         placeholder: "搜索历史",
         searchIdentifier: "historySearchField",
         buttonIdentifier: "historySearchToggle",
+        onKeyboardEditingChanged: { onSearchActiveChanged($0) },
         hapticsEnabled: controller.preferences.haptics
       )
     }
     .background(AppDesign.canvas)
-    .navigationTitle("")
-    .toolbar(.hidden, for: .navigationBar)
-    .onChange(of: searchOpen) { open in onSearchActiveChanged(open) }
-    .onDisappear { onSearchActiveChanged(false) }
+    .navigationTitle("历史")
+    .navigationBarTitleDisplayMode(.large)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        PhotosLiquidGlassMenuButton(
+          icon: .more,
+          label: "历史管理",
+          identifier: "historyActions",
+          insideToolbar: true,
+          items: [
+            DialogAPI.MenuItem(
+              title: "按日期筛选",
+              icon: .calendar,
+              selected: datePreset != .all
+            ) {
+              openDateFilterSheet()
+            },
+            DialogAPI.MenuItem(
+              title: "清空历史",
+              icon: .trash,
+              destructive: true,
+              disabled: library.history.isEmpty || locked,
+              dividerBefore: true
+            ) {
+              confirmClearHistory()
+            },
+          ]
+        )
+      }
+    }
+    .navigationDestinationCompat(item: $selectedDetailItem) { item in
+      HistoryDetailView(
+        summary: item,
+        library: library,
+        controller: controller,
+        onRequestDelete: {
+          selectedDetailItem = nil
+          confirmDeleteEntry(item)
+        }
+      )
+      .cardZoomNavigationTransition(sourceID: "hist-\(item.id)", in: historyZoomNS)
+    }
+    .onChange(of: selectedDetailItem != nil) { open in onDetailActiveChanged(open) }
+    .onDisappear {
+      onSearchActiveChanged(false)
+      if selectedDetailItem == nil { onDetailActiveChanged(false) }
+    }
     .task(id: query) {
       do { try await Task.sleep(for: .milliseconds(250)); try Task.checkCancellation() }
       catch { return }
@@ -208,7 +295,10 @@ struct HistoryView: View {
     .onChange(of: library.history.map(\.id)) { _ in
       if !query.isEmpty { Task { await library.searchHistory(query) } }
     }
-    .onAppear { controller.refreshHistory() }
+    .onAppear {
+      if selectedDetailItem == nil { onDetailActiveChanged(false) }
+      controller.refreshHistory()
+    }
   }
 
   private var activeDateChip: some View {
@@ -219,7 +309,7 @@ struct HistoryView: View {
         .foregroundStyle(AppDesign.accent)
       Button {
         InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-        withAnimation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion)) {
+        withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
           datePreset = .all
         }
       } label: {
@@ -276,34 +366,6 @@ struct HistoryView: View {
     }
   }
 
-  private func openMoreMenu(anchor: CGRect) {
-    InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-    dialogAPI.menu(
-      "history.more",
-      anchor: anchor,
-      origin: .topTrailing,
-      width: 220,
-      items: [
-        DialogAPI.MenuItem(
-          title: "按日期筛选",
-          icon: .calendar,
-          selected: datePreset != .all
-        ) {
-          openDateFilterSheet()
-        },
-        DialogAPI.MenuItem(
-          title: "清空历史",
-          icon: .trash,
-          destructive: true,
-          disabled: library.history.isEmpty || locked,
-          dividerBefore: true
-        ) {
-          confirmClearHistory()
-        },
-      ]
-    )
-  }
-
   private func openDateFilterSheet() {
     dialogAPI.sheet("history.dateFilter") {
       HistoryDateFilterSheet(
@@ -316,19 +378,11 @@ struct HistoryView: View {
   }
 
   private func openDetail(_ item: CoreHistoryEntry) {
-    dialogAPI.sheet("history.detail") {
-      HistoryDetailView(
-        summary: item,
-        library: library,
-        controller: controller,
-        onRequestDelete: {
-          confirmDeleteEntry(item)
-        }
-      )
-    }
+    searchOpen = false
+    selectedDetailItem = item
   }
 
-  private func presentLongPressMenu(for item: CoreHistoryEntry, rect: CGRect) {
+  private func presentLongPressMenu(for item: CoreHistoryEntry, rect: CGRect, index: Int) {
     InterfaceFeedback.cardLifted(enabled: controller.preferences.haptics)
     dialogAPI.presentLiftedContext(
       "history.contextMenu",
@@ -357,7 +411,7 @@ struct HistoryView: View {
           disabled: locked,
           dividerBefore: true
         ) {
-          confirmDeleteEntry(item)
+          confirmDeleteEntry(item, rect: rect, index: index)
         },
       ]
     ) {
@@ -365,7 +419,7 @@ struct HistoryView: View {
     }
   }
 
-  private func confirmDeleteEntry(_ item: CoreHistoryEntry) {
+  private func confirmDeleteEntry(_ item: CoreHistoryEntry, rect: CGRect? = nil, index: Int? = nil) {
     Task { @MainActor in
       let confirmed = await dialogAPI.confirm(
         "history.delete",
@@ -375,12 +429,45 @@ struct HistoryView: View {
         destructive: true
       )
       guard confirmed else { return }
-      withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+      let frame = rect ?? cardFrames[item.id] ?? .zero
+      let idx = index ?? entries.firstIndex(where: { $0.id == item.id }) ?? 0
+      let startedPeel = peelCoordinator.triggerPeel(
+        itemID: "hist-\(item.id)",
+        scope: "history",
+        itemIndex: idx,
+        frameInOverlay: frame,
+        cornerRadius: AppDesign.Radius.card,
+        backTint: AppDesign.accent,
+        colorScheme: colorScheme,
+        reduceMotion: reduceMotion,
+        cardSnapshotView: HistoryCardContent(item: item)
+      )
+      if startedPeel {
+        peelingCardIDs.insert(item.id)
         dialogAPI.scheduleUndoableDeletion(
-          ids: ["hist-\(item.id)"],
-          message: "已删除记录"
+          ids: [],
+          message: "已删除记录",
+          onRollback: {
+            peelingCardIDs.remove(item.id)
+            peelCoordinator.cancel(itemIDs: ["hist-\(item.id)"])
+          }
         ) {
           await library.mutate(["action": "deleteHistory", "id": item.id])
+        }
+        try? await Task.sleep(for: PeelDeleteCoordinator.gapCloseDelay)
+        guard peelingCardIDs.contains(item.id) else { return }
+        peelingCardIDs.remove(item.id)
+        withAnimation(PeelDeleteCoordinator.gapCloseSpring) {
+          dialogAPI.markOptimisticallyDeleted("hist-\(item.id)")
+        }
+      } else {
+        withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
+          dialogAPI.scheduleUndoableDeletion(
+            ids: ["hist-\(item.id)"],
+            message: "已删除记录"
+          ) {
+            await library.mutate(["action": "deleteHistory", "id": item.id])
+          }
         }
       }
     }
@@ -396,12 +483,10 @@ struct HistoryView: View {
         destructive: true
       )
       guard confirmed else { return }
-      // Bind deletion strictly to the snapshot of confirmed entry IDs so any
-      // new recording completed during the undo window survives intact.
       let targetEntryIDs = library.history.map(\.id)
       guard !targetEntryIDs.isEmpty else { return }
       let optimisticIDs = targetEntryIDs.map { "hist-\($0)" }
-      withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+      withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
         dialogAPI.scheduleUndoableDeletion(
           ids: optimisticIDs,
           message: "已清空历史"
@@ -422,7 +507,7 @@ struct HistoryView: View {
         destructive: true
       )
       guard confirmed else { return }
-      withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+      withAnimation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion)) {
         dialogAPI.scheduleUndoableDeletion(
           ids: [pid],
           message: "已移除待确认文字"
@@ -448,9 +533,9 @@ private struct HistoryCardContent: View {
             Text("时间未知")
           }
         }
-          .font(.caption)
-          .monospacedDigit()
-          .foregroundStyle(AppDesign.ink2)
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(AppDesign.ink2)
         Spacer(minLength: 8)
         if let duration = item.durationMs {
           Text(HistoryFormatting.duration(duration))
@@ -466,12 +551,12 @@ private struct HistoryCardContent: View {
           Text(verbatim: item.displayText)
         }
       }
-        .font(.body)
-        .lineSpacing(4)
-        .lineLimit(3)
-        .foregroundStyle(.primary)
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      .font(.body)
+      .lineSpacing(4)
+      .lineLimit(3)
+      .foregroundStyle(.primary)
+      .multilineTextAlignment(.leading)
+      .frame(maxWidth: .infinity, alignment: .leading)
       if item.errorCode != nil {
         HStack(spacing: 5) {
           KubaiIconView(.alert, size: 13, strokeWidth: 1.9, color: AppDesign.danger)
@@ -490,63 +575,38 @@ private struct HistoryCardRow: View {
   let hiddenForLift: Bool
   let onTap: () -> Void
   let onLongPress: (CGRect) -> Void
+  var onFrameUpdated: ((CGRect) -> Void)? = nil
 
-  @State private var cardFrame: CGRect = .zero
+  @State private var frameBox = ViewFrameBox()
 
   var body: some View {
     HistoryCardContent(item: item)
       .opacity(hiddenForLift ? 0 : 1)
       .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
-      .background(
-        GeometryReader { proxy in
-          Color.clear
-            .onAppear { cardFrame = proxy.frame(in: .global) }
-            .onChange(of: proxy.frame(in: .global)) { rect in cardFrame = rect }
-        }
-      )
+      .background(FrameCaptureAnchor(box: frameBox))
       .onTapGesture { onTap() }
       .onLongPressGesture(minimumDuration: 0.36) {
-        onLongPress(cardFrame)
+        let rect = frameBox.globalFrame
+        onFrameUpdated?(rect)
+        onLongPress(rect)
       }
   }
 }
 
+/// Native NavigationStack sheet fixing cramped header, inactive Reset & inconsistent dividers (#19).
 private struct HistoryDateFilterSheet: View {
   @Binding var preset: HistoryDatePreset
   @Binding var startDate: Date
   @Binding var endDate: Date
   let hapticsEnabled: Bool
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var draftPreset: HistoryDatePreset = .all
   @State private var draftStart = Date()
   @State private var draftEnd = Date()
 
   var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Button("重置") {
-          InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
-          draftPreset = .all
-        }
-        .font(.subheadline)
-        .foregroundStyle(AppDesign.ink2)
-        Spacer()
-        Text("按日期筛选")
-          .font(.system(size: 17, weight: .semibold))
-        Spacer()
-        Button("应用") {
-          InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
-          preset = draftPreset
-          startDate = draftStart
-          endDate = draftEnd
-          dismiss()
-        }
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(AppDesign.accent)
-      }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 16)
-
+    NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
           VStack(spacing: 0) {
@@ -554,10 +614,13 @@ private struct HistoryDateFilterSheet: View {
               if index > 0 { Divider().padding(.leading, 16) }
               Button {
                 InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
-                draftPreset = option
+                withAnimation(ProductMotion.resolve(ProductMotion.settle, reduce: reduceMotion)) {
+                  draftPreset = option
+                }
               } label: {
                 HStack {
                   Text(LocalizedStringKey(option.title))
+                    .font(.body)
                     .foregroundStyle(.primary)
                   Spacer()
                   if draftPreset == option {
@@ -565,7 +628,7 @@ private struct HistoryDateFilterSheet: View {
                   }
                 }
                 .padding(.horizontal, 16)
-                .frame(minHeight: 48)
+                .frame(minHeight: AppDesign.rowMinHeight)
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
@@ -574,30 +637,61 @@ private struct HistoryDateFilterSheet: View {
           .groupedInsetCard()
 
           if draftPreset == .custom {
-            VStack(spacing: 12) {
+            VStack(spacing: 0) {
               DatePicker("开始", selection: $draftStart, displayedComponents: .date)
-              Divider()
+                .padding(.horizontal, 16)
+                .frame(minHeight: AppDesign.rowMinHeight)
+              Divider().padding(.leading, 16)
               DatePicker("结束", selection: $draftEnd, displayedComponents: .date)
+                .padding(.horizontal, 16)
+                .frame(minHeight: AppDesign.rowMinHeight)
             }
-            .font(.subheadline)
-            .productCard()
+            .font(.body)
+            .groupedInsetCard()
+            .transition(.opacity.combined(with: .move(edge: .top)))
           }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 12)
         .padding(.bottom, 24)
       }
+      .background(AppDesign.canvas)
+      .navigationTitle("按日期筛选")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("重置") {
+            InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+            draftPreset = .all
+          }
+          .foregroundStyle(draftPreset == .all ? AppDesign.ink3 : AppDesign.accent)
+          .disabled(draftPreset == .all)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("应用") {
+            InterfaceFeedback.selectionChanged(enabled: hapticsEnabled)
+            preset = draftPreset
+            startDate = draftStart
+            endDate = draftEnd
+            dismiss()
+          }
+          .fontWeight(.semibold)
+          .buttonStyle(.borderedProminent)
+          .tint(AppDesign.accent)
+        }
+      }
     }
-    .background(AppDesign.canvas)
     .onAppear {
       draftPreset = preset
       draftStart = startDate
       draftEnd = endDate
     }
-    .presentationDetents([.medium, .large])
+    .presentationDetents(draftPreset == .custom ? [.height(520), .large] : [.height(370), .medium])
     .presentationDragIndicator(.visible)
   }
 }
 
+/// Card-expanded fullscreen detail page with top-right 44pt close button + native swipe/pull-down zoom return (#3, #16).
 struct HistoryDetailView: View {
   let summary: CoreHistoryEntry
   @ObservedObject var library: ProductLibrary
@@ -606,38 +700,25 @@ struct HistoryDetailView: View {
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @StateObject private var player = HistoryAudioPlayer()
+  @StateObject private var detailLoadGate = DelayedLoadingGate()
   @Environment(\.dismiss) private var dismiss
   @State private var entry: CoreHistoryEntry?
   @State private var audioURL: URL?
   @State private var failure: String?
   @State private var repolished: String?
+  @State private var repolishing = false
+  @State private var repolishError: String?
   @State private var chosenStyle = ""
+  @State private var chosenStyleObj: LibraryStyle?
   @State private var rewriteTask: Task<Void, Never>?
 
   private var locked: Bool { library.busy || controller.snapshot.phase.isBusy }
 
   var body: some View {
     VStack(spacing: 0) {
-      HStack {
-        Color.clear.frame(width: 44, height: 44)
-        Spacer()
-        Text("记录详情")
-          .font(.system(size: 17, weight: .semibold))
-        Spacer()
-        LiquidGlassCircleButton(
-          icon: .check,
-          size: 36,
-          iconSize: 16,
-          strokeWidth: 2.3,
-          primaryFill: true,
-          label: "完成",
-          identifier: "historyDetailDone"
-        ) {
-          dismiss()
-        }
+      LiquidGlassCardExpandNavBar(title: "记录详情") {
+        dismiss()
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 10)
 
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
@@ -668,11 +749,8 @@ struct HistoryDetailView: View {
               textCard("识别原文", text: entry.originalText, id: "historyOriginalText", muted: true)
             }
             if entry.finalText.isEmpty && entry.originalText.isEmpty {
-              Text("暂无文字")
-                .font(.subheadline)
-                .foregroundStyle(AppDesign.ink2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .productCard()
+              EmptyState(size: .row, title: "本次未识别到文字")
+                .groupedInsetCard()
             }
 
             if let audioURL {
@@ -742,40 +820,105 @@ struct HistoryDetailView: View {
               .productCard()
             }
 
-            if let repolished {
-              textCard(
-                controller.interfacePreferences.localizer.repolishStyle(chosenStyle),
-                text: repolished,
-                id: "historyRepolishedText",
-                muted: false
-              )
+            if repolishing || repolished != nil || repolishError != nil {
+              VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                  Text(controller.interfacePreferences.localizer.repolishStyle(chosenStyle))
+                    .font(.subheadline.weight(.semibold))
+                  Spacer()
+                  if repolishing {
+                    Button("停止") {
+                      rewriteTask?.cancel()
+                      repolishing = false
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(AppDesign.ink2)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                  } else if let repolished {
+                    if let styleObj = chosenStyleObj {
+                      Button("重试") { repolish(entry, style: styleObj) }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(AppDesign.ink2)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Button {
+                      UIPasteboard.general.string = repolished
+                      InterfaceFeedback.success(enabled: controller.preferences.haptics)
+                      dialogAPI.showTransientNotice("已复制")
+                    } label: {
+                      HStack(spacing: 4) {
+                        KubaiIconView(.copy, size: 13, strokeWidth: 1.9, color: AppDesign.accent)
+                        Text("复制").font(.footnote.weight(.medium)).foregroundStyle(AppDesign.accent)
+                      }
+                    }
+                  }
+                }
+
+                if repolishing {
+                  VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                      KubaiIconView(.check, size: 13, strokeWidth: 2.3, color: AppDesign.success)
+                      Text("已读取原文")
+                        .font(.footnote)
+                        .foregroundStyle(AppDesign.ink2)
+                    }
+                    HStack(spacing: 8) {
+                      TurningRefreshIcon(spinning: true, size: 13, color: AppDesign.accent)
+                      Text("正在生成润色结果…")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                    }
+                  }
+                  .frame(maxWidth: .infinity, minHeight: 56, alignment: .topLeading)
+                } else if let repolished {
+                  Text(repolished)
+                    .font(.body)
+                    .lineSpacing(6)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("historyRepolishedText")
+                } else if repolishError != nil {
+                  EmptyState(
+                    illustration: .alert,
+                    size: .card,
+                    title: "润色暂时无法完成",
+                    actionTitle: "重试"
+                  ) {
+                    if let styleObj = chosenStyleObj {
+                      repolish(entry, style: styleObj)
+                    }
+                  }
+                }
+              }
+              .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+              .productCard()
             }
 
             Button(role: .destructive) {
               player.stop()
               if let onRequestDelete {
-                dialogAPI.dismissSheetAndThen {
-                  onRequestDelete()
-                }
+                onRequestDelete()
               } else {
                 let targetSummary = summary
                 let targetLibrary = library
-                dialogAPI.dismissSheetAndThen {
-                  Task { @MainActor in
-                    let confirmed = await DialogAPI.shared.confirm(
-                      "history.delete",
-                      title: "删除这条记录及其录音？",
-                      message: "删除后可在撤销条短暂恢复。",
-                      confirmTitle: "删除",
-                      destructive: true
-                    )
-                    guard confirmed else { return }
-                    DialogAPI.shared.scheduleUndoableDeletion(
-                      ids: ["hist-\(targetSummary.id)"],
-                      message: "已删除记录"
-                    ) {
-                      await targetLibrary.mutate(["action": "deleteHistory", "id": targetSummary.id])
-                    }
+                dismiss()
+                Task { @MainActor in
+                  let confirmed = await DialogAPI.shared.confirm(
+                    "history.delete",
+                    title: "删除这条记录及其录音？",
+                    message: "删除后可在撤销条短暂恢复。",
+                    confirmTitle: "删除",
+                    destructive: true
+                  )
+                  guard confirmed else { return }
+                  DialogAPI.shared.scheduleUndoableDeletion(
+                    ids: ["hist-\(targetSummary.id)"],
+                    message: "已删除记录"
+                  ) {
+                    await targetLibrary.mutate(["action": "deleteHistory", "id": targetSummary.id])
                   }
                 }
               }
@@ -783,40 +926,62 @@ struct HistoryDetailView: View {
               Text("删除记录")
                 .font(.body.weight(.medium))
                 .foregroundStyle(AppDesign.danger)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: AppDesign.rowMinHeight, alignment: .leading)
                 .padding(.horizontal, 16)
             }
             .groupedInsetCard()
             .disabled(locked)
             .accessibilityIdentifier("historyDelete")
-          } else if failure == nil {
-            ProgressView("正在读取原文…")
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 48)
+          } else if failure != nil {
+            EmptyState(
+              illustration: .alert,
+              size: .page,
+              title: "无法载入记录详情",
+              message: "原记录未丢失，请重试读取。",
+              actionTitle: "重试",
+              actionSecondary: true
+            ) {
+              Task { await loadDetail() }
+            }
+          } else if detailLoadGate.visible {
+            DetailSkeletonView()
           }
-          if failure != nil {
-            Label("操作未完成，请稍后重试。", systemImage: "exclamationmark.circle")
-              .font(.footnote)
-              .foregroundStyle(AppDesign.ink2)
+          if entry != nil && failure != nil {
+            EmptyState(
+              illustration: .alert,
+              size: .card,
+              title: "录音暂时无法读取",
+              actionTitle: "重试"
+            ) {
+              Task { await loadDetail() }
+            }
+            .productCard(padding: 4)
           }
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 28)
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 8)
+        .padding(.bottom, 32)
       }
     }
     .background(AppDesign.canvas)
-    .presentationDragIndicator(.visible)
-    .task {
-      do {
-        entry = try await library.detail(summary.id)
-        if entry?.hasAudioRecording == true {
-          do { audioURL = try await library.audioURL(summary.id) }
-          catch { failure = "录音文件不存在或不可读取，文字操作仍然可用。" }
-        }
-      } catch is CancellationError {} catch { failure = error.localizedDescription }
-    }
+    .navigationBarBackButtonHidden(true)
+    .toolbar(.hidden, for: .navigationBar)
+    .task { await loadDetail() }
     .onChange(of: controller.snapshot.phase) { phase in if phase.isBusy { player.stop() } }
     .onDisappear { player.stop(); rewriteTask?.cancel() }
+  }
+
+  private func loadDetail() async {
+    failure = nil
+    detailLoadGate.update(loading: true)
+    defer { detailLoadGate.update(loading: false) }
+    do {
+      entry = try await library.detail(summary.id)
+      if entry?.hasAudioRecording == true {
+        do { audioURL = try await library.audioURL(summary.id) }
+        catch { failure = "录音文件不存在或不可读取，文字操作仍然可用。" }
+      }
+    } catch is CancellationError {} catch { failure = error.localizedDescription }
   }
 
   private func textCard(_ title: String, text: String, id: String, muted: Bool) -> some View {
@@ -849,12 +1014,24 @@ struct HistoryDetailView: View {
   }
 
   private func repolish(_ entry: CoreHistoryEntry, style: LibraryStyle) {
-    failure = nil
+    rewriteTask?.cancel()
+    repolishError = nil
     repolished = nil
+    repolishing = true
     chosenStyle = style.name
+    chosenStyleObj = style
     rewriteTask = Task {
-      do { repolished = try await library.repolish(entry.id, style: style.id) }
-      catch is CancellationError {} catch { failure = error.localizedDescription }
+      do {
+        let output = try await library.repolish(entry.id, style: style.id)
+        guard !Task.isCancelled else { return }
+        repolished = output
+        repolishing = false
+      } catch is CancellationError {
+        repolishing = false
+      } catch {
+        repolishError = error.localizedDescription
+        repolishing = false
+      }
     }
   }
 }

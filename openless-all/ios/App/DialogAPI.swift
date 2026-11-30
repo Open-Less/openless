@@ -86,7 +86,7 @@ final class DialogAPI: ObservableObject {
   }
 
   struct SheetState: Identifiable {
-    let id = UUID()
+    let id: UUID
     let key: String
     let content: AnyView
     let onDismiss: (() -> Void)?
@@ -98,6 +98,26 @@ final class DialogAPI: ObservableObject {
     let actionTitle: String
   }
 
+  struct TopToastState: Identifiable, Equatable {
+    let id: UUID
+    let message: String
+    let isError: Bool
+  }
+
+  struct ProgressNotificationState: Identifiable {
+    let id: UUID
+    let key: String
+    let icon: KubaiDuotoneIconName
+    var title: String
+    var detail: String
+    var progress: Double?
+    var completed: Bool = false
+    var failed: Bool = false
+    var canCancel: Bool = false
+    var onCancel: (@MainActor () -> Void)? = nil
+    var onTap: (@MainActor () -> Void)? = nil
+  }
+
   // MARK: - Published Presentation State
 
   @Published var activeConfirm: ConfirmState?
@@ -107,7 +127,12 @@ final class DialogAPI: ObservableObject {
   @Published var liftedHiddenCardID: String?
   @Published var activeSheet: SheetState?
   @Published var activeUndoToast: UndoToastState?
+  @Published var activeTopToast: TopToastState?
+  @Published var activeProgressNotification: ProgressNotificationState?
   @Published private(set) var optimisticDeletedIDs: Set<String> = []
+
+  /// Callback invoked when the user taps Undo so active Peel delete overlays cancel immediately.
+  var onUndoRestoredIDs: ((Set<String>) -> Void)?
 
   /// True while a lifted card context menu is animating out so the original card
   /// remains hidden until the lifted snapshot settles back at `opacity: 1`.
@@ -118,6 +143,8 @@ final class DialogAPI: ObservableObject {
   private var pendingCommitWork: (@MainActor () async -> Bool)?
   private var pendingUndoRollback: (@MainActor () -> Void)?
   private var pendingToastID: UUID?
+  private var topToastTask: Task<Void, Never>?
+  private var progressShowTask: Task<Void, Never>?
   private var optimisticDeletedByToken: [UUID: Set<String>] = [:]
   private var commitTail: Task<Void, Never>?
   private var retainedSheetCallbacks: [UUID: () -> Void] = [:]
@@ -258,7 +285,9 @@ final class DialogAPI: ObservableObject {
     let targetID = id ?? current.id
     guard current.id == targetID, !liftedDismissing else { return }
     liftedDismissing = true
-    let delay: UInt64 = reduceMotion ? 120_000_000 : 240_000_000
+    let delay: UInt64 = reduceMotion
+      ? UInt64(ProductMotion.durationReduced * 1_000_000_000)
+      : UInt64(ProductMotion.durationMdOut * 1_000_000_000)
     Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: delay)
       guard let self, self.activeLiftedContext?.id == targetID else { return }
@@ -270,19 +299,23 @@ final class DialogAPI: ObservableObject {
 
   // MARK: - Sheet API
 
+  @discardableResult
   func sheet<Content: View>(
     _ key: String,
+    id: UUID = UUID(),
     onDismiss: (() -> Void)? = nil,
     @ViewBuilder content: () -> Content
-  ) {
+  ) -> UUID {
     dismissOverlays()
-    let state = SheetState(key: key, content: AnyView(content()), onDismiss: onDismiss)
+    let state = SheetState(id: id, key: key, content: AnyView(content()), onDismiss: onDismiss)
     if let onDismiss { retainedSheetCallbacks[state.id] = onDismiss }
     lastPresentedSheetID = state.id
     activeSheet = state
+    return state.id
   }
 
-  func dismissSheet() {
+  func dismissSheet(expectedID: UUID? = nil) {
+    if let expectedID, activeSheet?.id != expectedID { return }
     let id = activeSheet?.id ?? lastPresentedSheetID
     activeSheet = nil
     handleSheetDismissed(id: id)
@@ -290,7 +323,8 @@ final class DialogAPI: ObservableObject {
 
   /// Dismisses the active sheet and runs `action` once SwiftUI finishes dismissal,
   /// avoiding root alert presentation conflicts while a sheet is still presented.
-  func dismissSheetAndThen(_ action: @escaping @MainActor () -> Void) {
+  func dismissSheetAndThen(expectedID: UUID? = nil, _ action: @escaping @MainActor () -> Void) {
+    if let expectedID, activeSheet?.id != expectedID { return }
     if activeSheet == nil && lastPresentedSheetID == nil {
       action()
       return
@@ -353,26 +387,121 @@ final class DialogAPI: ObservableObject {
     pendingCommitTask?.cancel()
     let token = pendingCommitToken
     let rollback = pendingUndoRollback
-    clearPendingUndoState()
+    // Cancel pending commit & restore optimistically deleted items immediately,
+    // while keeping the pill mounted for ~170ms so the Kubai undo icon plays visibly (P2-3).
+    pendingCommitTask = nil
+    pendingCommitToken = nil
+    pendingCommitWork = nil
+    pendingUndoRollback = nil
     if let token {
-      optimisticDeletedByToken.removeValue(forKey: token)
+      let restored = optimisticDeletedByToken.removeValue(forKey: token) ?? []
       recomputeOptimisticIDs()
+      if !restored.isEmpty {
+        onUndoRestoredIDs?(restored)
+      }
     }
     rollback?()
+    let exitingToastID = activeUndoToast?.id
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 170_000_000)
+      guard let self, self.activeUndoToast?.id == exitingToastID else { return }
+      self.activeUndoToast = nil
+      if self.pendingToastID == exitingToastID { self.pendingToastID = nil }
+    }
   }
 
-  func showTransientNotice(_ message: String, duration: TimeInterval = 2.0) {
-    guard pendingCommitWork == nil else { return }
+  /// Compact top-center confirmation toast (3s default, never collides with the bottom Undo pill).
+  func showTransientNotice(_ message: String, isError: Bool = false, duration: TimeInterval = 3.0) {
     let token = UUID()
-    pendingToastID = token
-    activeUndoToast = UndoToastState(id: token, message: message, actionTitle: "")
-    pendingCommitTask?.cancel()
-    pendingCommitTask = Task { @MainActor [weak self] in
+    topToastTask?.cancel()
+    activeTopToast = TopToastState(id: token, message: message, isError: isError)
+    UIAccessibility.post(notification: .announcement, argument: message)
+    topToastTask = Task { @MainActor [weak self] in
       do { try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)) } catch { return }
-      guard let self, self.pendingToastID == token else { return }
-      self.activeUndoToast = nil
-      self.pendingToastID = nil
+      guard let self, self.activeTopToast?.id == token else { return }
+      self.activeTopToast = nil
     }
+  }
+
+  // MARK: - Top-Right Floating Progress Notification API (Long / Countable Jobs)
+
+  @discardableResult
+  func beginProgressNotification(
+    _ key: String,
+    icon: KubaiDuotoneIconName,
+    title: String,
+    detail: String,
+    progress: Double? = nil,
+    delayMs: UInt64 = 300,
+    onCancel: (@MainActor () -> Void)? = nil
+  ) -> UUID {
+    let id = UUID()
+    progressShowTask?.cancel()
+    let initial = ProgressNotificationState(
+      id: id,
+      key: key,
+      icon: icon,
+      title: title,
+      detail: detail,
+      progress: progress,
+      completed: false,
+      failed: false,
+      canCancel: onCancel != nil,
+      onCancel: onCancel,
+      onTap: nil
+    )
+    if delayMs == 0 {
+      activeProgressNotification = initial
+    } else {
+      progressShowTask = Task { @MainActor [weak self] in
+        do { try await Task.sleep(nanoseconds: delayMs * 1_000_000) } catch { return }
+        guard let self else { return }
+        self.activeProgressNotification = initial
+      }
+    }
+    return id
+  }
+
+  func updateProgressNotification(id: UUID, title: String? = nil, detail: String, progress: Double?) {
+    guard var current = activeProgressNotification, current.id == id else { return }
+    if let title { current.title = title }
+    current.detail = detail
+    current.progress = progress
+    activeProgressNotification = current
+  }
+
+  func completeProgressNotification(
+    id: UUID,
+    title: String,
+    detail: String,
+    failed: Bool = false,
+    onTap: (@MainActor () -> Void)? = nil
+  ) {
+    progressShowTask?.cancel()
+    guard var current = activeProgressNotification, current.id == id else {
+      if failed {
+        showTransientNotice(title, isError: true)
+      } else {
+        showTransientNotice(title)
+      }
+      return
+    }
+    current.title = title
+    current.detail = detail
+    current.progress = failed ? nil : 1.0
+    current.completed = !failed
+    current.failed = failed
+    current.canCancel = false
+    current.onCancel = nil
+    current.onTap = onTap
+    activeProgressNotification = current
+    UIAccessibility.post(notification: .announcement, argument: "\(title) \(detail)")
+  }
+
+  func dismissProgressNotification(id: UUID? = nil) {
+    progressShowTask?.cancel()
+    if let id, activeProgressNotification?.id != id { return }
+    activeProgressNotification = nil
   }
 
   /// Ensures deferred deletions never drop when switching actions or backgrounding.
@@ -422,6 +551,14 @@ final class DialogAPI: ObservableObject {
 
   func isOptimisticallyDeleted(_ id: String) -> Bool {
     optimisticDeletedIDs.contains(id)
+  }
+
+  /// Marks an item as optimistically hidden after its Peel exit completes while preserving Undo ownership.
+  func markOptimisticallyDeleted(_ id: String) {
+    if let token = pendingCommitToken {
+      optimisticDeletedByToken[token, default: []].insert(id)
+      recomputeOptimisticIDs()
+    }
   }
 
   func dismissOverlays() {

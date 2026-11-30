@@ -1,3 +1,4 @@
+import CoreText
 import OpenLessShared
 import UIKit
 
@@ -404,7 +405,7 @@ final class NativeKeyboardCanvasView: UIView {
         let fontSize = fontSize(for: spec.kind, compact: compact)
         let fontWeight = fontWeight(for: spec.kind)
         let uiFont = UIFont.systemFont(ofSize: fontSize, weight: fontWeight)
-        label.font = uiFont
+        label.font = uiFont as CTFont
         label.fontSize = fontSize
         let lineHeight = uiFont.lineHeight
         label.frame = CGRect(x: 2, y: (frame.height - lineHeight) / 2, width: max(0, frame.width - 4), height: lineHeight + 2)

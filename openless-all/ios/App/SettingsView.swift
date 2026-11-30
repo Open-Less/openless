@@ -10,8 +10,12 @@ struct SettingsView: View {
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @State private var query = ""
   @State private var searchOpen = false
+  @State private var rowEnterTriggers: [String: Int] = [:]
+  @State private var rowReturnTriggers: [String: Int] = [:]
+  @State private var lastEnteredRowID: String?
   @StateObject private var profile: AccountSettings
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
     controller: AppController,
@@ -46,8 +50,7 @@ struct SettingsView: View {
   }
   private var showAppearance: Bool { matches("界面语言 外观 深色 浅色 主题 通用 appearance language theme dark light") }
   private var showSpeech: Bool { matches("语音识别 识别方式 语音增强 降噪 增益 均衡器 sensevoice 本机 模型 通用 speech recognition audio enhancement") }
-  private var showStyles: Bool { onOpenStyles != nil && matches("风格 翻译 润色 通用 style translation") }
-  private var showGeneralGroup: Bool { showAppearance || showSpeech || showStyles }
+  private var showGeneralGroup: Bool { showAppearance || showSpeech }
 
   private var showAddKeyboard: Bool { matches("添加 openless 键盘 安装 键盘设置 keyboard install") }
   private var showKeyboardPrefs: Bool {
@@ -70,173 +73,214 @@ struct SettingsView: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Color.clear.frame(width: 44, height: 44)
-        Spacer()
-        Text("设置").font(.system(size: 17, weight: .semibold))
-        Spacer()
-        Color.clear.frame(width: 44, height: 44)
-      }
-      .frame(height: 44)
-      .padding(.horizontal, 14)
-      .padding(.vertical, 4)
-
-      ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
-          if !hasAnyResults {
-            EmptyState(
-              illustration: .search,
-              title: "没有匹配的设置",
-              message: "试试搜索“键盘”“识别”或“外观”。",
-              actionTitle: "清空搜索",
-              actionSecondary: true
-            ) {
-              query = ""
-            }
-          } else {
-            if showAccount {
-              NavigationLink {
-                AccountSettingsDestination(controller: controller)
-              } label: {
-                HStack(spacing: 12) {
-                  AccountProfileHeader(status: profile.status, compact: true)
-                  KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .contentShape(Rectangle())
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        if !hasAnyResults {
+          EmptyState(
+            illustration: .search,
+            size: .page,
+            title: String(format: interfacePreferences.localizer.text("没有匹配“%@”的设置"), trimmedQuery),
+            titleVerbatim: true,
+            message: "试试搜索“键盘”“识别”或“外观”。",
+            actionTitle: "清空搜索",
+            actionSecondary: true,
+            announceNoResults: true
+          ) {
+            query = ""
+          }
+        } else {
+          if showAccount {
+            NavigationLink {
+              AccountSettingsDestination(controller: controller)
+            } label: {
+              HStack(spacing: 12) {
+                AccountProfileHeader(status: profile.status, compact: true)
+                KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
               }
-              .buttonStyle(.plain)
-              .groupedInsetCard()
-              .accessibilityIdentifier("openAccountSettings")
+              .padding(.horizontal, 16)
+              .padding(.vertical, 14)
+              .frame(minHeight: 88)
+              .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded { recordRowEnter("account") })
+            .groupedInsetCard()
+            .accessibilityIdentifier("openAccountSettings")
+          }
 
-            if showGeneralGroup {
-              SettingsCard(title: "通用") {
-                if showAppearance {
-                  NavigationLink {
-                    InterfacePreferencesView(preferences: interfacePreferences)
-                  } label: {
-                    settingsNavRow(title: "界面语言与外观", icon: .brush)
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityIdentifier("openInterfacePreferences")
-                }
-                if showSpeech {
-                  if showAppearance { Divider().padding(.leading, 56) }
-                  NavigationLink {
-                    SpeechMethodView(controller: controller)
-                  } label: {
-                    settingsNavRow(title: "语音识别", icon: .waveform, detail: speechSummary)
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityIdentifier("openSpeechRecognition")
-                }
-                if showStyles, let onOpenStyles {
-                  if showAppearance || showSpeech { Divider().padding(.leading, 56) }
-                  Button(action: onOpenStyles) {
-                    settingsNavRow(title: "风格与翻译", icon: .wand)
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityIdentifier("openStyleLibrary")
-                }
-              }
-            }
-
-            if showKeyboardGroup {
-              SettingsCard(title: "键盘设置") {
-                if showAddKeyboard {
-                  NavigationLink {
-                    KeyboardInstallationView(controller: controller)
-                  } label: {
-                    settingsNavRow(title: "添加 OpenLess 键盘", icon: .keyboardPlus)
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityIdentifier("openKeyboardInstallation")
-                }
-                if showKeyboardPrefs {
-                  if showAddKeyboard { Divider().padding(.leading, 56) }
-                  NavigationLink {
-                    KeyboardLayoutFeedbackView(controller: controller, onOpenStyles: onOpenStyles)
-                  } label: {
-                    settingsNavRow(title: "键盘布局与反馈", icon: .sliders, detail: keyboardSummary)
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityIdentifier("openKeyboardLayoutFeedback")
-                }
-              }
-            }
-
-            if showAboutGroup {
-              SettingsCard(title: "帮助与关于") {
-                if showHelp {
-                  NavigationLink { HelpView() } label: {
-                    settingsNavRow(title: "帮助中心", icon: .help)
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityIdentifier("openHelp")
-                }
-                if showReleaseNotes {
-                  if showHelp { Divider().padding(.leading, 56) }
-                  NavigationLink { ReleaseNotesView() } label: {
-                    settingsNavRow(title: "版本说明", icon: .notes)
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityIdentifier("openReleaseNotes")
-                }
-                if showPrivacy {
-                  if showHelp || showReleaseNotes { Divider().padding(.leading, 56) }
-                  NavigationLink { PrivacyView() } label: {
-                    settingsNavRow(title: "隐私与数据", icon: .shield)
-                  }
-                  .buttonStyle(.plain)
-                }
-                if showLicense {
-                  if showHelp || showReleaseNotes || showPrivacy { Divider().padding(.leading, 56) }
-                  NavigationLink { LicenseView() } label: {
-                    settingsNavRow(title: "开源许可", icon: .doc)
-                  }
-                  .buttonStyle(.plain)
-                }
-              }
-            }
-
-            if showDeveloper {
-              SettingsCard(title: "高级") {
+          if showGeneralGroup {
+            SettingsCard(title: "通用") {
+              if showAppearance {
                 NavigationLink {
-                  DeveloperSettingsView(controller: controller)
+                  InterfacePreferencesView(preferences: interfacePreferences)
                 } label: {
-                  settingsNavRow(title: "开发者模式", icon: .braces)
+                  settingsNavRow(
+                    id: "appearance",
+                    title: "界面语言与外观",
+                    icon: .appearance,
+                    color: Color(red: 0.34, green: 0.34, blue: 0.84)
+                  )
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("openDeveloperSettings")
+                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("appearance") })
+                .accessibilityIdentifier("openInterfacePreferences")
               }
-            }
-
-            if trimmedQuery.isEmpty {
-              Button {
-                if controller.registerVersionTap() {
-                  confirmToggleDeveloperMode()
+              if showSpeech {
+                if showAppearance { Divider().padding(.leading, 58) }
+                NavigationLink {
+                  SpeechMethodView(controller: controller)
+                } label: {
+                  settingsNavRow(
+                    id: "speech",
+                    title: "语音识别",
+                    icon: .waveform,
+                    color: AppDesign.accent,
+                    detail: speechSummary
+                  )
                 }
-              } label: {
-                Text("OpenLess " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
-                  .font(.footnote)
-                  .monospacedDigit()
-                  .foregroundStyle(AppDesign.ink2)
-                  .frame(maxWidth: .infinity, minHeight: 40)
+                .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("speech") })
+                .accessibilityIdentifier("openSpeechRecognition")
               }
-              .buttonStyle(.plain)
-              .accessibilityIdentifier("appVersion")
             }
           }
+
+          if showKeyboardGroup {
+            SettingsCard(title: "键盘设置") {
+              if showAddKeyboard {
+                NavigationLink {
+                  KeyboardInstallationView(controller: controller)
+                } label: {
+                  settingsNavRow(
+                    id: "keyboardInstall",
+                    title: "添加 OpenLess 键盘",
+                    icon: .keyboardPlus,
+                    color: Color(red: 0.18, green: 0.72, blue: 0.38)
+                  )
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("keyboardInstall") })
+                .accessibilityIdentifier("openKeyboardInstallation")
+              }
+              if showKeyboardPrefs {
+                if showAddKeyboard { Divider().padding(.leading, 58) }
+                NavigationLink {
+                  KeyboardLayoutFeedbackView(controller: controller, onOpenStyles: onOpenStyles)
+                } label: {
+                  settingsNavRow(
+                    id: "keyboardPrefs",
+                    title: "键盘布局与反馈",
+                    icon: .sliders,
+                    color: Color(red: 0.09, green: 0.63, blue: 0.72),
+                    detail: keyboardSummary
+                  )
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("keyboardPrefs") })
+                .accessibilityIdentifier("openKeyboardLayoutFeedback")
+              }
+            }
+          }
+
+          if showAboutGroup {
+            SettingsCard(title: "帮助与关于") {
+              if showHelp {
+                NavigationLink { HelpView() } label: {
+                  settingsNavRow(
+                    id: "help",
+                    title: "帮助中心",
+                    icon: .help,
+                    color: AppDesign.accent
+                  )
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("help") })
+                .accessibilityIdentifier("openHelp")
+              }
+              if showReleaseNotes {
+                if showHelp { Divider().padding(.leading, 58) }
+                NavigationLink { ReleaseNotesView() } label: {
+                  settingsNavRow(
+                    id: "releaseNotes",
+                    title: "版本说明",
+                    icon: .notes,
+                    color: Color(red: 0.96, green: 0.56, blue: 0.12)
+                  )
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("releaseNotes") })
+                .accessibilityIdentifier("openReleaseNotes")
+              }
+              if showPrivacy {
+                if showHelp || showReleaseNotes { Divider().padding(.leading, 58) }
+                NavigationLink { PrivacyView() } label: {
+                  settingsNavRow(
+                    id: "privacy",
+                    title: "隐私与数据",
+                    icon: .shield,
+                    color: Color(red: 0.18, green: 0.72, blue: 0.38)
+                  )
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("privacy") })
+              }
+              if showLicense {
+                if showHelp || showReleaseNotes || showPrivacy { Divider().padding(.leading, 58) }
+                NavigationLink { LicenseView() } label: {
+                  settingsNavRow(
+                    id: "license",
+                    title: "开源许可",
+                    icon: .doc,
+                    color: Color(red: 0.45, green: 0.47, blue: 0.52)
+                  )
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("license") })
+              }
+            }
+          }
+
+          if showDeveloper {
+            SettingsCard(title: "高级") {
+              NavigationLink {
+                DeveloperSettingsView(controller: controller)
+              } label: {
+                settingsNavRow(
+                  id: "developer",
+                  title: "开发者模式",
+                  icon: .braces,
+                  color: Color(red: 0.34, green: 0.34, blue: 0.84)
+                )
+              }
+              .buttonStyle(.plain)
+              .simultaneousGesture(TapGesture().onEnded { recordRowEnter("developer") })
+              .accessibilityIdentifier("openDeveloperSettings")
+            }
+          }
+
+          if trimmedQuery.isEmpty {
+            Button {
+              if controller.registerVersionTap() {
+                confirmToggleDeveloperMode()
+              }
+            } label: {
+              Text("OpenLess " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(AppDesign.ink2)
+                .frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("appVersion")
+          }
         }
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 8)
-        .padding(.bottom, 84)
       }
-      .scrollDismissesKeyboard(.interactively)
+      .padding(.horizontal, AppDesign.Space.page)
+      .padding(.top, 8)
+      .padding(.bottom, 84)
+      .animation(ProductMotion.resolve(ProductMotion.move, reduce: reduceMotion), value: trimmedQuery)
     }
+    .scrollDismissesKeyboard(.interactively)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       FloatingBottomSearchBar(
         text: $query,
@@ -244,38 +288,71 @@ struct SettingsView: View {
         placeholder: "搜索设置",
         searchIdentifier: "settingsSearch",
         buttonIdentifier: "settingsSearchToggle",
+        onKeyboardEditingChanged: { onSearchActiveChanged($0) },
         hapticsEnabled: controller.preferences.haptics
       )
     }
     .background(AppDesign.canvas)
-    .navigationTitle("")
-    .toolbar(.hidden, for: .navigationBar)
-    .onChange(of: searchOpen) { open in onSearchActiveChanged(open) }
+    .navigationTitle("设置")
+    .navigationBarTitleDisplayMode(.large)
     .onDisappear { onSearchActiveChanged(false) }
+    .onAppear {
+      if let returning = lastEnteredRowID {
+        lastEnteredRowID = nil
+        if returning == "account" {
+          Task { await profile.load() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+          rowReturnTriggers[returning, default: 0] &+= 1
+        }
+      }
+    }
     .task(id: controller.styleLibraryCore.map(ObjectIdentifier.init)) {
       profile.connect(controller.styleLibraryCore)
       await profile.load()
     }
   }
 
-  private func settingsNavRow(title: String, icon: KubaiIconName, detail: String? = nil) -> some View {
+  private func recordRowEnter(_ id: String) {
+    rowEnterTriggers[id, default: 0] &+= 1
+    lastEnteredRowID = id
+  }
+
+  private func settingsNavRow(
+    id: String,
+    title: String,
+    icon: KubaiDuotoneIconName,
+    color: Color,
+    detail: String? = nil
+  ) -> some View {
     HStack(spacing: 12) {
-      IconTile(icon: icon, size: 28)
+      KubaiDuotoneIconView(
+        icon,
+        size: 28,
+        color: color,
+        trigger: rowEnterTriggers[id, default: 0],
+        returnTrigger: rowReturnTriggers[id, default: 0]
+      )
+      .frame(width: 30, height: 30)
+
       Text(LocalizedStringKey(title))
+        .font(.body)
         .foregroundStyle(.primary)
         .lineLimit(1)
+
       Spacer(minLength: 8)
+
       if let detail {
         Text(LocalizedStringKey(detail))
-          .font(.caption)
+          .font(.body)
           .monospacedDigit()
           .foregroundStyle(AppDesign.ink2)
           .lineLimit(1)
       }
-      KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+      KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
     }
     .padding(.horizontal, 16)
-    .frame(minHeight: 50)
+    .frame(minHeight: AppDesign.rowMinHeight)
     .contentShape(Rectangle())
   }
 
@@ -341,6 +418,8 @@ private struct SpeechMethodView: View {
               }
               .font(.footnote.weight(.semibold))
               .foregroundStyle(AppDesign.accent)
+              .lineLimit(1)
+              .fixedSize(horizontal: true, vertical: false)
               .disabled(controller.preparing || controller.snapshot.phase.isBusy || !controller.coreReady)
             }
             .padding(.horizontal, 16)
@@ -484,10 +563,23 @@ private struct NativeAudioSettingsView: View {
       }
 
       Form {
-        if let message {
+        if let message, !loaded {
+          Section {
+            EmptyState(
+              illustration: .alert,
+              size: .card,
+              title: "无法读取语音增强设置",
+              actionTitle: "重试",
+              retrying: saving
+            ) {
+              Task { await load() }
+            }
+          }
+        } else if let message {
           Section {
             Text(t(message))
-            Button("重新加载") { Task { await load() } }.disabled(saving || blocked)
+              .font(.footnote)
+              .foregroundStyle(AppDesign.ink2)
           }
         }
         Group {
@@ -505,6 +597,7 @@ private struct NativeAudioSettingsView: View {
                 Text("PureVox 6").tag("purevox")
                 Text("频谱减法").tag("spectral")
               }
+              .pickerStyle(.navigationLink)
               .accessibilityIdentifier("nativeAudioAlgorithmPicker")
               control("降噪强度", \.noiseStrength, 0...100)
               control("输入增益 dB", \.gainDb, -50...50)
@@ -529,7 +622,8 @@ private struct NativeAudioSettingsView: View {
                 control("前级增益 dB", \.equalizerPreampDb, -20...20)
                 ForEach(value.dsp.equalizerBandsDb.indices, id: \.self) { i in
                   VStack(alignment: .leading) {
-                    Text("\(["31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"][i]): \(value.dsp.equalizerBandsDb[i]) dB")
+                    Text("\(["31\u{00A0}Hz", "63\u{00A0}Hz", "125\u{00A0}Hz", "250\u{00A0}Hz", "500\u{00A0}Hz", "1\u{00A0}kHz", "2\u{00A0}kHz", "4\u{00A0}kHz", "8\u{00A0}kHz", "16\u{00A0}kHz"][i]): \(value.dsp.equalizerBandsDb[i])\u{00A0}dB")
+                      .monospacedDigit()
                     Slider(
                       value: Binding(
                         get: { Double(value.dsp.equalizerBandsDb[i]) },
@@ -559,7 +653,7 @@ private struct NativeAudioSettingsView: View {
             Section { Button("恢复默认增强设置") { value.dsp = NativeAudioDsp() } }
           }
         }
-        .disabled(!loaded || blocked || saving)
+        .disabled(!loaded || blocked)
       }
       .scrollContentBackground(.hidden)
     }
@@ -573,6 +667,7 @@ private struct NativeAudioSettingsView: View {
   private func control(_ title: String, _ key: WritableKeyPath<NativeAudioDsp, Int>, _ range: ClosedRange<Int>) -> some View {
     VStack(alignment: .leading) {
       Text("\(t(title)): \(value.dsp[keyPath: key])")
+        .monospacedDigit()
       Slider(
         value: Binding(
           get: { Double(value.dsp[keyPath: key]) },
@@ -606,7 +701,8 @@ private struct NativeAudioSettingsView: View {
       let dsp = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value.dsp))
       let data = try await core.control(["action": "updateAudioSettings", "enabled": value.enabled, "dsp": dsp])
       value = try JSONDecoder().decode(NativeAudioSettings.self, from: data)
-      message = "已保存，下次录音生效。"
+      message = nil
+      DialogAPI.shared.showTransientNotice("已保存，下次录音生效。")
     } catch { message = "保存失败，当前修改尚未应用。" }
   }
 }
@@ -636,6 +732,7 @@ struct StyleLibrarySettingsDestination: View {
   let onOpenStyles: (() -> Void)?
   let section: Binding<StyleLibrarySection>?
   var onSearchActiveChanged: (Bool) -> Void = { _ in }
+  var onDetailActiveChanged: (Bool) -> Void = { _ in }
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @State private var localSection = StyleLibrarySection.library
@@ -647,12 +744,14 @@ struct StyleLibrarySettingsDestination: View {
     controller: AppController,
     onOpenStyles: (() -> Void)? = nil,
     section: Binding<StyleLibrarySection>? = nil,
-    onSearchActiveChanged: @escaping (Bool) -> Void = { _ in }
+    onSearchActiveChanged: @escaping (Bool) -> Void = { _ in },
+    onDetailActiveChanged: @escaping (Bool) -> Void = { _ in }
   ) {
     self.controller = controller
     self.onOpenStyles = onOpenStyles
     self.section = section
     self.onSearchActiveChanged = onSearchActiveChanged
+    self.onDetailActiveChanged = onDetailActiveChanged
     self.productLibrary = controller.library
     self.developer = controller.developer
   }
@@ -671,11 +770,15 @@ struct StyleLibrarySettingsDestination: View {
         }
       },
       onSearchActiveChanged: onSearchActiveChanged,
+      onDetailActiveChanged: onDetailActiveChanged,
       hapticsEnabled: controller.preferences.haptics
     )
     .onAppear { resumePendingModelSetup() }
     .onChange(of: controller.coreReady) { _ in resumePendingModelSetup() }
     .onChange(of: controller.restarting) { _ in resumePendingModelSetup() }
+    .onReceive(NotificationCenter.default.publisher(for: Notification.Name("app.openless.ios.coreSyncRestoreCommitted"))) { _ in
+      configurationRevision += 1
+    }
   }
 
   private func confirmEnableDeveloperForModels() {
@@ -702,9 +805,17 @@ struct StyleLibrarySettingsDestination: View {
       await developer.refresh()
       loadingModels = false
       guard controller.runtimeID == epoch, controller.developerMode, !controller.restarting else { return }
-      dialogAPI.sheet("developer.models", onDismiss: { configurationRevision += 1 }) {
+      let sheetID = UUID()
+      dialogAPI.sheet("developer.models", id: sheetID, onDismiss: { configurationRevision += 1 }) {
         NavigationStack {
-          DeveloperSettingsView(controller: controller, isPresentedInSheet: true)
+          DeveloperSettingsView(
+            controller: controller,
+            isPresentedInSheet: true,
+            onModelConfigured: {
+              configurationRevision += 1
+              dialogAPI.dismissSheet(expectedID: sheetID)
+            }
+          )
         }
       }
     }

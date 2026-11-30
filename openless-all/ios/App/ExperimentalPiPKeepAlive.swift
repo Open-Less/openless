@@ -1,5 +1,6 @@
 import AVKit
 import AVFoundation
+import Combine
 import SwiftUI
 import UIKit
 
@@ -12,6 +13,11 @@ final class PiPSourceView: UIView {
     super.didMoveToWindow()
     if window != nil { onAttach?() }
   }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if window != nil && !bounds.isEmpty { onAttach?() }
+  }
 }
 
 struct PiPInlineSource: UIViewRepresentable {
@@ -22,7 +28,8 @@ struct PiPInlineSource: UIViewRepresentable {
 
 /// Maintains a live, video-only sample-buffer source. Any audio ownership stays
 /// with NoJumpAudioSession, and private AVKit enhancements are optional.
-@MainActor final class ExperimentalPiPKeepAlive: NSObject {
+@MainActor final class ExperimentalPiPKeepAlive: NSObject, ObservableObject {
+  @Published private(set) var shouldMountSource: Bool = false
   let sourceView = PiPSourceView()
   private var controller: AVPictureInPictureController?
   private let coexistence = PiPCoexistenceAdapter()
@@ -40,6 +47,7 @@ struct PiPInlineSource: UIViewRepresentable {
   private var lockRecovery = PiPLockRecovery()
   private var audioPrepared = false
   private var inForeground = UIApplication.shared.applicationState == .active
+  private var didEnterBackgroundWhileArmed = false
   private var foregroundStopRecoveryUsed = false
   private var contentTimer: Timer?
   private var frame: CMSampleBuffer?
@@ -75,7 +83,7 @@ struct PiPInlineSource: UIViewRepresentable {
       + "starting=\(starting) recovering=\(isRecovering) needsReestablish=\(needsReestablish) "
       + "hiddenControls=\(hiddenControlsApplied) coexistence=\(coexistenceApplied) \(coexistence.diagnosticReport) "
       + "protected=\(protectedDataUnavailable) error=\(lastError ?? "none") "
-      + "appState=\(UIApplication.shared.applicationState.rawValue)"
+      + "appState=\(UIApplication.shared.applicationState.rawValue) mount=\(shouldMountSource)"
   }
 
   override convenience init() { self.init(usePrivateHooks: true) }
@@ -90,10 +98,14 @@ struct PiPInlineSource: UIViewRepresentable {
     sourceView.sampleBufferLayer.videoGravity = .resizeAspect
     sourceView.onAttach = { [weak self] in
       guard let self, self.enabled else { return }
+      let created = self.controller == nil
       self.makeControllerIfNeeded()
-      self.enqueueFrame()
+      if created || self.manualStartRequested || self.inlineStartPending {
+        self.enqueueFrame()
+      }
+      let wasStarting = self.starting
       self.attemptManualStart()
-      self.onChange?()
+      if created || self.starting != wasStarting { self.onChange?() }
     }
     for name in [UIApplication.protectedDataWillBecomeUnavailableNotification,
                  UIApplication.protectedDataDidBecomeAvailableNotification] {
@@ -103,16 +115,21 @@ struct PiPInlineSource: UIViewRepresentable {
         Task { @MainActor [weak self] in self?.protectedDataChanged(locked: locked) }
       })
     }
+    notifications.append(NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+      Task { @MainActor [weak self] in self?.didEnterBackground() }
+    })
   }
 
   func arm() {
-    guard !enabled else { return }
+    guard !enabled else { updateMountState(); return }
     enabled = true
     explicitStop = false
     lockRecovery.reset()
     lastError = nil
     protectedDataUnavailable = !UIApplication.shared.isProtectedDataAvailable
     makeControllerIfNeeded()
+    updateMountState()
     onChange?()
   }
 
@@ -127,6 +144,7 @@ struct PiPInlineSource: UIViewRepresentable {
     lastError = nil
     manualStartRequested = manually
     inlineStartPending = !manually
+    updateMountState()
     do {
       try onPrepareStart?()
       audioPrepared = true
@@ -135,6 +153,7 @@ struct PiPInlineSource: UIViewRepresentable {
       inlineStartPending = false
       needsReestablish = true
       lastError = error.localizedDescription
+      updateMountState()
       onChange?()
       return
     }
@@ -154,6 +173,8 @@ struct PiPInlineSource: UIViewRepresentable {
     needsReestablish = true
     clearStartup()
     settleAudio()
+    updateContentRefresh()
+    updateMountState()
     onChange?()
   }
 
@@ -177,21 +198,59 @@ struct PiPInlineSource: UIViewRepresentable {
   func foregroundChanged(_ foreground: Bool) {
     let entered = foreground && !inForeground
     inForeground = foreground
-    guard enabled else { return }
+    if !foreground && UIApplication.shared.applicationState == .background {
+      didEnterBackgroundWhileArmed = enabled || isActive
+    }
+    guard enabled else {
+      didEnterBackgroundWhileArmed = false
+      updateContentRefresh()
+      updateMountState()
+      return
+    }
     if foreground {
       protectedDataUnavailable = !UIApplication.shared.isProtectedDataAvailable
       if entered { foregroundStopRecoveryUsed = false }
+      didEnterBackgroundWhileArmed = false
+      // Stop the 1 Hz keep-alive timer whenever foregrounded (0 Hz thermal),
+      // while preserving explicit `enabled` arming intent and inline source
+      // readiness so subsequent departures keep Mode 2 viable without re-toggling.
+      updateContentRefresh()
       if isActive { scheduleCoexistenceTransition() }
       else if entered && !inlineStartPending { startIfPossible() }
-    } else if inlineStartPending && !isActive {
-      scheduleStartTimeout(seconds: 5)
+    } else {
+      if inlineStartPending && !isActive {
+        scheduleStartTimeout(seconds: 5)
+      }
+      if isReady && UIApplication.shared.applicationState == .background {
+        enqueueFrame()
+      } else if !isActive && controller != nil && !protectedDataUnavailable {
+        enqueueFrame()
+      }
+      updateContentRefresh()
     }
+    updateMountState()
     onChange?()
+  }
+
+  private func didEnterBackground() {
+    inForeground = false
+    if enabled || isActive {
+      didEnterBackgroundWhileArmed = true
+    }
+    if enabled {
+      if inlineStartPending && !isActive {
+        scheduleStartTimeout(seconds: 5)
+      }
+      if isReady { enqueueFrame() }
+    }
+    updateContentRefresh()
+    updateMountState()
   }
 
   func stop() {
     explicitStop = true
     enabled = false
+    didEnterBackgroundWhileArmed = false
     needsReestablish = false
     lockRecovery.reset()
     disposeController(stop: true)
@@ -252,6 +311,7 @@ struct PiPInlineSource: UIViewRepresentable {
     guard matchesController(identity) else { return }
     if isReady { scheduleCoexistenceTransition() }
     updateContentRefresh()
+    updateMountState()
     onChange?()
   }
 
@@ -280,15 +340,39 @@ struct PiPInlineSource: UIViewRepresentable {
         else if recover || inForeground { startIfPossible() }
       }
     }
+    updateMountState()
     onChange?()
   }
 
+  private func updateMountState() {
+    // Keep the inline sample-buffer view unmounted while Mode 2 is unarmed.
+    // Once explicitly armed (`enabled`), retain inline mounting so AVKit can
+    // start PiP automatically on every foreground->background departure.
+    let next = enabled && (isActive || starting || manualStartRequested || inlineStartPending || controller != nil || !inForeground)
+    if shouldMountSource != next {
+      shouldMountSource = next
+    }
+  }
+
   private func updateContentRefresh() {
-    guard isReady else { contentTimer?.invalidate(); contentTimer = nil; return }
+    // Only push periodic keep-alive sample buffers while PiP is actively
+    // sustaining background execution. Foreground browsing keeps 0 Hz timers.
+    let shouldRefresh = isReady && !inForeground
+      && (didEnterBackgroundWhileArmed || UIApplication.shared.applicationState == .background)
+    guard shouldRefresh else {
+      contentTimer?.invalidate()
+      contentTimer = nil
+      return
+    }
     guard contentTimer == nil else { return }
     let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
       Task { @MainActor [weak self] in
-        guard let self, self.isReady else { return }
+        guard let self, self.isReady, !self.inForeground,
+          self.didEnterBackgroundWhileArmed || UIApplication.shared.applicationState == .background else {
+          self?.contentTimer?.invalidate()
+          self?.contentTimer = nil
+          return
+        }
         self.enqueueFrame()
       }
     }
@@ -369,6 +453,7 @@ struct PiPInlineSource: UIViewRepresentable {
     else { layer.flushAndRemoveImage() }
     frame = nil
     settleAudio()
+    updateMountState()
   }
 
   private func started() {
@@ -377,6 +462,7 @@ struct PiPInlineSource: UIViewRepresentable {
     lastError = nil
     scheduleCoexistenceTransition()
     updateContentRefresh()
+    updateMountState()
     settleAudio()
     NSLog("OPENLESS_PIP_STARTED %@", diagnosticReport)
     onChange?()

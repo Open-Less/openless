@@ -16,49 +16,92 @@ struct InterfacePreferenceModifier: ViewModifier {
 struct InterfacePreferencesView: View {
   @ObservedObject var preferences: InterfacePreferences
 
+  private var languageSummary: String {
+    switch preferences.language {
+    case .system: preferences.localizer.text("跟随系统")
+    case .simplifiedChinese: "简体中文"
+    case .english: "English"
+    }
+  }
+
+  private var themeSummary: String {
+    switch preferences.theme {
+    case .system: preferences.localizer.text("跟随系统")
+    case .light: preferences.localizer.text("浅色")
+    case .dark: preferences.localizer.text("深色")
+    }
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       LiquidGlassSubpageNavBar(title: preferences.localizer.text("界面语言与外观"))
 
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-          SettingsCard(title: preferences.localizer.text("界面语言")) {
-            HStack {
-              Text(preferences.localizer.text("界面语言"))
-                .foregroundStyle(.primary)
-              Spacer()
-              Picker("", selection: Binding(get: { preferences.language }, set: { preferences.language = $0 })) {
-                Text(preferences.localizer.text("跟随系统")).tag(InterfaceLanguage.system)
-                Text(verbatim: "简体中文").tag(InterfaceLanguage.simplifiedChinese)
-                Text(verbatim: "English").tag(InterfaceLanguage.english)
+          VStack(spacing: 0) {
+            NavigationLink {
+              SettingsOptionSelectionView(
+                title: preferences.localizer.text("界面语言"),
+                options: [
+                  .init(value: InterfaceLanguage.system, title: preferences.localizer.text("跟随系统"), localized: false),
+                  .init(value: InterfaceLanguage.simplifiedChinese, title: "简体中文", localized: false),
+                  .init(value: InterfaceLanguage.english, title: "English", localized: false),
+                ],
+                selection: Binding(get: { preferences.language }, set: { preferences.language = $0 })
+              )
+            } label: {
+              HStack(spacing: 12) {
+                IconTile(icon: .globe, size: 28)
+                Text(preferences.localizer.text("界面语言"))
+                  .font(.body)
+                  .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Text(verbatim: languageSummary)
+                  .font(.body)
+                  .foregroundStyle(AppDesign.ink2)
+                  .lineLimit(1)
+                KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
               }
-              .labelsHidden()
-              .pickerStyle(.menu)
-              .tint(AppDesign.ink2)
-              .accessibilityIdentifier("interfaceLanguagePicker")
+              .padding(.horizontal, 16)
+              .frame(minHeight: AppDesign.rowMinHeight)
+              .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 50)
-          }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("interfaceLanguagePicker")
 
-          SettingsCard(title: preferences.localizer.text("外观")) {
-            HStack {
-              Text(preferences.localizer.text("应用与键盘外观"))
-                .foregroundStyle(.primary)
-              Spacer()
-              Picker("", selection: Binding(get: { preferences.theme }, set: { preferences.theme = $0 })) {
-                Text(preferences.localizer.text("跟随系统")).tag(InterfaceTheme.system)
-                Text(preferences.localizer.text("浅色")).tag(InterfaceTheme.light)
-                Text(preferences.localizer.text("深色")).tag(InterfaceTheme.dark)
+            Divider().padding(.leading, 56)
+
+            NavigationLink {
+              SettingsOptionSelectionView(
+                title: preferences.localizer.text("应用与键盘外观"),
+                options: [
+                  .init(value: InterfaceTheme.system, title: preferences.localizer.text("跟随系统"), localized: false),
+                  .init(value: InterfaceTheme.light, title: preferences.localizer.text("浅色"), localized: false),
+                  .init(value: InterfaceTheme.dark, title: preferences.localizer.text("深色"), localized: false),
+                ],
+                selection: Binding(get: { preferences.theme }, set: { preferences.theme = $0 })
+              )
+            } label: {
+              HStack(spacing: 12) {
+                IconTile(icon: .brush, size: 28)
+                Text(preferences.localizer.text("应用与键盘外观"))
+                  .font(.body)
+                  .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Text(verbatim: themeSummary)
+                  .font(.body)
+                  .foregroundStyle(AppDesign.ink2)
+                  .lineLimit(1)
+                KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
               }
-              .labelsHidden()
-              .pickerStyle(.menu)
-              .tint(AppDesign.ink2)
-              .accessibilityIdentifier("interfaceThemePicker")
+              .padding(.horizontal, 16)
+              .frame(minHeight: AppDesign.rowMinHeight)
+              .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 50)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("interfaceThemePicker")
           }
+          .groupedInsetCard()
 
           if preferences.sharingFailed {
             VStack(alignment: .leading, spacing: 10) {

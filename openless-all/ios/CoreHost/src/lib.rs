@@ -453,10 +453,32 @@ fn host(id: u64) -> Option<Arc<Host>> {
 }
 
 fn public_error_message(err: &BackendError) -> String {
-    if err.code == BackendErrorCode::Provider {
+    if err.code == BackendErrorCode::Provider
+        && !matches!(err.message.as_str(), "transport_failed" | "rate_limited")
+    {
         "provider request failed; check endpoint, model and credentials".into()
     } else {
         err.message.clone()
+    }
+}
+
+struct IosRestoreRuntimeEffects {
+    backend: std::sync::Weak<OpenLessBackend>,
+}
+
+impl openless_core::config::RestoreRuntimeEffects for IosRestoreRuntimeEffects {
+    fn apply_target(
+        &self,
+        target: UserPreferences,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let weak = self.backend.clone();
+        Box::pin(async move {
+            openless_core::net::set_use_system_proxy(target.use_system_proxy);
+            if let Some(backend) = weak.upgrade() {
+                backend.reset_restored_runtime_preferences();
+            }
+            Ok(())
+        })
     }
 }
 
@@ -526,40 +548,25 @@ fn create_with_store(
     callbacks: Callbacks,
     credentials: Arc<dyn CredentialStore>,
 ) -> Result<u64, BackendError> {
-    create_with_marketplace(config, callbacks, credentials, openless_core::MarketplaceConfig::production())
+    let marketplace = openless_core::MarketplaceConfig::production().with_encrypted_sync(
+        openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
+            service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+        },
+    );
+    create_with_marketplace(config, callbacks, credentials, marketplace)
 }
 
-fn create_with_marketplace(
-    mut config: Config,
-    callbacks: Callbacks,
-    credentials: Arc<dyn CredentialStore>,
-    marketplace: openless_core::MarketplaceConfig,
-) -> Result<u64, BackendError> {
-    if !config.data_dir.is_absolute() {
-        return Err(error(
-            BackendErrorCode::InvalidArgument,
-            "absolute data directory required",
-        ));
-    }
-    // Register the durable write gate before opening stores or applying startup
-    // preferences. Reopened roots must not be mistaken for an unowned restore.
-    let _write_gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&config.data_dir)
-        .map_err(|failure| error(BackendErrorCode::InvalidState, &failure.to_string()))?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .map_err(|_| error(BackendErrorCode::InvalidState, "executor unavailable"))?;
-    let broker = Arc::new(Broker {
-        callbacks: Mutex::new(Some(callbacks)),
-        pending: Mutex::new(HashMap::new()),
-        captures: Mutex::new(HashMap::new()),
-        partials: Mutex::new(HashMap::new()),
-        closed: AtomicBool::new(false),
-    });
+fn reconcile_startup_defaults(
+    runtime: &Runtime,
+    credentials: &Arc<dyn CredentialStore>,
+    repos: &BackendRepositories,
+    data_dir: &std::path::Path,
+    developer_mode: bool,
+) -> Result<(), BackendError> {
     runtime.block_on(async {
         let channels = credentials.list_channels(ChannelKind::Asr).await?;
-        if channels.is_empty() || !config.developer_mode {
+        if channels.is_empty() || !developer_mode {
             let native = channels
                 .into_iter()
                 .find(|c| c.provider_type == "ios-sensevoice");
@@ -577,17 +584,17 @@ fn create_with_marketplace(
                     _ => return Err(error(BackendErrorCode::Internal, "native channel missing")),
                 },
             };
-            credentials
-                .set_active_provider(ProviderSlot::Asr, id)
-                .await?;
+            if credentials.active_provider(ProviderSlot::Asr).await? != id {
+                credentials
+                    .set_active_provider(ProviderSlot::Asr, id)
+                    .await?;
+            }
         }
         Ok::<_, BackendError>(())
     })?;
-    let has_saved_preferences = config.data_dir.join("preferences.json").is_file();
-    let repos = BackendRepositories::open(&config.data_dir)?;
-    config.data_dir = std::fs::canonicalize(&config.data_dir)
-        .map_err(|_| error(BackendErrorCode::Persistence, "data directory is unavailable"))?;
-    let mut prefs: UserPreferences = repos.preferences.get();
+    let has_saved_preferences = data_dir.join("preferences.json").is_file();
+    let original_prefs: UserPreferences = repos.preferences.get();
+    let mut prefs = original_prefs.clone();
     if !has_saved_preferences {
         // Entering developer mode does not opt the user into an unconfigured
         // LLM. Later explicit choices remain untouched on every reload.
@@ -596,7 +603,7 @@ fn create_with_marketplace(
         prefs.pipeline_mode = openless_core::shared_types::PipelineMode::Traditional;
         prefs.multimodal_pipeline_enabled = false;
     }
-    if !config.developer_mode {
+    if !developer_mode {
         // Core reconciles disabled selections to another enabled style. Keep
         // ordinary mode raw even when this data root was used by a developer.
         if !repos.style_packs.get("builtin.raw")?.enabled {
@@ -620,62 +627,46 @@ fn create_with_marketplace(
     prefs.silence_auto_stop_enabled = false;
     prefs.selection_polish_output_mode =
         openless_core::shared_types::SelectionPolishOutputMode::PreviewConfirm;
-    repos.preferences.set(prefs)?;
-    let spawner = Arc::new(Spawner(runtime.handle().clone()));
-    let transcription = Arc::new(TranscriptionRouter::default());
-    let cloud_asr = Arc::new(SharedCloudTranscriptionEngine::with_task_spawner(
-        credentials.clone(),
-        spawner.clone(),
-    ));
-    for provider in SHARED_CLOUD_ASR_PROVIDER_TYPES {
-        transcription.register(*provider, cloud_asr.clone())?;
+    let changed = !has_saved_preferences
+        || serde_json::to_value(&prefs).ok() != serde_json::to_value(&original_prefs).ok();
+    if changed {
+        repos.preferences.set(prefs)?;
     }
-    let native = Arc::new(NativeTranscriber(broker.clone()));
-    transcription.register("ios-sensevoice", native.clone())?;
-    transcription.register("apple-speech", native)?;
-    let polisher = Arc::new(TextPolisherRouter::default());
-    let cloud_llm = Arc::new(SharedCloudTextPolisher::new(credentials.clone()));
-    for provider in SHARED_CLOUD_LLM_PROVIDER_TYPES.iter().filter(|&&provider| provider != "codex_oauth") {
-        polisher.register(*provider, cloud_llm.clone())?;
+    Ok(())
+}
+
+fn create_with_marketplace(
+    mut config: Config,
+    callbacks: Callbacks,
+    credentials: Arc<dyn CredentialStore>,
+    marketplace: openless_core::MarketplaceConfig,
+) -> Result<u64, BackendError> {
+    if !config.data_dir.is_absolute() {
+        return Err(error(
+            BackendErrorCode::InvalidArgument,
+            "absolute data directory required",
+        ));
     }
-    style_library::prepare_staging(&config.data_dir)?;
-    let recordings_directory = config.data_dir.join("recordings");
-    let recorder = Arc::new(NativeRecorder(broker.clone(), recordings_directory.clone()));
-    let traditional = Arc::new(PipelineDictationEngine::new(
-        recorder.clone(),
-        transcription.clone(),
-        polisher.clone(),
-    ));
-    let dictation = Arc::new(DictationEngineRouter::new(traditional));
-    let omni = Arc::new(SharedOmniDictationEngine::new(
-        credentials.clone(),
-        recorder,
-    ));
-    for provider in SHARED_OMNI_PROVIDER_TYPES {
-        dictation.register_omni(*provider, omni.clone())?;
-    }
-    let mut deps = BackendDependencies::unsupported();
-    deps.task_spawner = spawner.clone();
-    deps.credential_store = credentials.clone();
-    deps.dictation_engine = dictation;
-    #[cfg(not(test))]
-    let provider_service = openless_core::ProviderService::new(credentials.clone(), spawner);
-    #[cfg(test)]
-    let provider_service = openless_core::ProviderService::new_with_transport(
-        credentials.clone(),
-        spawner,
-        Arc::new(control_tests::ModelListFixture),
-    );
-    deps.services.provider = Arc::new(provider_service.with_native_transcription(transcription.clone()));
-    // Constructing the public marketplace service performs no request.
-    deps.marketplace_config = Some(marketplace);
-    deps.services.configure_auxiliary_runtime(polisher.clone(), transcription);
-    deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
-    deps.selection_polisher = Some(polisher);
-    deps.host_actions = Arc::new(selection::SelectionPreviewActions);
-    deps.text_inserter = Arc::new(KeyboardInserter(broker.clone()));
+    std::fs::create_dir_all(&config.data_dir)
+        .map_err(|_| error(BackendErrorCode::Persistence, "data directory is unavailable"))?;
+    config.data_dir = std::fs::canonicalize(&config.data_dir)
+        .map_err(|_| error(BackendErrorCode::Persistence, "data directory is unavailable"))?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|_| error(BackendErrorCode::InvalidState, "executor unavailable"))?;
+    let broker = Arc::new(Broker {
+        callbacks: Mutex::new(Some(callbacks)),
+        pending: Mutex::new(HashMap::new()),
+        captures: Mutex::new(HashMap::new()),
+        partials: Mutex::new(HashMap::new()),
+        closed: AtomicBool::new(false),
+    });
     let developer_mode = config.developer_mode;
-    let config = BackendConfig {
+    let recordings_directory = config.data_dir.join("recordings");
+    let canonical_data_dir = config.data_dir.clone();
+    let backend_config = BackendConfig {
         cache_dir: config.data_dir.join("cache"),
         data_dir: config.data_dir,
         platform: PlatformCapabilities {
@@ -688,19 +679,135 @@ fn create_with_marketplace(
         locale: "zh-CN".into(),
         ..Default::default()
     };
-    let backend = Arc::new(OpenLessBackend::new_with_repositories(config, deps, repos)?);
-    runtime.block_on(backend.start())?;
-    // Before publishing the Host handle; never scan an active capture.
-    match recording_maintenance::at_startup(&backend, &recordings_directory) {
-        Ok(report) if !report.recovered.is_empty() || !report.quarantined.is_empty()
-            || !report.removed.is_empty() || !report.rejected.is_empty() =>
-            broker.emit(json!({"kind":"recordingMaintenance","report":report})),
-        Ok(_) => {},
-        Err(_) => broker.emit(json!({"kind":"recordingMaintenance","error":"recording maintenance is unavailable"})),
-    }
-    control::forward_previews(&backend, broker.clone(), runtime.handle());
+
+    // Open the durable write gate and repositories read-only BEFORE any writes.
+    // If local sync journal/storage is unavailable or corrupt, expose a fenced
+    // recoverable Host rather than failing Core startup permanently.
+    let storage_init: Result<_, BackendError> = (|| {
+        let write_gate =
+            openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&canonical_data_dir)
+                .map_err(|failure| error(BackendErrorCode::Persistence, &failure.to_string()))?;
+        let repos = BackendRepositories::open(&canonical_data_dir)?;
+        Ok((write_gate, repos))
+    })();
+
+    let backend = match storage_init {
+        Err(storage_error) => Arc::new(OpenLessBackend::blocked_startup(
+            backend_config,
+            storage_error,
+        )),
+        Ok((write_gate, repos)) => {
+            let repos_for_startup = repos.clone();
+            let spawner = Arc::new(Spawner(runtime.handle().clone()));
+            let transcription = Arc::new(TranscriptionRouter::default());
+            let cloud_asr = Arc::new(SharedCloudTranscriptionEngine::with_task_spawner(
+                credentials.clone(),
+                spawner.clone(),
+            ));
+            for provider in SHARED_CLOUD_ASR_PROVIDER_TYPES {
+                transcription.register(*provider, cloud_asr.clone())?;
+            }
+            let native = Arc::new(NativeTranscriber(broker.clone()));
+            transcription.register("ios-sensevoice", native.clone())?;
+            transcription.register("apple-speech", native)?;
+            let polisher = Arc::new(TextPolisherRouter::default());
+            let cloud_llm = Arc::new(SharedCloudTextPolisher::new(credentials.clone()));
+            for provider in SHARED_CLOUD_LLM_PROVIDER_TYPES
+                .iter()
+                .filter(|&&provider| provider != "codex_oauth")
+            {
+                polisher.register(*provider, cloud_llm.clone())?;
+            }
+            style_library::prepare_staging(&canonical_data_dir)?;
+            let recorder = Arc::new(NativeRecorder(broker.clone(), recordings_directory.clone()));
+            let traditional = Arc::new(PipelineDictationEngine::new(
+                recorder.clone(),
+                transcription.clone(),
+                polisher.clone(),
+            ));
+            let dictation = Arc::new(DictationEngineRouter::new(traditional));
+            let omni = Arc::new(SharedOmniDictationEngine::new(
+                credentials.clone(),
+                recorder,
+            ));
+            for provider in SHARED_OMNI_PROVIDER_TYPES {
+                dictation.register_omni(*provider, omni.clone())?;
+            }
+            let mut deps = BackendDependencies::unsupported();
+            deps.task_spawner = spawner.clone();
+            deps.credential_store = credentials.clone();
+            deps.dictation_engine = dictation;
+            #[cfg(not(test))]
+            let provider_service =
+                openless_core::ProviderService::new(credentials.clone(), spawner);
+            #[cfg(test)]
+            let provider_service = openless_core::ProviderService::new_with_transport(
+                credentials.clone(),
+                spawner,
+                Arc::new(control_tests::ModelListFixture),
+            );
+            deps.services.provider =
+                Arc::new(provider_service.with_native_transcription(transcription.clone()));
+            // Constructing the public marketplace service performs no request.
+            deps.marketplace_config = Some(marketplace);
+            deps.services
+                .configure_auxiliary_runtime(polisher.clone(), transcription);
+            deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
+            deps.selection_polisher = Some(polisher);
+            deps.host_actions = Arc::new(selection::SelectionPreviewActions);
+            deps.text_inserter = Arc::new(KeyboardInserter(broker.clone()));
+
+            let backend = Arc::new(OpenLessBackend::new_with_repositories(
+                backend_config,
+                deps,
+                repos,
+            )?);
+            backend.bind_restore_runtime_effects(Arc::new(IosRestoreRuntimeEffects {
+                backend: Arc::downgrade(&backend),
+            }))?;
+            // Run Core journal recovery FIRST before any startup default writes.
+            runtime.block_on(backend.start())?;
+            control::forward_previews(&backend, broker.clone(), runtime.handle());
+
+            let recovery_pending = write_gate.recovery_required().unwrap_or(true)
+                || !write_gate
+                    .registered_recovery_scopes()
+                    .unwrap_or_default()
+                    .is_empty()
+                || backend
+                    .cloud_sync_e2ee_status()
+                    .is_ok_and(|status| status.recovery_required);
+            if !recovery_pending {
+                reconcile_startup_defaults(
+                    &runtime,
+                    &credentials,
+                    &repos_for_startup,
+                    &canonical_data_dir,
+                    developer_mode,
+                )?;
+                let _ = runtime.block_on(backend.get_credentials_status());
+                // Before publishing the Host handle; never scan an active capture.
+                match recording_maintenance::at_startup(&backend, &recordings_directory) {
+                    Ok(report)
+                        if !report.recovered.is_empty()
+                            || !report.quarantined.is_empty()
+                            || !report.removed.is_empty()
+                            || !report.rejected.is_empty() =>
+                    {
+                        broker.emit(json!({"kind":"recordingMaintenance","report":report}))
+                    }
+                    Ok(_) => {}
+                    Err(_) => broker.emit(json!({
+                        "kind":"recordingMaintenance",
+                        "error":"recording maintenance is unavailable"
+                    })),
+                }
+            }
+            backend
+        }
+    };
     let owner = Arc::new(Host {
-        account_sync: account_sync::AccountSync::new(backend.services().marketplace.clone(), credentials),
+        account_sync: account_sync::AccountSync::with_backend(backend.clone(), credentials),
         backend,
         broker,
         admission: Mutex::new(None),

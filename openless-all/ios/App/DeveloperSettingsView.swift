@@ -4,8 +4,10 @@ import SwiftUI
 struct DeveloperSettingsView: View {
   @ObservedObject var controller: AppController
   var isPresentedInSheet: Bool = false
+  var onModelConfigured: (@MainActor () -> Void)? = nil
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
+  @StateObject private var loadGate = DelayedLoadingGate()
   @Environment(\.dismiss) private var dismiss
   @State private var pipeline = "traditional"
   @State private var polish = false
@@ -22,8 +24,8 @@ struct DeveloperSettingsView: View {
           Spacer()
           LiquidGlassCircleButton(
             icon: .check,
-            size: 36,
-            iconSize: 16,
+            size: 44,
+            iconSize: 18,
             strokeWidth: 2.3,
             primaryFill: true,
             label: "完成"
@@ -57,11 +59,13 @@ struct DeveloperSettingsView: View {
 
                 Button("保存处理方式") {
                   Task {
-                    _ = await settings.perform([
+                    if await settings.perform([
                       "action": "updateSettings",
                       "pipelineMode": pipeline,
                       "polishEnabled": polish,
-                    ])
+                    ]) {
+                      notifyIfTextModelReady()
+                    }
                   }
                 }
                 .font(.subheadline.weight(.semibold))
@@ -77,34 +81,47 @@ struct DeveloperSettingsView: View {
             } else {
               channelSection("音频模型", kind: "omni", channels: configuration.omniConfigurations, active: configuration.active.omni)
             }
-          } else {
-            VStack(spacing: 12) {
-              ProgressView("读取提供商配置…")
-              Button("重试") { Task { await settings.refresh() } }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(AppDesign.accent)
+          } else if settings.error != nil {
+            EmptyState(
+              illustration: .alert,
+              size: .page,
+              title: "无法读取模型配置",
+              message: "本地提供商与密钥未受影响，请重试。",
+              actionTitle: "重试",
+              actionSecondary: true,
+              retrying: settings.busy
+            ) {
+              Task { await settings.refresh() }
             }
-            .frame(maxWidth: .infinity)
-            .productCard()
+          } else if loadGate.visible {
+            CardSkeletonList(count: 2)
           }
 
           // Dual-mode voice capture route & runtime diagnostics
           SettingsCard(title: "语音采集诊断") {
             let captureDiag = controller.voiceCaptureDiagnostics
             VStack(alignment: .leading, spacing: 12) {
-              HStack {
-                Text("采集通道偏好").foregroundStyle(.primary)
-                Spacer()
-                Picker("", selection: $controller.preferences.voiceCaptureRoute) {
-                  ForEach(VoiceCaptureRoutePreference.allCases, id: \.self) { route in
-                    Text(LocalizedStringKey(route.title)).tag(route)
-                  }
+              NavigationLink {
+                SettingsOptionSelectionView(
+                  title: "采集通道偏好",
+                  options: VoiceCaptureRoutePreference.allCases.map { .init(value: $0, title: $0.title, localized: true) },
+                  selection: $controller.preferences.voiceCaptureRoute,
+                  hapticsEnabled: controller.preferences.haptics
+                )
+              } label: {
+                HStack(spacing: 10) {
+                  Text("采集通道偏好").foregroundStyle(.primary)
+                  Spacer(minLength: 8)
+                  Text(LocalizedStringKey(controller.preferences.voiceCaptureRoute.title))
+                    .font(.body)
+                    .foregroundStyle(AppDesign.ink2)
+                    .lineLimit(1)
+                  KubaiIconView(.chevR, size: 15, strokeWidth: 2.1, color: AppDesign.ink3)
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .tint(AppDesign.ink2)
-                .accessibilityIdentifier("voiceCaptureRoutePicker")
+                .contentShape(Rectangle())
               }
+              .buttonStyle(.plain)
+              .accessibilityIdentifier("voiceCaptureRoutePicker")
 
               Divider()
 
@@ -190,12 +207,18 @@ struct DeveloperSettingsView: View {
         .padding(.bottom, 32)
       }
     }
-    .disabled(settings.busy || controller.restarting)
+    .disabled(controller.restarting)
     .background(AppDesign.canvas)
     .background(InteractivePopEnabler().frame(width: 0, height: 0))
     .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .navigationBar)
-    .onAppear { syncDraft() }
+    .onAppear {
+      syncDraft()
+      loadGate.update(loading: settings.configuration == nil && settings.error == nil)
+    }
+    .onChange(of: settings.configuration == nil && settings.error == nil) { loading in
+      loadGate.update(loading: loading)
+    }
     .onChange(of: settings.configuration?.preferences.pipelineMode) { _ in syncDraft() }
     .onChange(of: settings.configuration?.polishEnabled) { _ in syncDraft() }
   }
@@ -212,6 +235,15 @@ struct DeveloperSettingsView: View {
     guard let configuration = settings.configuration else { return }
     pipeline = configuration.preferences.pipelineMode
     polish = configuration.polishEnabled
+  }
+
+  private func notifyIfTextModelReady() {
+    guard isPresentedInSheet,
+          let cfg = settings.configuration,
+          cfg.developerMode,
+          cfg.preferences.pipelineMode == "traditional",
+          cfg.credentialsStatus.llmConfigured else { return }
+    onModelConfigured?()
   }
 
   private func confirmExitDeveloper() {
@@ -233,16 +265,19 @@ struct DeveloperSettingsView: View {
   private func channelSection(_ title: String, kind: String, channels: [DeveloperChannel], active: String) -> some View {
     SettingsCard(title: title) {
       if channels.isEmpty {
-        Text("尚未添加")
-          .font(.footnote)
-          .foregroundStyle(AppDesign.ink2)
-          .padding(16)
+        EmptyState(size: .row, title: "尚未添加提供商")
       } else {
         ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
           if index > 0 { Divider().padding(.leading, 16) }
           HStack(spacing: 12) {
             NavigationLink {
-              ProviderEditor(settings: settings, kind: kind, channel: channel)
+              ProviderEditor(
+                settings: settings,
+                kind: kind,
+                channel: channel,
+                autoActivateIfUnconfigured: isPresentedInSheet && kind == "llm",
+                onSaved: { notifyIfTextModelReady() }
+              )
             } label: {
               VStack(alignment: .leading, spacing: 3) {
                 Text(channel.title)
@@ -265,7 +300,12 @@ struct DeveloperSettingsView: View {
               disabled: channel.id == active || channel.supported == false,
               width: 74
             ) {
-              Task { _ = await settings.perform(["action": "setActive", "kind": kind, "channelID": channel.id]) }
+              Task {
+                if await settings.perform(["action": "setActive", "kind": kind, "channelID": channel.id]),
+                   kind == "llm" {
+                  notifyIfTextModelReady()
+                }
+              }
             }
           }
           .padding(.horizontal, 16)
@@ -275,7 +315,13 @@ struct DeveloperSettingsView: View {
       if kind != "omni" {
         Divider().padding(.leading, 16)
         NavigationLink {
-          ProviderEditor(settings: settings, kind: kind, channel: nil)
+          ProviderEditor(
+            settings: settings,
+            kind: kind,
+            channel: nil,
+            autoActivateIfUnconfigured: isPresentedInSheet && kind == "llm",
+            onSaved: { notifyIfTextModelReady() }
+          )
         } label: {
           HStack {
             Text("添加提供商").foregroundStyle(AppDesign.accent)
@@ -297,6 +343,8 @@ private struct ProviderEditor: View {
   @ObservedObject var settings: DeveloperSettings
   let kind: String
   let channel: DeveloperChannel?
+  var autoActivateIfUnconfigured: Bool = false
+  var onSaved: (@MainActor () -> Void)? = nil
   @Environment(\.dismiss) private var dismiss
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @State private var providerType = ""
@@ -307,6 +355,9 @@ private struct ProviderEditor: View {
   @State private var extra: [String: String] = [:]
   @State private var modelOptions: [String] = []
   @State private var connectionResult: String?
+  @State private var testingConnection = false
+  @State private var loadingModels = false
+  @State private var savingChannel = false
 
   private var providers: [DeveloperProvider] {
     settings.configuration?.providerDescriptors.filter { $0.kind == kind && $0.supported } ?? []
@@ -323,6 +374,7 @@ private struct ProviderEditor: View {
           Picker("协议", selection: $providerType) {
             ForEach(providers) { Text($0.title).tag($0.providerType) }
           }
+          .pickerStyle(.navigationLink)
           .disabled(channel != nil)
           .accessibilityIdentifier("providerType")
           TextField("名称", text: $name)
@@ -345,13 +397,25 @@ private struct ProviderEditor: View {
               .autocorrectionDisabled()
               .accessibilityIdentifier("providerAPIKey")
             if let channel {
-              Button("获取模型列表") {
-                Task { modelOptions = await settings.models(kind: kind, channelID: channel.id) }
+              Button {
+                loadingModels = true
+                Task {
+                  modelOptions = await settings.models(kind: kind, channelID: channel.id)
+                  loadingModels = false
+                }
+              } label: {
+                HStack(spacing: 8) {
+                  Text("获取模型列表")
+                  Spacer()
+                  if loadingModels { ProgressView().controlSize(.small) }
+                }
               }
+              .disabled(loadingModels || settings.busy)
               if !modelOptions.isEmpty {
                 Picker("可用模型", selection: $model) {
                   ForEach(modelOptions, id: \.self) { Text($0).tag($0) }
                 }
+                .pickerStyle(.navigationLink)
               }
             }
           }
@@ -372,12 +436,21 @@ private struct ProviderEditor: View {
           if let channel {
             Section {
               HStack {
-                Button("测试连接") {
+                Button {
+                  testingConnection = true
+                  connectionResult = nil
                   Task {
                     let ok = await settings.validate(kind: kind, channelID: channel.id)
+                    testingConnection = false
                     connectionResult = ok ? "连接成功" : nil
                   }
+                } label: {
+                  HStack(spacing: 8) {
+                    Text("测试连接")
+                    if testingConnection { ProgressView().controlSize(.small) }
+                  }
                 }
+                .disabled(testingConnection || settings.busy)
                 Spacer()
                 if let connectionResult {
                   Text(LocalizedStringKey(connectionResult))
@@ -398,10 +471,21 @@ private struct ProviderEditor: View {
         }
 
         Section {
-          Button("保存") { Task { await save() } }
-            .fontWeight(.semibold)
-            .disabled(selected == nil || name.trimmingCharacters(in: .whitespaces).isEmpty)
-            .accessibilityIdentifier("saveProvider")
+          Button {
+            savingChannel = true
+            Task {
+              await save()
+              savingChannel = false
+            }
+          } label: {
+            HStack(spacing: 8) {
+              Text("保存")
+                .fontWeight(.semibold)
+              if savingChannel { ProgressView().controlSize(.small) }
+            }
+          }
+          .disabled(selected == nil || name.trimmingCharacters(in: .whitespaces).isEmpty || savingChannel || settings.busy)
+          .accessibilityIdentifier("saveProvider")
           if let channel, kind != "omni" {
             Button("删除提供商与密钥", role: .destructive) {
               Task { @MainActor in
@@ -423,7 +507,6 @@ private struct ProviderEditor: View {
       }
       .scrollContentBackground(.hidden)
     }
-    .disabled(settings.busy)
     .background(AppDesign.canvas)
     .background(InteractivePopEnabler().frame(width: 0, height: 0))
     .navigationBarBackButtonHidden(true)
@@ -464,7 +547,25 @@ private struct ProviderEditor: View {
     ]
     if let channel { value["channelID"] = channel.id }
     if !apiKey.isEmpty { value["apiKey"] = apiKey }
-    if await settings.perform(value) { apiKey = ""; extra = [:]; dismiss() }
+    let previousIDs = Set((settings.configuration?.channels.llm ?? []).map(\.id))
+    if await settings.perform(value) {
+      if autoActivateIfUnconfigured && settings.configuration?.credentialsStatus.llmConfigured != true {
+        let targetID: String?
+        if let existing = channel?.id {
+          targetID = existing
+        } else {
+          targetID = settings.configuration?.channels.llm.first(where: { !previousIDs.contains($0.id) })?.id
+            ?? settings.configuration?.channels.llm.last?.id
+        }
+        if let targetID {
+          _ = await settings.perform(["action": "setActive", "kind": kind, "channelID": targetID])
+        }
+      }
+      apiKey = ""
+      extra = [:]
+      dismiss()
+      onSaved?()
+    }
   }
 
   private var credentialFields: [(String, String)] {

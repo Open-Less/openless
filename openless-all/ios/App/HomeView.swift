@@ -10,29 +10,20 @@ struct HomeView: View {
   var onOpenHistory: () -> Void = {}
   var onOpenInstallation: () -> Void = {}
 
+  private var brandHeader: some View {
+    HStack(spacing: 10) {
+      OpenLessMark(size: 30)
+      Text("OpenLess")
+        .font(.system(size: 20, weight: .semibold))
+        .tracking(-0.5)
+        .foregroundStyle(.primary)
+    }
+    .fixedSize()
+  }
+
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: AppDesign.Space.section) {
-        HStack(spacing: 12) {
-          OpenLessMark(size: 34)
-          Text("OpenLess")
-            .font(.system(size: 22, weight: .semibold))
-            .tracking(-0.6)
-          Spacer(minLength: 8)
-          LiquidGlassCircleButton(
-            icon: .keyboardPlus,
-            size: 38,
-            iconSize: 20,
-            strokeWidth: 1.85,
-            tint: AppDesign.accent,
-            secondaryTint: AppDesign.teal,
-            label: "添加与切换键盘",
-            identifier: "keyboardSetup",
-            action: onOpenInstallation
-          )
-        }
-        .padding(.top, 4)
-
         OverviewMetricsView(
           controller: controller,
           library: controller.library,
@@ -45,7 +36,31 @@ struct HomeView: View {
       .padding(.bottom, 28)
     }
     .background(AppDesign.canvas)
-    .toolbar(.hidden, for: .navigationBar)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if #available(iOS 26.0, *) {
+        ToolbarItem(placement: .topBarLeading) {
+          brandHeader
+        }
+        .sharedBackgroundVisibility(.hidden)
+      } else {
+        ToolbarItem(placement: .topBarLeading) {
+          brandHeader
+        }
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        TopBarCircleButton(
+          icon: .keyboardPlus,
+          iconSize: 26,
+          strokeWidth: 2.05,
+          tint: AppDesign.accent,
+          secondaryTint: AppDesign.teal,
+          label: "添加与切换键盘",
+          identifier: "keyboardSetup",
+          action: onOpenInstallation
+        )
+      }
+    }
     .onAppear {
       controller.refreshHistory()
     }
