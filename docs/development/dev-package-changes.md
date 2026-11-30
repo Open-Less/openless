@@ -2,7 +2,33 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：76e5515e（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：98048f1f（2026-11-30，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-98048f1f-macOS-arm64.dmg`，31,141,713 字节（约 29.7 MiB）。
+- 构建提交 `98048f1f5d4f1b4bb47855809b64bc62c54fe509`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46389222955)
+- 镜像与身份实测：`hdiutil verify` 通过（`VALID`）；包内为 **`OpenLess.app`**（`CFBundleIdentifier=com.openless.app`、`CFBundleShortVersionString=2.0.3-Beta.4`、`CFBundleVersion=2.0.3-Beta.4`）。
+- SHA256 `acc75d06307dd55b71ba0eb26d41e99e9e4e7f67f2161e2bd43745ecebef7cef`，下载源与交付文件逐字节一致，专用临时下载与挂载目录已清理。本机未安装或启动应用。
+
+相对上一份 `76e5515e` 开发包（含 `bd42b0cb`、`d4722650`、`98048f1f`）：
+
+- **合并 PR #1518（`feat/scene-vocabulary`：恢复场景词库与批量导入 + macOS 麦克风权限查询崩溃修复）及前端审查修复（`98048f1f`）**：
+  - 恢复桌面端场景词库切换/新建/编辑与批量导入（支持一行一词粘贴、JSON 字符串数组、CSV（UTF-8 / GB18030）与 XLSX 工作表/列选择及表头跳过），同步包含 PR #1518 的 macOS 麦克风权限启动崩溃修复与 Harmony IPC 审计刷新。
+  - 修复 PR #1518 前端 6 处问题与回归：
+    1. `VocabularyDialog.tsx` 移除陈旧的 `backdrop="blur-only"`，恢复全局统一遮罩与 `.ol-viewport-content` 模糊，避免 WKWebView 弹窗闪烁回归；
+    2. `vocabulary.css` 修复 `<textarea className="ol-field">` 被 `.ol-field` 固定 `height: 36px` 压扁且缺少上下内边距的问题（改为 `block-size: auto; min-block-size: 132px; padding-block: 8px`），补齐原生 `<select>`/`<textarea>` 键盘 `:focus-visible` 蓝框与 `<input type="file">` 浅/深色主题及窄宽适配，将无效 token `var(--ol-red, #ef4444)` 修正为 `var(--ol-err)`，并统一词条卡片圆角/边框/字号/等宽字体；
+    3. `VocabularyGroups.tsx` 与 `VocabularyBatchImport.tsx` 统一按钮视觉层级（弹窗主确认按钮及组内「新词」改为 `variant="blue"`，页头「批量导入」/「编辑词库」/「重试」改为 `variant="secondary"` 并包裹 `.ol-vocab-group-actions` 垂直居中对齐）；
+    4. 空场景词库改用统一 `EmptyState`（`emptyStates.firstUse.vocabTitle/vocabDesc`），替代原先指向不存在输入框的旧文案 `vocab.empty`；
+    5. 错误提示改用结构化消息提取 `formatError` 并在切换模式或修改输入时清理旧提交报错，同时为「新词」「新建/编辑词库」输入框补齐 `autoFocus`；
+    6. 清理 `e2e/vocabulary-layout.spec.ts` 末尾残留未定义变量 `filters.at(-1)` 断言。
+- **修复端到端加密云同步并改为「最新修改为准 + 排除历史记录 + 跨平台保留」（`bd42b0cb`、`d4722650`、`98048f1f`）**：
+  - 修复设置页云同步失败态点击「重试」仅查询本地状态而不真正重新连接/同步的问题；为幂等能力探测增加瞬态连接/超时重试与安全错误诊断日志；
+  - 云同步上传与差异对比排除 `DocumentKind::History`，本地历史记录保留不受云同步恢复覆盖；
+  - 恢复确认界面展示本地与云端最新修改时间及来源设备平台（`macOS` / `Windows` / `Android` / `iOS`），新增「以本机为准覆盖云端（`keep_local`）」选项并按最新修改时间默认推荐，跨平台恢复保留异构平台设备的 `DeviceProfile` 与快捷键/按键配置；
+  - 同步补齐 8 语种文案，修复 `RestoreReview.tsx` 触发 `tauri-linux-free-contract` 契约检查的问题。
+- **验证情况**：
+  - 本次按要求仅执行本地非编译检查（Harmony IPC 审计与校验、`release-distribution.test.mjs`、`tauri-linux-free-contract.test.mjs`、`CloudSyncSection.test.ts`、`vocabularyImport.ts` 逻辑验证、iOS patch 预检、`git diff --check`）与 Apple Silicon Dev DMG 云端构建（Run `46389222955`），未运行全量 CI。
+
+## 上一份开发包：76e5515e（2026-11-30，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-76e5515e-macOS-arm64.dmg`，31,090,836 字节（约 29.6 MiB）。
 - 构建提交 `76e5515ea6c67a20b2235ba4c4c932e65a13d301`，临时分支 `fix/beta4-ux-latency`（尚未合并回 `beta`）。[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46379135572)
