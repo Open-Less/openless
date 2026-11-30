@@ -1,6 +1,8 @@
 import { lazy, Suspense } from 'react';
 import { HotkeySettingsProvider } from '../data/preferences';
 import { useReducedMotion } from '../lib/motion';
+import { DESKTOP_GUIDE_TUTORIAL } from '../features/onboarding/tutorialManifest';
+import { deferPostGuidePrompts } from '../lib/desktopOnboarding';
 import { isTauriHost, type OS } from '../runtime/environment';
 import { CoreStartupScreen } from './CoreStartupScreen';
 import { MainWindowFirstFrame } from './MainWindowFirstFrame';
@@ -15,12 +17,17 @@ const AutoUpdateGate = lazy(() =>
     default: module.AutoUpdateGate,
   })),
 );
+const TutorialPlayer = lazy(() =>
+  import('../features/onboarding/TutorialPlayer').then((module) => ({
+    default: module.TutorialPlayer,
+  })),
+);
 const Onboarding = lazy(() =>
   import('../features/onboarding/Onboarding').then((module) => ({ default: module.Onboarding })),
 );
 
 export function MainWindow({ os, previewOnboarding }: { os: OS; previewOnboarding: boolean }) {
-  const { gate, caps, error, onboardingHandoff, completeOnboarding } = useMainStartup(
+  const { gate, caps, error, onboardingHandoff, tutorialOnly, completeOnboarding } = useMainStartup(
     os,
     previewOnboarding,
     useReducedMotion(),
@@ -67,7 +74,17 @@ export function MainWindow({ os, previewOnboarding }: { os: OS; previewOnboardin
                   if (element) element.inert = onboardingHandoff;
                 }}
               >
-                <Onboarding onComplete={completeOnboarding} />
+                {tutorialOnly ? (
+                  <TutorialPlayer
+                    tutorial={DESKTOP_GUIDE_TUTORIAL}
+                    onComplete={async () => {
+                      deferPostGuidePrompts();
+                      await completeOnboarding();
+                    }}
+                  />
+                ) : (
+                  <Onboarding onComplete={completeOnboarding} />
+                )}
               </div>
             )}
           </div>

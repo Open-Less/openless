@@ -322,7 +322,21 @@ button:disabled {
   color: var(--ol-ink-3);
 }
 .ol-shortcut-pack-add {
+  display: flex;
+  justify-content: flex-end;
   margin-top: 12px;
+}
+.ol-shortcut-pack-dialog {
+  display: grid;
+  gap: 14px;
+}
+.ol-shortcut-pack-dialog-recorder {
+  display: flex;
+  justify-content: flex-end;
+}
+.ol-shortcut-pack-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .ol-collapse {

@@ -112,18 +112,6 @@ export const GENERAL_PAGES = [
 export type GeneralPage = (typeof GENERAL_PAGES)[number];
 export type GeneralPageId = GeneralPage['id'];
 
-export const ABOUT_PAGES = [
-  {
-    id: 'resources',
-    icon: 'doc',
-    titleKey: 'aboutResources.title',
-    descriptionKey: 'aboutResources.desc',
-  },
-] as const;
-
-export type AboutPage = (typeof ABOUT_PAGES)[number];
-export type AboutPageId = AboutPage['id'];
-
 export function visibleGeneralPages(
   platform: PlatformKind | undefined,
   os?: OS,
@@ -205,7 +193,6 @@ export interface SearchableSettingsTarget {
   section: SettingsSectionId;
   generalPage?: GeneralPageId;
   advancedPage?: AdvancedPageId;
-  aboutPage?: AboutPageId;
   serviceView?: ServiceViewId;
   icon: string;
   title: string;
@@ -240,9 +227,10 @@ export const SETTINGS_SUBPAGE_KEYWORDS: Record<string, string> = {
   'advanced:startupDiagnostics': 'startup diagnostics latency 启动诊断',
   'advanced:customSyncServer': 'custom sync server cloud e2ee 自定义同步服务器 云同步',
   'advanced:debug': 'debug error log audio export 调试 错误日志 导出',
-  'about:resources':
-    'docs documentation source github feedback issues qq community credits rare ui kubai 文档链接 源码仓库 反馈渠道 社区 QQ 群 组件来源 开源',
 };
+
+export const ABOUT_LINK_KEYWORDS =
+  'website docs documentation source github feedback issues qq community credits rare ui kubai 官网 文档 源码仓库 反馈渠道 社区 QQ 群 组件来源 开源';
 
 export function searchSettingsSections<T extends SearchableSettingsSection>(
   sections: T[],
