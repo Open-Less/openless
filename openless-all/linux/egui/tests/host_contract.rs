@@ -354,14 +354,14 @@ fn linux_public_settings_contract_is_validated_transactional_and_runtime_backed(
     let mut events = host.subscribe();
     let mut valid = backend.get_preferences();
     valid.dictation_hotkey = ShortcutBinding {
-        primary: "LeftShift".to_string(),
+        primary: "LeftControl".to_string(),
         modifiers: Vec::new(),
     };
 
     host.update_settings_strict(valid, 0).unwrap();
 
     let saved = backend.get_preferences();
-    assert_eq!(saved.hotkey.trigger, HotkeyTrigger::LeftShift);
+    assert_eq!(saved.hotkey.trigger, HotkeyTrigger::LeftControl);
     assert!(saved.custom_combo_hotkey.is_none());
     assert_eq!(effects.hotkeys.lock().unwrap().len(), 1);
     assert!(matches!(
