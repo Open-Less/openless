@@ -180,6 +180,10 @@ export const de: typeof zhCN = {
     deviceReview:
       'Nach der Wiederherstellung {{count}} Geräteeinstellungen prüfen, etwa Tastenkürzel, Modellpfade, Mikrofone und Systemrechte.',
     restoreMode: 'Wiederherstellungsart',
+    keepLocal: 'Lokale Daten behalten und verschlüsselt in die Cloud hochladen',
+    keepLocalHint: 'Behält die Daten dieses Geräts, verschlüsselt und ersetzt die Cloud-Kopie und bewahrt Tastenbelegungen anderer Plattformen.',
+    latestTag: 'Aktuellste',
+    platformKeysPreserved: 'Plattformspezifische Tastenkürzel und Tastenbelegungen dieses Geräts bleiben automatisch erhalten.',
     merge: 'Zusammenführen und Konflikte lösen',
     replace: 'Synchronisierte lokale Daten durch Cloud-Daten ersetzen',
     replaceWarning:

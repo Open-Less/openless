@@ -181,6 +181,10 @@ export const fr: typeof zhCN = {
     deviceReview:
       'Après restauration, vérifiez {{count}} réglages de l’appareil : raccourcis, chemins des modèles, microphones et autorisations système.',
     restoreMode: 'Mode de restauration',
+    keepLocal: 'Conserver les données locales et chiffrer vers le cloud',
+    keepLocalHint: 'Conserve les données de cet appareil, les chiffre pour remplacer le cloud et préserve les raccourcis des autres plateformes.',
+    latestTag: 'Plus récent',
+    platformKeysPreserved: 'Les raccourcis et boutons propres à cette plateforme sont conservés automatiquement.',
     merge: 'Fusionner et résoudre les conflits',
     replace: 'Remplacer les données locales synchronisées par le cloud',
     replaceWarning:

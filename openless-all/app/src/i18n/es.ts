@@ -179,6 +179,10 @@ export const es: typeof zhCN = {
     deviceReview:
       'Después de restaurar, revisa {{count}} ajustes del dispositivo: atajos, rutas de modelos, micrófonos y permisos del sistema.',
     restoreMode: 'Modo de restauración',
+    keepLocal: 'Conservar datos locales y subir copia cifrada a la nube',
+    keepLocalHint: 'Mantiene los datos de este dispositivo, los cifra para reemplazar la nube y conserva los atajos de otras plataformas.',
+    latestTag: 'Más reciente',
+    platformKeysPreserved: 'Los atajos y botones propios de esta plataforma se conservan automáticamente.',
     merge: 'Combinar y resolver conflictos',
     replace: 'Reemplazar datos locales sincronizados por los de la nube',
     replaceWarning:

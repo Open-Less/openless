@@ -182,6 +182,10 @@ export const ja: typeof zhCN = {
     deviceReview:
       '復元後は、ショートカット、モデルの場所、マイク、システム権限など {{count}} 件の端末設定を確認してください。',
     restoreMode: '復元方法',
+    keepLocal: 'ローカルデータを保持して暗号化アップロードでクラウドを上書き',
+    keepLocalHint: 'この端末の設定とデータを保持し、暗号化してクラウドを上書きします。他プラットフォームのキー設定は維持されます。',
+    latestTag: '最新',
+    platformKeysPreserved: '異なるプラットフォーム間の同期では、この端末のショートカットとボタン設定が自動的に保持されます。',
     merge: 'マージして競合を解決',
     replace: '同期対象のローカルデータをクラウドの内容で置換',
     replaceWarning:

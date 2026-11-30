@@ -179,6 +179,10 @@ export const ko: typeof zhCN = {
     deviceReview:
       '복원 후 단축키, 모델 경로, 마이크, 시스템 권한 등 기기 설정 {{count}}개를 확인하세요.',
     restoreMode: '복원 방식',
+    keepLocal: '로컬 데이터 유지 및 암호화 업로드로 클라우드 덮어쓰기',
+    keepLocalHint: '이 기기의 현재 데이터를 유지하고 암호화하여 클라우드를 덮어씁니다. 다른 플랫폼의 단축키 설정은 유지됩니다.',
+    latestTag: '최신',
+    platformKeysPreserved: '플랫폼 간 동기화 시 이 기기 플랫폼의 단축키와 버튼 설정은 자동으로 유지됩니다.',
     merge: '병합하고 충돌 해결',
     replace: '동기화 대상 로컬 데이터를 클라우드 데이터로 교체',
     replaceWarning:

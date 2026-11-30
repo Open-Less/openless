@@ -183,6 +183,10 @@ export const en: typeof zhCN = {
     deviceReview:
       'After restoring, review {{count}} device settings, including shortcuts, model paths, microphones and system permissions.',
     restoreMode: 'How to restore',
+    keepLocal: 'Keep local data and upload encrypted copy to cloud',
+    keepLocalHint: 'Keeps this device’s current data, encrypts and uploads it to replace cloud, while preserving other platforms’ keybindings.',
+    latestTag: 'Latest',
+    platformKeysPreserved: 'Platform-specific shortcuts and button bindings on this device are preserved automatically.',
     merge: 'Merge and resolve conflicts',
     replace: 'Replace synced local data with cloud data',
     replaceWarning:
