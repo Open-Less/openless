@@ -179,7 +179,7 @@ struct RootView: View {
         value: dialogAPI.activeUndoToast
       )
       .animation(
-        ProductMotion.resolve(ProductMotion.fade, reduce: reduceMotion),
+        ProductMotion.resolve(dockVisible ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
         value: dockVisible
       )
       .zIndex(25)

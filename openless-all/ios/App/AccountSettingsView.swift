@@ -580,8 +580,8 @@ struct AccountSettingsView: View {
           icon: .refresh,
           color: AppDesign.danger,
           title: "重置本机同步状态",
-          detail: "保留本机数据",
           titleColor: AppDesign.danger,
+          detail: "保留本机数据",
           loading: resettingLocalSync,
           identifier: "syncResetLocalState"
         ) {
