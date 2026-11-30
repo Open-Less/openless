@@ -1913,7 +1913,11 @@ impl OrderedDeliveryQueue {
                 false
             } else if ticket == state.head {
                 state.head += 1;
-                while state.retired.remove(&state.head) {
+                loop {
+                    let head = state.head;
+                    if !state.retired.remove(&head) {
+                        break;
+                    }
                     state.head += 1;
                 }
                 true
