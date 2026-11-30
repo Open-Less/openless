@@ -349,6 +349,11 @@ export const de: typeof zhCN = {
     durationMinutes: '{{value}}m',
   },
   capsule: {
+    references: 'Materialien',
+    referenceNotice: {
+      tooLarge: 'Anhang zu groß',
+      captureFailed: 'Anhang nicht erfasst',
+    },
     emptyTranscript: 'Leer · Keine Sprache',
     transcribing: 'Transkription',
     asking: 'Frag etwas',
@@ -766,7 +771,7 @@ export const de: typeof zhCN = {
       last30Days: 'Letzte 30 Tage',
       dailyAverage: '{{value}} / Tag',
       minutes: '{{value}} Min.',
-      hoursMinutes: '{{hours}} Std. {{minutes}} Min.',
+      hoursMinutes: '{{hours}}\u00a0Std. {{minutes}}\u00a0Min.',
     },
     metricName: {
       ariaLabel: 'Kennzahl',
@@ -796,6 +801,10 @@ export const de: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Auswahl überarbeiten',
+    selectionPolishStyle: 'Auswahl überarbeiten: {{style}}',
+    selectionVoiceEdit: 'Auswahl per Sprache bearbeiten',
+    voiceEdit: 'Sprachbearbeitung',
     exportError: 'Die Aufnahme konnte nicht exportiert werden. Versuche es erneut.',
     kicker: 'VERLAUF',
     title: 'Verlauf',
@@ -1301,6 +1310,10 @@ export const de: typeof zhCN = {
       phoneTitle: 'Telefon und Ferneingabe',
       phoneDesc: 'Ein Telefon oder ein anderes Gerät für die Ferneingabe verbinden.',
     },
+    dictationReferences: {
+      enabledLabel: 'Beim Diktieren Anhänge einfügen',
+      enabledDesc: 'Sammelt beim Aufnehmen Material aus der Zwischenablage. Text wird dem Schreibmodell übergeben, das die Position nach Bedeutung und Aufnahmezeit wählt.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Überarbeitungsstrategie',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1308,6 +1321,7 @@ export const de: typeof zhCN = {
       liveInputTitle: 'Texteingabe',
       experiments: 'Experimentelle Funktionen und Erweiterungen konfigurieren.',
       voiceEnhancementTitle: 'Sprachverbesserung und Wiedergabeunterdrückung',
+      dictationReferencesTitle: 'Diktatanhänge',
       cursorContextTitle: 'Wahrnehmung',
       startupDiagnosticsTitle: 'Startdiagnose',
       cursorContextHint:
@@ -1382,6 +1396,12 @@ export const de: typeof zhCN = {
       exclamationsLess: 'Weniger Ausrufezeichen',
       terminalPunctuationMore: 'Satzzeichen am Ende verwenden',
       terminalPunctuationLess: 'Weniger Satzzeichen am Ende',
+      listUsageMore: 'Listen bevorzugen',
+      listUsageLess: 'Einfache Zeilen bevorzugen',
+      courteousToneMore: 'Höfliche Anrede bevorzugen',
+      courteousToneLess: 'Lockere Anrede bevorzugen',
+      conciseWordingMore: 'Knappe Formulierungen bevorzugen',
+      conciseWordingLess: 'Ausführlichere Formulierungen bevorzugen',
 
       title: 'Ausdrucksgewohnheiten',
       enabled: 'Ausdrucksgewohnheiten lernen',
@@ -1742,7 +1762,7 @@ export const de: typeof zhCN = {
       failureKeepsEnabled:
         'Eine fehlgeschlagene Prüfung schaltet den Dienst nicht ab. Anfragen nutzen weiter den ersten aktivierten Dienst und wechseln nicht automatisch.',
       reverify: 'Erneut prüfen',
-      elapsed: 'Dauer: {{ms}} ms',
+      elapsed: 'Dauer: {{ms}}\u00a0ms',
       staleResult: 'Das Ergebnis ist älter als 24 Stunden',
       connectionTitle: 'Dienstverbindung',
       modelTitle: 'Modelleinstellungen',

@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { Button } from '../../../ui/controls/Button';
 import { UpdateDialog } from '../../updates/UpdateDialog';
 import { useAutoUpdate } from '../../updates/useAutoUpdate';
 import { useInteraction } from '../../../ui/overlays/InteractionProvider';
@@ -55,8 +56,10 @@ export function CheckUpdateButton({
 
   return (
     <>
-      <button
-        type="button"
+      <Button
+        variant={variant === 'flat' ? 'ghost' : 'secondary'}
+        size="sm"
+        iconOnly={compact}
         className="ol-check-update-button"
         data-variant={variant}
         data-compact={compact || undefined}
@@ -90,7 +93,7 @@ export function CheckUpdateButton({
         <span key={label} className="ol-check-update-label">
           {label}
         </span>
-      </button>
+      </Button>
       <UpdateDialog
         status={status}
         currentVersion={updater.currentVersion}

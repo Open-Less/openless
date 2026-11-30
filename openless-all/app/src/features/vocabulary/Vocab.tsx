@@ -4,7 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { ExpandingSearch } from '../../components/ExpandingSearch';
 import { Icon } from '../../components/Icon';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Segmented } from '../../ui/controls/Segmented';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Modal } from '../../ui/overlays/Modal';
 import { useVocabularyWorkspace } from './useVocabularyWorkspace';
@@ -20,6 +22,8 @@ export function Vocab() {
     t,
     loading,
     error,
+    refresh,
+    totalCount,
     presets,
     filter,
     setFilter,
@@ -119,27 +123,25 @@ export function Vocab() {
         </div>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            padding: '8px 12px',
-            marginBottom: 12,
-            borderRadius: 'var(--ol-r-md)',
-            border: '0.5px solid rgba(239,68,68,0.22)',
-            background: 'rgba(239,68,68,0.07)',
-            color: 'var(--ol-red, #ef4444)',
-            fontSize: 12,
-            lineHeight: 1.5,
-          }}
-        >
-          <span>{error}</span>
-        </div>
-      )}
+      {error && totalCount > 0 && (() => {
+        const friendly = toUserFacingError(error, 'vocab');
+        return (
+          <div style={{ marginBottom: 12 }}>
+            <EmptyState
+              size="row"
+              kind="failed"
+              title={friendly.title}
+              details={friendly.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading,
+              }}
+            />
+          </div>
+        );
+      })()}
 
       {/* Under the auto-added filter, give "delete all" a stable outlet (the trust
           prerequisite; see the comment above). */}
@@ -165,11 +167,107 @@ export function Vocab() {
       >
         <div className="ol-grid-12 ol-vocab-grid">
           {loading && (
-            <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              style={{
+                gridColumn: '1 / -1',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
+                gap: 10,
+              }}
+            >
+              {Array.from({ length: 6 }, (_, index) => (
+                <div
+                  key={index}
+                  className="ol-skeleton"
+                  aria-hidden="true"
+                  style={{ height: 52, borderRadius: 'var(--ol-r-md)' }}
+                />
+              ))}
+            </div>
           )}
+          {!loading && error && totalCount === 0 && (() => {
+            const friendly = toUserFacingError(error, 'vocab');
+            return (
+              <div style={{ gridColumn: '1 / -1' }}>
+                <EmptyState
+                  size="page"
+                  kind="failed"
+                  icon="circle-alert"
+                  title={friendly.title}
+                  description={friendly.description}
+                  details={friendly.details}
+                  primaryAction={{
+                    label: t('emptyStates.tryAgain'),
+                    onClick: () => void refresh(),
+                    retry: true,
+                    loading,
+                  }}
+                />
+              </div>
+            );
+          })()}
           {!loading && !error && visibleEntries.length === 0 && (
-            <div style={{ fontSize: 12, color: 'var(--ol-ink-4)', gridColumn: '1 / -1' }}>
-              {needle ? t('vocab.searchEmpty') : t('vocab.empty')}
+            <div style={{ gridColumn: '1 / -1' }}>
+              {needle || filter !== 'all' ? (
+                <EmptyState
+                  size="page"
+                  kind="no-results"
+                  wireframe="no-results"
+                  title={
+                    needle
+                      ? t('emptyStates.noResults.vocabSearchTitle', { query: query.trim() })
+                      : t('emptyStates.noResults.vocabFilterTitle')
+                  }
+                  description={t('emptyStates.noResults.vocabDesc')}
+                  primaryAction={{
+                    label: needle ? t('emptyStates.clearSearch') : t('emptyStates.clearFilters'),
+                    onClick: () => {
+                      setQuery('');
+                      setFilter('all');
+                    },
+                  }}
+                  secondaryAction={
+                    filter !== 'all' && needle
+                      ? {
+                          label: t('emptyStates.showAll'),
+                          onClick: () => setFilter('all'),
+                        }
+                      : undefined
+                  }
+                />
+              ) : (
+                <EmptyState
+                  size="page"
+                  kind="first-use"
+                  wireframe="vocab-grid"
+                  title={t('emptyStates.firstUse.vocabTitle')}
+                  description={t('emptyStates.firstUse.vocabDesc')}
+                  primaryAction={{
+                    label: t('emptyStates.firstUse.vocabAdd'),
+                    icon: 'plus',
+                    onClick: () => {
+                      setNewWordOpen(true);
+                      setNewWordDraft('');
+                      setNewWordTemplateIds([]);
+                    },
+                  }}
+                  secondaryAction={
+                    presets.length > 0
+                      ? {
+                          label: t('emptyStates.firstUse.vocabPreset'),
+                          onClick: () => {
+                            setNewWordOpen(true);
+                            setNewWordDraft('');
+                            setNewWordTemplateIds([presets[0].id]);
+                          },
+                        }
+                      : undefined
+                  }
+                />
+              )}
             </div>
           )}
           {visibleEntries.map((entry) => (
@@ -225,7 +323,7 @@ export function Vocab() {
             style={{ height: 40 }}
           />
           {editError && (
-            <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ol-red, #ef4444)' }}>
+            <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ol-err)' }}>
               {editError}
             </div>
           )}
@@ -314,7 +412,7 @@ export function Vocab() {
                     background: checked ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
                     cursor: 'default',
                     transition:
-                      'background 0.14s var(--ol-motion-quick), border-color 0.14s var(--ol-motion-quick), transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1)',
+                      'background var(--duration-hover) var(--ease-out), border-color var(--duration-hover) var(--ease-out), transform var(--duration-hover) var(--ease-out)',
                   }}
                 >
                   <span style={{ minWidth: 0, flex: 1 }}>
@@ -422,28 +520,15 @@ function ModalShell({ title, desc, closing = false, onClose, children }: ModalSh
             </div>
           )}
         </div>
-        <button
-          type="button"
-          className="ol-pressable"
+        <Btn
+          variant="ghost"
+          size="sm"
+          iconOnly
           aria-label={t('common.close')}
           onClick={onClose}
-          style={{
-            width: 26,
-            height: 26,
-            flexShrink: 0,
-            border: 0,
-            borderRadius: 'var(--ol-control-radius)',
-            background: 'transparent',
-            color: 'var(--ol-ink-4)',
-            cursor: 'default',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            transition: 'transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1)',
-          }}
         >
           <Icon name="close" size={14} />
-        </button>
+        </Btn>
       </div>
       <div style={{ marginTop: 12 }}>{children}</div>
     </Modal>

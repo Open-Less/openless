@@ -1,4 +1,5 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Fragment, useDeferredValue, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -37,6 +38,8 @@ import type {
 } from '../../api/contracts';
 import { useHotkeySettings } from '../../data/preferences';
 import { supportsSkipAutoStyleHotkey } from './skipAutoStyleSettings';
+import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 
 export function ShortcutsSection({ platform }: { platform: PlatformCapabilities }) {
   const { t } = useTranslation();
@@ -271,7 +274,7 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
       <div className="ol-shortcuts-layout">
         <aside className="ol-shortcuts-filters">
           <nav aria-label={tr('category')}>
-            <h3>{tr('category')}</h3>
+            <h3><HeadingText>{tr('category')}</HeadingText></h3>
             <Segmented
               className="ol-shortcut-filter-options"
               label={tr('category')}
@@ -284,7 +287,7 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
             />
           </nav>
           <nav aria-label={tr('status')}>
-            <h3>{tr('status')}</h3>
+            <h3><HeadingText>{tr('status')}</HeadingText></h3>
             <Segmented
               className="ol-shortcut-filter-options"
               label={tr('status')}
@@ -374,8 +377,10 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                   )
                 }
               />
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
                 className="ol-shortcut-remove"
                 aria-label={t('settings.shortcuts.stylePackRemove')}
                 onClick={() =>
@@ -385,13 +390,25 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                 }
               >
                 <Icon name="close" size={16} />
-              </button>
+              </Button>
             </div>
           ))}
           {!count && (
-            <p role="status" className="ol-shortcut-empty">
-              {tr('noResults')}
-            </p>
+            <EmptyState
+              size="page"
+              kind="no-results"
+              wireframe="no-results"
+              title={t('emptyStates.noResults.shortcutsTitle')}
+              description={t('emptyStates.noResults.shortcutsDesc')}
+              primaryAction={{
+                label: t('emptyStates.clearFilters'),
+                onClick: () => {
+                  setQuery('');
+                  setCategory('all');
+                  setStatus('all');
+                },
+              }}
+            />
           )}
           {showPacks && !search && (
             <div className="ol-shortcut-pack-add">
@@ -413,19 +430,21 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                       setDraftPackId('');
                     }}
                   />
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
                     className="ol-shortcut-remove"
                     onClick={() => setDraftOpen(false)}
                     aria-label={t('common.cancel')}
                   >
                     <Icon name="close" size={16} />
-                  </button>
+                  </Button>
                 </div>
               ) : (
-                <button className="ol-text-action" type="button" onClick={() => setDraftOpen(true)}>
+                <Button variant="ghost" size="sm" className="ol-text-action" onClick={() => setDraftOpen(true)}>
                   + {t('settings.shortcuts.stylePackAdd')}
-                </button>
+                </Button>
               )}
             </div>
           )}

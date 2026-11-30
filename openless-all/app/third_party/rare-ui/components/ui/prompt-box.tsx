@@ -1,5 +1,7 @@
 'use client'
 
+import { motionCurve, motionDuration, reducedSwap } from '../../../../src/lib/motionTiming'
+
 import {
     AnimatePresence,
     animate,
@@ -43,24 +45,23 @@ const PLACEHOLDER_MS = 3200
 // past this many words the text fades as one block instead of flying word by word
 const MAX_WORDS = 80
 
-const SWAP: Transition = { type: 'spring', duration: 0.45, bounce: 0.15 }
-const GROW: Transition = { type: 'spring', duration: 0.4, bounce: 0.1 }
-const SETTLE: Transition = { type: 'spring', duration: 0.7, bounce: 0 }
+const SWAP: Transition = { duration: motionDuration.sm / 1000, ease: motionCurve.strong }
+const GROW: Transition = { duration: motionDuration.md / 1000, ease: motionCurve.move }
+const SETTLE: Transition = { type: 'spring', duration: motionDuration.md * 1.5 / 1000, bounce: 0 }
 const INSTANT: Transition = { duration: 0 }
-const LIFT = [0.32, 0.72, 0, 1] as const
 // the words rise toward the thread above the box, where the sent message lands
 const RISE = 32
 
 const swapVariants: Variants = {
     enter: { y: 6, opacity: 0, filter: 'blur(4px)' },
     center: { y: 0, opacity: 1, filter: 'blur(0px)' },
-    exit: { y: -6, opacity: 0, filter: 'blur(4px)' },
+    exit: { y: -6, opacity: 0, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
 const iconVariants: Variants = {
     enter: { scale: 0.4, opacity: 0, filter: 'blur(4px)' },
     center: { scale: 1, opacity: 1, filter: 'blur(0px)' },
-    exit: { scale: 0.4, opacity: 0, filter: 'blur(4px)' },
+    exit: { scale: 0.4, opacity: 0, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
 const toRgb = (color: string | undefined): RGB => {
@@ -174,12 +175,12 @@ function PromptBox({
         }
         if (next > levelRef.current && press.current && !reduced) {
             if (iconRef.current) {
-                animate(iconRef.current, { scale: [1, 1.12, 1] }, { duration: 0.45, ease: 'easeInOut' })
+                animate(iconRef.current, { scale: [1, 1.12, 1] }, { duration: motionDuration.sm / 1000, ease: motionCurve.strong })
             }
             navigator.vibrate?.(8)
         }
         if (next > levelRef.current) {
-            animate(tint, rgba(stops[next], 1), reduced ? INSTANT : { duration: 0.35, ease: 'easeOut' })
+            animate(tint, rgba(stops[next], 1), reduced ? INSTANT : SWAP)
         }
         levelRef.current = next
         setLevel(next)
@@ -248,10 +249,10 @@ function PromptBox({
                   animate(
                       word,
                       { y: -RISE, opacity: 0, filter: 'blur(4px)' },
-                      { duration: 0.4, delay: i * step, ease: LIFT },
+                      { duration: motionDuration.exitMd / 1000, delay: i * step, ease: motionCurve.in },
                   ),
               )
-            : [animate(layer.firstElementChild ?? layer, { y: -8, opacity: 0, filter: 'blur(4px)' }, { duration: 0.35, ease: LIFT })]
+            : [animate(layer.firstElementChild ?? layer, { y: -8, opacity: 0, filter: 'blur(4px)' }, { duration: motionDuration.exitMd / 1000, ease: motionCurve.in })]
 
         Promise.all(flights).then(() => {
             if (cancelled) {
@@ -259,7 +260,7 @@ function PromptBox({
             }
             setGhost(null)
             if (iconRef.current) {
-                animate(iconRef.current, { scale: [1, 1.25, 1] }, { duration: 0.35, ease: 'easeOut' })
+                animate(iconRef.current, { scale: [1, 1.25, 1] }, { duration: motionDuration.sm * 1.5 / 1000, ease: motionCurve.overshoot })
             }
         })
         return () => {
@@ -397,7 +398,7 @@ function PromptBox({
                                 <AnimatePresence initial={false} mode="popLayout">
                                     <motion.span
                                         key={placeholderIndex % placeholders.length}
-                                        variants={swapVariants}
+                                        variants={reduced ? reducedSwap : swapVariants}
                                         initial="enter"
                                         animate="center"
                                         exit="exit"
@@ -488,7 +489,7 @@ function PromptBox({
                         {charging ? (
                             <motion.span
                                 key="effort"
-                                variants={swapVariants}
+                                variants={reduced ? reducedSwap : swapVariants}
                                 initial="enter"
                                 animate="center"
                                 exit="exit"
@@ -516,7 +517,7 @@ function PromptBox({
                                     <AnimatePresence initial={false} mode="popLayout">
                                         <motion.span
                                             key={effort.id}
-                                            variants={swapVariants}
+                                            variants={reduced ? reducedSwap : swapVariants}
                                             initial="enter"
                                             animate="center"
                                             exit="exit"
@@ -533,7 +534,7 @@ function PromptBox({
                             top > 0 && (
                                 <motion.span
                                     key="hint"
-                                    variants={swapVariants}
+                                    variants={reduced ? reducedSwap : swapVariants}
                                     initial="enter"
                                     animate="center"
                                     exit="exit"
@@ -666,7 +667,7 @@ function PromptBox({
                                     width={18}
                                     height={18}
                                     className="col-start-1 row-start-1 block"
-                                    variants={iconVariants}
+                                    variants={reduced ? reducedSwap : iconVariants}
                                     initial="enter"
                                     animate="center"
                                     exit="exit"
@@ -682,7 +683,7 @@ function PromptBox({
                                             fill="currentColor"
                                             style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
                                             animate={reduced ? undefined : { scale: [1, 0.8, 1] }}
-                                            transition={{ duration: 1.8, ease: 'easeInOut', repeat: Infinity }}
+                                            transition={{ duration: 1.8, ease: motionCurve.move, repeat: Infinity }}
                                         />
                                     ) : (
                                         <path

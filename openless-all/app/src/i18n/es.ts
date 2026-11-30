@@ -347,6 +347,11 @@ export const es: typeof zhCN = {
     durationMinutes: '{{value}}min',
   },
   capsule: {
+    references: 'Adjuntos',
+    referenceNotice: {
+      tooLarge: 'Elemento demasiado grande',
+      captureFailed: 'No se capturó el elemento',
+    },
     emptyTranscript: 'Vacío · Sin voz',
     transcribing: 'Transcribiendo',
     asking: 'Pregunta lo que quieras',
@@ -762,7 +767,7 @@ export const es: typeof zhCN = {
       last30Days: 'Últimos 30 días',
       dailyAverage: '{{value}} / día',
       minutes: '{{value}} min',
-      hoursMinutes: '{{hours}} h {{minutes}} min',
+      hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
       ariaLabel: 'Métrica',
@@ -792,6 +797,10 @@ export const es: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Pulir selección',
+    selectionPolishStyle: 'Pulir selección: {{style}}',
+    selectionVoiceEdit: 'Edición por voz de la selección',
+    voiceEdit: 'Edición por voz',
     exportError: 'No se pudo exportar la grabación. Inténtalo de nuevo.',
     kicker: 'HISTORIAL',
     title: 'Historial',
@@ -1294,6 +1303,10 @@ export const es: typeof zhCN = {
       phoneTitle: 'Teléfono y entrada remota',
       phoneDesc: 'Conecta un teléfono u otro dispositivo para la entrada remota.',
     },
+    dictationReferences: {
+      enabledLabel: 'Insertar adjuntos al dictar',
+      enabledDesc: 'Recoge material del portapapeles al grabar. El texto se comparte con el modelo de redacción, que elige la posición según el significado y el momento de captura.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Estrategia de mejora',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1301,6 +1314,7 @@ export const es: typeof zhCN = {
       liveInputTitle: 'Inserción de texto',
       experiments: 'Configura funciones experimentales y extensiones.',
       voiceEnhancementTitle: 'Mejora de voz y supresión de reproducción',
+      dictationReferencesTitle: 'Adjuntos del dictado',
       cursorContextTitle: 'Percepción',
       startupDiagnosticsTitle: 'Diagnóstico de inicio',
       cursorContextHint:
@@ -1376,6 +1390,12 @@ export const es: typeof zhCN = {
       exclamationsLess: 'Menos signos de exclamación',
       terminalPunctuationMore: 'Usar puntuación final',
       terminalPunctuationLess: 'Reducir la puntuación final',
+      listUsageMore: 'Preferir listas',
+      listUsageLess: 'Preferir líneas sin viñetas',
+      courteousToneMore: 'Preferir saludos corteses',
+      courteousToneLess: 'Preferir saludos informales',
+      conciseWordingMore: 'Preferir frases concisas',
+      conciseWordingLess: 'Preferir frases más completas',
 
       title: 'Hábitos de expresión',
       enabled: 'Aprender hábitos de expresión',
@@ -1733,7 +1753,7 @@ export const es: typeof zhCN = {
       failureKeepsEnabled:
         'Un fallo no desactiva este servicio. Las solicitudes siguen usando el primer servicio activado y no cambian solas al siguiente.',
       reverify: 'Comprobar de nuevo',
-      elapsed: 'Duración: {{ms}} ms',
+      elapsed: 'Duración: {{ms}}\u00a0ms',
       staleResult: 'El resultado tiene más de 24 horas',
       connectionTitle: 'Conexión al servicio',
       modelTitle: 'Ajustes del modelo',

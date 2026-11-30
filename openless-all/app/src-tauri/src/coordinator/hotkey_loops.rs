@@ -453,7 +453,7 @@ fn handle_selection_workspace_hotkey_pressed(inner: &Arc<Inner>) {
                 let message = match error.message.as_str() {
                     "selectionPolishWriteUnconfirmed" => crate::selection::uncertain_write_message(&locale),
                     "selectionPolishNoSelection" | "selected text must not be empty" => {
-                        "未选中内容"
+                        crate::selection::no_selection_message(&locale)
                     }
                     "selectionPolishSelectionTooLong" => {
                         "无法完整读取选区，未替换"
@@ -2828,6 +2828,8 @@ pub(crate) mod windows_less_computer_tests {
             fixture_coordinator(crate::types::HotkeyMode::Toggle, std::time::Duration::ZERO);
         coordinator.inner.host.begin_insert_fallback_card();
         let expected = CapsulePayload {
+            reference_count: 0,
+            reference_notice: None,
             session_id: None,
             state: CapsuleState::Recording,
             level: 0.0,

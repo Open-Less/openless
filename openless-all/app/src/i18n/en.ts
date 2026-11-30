@@ -136,7 +136,7 @@ export const en: typeof zhCN = {
     cancelRequested: 'Cancellation requested. Waiting for the task to settle.',
     done: 'Sync settings updated.',
     restored: 'Cloud data restored. Review settings specific to this device.',
-    retryAfter: 'Try again in {{seconds}} seconds.',
+      retryAfter: 'Try again in {{seconds}}\u00a0seconds.',
     passwordWarning:
       'Keep your sync password safe. It cannot be recovered; losing it can make cloud data unreadable.',
     consentTitle: 'Enable end-to-end encrypted sync',
@@ -347,6 +347,11 @@ export const en: typeof zhCN = {
     durationMinutes: '{{value}}m',
   },
   capsule: {
+    references: 'Materials',
+    referenceNotice: {
+      tooLarge: 'Item too large',
+      captureFailed: 'Item not captured',
+    },
     emptyTranscript: 'Empty · No speech',
     transcribing: 'Transcribing',
     asking: 'Ask anything',
@@ -752,8 +757,8 @@ export const en: typeof zhCN = {
       last7Days: 'Last 7 days',
       last30Days: 'Last 30 days',
       dailyAverage: '{{value}} / day',
-      minutes: '{{value}} min',
-      hoursMinutes: '{{hours}} h {{minutes}} min',
+      minutes: '{{value}}\u00a0min',
+      hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
       ariaLabel: 'Metric',
@@ -783,6 +788,10 @@ export const en: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Selection polish',
+    selectionPolishStyle: 'Selection polish: {{style}}',
+    selectionVoiceEdit: 'Selection voice edit',
+    voiceEdit: 'Voice edit',
     exportError: 'Failed to export the recording. Please try again.',
     kicker: 'HISTORY',
     title: 'History',
@@ -1334,6 +1343,10 @@ export const en: typeof zhCN = {
       phoneTitle: 'Phone and remote input',
       phoneDesc: 'Connect a phone or another device for remote input.',
     },
+    dictationReferences: {
+      enabledLabel: 'Insert attachments while dictating',
+      enabledDesc: 'Collects clipboard materials while recording. Text is shared with the writing model, which chooses insertion positions from meaning and capture time.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Polish strategy',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1341,6 +1354,7 @@ export const en: typeof zhCN = {
       liveInputTitle: 'Text insertion',
       experiments: 'Configure experimental features and extensions.',
       voiceEnhancementTitle: 'Voice enhancement and playback suppression',
+      dictationReferencesTitle: 'Dictation attachments',
       cursorContextTitle: 'Awareness',
       startupDiagnosticsTitle: 'Startup diagnostics',
       cursorContextHint:
@@ -1358,6 +1372,12 @@ export const en: typeof zhCN = {
       exclamationsLess: 'Fewer exclamation marks',
       terminalPunctuationMore: 'Use terminal punctuation',
       terminalPunctuationLess: 'Use less terminal punctuation',
+      listUsageMore: 'Prefer lists',
+      listUsageLess: 'Prefer lines without bullets',
+      courteousToneMore: 'Prefer polite greetings',
+      courteousToneLess: 'Prefer casual greetings',
+      conciseWordingMore: 'Prefer concise wording',
+      conciseWordingLess: 'Prefer fuller wording',
 
       title: 'Expression habits',
       enabled: 'Learn expression habits',
@@ -1487,7 +1507,7 @@ export const en: typeof zhCN = {
         'When enabled, ASR connects only after recording stops and receives the complete audio. Results arrive later, but connection delays and network instability during recording cannot interrupt capture.',
       lowLatencyDictationLabel: 'Low-latency capture',
       lowLatencyDictationDesc:
-        'Keep a microphone stream ready and retain up to 500 ms in memory so speech immediately after the hotkey is less likely to be missed. Audio is not saved or uploaded until you confirm recording; this uses more power and keeps the microphone indicator active.',
+        'Keep a microphone stream ready and retain up to 500\u00a0ms in memory so speech immediately after the hotkey is less likely to be missed. Audio is not saved or uploaded until you confirm recording; this uses more power and keeps the microphone indicator active.',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',
@@ -1499,7 +1519,7 @@ export const en: typeof zhCN = {
         spectrum: 'Input / processed spectrum',
         spectrumHint:
           'Compare the recording spectrum before and after processing.',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumLegend: 'Gray: input · Color: processed · 20\u00a0Hz–24\u00a0kHz',
         spectrumWaiting: 'Waiting for recording',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1708,7 +1728,7 @@ export const en: typeof zhCN = {
       failureKeepsEnabled:
         'A failed check does not turn this service off. Requests still use the first enabled service and do not switch to the next one.',
       reverify: 'Check again',
-      elapsed: 'Took {{ms}} ms',
+      elapsed: 'Took {{ms}}\u00a0ms',
       staleResult: 'Result is over 24 hours old',
       connectionTitle: 'Service connection',
       modelTitle: 'Model settings',
@@ -1741,7 +1761,7 @@ export const en: typeof zhCN = {
       editTitle: 'Edit channel',
       providerLabel: 'Provider',
       nameLabel: 'Channel name (optional)',
-      namePlaceholder: 'e.g. SiliconFlow — main key',
+      namePlaceholder: 'e.g. SiliconFlow —\u00a0main key',
       create: 'Create',
       delete: 'Delete channel',
       deleteConfirm: 'Deleting also clears the keys stored for this channel.',

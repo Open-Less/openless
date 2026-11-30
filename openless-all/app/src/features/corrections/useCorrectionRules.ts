@@ -26,6 +26,7 @@ export function useCorrectionRules() {
   const { t } = useTranslation();
   const { confirm, notify } = useInteraction('corrections');
   const [rules, setRules] = useState<CorrectionRule[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [onlyLearnedRules, setOnlyLearnedRules] = useState(false);
@@ -44,8 +45,8 @@ export function useCorrectionRules() {
         const snapshot = await listCorrectionRules();
         if (id !== request.current) return;
         setRules(snapshot);
+        setError(null);
         if (withNotice) {
-          setError(null);
           notify({ message: t('common.refreshed'), state: 'saved' });
         }
       } catch (error) {
@@ -53,6 +54,8 @@ export function useCorrectionRules() {
         setError(errorMessage(error));
         if (withNotice)
           notify({ message: t('common.operationFailed'), state: 'failed', durationMs: 3500 });
+      } finally {
+        if (id === request.current) setLoading(false);
       }
     },
     [notify, t],
@@ -161,6 +164,7 @@ export function useCorrectionRules() {
   const learned = rules.filter((rule) => rule.source === 'learned');
   const onRemoveAllLearnedRules = () => removeRules(learned, true);
   return {
+    loading,
     busy,
     error,
     refresh,

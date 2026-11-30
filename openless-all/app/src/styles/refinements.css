@@ -17,7 +17,6 @@ time,
 [data-numeric],
 .ol-shortcuts-count {
   font-family: var(--ol-font-numeric);
-  font-variant-numeric: tabular-nums;
 }
 .ol-chat-markdown,
 .ol-reading-text {
@@ -54,11 +53,6 @@ button:disabled {
   color: var(--ol-ink-3);
   font-size: 12.5px;
   line-height: 1.65;
-}
-.ol-text-action {
-  color: var(--ol-blue);
-  font-size: 13px;
-  padding: 8px 0;
 }
 
 .ol-scroll-fade {
@@ -119,7 +113,30 @@ button:disabled {
   margin-inline: auto;
   padding-top: 12px;
 }
+.ol-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding-bottom: 10px;
+  border-bottom: 0.5px solid var(--ol-line);
+  font-size: 13px;
+  font-weight: var(--ol-font-weight-semibold);
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--ol-ink-2);
+}
+.ol-section-title + .ol-setting-row {
+  border-top: 0;
+}
+.ol-advanced-settings-detail .ol-card {
+  padding: 18px 20px !important;
+}
+.ol-advanced-settings-detail .ol-card + .ol-card {
+  margin-top: 16px;
+}
 .ol-settings-sections > .ol-card {
+  --ol-inset-control-radius: var(--ol-control-radius);
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none !important;
@@ -146,9 +163,6 @@ button:disabled {
   padding: 60px 32px 32px 254px;
 }
 
-.ol-expression-clear {
-  --ol-corner-radius: var(--ol-button-radius);
-}
 .ol-shortcuts-toolbar {
   display: flex;
   gap: 12px;
@@ -205,7 +219,6 @@ button:disabled {
   width: 100%;
   padding: 8px 10px;
   margin: 2px 0;
-  border-radius: var(--ol-control-radius);
   font-size: 13px;
   font-weight: var(--ol-font-weight-medium);
   text-align: left;
@@ -271,16 +284,8 @@ button:disabled {
   max-width: 100%;
 }
 .ol-shortcut-binding {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
   flex: 0 0 auto;
   width: fit-content;
-  max-width: 100%;
-  min-height: 32px;
-  padding: 4px 8px;
-  border-radius: var(--ol-control-radius);
-  text-align: center;
 }
 .ol-shortcut-binding > span {
   flex-wrap: wrap;
@@ -316,12 +321,6 @@ button:disabled {
   padding: 24px 0;
   color: var(--ol-ink-3);
 }
-.ol-shortcut-remove {
-  display: inline-grid;
-  place-items: center;
-  padding: 0;
-  color: var(--ol-ink-3);
-}
 .ol-shortcut-pack-add {
   margin-top: 12px;
 }
@@ -331,8 +330,8 @@ button:disabled {
   opacity: 1;
   overflow: clip;
   transition:
-    height 200ms var(--ol-motion-spring),
-    opacity 160ms var(--ol-motion-quick);
+    height var(--duration-sm) var(--ease-in-out),
+    opacity var(--duration-exit-sm) var(--ease-out);
 }
 .ol-collapse[data-starting-style],
 .ol-collapse[data-ending-style],
@@ -379,21 +378,71 @@ button:disabled {
   min-height: 32px;
   color: var(--ol-ink-3);
   font-size: 21px;
-  cursor: grab;
+  cursor: pointer;
   touch-action: none;
   user-select: none;
 }
-.ol-drag-handle:active {
+.ol-drag-handle:not(:disabled):active,
+[data-reordering='active'] .ol-drag-handle,
+[data-reordering='still'] .ol-drag-handle:active {
   cursor: grabbing;
+}
+.ol-drag-handle:disabled {
+  cursor: default;
+}
+.ol-drag-handle:focus-visible {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 2px;
 }
 .ol-reorder-list {
   position: relative;
 }
 [data-reordering='active'] {
+  position: relative;
   outline: 1px solid var(--ol-line-strong);
   z-index: 3;
   background: var(--ol-surface) !important;
   box-shadow: var(--ol-shadow-md) !important;
+  transform-origin: top left;
+}
+:is([data-reordering='active'], [data-reordering='sibling']) {
+  pointer-events: none;
+}
+.ol-reorder-line {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  inset-inline: 12px;
+  height: 1px;
+  color: var(--ol-ink);
+  pointer-events: none;
+}
+.ol-reorder-line[data-glide] {
+  transition: transform var(--duration-sm) var(--ease-in-out);
+}
+.ol-reorder-line::before {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  border-radius: 1px;
+  content: '';
+  opacity: 0;
+  transform: scaleX(0);
+  transition: transform var(--duration-sm) var(--ease-out), opacity var(--duration-exit-sm) var(--ease-out);
+}
+.ol-reorder-line[data-visible]::before {
+  opacity: 0.15;
+  transform: scaleX(1);
+}
+.ol-reorder-line:not([data-visible])::before {
+  transition-duration: var(--duration-exit-sm);
+  transition-timing-function: var(--ease-in);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-reorder-line[data-glide],
+  .ol-reorder-line::before {
+    transition: none;
+  }
 }
 /* One switch for every on/off control: the track colour fades and the knob slides on
    transform with a single timing. The Base UI Toggle and custom role="switch" buttons
@@ -440,7 +489,7 @@ button:disabled {
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.25),
     0 0 0 0.5px rgba(0, 0, 0, 0.04);
-  transition: transform 180ms var(--ol-motion-spring);
+  transition: transform var(--duration-sm) var(--ease-out-strong);
 }
 .ol-switch[data-variant='flat'],
 .ol-switch[data-variant='flat'] .ol-switch-thumb {
@@ -464,8 +513,7 @@ button:disabled {
   z-index: auto;
   padding: 7px 12px;
   font-size: 12.5px;
-  white-space: nowrap;
-  border-radius: var(--ol-control-radius);
+  white-space: normal;
   border: 1px solid var(--ol-line);
   background: transparent;
   color: var(--ol-ink-2);
@@ -548,14 +596,6 @@ button:disabled {
   width: 28px;
   flex-shrink: 0;
 }
-.ol-model-channel-link {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--ol-r-sm);
-  color: var(--ol-blue);
-}
 .ol-experimental-model-status {
   display: block;
   line-height: 18px;
@@ -625,10 +665,6 @@ button:disabled {
   color: var(--ol-err);
 }
 .ol-startup-retry {
-  padding: 8px 14px;
-  background: var(--ol-primary-solid-bg);
-  color: var(--ol-primary-solid-ink);
-  border-radius: var(--ol-control-radius);
   margin: 10px;
 }
 .ol-startup details {
@@ -716,10 +752,6 @@ button:disabled {
   .ol-shortcuts-filters button:not([aria-pressed='true']):hover {
     color: var(--ol-choice-hover-ink);
     background: var(--ol-choice-hover-bg);
-  }
-  .ol-shortcut-binding:hover {
-    background: var(--ol-surface-2);
-    border-radius: var(--ol-r-sm);
   }
 }
 @media (max-width: 840px) {
@@ -839,7 +871,7 @@ html[data-ol-input='keyboard'] .ol-switch-thumb {
 .ol-main-arrival {
   width: 100%;
   height: 100%;
-  animation: ol-main-arrive 160ms var(--ol-motion-soft);
+  animation: ol-main-arrive var(--duration-page-enter) var(--ease-out);
 }
 @keyframes ol-main-arrive {
   from {
@@ -850,14 +882,7 @@ html[data-ol-input='keyboard'] .ol-switch-thumb {
   }
 }
 .ol-shell-depth {
-  transition:
-    transform 280ms var(--ol-motion-soft),
-    opacity 280ms var(--ol-motion-soft);
   transform-origin: 50% 40%;
-}
-.ol-app-shell-bg[data-ol-settings-open='true'] {
-  transform: scale(0.985);
-  opacity: 0.72;
 }
 @media (prefers-reduced-motion: reduce) {
   .ol-main-arrival {

@@ -3838,6 +3838,24 @@ pub const CATALOG: &[Msg] = &[
         ),
     },
     Msg {
+        key: "capsule.materials",
+        text: row("素材", "素材", "Materials", "素材", "자료"),
+    },
+    Msg { key: "capsule.material_too_large", text: row("素材过大", "素材過大", "Material too large", "素材が大きすぎます", "자료가 너무 큽니다") },
+    Msg { key: "capsule.material_capture_failed", text: row("采集失败", "擷取失敗", "Capture failed", "取得に失敗", "수집 실패") },
+    Msg {
+        key: "settings.recording.references_label",
+        text: row("听写素材", "聽寫素材", "Dictation materials", "音声入力の素材", "받아쓰기 자료"),
+    },
+    Msg {
+        key: "settings.recording.references_desc",
+        text: row("录音时读取剪贴板，在复制时的流式位置插入；文字素材会提供给润色模型。", "錄音時讀取剪貼簿，在複製時的串流位置插入；文字素材會提供給潤色模型。", "Read the clipboard while recording and insert copies at the current text position. Text materials are shared with the polishing model.", "録音中にクリップボードを読み取り、コピー時点のテキスト位置に挿入します。文字素材は推敲モデルに送信されます。", "녹음 중 클립보드를 읽어 복사한 시점의 텍스트 위치에 삽입합니다. 텍스트 자료는 다듬기 모델에 전달됩니다."),
+    },
+    Msg {
+        key: "settings.recording.references_unsupported",
+        text: row("当前剪贴板服务不支持素材采集。", "目前剪貼簿服務不支援素材擷取。", "The current clipboard service does not support material capture.", "現在のクリップボードサービスは素材の取得に対応していません。", "현재 클립보드 서비스는 자료 수집을 지원하지 않습니다."),
+    },
+    Msg {
         key: "settings.recording.restore_clipboard_label",
         text: row(
             "插入后恢复剪贴板",

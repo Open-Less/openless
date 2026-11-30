@@ -228,6 +228,7 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
     }
     if (id === 'microphone' || id === 'accessibility') return t('desktopGuide.allowed');
     if (id === 'shortcut') return t('desktopGuide.shortcutReply');
+    if (id === 'features') return t('desktopGuide.featuresReply');
     return t('desktopGuide.configured');
   };
   const permission = step === 'microphone' ? microphone : accessibility;

@@ -1,3 +1,5 @@
+import { motionDuration, motionEasing } from './motionTiming';
+
 const animations = new WeakMap<Element, Animation>();
 /** Visual-only propagation; never calls another switch's handler or changes checked state. */
 export function toggleGroupFeedback(source: HTMLElement) {
@@ -18,7 +20,7 @@ export function toggleGroupFeedback(source: HTMLElement) {
         { transform: `translateY(${direction * 1.5}px)`, offset: 0.3 },
         { transform: 'none' },
       ],
-      { duration: 240, delay: distance * 25, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+      { duration: motionDuration.sm, delay: distance * 25, easing: motionEasing('strong') },
     );
     animations.set(element, animation);
     void animation.finished

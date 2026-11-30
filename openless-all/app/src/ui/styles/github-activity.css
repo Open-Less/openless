@@ -90,6 +90,10 @@
   overflow: hidden;
   background: color-mix(in srgb, var(--ol-ink) 8%, transparent);
 }
+.ol-gha-cell:focus-visible {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 1px;
+}
 .ol-gha-cell-fill {
   width: 100%;
   height: 100%;
@@ -168,8 +172,8 @@
   opacity: 1;
   transform: translateY(0);
   transition:
-    opacity 360ms var(--ol-motion-soft),
-    transform 360ms var(--ol-motion-soft);
+    opacity var(--duration-exit-md) var(--ease-out),
+    transform var(--duration-md) var(--ease-out);
 }
 .ol-gha-app-preview[data-hidden='true'] {
   opacity: 0;
@@ -227,8 +231,10 @@
   color: var(--ol-ink-3);
   cursor: pointer;
 }
-.ol-gha-toggle:hover {
-  color: var(--ol-ink);
+@media (hover: hover) {
+  .ol-gha-toggle:hover {
+    color: var(--ol-ink);
+  }
 }
 .ol-gha-chevron {
   width: 28px;
@@ -255,8 +261,8 @@
   opacity: 1;
   transform: translateY(0);
   transition:
-    opacity 360ms var(--ol-motion-soft),
-    transform 360ms var(--ol-motion-soft);
+    opacity var(--duration-exit-md) var(--ease-out),
+    transform var(--duration-md) var(--ease-out);
 }
 .ol-gha-panel[data-state='closed'] .ol-gha-app-list {
   opacity: 0;
@@ -275,10 +281,12 @@
   margin: 0 8px;
   padding: 8px;
   border-radius: 12px;
-  transition: background 0.14s var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
-.ol-gha-app-row:hover {
-  background: color-mix(in srgb, var(--ol-ink) 5%, transparent);
+@media (hover: hover) {
+  .ol-gha-app-row:hover {
+    background: color-mix(in srgb, var(--ol-ink) 5%, transparent);
+  }
 }
 .ol-gha-app-name {
   flex: 1;
@@ -311,7 +319,7 @@
   flex: none;
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows 360ms var(--ol-motion-soft);
+  transition: grid-template-rows var(--duration-lg) var(--ease-in-out);
 }
 .ol-gha[data-in-flow] .ol-gha-panel[data-state='closed'] .ol-gha-app-list-wrap {
   grid-template-rows: 0fr;

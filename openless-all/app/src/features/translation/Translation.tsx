@@ -5,6 +5,8 @@ import { nativeLanguageName } from '../../lib/languageCatalog';
 import { isTranslationEnabled, isTranslationTargetRedundant } from '../../lib/translationTarget';
 import { Card } from '../../ui/layout/Card';
 import { PageHeader } from '../../ui/layout/PageHeader';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { SelectLite } from '../../ui/controls/SelectLite';
 import './Translation.css';
 import { useTranslationSettings } from './useTranslationSettings';
@@ -31,34 +33,36 @@ export function Translation() {
         <PageHeader title={t('translation.title')} desc={t('translation.desc')} />
         <Card>
           {error ? (
-            <div role="alert" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ fontSize: 12, color: 'var(--ol-red, #ef4444)', lineHeight: 1.5 }}>
-                {t('common.settingsLoadFailed')}：{error}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  void refresh();
-                }}
-                disabled={loading}
-                style={{
-                  alignSelf: 'flex-start',
-                  padding: '6px 12px',
-                  borderRadius: 'var(--ol-radius)',
-                  border: 0,
-                  background: 'var(--ol-blue)',
-                  color: '#fff',
-                  fontSize: 12,
-                  fontWeight: 'var(--ol-font-weight-semibold)',
-                  cursor: loading ? 'not-allowed' : 'default',
-                  opacity: loading ? 0.64 : 1,
-                }}
-              >
-                {loading ? t('common.loading') : t('common.retry')}
-              </button>
-            </div>
+            (() => {
+              const friendly = toUserFacingError(error, 'translation');
+              return (
+                <EmptyState
+                  size="card"
+                  kind="failed"
+                  icon="circle-alert"
+                  title={friendly.title}
+                  details={friendly.details}
+                  primaryAction={{
+                    label: t('emptyStates.tryAgain'),
+                    onClick: () => void refresh(),
+                    retry: true,
+                    loading,
+                  }}
+                  style={{ border: 'none', background: 'transparent', padding: 0 }}
+                />
+              );
+            })()
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <div className="ol-skeleton" aria-hidden="true" style={{ width: '40%', height: 18 }} />
+              <div className="ol-skeleton" aria-hidden="true" style={{ height: 48 }} />
+              <div className="ol-skeleton" aria-hidden="true" style={{ height: 48 }} />
+            </div>
           )}
         </Card>
       </>
@@ -100,49 +104,23 @@ export function Translation() {
       <PageHeader title={t('translation.title')} desc={t('translation.desc')} />
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {error && (
-          <div
-            role="alert"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              padding: '8px 12px',
-              borderRadius: 'var(--ol-r-md)',
-              border: '0.5px solid rgba(239,68,68,0.22)',
-              background: 'rgba(239,68,68,0.07)',
-              color: 'var(--ol-red, #ef4444)',
-              fontSize: 11.5,
-              lineHeight: 1.5,
-            }}
-          >
-            <span>
-              {t('common.settingsLoadFailed')}：{error}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                void refresh();
+        {error && (() => {
+          const friendly = toUserFacingError(error, 'translation');
+          return (
+            <EmptyState
+              size="row"
+              kind="failed"
+              title={friendly.title}
+              details={friendly.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading,
               }}
-              disabled={loading}
-              style={{
-                flex: '0 0 auto',
-                border: 0,
-                borderRadius: 'var(--ol-radius)',
-                background: 'rgba(239,68,68,0.12)',
-                color: 'inherit',
-                padding: '4px 10px',
-                fontSize: 11,
-                fontWeight: 'var(--ol-font-weight-semibold)',
-                cursor: loading ? 'not-allowed' : 'default',
-                opacity: loading ? 0.64 : 1,
-              }}
-            >
-              {loading ? t('common.loading') : t('common.retry')}
-            </button>
-          </div>
-        )}
+            />
+          );
+        })()}
 
         <div className="ol-translation-toolbar">
           <TextField
@@ -209,9 +187,19 @@ export function Translation() {
                 );
               })}
               {filteredLanguages.length === 0 && (
-                <p className="ol-language-empty" role="status">
-                  {t('translation.noMatchingLanguages')}
-                </p>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <EmptyState
+                    size="row"
+                    kind="no-results"
+                    title={t('emptyStates.noResults.languagesTitle', {
+                      query: languageQuery.trim(),
+                    })}
+                    primaryAction={{
+                      label: t('emptyStates.clearSearch'),
+                      onClick: () => setLanguageQuery(''),
+                    }}
+                  />
+                </div>
               )}
             </div>
             <p className="ol-translation-language-hint">{t('translation.languageSupportHint')}</p>

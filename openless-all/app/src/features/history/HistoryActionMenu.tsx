@@ -4,6 +4,7 @@ import { usePopupViewport } from '../../ui/layout/AppViewport';
 import './history.css';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { Button } from '../../ui/controls/Button';
 
 interface HistoryActionMenuProps {
   hasAudioRecording: boolean;
@@ -20,6 +21,7 @@ interface HistoryActionMenuProps {
   onRetranscribe: () => void;
   onDelete: () => void | Promise<void>;
   onRepolish: () => void;
+  onLearn?: () => void;
   onChooseSaveDirectory: () => void;
   onResetSaveDirectory: () => void;
 }
@@ -39,6 +41,7 @@ export function HistoryActionMenu({
   onRetranscribe,
   onDelete,
   onRepolish,
+  onLearn,
   onChooseSaveDirectory,
   onResetSaveDirectory,
 }: HistoryActionMenuProps) {
@@ -64,7 +67,8 @@ export function HistoryActionMenu({
     >
       <Menu.Trigger
         ref={trigger}
-        className="ol-pressable ol-action-button ol-history-menu-trigger"
+        className="ol-history-menu-trigger"
+        render={<Button variant="tertiary" size="sm" iconOnly />}
         aria-label={t('history.actionMenu', 'Recording actions')}
         title={t('history.actionMenu', 'Recording actions')}
       >
@@ -119,6 +123,13 @@ export function HistoryActionMenu({
               disabled={!canRepolish}
               onClick={() => run(onRepolish)}
             />
+            {onLearn && (
+              <HistoryActionMenuItem
+                icon="pencil"
+                label={t('historyLearning.title')}
+                onClick={() => run(onLearn)}
+              />
+            )}
             <HistoryActionMenuItem
               icon="trash"
               label={t('common.delete')}
@@ -171,24 +182,18 @@ function HistoryActionMenuItem({
 }) {
   return (
     <Menu.Item
+      nativeButton
+      render={<Button variant="ghost" size="sm" tone={danger ? 'danger' : undefined} />}
       className="ol-history-menu-item"
       label={label}
       disabled={disabled}
       onClick={onClick}
       style={{
         width: '100%',
-        display: 'flex',
-        alignItems: 'center',
+        justifyContent: 'flex-start',
         gap: 9,
         padding: '8px 9px',
-        border: 0,
-        borderRadius: 'var(--ol-control-radius)',
-        color: danger ? 'var(--ol-red, #ef4444)' : 'var(--ol-ink-2)',
-        fontFamily: 'inherit',
-        fontSize: 12.5,
         textAlign: 'left',
-        cursor: disabled ? 'not-allowed' : 'pointer',
-        opacity: disabled ? 0.5 : 1,
       }}
     >
       <Icon name={icon} size={14} />

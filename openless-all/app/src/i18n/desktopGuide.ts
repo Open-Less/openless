@@ -1,7 +1,11 @@
 export const desktopGuideEn = {
+  autoStyleTitle: 'Automatic styles',
+  autoStyleBody: 'Assign styles to apps or categories in Styles. Dictation uses the app’s style first, then its category’s style, then your selected style.',
+  materialsTitle: 'Automatically insert materials',
+  materialsBody: 'Enabled by default. Copy text or a screenshot to the clipboard while dictating. Text materials are sent to your writing model, which chooses where materials belong from your meaning and capture time. Turn this off in Settings → Dictation materials.',
   title: 'Hi, this is OpenLess',
   intro: 'Say what you are thinking. OpenLess turns your voice into text, right where you work.',
-  welcomeBody: 'Let’s get a few things ready, one at a time. You can leave any step for later.',
+  welcomeBody: 'Let’s get a few things ready. You can finish setup later.',
   name: 'What should we call you? (optional)',
   start: 'Let’s begin',
   startReply: 'Let’s get started',
@@ -61,6 +65,9 @@ export const desktopGuideEn = {
     'On Windows, left and right Ctrl, Alt and Shift can be distinguished. You can also use mouse side buttons (Mouse4 / Mouse5). Escape cancels recording.',
   keepShortcut: 'Keep this shortcut',
   shortcutReply: 'Shortcut confirmed',
+  featuresTitle: 'Make dictation work for you',
+  featuresBody: 'Two features to try the next time you dictate.',
+  featuresReply: 'Ready to try them',
   finishTitle: 'Make yourself at home{{name}}',
   finishBody: 'Your choices are saved. Anything you left for later is still available in Settings.',
   finishPending:
@@ -74,9 +81,13 @@ export const desktopGuideEn = {
   reopenHint: 'Review permissions, services and your dictation shortcut at your own pace.',
 };
 export const desktopGuideZhCN: typeof desktopGuideEn = {
+  autoStyleTitle: '自动风格',
+  autoStyleBody: '在「风格」中为应用或分类指定风格。听写时优先使用应用风格，其次是分类风格，最后是你手选的风格。',
+  materialsTitle: '自动插入素材',
+  materialsBody: '默认开启。听写时复制文字或将截图复制到剪贴板，文字素材会发给润色模型，模型结合语义和采集时机判断素材放在哪里。可在「设置 → 听写素材」关闭。',
   title: 'Hi，这里是 OpenLess',
   intro: '把想法说出来，OpenLess 会把它变成文字，送到你正在使用的应用里。',
-  welcomeBody: '开始之前，我们一起做几个小设置。一步一步来，每一步都可以稍后再说。',
+  welcomeBody: '开始前有几项简单设置，也可以稍后完成。',
   name: '怎么称呼你？（选填）',
   start: '开始吧',
   startReply: '我们开始吧',
@@ -130,6 +141,9 @@ export const desktopGuideZhCN: typeof desktopGuideEn = {
     'Windows 支持区分左右 Ctrl、Alt 和 Shift，也可以使用鼠标侧键（Mouse4 / Mouse5）。按 Esc 取消录制。',
   keepShortcut: '就用这个快捷键',
   shortcutReply: '快捷键已确认',
+  featuresTitle: '让听写更顺手',
+  featuresBody: '下次听写时，可以试试这两项功能。',
+  featuresReply: '准备好了',
   finishTitle: '准备好慢慢探索了{{name}}',
   finishBody: '你的选择已经保存。刚才跳过的内容，都可以在设置里继续完成。',
   finishPending:
@@ -144,9 +158,13 @@ export const desktopGuideZhCN: typeof desktopGuideEn = {
 };
 export const desktopGuideZhTW: typeof desktopGuideEn = {
   ...desktopGuideZhCN,
+  autoStyleTitle: '自動風格',
+  autoStyleBody: '在「風格」中為應用程式或分類指定風格。聽寫時依序使用應用程式風格、分類風格、手動選擇的風格。',
+  materialsTitle: '自動插入素材',
+  materialsBody: '預設開啟。聽寫時複製文字或將截圖複製到剪貼簿，文字素材會傳給潤色模型，依語意和擷取時機判斷素材位置。可在「設定 → 聽寫素材」關閉。',
   title: 'Hi，這裡是 OpenLess',
   intro: '把想法說出來，OpenLess 會把它變成文字，送到你正在使用的應用程式裡。',
-  welcomeBody: '開始之前，我們一起做幾個小設定。一步一步來，每一步都可以稍後再說。',
+  welcomeBody: '開始前有幾項簡單設定，也可以稍後完成。',
   name: '怎麼稱呼你？（選填）',
   start: '開始吧',
   startReply: '我們開始吧',
@@ -200,6 +218,9 @@ export const desktopGuideZhTW: typeof desktopGuideEn = {
     'Windows 支援區分左右 Ctrl、Alt 和 Shift，也可以使用滑鼠側鍵（Mouse4 / Mouse5）。按 Esc 取消錄製。',
   keepShortcut: '就用這個快捷鍵',
   shortcutReply: '快捷鍵已確認',
+  featuresTitle: '讓聽寫更順手',
+  featuresBody: '下次聽寫時，可以試試這兩項功能。',
+  featuresReply: '準備好了',
   finishTitle: '準備好慢慢探索了{{name}}',
   finishBody: '你的選擇已經儲存。剛才略過的內容，都可以在設定裡繼續完成。',
   finishPending:
@@ -214,9 +235,13 @@ export const desktopGuideZhTW: typeof desktopGuideEn = {
 };
 export const desktopGuideJa: typeof desktopGuideEn = {
   ...desktopGuideEn,
+  autoStyleTitle: '自動スタイル',
+  autoStyleBody: '「スタイル」でアプリやカテゴリに割り当てます。アプリ、カテゴリ、手動選択の順にスタイルを使います。',
+  materialsTitle: '素材の自動挿入',
+  materialsBody: '初期設定はオンです。音声入力中に文字やスクリーンショットをコピーすると、文字素材を推敲モデルに送り、意味と取得時点から挿入位置を判断します。「設定 → 音声入力の素材」でオフにできます。',
   title: 'こんにちは、OpenLess です',
   intro: '思いついたことを話してください。OpenLess が声を文字に変え、使用中のアプリに入力します。',
-  welcomeBody: 'いくつかの設定を一つずつ進めましょう。どの手順も後回しにできます。',
+  welcomeBody: '使い始める前に、いくつか設定しましょう。設定は後からでも行えます。',
   name: 'お名前は？（任意）',
   start: '始める',
   startReply: '始めましょう',
@@ -274,6 +299,9 @@ export const desktopGuideJa: typeof desktopGuideEn = {
     'Windows では左右の Ctrl、Alt、Shift を区別できます。マウスのサイドボタン（Mouse4 / Mouse5）も使えます。Esc で記録をキャンセルします。',
   keepShortcut: 'このショートカットを使う',
   shortcutReply: 'ショートカットを確認しました',
+  featuresTitle: '音声入力をもっと便利に',
+  featuresBody: '次に音声入力するときは、この2つの機能を試してみましょう。',
+  featuresReply: '試してみる',
   finishTitle: 'さあ、使ってみましょう{{name}}',
   finishBody: '選択を保存しました。後回しにした項目は設定から続けられます。',
   finishPending:
@@ -288,9 +316,13 @@ export const desktopGuideJa: typeof desktopGuideEn = {
 };
 export const desktopGuideKo: typeof desktopGuideEn = {
   ...desktopGuideEn,
+  autoStyleTitle: '자동 스타일',
+  autoStyleBody: '스타일에서 앱이나 카테고리에 스타일을 지정하세요. 앱 스타일, 카테고리 스타일, 수동 선택 순으로 적용됩니다.',
+  materialsTitle: '자료 자동 삽입',
+  materialsBody: '기본으로 켜져 있습니다. 받아쓰기 중 텍스트나 스크린샷을 복사하면 텍스트 자료가 다듬기 모델로 전달되며, 의미와 수집 시점을 바탕으로 위치를 정합니다. 설정 → 받아쓰기 자료에서 끌 수 있습니다.',
   title: '안녕하세요, OpenLess입니다',
   intro: '생각을 말해 보세요. OpenLess가 음성을 글로 바꾸어 사용 중인 앱에 입력합니다.',
-  welcomeBody: '몇 가지 설정을 하나씩 준비해 볼까요? 모든 단계는 나중에 해도 됩니다.',
+  welcomeBody: '몇 가지 설정을 준비해 볼까요? 설정은 나중에 마쳐도 됩니다.',
   name: '어떻게 불러 드릴까요? (선택)',
   start: '시작하기',
   startReply: '시작해 볼게요',
@@ -347,6 +379,9 @@ export const desktopGuideKo: typeof desktopGuideEn = {
     'Windows에서는 왼쪽과 오른쪽 Ctrl, Alt, Shift를 구분할 수 있습니다. 마우스 측면 버튼(Mouse4 / Mouse5)도 사용할 수 있습니다. Esc로 기록을 취소합니다.',
   keepShortcut: '이 단축키 사용',
   shortcutReply: '단축키 확인됨',
+  featuresTitle: '받아쓰기를 더 편하게',
+  featuresBody: '다음에 받아쓰기할 때 이 두 기능을 써 보세요.',
+  featuresReply: '써 볼 준비가 됐어요',
   finishTitle: '이제 둘러보세요{{name}}',
   finishBody: '선택을 저장했습니다. 미룬 항목은 설정에서 계속할 수 있습니다.',
   finishPending:
@@ -361,11 +396,15 @@ export const desktopGuideKo: typeof desktopGuideEn = {
 };
 export const desktopGuideEs: typeof desktopGuideEn = {
   ...desktopGuideEn,
+  autoStyleTitle: 'Estilos automáticos',
+  autoStyleBody: 'Asigna estilos a aplicaciones o categorías en Estilos. Se usa primero el estilo de la aplicación, después el de su categoría y finalmente el seleccionado.',
+  materialsTitle: 'Insertar material automáticamente',
+  materialsBody: 'Activado por defecto. Copia texto o capturas al dictar. El texto se envía al modelo de redacción, que elige la posición según el significado y el momento de captura. Puedes desactivarlo en Ajustes → Material de dictado.',
   title: 'Hola, esto es OpenLess',
   intro:
     'Di lo que piensas. OpenLess convierte tu voz en texto, directamente en la aplicación que usas.',
   welcomeBody:
-    'Preparemos unas pocas cosas, paso a paso. Puedes dejar cualquier paso para después.',
+    'Preparemos algunos ajustes. Puedes terminar la configuración más tarde.',
   name: '¿Cómo te llamas? (opcional)',
   start: 'Empezar',
   startReply: 'Empecemos',
@@ -425,6 +464,9 @@ export const desktopGuideEs: typeof desktopGuideEn = {
     'En Windows se distinguen Ctrl, Alt y Mayús de ambos lados. También puedes usar los botones laterales del ratón (Mouse4 / Mouse5). Esc cancela la grabación.',
   keepShortcut: 'Usar este atajo',
   shortcutReply: 'Atajo confirmado',
+  featuresTitle: 'Sácale más partido al dictado',
+  featuresBody: 'Prueba estas dos funciones la próxima vez que dictes.',
+  featuresReply: 'Todo listo para probarlas',
   finishTitle: 'Empieza a explorar{{name}}',
   finishBody:
     'Tus elecciones están guardadas. Puedes completar los pasos pendientes en los ajustes.',
@@ -440,10 +482,14 @@ export const desktopGuideEs: typeof desktopGuideEn = {
 };
 export const desktopGuideFr: typeof desktopGuideEn = {
   ...desktopGuideEn,
+  autoStyleTitle: 'Styles automatiques',
+  autoStyleBody: 'Attribuez des styles aux applications ou catégories dans Styles. Le style de l’application prime sur sa catégorie, puis sur votre sélection.',
+  materialsTitle: 'Insérer les documents automatiquement',
+  materialsBody: 'Activé par défaut. Copiez du texte ou des captures pendant la dictée. Le texte est envoyé au modèle de reformulation, qui choisit la position selon le sens et le moment de capture. Désactivez cette option dans Réglages → Documents de dictée.',
   title: 'Bonjour, voici OpenLess',
   intro:
     'Exprimez vos idées. OpenLess transforme votre voix en texte, dans l’application que vous utilisez.',
-  welcomeBody: 'Préparons quelques réglages, un à un. Chaque étape peut attendre.',
+  welcomeBody: 'Préparons quelques réglages. Vous pourrez terminer la configuration plus tard.',
   name: 'Comment vous appeler ? (facultatif)',
   start: 'Commencer',
   startReply: 'Commençons',
@@ -505,6 +551,9 @@ export const desktopGuideFr: typeof desktopGuideEn = {
     'Sous Windows, les touches Ctrl, Alt et Maj gauche et droite sont distinctes. Vous pouvez aussi utiliser les boutons latéraux de la souris (Mouse4 / Mouse5). Échap annule l’enregistrement.',
   keepShortcut: 'Garder ce raccourci',
   shortcutReply: 'Raccourci confirmé',
+  featuresTitle: 'Tirez le meilleur parti de la dictée',
+  featuresBody: 'Essayez ces deux fonctions lors de votre prochaine dictée.',
+  featuresReply: 'Prêt à les essayer',
   finishTitle: 'Prenez vos marques{{name}}',
   finishBody:
     'Vos choix sont enregistrés. Les étapes restantes sont disponibles dans les réglages.',
@@ -520,11 +569,15 @@ export const desktopGuideFr: typeof desktopGuideEn = {
 };
 export const desktopGuideDe: typeof desktopGuideEn = {
   ...desktopGuideEn,
+  autoStyleTitle: 'Automatische Stile',
+  autoStyleBody: 'Weise unter Stile Apps oder Kategorien einen Stil zu. Der App-Stil hat Vorrang vor dem Kategoriestil und der manuellen Auswahl.',
+  materialsTitle: 'Material automatisch einfügen',
+  materialsBody: 'Standardmäßig aktiviert. Kopiere beim Diktieren Text oder Screenshots. Textmaterial wird an das Schreibmodell gesendet, das die Position anhand von Bedeutung und Aufnahmezeit wählt. Abschaltbar unter Einstellungen → Diktatmaterial.',
   title: 'Hallo, das ist OpenLess',
   intro:
     'Sprich deine Gedanken aus. OpenLess verwandelt deine Stimme in Text, direkt in der gerade verwendeten App.',
   welcomeBody:
-    'Wir richten ein paar Dinge Schritt für Schritt ein. Jeden Schritt kannst du auf später verschieben.',
+    'Wir richten ein paar Dinge ein. Du kannst die Einrichtung später abschließen.',
   name: 'Wie heißt du? (optional)',
   start: 'Los geht’s',
   startReply: 'Fangen wir an',
@@ -584,6 +637,9 @@ export const desktopGuideDe: typeof desktopGuideEn = {
     'Windows unterscheidet linke und rechte Strg-, Alt- und Umschalttasten. Du kannst auch die seitlichen Maustasten (Mouse4 / Mouse5) verwenden. Escape bricht die Aufnahme ab.',
   keepShortcut: 'Dieses Kürzel verwenden',
   shortcutReply: 'Tastenkürzel bestätigt',
+  featuresTitle: 'Mach mehr aus deinem Diktat',
+  featuresBody: 'Probiere diese beiden Funktionen beim nächsten Diktat aus.',
+  featuresReply: 'Bereit zum Ausprobieren',
   finishTitle: 'Sieh dich in Ruhe um{{name}}',
   finishBody:
     'Deine Auswahl ist gespeichert. Zurückgestellte Schritte findest du in den Einstellungen.',

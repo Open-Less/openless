@@ -130,7 +130,7 @@ pub(crate) fn backend_dependencies(
     #[cfg(target_os = "macos")]
     {
         // File-only, idempotent retirement. Do this before Core migrates old roots.
-        if let Some(store) = &model_store {
+        if let Some(store) = model_store.as_ref() {
             let mut roots = vec![store.models_root_dir()];
             if let Ok(root) = crate::persistence::default_models_root() {
                 roots.push(root);
@@ -1748,7 +1748,7 @@ impl openless_core::PlatformApi for TauriPlatformApi {
     fn capabilities(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::PlatformCapabilities, BackendError>> {
-        Box::pin(async { Ok(openless_core::PlatformCapabilities::current()) })
+        Box::pin(async { Ok(crate::build_identity::platform_capabilities()) })
     }
 
     fn microphone_devices(
@@ -3243,6 +3243,7 @@ struct TauriPendingAudioCapture {
 }
 
 struct TauriActiveRecording {
+    reference_lease: Option<crate::dictation_references::RecordingLease>,
     recorder: Option<Recorder>,
     warm_capture: Option<WarmActiveCapture>,
     cold_capture_hub: Option<Arc<WarmCaptureHub>>,
@@ -3304,6 +3305,9 @@ impl PendingAudioCapture for TauriPendingAudioCapture {
             let warm_hub_for_join = Arc::clone(&warm_hub);
             let backend_for_recording = Arc::clone(&backend);
             let joined = tauri::async_runtime::spawn_blocking(move || {
+                let reference_lease = backend_for_recording.lock().as_ref().and_then(std::sync::Weak::upgrade)
+                    .filter(|_| matches!(context.output_target, openless_core::DictationOutputTarget::ForegroundApp | openless_core::DictationOutputTarget::Undecided))
+                    .and_then(|backend| crate::dictation_references::start(session_id, &backend));
                 let mut cold_capture_reservation = cold_capture_reservation;
                 let archive_path = archive_path
                     .map_err(|error| {
@@ -3487,6 +3491,7 @@ impl PendingAudioCapture for TauriPendingAudioCapture {
                     }
                 }
                 let recording = Box::new(TauriActiveRecording {
+                    reference_lease,
                     recorder,
                     warm_capture,
                     cold_capture_hub,
@@ -3810,6 +3815,7 @@ impl ActiveRecording for TauriActiveRecording {
 
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
+            let references = self.reference_lease.take().and_then(|lease| lease.stop());
             use crate::issue1266_debug::{Event, Facts, Kind, Operation, Outcome, Probe};
             let operation = Operation::new(Probe::P5);
             let _scope = operation.scope();
@@ -3850,6 +3856,7 @@ impl ActiveRecording for TauriActiveRecording {
                         warm_hub.resume_after_cold_capture();
                     }
                 }
+                if let Some(references) = references { references.finish(); }
                 operation.record(Event::Returned, Outcome::Returned, Facts::default());
                 Ok(())
             })
@@ -4100,6 +4107,9 @@ impl AudioRecorder for TauriAudioRecorder {
                 let consumer: Arc<dyn LegacyAudioConsumer> =
                     Arc::new(AudioConsumerBridge { inner: consumer });
                 let recorder_archive_path = archive_path.clone();
+                let reference_lease = backend_for_recording.lock().as_ref().and_then(std::sync::Weak::upgrade)
+                    .filter(|_| context.output_target == openless_core::DictationOutputTarget::ForegroundApp)
+                    .and_then(|backend| crate::dictation_references::start(session_id, &backend));
                 let start_result = Recorder::start_with_processing(
                     microphone,
                     consumer,
@@ -4136,6 +4146,7 @@ impl AudioRecorder for TauriAudioRecorder {
                 let archive_status = recorder.archive_status();
                 *archive_status_slot.lock() = archive_status.clone();
                 let recording = Box::new(TauriActiveRecording {
+                    reference_lease,
                     recorder: Some(recorder),
                     warm_capture: None,
                     cold_capture_hub: Some(Arc::clone(&warm_hub)),
@@ -4224,6 +4235,10 @@ pub(crate) struct TauriTextInserter {
 
 #[derive(Default)]
 pub(crate) struct VocabPlacementState {
+    #[cfg(target_os = "macos")]
+    deliveries: Mutex<crate::vocab_card_placement::TargetHandoff<
+        SessionId, crate::host_document::DeliveredInsertion,
+    >>,
     targets: Mutex<
         crate::vocab_card_placement::TargetHandoff<
             SessionId,
@@ -4232,6 +4247,15 @@ pub(crate) struct VocabPlacementState {
     >,
     anchors: Mutex<crate::vocab_card_placement::AnchorRegistry>,
     observed_targets: Mutex<Vec<(u64, crate::selection::SelectionInsertionTarget)>>,
+}
+
+#[cfg(target_os = "macos")]
+fn learning_is_enabled(backend: &BackendSlot) -> bool {
+    let backend = backend.lock().as_ref().and_then(std::sync::Weak::upgrade);
+    backend.is_some_and(|backend| {
+        let preferences = backend.get_preferences();
+        preferences.vocabulary_learning_enabled
+    })
 }
 
 impl VocabPlacementState {
@@ -4262,14 +4286,17 @@ impl VocabPlacementState {
         self.anchors.lock().begin(id);
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub(crate) fn source_is_current(&self, id: u64) -> bool {
         self.observed_targets
             .lock()
             .iter()
             .find(|(key, _)| *key == id)
             .is_some_and(|(_, target)| {
-                crate::selection::selection_insertion_target_is_current(target)
+                #[cfg(target_os = "macos")]
+                { crate::host_document::macos::with_frozen_target_read(target, |_| Ok(())).is_ok() }
+                #[cfg(target_os = "windows")]
+                { crate::selection::selection_insertion_target_is_current(target) }
             })
     }
 
@@ -4293,6 +4320,35 @@ impl EditObservationAdapter for TauriEditObservationAdapter {
         typed_text: String,
         sink: Arc<dyn EditObservationSink>,
     ) -> Result<(), BackendError> {
+        #[cfg(target_os = "macos")]
+        {
+            let app = self.app.lock().clone();
+            let state = app.as_ref().and_then(|app| app.try_state::<VocabPlacementState>());
+            let delivery = sink.session_id().and_then(|session| {
+                state.as_ref()?.deliveries.lock().take(session)
+            }).filter(|delivery| delivery.matches(&typed_text));
+            let id = sink.observation_id();
+            if let (Some(state), Some(id), Some(delivery)) = (state.as_ref(), id, delivery.as_ref()) {
+                state.begin(id, Some(&delivery.target));
+            }
+            drop(state);
+            *self.watcher.lock() = delivery.and_then(|delivery| {
+                crate::host_document::watch_delivered_edits(
+                    delivery, sink.observation_duration(), move |edit| sink.publish_vocabulary_only(edit),
+                    move || {
+                        if let (Some(app), Some(id)) = (app.as_ref(), id) {
+                            if let Some(state) = app.try_state::<VocabPlacementState>() {
+                                state.anchors.lock().invalidate(id);
+                                state.observed_targets.lock().retain(|(key, _)| *key != id);
+                            }
+                        }
+                    },
+                )
+            });
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
         let app = self.app.lock().clone();
         let state = app
             .as_ref()
@@ -4333,6 +4389,7 @@ impl EditObservationAdapter for TauriEditObservationAdapter {
             },
         );
         Ok(())
+        }
     }
 
     fn disarm(&self) {
@@ -4510,28 +4567,42 @@ where
     result
 }
 
-impl CoreTextInserter for TauriTextInserter {
-    fn defer_preparation_until_stop(&self) -> bool {
-        true
-    }
-    fn capture_target(&self) -> Option<CapturedTextTarget> {
+impl TauriTextInserter {
+    fn capture_bound_target(&self, session_id: Option<SessionId>) -> Option<CapturedTextTarget> {
         let insertion_target = crate::selection::capture_selection_insertion_target();
+        if crate::selection::selection_insertion_target_is_captured(&insertion_target) {
+            if let Some(id) = session_id { crate::dictation_references::bind_target(id); }
+        }
         #[cfg(target_os = "windows")]
         let ime_target = crate::windows_ime_target::capture_ime_submit_target();
-        #[cfg(target_os = "macos")]
-        // Retired AX composition does not capture or retain document text.
-        let live_capture = None;
         Some(CapturedTextTarget {
             inserter: Arc::new(Self {
                 insertion_target: Some(insertion_target.clone()),
                 #[cfg(target_os = "macos")]
-                live_capture,
+                live_capture: None,
                 #[cfg(target_os = "windows")]
                 ime_target,
                 ..self.clone()
             }),
-            host_context: Arc::new(TauriHostContextAdapter::for_target(insertion_target)),
+            host_context: Arc::new(TauriHostContextAdapter::for_target(insertion_target, self.backend.clone())),
         })
+    }
+}
+impl CoreTextInserter for TauriTextInserter {
+    fn dictation_references(&self, session_id: SessionId) -> Vec<openless_core::dictation_references::Reference> {
+        crate::dictation_references::references(session_id)
+    }
+    fn enrich_dictation_text(&self, session_id: SessionId, text: String, duration_ms: u64) -> String {
+        crate::dictation_references::enrich(session_id, text, duration_ms)
+    }
+    fn defer_preparation_until_stop(&self) -> bool {
+        true
+    }
+    fn capture_target(&self) -> Option<CapturedTextTarget> {
+        self.capture_bound_target(None)
+    }
+    fn capture_target_for_session(&self, session_id: SessionId) -> Option<CapturedTextTarget> {
+        self.capture_bound_target(Some(session_id))
     }
 
     fn begin(
@@ -4557,6 +4628,18 @@ impl CoreTextInserter for TauriTextInserter {
             // only when this session owns Core's ordered finalization.
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
+            #[cfg(target_os = "macos")]
+            let learning_start = if context.insertion.enabled && context.insertion.observe_edits {
+                let target = insertion_target.clone();
+                let backend = backend.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if !learning_is_enabled(&backend) { return None; }
+                    let start = crate::host_document::macos::prepare_edit_delivery(&target);
+                    if learning_is_enabled(&backend) { start } else { None }
+                }).await.ok().flatten()
+            } else { None };
+            #[cfg(target_os = "macos")]
+            let learning_posted = learning_start.as_ref().map(|_| String::new());
             #[cfg(target_os = "windows")]
             if let Some(handle) = app.lock().as_ref() {
                 if let Some(state) = handle.try_state::<VocabPlacementState>() {
@@ -4573,6 +4656,7 @@ impl CoreTextInserter for TauriTextInserter {
                 })?;
                 let (previous, streaming_ready) = prepare_streaming_input_source(
                     context.insertion.streaming
+                        && !crate::dictation_references::active(session_id)
                         && context.uses_llm_polisher()
                         && !context.insertion.composition_input
                         && openless_core::streaming_insert::streaming_insert_eligible(
@@ -4624,7 +4708,8 @@ impl CoreTextInserter for TauriTextInserter {
             let _ = app;
             #[cfg(target_os = "macos")]
             let live_composition =
-                if context.insertion.composition_input && context.insertion.enabled {
+                if context.insertion.composition_input && context.insertion.enabled
+                    && !crate::dictation_references::active(session_id) {
                     let capture = live_capture.and_then(|capture| capture.lock().take());
                     match capture {
                         Some(capture) => capture.await.ok().and_then(Result::ok),
@@ -4639,6 +4724,10 @@ impl CoreTextInserter for TauriTextInserter {
                 context,
                 insertion_target,
                 finished: Arc::new(AtomicBool::new(false)),
+                #[cfg(target_os = "macos")]
+                learning_start: Arc::new(Mutex::new(learning_start)),
+                #[cfg(target_os = "macos")]
+                learning_posted: Arc::new(Mutex::new(learning_posted)),
                 #[cfg(target_os = "windows")]
                 windows_ime,
                 #[cfg(target_os = "windows")]
@@ -4659,7 +4748,7 @@ impl CoreTextInserter for TauriTextInserter {
                 live_composition: Arc::new(Mutex::new(live_composition)),
             });
             #[cfg(target_os = "windows")]
-            if session.context.insertion.composition_input {
+            if session.context.insertion.composition_input && !crate::dictation_references::active(session_id) {
                 log::info!(
                     "[core-adapter] TSF composition enabled mode={:?} target={:?} stable_transcription={}",
                     session.context.insertion.windows_insertion_mode,
@@ -4697,6 +4786,10 @@ struct TauriTextInsertionSession {
     context: Arc<DictationContext>,
     insertion_target: crate::selection::SelectionInsertionTarget,
     finished: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    learning_start: Arc<Mutex<Option<crate::host_document::LearningStart>>>,
+    #[cfg(target_os = "macos")]
+    learning_posted: Arc<Mutex<Option<String>>>,
     #[cfg(target_os = "windows")]
     windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
     #[cfg(target_os = "windows")]
@@ -4950,6 +5043,9 @@ impl TauriTextInsertionSession {
     /// Shows `text` as the live composition, replacing the previous update.
     #[cfg(target_os = "windows")]
     async fn update_composition_text(&self, text: String) -> Result<(), BackendError> {
+        if crate::dictation_references::active(self.session_id) {
+            return Err(BackendError::new(BackendErrorCode::Unsupported, "materials require ordered final delivery"));
+        }
         if self.finished.load(Ordering::Acquire) {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
@@ -5075,6 +5171,9 @@ impl TauriTextInsertionSession {
     }
 
     async fn write_chunk(&self, text: String) -> Result<InsertWriteResult, BackendError> {
+        if crate::dictation_references::active(self.session_id) {
+            return Err(BackendError::new(BackendErrorCode::Unsupported, "materials require ordered final delivery"));
+        }
         #[cfg(target_os = "macos")]
         {
             // A write future may have been created before a terminal caller
@@ -5091,7 +5190,19 @@ impl TauriTextInsertionSession {
                     "macOS streaming insertion is unavailable",
                 )
             })?;
-            worker.write(text).await
+            let result = worker.write(text.clone()).await;
+            if let Ok(result) = &result {
+                let mut posted = self.learning_posted.lock();
+                if let Some(body) = posted.as_mut() {
+                    body.extend(text.chars().take(result.written_chars));
+                    if body.encode_utf16().count() > openless_core::host_document::RangeObservation::MAX_INSERTION_UTF16 {
+                        *posted = None;
+                    }
+                }
+            } else {
+                *self.learning_posted.lock() = None;
+            }
+            result
         }
         #[cfg(not(target_os = "macos"))]
         self.restore_insertion_target()?;
@@ -5146,6 +5257,32 @@ impl TauriTextInsertionSession {
     }
 
     async fn insert_final(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let parts = crate::dictation_references::delivery_plan(self.session_id, &text);
+            if let Some(parts) = crate::insertion::material_delivery::prepare(
+                parts, || self.restore_insertion_target(),
+            )? {
+                let target = self.insertion_target.clone();
+                let restore = self.context.insertion.restore_clipboard_after_paste;
+                let shortcut = self.context.insertion.paste_shortcut;
+                return tauri::async_runtime::spawn_blocking(move || {
+                    if crate::selection::selection_insertion_target_is_cancelled(&target) {
+                        return Err(BackendError::new(BackendErrorCode::Cancelled, "dictation was cancelled before material delivery"));
+                    }
+                    if !crate::selection::material_insertion_target_is_current(&target) {
+                        return Err(BackendError::new(BackendErrorCode::InvalidState, "original material target changed").target_unavailable());
+                    }
+                    let continuity = crate::insertion::material_delivery::TargetContinuity::new(
+                        crate::host_document::focused_input_position(),
+                        || crate::selection::material_insertion_target_is_current(&target),
+                        crate::host_document::focused_input_position,
+                        openless_core::dictation_references::observed_input_epoch,
+                    );
+                    map_insert_status(crate::insertion::TextInserter::new().insert_materials(&parts, restore, shortcut, continuity))
+                }).await.map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))?;
+            }
+        }
         #[cfg(target_os = "windows")]
         {
             if self.composition_conflicted() {
@@ -5390,6 +5527,30 @@ impl TauriTextInsertionSession {
     }
 
     #[cfg(target_os = "macos")]
+    async fn publish_learning_delivery(&self, suffix: &str) {
+        let start = self.learning_start.lock().take();
+        let posted = self.learning_posted.lock().take();
+        let (Some(start), Some(mut posted)) = (start, posted) else { return; };
+        if self.cancel_requested.load(Ordering::Acquire) || !learning_is_enabled(&self.backend) {
+            return;
+        }
+        posted.push_str(suffix);
+        let target = self.insertion_target.clone();
+        let backend = self.backend.clone();
+        let cancelled = self.cancel_requested.clone();
+        let delivered = tauri::async_runtime::spawn_blocking(move || {
+            if cancelled.load(Ordering::Acquire) || !learning_is_enabled(&backend) { return None; }
+            let delivery = crate::host_document::macos::complete_edit_delivery(target, start, posted);
+            if cancelled.load(Ordering::Acquire) || !learning_is_enabled(&backend) { None } else { delivery }
+        }).await.ok().flatten();
+        if let Some(delivery) = delivered {
+            if let Some(state) = self.app.try_state::<VocabPlacementState>() {
+                state.deliveries.lock().remember(self.session_id, delivery);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     async fn finalize_mac(
         self,
         final_text: Option<String>,
@@ -5406,7 +5567,8 @@ impl TauriTextInsertionSession {
                 move || async move {
                     let worker = self.streaming_worker.clone();
                     let session = &self;
-                    finish_mac_insertion_after_barrier(
+                    let learning_suffix = final_text.clone();
+                    let result = finish_mac_insertion_after_barrier(
                         async move {
                             match worker {
                                 Some(worker) => worker.finish().await,
@@ -5422,7 +5584,13 @@ impl TauriTextInsertionSession {
                         },
                         || session.restore_platform_state(),
                     )
-                    .await
+                    .await;
+                    if matches!(&result, Ok(MacInsertionCompletion::Finished(InsertOutcome::Inserted))) {
+                        if let Some(suffix) = learning_suffix {
+                            session.publish_learning_delivery(&suffix).await;
+                        }
+                    }
+                    result
                 },
                 |task| {
                     tauri::async_runtime::spawn(task);
@@ -5637,6 +5805,40 @@ impl TextInsertionSession for TauriTextInsertionSession {
 #[cfg(all(test, target_os = "macos"))]
 mod mac_insertion_lifecycle_tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires the consented P6 original-editor fixture and Accessibility; no model"]
+    async fn real_host_document_capture_uses_the_frozen_original_range_and_live_opt_in() {
+        use openless_core::HostContextAdapter;
+        assert!(std::env::var("OPENLESS_P6_CONTROLLED_EDITOR").as_deref() == Ok("1"),
+            "open the dedicated editor fixture described in p6-context-acceptance.md");
+        let data = tempfile::tempdir().unwrap();
+        let backend = Arc::new(openless_core::OpenLessBackend::new(
+            openless_core::BackendConfig { data_dir: data.path().into(), ..Default::default() },
+            openless_core::BackendDependencies::unsupported(),
+        ).unwrap());
+        let mut prefs = backend.get_preferences();
+        prefs.cursor_context_enabled = true;
+        backend.update_settings(
+            prefs.clone(), openless_core::SettingsUpdateOptions::STRICT,
+            &openless_core::NoopSettingsRuntime,
+        ).unwrap();
+        let slot = backend_slot();
+        *slot.lock() = Some(Arc::downgrade(&backend));
+        let target = crate::selection::capture_selection_insertion_target();
+        let host = TauriHostContextAdapter::for_target(target, slot);
+        let document = host.capture_document_context().await.expect("controlled AX context unavailable");
+        // Boolean assertions never print a real editor's text on failure.
+        assert!(document.before.ends_with("P6_BEFORE "));
+        assert!(document.selection == "P6_SELECTED");
+        assert!(document.after.strip_prefix(" P6_AFTER").is_some());
+        prefs.cursor_context_enabled = false;
+        backend.update_settings(
+            prefs, openless_core::SettingsUpdateOptions::STRICT,
+            &openless_core::NoopSettingsRuntime,
+        ).unwrap();
+        assert!(host.capture_document_context().await.is_none());
+    }
 
     fn spawn(task: BoxFuture<'static, ()>) {
         tokio::spawn(task);
@@ -5900,17 +6102,66 @@ fn map_insert_status(status: crate::types::InsertStatus) -> Result<InsertOutcome
 #[derive(Default)]
 struct TauriHostContextAdapter {
     target: Option<crate::selection::SelectionInsertionTarget>,
+    #[cfg(target_os = "macos")]
+    document_range: Option<(u64, u64)>,
+    #[cfg(target_os = "macos")]
+    backend: BackendSlot,
 }
 
 impl TauriHostContextAdapter {
-    fn for_target(target: crate::selection::SelectionInsertionTarget) -> Self {
+    fn for_target(target: crate::selection::SelectionInsertionTarget, backend: BackendSlot) -> Self {
+        #[cfg(not(target_os = "macos"))]
+        let _ = backend;
+        #[cfg(target_os = "macos")]
+        let document_range = crate::selection::target_identity(&target)
+            .and_then(|identity| identity.selection)
+            .filter(|range| range.unit == openless_core::host_document::target::HostTextUnit::Utf16)
+            .map(|range| (range.start, range.length));
         Self {
             target: Some(target),
+            #[cfg(target_os = "macos")]
+            document_range,
+            #[cfg(target_os = "macos")]
+            backend,
         }
     }
 }
 
 impl openless_core::HostContextAdapter for TauriHostContextAdapter {
+    #[cfg(target_os = "macos")]
+    fn capture_document_context(
+        &self,
+    ) -> BoxFuture<'static, Option<openless_core::host_document::CursorContext>> {
+        let target = self.target.clone();
+        let range = self.document_range;
+        let backend = self.backend.clone();
+        Box::pin(async move {
+            let (target, range) = (target?, range?);
+            tokio::time::timeout(std::time::Duration::from_millis(900),
+                tauri::async_runtime::spawn_blocking(move || {
+                    let allowed = || {
+                        let backend = backend.lock().as_ref().and_then(std::sync::Weak::upgrade);
+                        backend.is_some_and(|backend| backend.get_preferences().cursor_context_enabled)
+                    };
+                    if !allowed() { return None; }
+                    let context = crate::host_document::macos::capture_document_context(
+                        &target, range, crate::host_document::DEFAULT_BUDGET_CHARS,
+                    );
+                    if allowed() { context } else { None }
+                })).await.ok()?.ok().flatten()
+        })
+    }
+    #[cfg(target_os = "macos")]
+    fn capture_input_location(&self) -> BoxFuture<'static, Option<String>> {
+        let target = self.target.clone();
+        Box::pin(async move {
+            let target = target?;
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::browser_scene::input_kind(&target)?.location().map(str::to_owned)
+            }).await.ok().flatten()
+        })
+    }
+
     #[cfg(not(mobile))]
     fn target_identity(&self) -> Option<openless_core::host_document::target::HostTargetIdentity> {
         crate::selection::target_identity(self.target.as_ref()?)
@@ -5949,6 +6200,11 @@ impl openless_core::HostContextAdapter for TauriHostContextAdapter {
                 None => crate::coordinator::capture_frontmost_app(),
             };
 
+            // macOS text is read only through the structured frozen-owner
+            // method. Failure must not retry via a freshly focused element.
+            #[cfg(target_os = "macos")]
+            let cursor_context = { let _ = include_cursor; None };
+            #[cfg(not(target_os = "macos"))]
             let cursor_context = if include_cursor {
                 let started = std::time::Instant::now();
                 let window = match target {

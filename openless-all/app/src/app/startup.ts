@@ -14,6 +14,7 @@ import {
   setDesktopOnboardingFinished,
 } from '../lib/desktopOnboarding';
 import { withStartupDeadline } from '../lib/startupProbe';
+import { motionDuration } from '../lib/motionTiming';
 import { isTauriHost, type OS } from '../runtime/environment';
 import { getPlatformCapabilities, type PlatformCapabilities } from '../runtime/platform';
 
@@ -168,7 +169,8 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
 
   useEffect(() => {
     if (!onboardingHandoff) return;
-    const timer = window.setTimeout(() => setOnboardingHandoff(false), reducedMotion ? 0 : 280);
+    const duration = reducedMotion ? motionDuration.reduced : motionDuration.pageExit;
+    const timer = window.setTimeout(() => setOnboardingHandoff(false), duration + 32);
     return () => window.clearTimeout(timer);
   }, [onboardingHandoff, reducedMotion]);
 
@@ -181,7 +183,7 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
     }
     if (generation !== destinationGeneration.current) return;
     startTransition(() => {
-      setOnboardingHandoff(caps?.platform !== 'android' && !reducedMotion);
+      setOnboardingHandoff(caps?.platform !== 'android');
       setGate('ready');
     });
   };

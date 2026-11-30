@@ -65,12 +65,15 @@ mod global_hotkey_runtime;
 // Currently macOS-only; other platforms degrade gracefully.
 mod host_document;
 #[cfg(not(mobile))]
+mod browser_scene;
+#[cfg(not(mobile))]
 #[path = "hotkey.rs"]
 mod hotkey;
 #[cfg(mobile)]
 #[path = "mobile_stubs/hotkey.rs"]
 mod hotkey;
 mod insertion;
+mod dictation_references;
 mod issue1266_debug;
 mod llm_gemini;
 #[cfg(target_os = "macos")]
@@ -129,6 +132,8 @@ mod windows_ime_session;
 #[cfg(target_os = "windows")]
 mod windows_ime_target;
 
+mod build_identity;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
 use std::sync::mpsc;
@@ -137,7 +142,7 @@ use std::time::Duration;
 
 const LOG_ROTATE_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
 #[cfg(target_os = "macos")]
-const OPENLESS_BUNDLE_ID: &str = "com.openless.app";
+const OPENLESS_BUNDLE_ID: &str = build_identity::BUNDLE_ID;
 
 #[cfg(target_os = "macos")]
 static LESS_COMPUTER_WINDOW_POSITIONED: AtomicBool = AtomicBool::new(false);
@@ -277,6 +282,8 @@ macro_rules! app_invoke_handler_desktop {
             commands::set_shortcut_recording_active,
             commands::get_windows_ime_status,
             commands::get_platform_capabilities,
+            #[cfg(not(mobile))]
+            commands::get_dictation_references_status,
             commands::get_android_overlay_status,
             commands::request_android_overlay_permission,
             commands::show_android_overlay,
@@ -294,6 +301,10 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_credentials,
             commands::set_credential,
             commands::list_history,
+            commands::begin_history_learning,
+            commands::submit_history_learning,
+            commands::accept_history_learning,
+            commands::cancel_history_learning,
             commands::delete_history_entry,
             commands::clear_history,
             commands::get_activity_stats,
@@ -381,6 +392,8 @@ macro_rules! app_invoke_handler_desktop {
             ask_window::chat::ask_snapshot,
             ask_window::chat::ask_events,
             ask_window::chat::ask_submit,
+            ask_window::chat::ask_set_turn_reference,
+            ask_window::chat::ask_revoke_turn_reference,
             ask_window::chat::ask_cancel,
             ask_window::chat::ask_add_attachment,
             ask_window::chat::ask_add_dropped_image,
@@ -617,6 +630,10 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::siwc_models,
             $crate::commands::siwc_action,
             $crate::commands::list_history,
+            $crate::commands::begin_history_learning,
+            $crate::commands::submit_history_learning,
+            $crate::commands::accept_history_learning,
+            $crate::commands::cancel_history_learning,
             $crate::commands::delete_history_entry,
             $crate::commands::clear_history,
             $crate::commands::get_activity_stats,
@@ -889,9 +906,9 @@ fn run_desktop() {
     let builder = builder.plugin(tauri_nspanel::init());
     // Keep one instance across installed and development copies sharing the same app identifier.
     let builder = builder.plugin(tauri_plugin_single_instance::init(single_instance_callback));
+    let builder = builder.plugin(tauri_plugin_shell::init());
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         // 桌面开机自启：mac 写 LaunchAgent plist，windows 写
         // HKCU\Software\Microsoft\Windows\CurrentVersion\Run。前端 toggle 直接
@@ -909,6 +926,8 @@ fn run_desktop() {
         .manage(commands::TrayMicrophoneMenuState::new(Vec::new()))
         .manage(TrayMicrophoneDeviceCache(parking_lot::Mutex::new(Vec::new())))
         .setup(move |app| {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            dictation_references::cleanup();
             log::info!("=== OpenLess 启动 ===");
             let ask = Arc::new(ask_window::chat::AskHost::new(app.handle(), core_backend.clone()));
             let desktop = ask_window::Desktop::install(
@@ -2093,7 +2112,7 @@ pub fn log_dir_path() -> std::path::PathBuf {
             return std::path::PathBuf::from(home)
                 .join("Library")
                 .join("Logs")
-                .join("OpenLess");
+                .join(build_identity::DIRECTORY);
         }
     }
     #[cfg(target_os = "windows")]
@@ -2125,7 +2144,7 @@ pub fn log_dir_path() -> std::path::PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::env::temp_dir().join("OpenLess")
+        std::env::temp_dir().join(build_identity::DIRECTORY)
     }
 }
 
@@ -2162,6 +2181,7 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
 fn main_window_frame_ready(window: tauri::WebviewWindow) {
     if window.label() == "main" {
         desktop_resources::main_frame_ready(&window);
+
     }
 }
 

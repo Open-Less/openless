@@ -291,9 +291,9 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +                crate::settings::validate_session_translation_target(&preferences, target)?,
 +            );
 +        }
-         if !preferences.cursor_context_enabled {
-             // This switch controls document text, including text supplied by
-             // callers. Front-application metadata is still needed for history,
+         let document_context = if foreground_output
+             && document_permission.as_ref().is_some_and(|permit| permit.is_valid()) {
+             host_context.capture_document_context().await
 @@ -14018,6 +14243,285 @@
      }
  
@@ -1101,8 +1101,8 @@ diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-cor
 diff --git a/crates/openless-core/src/dictation_engine.rs b/crates/openless-core/src/dictation_engine.rs
 --- a/crates/openless-core/src/dictation_engine.rs
 +++ b/crates/openless-core/src/dictation_engine.rs
-@@ -1217,6 +1217,13 @@
-             let skips_polish_for_short_text = context.skips_polish_for_short_text(&transcript.text);
+@@ -1224,6 +1224,13 @@
+                 !materials.has_text_materials() && context.skips_polish_for_short_text(&transcript.text);
              // Optional polish may be skipped after fallback; an explicit translation is still required.
              let translation_active = context.polish.translation_active;
 +            // Explicit per-session translation must not succeed with untransformed text.
@@ -1115,7 +1115,7 @@ diff --git a/crates/openless-core/src/dictation_engine.rs b/crates/openless-core
              let uses_polisher = !strategy_skips
                  && context.uses_llm_polisher()
                  && !transcript.text.trim().is_empty()
-@@ -1288,6 +1295,16 @@
+@@ -1301,6 +1308,16 @@
                          )
                          .await
                  };
@@ -1130,7 +1130,7 @@ diff --git a/crates/openless-core/src/dictation_engine.rs b/crates/openless-core
 +                    }
 +                });
                  let result = match output {
-                     Ok(text) => (text, false),
+                     Ok(text) => (text, false, true),
                      // Offline after local recognition: the raw transcript is the
 @@ -4561,6 +4578,37 @@
      }

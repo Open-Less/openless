@@ -1,16 +1,11 @@
 import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react';
 
 import { keyboardInteraction } from './interactionMode';
+import { motionDuration, motionEasing } from './motionTiming';
 
 // Presence leaves room for the browser to paint the last frame before removal.
-export const OVERLAY_EXIT_MS = 156;
-const SURFACE_EXIT_MS = 120;
-const SURFACE_ENTER_MS = 168;
-const BACKDROP_ENTER_MS = 136;
-const CONTENT_ENTER_MS = 148;
-const SELECTION_MS = 240;
-const SURFACE_EXIT_EASING = 'cubic-bezier(0.4, 0, 0.73, 0.55)';
-const SURFACE_ENTER_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+export const OVERLAY_EXIT_MS = motionDuration.exitLg + 36;
+export const SETTINGS_EXIT_MS = motionDuration.settingsExit + 36;
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 let media: MediaQueryList | undefined;
 
@@ -33,14 +28,15 @@ export function useReducedMotion() {
   );
 }
 
-type Frame = { opacity: string | number; transform: string; width?: string };
-const VISIBLE: Frame = { opacity: 1, transform: 'none' };
-const FADED: Frame = { opacity: 0, transform: 'none' };
+type Frame = { opacity: string | number; transform: string; filter?: string };
+const VISIBLE: Frame = { opacity: 1, transform: 'none', filter: 'none' };
+const FADED: Frame = { opacity: 0, transform: 'none', filter: 'none' };
+const SETTINGS_HIDDEN: Frame = { opacity: 0, transform: 'none', filter: 'blur(10px)' };
 const POP_HIDDEN: Frame = { opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.94)' };
 
 function currentFrame(element: HTMLElement): Frame {
   const style = getComputedStyle(element);
-  return { opacity: style.opacity, transform: style.transform };
+  return { opacity: style.opacity, transform: style.transform, filter: style.filter };
 }
 
 function animate(
@@ -49,14 +45,30 @@ function animate(
   to: Frame,
   duration: number,
   exiting: boolean,
-  easing = exiting ? SURFACE_EXIT_EASING : SURFACE_ENTER_EASING,
+  easing = motionEasing(exiting ? 'in' : 'out'),
 ) {
   const previousWillChange = element.style.willChange;
-  // A flat page/backdrop fade must not create a transform containing block or
-  // promote its text as if it were scaling. Cards/indicators still need both.
-  element.style.willChange =
-    from.transform === 'none' && to.transform === 'none' ? 'opacity' : 'opacity, transform';
-  const animation = element.animate([from, to], { duration, easing, fill: 'both' });
+  const usesTransform = from.transform !== 'none' || to.transform !== 'none';
+  const usesFilter =
+    (from.filter !== undefined && from.filter !== 'none') ||
+    (to.filter !== undefined && to.filter !== 'none');
+  // A flat fade must not create a transform containing block; only declare properties actually animated.
+  element.style.willChange = [
+    'opacity',
+    usesTransform ? 'transform' : '',
+    usesFilter ? 'filter' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const keyframe = (frame: Frame): Keyframe =>
+    usesFilter
+      ? {
+          opacity: frame.opacity,
+          transform: frame.transform,
+          filter: !frame.filter || frame.filter === 'none' ? 'blur(0px)' : frame.filter,
+        }
+      : { opacity: frame.opacity, transform: frame.transform };
+  const animation = element.animate([keyframe(from), keyframe(to)], { duration, easing, fill: 'both' });
   animation.id = exiting ? 'ol-surface-exit' : 'ol-surface-enter';
   let released = false;
   const releaseLayer = () => {
@@ -86,17 +98,17 @@ export function useOverlayMotion(
   const interrupted = useRef<{ element: HTMLElement; frame: Frame } | null>(null);
   useLayoutEffect(() => {
     const element = ref.current;
-    if (!element || !enabled || reduced || typeof element.animate !== 'function') {
+    if (!element || !enabled || typeof element.animate !== 'function') {
       interrupted.current = null;
       return;
     }
     const settingsEntrance = entrance === 'settings';
     const hidden =
-      variant === 'pop'
+      reduced ? FADED : variant === 'pop'
         ? POP_HIDDEN
         : variant === 'backdrop'
           ? settingsEntrance
-            ? { opacity: 0, transform: 'translate3d(0, 10px, 0) scale(0.965)' }
+            ? SETTINGS_HIDDEN
             : FADED
           : {
               opacity: 0,
@@ -108,10 +120,11 @@ export function useOverlayMotion(
                   : variant === 'sheet'
                     ? 'translate3d(0, 16px, 0)'
                     : settingsEntrance
-                      ? 'translate3d(0, 20px, 0) scale(0.96)'
+                      ? 'none'
                       : 'translate3d(0, 10px, 0) scale(0.95)',
+              ...(settingsEntrance ? { filter: 'blur(10px)' } : undefined),
             };
-    const from =
+    const painted =
       interrupted.current?.element === element
         ? interrupted.current.frame
         : closing
@@ -120,14 +133,18 @@ export function useOverlayMotion(
     interrupted.current = null;
     const motion = animate(
       element,
-      from,
+      reduced ? { ...painted, transform: 'none', filter: 'none' } : painted,
       closing ? hidden : VISIBLE,
-      closing
-        ? SURFACE_EXIT_MS
-        : variant === 'backdrop' && !settingsEntrance
-          ? BACKDROP_ENTER_MS
-          : SURFACE_ENTER_MS,
+      reduced ? motionDuration.reduced
+        : settingsEntrance
+          ? closing ? motionDuration.settingsExit : motionDuration.settingsEnter
+          : variant === 'sheet'
+            ? closing ? motionDuration.exitLg : motionDuration.lg
+            : variant === 'pop' || variant === 'backdrop'
+              ? closing ? motionDuration.exitSm : motionDuration.sm
+              : closing ? motionDuration.exitMd : motionDuration.md,
       closing,
+      motionEasing(closing ? 'in' : 'strong'),
     );
     let cancelled = false;
     void motion.animation.finished
@@ -157,7 +174,7 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
     const changed = previous.current !== key;
     previous.current = key;
     const element = ref.current;
-    if (!element || reduced || keyboardInteraction() || typeof element.animate !== 'function') {
+    if (!element || keyboardInteraction() || typeof element.animate !== 'function') {
       interrupted.current = null;
       return;
     }
@@ -167,7 +184,8 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
         ? interrupted.current.frame
         : { opacity: 0, transform: 'translate3d(0, 6px, 0)' };
     interrupted.current = null;
-    const motion = animate(element, from, VISIBLE, CONTENT_ENTER_MS, false);
+    const motion = animate(element, reduced ? { ...from, transform: 'none' } : from,
+      VISIBLE, reduced ? motionDuration.reduced : motionDuration.pageEnter, false);
     void motion.animation.finished.then(motion.cancel).catch(() => {});
     return () => {
       interrupted.current =
@@ -188,13 +206,18 @@ export function useSelectionMotion(
 ) {
   const reduced = useReducedMotion();
   const previous = useRef<string | null>(null);
-  const interrupted = useRef<Frame | null>(null);
+  const interrupted = useRef<{ x: number; y: number; width: number } | null>(null);
   useLayoutEffect(() => {
     const group = groupRef.current;
     const indicator = indicatorRef.current;
     if (!group || !indicator) return;
     let motion: ReturnType<typeof animate> | undefined;
     let lastTarget = '';
+    const paintedIndicator = () => {
+      const style = getComputedStyle(indicator);
+      const matrix = new DOMMatrixReadOnly(style.transform === 'none' ? undefined : style.transform);
+      return { x: matrix.e, y: matrix.f, width: parseFloat(style.width) * matrix.a };
+    };
     const position = (moving: boolean) => {
       const button = group.querySelector<HTMLElement>(':scope > button[aria-pressed="true"]');
       if (!button) {
@@ -235,13 +258,11 @@ export function useSelectionMotion(
       const width = `${inner.width / scaleX}px`;
       const targetKey = `${target}:${width}:${height}`;
       if (targetKey === lastTarget) return;
-      const from = interrupted.current ?? {
-        ...currentFrame(indicator),
-        width: getComputedStyle(indicator).width,
-      };
+      const from = interrupted.current ?? paintedIndicator();
       interrupted.current = null;
       motion?.cancel();
       indicator.style.transform = target;
+      indicator.style.transformOrigin = 'left center';
       indicator.style.width = width;
       indicator.style.height = `${height}px`;
       indicator.style.visibility = 'visible';
@@ -249,10 +270,11 @@ export function useSelectionMotion(
       if (moving && !reduced && !keyboardInteraction() && typeof indicator.animate === 'function') {
         motion = animate(
           indicator,
-          from,
-          { opacity: 1, transform: target, width },
-          SELECTION_MS,
+          { opacity: 1, transform: `translate3d(${from.x}px, ${from.y}px, 0) scaleX(${from.width / (inner.width / scaleX || 1)})` },
+          { opacity: 1, transform: `${target} scaleX(1)` },
+          motionDuration.sm,
           false,
+          motionEasing('move'),
         );
         motion.animation.id = 'ol-selection-move';
         void motion.animation.finished.then(motion.cancel).catch(() => {});
@@ -270,10 +292,7 @@ export function useSelectionMotion(
     });
     observer.observe(group);
     return () => {
-      interrupted.current = {
-        ...currentFrame(indicator),
-        width: getComputedStyle(indicator).width,
-      };
+      interrupted.current = paintedIndicator();
       observer.disconnect();
       cancelAnimationFrame(resizeFrame);
       motion?.cancel();

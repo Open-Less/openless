@@ -2,10 +2,11 @@ import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { clearServiceUsage, supportsServiceUsage } from '../../api/usage';
 import { Icon } from '../../components/Icon';
-import { useHistoryRecords } from '../../data/history';
+import { historyStore, useHistoryRecords } from '../../data/history';
 import { refreshServiceUsage, useServiceUsage } from '../../data/usage';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { buildUsageDashboard } from './model';
@@ -124,12 +125,18 @@ export function Usage() {
         </p>
       ) : (
         serviceUsage.error !== null && (
-          <p className="ol-usage-banner ol-usage-banner--alert" role="alert">
-            <Icon name="alert" size={14} />
-            <span>
-              {text('无法读取本地 Token 账本。', 'Could not read the local token ledger.')}
-            </span>
-          </p>
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon="circle-alert"
+            title={t('emptyStates.failed.usageTitle')}
+            primaryAction={{
+              label: t('emptyStates.tryAgain'),
+              onClick: () => void refreshServiceUsage(),
+              retry: true,
+              loading: serviceUsage.loading,
+            }}
+          />
         )
       )}
       {serviceUsage.data && serviceUsage.data.droppedOrFailed > 0 && (
@@ -144,24 +151,46 @@ export function Usage() {
         </p>
       )}
       {history.error !== null && (
-        <p className="ol-usage-banner ol-usage-banner--alert" role="alert">
-          <Icon name="alert" size={14} />
-          <span>{text('无法读取历史记录。', 'Could not load history.')}</span>
-        </p>
+        <EmptyState
+          size="card"
+          kind="failed"
+          icon="circle-alert"
+          title={t('emptyStates.failed.historyTitle')}
+          primaryAction={{
+            label: t('emptyStates.tryAgain'),
+            onClick: () => void historyStore.refreshRecords(),
+            retry: true,
+            loading: history.loading,
+          }}
+        />
       )}
       {history.data === null && history.loading && (
         <p className="ol-usage-banner" role="status">
-          <span>{text('正在加载历史记录…', 'Loading history…')}</span>
+          <span>{t('common.loading')}</span>
         </p>
       )}
       {serviceUsage.data === null && serviceUsage.loading && (
         <p className="ol-usage-banner" role="status">
-          <span>{text('正在加载本地账本…', 'Loading local ledger…')}</span>
+          <span>{t('common.loading')}</span>
         </p>
       )}
       {view === 'overview' && <UsageOverview dashboard={dashboard} />}
-      {view === 'services' && <UsageServices dashboard={dashboard} />}
-      {view === 'purpose' && <UsagePurpose dashboard={dashboard} />}
+      {view === 'services' && (
+        <UsageServices
+          dashboard={dashboard}
+          onRetryLedger={() => void refreshServiceUsage()}
+          onRetryHistory={() => void historyStore.refreshRecords()}
+          retryingLedger={serviceUsage.loading}
+          retryingHistory={history.loading}
+        />
+      )}
+      {view === 'purpose' && (
+        <UsagePurpose
+          dashboard={dashboard}
+          onRetryLedger={() => void refreshServiceUsage()}
+          retryingLedger={serviceUsage.loading}
+        />
+      )}
     </div>
   );
 }

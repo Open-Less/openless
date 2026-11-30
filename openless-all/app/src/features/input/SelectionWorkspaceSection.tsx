@@ -13,6 +13,7 @@ import { Card } from '../../ui/layout/Card';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
 import { SelectionWorkspaceExtraControlsDialog } from './SelectionWorkspaceExtraControlsDialog';
+import { Button } from '../../ui/controls/Button';
 
 export function SelectionWorkspaceSection({ showShortcut = true }: { showShortcut?: boolean }) {
   const { t } = useTranslation();
@@ -73,25 +74,15 @@ export function SelectionWorkspaceSection({ showShortcut = true }: { showShortcu
                 void updatePrefs((current) => ({ ...current, voiceEditEnabled: next }))
               }
             />
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={!prefs.voiceEditEnabled || openPanelBusy}
               aria-busy={openPanelBusy}
               onClick={() => void openPanel()}
-              style={{
-                background: 'transparent',
-                border: '0.5px solid var(--ol-line)',
-                color: 'var(--ol-ink-3)',
-                borderRadius: 'var(--ol-r-sm)',
-                padding: '6px 10px',
-                fontFamily: 'inherit',
-                fontSize: 12,
-                cursor: prefs.voiceEditEnabled ? 'pointer' : 'not-allowed',
-                opacity: prefs.voiceEditEnabled ? 1 : 0.5,
-              }}
             >
               {openPanelBusy ? t('common.loading') : t('voiceEdit.openPanel')}
-            </button>
+            </Button>
             {openPanelError ? (
               <div role="alert" style={{ flexBasis: '100%', fontSize: 11, color: 'var(--ol-err)' }}>
                 {t('common.operationFailed')}: {openPanelError}
@@ -141,23 +132,14 @@ export function SelectionWorkspaceSection({ showShortcut = true }: { showShortcu
                 label={t('settings.selectionWorkspace.extraControls')}
                 desc={t('settings.selectionWorkspace.extraControlsDesc')}
               >
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() => setExtraControlsOpen(true)}
                   aria-haspopup="dialog"
-                  style={{
-                    border: '0.5px solid var(--ol-line-strong)',
-                    borderRadius: 'var(--ol-control-radius)',
-                    background: 'var(--ol-control-solid)',
-                    color: 'var(--ol-ink-2)',
-                    padding: '7px 12px',
-                    fontSize: 12,
-                    fontFamily: 'inherit',
-                    cursor: 'pointer',
-                  }}
                 >
                   {t('settings.selectionWorkspace.openExtraControls')}
-                </button>
+                </Button>
               </SettingRow>
             </>
           )}

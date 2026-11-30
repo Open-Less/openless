@@ -362,6 +362,12 @@ pub fn selection_ask(
     avatar: Option<&egui::TextureHandle>,
 ) -> QaAction {
     let mut action = QaAction::None;
+    let edit_only = !openless_linux_egui::ASK_ANYTHING_AVAILABLE && state.edit_instruction_mode;
+    let title = if edit_only {
+        "qa.edit_instruction_mode"
+    } else {
+        "qa.title"
+    };
     let phase = state.phase.to_ascii_lowercase();
     let recording = phase == "recording";
     // Tauri 在 loading / thinking / awaiting_approval 以及流式增量期间都保持
@@ -398,17 +404,19 @@ pub fn selection_ask(
                         .horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(
-                                    egui::RichText::new(tr_l10n(lang, "qa.title"))
+                                    egui::RichText::new(tr_l10n(lang, title))
                                         .size(16.0)
                                         .strong()
                                         .color(theme::INK),
                                 );
-                                ui.add_space(2.0);
-                                ui.label(
-                                    egui::RichText::new(tr_l10n(lang, "qa.header_hint"))
-                                        .size(12.0)
-                                        .color(theme::INK_4),
-                                );
+                                if !edit_only {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new(tr_l10n(lang, "qa.header_hint"))
+                                            .size(12.0)
+                                            .color(theme::INK_4),
+                                    );
+                                }
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                                 if icon_button(ui, icons::IconName::Close, theme::INK_3)
@@ -463,10 +471,11 @@ pub fn selection_ask(
             } else {
                 0.0
             };
+            let mode_toggle_height = if edit_only { 0.0 } else { 22.0 };
             let footer_height = CARD_SPACING * 2.0
                 + COMPOSER_HEIGHT
                 + 12.0
-                + 22.0
+                + mode_toggle_height
                 + recording_selection_height
                 + edit_block;
             // Never force an 80px thread area: on short work areas that
@@ -481,7 +490,11 @@ pub fn selection_ask(
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if !has_thread {
-                        empty_state(ui, lang, content_height);
+                        if edit_only {
+                            ui.add_space(content_height);
+                        } else {
+                            empty_state(ui, lang, content_height);
+                        }
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("openless-qa-thread")
@@ -560,51 +573,53 @@ pub fn selection_ask(
                         }
                     }
                     // 「编辑指令」勾选框（Tauri Composer 左下角，busy 时禁用）。
-                    let busy = thinking || recording;
-                    let checkbox_label = tr_l10n(lang, "qa.edit_instruction_mode");
-                    let (checkbox_rect, checkbox_response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 20.0),
-                        if busy {
-                            egui::Sense::hover()
-                        } else {
-                            egui::Sense::click()
-                        },
-                    );
-                    let box_rect = egui::Rect::from_center_size(
-                        egui::pos2(checkbox_rect.left() + 7.0, checkbox_rect.center().y),
-                        egui::vec2(14.0, 14.0),
-                    );
-                    let checked = state.edit_instruction_mode;
-                    ui.painter().rect_filled(
-                        box_rect,
-                        egui::CornerRadius::same(3),
-                        if checked { theme::INK } else { theme::SURFACE },
-                    );
-                    ui.painter().rect_stroke(
-                        box_rect,
-                        egui::CornerRadius::same(3),
-                        egui::Stroke::new(0.8, theme::LINE_STRONG),
-                        egui::StrokeKind::Inside,
-                    );
-                    if checked {
-                        icons::draw_icon(
-                            ui,
-                            box_rect.center(),
-                            icons::IconName::Check,
-                            theme::SURFACE,
+                    if !edit_only {
+                        let busy = thinking || recording;
+                        let checkbox_label = tr_l10n(lang, "qa.edit_instruction_mode");
+                        let (checkbox_rect, checkbox_response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 20.0),
+                            if busy {
+                                egui::Sense::hover()
+                            } else {
+                                egui::Sense::click()
+                            },
                         );
+                        let box_rect = egui::Rect::from_center_size(
+                            egui::pos2(checkbox_rect.left() + 7.0, checkbox_rect.center().y),
+                            egui::vec2(14.0, 14.0),
+                        );
+                        let checked = state.edit_instruction_mode;
+                        ui.painter().rect_filled(
+                            box_rect,
+                            egui::CornerRadius::same(3),
+                            if checked { theme::INK } else { theme::SURFACE },
+                        );
+                        ui.painter().rect_stroke(
+                            box_rect,
+                            egui::CornerRadius::same(3),
+                            egui::Stroke::new(0.8, theme::LINE_STRONG),
+                            egui::StrokeKind::Inside,
+                        );
+                        if checked {
+                            icons::draw_icon(
+                                ui,
+                                box_rect.center(),
+                                icons::IconName::Check,
+                                theme::SURFACE,
+                            );
+                        }
+                        ui.painter().text(
+                            egui::pos2(box_rect.right() + 6.0, checkbox_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            checkbox_label,
+                            egui::FontId::proportional(11.5),
+                            if busy { theme::INK_4 } else { theme::INK_3 },
+                        );
+                        if checkbox_response.clicked() && !busy {
+                            action = QaAction::SetEditInstructionMode(!checked);
+                        }
+                        ui.add_space(2.0);
                     }
-                    ui.painter().text(
-                        egui::pos2(box_rect.right() + 6.0, checkbox_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        checkbox_label,
-                        egui::FontId::proportional(11.5),
-                        if busy { theme::INK_4 } else { theme::INK_3 },
-                    );
-                    if checkbox_response.clicked() && !busy {
-                        action = QaAction::SetEditInstructionMode(!checked);
-                    }
-                    ui.add_space(2.0);
                     let width = ui.available_width();
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(width, COMPOSER_HEIGHT),
@@ -672,7 +687,11 @@ pub fn selection_ask(
                             .frame(egui::Frame::NONE)
                             .text_color(theme::INK)
                             .font(egui::FontId::proportional(13.5))
-                            .hint_text(tr_l10n(lang, "qa.composer_placeholder"))
+                            .hint_text(if edit_only {
+                                ""
+                            } else {
+                                tr_l10n(lang, "qa.composer_placeholder")
+                            })
                             .desired_width(input_rect.width()),
                     );
                     if response.lost_focus()
@@ -1189,18 +1208,23 @@ pub fn dictation_capsule(
             );
             let _ = ui.allocate_rect(rect, egui::Sense::hover());
             let transcript_visible = paint_capsule_transcript(ui, available, rect, state);
-            if state.translation_active {
+            let material = if state.reference_count > 0 { tr_l10n(lang, "capsule.materials").to_owned() } else { String::new() };
+            let notice = openless_linux_egui::reference_notice_for_paint(ui.ctx(), state).map(|notice| tr_l10n(lang, if notice == "tooLarge" { "capsule.material_too_large" } else { "capsule.material_capture_failed" }));
+            let reference_label = match (material.is_empty(), notice) { (false, Some(notice)) => format!("{material} · {notice}"), (true, Some(notice)) => notice.into(), _ => material };
+            if state.translation_active || !reference_label.is_empty() {
                 let badge_anchor = if transcript_visible && !siri {
                     rect.translate(egui::vec2(0.0, -60.0))
                 } else {
                     rect
                 };
-                translating_badge(
-                    ui,
-                    badge_anchor,
-                    lang,
-                    if typeless { TYPELESS_SCALE } else { 1.0 },
-                );
+                if reference_label.is_empty() { translating_badge(ui, badge_anchor, lang, if typeless { TYPELESS_SCALE } else { 1.0 }); }
+                else {
+                    let label = if state.translation_active { format!("{reference_label} · {}", tr_l10n(lang, "capsule.translating")) } else { reference_label };
+                    let galley = layout::text_galley(ui, &label, theme::INK_2, 11.0, (available.width() - 40.0).max(80.0), 1);
+                    let badge = egui::Rect::from_center_size(egui::pos2(badge_anchor.center().x, badge_anchor.top() - 18.0), egui::vec2(galley.size().x + 20.0, 22.0));
+                    ui.painter().rect_filled(badge, egui::CornerRadius::same(8), theme::SURFACE);
+                    ui.painter().galley(egui::pos2(badge.left() + 10.0, badge.center().y - galley.size().y / 2.0), galley, theme::INK_2);
+                }
             }
             // The capsule footprint is invariant across recording, thinking and
             // terminal frames. The old volume scale made the pill visibly jump
@@ -2964,6 +2988,10 @@ mod tests {
                 phase: phase.to_string(),
                 text: String::new(),
                 audio_level: Some(0.6),
+                reference_count: 0,
+                reference_notice: None,
+                reference_notice_id: None,
+                reference_notice_expires_at_ms: None,
                 transcript: String::new(),
                 transcript_font_size: 14,
                 translation_active: false,
@@ -2991,6 +3019,10 @@ mod tests {
             phase: "Recording".to_string(),
             text: String::new(),
             audio_level: Some(0.6),
+            reference_count: 0,
+            reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             transcript: String::new(),
             transcript_font_size: 14,
             translation_active: false,
@@ -3147,6 +3179,10 @@ mod tests {
             phase: "Recording".to_string(),
             text: String::new(),
             audio_level: Some(0.4),
+            reference_count: 0,
+            reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             transcript: String::new(),
             transcript_font_size: 14,
             translation_active: false,
@@ -3203,6 +3239,10 @@ mod tests {
         let done = CapsulePopupState {
             phase: "Completed".to_string(),
             text: inserted_message(Lang::ZhCn, 12),
+            reference_count: 0,
+            reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             transcript: String::new(),
             transcript_font_size: 14,
             audio_level: None,
@@ -3234,6 +3274,10 @@ mod tests {
             text: String::new(),
             transcript: String::new(),
             transcript_font_size: 14,
+            reference_count: 0,
+            reference_notice: None,
+            reference_notice_id: None,
+            reference_notice_expires_at_ms: None,
             audio_level: None,
             translation_active: false,
             style: "siri".to_string(),

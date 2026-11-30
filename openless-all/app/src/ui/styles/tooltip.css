@@ -24,6 +24,17 @@
   outline: 2px solid var(--ol-blue);
   outline-offset: 4px;
 }
+.ol-section-title .ol-hint-trigger {
+  text-decoration: none;
+}
+@media (hover: hover) {
+  .ol-section-title .ol-hint-trigger:hover {
+    text-decoration: underline dotted var(--ol-ink-4);
+  }
+}
+.ol-section-title .ol-hint-trigger:focus-visible {
+  text-decoration: underline dotted var(--ol-ink-4);
+}
 .ol-tooltip-positioner {
   z-index: 10000;
 }
@@ -48,9 +59,7 @@
   overflow-wrap: anywhere;
   text-wrap: pretty;
   transform-origin: var(--transform-origin);
-  transition:
-    opacity 125ms ease-out,
-    transform 125ms ease-out;
+  transition: opacity 140ms var(--ease-out);
 }
 .ol-tooltip-bubble[data-wrap] {
   max-width: min(320px, calc(var(--available-width) / var(--ol-interface-scale, 1)));
@@ -70,15 +79,38 @@
 .ol-tooltip-bubble[data-starting-style],
 .ol-tooltip-bubble[data-ending-style] {
   opacity: 0;
-  transform: scale(0.97);
+}
+.ol-tooltip-bubble[data-ending-style] {
+  transition: opacity 60ms var(--ease-in);
+}
+.ol-hint-popover {
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
+}
+.ol-hint-popover[data-starting-style],
+.ol-hint-popover[data-ending-style] {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+.ol-hint-popover[data-ending-style] {
+  transition:
+    opacity 120ms var(--ease-in),
+    transform 120ms var(--ease-in);
 }
 .ol-tooltip-bubble[data-instant],
 html[data-ol-input='keyboard'] .ol-tooltip-bubble {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .ol-tooltip-bubble {
-    transition: none;
+  .ol-tooltip-bubble:not([data-instant]),
+  .ol-hint-popover {
+    transition: opacity var(--duration-reduced) var(--ease-out) !important;
+    transform: none !important;
+  }
+  .ol-tooltip-bubble[data-ending-style]:not([data-instant]),
+  .ol-hint-popover[data-ending-style] {
+    transition: opacity 60ms var(--ease-in) !important;
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

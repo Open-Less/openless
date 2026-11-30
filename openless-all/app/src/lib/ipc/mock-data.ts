@@ -79,6 +79,7 @@ export let mockSettings: UserPreferences = {
   workingLanguages: ['简体中文'],
   translationTargetLanguage: '',
   qaCompanionKey: 'Space',
+  dictationReferencesEnabled: true,
   qaHotkey: null,
   quickNoteHotkey: null,
   selectionPolishStylePackId: 'builtin.light',

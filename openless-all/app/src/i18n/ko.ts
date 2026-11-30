@@ -330,6 +330,11 @@ export const ko: typeof zhCN = {
     durationMinutes: '{{value}}분',
   },
   capsule: {
+    references: '자료',
+    referenceNotice: {
+      tooLarge: '항목이 너무 큼',
+      captureFailed: '항목을 가져오지 못함',
+    },
     emptyTranscript: '빈 초안 · 음성 없음',
     transcribing: '변환 중',
     asking: '무엇이든 질문',
@@ -763,6 +768,10 @@ export const ko: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: '선택 영역 다듬기',
+    selectionPolishStyle: '선택 영역 다듬기: {{style}}',
+    selectionVoiceEdit: '선택 영역 음성 편집',
+    voiceEdit: '음성 편집',
     exportError: '녹음을 내보내지 못했습니다. 다시 시도해 주세요.',
     kicker: '기록',
     title: '기록',
@@ -1255,6 +1264,10 @@ export const ko: typeof zhCN = {
       phoneTitle: '휴대폰과 원격 입력',
       phoneDesc: '휴대폰이나 다른 기기를 연결해 원격으로 입력합니다.',
     },
+    dictationReferences: {
+      enabledLabel: '받아쓰는 중에 첨부',
+      enabledDesc: '녹음 중 클립보드 자료를 수집합니다. 텍스트 자료를 다듬기 모델에 전달하고 의미와 수집 시점을 바탕으로 삽입 위치를 정합니다.',
+    },
     advancedPages: {
       polishStrategyTitle: '다듬기 전략',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1262,6 +1275,7 @@ export const ko: typeof zhCN = {
       liveInputTitle: '텍스트 삽입',
       experiments: '실험 기능과 확장 옵션을 설정합니다.',
       voiceEnhancementTitle: '음성 향상과 재생 억제',
+      dictationReferencesTitle: '받아쓰기 첨부',
       cursorContextTitle: '인식',
       startupDiagnosticsTitle: '시작 진단',
       cursorContextHint:
@@ -1333,6 +1347,12 @@ export const ko: typeof zhCN = {
       exclamationsLess: '느낌표 줄이기',
       terminalPunctuationMore: '문장 끝 구두점 사용',
       terminalPunctuationLess: '문장 끝 구두점 줄이기',
+      listUsageMore: '목록 선호',
+      listUsageLess: '줄바꿈만 사용',
+      courteousToneMore: '정중한 호칭 선호',
+      courteousToneLess: '일상적인 호칭 선호',
+      conciseWordingMore: '간결한 표현 선호',
+      conciseWordingLess: '생략을 줄인 표현 선호',
 
       title: '표현 습관',
       enabled: '표현 습관 학습',
@@ -1681,7 +1701,7 @@ export const ko: typeof zhCN = {
       failureKeepsEnabled:
         '확인에 실패해도 이 서비스는 자동으로 꺼지지 않습니다. 요청은 켜진 목록의 첫 항목을 쓰며, 다음 항목으로 자동 전환되지 않습니다.',
       reverify: '다시 확인',
-      elapsed: '소요 시간 {{ms}} ms',
+      elapsed: '소요 시간 {{ms}}\u00a0ms',
       staleResult: '24시간이 지난 결과',
       connectionTitle: '서비스 연결',
       modelTitle: '모델 설정',

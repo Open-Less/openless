@@ -33,6 +33,7 @@ export const GUIDE_STEPS = [
   'recognition',
   'polish',
   'shortcut',
+  'features',
   'finish',
 ] as const;
 export type GuideStep = (typeof GUIDE_STEPS)[number];

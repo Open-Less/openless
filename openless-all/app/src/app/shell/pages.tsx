@@ -1,6 +1,9 @@
 import { lazy, type ComponentType } from 'react';
+import { historyStore } from '../../data/history';
 import { History } from '../../features/history/History';
 import { Overview } from '../../features/overview/Overview';
+import { preloadStylePacks } from '../../data/style-packs';
+import { preloadVocabEntries } from '../../data/vocabulary';
 import type { AppTab } from './navigation';
 
 const loaders = {
@@ -50,4 +53,25 @@ export function getPage(tab: AppTab) {
 
 export function preloadPage(tab: AppTab) {
   if (tab in loaders) void loaders[tab as keyof typeof loaders]().catch(() => {});
+  if (tab === 'history' || tab === 'quickNote') {
+    void historyStore.records.load().catch(() => {});
+    void preloadStylePacks();
+  } else if (tab === 'style') {
+    void preloadStylePacks();
+  } else if (tab === 'vocab') {
+    void preloadVocabEntries();
+  }
+}
+
+let allPreloaded = false;
+
+export function preloadAllPages() {
+  if (allPreloaded) return;
+  allPreloaded = true;
+  for (const load of Object.values(loaders)) {
+    void load().catch(() => {});
+  }
+  void historyStore.records.load().catch(() => {});
+  void preloadStylePacks();
+  void preloadVocabEntries();
 }

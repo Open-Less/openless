@@ -1,15 +1,3 @@
-.ol-history-menu-trigger {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 36px;
-  min-height: 28px;
-  padding: 4px;
-  border: 0;
-  border-radius: var(--ol-button-radius);
-  color: var(--ol-ink-2);
-  background: var(--ol-surface-2);
-}
 
 .ol-history-menu-positioner {
   z-index: 30;
@@ -324,7 +312,7 @@
   font-size: 13.5px;
   line-height: 1.72;
   color: var(--ol-ink);
-  animation: ol-history-pane-in 220ms var(--ol-motion-soft);
+  animation: ol-history-pane-in var(--duration-md) var(--ease-out);
 }
 
 .ol-history-content-pane--raw {
@@ -383,6 +371,53 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ol-history-content-pane {
-    animation: none;
+    animation: ol-opacity-in var(--duration-reduced) var(--ease-out) both !important;
   }
+}
+.ol-history-learning,
+.ol-history-learning-review,
+.ol-history-learning-field {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ol-history-learning-field {
+  gap: 4px;
+}
+
+.ol-history-learning-original,
+.ol-history-learning textarea {
+  box-sizing: border-box;
+  background: var(--ol-surface-2);
+  color: var(--ol-ink);
+  border: 1px solid var(--ol-line);
+  border-radius: var(--ol-control-radius);
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 8px;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ol-history-learning-original {
+  max-height: 6em;
+  overflow: auto;
+}
+
+.ol-history-learning textarea {
+  resize: vertical;
+}
+
+.ol-history-learning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ol-history-learning-error {
+  color: var(--ol-err);
 }

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '../../components/ui/Modal';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import {
   siwcAction,
   siwcStatus,
@@ -186,6 +188,28 @@ export function SiwcChannelFields({
           disabled={busy || authorizing}
         />
       )}
+      {!authorizing && (!status.account || status.state === 'reauthorization_required') && (
+        <EmptyState
+          size="card"
+          kind="no-access"
+          icon="lock"
+          iconTone="neutral"
+          title={t(
+            status.state === 'reauthorization_required'
+              ? 'emptyStates.noAccess.siwcReauthTitle'
+              : 'emptyStates.noAccess.siwcRequiredTitle',
+          )}
+          primaryAction={{
+            label: t(
+              status.state === 'reauthorization_required'
+                ? 'emptyStates.noAccess.siwcReauth'
+                : 'emptyStates.noAccess.siwcConnect',
+            ),
+            disabled: busy,
+            onClick: () => void action('sign_in'),
+          }}
+        />
+      )}
       <div role="status">
         <strong>{t('siwc.states.' + status.state)}</strong>
       </div>
@@ -283,7 +307,7 @@ export function SiwcChannelFields({
       )}
       {status.welcomePending && (
         <Modal labelledBy={titleId} zIndex={100} onClose={() => void action('acknowledge')}>
-          <h2 id={titleId}>{t('siwc.welcome')}</h2>
+          <h2 id={titleId}><HeadingText>{t('siwc.welcome')}</HeadingText></h2>
           <p>{t('siwc.description')}</p>
           <Btn variant="primary" disabled={busy} onClick={() => void action('acknowledge')}>
             {t('siwc.gotIt')}

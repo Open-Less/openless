@@ -352,6 +352,11 @@ export const fr: typeof zhCN = {
     durationMinutes: '{{value}}min',
   },
   capsule: {
+    references: 'Pièces jointes',
+    referenceNotice: {
+      tooLarge: 'Élément trop volumineux',
+      captureFailed: 'Élément non capturé',
+    },
     emptyTranscript: 'Vide · Aucune voix',
     transcribing: 'Transcription',
     asking: 'Posez une question',
@@ -772,7 +777,7 @@ export const fr: typeof zhCN = {
       last30Days: '30 derniers jours',
       dailyAverage: '{{value}} / jour',
       minutes: '{{value}} min',
-      hoursMinutes: '{{hours}} h {{minutes}} min',
+      hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
       ariaLabel: 'Indicateur',
@@ -803,6 +808,10 @@ export const fr: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Reformulation de la sélection',
+    selectionPolishStyle: 'Reformulation de la sélection : {{style}}',
+    selectionVoiceEdit: 'Édition vocale de la sélection',
+    voiceEdit: 'Édition vocale',
     exportError: 'Impossible d’exporter l’enregistrement. Réessayez.',
     kicker: 'HISTORIQUE',
     title: 'Historique',
@@ -1311,6 +1320,10 @@ export const fr: typeof zhCN = {
       phoneTitle: 'Téléphone et saisie à distance',
       phoneDesc: 'Connecter un téléphone ou un autre appareil pour la saisie à distance.',
     },
+    dictationReferences: {
+      enabledLabel: 'Joindre des éléments pendant la dictée',
+      enabledDesc: 'Collecte les copies pendant l’enregistrement. Le texte est transmis au modèle de reformulation, qui choisit la position selon le sens et le moment de capture.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Stratégie de reformulation',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1318,6 +1331,7 @@ export const fr: typeof zhCN = {
       liveInputTitle: 'Insertion de texte',
       experiments: 'Configurer les fonctions expérimentales et les extensions.',
       voiceEnhancementTitle: 'Amélioration vocale et suppression de lecture',
+      dictationReferencesTitle: 'Pièces jointes de dictée',
       cursorContextTitle: 'Perception',
       startupDiagnosticsTitle: 'Diagnostic de démarrage',
       cursorContextHint:
@@ -1393,6 +1407,12 @@ export const fr: typeof zhCN = {
       exclamationsLess: 'Moins de points d’exclamation',
       terminalPunctuationMore: 'Utiliser la ponctuation finale',
       terminalPunctuationLess: 'Réduire la ponctuation finale',
+      listUsageMore: 'Préférer les listes',
+      listUsageLess: 'Préférer les lignes sans puces',
+      courteousToneMore: 'Préférer les salutations polies',
+      courteousToneLess: 'Préférer les salutations familières',
+      conciseWordingMore: 'Préférer les formulations concises',
+      conciseWordingLess: 'Préférer les formulations plus complètes',
 
       title: 'Habitudes d’expression',
       enabled: 'Apprendre les habitudes',
@@ -1752,7 +1772,7 @@ export const fr: typeof zhCN = {
       failureKeepsEnabled:
         'Un échec ne désactive pas ce service. Les requêtes utilisent le premier service activé et ne passent pas automatiquement au suivant.',
       reverify: 'Vérifier à nouveau',
-      elapsed: 'Durée : {{ms}} ms',
+      elapsed: 'Durée : {{ms}}\u00a0ms',
       staleResult: 'Le résultat date de plus de 24 heures',
       connectionTitle: 'Connexion au service',
       modelTitle: 'Réglages du modèle',

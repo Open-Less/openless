@@ -5,6 +5,7 @@ import { readStylePackIcon, setStylePackIcon } from '../../api/style-packs';
 import { isStyleIconDataUrl, rasterizeStyleSvg } from '../../lib/stylePackIcon';
 import type { StylePack } from '../../api/contracts';
 import { getStylePackPresentation } from '../../lib/stylePackPresentation';
+import { Button } from '../../ui/controls/Button';
 
 const DEFAULT_ICONS = { raw: 'mic', light: 'feather', structured: 'layout', formal: 'doc' };
 
@@ -61,8 +62,9 @@ export function StylePackIconPicker({
 
   return (
     <span className="ol-style-icon-picker">
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        iconOnly
         className="ol-style-icon-button"
         data-custom={src ? 'true' : undefined}
         onClick={() => inputRef.current?.click()}
@@ -78,7 +80,7 @@ export function StylePackIconPicker({
         <span className="ol-style-icon-edit">
           <Icon name="pencil" size={9} />
         </span>
-      </button>
+      </Button>
       <input
         ref={inputRef}
         type="file"
@@ -92,8 +94,10 @@ export function StylePackIconPicker({
         }}
       />
       {src && (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
           className="ol-style-icon-reset"
           onClick={() => void save(null)}
           disabled={busy}
@@ -101,7 +105,7 @@ export function StylePackIconPicker({
           title={t('style.pack.resetIcon')}
         >
           <Icon name="close" size={10} />
-        </button>
+        </Button>
       )}
     </span>
   );

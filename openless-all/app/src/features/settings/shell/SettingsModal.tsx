@@ -1,9 +1,11 @@
 import { officialLinks } from '../../../lib/officialLinks';
+import { HeadingText } from '../../../ui/layout/HeadingText';
 import { TextField } from '../../../ui/controls/TextField';
 // Settings categories reuse the existing consumers; complex experiments open in the right pane.
 import { useId, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { openExternal } from '../../../api/files';
 import { useMobileLayout, useConservativeLayout } from '../../../lib/useMobileLayout';
 import type { OS } from '../../../runtime/environment';
@@ -32,6 +34,8 @@ import {
 } from '../../local-asr/ExperimentalAsrSection';
 import { ProviderLeaveContext, useProviderForm } from '../../providers/ProviderForm';
 import { TransitionViewport } from '../../../ui/layout/TransitionViewport';
+import { Button } from '../../../ui/controls/Button';
+import { BackButton } from '../../../ui/controls/BackButton';
 
 export type { SettingsSectionId } from './navigation';
 
@@ -146,17 +150,19 @@ export function SettingsModal({
       className="ol-settings-search-field"
       searchAction={
         query && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
             aria-label={t('modal.clearSearch')}
             onClick={() => {
               setQuery('');
               searchRef.current?.focus();
             }}
-            style={{ ...iconButtonStyle, width: 22, height: 22, flexShrink: 0 }}
+            style={{ flexShrink: 0 }}
           >
             <Icon name="close" size={12} />
-          </button>
+          </Button>
         )
       }
     />
@@ -196,7 +202,7 @@ export function SettingsModal({
                 maxHeight: '100%',
                 minHeight: 0,
                 background: 'var(--ol-settings-content-bg)',
-                borderRadius: 0,
+                borderRadius: mobile ? undefined : 0,
                 border: 'none',
                 boxShadow: 'none',
                 display: 'flex',
@@ -230,15 +236,17 @@ export function SettingsModal({
                   >
                     {t('shell.footer.settings')}
                   </div>
-                  <button
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
                     ref={closeRef}
-                    type="button"
                     onClick={closeSettings}
                     aria-label={t('common.close')}
-                    style={{ ...iconButtonStyle, order: 1 }}
+                    style={{ order: 1 }}
                   >
                     <Icon name="close" size={17} />
-                  </button>
+                  </Button>
                   <div style={{ order: 2, flex: '1 0 100%', minWidth: 0 }}>{searchBox}</div>
                 </header>
               )}
@@ -300,7 +308,7 @@ export function SettingsModal({
                           className="ol-settings-rail-btn"
                           style={{
                             ...railButtonStyle,
-                            padding: mobile ? '8px 10px' : '10px',
+                            padding: mobile ? '8px 12px' : '12px',
                           }}
                         >
                           {!mobile && <Icon name={item.icon} size={16} />}
@@ -335,42 +343,54 @@ export function SettingsModal({
                   >
                     <div
                       ref={setChannelBackground}
-                      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        flex: 1,
+                        minHeight: 0,
+                        position: 'relative',
+                      }}
                     >
+                      {!mobile && (
+                        <span
+                          className="ol-settings-auto-save ol-settings-auto-save--pinned"
+                          style={{
+                            top: os === 'mac' ? 52 : 28,
+                          }}
+                        >
+                          {t('modal.autoSaveHint')}
+                        </span>
+                      )}
                       <TransitionViewport
                         mode="page"
                         header={
                           <>
-                            {/* The toolbar belongs to its page; retained forms keep their matching title. */}
+                            {/* The toolbar title belongs to its page; static auto-save chrome stays pinned outside. */}
                             {(!mobile || activeAdvancedPage || activeGeneralPage) && (
                               <div
                                 className="ol-settings-page-toolbar"
                                 style={{
                                   padding: mobile
-                                    ? '18px var(--ol-grid-margin, 24px) 0'
+                                    ? '18px 16px 0'
                                     : os === 'mac'
-                                      ? '48px var(--ol-grid-margin, 28px) 0'
-                                      : '24px var(--ol-grid-margin, 28px) 0',
+                                      ? '48px 28px 0'
+                                      : '24px 28px 0',
                                 }}
                               >
                                 <div className="ol-settings-page-title-group">
                                   {(activeAdvancedPage || activeGeneralPage) && (
-                                    <button
-                                      type="button"
+                                    <BackButton
                                       className="ol-settings-back"
                                       onClick={
                                         activeAdvancedPage
                                           ? backToAdvanced
                                           : () => onGeneralPageChange('root')
                                       }
-                                      aria-label={t('modal.back')}
-                                      title={t('modal.back')}
-                                    >
-                                      <Icon name="chevLeft" size={19} />
-                                    </button>
+                                      label={t('modal.back')}
+                                    />
                                   )}
                                   <h2 className="ol-settings-page-title" tabIndex={-1}>
-                                    {contentTitle}
+                                    <HeadingText>{contentTitle}</HeadingText>
                                     {activeAdvancedPage &&
                                       'beta' in activeAdvancedPage &&
                                       activeAdvancedPage.beta && (
@@ -379,16 +399,19 @@ export function SettingsModal({
                                   </h2>
                                 </div>
                                 {!mobile && (
-                                  <span className="ol-settings-auto-save">
+                                  <span
+                                    className="ol-settings-auto-save ol-settings-auto-save--spacer"
+                                    aria-hidden="true"
+                                  >
                                     {t('modal.autoSaveHint')}
                                   </span>
                                 )}
                               </div>
                             )}
                             <div
+                              className="ol-settings-page-subtitle-wrap"
                               style={{
-                                padding: mobile ? '18px 16px 12px' : '8px 28px 12px',
-                                flexShrink: 0,
+                                padding: mobile ? '16px 16px 12px' : '8px 28px 12px',
                               }}
                             >
                               {mobile && !activeAdvancedPage && !activeGeneralPage && (
@@ -396,25 +419,24 @@ export function SettingsModal({
                                   className="ol-settings-page-title ol-settings-page-title--compact"
                                   tabIndex={-1}
                                 >
-                                  {contentTitle}
+                                  <HeadingText>{contentTitle}</HeadingText>
                                 </h2>
                               )}
-                              {activeAdvancedPage?.id !== 'localModels' && (
-                                <p
-                                  style={{
-                                    margin:
-                                      mobile && !activeAdvancedPage && !activeGeneralPage
-                                        ? '7px 0 0'
-                                        : 0,
-                                    fontSize: 13,
-                                    lineHeight: 1.6,
-                                    color: 'var(--ol-ink-3)',
-                                  }}
-                                  aria-live="polite"
-                                >
-                                  {contentDescription}
-                                </p>
-                              )}
+                              {activeAdvancedPage?.id !== 'localModels' &&
+                                activeAdvancedPage?.id !== 'dictationReferences' && (
+                                  <p
+                                    className="ol-settings-page-subtitle"
+                                    style={{
+                                      margin:
+                                        mobile && !activeAdvancedPage && !activeGeneralPage
+                                          ? '7px 0 0'
+                                          : 0,
+                                    }}
+                                    aria-live="polite"
+                                  >
+                                    {contentDescription}
+                                  </p>
+                                )}
                             </div>
                           </>
                         }
@@ -482,32 +504,22 @@ export function SettingsModal({
                                 </button>
                               ))}
                               {results.length === 0 && (
-                                <div
-                                  style={{
-                                    padding: '24px 16px',
-                                    border: '0.5px solid var(--ol-line)',
-                                    borderRadius: 'var(--ol-r-md)',
-                                    textAlign: 'center',
-                                  }}
-                                >
-                                  <p style={{ fontSize: 13, color: 'var(--ol-ink-3)' }}>
-                                    {t('modal.noResults')}
-                                  </p>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
+                                <EmptyState
+                                  size="page"
+                                  kind="no-results"
+                                  wireframe="no-results"
+                                  title={t('emptyStates.noResults.settingsTitle', {
+                                    query: query.trim(),
+                                  })}
+                                  description={t('emptyStates.noResults.settingsDesc')}
+                                  primaryAction={{
+                                    label: t('emptyStates.clearSearch'),
+                                    onClick: () => {
                                       setQuery('');
                                       searchRef.current?.focus();
-                                    }}
-                                    style={{
-                                      ...navButtonStyle,
-                                      margin: '12px auto 0',
-                                      color: 'var(--ol-blue)',
-                                    }}
-                                  >
-                                    {t('modal.clearSearch')}
-                                  </button>
-                                </div>
+                                    },
+                                  }}
+                                />
                               )}
                             </div>
                           )}
@@ -604,21 +616,6 @@ function HelpLinks() {
     </div>
   );
 }
-
-const iconButtonStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  flexShrink: 0,
-  width: 30,
-  height: 30,
-  padding: 0,
-  border: 0,
-  borderRadius: 'var(--ol-control-radius)',
-  background: 'transparent',
-  color: 'var(--ol-ink-3)',
-  cursor: 'pointer',
-};
 const navButtonStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',

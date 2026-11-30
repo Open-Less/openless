@@ -46,6 +46,14 @@ pub struct CapturedTextTarget {
 }
 
 pub trait HostContextAdapter: Send + Sync {
+    /// Optional structured text from this session's frozen original control.
+    /// Called only with cursor-context consent. No native identity or scene
+    /// metadata belongs in this value. Legacy hosts keep the existing capture.
+    fn capture_document_context(
+        &self,
+    ) -> BoxFuture<'static, Option<crate::host_document::CursorContext>> {
+        Box::pin(async { None })
+    }
     /// Local destination evidence from capture time. This is deliberately kept
     /// separate from HostContextCapture, whose text may be sent to a model.
     fn target_identity(&self) -> Option<crate::host_document::target::HostTargetIdentity> {
@@ -66,6 +74,12 @@ pub trait HostContextAdapter: Send + Sync {
     /// Hosts without a trusted control label/role leave this unavailable.
     fn input_location(&self) -> Option<String> {
         None
+    }
+    /// Optional blocking-host implementation. The result is trusted semantic
+    /// vocabulary only; URL/title/page text require a separate per-turn grant.
+    fn capture_input_location(&self) -> BoxFuture<'static, Option<String>> {
+        let location = self.input_location();
+        Box::pin(async move { location })
     }
     /// Capture foreground application metadata for attribution and input policy.
     /// `include_cursor=false` forbids reading document/AX text, not querying the
@@ -322,6 +336,8 @@ pub enum EngineProgress {
 }
 
 pub trait EngineProgressSink: Send + Sync {
+    /// Snapshot after recorder stop has frozen the last clipboard revision.
+    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError>;
 }
 
@@ -860,6 +876,10 @@ pub trait TextPolisher: Send + Sync {
 }
 
 pub trait TextInserter: Send + Sync {
+    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
+    /// Optional desktop reference enrichment after all text processing, before history/delivery.
+    /// Other hosts retain exact legacy behavior without implementing this hook.
+    fn enrich_dictation_text(&self, _session_id: SessionId, text: String, _duration_ms: u64) -> String { text }
     /// Desktop keyboard/input-source preparation must run in the serialized
     /// processing lane, so a recording never owns another segment's native state.
     fn defer_preparation_until_stop(&self) -> bool {
@@ -919,6 +939,13 @@ pub trait TextInsertionSession: Send + Sync {
 /// document baseline. Keeping that decision here prevents macOS AX code from
 /// owning vocabulary policy or accepting a report from a stale generation.
 pub trait EditObservationSink: Send + Sync {
+    /// Snapshot-based native evidence may propose confirmed words only.
+    /// Expression samples need the explicit history feedback choice.
+    fn publish_vocabulary_only(&self, edit: crate::host_document::EditPair) -> bool {
+        let _ = edit;
+        false
+    }
+
     fn observation_id(&self) -> Option<u64> {
         None
     }

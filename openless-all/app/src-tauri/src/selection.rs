@@ -577,9 +577,10 @@ pub(crate) fn selection_result_fallback(
 
 #[path = "selection/recovery_notice.rs"]
 mod recovery_notice;
-pub(crate) use recovery_notice::{capacity_failure_message, original_recovery_message, uncertain_write_message};
+pub(crate) use recovery_notice::{capacity_failure_message, no_selection_message, original_recovery_message, uncertain_write_message};
 
-/// Final native handoff. Successful selection writes never touch the clipboard.
+/// Native handoff, followed on macOS by at most one paste into the still-bound
+/// original selection. No clipboard changes follow a confirmed replacement.
 pub(crate) fn insert_selection_result(
     target: &SelectionInsertionTarget,
     source_text: &str,
@@ -597,7 +598,27 @@ pub(crate) fn insert_selection_result(
                 target,
             ))
         },
-        |error| direct_delivery::fallback_result(error, selection_result_fallback(target, text)),
+        |error| {
+            #[cfg(target_os = "macos")]
+            {
+                direct_delivery::recover_with_paste(
+                    error,
+                    || crate::host_document::selection_replacement_confirmed(target, text),
+                    || {
+                        let expected = *target.original_clipboard.lock();
+                        crate::insertion::TextInserter::new().insert_selection_guarded(
+                            text,
+                            expected,
+                            || crate::host_document::selection_paste_is_safe(target, source_text),
+                            || crate::host_document::selection_replacement_confirmed(target, text),
+                        )
+                    },
+                    || selection_result_fallback(target, text),
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            direct_delivery::fallback_result(error, selection_result_fallback(target, text))
+        },
     )
 }
 
@@ -847,6 +868,44 @@ pub(crate) fn capture_capsule_menu_input_target() -> Option<SelectionInsertionTa
     let mut target = capture_selection_insertion_target();
     target.strict_input_target = true;
     native_input_target_is_current(&target).then_some(target)
+}
+
+pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertionTarget) -> bool {
+    target.cancelled.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Target guard for ordered material dictation delivery after the user may have
+/// switched tabs/pages within the same app (e.g. taking a screenshot in another
+/// browser tab and returning to the original tab). Still fences explicit
+/// cancellation and app/window switches without rejecting recreated webview AX
+/// elements or shifted caret offsets.
+pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    if selection_insertion_target_is_cancelled(target) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return target.windows.is_some_and(|captured| {
+            capture_windows_selection_target()
+                .is_some_and(|current| current.foreground_window == captured.foreground_window)
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return target.macos.as_ref().is_some_and(|captured| {
+            captured.front_app_pid.is_some_and(|pid| {
+                current_front_app_pid() == Some(pid)
+                    && captured
+                        .dictation_window
+                        .is_none_or(|window| macos_front_window_id(pid) == Some(window))
+            })
+        });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = target;
+        true
+    }
 }
 
 pub(crate) fn capsule_menu_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
@@ -1251,6 +1310,7 @@ fn simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissReason> {
 /// and keeps these internal markers out of the user's clipboard history.
 #[cfg(target_os = "windows")]
 fn windows_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissReason> {
+    let _own_write = crate::dictation_references::self_write();
     let Some(_delivery) = crate::insertion::clipboard_delivery::try_lock() else {
         return Err(SelectionCaptureMissReason::ClipboardReadFailed);
     };
@@ -1316,8 +1376,18 @@ impl clipboard_capture::ClipboardCapture for arboard::Clipboard {
     }
 
     fn restore_text(&mut self, text: &str) {
-        if let Err(error) = self.set_text(text) {
-            log::warn!("[selection] clipboard restore failed: {error}");
+        let expected = clipboard_capture::ClipboardCapture::sequence(self);
+        clipboard_capture::ClipboardCapture::restore_text_if_current(self, text, expected);
+    }
+    fn restore_text_if_current(&mut self, text: &str, expected: u64) -> bool {
+        let own_write = crate::dictation_references::self_write();
+        match crate::insertion::owned_clipboard::write_text(text, Some(expected)) {
+            Ok(receipt) => { own_write.commit_revision(Some(receipt.revision)); true }
+            Err(error) => {
+                log::warn!("[selection] clipboard restore failed: {error}");
+                if crate::insertion::clipboard_sequence() == Some(expected) { crate::dictation_references::discard_capture_revision(expected); }
+                false
+            }
         }
     }
 }
@@ -1326,6 +1396,7 @@ impl clipboard_capture::ClipboardCapture for arboard::Clipboard {
 /// selection, then restore the user's clipboard.
 #[cfg(target_os = "macos")]
 fn macos_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissReason> {
+    let own_write = crate::dictation_references::self_write();
     let Some(_delivery) = crate::insertion::clipboard_delivery::try_lock() else {
         return Err(SelectionCaptureMissReason::ClipboardReadFailed);
     };
@@ -1350,10 +1421,9 @@ fn macos_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissRea
     //    copy actually overwrote it (if it is still the sentinel, Cmd+C did not take effect or
     //    the target app has no selection).
     let sentinel = format!("__openless_qa_sentinel_{}__", uuid_like_token());
-    if let Err(e) = clipboard.set_text(sentinel.clone()) {
-        log::warn!("[selection] clipboard set_text(sentinel) failed: {e}");
-        return Err(SelectionCaptureMissReason::ClipboardSentinelWriteFailed);
-    }
+    let receipt = crate::insertion::owned_clipboard::write_text(&sentinel, None)
+        .map_err(|e| { log::warn!("[selection] clipboard set_text(sentinel) failed: {e}"); SelectionCaptureMissReason::ClipboardSentinelWriteFailed })?;
+    own_write.commit_revision(Some(receipt.revision));
 
     // c) Simulate Cmd+C
     let mut post_ok = post_copy_shortcut();
@@ -1380,15 +1450,11 @@ fn macos_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissRea
         return Err(SelectionCaptureMissReason::ClipboardReadFailed);
     }
     // d) Restore the original clipboard
-    if let Some(ref prev) = original {
-        if let Err(e) = clipboard.set_text(prev) {
+    match crate::insertion::owned_clipboard::write_text(original.as_deref().unwrap_or(""), copied_sequence) {
+        Ok(receipt) => own_write.commit_revision(Some(receipt.revision)),
+        Err(e) => {
             log::warn!("[selection] clipboard restore failed: {e}");
-        }
-    } else {
-        // The user's original clipboard was empty → clear the sentinel / selection to avoid
-        // polluting it.
-        if let Err(e) = clipboard.set_text("") {
-            log::warn!("[selection] clipboard clear failed: {e}");
+            if let Some(revision) = copied_sequence.filter(|r| crate::insertion::clipboard_sequence() == Some(*r)) { crate::dictation_references::discard_capture_revision(revision); }
         }
     }
 

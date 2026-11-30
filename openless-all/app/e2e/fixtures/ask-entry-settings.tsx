@@ -1,5 +1,6 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { createRoot } from 'react-dom/client';
+import { useState } from 'react';
 import type { AskEntrySettings } from '../../src/features/settings/sections/askEntrySettings';
 import { mockSettings } from '../../src/lib/ipc/mock-data';
 import { getPreviewProfile } from '../../src/preview/profiles';
@@ -16,8 +17,13 @@ let microphoneStatus = 'denied';
 let permissionRequests = 0;
 let settingsOpened = 0;
 let finishWrite: ((failed: boolean) => void) | undefined;
+let showControls = (_open: boolean) => {};
+const permissionWrites: unknown[] = [];
 const fixture = {
   writes,
+  permissionWrites,
+  openControls: () => showControls(true),
+  closeControls: () => showControls(false),
   microphoneReads: () => microphoneReads,
   permissionRequests: () => permissionRequests,
   settingsOpened: () => settingsOpened,
@@ -64,13 +70,29 @@ mockIPC(
       case 'experimental_asr_status':
         return [];
       case 'ask_get_context_permission':
-        return true;
+        return localStorage.getItem('fixture.askContext') !== 'false';
+      case 'ask_set_context_permission': {
+        const { allowed } = args as { allowed: boolean };
+        localStorage.setItem('fixture.askContext', String(allowed));
+        if (!allowed) {
+          const permissions = JSON.parse(localStorage.getItem('fixture.askReadPermissions') ?? '{}');
+          localStorage.setItem('fixture.askReadPermissions', JSON.stringify({ ...permissions, browserSelection: false }));
+        }
+        return;
+      }
       case 'ask_get_read_permissions':
-        return JSON.parse(localStorage.getItem('fixture.askReadPermissions') ?? '{"browserTab":false,"voiceHistory":false}');
+        return JSON.parse(localStorage.getItem('fixture.askReadPermissions') ?? '{"browserTab":false,"browserSelection":false,"voiceHistory":false}');
       case 'ask_set_read_permissions': {
         const { permissions } = args as { permissions: { browserTab: boolean; voiceHistory: boolean } };
-        localStorage.setItem('fixture.askReadPermissions', JSON.stringify(permissions));
-        return permissions;
+        permissionWrites.push(permissions);
+        const commit = () => {
+          localStorage.setItem('fixture.askReadPermissions', JSON.stringify(permissions));
+          return permissions;
+        };
+        if (!params.has('deferPermissions')) return commit();
+        return new Promise((resolve, reject) => {
+          finishWrite = (failed) => failed ? reject(new Error('Permission save failed')) : resolve(commit());
+        });
       }
       case 'ask_get_entry_settings': {
         const stored = localStorage.getItem(settingsKey);
@@ -110,14 +132,27 @@ const { SettingsModal } = await import('../../src/features/settings/shell/Settin
 const { AppViewport } = await import('../../src/ui/layout/AppViewport');
 const { InteractionProvider } = await import('../../src/ui/overlays/InteractionProvider');
 const { TooltipProvider } = await import('../../src/ui/overlays/Tooltip');
+const { AskEntrySettingsSection } = await import('../../src/features/settings/sections/AskEntrySettingsSection');
+const { AskHistorySection } = await import('../../src/features/settings/sections/AskHistorySection');
 await i18nReady;
+
+// Retained controls are exercised in isolation while the product entry is hidden.
+function SettingsFixture() {
+  const [controls, setControls] = useState(false);
+  showControls = setControls;
+  return controls ? <>
+    <h1>Ask Anything</h1>
+    <AskEntrySettingsSection />
+    <AskHistorySection compact />
+  </> : <SettingsModal os="mac" onClose={() => undefined} />;
+}
 
 createRoot(document.getElementById('root')!).render(
   <AppViewport>
     <InteractionProvider>
       <TooltipProvider>
         <HotkeySettingsProvider>
-          <SettingsModal os="mac" onClose={() => undefined} />
+          <SettingsFixture />
         </HotkeySettingsProvider>
       </TooltipProvider>
     </InteractionProvider>

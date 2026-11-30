@@ -80,7 +80,10 @@ for (const narrow of [false, true]) {
     await expect(selectAll).toHaveCount(0);
 
     await select.click();
-    await expect(done).toHaveCSS('transition-property', 'inline-size, border-radius');
+    await expect(done).toHaveCSS(
+      'transition-property',
+      'inline-size, border-radius, transform, background-color',
+    );
     await expect
       .poll(async () => {
         const rect = await bounds(done);

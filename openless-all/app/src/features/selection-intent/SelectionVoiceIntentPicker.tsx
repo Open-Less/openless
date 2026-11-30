@@ -9,6 +9,7 @@ import {
   listenSelectionVoiceIntentShown,
 } from '../../api/selection';
 import { useModalActive } from '../../ui/layout/AppViewport';
+import { Button } from '../../ui/controls/Button';
 
 export function SelectionVoiceIntentPicker() {
   const { t } = useTranslation();
@@ -131,31 +132,35 @@ export function SelectionVoiceIntentPicker() {
       <footer className="ol-intent-footer">
         <div className="ol-intent-options">
           {sourceText.trim() ? (
-            <button
+            <Button
+              variant="secondary"
               className="ol-tool-button"
               disabled={busy || !ready}
               onClick={() => choose('edit')}
             >
               <PencilLine size={20} />
               {t('selectionVoiceIntent.edit')}
-            </button>
+            </Button>
           ) : null}
-          <button
-            className="ol-tool-button is-primary"
+          <Button
+            variant="primary"
+            className="ol-tool-button"
             disabled={busy || !ready}
             onClick={() => choose('compose')}
           >
             <PenLine size={20} />
             {t('selectionVoiceIntent.compose')}
-          </button>
+          </Button>
         </div>
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
           className="ol-tool-button ol-intent-cancel"
           disabled={busy}
           onClick={() => cancel.current?.()}
         >
           {t('selectionVoiceIntent.cancel')}
-        </button>
+        </Button>
       </footer>
     </main>
   );

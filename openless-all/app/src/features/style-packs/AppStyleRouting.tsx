@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import type {
   AppStyleAssignment,
@@ -21,6 +22,7 @@ import { listenHistoryChanges } from '../../runtime/domain-events';
 import { getShortcutPlatform } from '../../runtime/environment';
 import { listenMainWindowFocus } from '../../runtime/windows/mainWindowFocus';
 import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Select } from '../../ui/controls/Select';
 import { TextField } from '../../ui/controls/TextField';
 import { Card } from '../../ui/layout/Card';
@@ -277,7 +279,7 @@ export function AppStyleRouting() {
       </p>
       <div className="ol-app-style-panels">
         <Card className="ol-app-style-panel">
-          <h2>{t('appStyles.byCategory')}</h2>
+          <h2><HeadingText>{t('appStyles.byCategory')}</HeadingText></h2>
           <div
             className="ol-app-style-panel-body ol-app-style-categories"
             style={{
@@ -312,7 +314,7 @@ export function AppStyleRouting() {
           </div>
         </Card>
         <Card className="ol-app-style-panel">
-          <h2>{t('appStyles.byApp')}</h2>
+          <h2><HeadingText>{t('appStyles.byApp')}</HeadingText></h2>
           <div className="ol-app-style-app-search">
             <TextField
               aria-label={t('appStyles.searchApps')}
@@ -342,9 +344,9 @@ export function AppStyleRouting() {
                         }}
                       />
                     )}
-                    <span title={app.name}>
-                      {app.name}
-                      {category && <small>{categoryLabel(category)}</small>}
+                    <span style={{ minWidth: 0, display: 'grid' }}>
+                      <span className="ol-text-ellipsis">{app.name}</span>
+                      {category && <small className="ol-text-ellipsis">{categoryLabel(category)}</small>}
                     </span>
                   </span>
                   {picker({ target: 'app', appId: app.id, stylePackId }, app.name, inherited)}
@@ -352,9 +354,24 @@ export function AppStyleRouting() {
               );
             })}
             {!apps.length && (
-              <p className="ol-app-style-hint">
-                {t(appSearch.trim() ? 'appStyles.noApps' : 'appStyles.empty')}
-              </p>
+              appSearch.trim() ? (
+                <EmptyState
+                  size="row"
+                  kind="no-results"
+                  title={t('emptyStates.noResults.appsTitle', { query: appSearch.trim() })}
+                  primaryAction={{
+                    label: t('emptyStates.clearSearch'),
+                    onClick: () => setAppSearch(''),
+                  }}
+                />
+              ) : (
+                <EmptyState
+                  size="card"
+                  kind="first-use"
+                  icon="app-window"
+                  title={t('emptyStates.firstUse.appRoutingTitle')}
+                />
+              )
             )}
           </div>
         </Card>

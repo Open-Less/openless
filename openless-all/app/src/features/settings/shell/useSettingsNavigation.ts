@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getDictationReferencesStatus } from '../../../api/dictationReferences';
 import { ensureLocaleLoaded, SUPPORTED_LOCALES } from '../../../i18n';
 import { isTauriHost, type OS } from '../../../runtime/environment';
 import { getCachedPlatformCapabilities, getPlatformCapabilities } from '../../../runtime/platform';
 import {
   SETTINGS_SECTIONS,
+  advancedPageDescriptionKey,
   searchSettingsSections,
   visibleAdvancedPages,
   visibleGeneralPages,
@@ -56,6 +58,7 @@ export function useSettingsNavigation({
   const [asrNavigation, setAsrNavigation] = useState(0);
   const [query, setQuery] = useState('');
   const [platformCaps, setPlatformCaps] = useState(getCachedPlatformCapabilities);
+  const [referencesSupported, setReferencesSupported] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -74,11 +77,12 @@ export function useSettingsNavigation({
   );
   const searching = query.trim().length > 0;
   const results = searchSettingsSections(sections, query);
-  const advancedPages = visibleAdvancedPages(platformCaps?.platform, os);
+  const advancedPages = visibleAdvancedPages(platformCaps?.platform, os, referencesSupported);
   const activeAdvancedPage =
     section === 'advanced' && !searching
       ? advancedPages.find((page) => page.id === advancedPage)
       : undefined;
+  const advancedDescriptionKey = activeAdvancedPage && advancedPageDescriptionKey(activeAdvancedPage.id);
   const activeGeneralPage =
     section === 'general' && !searching
       ? visibleGeneralPages(platformCaps?.platform, os, isTauriHost()).find(
@@ -100,11 +104,7 @@ export function useSettingsNavigation({
     : showingVoiceSettings
       ? t('settings.recording.dsp.description')
       : activeAdvancedPage
-        ? t(
-            activeAdvancedPage.id === 'intentRouting'
-              ? 'askEntrySettings.routingHint'
-              : `modal.advancedPages.${activeAdvancedPage.id}`,
-          )
+        ? advancedDescriptionKey ? t(advancedDescriptionKey) : ''
         : activeGeneralPage
           ? t(activeGeneralPage.descriptionKey)
           : t(`modal.descriptions.${section}`);
@@ -112,8 +112,13 @@ export function useSettingsNavigation({
   useEffect(() => {
     let active = true;
     void getPlatformCapabilities()
-      .then((caps) => {
-        if (active) setPlatformCaps(caps);
+      .then(async (caps) => {
+        if (!active) return;
+        setPlatformCaps(caps);
+        if (caps.platform === 'desktop') {
+          const { supported } = await getDictationReferencesStatus();
+          if (active) setReferencesSupported(supported);
+        }
       })
       .catch((error) => {
         if (active) console.warn('[settings] capability read failed', error);
@@ -137,10 +142,12 @@ export function useSettingsNavigation({
     if (advancedPage !== 'voiceEnhancement' && voiceSettingsOpen) setVoiceSettingsOpen(false);
     if (
       advancedPage &&
-      !visibleAdvancedPages(platformCaps?.platform, os).some((page) => page.id === advancedPage)
+      !visibleAdvancedPages(platformCaps?.platform, os, referencesSupported).some(
+        (page) => page.id === advancedPage,
+      )
     )
       setAdvancedPage(null);
-  }, [advancedPage, voiceSettingsOpen, platformCaps, os]);
+  }, [advancedPage, voiceSettingsOpen, platformCaps, os, referencesSupported]);
 
   const closeSettings = () => {
     void beforeLeave(() => {

@@ -30,6 +30,7 @@ export function VocabularySelectionToggle({
       </span>
       <Button
         size="sm"
+        data-ol-round={selecting || undefined}
         className="ol-vocab-select-mode"
         ariaLabel={selecting ? t('vocab.doneSelecting') : t('vocab.selecting')}
         style={{ padding: 0, transition: 'var(--ol-vocab-select-transition)' }}

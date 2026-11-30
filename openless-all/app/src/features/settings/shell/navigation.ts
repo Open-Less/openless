@@ -1,5 +1,6 @@
 import type { OS } from '../../../runtime/environment';
 import type { PlatformKind } from '../../../api/contracts';
+import { ASK_ANYTHING_AVAILABLE } from '../../../lib/appVersion';
 
 export type SettingsSectionId =
   | 'general'
@@ -19,6 +20,12 @@ export const ADVANCED_PAGES = [
     id: 'cursorContext',
     icon: 'search',
     titleKey: 'settings.advancedPages.cursorContextTitle',
+    beta: true,
+  },
+  {
+    id: 'dictationReferences',
+    icon: 'paperclip',
+    titleKey: 'settings.advancedPages.dictationReferencesTitle',
     beta: true,
   },
   {
@@ -51,6 +58,11 @@ export const ADVANCED_PAGES = [
 
 export type AdvancedPage = (typeof ADVANCED_PAGES)[number];
 export type AdvancedPageId = AdvancedPage['id'];
+
+export function advancedPageDescriptionKey(page: AdvancedPageId): string | undefined {
+  if (page === 'dictationReferences') return undefined;
+  return page === 'intentRouting' ? 'askEntrySettings.routingHint' : `modal.advancedPages.${page}`;
+}
 
 export const GENERAL_PAGES = [
   {
@@ -107,6 +119,7 @@ export function visibleGeneralPages(
 ): GeneralPage[] {
   const unifiedAsk = native && platform === 'desktop' && (os === 'mac' || os === 'win');
   return GENERAL_PAGES.filter((page) => {
+    if ((page.id === 'askEntry' || page.id === 'askHistory') && !ASK_ANYTHING_AVAILABLE) return false;
     if (page.id === 'translation') return platform == null || platform === 'desktop';
     if (page.id === 'askEntry') return unifiedAsk;
     if (page.id === 'askHistory') return !unifiedAsk;
@@ -116,8 +129,14 @@ export function visibleGeneralPages(
   });
 }
 
-export function visibleAdvancedPages(platform: PlatformKind | undefined, os: OS): AdvancedPage[] {
+export function visibleAdvancedPages(
+  platform: PlatformKind | undefined,
+  os: OS,
+  dictationReferencesSupported = false,
+): AdvancedPage[] {
   return ADVANCED_PAGES.filter((page) => {
+    if (page.id === 'dictationReferences')
+      return platform === 'desktop' && dictationReferencesSupported;
     if (page.id === 'intentRouting') return platform === 'desktop' && (os === 'mac' || os === 'win');
     if (page.id === 'liveInput') return platform === 'desktop' && os === 'win';
     if (page.id === 'localModels') return platform === 'desktop' && os === 'mac';

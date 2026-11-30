@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DictionaryEntry, VocabPreset } from '../../api/contracts';
 import { createDeletionBatch, IncompleteDeletion } from '../../api/deletion-batch';
@@ -10,7 +10,9 @@ import {
   updateVocab,
 } from '../../api/vocabulary';
 import { listenVocabularyChanges } from '../../api/vocabulary-events';
+import { readCachedVocabEntries, writeCachedVocabEntries } from '../../data/vocabulary';
 import { useExitMount } from '../../lib/useExitMount';
+import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import { DEFAULT_VOCAB_PRESETS, loadVocabPresets } from '../../lib/vocabPresets';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 
@@ -21,8 +23,16 @@ type SourceFilter = 'all' | 'auto' | 'manual';
 
 export function useVocabularyWorkspace() {
   const { t } = useTranslation();
-  const [entries, setEntries] = useState<DictionaryEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialEntries = readCachedVocabEntries();
+  const [entries, setEntriesRaw] = useState<DictionaryEntry[]>(() => initialEntries ?? []);
+  const setEntries: typeof setEntriesRaw = useCallback((value) => {
+    setEntriesRaw((current) => {
+      const next = typeof value === 'function' ? value(current) : value;
+      writeCachedVocabEntries(next);
+      return next;
+    });
+  }, []);
+  const [loading, setLoading] = useState(() => initialEntries === null);
 
   const [error, setError] = useState<string | null>(null);
   const [presets, setPresets] = useState<VocabPreset[]>(DEFAULT_VOCAB_PRESETS);
@@ -58,6 +68,7 @@ export function useVocabularyWorkspace() {
     try {
       const data = await listVocab();
       if (request !== readRequest.current) return;
+      setError(null);
       setEntries(data);
       const ids = new Set(data.map((entry) => entry.id));
       setSelectedIds((current) => new Set([...current].filter((id) => ids.has(id))));
@@ -79,6 +90,7 @@ export function useVocabularyWorkspace() {
       .catch((error) => {
         if (!cancelled) setError(error instanceof Error ? error.message : String(error));
       });
+    void refresh();
     void listenVocabularyChanges(() => {
       if (!cancelled && !deleting.current) void refresh();
     })
@@ -86,10 +98,7 @@ export function useVocabularyWorkspace() {
         if (cancelled) stop();
         else unlisten = stop;
       })
-      .catch((error) => console.warn('[vocabulary] could not subscribe to changes', error))
-      .finally(() => {
-        if (!cancelled) void refresh();
-      });
+      .catch((error) => console.warn('[vocabulary] could not subscribe to changes', error));
     return () => {
       cancelled = true;
       readRequest.current++;
@@ -253,7 +262,7 @@ export function useVocabularyWorkspace() {
     setNewWordTemplateIds([]);
     setNewWordOpen(false);
     if (failures > 0) {
-      setError(`部分词条添加失败（${failures}）`);
+      setError(t('emptyStates.partialAddFailed', { count: failures }));
     } else {
       flashSaved();
     }
@@ -279,7 +288,7 @@ export function useVocabularyWorkspace() {
           { opacity: 1, transform: 'scale(1)' },
           { opacity: 0, transform: 'scale(0.92)' },
         ],
-        { duration: 140, easing: 'ease-out', fill: 'forwards' },
+        { duration: motionDuration.exitSm, easing: motionEasing('in'), fill: 'forwards' },
       ).finished;
     } catch {
       /* Reconcile the view even if the card animation is interrupted. */
@@ -341,7 +350,7 @@ export function useVocabularyWorkspace() {
       if (previous != null && Math.abs(previous - current) > 1) {
         element.animate(
           [{ transform: `translateY(${previous - current}px)` }, { transform: 'translateY(0)' }],
-          { duration: 280, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+          { duration: motionDuration.md, easing: motionEasing('move') },
         );
       }
     });
@@ -352,6 +361,8 @@ export function useVocabularyWorkspace() {
     t,
     loading,
     error,
+    refresh,
+    totalCount: entries.length,
     presets,
     filter,
     setFilter,

@@ -1394,6 +1394,7 @@ async fn run_cloud_polish(
     if cancellation.is_cancelled() {
         return Err(cancelled_provider_error());
     }
+    let document_permit = context.document_request_permit();
     let call_label = match &provider {
         CloudPolisherProvider::OpenAi(provider) => provider.call_label(),
         CloudPolisherProvider::Gemini(_) => crate::polish::LlmCallLabel {
@@ -1422,6 +1423,7 @@ async fn run_cloud_polish(
         context.polish.style_system_prompt.clone()
     };
     let style_system_prompt = context.with_input_scene_prefix(style_system_prompt);
+    let cursor_context = context.request_cursor_context();
     let stream = PolishStreamPublisher::new(
         Arc::clone(&partials),
         Arc::clone(&cancellation),
@@ -1432,7 +1434,8 @@ async fn run_cloud_polish(
     );
     let on_delta = |delta: &str| stream.publish(delta);
     let should_cancel = || stream.should_cancel();
-    let result = if context.polish.selection_input {
+    let result = crate::host_document::permission::dispatch(document_permit, async {
+    if context.polish.selection_input {
         let (system, user) = context.effective_polish_prompts(&raw_text);
         match &provider {
             CloudPolisherProvider::OpenAi(provider) => {
@@ -1461,7 +1464,7 @@ async fn run_cloud_polish(
                         context.polish.chinese_script_preference,
                         context.polish.output_language_preference,
                         context.polish.front_app.as_deref(),
-                        context.polish.cursor_context.as_deref(),
+                        cursor_context.as_deref(),
                         &prior_turns,
                         context.polish.edit_plan_input,
                     )
@@ -1478,7 +1481,7 @@ async fn run_cloud_polish(
                         context.polish.chinese_script_preference,
                         context.polish.output_language_preference,
                         context.polish.front_app.as_deref(),
-                        context.polish.cursor_context.as_deref(),
+                        cursor_context.as_deref(),
                         &prior_turns,
                         context.polish.edit_plan_input,
                         on_delta,
@@ -1497,7 +1500,7 @@ async fn run_cloud_polish(
                         context.polish.chinese_script_preference,
                         context.polish.output_language_preference,
                         context.polish.front_app.as_deref(),
-                        context.polish.cursor_context.as_deref(),
+                        cursor_context.as_deref(),
                         &prior_turns,
                         context.polish.edit_plan_input,
                     )
@@ -1514,7 +1517,7 @@ async fn run_cloud_polish(
                         context.polish.chinese_script_preference,
                         context.polish.output_language_preference,
                         context.polish.front_app.as_deref(),
-                        context.polish.cursor_context.as_deref(),
+                        cursor_context.as_deref(),
                         &prior_turns,
                         context.polish.edit_plan_input,
                         on_delta,
@@ -1523,7 +1526,8 @@ async fn run_cloud_polish(
                     .await
             }
         }
-    };
+    }
+    }).await?;
     if let Some(error) = stream.take_error() {
         return Err(error);
     }
@@ -2449,11 +2453,12 @@ pub(crate) async fn polish_with_omni_text(
             "polish input must not be empty",
         ));
     }
-    let (system_prompt, user_prompt) = context.effective_polish_prompts(raw_text);
     let provider = build_omni_provider(credentials, context).await?;
-    let polished = provider
-        .complete(&system_prompt, &user_prompt, None)
-        .await
+    let document_permit = context.document_request_permit();
+    let (system_prompt, user_prompt) = context.effective_polish_prompts(raw_text);
+    let polished = crate::host_document::permission::dispatch(
+        document_permit, provider.complete(&system_prompt, &user_prompt, None),
+    ).await?
         .map_err(|error| {
             if context.polish.selection_input {
                 map_selection_provider_error(error)
@@ -3018,13 +3023,24 @@ impl DictationEngine for SharedOmniDictationEngine {
                         .collect::<Vec<_>>(),
                 )
             };
-            let system_prompt = build_omni_prompt(&context);
+            let document_permit = if session.provider.is_transcription_only() {
+                None
+            } else {
+                context.document_request_permit()
+            };
+            let references = progress.dictation_references(session_id);
+            let request_materials = crate::dictation_references::PreparedMaterials::new("", references.clone(), duration_ms);
+            let sends_materials = !request_materials.is_empty() && !session.provider.is_transcription_only();
+            let mut system_prompt = build_omni_prompt(&context);
+            if sends_materials { system_prompt.push_str(crate::dictation_references::MATERIAL_POLISH_INSTRUCTIONS); }
+            let user_text = if sends_materials { request_materials.model_input.as_str() } else { "" };
             let offset = Arc::new(AtomicU64::new(0));
             let publish_error: Arc<Mutex<Option<BackendError>>> = Arc::new(Mutex::new(None));
             let sink = Arc::clone(&progress);
             let stream_offset = Arc::clone(&offset);
             let stream_error = Arc::clone(&publish_error);
             let on_delta = move |delta: &str| {
+                if sends_materials { return; }
                 if stream_error.lock().is_some() {
                     return;
                 }
@@ -3056,9 +3072,9 @@ impl DictationEngine for SharedOmniDictationEngine {
                     if let Some(live) = live {
                         live.finish().await.map(|transcript| transcript.text).map_err(map_asr_error)
                     } else {
-                        provider.complete_streaming(
-                            &system_prompt, "", Some(&wav), on_delta, should_cancel,
-                        ).await.map_err(map_omni_error)
+                        crate::host_document::permission::dispatch(document_permit, provider.complete_streaming(
+                            &system_prompt, user_text, Some(&wav), on_delta, should_cancel,
+                        )).await?.map_err(map_omni_error)
                     }
                 } => result,
             };
@@ -3112,11 +3128,19 @@ impl DictationEngine for SharedOmniDictationEngine {
             if session.cancellation.is_cancelled() {
                 return Err(EngineFailure::from(cancelled_omni_error()));
             }
+            let speech = request_materials.speech_only(&output);
+            let materials = crate::dictation_references::PreparedMaterials::new(&speech, references, duration_ms);
+            let (polish_failed, output) = if sends_materials {
+                let failed = !materials.accepts(&output);
+                (failed, materials.validated_output(output))
+            } else {
+                (false, materials.raw_fallback_text())
+            };
             progress
                 .publish(
                     session_id,
                     EngineProgress::PolishDelta(crate::PolishDelta {
-                        text: output.clone(),
+                        text: materials.display(&output),
                         offset: 0,
                         is_final: true,
                     }),
@@ -3125,14 +3149,14 @@ impl DictationEngine for SharedOmniDictationEngine {
             let has_audio_recording = archive.as_ref().map(|item| item.is_available());
             remove_omni_session(&sessions, session_id, &session);
             Ok(EngineResult {
-                raw_text: output.clone(),
+                raw_text: speech,
                 asr_transcript: None,
                 polished_text: output,
                 polish_source: None,
                 asr_call_label: None,
                 llm_call_label: None,
                 duration_ms,
-                polish_failed: false,
+                polish_failed,
                 asr_ms: None,
                 polish_ms,
                 has_audio_recording,

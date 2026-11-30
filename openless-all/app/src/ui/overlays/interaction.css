@@ -60,31 +60,7 @@
   align-items: center;
 }
 
-.ol-confirm-dialog-actions button {
-  max-width: 100%;
-  padding: 7px 14px;
-  min-height: 34px;
-  border-radius: var(--ol-button-radius);
-  --ol-corner-radius: var(--ol-button-radius);
-  font-size: 13.5px;
-  font-weight: var(--ol-font-weight-medium);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
 
-.ol-confirm-primary {
-  color: var(--ol-accent-solid-ink);
-  background: var(--ol-accent-solid-bg);
-}
-.ol-confirm-danger {
-  color: var(--ol-danger-solid-ink);
-  background: var(--ol-danger-solid-bg);
-}
-.ol-confirm-cancel {
-  color: var(--ol-ink-2);
-  background: var(--ol-control-solid);
-  border: 0.5px solid var(--ol-line-strong);
-}
 
 .ol-structured-dialog .ol-confirm-dialog {
   align-items: stretch;

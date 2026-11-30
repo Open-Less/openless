@@ -1,4 +1,5 @@
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { DownloadStatusText } from '../../ui/feedback/DownloadStatusText';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -72,6 +73,7 @@ export function ExperimentalAsrSection({
           >
             <SettingRow
               className="ol-experimental-model-row"
+              descriptionPlacement="popover"
               label={
                 status.model === 'text-stream'
                   ? `${name} · ${t('experimentalAsr.recommended')}`
@@ -133,15 +135,17 @@ export function ExperimentalAsrSection({
               </div>
               <div className="ol-model-action">
                 {status.phase === 'ready' && (
-                  <button
-                    type="button"
+                  <Btn
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
                     className="ol-model-channel-link"
                     title={t('experimentalAsr.openChannels')}
                     aria-label={t('experimentalAsr.openChannels')}
                     onClick={() => void onOpenAsr().catch((e) => setNavigationError(String(e)))}
                   >
                     <Icon name="chevRight" size={17} />
-                  </button>
+                  </Btn>
                 )}
               </div>
               <div className="ol-experimental-model-actions">
@@ -247,7 +251,7 @@ export function ExperimentalAsrGuidance({
       render={() => (
         <>
           <h2 id="experimental-asr-ready-title" style={{ fontSize: 17 }}>
-            {t('experimentalAsr.readyTitle')}
+            <HeadingText>{t('experimentalAsr.readyTitle')}</HeadingText>
           </h2>
           <p>{ready.map((s) => experimentalAsrName(s.model)).join(' / ')}</p>
           <p style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--ol-ink-3)' }}>

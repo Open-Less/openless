@@ -176,9 +176,13 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.ol-app-member-option:hover,
 .ol-app-member-option:focus-visible {
   background: var(--ol-control-muted);
+}
+@media (hover: hover) {
+  .ol-app-member-option:hover {
+    background: var(--ol-control-muted);
+  }
 }
 .ol-app-member-option > :last-child {
   min-width: 0;

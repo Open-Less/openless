@@ -8,8 +8,10 @@ import { canRetranscribeHistoryEntry } from '../../lib/history-retranscribe';
 import { formatHistoryTime } from '../../lib/localeFormat';
 import { useReducedMotion } from '../../lib/motion';
 import { getRuntimeOS } from '../../runtime/environment';
+import { isDesktop } from '../../lib/platform';
 import { useHotkeySettings } from '../../data/preferences';
 import { Button as Btn } from '../../ui/controls/Button';
+import { BackButton } from '../../ui/controls/BackButton';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
@@ -19,6 +21,7 @@ import { RepolishPanel, HistoryResultCard } from './RepolishPanel';
 import { formatDuration, formatStepDuration, TRUNCATED_PILL_STYLE } from './presentation';
 import { hasSelectionOriginal } from './selectionOriginals';
 import { useHistoryEntryActions } from './useHistoryEntryActions';
+import { useHistoryLearning } from './HistoryLearning';
 import './history.css';
 
 interface Props {
@@ -48,6 +51,13 @@ export function HistoryDetail({
   const locale = i18n.resolvedLanguage || i18n.language;
   const os = getRuntimeOS();
   const { prefs } = useHotkeySettings();
+  const vocabulary = prefs?.vocabularyLearningEnabled === true;
+  const expression = prefs?.expressionLearningEnabled === true;
+  const openHistoryLearning = useHistoryLearning(item.id, { vocabulary, expression });
+  const canLearn =
+    isDesktop() && !quickNotesOnly && item.source === 'voice' &&
+    item.errorCode == null && !item.translationActive && item.polishSource !== 'translation' &&
+    Boolean(item.finalText.trim()) && (vocabulary || expression);
   const [contentView, setContentView] = useState<'polished' | 'raw'>(
     !item.finalText && ['selection_polish', 'selection_voice_edit'].includes(item.source ?? '')
       ? 'raw'
@@ -82,7 +92,9 @@ export function HistoryDetail({
   const activeCopied = showingRaw ? justCopiedRaw : justCopied;
   const hasAsr = Boolean(item.asrProvider || item.asrMs != null);
   const hasPolish = Boolean(item.llmProvider || item.llmModel || item.polishMs != null);
-  const polishSummaryLabel = `${t('history.stepPolish')} · ${styleLabel(item)}`;
+  const polishSummaryLabel = ['selection_polish', 'selection_voice_edit', 'voice_edit'].includes(item.source ?? '')
+    ? styleLabel(item)
+    : `${t('history.stepPolish')} · ${styleLabel(item)}`;
 
   useLayoutEffect(() => {
     if (contentScroll.current) contentScroll.current.scrollTop = 0;
@@ -96,9 +108,7 @@ export function HistoryDetail({
     >
       {mobile && (
         <div style={{ marginBottom: 10, flexShrink: 0 }}>
-          <Btn icon="chevLeft" variant="ghost" size="sm" onClick={onBack}>
-            {t('history.backToList')}
-          </Btn>
+          <BackButton onClick={onBack} label={t('history.backToList')} showLabel />
         </div>
       )}
       <div className="ol-history-detail-header">
@@ -106,7 +116,7 @@ export function HistoryDetail({
           <span className="ol-history-detail-time">
             {formatHistoryTime(item.createdAt, locale)}
           </span>
-          <span style={{ display: 'flex', minWidth: 0 }} title={styleLabel(item)}>
+          <span style={{ display: 'flex', minWidth: 0 }}>
             <Pill size="sm" tone="outline" style={TRUNCATED_PILL_STYLE}>
               {styleLabel(item)}
             </Pill>
@@ -140,6 +150,7 @@ export function HistoryDetail({
           onRetranscribe={() => void onRetranscribe()}
           onDelete={onDelete}
           onRepolish={() => setRepolishOpen(true)}
+          onLearn={canLearn ? () => void openHistoryLearning() : undefined}
           onChooseSaveDirectory={() => void onChooseExportDirectory()}
           onResetSaveDirectory={() => void onResetExportDirectory()}
         />
@@ -211,7 +222,7 @@ export function HistoryDetail({
               ]}
             />
           ) : (
-            <span style={{ display: 'flex', minWidth: 0 }} title={styleLabel(item)}>
+            <span style={{ display: 'flex', minWidth: 0 }}>
               <Pill size="sm" tone="blue" style={TRUNCATED_PILL_STYLE}>
                 {polishSummaryLabel}
               </Pill>

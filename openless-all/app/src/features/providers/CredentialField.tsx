@@ -22,11 +22,11 @@ import { SelectLite, type SelectOption } from '../../ui/controls/SelectLite';
 import {
   ChannelFormRow,
   CUSTOM_MODEL_OPTION_VALUE,
-  iconBtnStyle,
   matchesEndpointPreset,
 } from './channelFieldsUi';
 import { CredentialDraft } from './credentialDraft';
 import { ProviderFormContext } from './ProviderForm';
+import { Button } from '../../ui/controls/Button';
 
 interface CredentialFieldProps {
   onBlockedChange?: (account: string, blocked: boolean) => void;
@@ -242,34 +242,40 @@ export function CredentialField({
               />
             )}
             {options && customModelMode && (
-              <button
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
                 onClick={() => setCustomModelMode(false)}
                 title={t('settings.providers.presetListLabel', 'Back to presets')}
-                style={iconBtnStyle}
                 disabled={disabled}
               >
                 <Icon name="chevDown" size={13} />
-              </button>
+              </Button>
             )}
             {defaultValue && !value && loaded && (
-              <button
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
                 onClick={() => edit(defaultValue, true)}
                 title={t('settings.providers.fillDefault')}
-                style={iconBtnStyle}
                 disabled={!loaded}
               >
                 <Icon name="check" size={13} />
-              </button>
+              </Button>
             )}
             {mask && (
-              <button
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
                 onClick={onCopy}
                 title={t('common.copy')}
-                style={iconBtnStyle}
                 disabled={!value || disabled}
               >
                 <Icon name="copy" size={14} />
-              </button>
+              </Button>
             )}
             {/* readError is a persistent "field unreadable" error and stays in place to tell the
               user the field is unavailable; other transient states (saving / saved / saveError /

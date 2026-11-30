@@ -4,10 +4,14 @@ import type { DictationSession, StylePack } from '../../api/contracts';
 import { clearHistory } from '../../api/history';
 import { formatComboLabel } from '../../api/hotkeys';
 import { listStylePacks } from '../../api/style-packs';
+import { readCachedStylePacks } from '../../data/style-packs';
 import { historyStore, useHistoryRecords } from '../../data/history';
 import { useHotkeySettings } from '../../data/preferences';
 import { getRuntimeEnvironment, getShortcutPlatform } from '../../runtime/environment';
 import { Button as Btn } from '../../ui/controls/Button';
+import { BackButton } from '../../ui/controls/BackButton';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Card } from '../../ui/layout/Card';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { useModalActive } from '../../ui/layout/AppViewport';
@@ -45,7 +49,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
   const searchInputRef = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const [mobile, setMobile] = useState(mobileHost);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(!mobileHost);
   const selectRecord = useCallback((id: string) => {
     setSelectedId(id);
     setMobileDetailOpen(true);
@@ -68,7 +72,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
     return () => observer.disconnect();
   }, [mobileHost]);
 
-  const [allPacks, setAllPacks] = useState<StylePack[] | null>(null);
+  const [allPacks, setAllPacks] = useState<StylePack[] | null>(() => readCachedStylePacks());
   const [packsError, setPacksError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -140,7 +144,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
     notify,
   );
   const item = filtered.find((entry) => entry.id === selectedId) ?? filtered[0];
-  const styleLabel = (entry: DictationSession) => styleLabelFor(entry, allPacks, modeLabel);
+  const styleLabel = (entry: DictationSession) => styleLabelFor(entry, allPacks, modeLabel, t);
   const clearableCount = items.filter((entry) => entry.source !== 'quick_note').length;
   const binding = quickNotesOnly ? prefs?.quickNoteHotkey : prefs?.dictationHotkey;
 
@@ -208,6 +212,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
             trigger={binding ? formatComboLabel(binding) : ''}
             loading={loading}
             loadError={loadError}
+            quickNotesOnly={quickNotesOnly}
             refresh={refresh}
             styleLabel={styleLabel}
             originals={originalSelection}
@@ -230,24 +235,51 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
           ) : (
             <Card padding={20} className="ol-thinscroll ol-col-8" style={{ overflow: 'auto' }}>
               {mobile && (
-                <Btn
-                  icon="chevLeft"
-                  variant="ghost"
-                  size="sm"
+                <BackButton
                   onClick={() => setMobileDetailOpen(false)}
-                >
-                  {t('history.backToList')}
-                </Btn>
+                  label={t('history.backToList')}
+                  showLabel
+                />
               )}
-              <p
-                style={{ padding: 40, textAlign: 'center', fontSize: 13, color: 'var(--ol-ink-4)' }}
-              >
-                {loading
-                  ? t('common.loading')
-                  : loadError
-                    ? t('history.loadFailed', { err: loadError })
-                    : t('history.selectHint')}
-              </p>
+              {loading ? (
+                <div
+                  role="status"
+                  aria-busy="true"
+                  aria-label={t('common.loading')}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 8 }}
+                >
+                  <div className="ol-skeleton" aria-hidden="true" style={{ width: '36%', height: 20 }} />
+                  <div className="ol-skeleton" aria-hidden="true" style={{ height: 92 }} />
+                  <div className="ol-skeleton" aria-hidden="true" style={{ height: 64 }} />
+                </div>
+              ) : loadError ? (
+                (() => {
+                  const friendly = toUserFacingError(loadError, 'history');
+                  return (
+                    <EmptyState
+                      size="page"
+                      kind="failed"
+                      icon="circle-alert"
+                      title={friendly.title}
+                      description={friendly.description}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void refresh(true),
+                        retry: true,
+                      }}
+                    />
+                  );
+                })()
+              ) : (
+                <EmptyState
+                  size="page"
+                  kind="first-use"
+                  wireframe="history-detail"
+                  title={t('emptyStates.firstUse.historyDetailTitle')}
+                  description={t('emptyStates.firstUse.historyDetailDesc')}
+                />
+              )}
             </Card>
           ))}
       </div>

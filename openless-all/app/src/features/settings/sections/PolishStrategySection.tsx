@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { HeadingText } from '../../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { copyTextToClipboard } from '../../../api/files';
 import { PageSkeleton } from '../../../components/ui/PageSkeleton';
@@ -74,7 +75,7 @@ export function PolishStrategySection() {
           <>
             <header className="ol-polish-strategy-panel-header">
               <div>
-                <h2 id={titleId}>{t('settings.recording.polishStrategyEditorTitle')}</h2>
+                <h2 id={titleId}><HeadingText>{t('settings.recording.polishStrategyEditorTitle')}</HeadingText></h2>
                 <span>{t('modal.autoSaveHint')}</span>
               </div>
               <Button

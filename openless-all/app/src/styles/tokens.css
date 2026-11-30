@@ -1,5 +1,7 @@
 /* OpenLess design tokens. */
 
+@import './motion.css';
+
 :root {
   /* QaPanel（划词追问）保留新代码引用的 6 个 solid/radius token —— 旧 UI 回退后
      补回这几个，避免该页元素丢色。用 var() 间接引用基础色，深浅模式自动跟随。 */
@@ -10,8 +12,7 @@
   --ol-primary-solid-ink: var(--ol-on-accent);
   --ol-danger-solid-bg: var(--ol-err);
   --ol-danger-solid-ink: #ffffff;
-  --ol-control-radius: var(--ol-radius);
-  --ol-button-radius: 12px;
+  --ol-control-radius: calc(var(--ol-radius) - var(--ol-inset-unit));
   --ol-bubble-radius: var(--ol-radius);
   --ol-input-ink: var(--ol-ink);
   --ol-field-bg: var(--ol-select-trigger-bg);
@@ -58,10 +59,10 @@
   --ol-frost-grain: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='100'%20height='100'%3E%3Cfilter%20id='g'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.95'%20numOctaves='1'%20stitchTiles='stitch'/%3E%3CfeColorMatrix%20type='matrix'%20values='0.34%200.34%200.34%200%200%200.34%200.34%200.34%200%200%200.34%200.34%200.34%200%200%200%200%200%200%201'/%3E%3C/filter%3E%3Crect%20width='100'%20height='100'%20filter='url(%23g)'/%3E%3C/svg%3E");
 
   /* Motion */
-  --ol-motion-spring: cubic-bezier(0.23, 1, 0.32, 1);
-  --ol-motion-soft: cubic-bezier(0.32, 0.72, 0, 1);
-  --ol-motion-quick: cubic-bezier(0.23, 1, 0.32, 1);
-  --ol-motion-exit: cubic-bezier(0.23, 1, 0.32, 1);
+  --ol-motion-spring: var(--ease-in-out);
+  --ol-motion-soft: var(--ease-out);
+  --ol-motion-quick: var(--ease-out);
+  --ol-motion-exit: var(--ease-in);
 
   /* Shadows（shadcn 弱阴影：模糊与 alpha 约砍半） */
   --ol-shadow-sm: 0 1px 1px rgba(15, 17, 22, 0.02), 0 0 0 0.5px rgba(0, 0, 0, 0.02);
@@ -75,21 +76,24 @@
     0 40px 60px -20px rgba(15, 17, 22, 0.15), 0 24px 30px -12px rgba(15, 17, 22, 0.08),
     0 0 0 0.5px rgba(0, 0, 0, 0.03);
 
-  /* One radius for every rounded interface surface and control. */
+  /* Surface radii and the insets used to derive their inner corners. */
   --ol-radius: 16px;
-  /* Text/action buttons use this; cards, inputs, dialogs and toasts stay at --ol-radius. */
-  --ol-button-radius: 12px;
+  --ol-inset-unit: 4px;
+  --ol-radius-min: var(--ol-inset-unit);
+  --ol-dialog-radius: 32px;
+  --ol-dialog-inset: 24px;
+  --ol-card-inset: 16px;
   --ol-shell-radius: var(--ol-radius);
   --ol-surface-radius: var(--ol-radius);
   --ol-panel-radius: var(--ol-radius);
-  --ol-card-radius: var(--ol-radius);
-  --ol-pill-radius: var(--ol-radius);
+  --ol-card-radius: 28px;
+  --ol-pill-radius: 999px;
   --ol-r-sm: var(--ol-radius);
   --ol-r-md: var(--ol-radius);
   --ol-r-lg: var(--ol-radius);
   --ol-r-xl: var(--ol-radius);
   --ol-r-2xl: var(--ol-radius);
-  --ol-r-pill: var(--ol-radius);
+  --ol-r-pill: var(--ol-pill-radius);
 
   /* Typography: compensate bright-on-dark irradiation without changing the type scale.
      Intermediate weights are continuous on variable fonts; static faces use their nearest weight. */
@@ -122,6 +126,10 @@
   --ol-warn: #d97706;
   --ol-warn-soft: #fff7ed;
   --ol-err: #dc2626;
+  --ol-empty-accent: var(--ol-blue);
+  --ol-empty-tile-bg: var(--ol-blue-soft);
+  --ol-empty-tile-neutral-bg: var(--ol-surface);
+  --ol-empty-shadow: rgba(15, 23, 42, 0.08);
 
   /* Theme-aware shell and control tokens（白/实底：去掉彩色氛围渐变） */
   --ol-app-shell-bg: linear-gradient(180deg, var(--ol-bg-elevated) 0%, var(--ol-bg-base) 100%);
@@ -189,7 +197,7 @@
   --ol-choice-disabled-ink: #b4b4bb;
   --ol-choice-hover-bg: rgba(0, 0, 0, 0.04);
   --ol-choice-active-bg: rgba(0, 0, 0, 0.075);
-  --ol-choice-motion: 160ms var(--ol-motion-quick);
+  --ol-choice-motion: var(--duration-hover) var(--ease-out);
 
   --ol-settings-rail-bg: #f0f0f1;
   --ol-settings-rail-border: rgba(255, 255, 255, 0.52);
@@ -319,6 +327,10 @@
   --ol-warn: #f59e0b;
   --ol-warn-soft: rgba(245, 158, 11, 0.14);
   --ol-err: #f87171;
+  --ol-empty-accent: var(--ol-blue);
+  --ol-empty-tile-bg: var(--ol-blue-soft);
+  --ol-empty-tile-neutral-bg: var(--ol-surface);
+  --ol-empty-shadow: rgba(0, 0, 0, 0.32);
 
   --ol-app-shell-bg: linear-gradient(180deg, #141417 0%, #09090b 100%);
   --ol-window-bg: linear-gradient(180deg, #18181b 0%, #09090b 100%);

@@ -2,6 +2,7 @@
 import type { CSSProperties } from 'react';
 import {
   Archive,
+  ArrowRight,
   ChartNoAxesColumn,
   Check,
   ChevronDown,
@@ -40,6 +41,7 @@ import {
   Option,
   PanelLeft,
   PanelsTopLeft,
+  Paperclip,
   Pencil,
   Play,
   Plus,
@@ -71,6 +73,7 @@ export const ICONS: Record<string, LucideIcon> = {
   keyboard: Keyboard,
   help: CircleHelp,
   alert: CircleAlert,
+  paperclip: Paperclip,
   mic: Mic,
   text: FileText,
   search: Search,
@@ -106,6 +109,7 @@ export const ICONS: Record<string, LucideIcon> = {
   link: Link,
   filter: ListFilter,
   archive: Archive,
+  arrowRight: ArrowRight,
   tag: Tag,
   user: UserRound,
   mail: Mail,
