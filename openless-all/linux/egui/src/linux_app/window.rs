@@ -1024,19 +1024,17 @@ mod tests {
 
         // A failed write follows the same dropped-intermediate path but keeps the
         // submitted draft available for retry.
-        app.view_model.vocab_pattern = "again".into();
-        app.view_model.vocab_replacement = "later".into();
+        app.view_model.vocab_pattern = " again ".into();
+        app.view_model.vocab_replacement = " later ".into();
         app.view_model.vocab_rule_write_pending = true;
         let mut failure = base;
-        failure.vocab_pattern = "again".into();
-        failure.vocab_replacement = "later".into();
         failure.vocab_rule_write_sequence = 2;
         failure.vocab_rule_write_succeeded = Some(false);
         failure.vocab_error = Some("invalid correction rule".into());
         app.adopt_snapshot(3, failure);
         assert!(!app.view_model.vocab_rule_write_pending);
-        assert_eq!(app.view_model.vocab_pattern, "again");
-        assert_eq!(app.view_model.vocab_replacement, "later");
+        assert_eq!(app.view_model.vocab_pattern, " again ");
+        assert_eq!(app.view_model.vocab_replacement, " later ");
         assert_eq!(
             app.view_model.vocab_error.as_deref(),
             Some("invalid correction rule")

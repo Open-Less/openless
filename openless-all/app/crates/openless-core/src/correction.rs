@@ -49,7 +49,7 @@ impl CorrectionRuleStore {
     ) -> Result<Vec<CorrectionRule>, BackendError> {
         crate::cloud_sync_e2ee_store::gate::require_exclusive(&self.path, permit)?;
         let _guard = self.lock_store()?;
-        crate::persistence::read_lossless_rows(&self.path, &[])
+        crate::persistence::read_lossless_rows(&self.path, &["mode"])
     }
 
     pub(crate) fn sync_replace_all(
@@ -178,7 +178,7 @@ impl CorrectionRuleStore {
     }
 
     fn read_locked(&self) -> Result<Vec<CorrectionRule>, BackendError> {
-        crate::persistence::read_lossless_rows(&self.path, &[])
+        crate::persistence::read_lossless_rows(&self.path, &["mode"])
     }
 
     fn write_locked(&self, rules: &[CorrectionRule]) -> Result<(), BackendError> {
@@ -921,6 +921,33 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(regex["mode"], "regex");
+    }
+
+    #[test]
+    fn store_accepts_explicit_literal_mode_records() {
+        let path = std::env::temp_dir().join(format!(
+            "openless-core-explicit-literal-{}.json",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!([{
+                "id": "1",
+                "pattern": "甲",
+                "replacement": "乙",
+                "enabled": true,
+                "createdAt": "",
+                "source": "manual",
+                "mode": "literal"
+            }]))
+            .unwrap(),
+        )
+        .unwrap();
+        let store = CorrectionRuleStore::at_path(path.clone());
+        let rules = store.list().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].mode, CorrectionRuleMode::Literal);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

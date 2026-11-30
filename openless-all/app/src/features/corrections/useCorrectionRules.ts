@@ -36,6 +36,7 @@ export function useCorrectionRules() {
   const ruleModeRef = useRef(ruleMode);
   ruleModeRef.current = ruleMode;
   const writing = useRef(false);
+  const writeGeneration = useRef(0);
   const deleteRequest = useRef(false);
   const request = useRef(0);
   const refresh = useCallback(
@@ -86,24 +87,30 @@ export function useCorrectionRules() {
   const write = async (command: () => Promise<void>, success = t('common.saved')) => {
     if (writing.current) return;
     writing.current = true;
+    const generation = ++writeGeneration.current;
     request.current++;
     setBusy(true);
     setError(null);
+    let failure: string | null = null;
     try {
       await command();
       notify({ message: success, state: 'saved' });
     } catch (error) {
-      setError(errorMessage(error));
+      failure = errorMessage(error);
+      setError(failure);
     } finally {
       writing.current = false;
       setBusy(false);
       await refresh();
+      if (failure && generation === writeGeneration.current) setError(failure);
     }
   };
 
   const onAddCorrectionRule = () => {
-    const pattern = rulePatternDraft.trim();
-    const replacement = ruleReplacementDraft.trim();
+    const patternDraftAtSubmit = rulePatternDraft;
+    const replacementDraftAtSubmit = ruleReplacementDraft;
+    const pattern = patternDraftAtSubmit.trim();
+    const replacement = replacementDraftAtSubmit.trim();
     const mode = ruleMode;
     if (!pattern) return;
     if (!supportedRule(pattern, replacement, mode)) {
@@ -113,8 +120,8 @@ export function useCorrectionRules() {
     return write(async () => {
       await addCorrectionRule(pattern, replacement, mode);
       if (ruleModeRef.current !== mode) return;
-      setRulePatternDraft((current) => (current.trim() === pattern ? '' : current));
-      setRuleReplacementDraft((current) => (current.trim() === replacement ? '' : current));
+      setRulePatternDraft((current: string) => (current === patternDraftAtSubmit ? '' : current));
+      setRuleReplacementDraft((current: string) => (current === replacementDraftAtSubmit ? '' : current));
     });
   };
 
@@ -138,6 +145,7 @@ export function useCorrectionRules() {
         onConfirm: async () => {
           if (writing.current) throw new Error('A correction write is in progress');
           writing.current = true;
+          writeGeneration.current++;
           request.current++;
           setBusy(true);
           setError(null);

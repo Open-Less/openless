@@ -133,12 +133,7 @@ mod linux_app {
             result: Result<Vec<String>, String>,
         },
         Library(Result<LibraryPanel, String>),
-        CorrectionRuleSaved {
-            pattern: String,
-            replacement: String,
-            mode: openless_core::CorrectionRuleMode,
-            sequence: u64,
-        },
+        CorrectionRuleSaved { sequence: u64 },
         CorrectionRuleFailed { sequence: u64, error: String },
         LibraryRefresh,
         SettingsSaved {
@@ -4910,25 +4905,11 @@ mod linux_app {
                             }
                         }
                     }
-                    UiResult::CorrectionRuleSaved {
-                        pattern,
-                        replacement,
-                        mode,
-                        sequence,
-                    } => {
+                    UiResult::CorrectionRuleSaved { sequence } => {
                         if self.frontend_vm.vocab_rule_write_sequence == sequence {
                             self.frontend_vm.vocab_rule_write_pending = false;
                             self.frontend_vm.vocab_rule_write_succeeded = Some(true);
                             self.frontend_vm.vocab_error = None;
-                            let mode_matches = self.frontend_vm.vocab_rule_regex
-                                == matches!(mode, openless_core::CorrectionRuleMode::Regex);
-                            if mode_matches
-                                && self.frontend_vm.vocab_pattern.trim() == pattern
-                                && self.frontend_vm.vocab_replacement.trim() == replacement
-                            {
-                                self.frontend_vm.vocab_pattern.clear();
-                                self.frontend_vm.vocab_replacement.clear();
-                            }
                             self.status = tr_l10n(lang, "status.correction_saved").to_string();
                             self.load_library();
                         }
@@ -6871,9 +6852,9 @@ mod linux_app {
                         replacement,
                         mode,
                     } => {
-                        // The window process keeps local drafts and merges host snapshots field by
-                        // field. Publish the submitted values and pending bit so the async result
-                        // can cross that boundary instead of being lost in the merge.
+                        // The window process keeps the raw local drafts and merges host snapshots
+                        // field by field. Publish only the transaction state; replacing drafts with
+                        // the trimmed action payload would make a failed retry lose whitespace.
                         let sequence = self
                             .frontend_vm
                             .vocab_rule_write_sequence
@@ -6881,24 +6862,13 @@ mod linux_app {
                         self.frontend_vm.vocab_rule_write_sequence = sequence;
                         self.frontend_vm.vocab_rule_write_succeeded = None;
                         self.frontend_vm.vocab_error = None;
-                        self.frontend_vm.vocab_pattern = pattern.clone();
-                        self.frontend_vm.vocab_replacement = replacement.clone();
-                        self.frontend_vm.vocab_rule_regex =
-                            matches!(mode, openless_core::CorrectionRuleMode::Regex);
                         self.frontend_vm.vocab_rule_write_pending = true;
                         if let Some(backend) = self.backend() {
-                            let saved_pattern = pattern.clone();
-                            let saved_replacement = replacement.clone();
                             let tx = self.tx.clone();
                             self.tokio.spawn(async move {
                                 match backend.add_correction_rule_with_mode(pattern, replacement, mode) {
                                     Ok(_) => {
-                                        let _ = tx.send(UiResult::CorrectionRuleSaved {
-                                            pattern: saved_pattern,
-                                            replacement: saved_replacement,
-                                            mode,
-                                            sequence,
-                                        });
+                                        let _ = tx.send(UiResult::CorrectionRuleSaved { sequence });
                                     }
                                     Err(error) => {
                                         let _ = tx.send(UiResult::CorrectionRuleFailed {
