@@ -37,11 +37,11 @@ function Find-MSBuild {
   throw "MSBuild.exe not found. Install Visual Studio Build Tools or run from Developer PowerShell."
 }
 
-$appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
-$solution = Join-Path $appRoot "..\windows\ime\OpenLessIme.sln"
+$windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$solution = Join-Path $windowsRoot "ime\OpenLessIme.sln"
 $defaultPlatformFolder = if ($Platform -eq "Win32") { "Win32" } else { $Platform }
-$defaultOutputDirectory = Join-Path $appRoot "..\windows\ime\$defaultPlatformFolder\$Configuration"
-$defaultIntermediateDirectory = Join-Path $appRoot "..\windows\ime\obj\$defaultPlatformFolder\$Configuration"
+$defaultOutputDirectory = Join-Path $windowsRoot "ime\$defaultPlatformFolder\$Configuration"
+$defaultIntermediateDirectory = Join-Path $windowsRoot "ime\obj\$defaultPlatformFolder\$Configuration"
 $dll = Join-Path $defaultOutputDirectory "OpenLessIme.dll"
 $msbuild = Find-MSBuild
 $msbuildArgs = @($solution, "/p:Configuration=$Configuration", "/p:Platform=$Platform")

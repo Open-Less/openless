@@ -1,0 +1,115 @@
+[package]
+name = "openless-windows"
+version = "2.0.3-Dev.1"
+license = "AGPL-3.0-only"
+description = "OpenLess — local voice input that types where your cursor is"
+authors = ["OpenLess"]
+default-run = "openless"
+edition = "2021"
+rust-version = "1.99"
+
+[lib]
+name = "openless_windows_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "openless"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.3", features = [] }
+cc = "1.1"
+
+[dependencies]
+zeroize = "1"
+openless-core = { path = "../../app/crates/openless-core", features = ["ask-attachments"] }
+micyou-dsp = { path = "../../app/crates/micyou-dsp" }
+micyou-infer = { path = "../../app/crates/micyou-infer" }
+tauri = { version = "=2.12.4", features = ["tray-icon"] }
+tauri-runtime = "=2.12.2"
+tauri-runtime-wry = "=2.12.2"
+tauri-macros = "=2.7.3"
+tauri-utils = "=2.10.2"
+tauri-plugin-shell = "2.5.0"
+tauri-plugin-dialog = "2.8.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+base64 = "0.22"
+minisign-verify = "0.2"
+sha2 = "0.10"
+md-5 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+subtle = "2"
+getrandom = "0.3"
+bzip2 = "0.4"
+tar = "0.4"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream", "system-proxy", "native-tls"] }
+rustls = { version = "^0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+zip = "9.0.0"
+thiserror = "1"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+simplelog = "0.12"
+parking_lot = "0.12"
+once_cell = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+regex = "1"
+bytes = "1"
+url = "2"
+raw-window-handle = "0.6"
+cpal = { version = "=0.15.3", path = "../../app/vendor/cpal" }
+openless-capsule = { path = "../../app/crates/openless-capsule", features = ["host"] }
+tauri-plugin-updater = "=2.14.0"
+tauri-plugin-single-instance = "2.5.4"
+tauri-plugin-autostart = "2.7.0"
+global-hotkey = "0.6"
+enigo = "0.3"
+arboard = "3"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+rcgen = { version = "0.13", features = ["x509-parser"] }
+x509-parser = { version = "0.16", features = ["verify"] }
+time = "0.3"
+tempfile = "3"
+local-ip-address = "^0.6"
+tokio-rustls = { version = "^0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+axum = { version = "^0.7", default-features = false, features = ["ws", "http1", "tokio", "query"] }
+hyper = { version = "^1", features = ["server", "http1"] }
+hyper-util = { version = "^0.1", features = ["tokio", "server-auto", "server", "http1"] }
+tower = { version = "^0.5", features = ["util"] }
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+windows-core = "0.58"
+foundry-local-sdk = { version = "=1.2.1", features = ["winml"] }
+sherpa-onnx = { version = "1.13.2", default-features = false, features = ["static"] }
+windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.52"
+window-vibrancy = "0.7"
+openless-tauri-shared = { path = "../../app/crates/openless-tauri-shared" }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+issue-1266-diagnostics = []
+dev-build = ["openless-core/dev-build"]
+
+[profile.release]
+# 之前没有 [profile.release] —— 发布版走 Cargo 默认（无 LTO、不 strip、
+# codegen-units=16）。这个体量的 Tauri 应用（tokio-full / reqwest / axum /
+# sherpa-onnx / windows crate 全家桶）开 LTO + codegen-units=1 + strip 能
+# 明显减小二进制体积并提升运行速度。保留默认 panic="unwind"：后台线程 panic
+# 时只杀该线程、不 abort 掉常驻进程，稳健性与改动前一致。
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Xcode 27 beta 的 strip 会损坏 proc-macro dylib；本地构建加 CARGO_PROFILE_RELEASE_STRIP=none。
+strip = "symbols"
+
+# A1: Windows event-loop targets must not follow Send/Sync runtime handle clones.
+[patch.crates-io]
+tauri-runtime-wry = { path = "../../app/vendor/tauri-runtime-wry" }

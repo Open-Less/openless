@@ -8,7 +8,8 @@ if ([string]::IsNullOrWhiteSpace($AppRoot)) {
   $AppRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
 }
 
-$lockPath = Join-Path $AppRoot "src-tauri/Cargo.lock"
+$windowsRoot = Join-Path $AppRoot "..\windows"
+$lockPath = Join-Path $windowsRoot "src-tauri/Cargo.lock"
 $lock = Get-Content -LiteralPath $lockPath -Raw
 $match = [regex]::Match(
   $lock,
@@ -24,7 +25,7 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') {
 }
 $archiveStem = "sherpa-onnx-v$version-win-x64-static-MT-Release-lib"
 $archiveName = "$archiveStem.tar.bz2"
-$cacheRoot = Join-Path $AppRoot "src-tauri/target/sherpa-onnx-prebuilt"
+$cacheRoot = Join-Path $windowsRoot "src-tauri/target/sherpa-onnx-prebuilt"
 $extractedRoot = Join-Path $cacheRoot $archiveStem
 $cachePrefix = [IO.Path]::GetFullPath($cacheRoot) + [IO.Path]::DirectorySeparatorChar
 if (-not [IO.Path]::GetFullPath($extractedRoot).StartsWith($cachePrefix, [StringComparison]::OrdinalIgnoreCase)) {

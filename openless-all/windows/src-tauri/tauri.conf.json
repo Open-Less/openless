@@ -1,0 +1,132 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OpenLess",
+  "version": "2.0.3-Dev.1",
+  "identifier": "com.openless.app",
+  "build": {
+    "beforeDevCommand": {
+      "script": "npm --prefix ../../app run dev",
+      "cwd": "."
+    },
+    "beforeBuildCommand": {
+      "script": "npm --prefix ../../app run build",
+      "cwd": "."
+    },
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../../app/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "OpenLess",
+        "width": 1240,
+        "height": 800,
+        "minWidth": 980,
+        "minHeight": 640,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "shadow": true,
+        "hiddenTitle": true,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": {
+          "x": 14,
+          "y": 20
+        },
+        "visible": false,
+        "acceptFirstMouse": true
+      },
+      {
+        "label": "capsule",
+        "url": "index.html?window=capsule",
+        "title": "OpenLess Capsule",
+        "width": 460,
+        "height": 180,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false,
+        "visible": false,
+        "center": false,
+        "acceptFirstMouse": true
+      },
+      {
+        "label": "capsule-rail",
+        "url": "index.html?window=capsule-rail&os=win",
+        "title": "OpenLess Transcript Rail",
+        "width": 460,
+        "height": 52,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false,
+        "visible": false,
+        "center": false,
+        "acceptFirstMouse": false
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self' customprotocol: asset:",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src": "'self' https://fonts.gstatic.com",
+        "img-src": "'self' asset: http://asset.localhost blob: data: https://github.com https://avatars.githubusercontent.com https://release-assets.githubusercontent.com https://raw.githubusercontent.com https://icons.duckduckgo.com",
+        "connect-src": "'self' ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420",
+        "media-src": "'self' data: asset: http://asset.localhost blob: https://github.com https://release-assets.githubusercontent.com https://raw.githubusercontent.com",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "../../app/crates/micyou-dsp/LICENSE": "licenses/micyou/LICENSE",
+      "../../app/crates/micyou-dsp/LICENSE-RNNoise.txt": "licenses/micyou/LICENSE-RNNoise.txt",
+      "../../app/crates/micyou-dsp/LICENSE-PureVox.txt": "licenses/micyou/LICENSE-PureVox.txt",
+      "../../app/crates/micyou-dsp/LICENSE-AEC7.txt": "licenses/micyou/LICENSE-AEC7.txt",
+      "../../app/crates/micyou-dsp/UPSTREAM.md": "licenses/micyou/UPSTREAM.md"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "../nsis/openless-ime-hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "../wix/openless-ime.wxs"
+        ],
+        "componentRefs": [
+          "OpenLessImeDllX64Component",
+          "OpenLessImeDllX86Component"
+        ]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFERUFBODAzNTY0QzMyM0YKUldRL01reFdBNmpxSGE1K0JadlpONXNWTzhJcGZCRGxjUVdIWExNNFJpeUNsSGZwazdlQThhemkK",
+      "endpoints": [
+        "https://dl.aeoform.com/updates/stable/latest-{{target}}-{{arch}}.json"
+      ]
+    }
+  }
+}

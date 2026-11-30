@@ -33,8 +33,8 @@ function Test-IsAdministrator {
   return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-$appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
-$registrationRoot = Join-Path $appRoot "src-tauri\target\windows-ime-register"
+$windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$registrationRoot = Join-Path $windowsRoot "src-tauri\target\windows-ime-register"
 $stagingStamp = "{0:yyyyMMddHHmmss}-{1}" -f (Get-Date), $PID
 $stagingRoot = Join-Path $registrationRoot $stagingStamp
 $registrationManifest = Join-Path $registrationRoot "active-registration.json"

@@ -11,7 +11,8 @@ $ErrorActionPreference = "Stop"
 
 $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
 $artifactExe = Join-Path $appRoot ".artifacts\windows-gnu\dev\openless.exe"
-$debugExe = Join-Path $appRoot "src-tauri\target\debug\openless.exe"
+$windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$debugExe = Join-Path $windowsRoot "src-tauri\target\debug\openless.exe"
 
 function Resolve-DefaultExePath {
   param(
@@ -43,8 +44,12 @@ if ($FreshBuild) {
   try {
     Write-Host "Building frontend dist..."
     npm run build
+    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed with exit $LASTEXITCODE" }
     Write-Host "Building backend debug exe..."
-    cargo build --manifest-path src-tauri/Cargo.toml
+    cargo build --locked --manifest-path (Join-Path $windowsRoot "native-capsule/Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { throw "Native capsule build failed with exit $LASTEXITCODE" }
+    cargo build --locked --manifest-path (Join-Path $windowsRoot "src-tauri/Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { throw "Windows host build failed with exit $LASTEXITCODE" }
   } finally {
     Pop-Location
   }
