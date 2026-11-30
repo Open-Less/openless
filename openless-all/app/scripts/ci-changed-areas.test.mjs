@@ -336,7 +336,7 @@ const workflow = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), '../../..', '.github/workflows/ci.yml'),
   'utf8',
 );
-const areas = ['tauri', 'msrv', 'harmony', 'frontend', 'android', 'capsule'];
+const areas = ['tauri', 'msrv', 'harmony', 'android', 'capsule'];
 check(
   'workflow publishes every area',
   areas.every((area) => workflow.includes(area + ': ${{ steps.detect.outputs.' + area + ' }}')),
@@ -344,7 +344,7 @@ check(
 );
 check(
   'workflow computes every area in the detect step',
-  /for area in tauri msrv harmony frontend android capsule ios-device; do/.test(workflow),
+  workflow.includes(`for area in ${areas.join(' ')} ios-device; do`),
   true,
 );
 check(
@@ -396,9 +396,9 @@ check(
   true,
 );
 check(
-  'ui motion gate follows the rendered surface',
-  /inputs\.platform == 'all'\) && needs\.changes\.outputs\.frontend != 'false'/.test(workflow),
-  true,
+  'UI motion jobs are removed',
+  /^  ui-motion(?:-browsers)?:/m.test(workflow),
+  false,
 );
 check(
   'harmony gate is fail-open',
