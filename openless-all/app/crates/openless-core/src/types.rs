@@ -140,6 +140,22 @@ pub enum RuleSource {
     Learned,
 }
 
+/// How a correction rule matches text.
+///
+/// Literal rules are the legacy format. Regex rules are opt-in so existing
+/// patterns containing regex metacharacters keep their old literal behavior.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CorrectionRuleMode {
+    #[default]
+    Literal,
+    Regex,
+}
+
+fn is_literal_correction_rule_mode(mode: &CorrectionRuleMode) -> bool {
+    matches!(mode, CorrectionRuleMode::Literal)
+}
+
 /// One deterministic text correction shared by dictation and selection flows.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +169,9 @@ pub struct CorrectionRule {
     pub created_at: String,
     #[serde(default)]
     pub source: RuleSource,
+    /// Missing in legacy records and omitted for literal rules on the wire.
+    #[serde(default, skip_serializing_if = "is_literal_correction_rule_mode")]
+    pub mode: CorrectionRuleMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

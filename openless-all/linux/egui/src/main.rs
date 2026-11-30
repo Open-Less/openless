@@ -133,6 +133,13 @@ mod linux_app {
             result: Result<Vec<String>, String>,
         },
         Library(Result<LibraryPanel, String>),
+        CorrectionRuleSaved {
+            pattern: String,
+            replacement: String,
+            mode: openless_core::CorrectionRuleMode,
+            sequence: u64,
+        },
+        CorrectionRuleFailed { sequence: u64, error: String },
         LibraryRefresh,
         SettingsSaved {
             request: u64,
@@ -4883,6 +4890,37 @@ mod linux_app {
                             }
                         }
                     }
+                    UiResult::CorrectionRuleSaved {
+                        pattern,
+                        replacement,
+                        mode,
+                        sequence,
+                    } => {
+                        if self.frontend_vm.vocab_rule_write_sequence == sequence {
+                            self.frontend_vm.vocab_rule_write_pending = false;
+                            self.frontend_vm.vocab_rule_write_succeeded = Some(true);
+                            self.frontend_vm.vocab_error = None;
+                            let mode_matches = self.frontend_vm.vocab_rule_regex
+                                == matches!(mode, openless_core::CorrectionRuleMode::Regex);
+                            if mode_matches
+                                && self.frontend_vm.vocab_pattern.trim() == pattern
+                                && self.frontend_vm.vocab_replacement.trim() == replacement
+                            {
+                                self.frontend_vm.vocab_pattern.clear();
+                                self.frontend_vm.vocab_replacement.clear();
+                            }
+                            self.status = tr_l10n(lang, "status.correction_saved").to_string();
+                            self.load_library();
+                        }
+                    }
+                    UiResult::CorrectionRuleFailed { sequence, error } => {
+                        if self.frontend_vm.vocab_rule_write_sequence == sequence {
+                            self.frontend_vm.vocab_rule_write_pending = false;
+                            self.frontend_vm.vocab_rule_write_succeeded = Some(false);
+                            self.frontend_vm.vocab_error = Some(error.clone());
+                            self.status = error;
+                        }
+                    }
                     UiResult::LibraryRefresh => self.load_library(),
                     UiResult::Library(Ok(library)) => {
                         self.vocabulary = library.vocabulary;
@@ -6811,23 +6849,51 @@ mod linux_app {
                     frontend::view_model::FrontendAction::VocabAddRule {
                         pattern,
                         replacement,
+                        mode,
                     } => {
+                        // The window process keeps local drafts and merges host snapshots field by
+                        // field. Publish the submitted values and pending bit so the async result
+                        // can cross that boundary instead of being lost in the merge.
+                        let sequence = self
+                            .frontend_vm
+                            .vocab_rule_write_sequence
+                            .saturating_add(1);
+                        self.frontend_vm.vocab_rule_write_sequence = sequence;
+                        self.frontend_vm.vocab_rule_write_succeeded = None;
+                        self.frontend_vm.vocab_error = None;
+                        self.frontend_vm.vocab_pattern = pattern.clone();
+                        self.frontend_vm.vocab_replacement = replacement.clone();
+                        self.frontend_vm.vocab_rule_regex =
+                            matches!(mode, openless_core::CorrectionRuleMode::Regex);
+                        self.frontend_vm.vocab_rule_write_pending = true;
                         if let Some(backend) = self.backend() {
-                            let lang = self.lang;
+                            let saved_pattern = pattern.clone();
+                            let saved_replacement = replacement.clone();
                             let tx = self.tx.clone();
                             self.tokio.spawn(async move {
-                                match backend.add_correction_rule(pattern, replacement) {
+                                match backend.add_correction_rule_with_mode(pattern, replacement, mode) {
                                     Ok(_) => {
-                                        let _ = tx.send(UiResult::Message(
-                                            tr_l10n(lang, "status.correction_saved").to_string(),
-                                        ));
-                                        let _ = tx.send(UiResult::LibraryRefresh);
+                                        let _ = tx.send(UiResult::CorrectionRuleSaved {
+                                            pattern: saved_pattern,
+                                            replacement: saved_replacement,
+                                            mode,
+                                            sequence,
+                                        });
                                     }
                                     Err(error) => {
-                                        let _ = tx.send(UiResult::Message(error.to_string()));
+                                        let _ = tx.send(UiResult::CorrectionRuleFailed {
+                                            sequence,
+                                            error: error.to_string(),
+                                        });
                                     }
                                 }
                             });
+                        } else {
+                            let error = tr_l10n(self.lang, "common.operationFailed").to_string();
+                            self.frontend_vm.vocab_rule_write_pending = false;
+                            self.frontend_vm.vocab_rule_write_succeeded = Some(false);
+                            self.frontend_vm.vocab_error = Some(error.clone());
+                            self.status = error;
                         }
                     }
                     frontend::view_model::FrontendAction::VocabRemoveRule(index) => {
@@ -7843,6 +7909,7 @@ mod linux_app {
         frontend::view_model::CorrectionRule {
             pattern: rule.pattern.clone(),
             replacement: rule.replacement.clone(),
+            mode: rule.mode,
             enabled: rule.enabled,
             learned: false,
         }
@@ -10686,6 +10753,56 @@ Internal flags (set by OpenLess itself, not for regular use):
             );
             let merged: FrontendViewModel = serde_json::from_value(merged).unwrap();
             assert_eq!(merged.style_name, "宿主 hydrate 的名字");
+        }
+
+        #[test]
+        fn correction_write_state_crosses_snapshot_merge() {
+            let base = FrontendViewModel::default();
+            let mut local = base.clone();
+            local.vocab_pattern = "foo".into();
+            local.vocab_replacement = "bar".into();
+            local.vocab_rule_write_pending = true;
+
+            let mut pending = base.clone();
+            pending.vocab_pattern = "foo".into();
+            pending.vocab_replacement = "bar".into();
+            pending.vocab_rule_write_pending = true;
+            pending.vocab_rule_write_sequence = 1;
+            pending.vocab_rule_write_succeeded = None;
+
+            let merged = merge_local_edits(
+                &serde_json::to_value(&local).unwrap(),
+                &serde_json::to_value(&base).unwrap(),
+                &serde_json::to_value(&pending).unwrap(),
+            );
+            let merged: FrontendViewModel = serde_json::from_value(merged).unwrap();
+            assert!(merged.vocab_rule_write_pending);
+
+            let mut success = pending.clone();
+            success.vocab_pattern.clear();
+            success.vocab_replacement.clear();
+            success.vocab_rule_write_pending = false;
+            success.vocab_rule_write_succeeded = Some(true);
+            let merged = merge_local_edits(
+                &serde_json::to_value(&merged).unwrap(),
+                &serde_json::to_value(&pending).unwrap(),
+                &serde_json::to_value(&success).unwrap(),
+            );
+            let merged: FrontendViewModel = serde_json::from_value(merged).unwrap();
+            assert!(!merged.vocab_rule_write_pending);
+            assert!(merged.vocab_pattern.is_empty());
+
+            let mut failure = pending;
+            failure.vocab_rule_write_pending = false;
+            failure.vocab_rule_write_succeeded = Some(false);
+            let merged = merge_local_edits(
+                &serde_json::to_value(&local).unwrap(),
+                &serde_json::to_value(&pending).unwrap(),
+                &serde_json::to_value(&failure).unwrap(),
+            );
+            let merged: FrontendViewModel = serde_json::from_value(merged).unwrap();
+            assert!(!merged.vocab_rule_write_pending);
+            assert_eq!(merged.vocab_pattern, "foo");
         }
 
         /// 嵌套对象与列表同样按字段判断：宿主换过的列表用宿主的，没换的保留本地。

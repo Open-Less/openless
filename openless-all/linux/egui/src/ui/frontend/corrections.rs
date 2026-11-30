@@ -1,7 +1,8 @@
 //! Correction rules (纠错规则) page — port of the Tauri `pages/Corrections.tsx`.
 //!
 //! Fixes common ASR misrecognitions: `pattern → replacement`, with one `{num}`
-//! digit wildcard. Rules collected automatically from user edits are badged and
+//! digit wildcard or an opt-in regular expression mode. Rules collected
+//! automatically from user edits are badged and
 //! can be reviewed or removed like any other rule.
 
 use eframe::egui;
@@ -60,27 +61,40 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
             let spacing = ui.spacing().item_spacing.x;
             let input_width =
                 ((ui.available_width() - add_width - arrow_width - spacing * 3.0) / 2.0).max(60.0);
-            input(
-                ui,
-                input_width,
-                &mut vm.vocab_pattern,
-                tr_l10n(lang, "vocab.corrections_pattern_placeholder"),
-            );
+            ui.add_enabled_ui(!vm.vocab_rule_write_pending, |ui| {
+                input(
+                    ui,
+                    input_width,
+                    &mut vm.vocab_pattern,
+                    if vm.vocab_rule_regex {
+                        tr_l10n(lang, "vocab.corrections_regex_pattern_placeholder")
+                    } else {
+                        tr_l10n(lang, "vocab.corrections_pattern_placeholder")
+                    },
+                );
+            });
             ui.add_sized(
                 [arrow_width, 32.0],
                 egui::Label::new(egui::RichText::new("→").color(theme::INK_4))
                     .wrap_mode(egui::TextWrapMode::Extend),
             );
-            input(
-                ui,
-                input_width,
-                &mut vm.vocab_replacement,
-                tr_l10n(lang, "vocab.corrections_replacement_placeholder"),
-            );
+            ui.add_enabled_ui(!vm.vocab_rule_write_pending, |ui| {
+                input(
+                    ui,
+                    input_width,
+                    &mut vm.vocab_replacement,
+                    if vm.vocab_rule_regex {
+                        tr_l10n(lang, "vocab.corrections_regex_replacement_placeholder")
+                    } else {
+                        tr_l10n(lang, "vocab.corrections_replacement_placeholder")
+                    },
+                );
+            });
             let pattern = vm.vocab_pattern.trim().to_string();
             let replacement = vm.vocab_replacement.trim().to_string();
             if ui
-                .add(
+                .add_enabled(
+                    !vm.vocab_rule_write_pending,
                     egui::Button::new(
                         egui::RichText::new(tr_l10n(lang, "btn.add"))
                             .color(theme::SURFACE)
@@ -94,14 +108,30 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                 .clicked()
                 && !pattern.is_empty()
             {
+                vm.vocab_rule_write_pending = true;
                 actions.push(FrontendAction::VocabAddRule {
                     pattern,
                     replacement,
+                    mode: if vm.vocab_rule_regex {
+                        openless_core::CorrectionRuleMode::Regex
+                    } else {
+                        openless_core::CorrectionRuleMode::Literal
+                    },
                 });
-                vm.vocab_pattern.clear();
-                vm.vocab_replacement.clear();
             }
         });
+        ui.add_enabled(
+            !vm.vocab_rule_write_pending,
+            egui::Checkbox::new(
+                &mut vm.vocab_rule_regex,
+                tr_l10n(lang, "vocab.corrections_regex_mode"),
+            ),
+        );
+        ui.label(
+            egui::RichText::new(tr_l10n(lang, "vocab.corrections_regex_mode_hint"))
+                .size(11.0)
+                .color(theme::INK_4),
+        );
         // 自动收集的筛选与「一键清空」：Tauri 把两控件放在同一行。
         let learned = vm.vocab_rules.iter().filter(|rule| rule.learned).count();
         if learned > 0 {
@@ -190,15 +220,21 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                 let mut remove_index = None;
                 for index in visible {
                     let rule = &vm.vocab_rules[index];
+                    let regex_badge = if rule.mode == openless_core::CorrectionRuleMode::Regex {
+                        format!("   {}", tr_l10n(lang, "vocab.corrections_regex_badge"))
+                    } else {
+                        String::new()
+                    };
                     let label = if rule.learned {
                         format!(
-                            "{} → {}   {}",
+                            "{} → {}{}   {}",
                             rule.pattern,
                             rule.replacement,
+                            regex_badge,
                             tr_l10n(lang, "vocab.corrections_learned_badge")
                         )
                     } else {
-                        format!("{} → {}", rule.pattern, rule.replacement)
+                        format!("{} → {}{}", rule.pattern, rule.replacement, regex_badge)
                     };
                     let (toggle, remove) = correction_chip(ui, &label, rule.enabled);
                     if remove {

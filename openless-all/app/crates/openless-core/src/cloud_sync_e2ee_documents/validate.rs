@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use crate::cloud_sync_e2ee_protocol::types::{
     DocumentKind, DocumentSet, LogicalDocument, Revision, SourceDevice,
 };
+use crate::correction::validate_correction_rule_syntax_with_mode;
 
 use super::registry::{
     credential_accounts, excluded_extension_key, is_device_channel, preference_field,
@@ -345,6 +346,7 @@ fn validate_document(doc: &LogicalDocument) -> DocumentResult<()> {
                     "enabled",
                     "createdAt",
                     "source",
+                    "mode",
                     "sortIndex",
                 ],
             )?;
@@ -361,6 +363,13 @@ fn validate_document(doc: &LogicalDocument) -> DocumentResult<()> {
                     &["manual", "learned"],
                 )?;
             }
+            let rule: crate::types::CorrectionRule = deserialize(&doc.value)?;
+            validate_correction_rule_syntax_with_mode(
+                &rule.mode,
+                &rule.pattern,
+                &rule.replacement,
+            )
+            .map_err(|_| DocumentError::InvalidDocument)?;
         }
         DocumentKind::StylePacks => validate_style(doc)?,
         DocumentKind::History => validate_history(doc)?,

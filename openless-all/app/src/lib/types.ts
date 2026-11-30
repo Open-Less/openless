@@ -100,6 +100,8 @@ export interface DictionaryEntry {
  *  deserializes it as 'manual' — those rules were indeed all added manually. */
 export type RuleSource = 'manual' | 'learned';
 
+export type CorrectionRuleMode = 'literal' | 'regex';
+
 export interface CorrectionRule {
   id: string;
   pattern: string;
@@ -107,6 +109,8 @@ export interface CorrectionRule {
   enabled: boolean;
   createdAt: string;
   source: RuleSource;
+  /** Legacy responses omit this field; omitted means literal. */
+  mode?: CorrectionRuleMode;
 }
 
 /** Return of `debug_read_cursor_context`: full result of one cursor-context probe.

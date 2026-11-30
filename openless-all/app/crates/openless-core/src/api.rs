@@ -41,8 +41,9 @@ use crate::shared_types::{
 use crate::style_pack_store::sync_style_pack_preferences;
 use crate::style_packs::StylePack;
 use crate::types::{
-    CorrectionRule, DictationPhase, DictationResult, DictationSession, DictationStateSnapshot,
-    DictionaryEntry, HistoryChange, HistoryInsertStatus, HistorySource, PreferencesChange,
+    CorrectionRule, CorrectionRuleMode, DictationPhase, DictationResult, DictationSession,
+    DictationStateSnapshot, DictionaryEntry, HistoryChange, HistoryInsertStatus, HistorySource,
+    PreferencesChange,
     SessionId, StylePackChange, TranscriptAccumulator, VocabPresetStore, VocabularyChange,
 };
 use crate::vocabulary::DictionaryStore;
@@ -8671,7 +8672,18 @@ impl OpenLessBackend {
         pattern: String,
         replacement: String,
     ) -> Result<CorrectionRule, BackendError> {
-        let rule = self.correction_rules.add(pattern, replacement)?;
+        self.add_correction_rule_with_mode(pattern, replacement, CorrectionRuleMode::Literal)
+    }
+
+    pub fn add_correction_rule_with_mode(
+        &self,
+        pattern: String,
+        replacement: String,
+        mode: CorrectionRuleMode,
+    ) -> Result<CorrectionRule, BackendError> {
+        let rule = self
+            .correction_rules
+            .add_with_mode(pattern, replacement, mode)?;
         self.publish_vocabulary_changed();
         Ok(rule)
     }

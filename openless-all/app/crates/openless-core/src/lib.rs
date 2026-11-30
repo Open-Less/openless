@@ -402,7 +402,7 @@ pub use types::{
     CorrectionRule, DictationPhase, DictationResult, DictationSession, DictationStateSnapshot,
     DictionaryEntry, DownloadProgress, HistoryChange, HistoryInsertStatus, HistorySource,
     InsertFallbackPayload, NotificationLevel, NotificationPayload, PermissionSnapshot,
-    PermissionState, PolishDelta, PolishMode, PreferencesChange, RuleSource,
+    PermissionState, PolishDelta, PolishMode, PreferencesChange, RuleSource, CorrectionRuleMode,
     SelectionVoiceIntentMode, SelectionVoiceManualIntent, SessionId, StylePackChange,
     TranscriptAccumulator, TranscriptDelta, VocabPreset, VocabPresetStore, VocabularyChange,
 };

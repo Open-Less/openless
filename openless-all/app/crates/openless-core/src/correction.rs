@@ -1,19 +1,24 @@
 //! Deterministic user correction rules shared by every UI host.
 //!
-//! Correction rules are separate from vocabulary hints. They are applied after
-//! transcription/polishing and intentionally support only the conservative
-//! `{num}` wildcard instead of arbitrary regular expressions.
+//! Correction rules are separate from vocabulary hints. They support legacy
+//! literal / `{num}` rules plus opt-in bounded regular expressions.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
+use regex::{Regex, RegexBuilder};
 
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::{atomic_write, persistence_error};
-use crate::types::{CorrectionRule, RuleSource};
+use crate::types::{CorrectionRule, CorrectionRuleMode, RuleSource};
 
 const NUM_TOKEN: &str = "{num}";
+const MAX_REGEX_SIZE: usize = 1 << 20;
+const MAX_REGEX_PATTERN_BYTES: usize = 4 * 1024;
+const MAX_REGEX_REPLACEMENT_BYTES: usize = 16 * 1024;
+const MAX_REGEX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const REGEX_OUTPUT_INITIAL_CAPACITY: usize = 64 * 1024;
 
 /// Persistent correction-rule repository with framework-independent paths.
 pub struct CorrectionRuleStore {
@@ -70,11 +75,16 @@ impl CorrectionRuleStore {
         pattern: String,
         replacement: String,
     ) -> Result<CorrectionRule, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
-            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
-            || self.add_with_source(pattern, replacement, RuleSource::Manual),
-        )
+        self.add_with_mode(pattern, replacement, CorrectionRuleMode::Literal)
+    }
+
+    pub fn add_with_mode(
+        &self,
+        pattern: String,
+        replacement: String,
+        mode: CorrectionRuleMode,
+    ) -> Result<CorrectionRule, BackendError> {
+        self.add_with_source_and_mode(pattern, replacement, RuleSource::Manual, mode)
     }
 
     pub fn add_with_source(
@@ -83,13 +93,23 @@ impl CorrectionRuleStore {
         replacement: String,
         source: RuleSource,
     ) -> Result<CorrectionRule, BackendError> {
+        self.add_with_source_and_mode(pattern, replacement, source, CorrectionRuleMode::Literal)
+    }
+
+    pub fn add_with_source_and_mode(
+        &self,
+        pattern: String,
+        replacement: String,
+        source: RuleSource,
+        mode: CorrectionRuleMode,
+    ) -> Result<CorrectionRule, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             &self.path,
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let pattern = pattern.trim().to_string();
                 let replacement = replacement.trim().to_string();
-                validate_correction_rule_syntax(&pattern, &replacement)?;
+                validate_correction_rule_syntax_with_mode(&mode, &pattern, &replacement)?;
                 let _guard = self.lock_store()?;
                 let mut rules = self.read_locked()?;
                 let rule = CorrectionRule {
@@ -99,6 +119,7 @@ impl CorrectionRuleStore {
                     enabled: true,
                     created_at: Utc::now().to_rfc3339(),
                     source,
+                    mode,
                 };
                 rules.insert(0, rule.clone());
                 self.write_locked(&rules)?;
@@ -171,12 +192,58 @@ pub fn validate_correction_rule_syntax(
     pattern: &str,
     replacement: &str,
 ) -> Result<(), BackendError> {
+    validate_correction_rule_syntax_with_mode(&CorrectionRuleMode::Literal, pattern, replacement)
+}
+
+pub fn validate_correction_rule_syntax_with_mode(
+    mode: &CorrectionRuleMode,
+    pattern: &str,
+    replacement: &str,
+) -> Result<(), BackendError> {
     if pattern.is_empty() {
         return Err(BackendError::new(
             BackendErrorCode::InvalidArgument,
             "correction rule pattern is empty",
         ));
     }
+
+    match mode {
+        CorrectionRuleMode::Literal => validate_literal_rule_syntax(pattern, replacement),
+        CorrectionRuleMode::Regex => build_validated_regex(pattern, replacement).map(|_| ()),
+    }
+}
+
+fn build_validated_regex(pattern: &str, replacement: &str) -> Result<Regex, BackendError> {
+    if pattern.is_empty() {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidArgument,
+            "correction rule pattern is empty",
+        ));
+    }
+    if pattern.len() > MAX_REGEX_PATTERN_BYTES
+        || replacement.len() > MAX_REGEX_REPLACEMENT_BYTES
+        || pattern.contains('\0')
+        || replacement.contains('\0')
+    {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidArgument,
+            "correction rule expression or replacement exceeds its safety limit",
+        ));
+    }
+    let regex = build_regex(pattern).map_err(|error| {
+        BackendError::new(
+            BackendErrorCode::InvalidArgument,
+            format!("invalid correction rule expression: {error}"),
+        )
+    })?;
+    validate_regex_replacement(&regex, replacement)?;
+    Ok(regex)
+}
+
+fn validate_literal_rule_syntax(
+    pattern: &str,
+    replacement: &str,
+) -> Result<(), BackendError> {
     let pattern_token_count = pattern.matches(NUM_TOKEN).count();
     let invalid = pattern_token_count > 1
         || (replacement.contains(NUM_TOKEN) && pattern_token_count == 0)
@@ -193,6 +260,107 @@ pub fn validate_correction_rule_syntax(
     Ok(())
 }
 
+fn build_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .size_limit(MAX_REGEX_SIZE)
+        .build()
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CaptureReference<'a> {
+    Index(usize),
+    Name(&'a str),
+}
+
+fn validate_regex_replacement(regex: &Regex, replacement: &str) -> Result<(), BackendError> {
+    let bytes = replacement.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'$' {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        if index >= bytes.len() {
+            break;
+        }
+        match bytes[index] {
+            b'$' | b'&' => index += 1,
+            b'0'..=b'9' => {
+                let start = index;
+                while index < bytes.len() && is_capture_name_continue(bytes[index]) {
+                    index += 1;
+                }
+                parse_capture_reference(regex, &replacement[start..index])?;
+            }
+            b'{' => {
+                let start = index + 1;
+                let Some(relative_end) = replacement[start..].find('}') else {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "correction rule replacement has an unterminated capture reference",
+                    ));
+                };
+                let end = start + relative_end;
+                parse_capture_reference(regex, &replacement[start..end])?;
+                index = end + 1;
+            }
+            byte if is_capture_name_start(byte) => {
+                let start = index;
+                index += 1;
+                while index < bytes.len() && is_capture_name_continue(bytes[index]) {
+                    index += 1;
+                }
+                parse_capture_reference(regex, &replacement[start..index])?;
+            }
+            _ => {
+                let Some(character) = replacement[index..].chars().next() else {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "correction rule replacement contains invalid UTF-8",
+                    ));
+                };
+                index += character.len_utf8();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_capture_reference<'a>(
+    regex: &Regex,
+    reference: &'a str,
+) -> Result<CaptureReference<'a>, BackendError> {
+    if reference.bytes().all(|byte| byte.is_ascii_digit()) {
+        if let Some(index) = reference
+            .parse::<usize>()
+            .ok()
+            .filter(|index| *index < regex.captures_len())
+        {
+            return Ok(CaptureReference::Index(index));
+        }
+    } else if !reference.is_empty()
+        && regex
+            .capture_names()
+            .flatten()
+            .any(|name| name == reference)
+    {
+        return Ok(CaptureReference::Name(reference));
+    }
+    Err(BackendError::new(
+        BackendErrorCode::InvalidArgument,
+        format!("correction rule replacement references missing capture group: ${reference}"),
+    ))
+}
+
+fn is_capture_name_start(byte: u8) -> bool {
+    byte == b'_' || byte.is_ascii_alphabetic()
+}
+
+fn is_capture_name_continue(byte: u8) -> bool {
+    byte == b'_' || byte.is_ascii_alphanumeric()
+}
+
 /// Apply enabled correction rules sequentially.
 pub fn apply_correction_rules(text: &str, rules: &[CorrectionRule]) -> String {
     let mut current = text.to_string();
@@ -204,17 +372,40 @@ pub fn apply_correction_rules(text: &str, rules: &[CorrectionRule]) -> String {
         if pattern.is_empty() {
             continue;
         }
-        current = apply_rule(&current, pattern, &rule.replacement);
+        current = match rule.mode {
+            CorrectionRuleMode::Literal => {
+                apply_literal_rule(&current, pattern, &rule.replacement)
+            }
+            CorrectionRuleMode::Regex => {
+                apply_regex_rule_owned(current, pattern, &rule.replacement)
+            }
+        };
     }
     current
 }
 
-/// Apply one correction pattern.
+/// Apply one legacy literal correction pattern.
 ///
 /// This lower-level operation remains public for the selection edit-plan
 /// compatibility adapter. UI hosts should normally use
 /// [`apply_correction_rules`].
 pub fn apply_rule(text: &str, pattern: &str, replacement: &str) -> String {
+    apply_rule_with_mode(text, pattern, replacement, CorrectionRuleMode::Literal)
+}
+
+pub fn apply_rule_with_mode(
+    text: &str,
+    pattern: &str,
+    replacement: &str,
+    mode: CorrectionRuleMode,
+) -> String {
+    match mode {
+        CorrectionRuleMode::Literal => apply_literal_rule(text, pattern, replacement),
+        CorrectionRuleMode::Regex => apply_regex_rule_owned(text.to_string(), pattern, replacement),
+    }
+}
+
+fn apply_literal_rule(text: &str, pattern: &str, replacement: &str) -> String {
     let token_count = pattern.matches(NUM_TOKEN).count();
     if token_count == 0 {
         if replacement.contains(NUM_TOKEN) {
@@ -226,6 +417,177 @@ pub fn apply_rule(text: &str, pattern: &str, replacement: &str) -> String {
         return text.to_string();
     }
     apply_num_rule(text, pattern, replacement)
+}
+
+fn apply_regex_rule_owned(text: String, pattern: &str, replacement: &str) -> String {
+    let Ok(regex) = build_validated_regex(pattern, replacement) else {
+        return text;
+    };
+
+    let mut output = BoundedRegexOutput::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut aborted = false;
+    for captures in regex.captures_iter(&text) {
+        let Some(whole) = captures.get(0) else {
+            aborted = true;
+            break;
+        };
+        if !output.append(&text[cursor..whole.start()])
+            || !expand_replacement(&regex, &captures, replacement, &mut output)
+        {
+            aborted = true;
+            break;
+        }
+        cursor = whole.end();
+    }
+    if aborted || !output.append(&text[cursor..]) {
+        return text;
+    }
+    output.finish()
+}
+
+fn expand_replacement(
+    regex: &Regex,
+    captures: &regex::Captures<'_>,
+    replacement: &str,
+    output: &mut BoundedRegexOutput,
+) -> bool {
+    let bytes = replacement.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'$' {
+            let Some(character) = replacement[index..].chars().next() else {
+                return false;
+            };
+            let end = index + character.len_utf8();
+            if !output.append(&replacement[index..end]) {
+                return false;
+            }
+            index = end;
+            continue;
+        }
+        index += 1;
+        if index >= bytes.len() {
+            return output.append("$");
+        }
+        match bytes[index] {
+            b'$' => {
+                if !output.append("$") {
+                    return false;
+                }
+                index += 1;
+            }
+            b'&' => {
+                if !output.append(captures.get(0).map_or("", |m| m.as_str())) {
+                    return false;
+                }
+                index += 1;
+            }
+            b'{' => {
+                let start = index + 1;
+                let Some(relative_end) = replacement[start..].find('}') else {
+                    return false;
+                };
+                let end = start + relative_end;
+                let Ok(reference) = parse_capture_reference(regex, &replacement[start..end])
+                else {
+                    return false;
+                };
+                if !append_capture(output, captures, reference) {
+                    return false;
+                }
+                index = end + 1;
+            }
+            b'0'..=b'9' => {
+                let start = index;
+                while index < bytes.len() && is_capture_name_continue(bytes[index]) {
+                    index += 1;
+                }
+                let Ok(reference) = parse_capture_reference(regex, &replacement[start..index])
+                else {
+                    return false;
+                };
+                if !append_capture(output, captures, reference) {
+                    return false;
+                }
+            }
+            byte if is_capture_name_start(byte) => {
+                let start = index;
+                index += 1;
+                while index < bytes.len() && is_capture_name_continue(bytes[index]) {
+                    index += 1;
+                }
+                let Ok(reference) = parse_capture_reference(regex, &replacement[start..index])
+                else {
+                    return false;
+                };
+                if !append_capture(output, captures, reference) {
+                    return false;
+                }
+            }
+            _ => {
+                if !output.append("$") {
+                    return false;
+                }
+                let Some(character) = replacement[index..].chars().next() else {
+                    return false;
+                };
+                let end = index + character.len_utf8();
+                if !output.append(&replacement[index..end]) {
+                    return false;
+                }
+                index = end;
+            }
+        }
+    }
+    true
+}
+
+fn append_capture(
+    output: &mut BoundedRegexOutput,
+    captures: &regex::Captures<'_>,
+    reference: CaptureReference<'_>,
+) -> bool {
+    let value = match reference {
+        CaptureReference::Index(index) => captures.get(index).map(|m| m.as_str()),
+        CaptureReference::Name(name) => captures.name(name).map(|m| m.as_str()),
+    };
+    output.append(value.unwrap_or(""))
+}
+
+struct BoundedRegexOutput {
+    bytes: Vec<u8>,
+}
+
+impl BoundedRegexOutput {
+    fn with_capacity(input_len: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(input_len.min(REGEX_OUTPUT_INITIAL_CAPACITY)),
+        }
+    }
+
+    fn append(&mut self, value: &str) -> bool {
+        let Some(new_len) = self.bytes.len().checked_add(value.len()) else {
+            return false;
+        };
+        if new_len > MAX_REGEX_OUTPUT_BYTES {
+            return false;
+        }
+        if new_len > self.bytes.capacity()
+            && self
+                .bytes
+                .try_reserve_exact(new_len - self.bytes.len())
+                .is_err()
+        {
+            return false;
+        }
+        self.bytes.extend_from_slice(value.as_bytes());
+        true
+    }
+
+    fn finish(self) -> String {
+        String::from_utf8(self.bytes).expect("regex output must remain valid UTF-8")
+    }
 }
 
 fn apply_num_rule(text: &str, pattern: &str, replacement: &str) -> String {
@@ -331,9 +693,17 @@ fn next_char_boundary(text: &str, start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::RuleSource;
+    use crate::types::{CorrectionRuleMode, RuleSource};
 
     fn rule(pattern: &str, replacement: &str) -> CorrectionRule {
+        rule_with_mode(pattern, replacement, CorrectionRuleMode::Literal)
+    }
+
+    fn rule_with_mode(
+        pattern: &str,
+        replacement: &str,
+        mode: CorrectionRuleMode,
+    ) -> CorrectionRule {
         CorrectionRule {
             id: "rule".into(),
             pattern: pattern.into(),
@@ -341,6 +711,110 @@ mod tests {
             enabled: true,
             created_at: String::new(),
             source: RuleSource::Manual,
+            mode,
+        }
+    }
+
+    #[test]
+    fn applies_regex_replacement_with_numbered_capture_groups() {
+        let rules = vec![rule_with_mode(
+            r"(\d+)粒",
+            "$1例",
+            CorrectionRuleMode::Regex,
+        )];
+        assert_eq!(
+            apply_correction_rules("2粒样品和20粒对照", &rules),
+            "2例样品和20例对照"
+        );
+    }
+
+    #[test]
+    fn regex_rules_preserve_literal_rule_metacharacters() {
+        assert_eq!(apply_rule("a+b", "a+b", "literal"), "literal");
+        assert_eq!(
+            apply_rule_with_mode(
+                "a+b",
+                r"a\+b",
+                "expression",
+                CorrectionRuleMode::Regex,
+            ),
+            "expression"
+        );
+    }
+
+    #[test]
+    fn regex_validation_rejects_invalid_patterns_and_capture_references() {
+        let invalid_pattern = validate_correction_rule_syntax_with_mode(
+            &CorrectionRuleMode::Regex,
+            "[",
+            "x",
+        );
+        assert_eq!(invalid_pattern.unwrap_err().code, BackendErrorCode::InvalidArgument);
+
+        let missing_capture = validate_correction_rule_syntax_with_mode(
+            &CorrectionRuleMode::Regex,
+            r"(foo)",
+            "$2",
+        );
+        assert_eq!(missing_capture.unwrap_err().code, BackendErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn regex_validation_accepts_named_capture_references() {
+        assert!(validate_correction_rule_syntax_with_mode(
+            &CorrectionRuleMode::Regex,
+            r"(?P<quantity>\d+)粒",
+            "${quantity}例",
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn regex_validation_rejects_references_that_run_into_literal_text() {
+        assert!(validate_correction_rule_syntax_with_mode(
+            &CorrectionRuleMode::Regex,
+            r"(\d+)",
+            "$1foo",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn regex_validation_accepts_unicode_named_capture_references() {
+        assert!(validate_correction_rule_syntax_with_mode(
+            &CorrectionRuleMode::Regex,
+            r"(?P<数量>\d+)",
+            "${数量}",
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn bounded_regex_application_rejects_unbounded_expansion() {
+        let input = "x".repeat(300);
+        let replacement = "y".repeat(MAX_REGEX_REPLACEMENT_BYTES);
+        let result = apply_rule_with_mode(
+            &input,
+            ".",
+            &replacement,
+            CorrectionRuleMode::Regex,
+        );
+        assert_eq!(result, input);
+    }
+
+    #[test]
+    fn regex_replacement_preserves_literal_dollar_sequences() {
+        for replacement in ["$?", "$-", "$例"] {
+            assert_eq!(
+                apply_rule_with_mode("x", "x", replacement, CorrectionRuleMode::Regex),
+                replacement
+            );
+            assert!(validate_correction_rule_syntax_with_mode(
+                &CorrectionRuleMode::Regex,
+                "x",
+                replacement,
+            )
+            .is_ok());
         }
     }
 
@@ -389,6 +863,17 @@ mod tests {
     }
 
     #[test]
+    fn malformed_regex_rules_are_inert() {
+        let long_replacement = "x".repeat(MAX_REGEX_REPLACEMENT_BYTES + 1);
+        let rules = vec![
+            rule_with_mode("[", "x", CorrectionRuleMode::Regex),
+            rule_with_mode("(foo)", "$2", CorrectionRuleMode::Regex),
+            rule_with_mode("foo", &long_replacement, CorrectionRuleMode::Regex),
+        ];
+        assert_eq!(apply_correction_rules("foo", &rules), "foo");
+    }
+
+    #[test]
     fn applies_rules_sequentially() {
         let rules = vec![rule("{num}粒", "{num}例"), rule("样本", "样品")];
         assert_eq!(apply_correction_rules("10粒样本", &rules), "10例样品");
@@ -418,10 +903,24 @@ mod tests {
         let json = r#"{"id":"1","pattern":"甲","replacement":"乙","enabled":true,"createdAt":""}"#;
         let rule: CorrectionRule = serde_json::from_str(json).unwrap();
         assert_eq!(rule.source, RuleSource::Manual);
+        assert_eq!(rule.mode, CorrectionRuleMode::Literal);
         assert_eq!(
             serde_json::to_string(&RuleSource::Learned).unwrap(),
             "\"learned\""
         );
+    }
+
+    #[test]
+    fn legacy_rules_omit_literal_mode_while_regex_rules_serialize_mode() {
+        let literal = serde_json::to_value(rule("甲", "乙")).unwrap();
+        assert!(literal.get("mode").is_none());
+        let regex = serde_json::to_value(rule_with_mode(
+            r"(\d+)",
+            "$1",
+            CorrectionRuleMode::Regex,
+        ))
+        .unwrap();
+        assert_eq!(regex["mode"], "regex");
     }
 
     #[test]

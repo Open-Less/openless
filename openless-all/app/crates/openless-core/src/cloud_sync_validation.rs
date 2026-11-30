@@ -1,6 +1,7 @@
 //! Input limits for portable cloud snapshots. Validation never opens client-supplied paths or URLs.
 
 use crate::cloud_sync_types::{CloudSyncPayload, SyncPreferences, SYNC_MAX_REVISION};
+use crate::correction::validate_correction_rule_syntax_with_mode;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashSet;
 
@@ -32,6 +33,11 @@ pub(crate) fn validate_payload(payload: &CloudSyncPayload) -> Result<(), &'stati
         text(&rule.pattern, 4096, true)?;
         text(&rule.replacement, 16 * 1024, false)?;
         text(&rule.created_at, 64, false)?;
+        if validate_correction_rule_syntax_with_mode(&rule.mode, &rule.pattern, &rule.replacement)
+            .is_err()
+        {
+            return Err("correction rule syntax is invalid");
+        }
     }
     for pack in &payload.style_packs {
         text(&pack.name, 256, true)?;
@@ -200,4 +206,54 @@ fn validate_icon(encoded: &str) -> Result<(), &'static str> {
         offset = end;
     }
     Err(INVALID)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_sync_types::SyncCorrectionRule;
+    use crate::types::{CorrectionRuleMode, RuleSource};
+
+    fn payload(pattern: &str, replacement: &str, mode: CorrectionRuleMode) -> CloudSyncPayload {
+        CloudSyncPayload {
+            dictionary: Vec::new(),
+            corrections: vec![SyncCorrectionRule {
+                id: "rule".into(),
+                pattern: pattern.into(),
+                replacement: replacement.into(),
+                enabled: true,
+                created_at: String::new(),
+                source: RuleSource::Manual,
+                mode,
+            }],
+            style_packs: Vec::new(),
+            preferences: SyncPreferences::default(),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_regex_rules_in_cloud_payloads() {
+        assert!(validate_payload(&payload(
+            "[",
+            "x",
+            CorrectionRuleMode::Regex,
+        ))
+        .is_err());
+        assert!(validate_payload(&payload(
+            "(foo)",
+            "$2",
+            CorrectionRuleMode::Regex,
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn accepts_valid_regex_rules_in_cloud_payloads() {
+        assert!(validate_payload(&payload(
+            r"(\d+)粒",
+            "$1例",
+            CorrectionRuleMode::Regex,
+        ))
+        .is_ok());
+    }
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { CorrectionRule } from '../../api/contracts';
+import type { CorrectionRule, CorrectionRuleMode } from '../../api/contracts';
 import { createDeletionBatch, IncompleteDeletion } from '../../api/deletion-batch';
 import {
   addCorrectionRule,
@@ -12,10 +12,11 @@ import { listenVocabularyChanges } from '../../api/vocabulary-events';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 
 const numberToken = '{num}';
-function supportedRule(pattern: string, replacement: string) {
+function supportedRule(pattern: string, replacement: string, mode: CorrectionRuleMode) {
+  if (!pattern) return false;
+  if (mode === 'regex') return true;
   const [prefix, suffix, ...more] = pattern.split(numberToken);
-  if (!pattern || more.length || (suffix === undefined && replacement.includes(numberToken)))
-    return false;
+  if (more.length || (suffix === undefined && replacement.includes(numberToken))) return false;
   return suffix === undefined || Boolean(prefix || suffix);
 }
 
@@ -30,6 +31,9 @@ export function useCorrectionRules() {
   const [onlyLearnedRules, setOnlyLearnedRules] = useState(false);
   const [rulePatternDraft, setRulePatternDraft] = useState('');
   const [ruleReplacementDraft, setRuleReplacementDraft] = useState('');
+  const [ruleMode, setRuleMode] = useState<CorrectionRuleMode>('literal');
+  const ruleModeRef = useRef(ruleMode);
+  ruleModeRef.current = ruleMode;
   const writing = useRef(false);
   const deleteRequest = useRef(false);
   const request = useRef(0);
@@ -97,13 +101,15 @@ export function useCorrectionRules() {
   const onAddCorrectionRule = () => {
     const pattern = rulePatternDraft.trim();
     const replacement = ruleReplacementDraft.trim();
+    const mode = ruleMode;
     if (!pattern) return;
-    if (!supportedRule(pattern, replacement)) {
+    if (!supportedRule(pattern, replacement, mode)) {
       setError(t('vocab.corrections.invalid'));
       return;
     }
     return write(async () => {
-      await addCorrectionRule(pattern, replacement);
+      await addCorrectionRule(pattern, replacement, mode);
+      if (ruleModeRef.current !== mode) return;
       setRulePatternDraft((current) => (current.trim() === pattern ? '' : current));
       setRuleReplacementDraft((current) => (current.trim() === replacement ? '' : current));
     });
@@ -164,6 +170,8 @@ export function useCorrectionRules() {
     setRulePatternDraft,
     ruleReplacementDraft,
     setRuleReplacementDraft,
+    ruleMode,
+    setRuleMode,
     onAddCorrectionRule,
     onRemoveCorrectionRule,
     onToggleCorrectionRule,

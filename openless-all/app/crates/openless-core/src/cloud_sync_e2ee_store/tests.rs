@@ -1063,6 +1063,12 @@ async fn all_eleven_kinds_restore_stable_ids_credentials_icons_presets_and_forei
     );
     set_doc(
         &mut desired,
+        DocumentKind::Corrections,
+        "regex-rule",
+        json!({"id":"regex-rule","pattern":"v(\\d+)","replacement":"version $1","enabled":true,"createdAt":"2026-09-26T00:00:00Z","source":"manual","mode":"regex","sortIndex":1}),
+    );
+    set_doc(
+        &mut desired,
         DocumentKind::VocabularyPresets,
         "custom:stable-preset",
         json!({"id":"stable-preset","origin":"custom","name":"Private words","phrases":["one","two"],"enabled":true,"order":0}),
@@ -1134,9 +1140,12 @@ async fn all_eleven_kinds_restore_stable_ids_credentials_icons_presets_and_forei
         "foreign microphone"
     );
     assert_eq!(fixture.repo.vocabulary.list().unwrap()[0].id, "stable-word");
+    let corrections = fixture.repo.correction_rules.list().unwrap();
+    assert_eq!(corrections[0].id, "stable-rule");
+    assert_eq!(corrections[1].id, "regex-rule");
     assert_eq!(
-        fixture.repo.correction_rules.list().unwrap()[0].id,
-        "stable-rule"
+        corrections[1].mode,
+        crate::types::CorrectionRuleMode::Regex
     );
     let presets = crate::vocabulary::list_vocab_presets(&fixture._temp.0).unwrap();
     assert_eq!(presets.custom[0].id, "stable-preset");

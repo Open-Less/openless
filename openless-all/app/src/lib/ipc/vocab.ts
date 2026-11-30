@@ -1,4 +1,4 @@
-import type { CorrectionRule, DictionaryEntry, VocabPresetStore } from '../types';
+import type { CorrectionRule, CorrectionRuleMode, DictionaryEntry, VocabPresetStore } from '../types';
 import { invokeOrMock } from './shared';
 import { mockVocab, mockCorrectionRules } from './mock-data';
 
@@ -62,14 +62,19 @@ export function listCorrectionRules(): Promise<CorrectionRule[]> {
   return invokeOrMock('list_correction_rules', undefined, () => mockCorrectionRules);
 }
 
-export function addCorrectionRule(pattern: string, replacement: string): Promise<CorrectionRule> {
-  return invokeOrMock('add_correction_rule', { pattern, replacement }, () => ({
+export function addCorrectionRule(
+  pattern: string,
+  replacement: string,
+  mode: CorrectionRuleMode = 'literal',
+): Promise<CorrectionRule> {
+  return invokeOrMock('add_correction_rule', { pattern, replacement, mode }, () => ({
     id: `rule-new-${Date.now()}`,
     pattern,
     replacement,
     enabled: true,
     createdAt: new Date().toISOString(),
     source: 'manual' as const,
+    mode,
   }));
 }
 

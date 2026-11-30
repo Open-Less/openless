@@ -11,7 +11,7 @@ use crate::shared_types::{
     SelectionPolishOutputMode, ThemeMode as SyncThemeMode, UpdateChannel,
 };
 use crate::style_packs::{CustomStylePrompts, StyleSystemPrompts};
-use crate::types::{SelectionVoiceIntentMode, SelectionVoiceManualIntent};
+use crate::types::{CorrectionRuleMode, SelectionVoiceIntentMode, SelectionVoiceManualIntent};
 use crate::PolishMode;
 use crate::{
     CapsuleStyle as SyncCapsuleStyle, RuleSource as SyncRuleSource,
@@ -69,6 +69,10 @@ pub struct SyncDictionaryEntry {
     pub created_at: String,
 }
 
+fn is_literal_correction_rule_mode(mode: &CorrectionRuleMode) -> bool {
+    matches!(mode, CorrectionRuleMode::Literal)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncCorrectionRule {
@@ -78,6 +82,8 @@ pub struct SyncCorrectionRule {
     pub enabled: bool,
     pub created_at: String,
     pub source: SyncRuleSource,
+    #[serde(default, skip_serializing_if = "is_literal_correction_rule_mode")]
+    pub mode: CorrectionRuleMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

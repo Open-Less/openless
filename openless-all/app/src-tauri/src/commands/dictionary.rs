@@ -86,8 +86,9 @@ pub fn add_correction_rule(
     core: CoreState<'_>,
     pattern: String,
     replacement: String,
+    mode: Option<openless_core::CorrectionRuleMode>,
 ) -> Result<CorrectionRule, String> {
-    core.add_correction_rule(pattern, replacement)
+    core.add_correction_rule_with_mode(pattern, replacement, mode.unwrap_or_default())
         .map_err(|e| e.to_string())
 }
 

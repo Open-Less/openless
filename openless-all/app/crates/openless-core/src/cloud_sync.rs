@@ -291,6 +291,7 @@ impl CloudSyncService {
                     enabled: rule.enabled,
                     created_at: rule.created_at,
                     source: rule.source,
+                    mode: rule.mode,
                 })
                 .collect(),
             style_packs,
@@ -345,10 +346,15 @@ impl CloudSyncService {
                 enabled: rule.enabled,
                 created_at: rule.created_at.clone(),
                 source: rule.source,
+                mode: rule.mode,
             })
             .collect();
         for rule in &corrections {
-            crate::correction::validate_correction_rule_syntax(&rule.pattern, &rule.replacement)
+            crate::correction::validate_correction_rule_syntax_with_mode(
+                &rule.mode,
+                &rule.pattern,
+                &rule.replacement,
+            )
                 .map_err(|_| invalid_remote())?;
         }
         let _settings = self

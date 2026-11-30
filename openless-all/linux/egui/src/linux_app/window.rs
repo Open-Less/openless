@@ -404,6 +404,21 @@ pub(super) fn merge_local_edits(
     }
 }
 
+fn apply_correction_write_completion(
+    view_model: &mut FrontendViewModel,
+    finished: bool,
+    succeeded: Option<bool>,
+) {
+    if !finished {
+        return;
+    }
+    view_model.vocab_rule_write_pending = false;
+    if succeeded == Some(true) {
+        view_model.vocab_pattern.clear();
+        view_model.vocab_replacement.clear();
+    }
+}
+
 /// UI 进程侧的 eframe 应用：收快照 → 渲染 → 把动作发回宿主。
 pub(super) struct UiClientApp {
     client: UiBridgeClient,
@@ -488,6 +503,11 @@ impl UiClientApp {
 
     /// 采纳一份快照，但保留用户还没提交、而宿主也没有改动的输入。
     pub(super) fn adopt_snapshot(&mut self, sequence: u64, incoming: FrontendViewModel) {
+        let write_sequence = incoming.vocab_rule_write_sequence;
+        let write_succeeded = incoming.vocab_rule_write_succeeded;
+        let write_result_changed = write_sequence != self.view_model.vocab_rule_write_sequence
+            || write_succeeded != self.view_model.vocab_rule_write_succeeded;
+        let write_finished = write_result_changed && write_succeeded.is_some();
         self.last_sequence = sequence;
         let incoming_json = serde_json::to_value(&incoming).ok();
         let adopted = match (&self.last_adopted, &incoming_json) {
@@ -501,6 +521,7 @@ impl UiClientApp {
             _ => incoming,
         };
         self.view_model = adopted;
+        apply_correction_write_completion(&mut self.view_model, write_finished, write_succeeded);
         self.last_adopted = incoming_json;
     }
 
@@ -972,6 +993,56 @@ mod tests {
         assert_eq!(received.correction_rule_total, 900);
         assert_eq!(received.marketplace_total, 1_000);
         assert_eq!(received.style_pack_total, 1_100);
+    }
+
+    #[test]
+    fn dropped_pending_snapshot_still_applies_correction_write_completion() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui.sock");
+        let mut host = UiBridgeHost::bind(path.clone()).unwrap();
+        let client = UiBridgeClient::connect(&path).unwrap();
+        host.accept_pending();
+        let mut app = UiClientApp::new(client, None);
+
+        // Establish the pre-submit base, then simulate the UI's local edit without
+        // adopting the host's intermediate `pending=true` snapshot.
+        let base = FrontendViewModel::default();
+        app.adopt_snapshot(1, base.clone());
+        app.view_model.vocab_pattern = "foo".into();
+        app.view_model.vocab_replacement = "bar".into();
+        app.view_model.vocab_rule_write_pending = true;
+
+        // The host completion has a new sequence/result, but its pending snapshot
+        // was coalesced away; the completion must still clear the local draft.
+        let mut success = base.clone();
+        success.vocab_rule_write_sequence = 1;
+        success.vocab_rule_write_succeeded = Some(true);
+        app.adopt_snapshot(2, success);
+        assert!(!app.view_model.vocab_rule_write_pending);
+        assert!(app.view_model.vocab_pattern.is_empty());
+        assert!(app.view_model.vocab_replacement.is_empty());
+
+        // A failed write follows the same dropped-intermediate path but keeps the
+        // submitted draft available for retry.
+        app.view_model.vocab_pattern = "again".into();
+        app.view_model.vocab_replacement = "later".into();
+        app.view_model.vocab_rule_write_pending = true;
+        let mut failure = base;
+        failure.vocab_pattern = "again".into();
+        failure.vocab_replacement = "later".into();
+        failure.vocab_rule_write_sequence = 2;
+        failure.vocab_rule_write_succeeded = Some(false);
+        failure.vocab_error = Some("invalid correction rule".into());
+        app.adopt_snapshot(3, failure);
+        assert!(!app.view_model.vocab_rule_write_pending);
+        assert_eq!(app.view_model.vocab_pattern, "again");
+        assert_eq!(app.view_model.vocab_replacement, "later");
+        assert_eq!(
+            app.view_model.vocab_error.as_deref(),
+            Some("invalid correction rule")
+        );
+
+        host.shutdown();
     }
 
     #[test]

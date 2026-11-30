@@ -137,6 +137,7 @@ pub enum FrontendAction {
     VocabAddRule {
         pattern: String,
         replacement: String,
+        mode: openless_core::CorrectionRuleMode,
     },
     /// Correction rule removed.
     VocabRemoveRule(usize),
@@ -643,6 +644,7 @@ pub struct VocabEntry {
 pub struct CorrectionRule {
     pub pattern: String,
     pub replacement: String,
+    pub mode: openless_core::CorrectionRuleMode,
     pub enabled: bool,
     pub learned: bool,
 }
@@ -843,6 +845,12 @@ pub struct FrontendViewModel {
     pub vocab_input: String,
     pub vocab_pattern: String,
     pub vocab_replacement: String,
+    pub vocab_rule_regex: bool,
+    pub vocab_rule_write_pending: bool,
+    /// Monotonic host/UI acknowledgement identity for async correction writes.
+    pub vocab_rule_write_sequence: u64,
+    /// `Some(true)` = saved, `Some(false)` = rejected for the current sequence.
+    pub vocab_rule_write_succeeded: Option<bool>,
     pub vocab_preset_name: String,
     pub vocab_preset_phrases: String,
     pub vocab_selected_presets: Vec<usize>,
@@ -1056,6 +1064,10 @@ impl Default for FrontendViewModel {
             vocab_input: String::new(),
             vocab_pattern: String::new(),
             vocab_replacement: String::new(),
+            vocab_rule_regex: false,
+            vocab_rule_write_pending: false,
+            vocab_rule_write_sequence: 0,
+            vocab_rule_write_succeeded: None,
             vocab_preset_name: String::new(),
             vocab_preset_phrases: String::new(),
             vocab_selected_presets: Vec::new(),

@@ -222,6 +222,14 @@ async fn portable_data_round_trips_without_uploading_credentials_or_device_setti
         .backend
         .add_correction_rule("Open Less".into(), "OpenLess".into())
         .unwrap();
+    let regex_rule = source
+        .backend
+        .add_correction_rule_with_mode(
+            r"v(\d+)".into(),
+            "version $1".into(),
+            openless_core::CorrectionRuleMode::Regex,
+        )
+        .unwrap();
     let mut pack = source.backend.get_style_pack("builtin.structured").unwrap();
     pack.id = "custom.cloud".into();
     pack.kind = StylePackKind::Imported;
@@ -275,9 +283,10 @@ async fn portable_data_round_trips_without_uploading_credentials_or_device_setti
         .unwrap();
     assert_eq!(saved.revision, 1);
     assert_eq!(saved.counts.dictionary, 1);
-    assert_eq!(saved.counts.corrections, 1);
+    assert_eq!(saved.counts.corrections, 2);
     let uploaded = server.state.lock().unwrap().payload.clone().unwrap();
     let serialized = uploaded.to_string();
+    assert_eq!(uploaded["corrections"][0]["mode"], "regex");
     assert_eq!(uploaded["preferences"]["stableTranscriptionEnabled"], true);
     assert_eq!(uploaded["preferences"]["cursorContextEnabled"], true);
     assert_eq!(uploaded["preferences"]["polishContextWindowMinutes"], 17);
@@ -325,7 +334,10 @@ async fn portable_data_round_trips_without_uploading_credentials_or_device_setti
     assert_eq!(result.ui_preferences.locale, Some(SyncLocale::De));
     assert_eq!(result.ui_preferences.font_scale, Some(SyncFontScale::Large));
     assert_eq!(target.backend.list_vocabulary().unwrap(), vec![word]);
-    assert_eq!(target.backend.list_correction_rules().unwrap(), vec![rule]);
+    assert_eq!(
+        target.backend.list_correction_rules().unwrap(),
+        vec![regex_rule, rule]
+    );
     assert_eq!(
         target
             .backend

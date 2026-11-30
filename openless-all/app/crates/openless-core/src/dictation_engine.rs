@@ -3593,6 +3593,7 @@ mod tests {
             enabled: true,
             created_at: String::new(),
             source: Default::default(),
+            mode: Default::default(),
         });
         let session_id = SessionId::new();
         fixture
@@ -4688,6 +4689,7 @@ mod tests {
                 enabled: true,
                 created_at: String::new(),
                 source: Default::default(),
+                mode: Default::default(),
             });
             let session_id = SessionId::new();
             let progress = Arc::new(RecordingProgress::default());

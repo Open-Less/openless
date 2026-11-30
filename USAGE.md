@@ -115,6 +115,7 @@ Desktop hosts provide a standalone **Ask** window and selected-text rewrite work
 ### Dictionary & Optional Cursor Context
 
 - **Personal Dictionary**: Add names, domain terms, and acronyms under **Dictionary**. Enabled entries are sent as ASR hotwords (where supported) and injected into the polish prompt.
+- **Correction Rules**: Under **Correction Rules**, configure literal replacements or the `{num}` number wildcard. Enable **Use regular expression** for Rust `regex` patterns and `$1` / `${name}` capture-group replacements, for example `(\d+)粒` → `$1例`. Regex rules use global non-overlapping matches and are validated when saved; patterns are limited to 4 KiB, replacements to 16 KiB, and one result to 4 MiB. Existing literal rules keep their behavior.
 - **Learn from Corrections (experimental, opt-in)**: Under **Settings → Experiments & Extensions**, OpenLess can observe post-insertion edits in supported editors and suggest new terms for explicit confirmation (never silently added, never uploaded).
 - **Cursor Context (opt-in, off by default)**: Under **Settings → Privacy → Data storage**, OpenLess can read a few hundred characters around the caret (macOS / Windows UIA / Android IME `InputConnection`) to disambiguate homophones. Password fields, Secure Input, password managers, and terminals are always excluded.
 

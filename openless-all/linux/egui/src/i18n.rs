@@ -1882,6 +1882,50 @@ pub const CATALOG: &[Msg] = &[
         text: row("自动", "自動", "auto", "自動", "자동"),
     },
     Msg {
+        key: "vocab.corrections_regex_badge",
+        text: row("正则", "正則", "regex", "正規表現", "정규식"),
+    },
+    Msg {
+        key: "vocab.corrections_regex_mode",
+        text: row(
+            "使用正则表达式",
+            "使用正則表達式",
+            "Use regular expression",
+            "正規表現を使う",
+            "정규식 사용",
+        ),
+    },
+    Msg {
+        key: "vocab.corrections_regex_mode_hint",
+        text: row(
+            "示例：(\\d+)粒 → $1例",
+            "範例：(\\d+)粒 → $1例",
+            "Example: (\\d+)粒 → $1例",
+            "例：(\\d+)粒 → $1例",
+            "예: (\\d+)粒 → $1例",
+        ),
+    },
+    Msg {
+        key: "vocab.corrections_regex_pattern_placeholder",
+        text: row(
+            "正则模式，如 (\\d+)粒",
+            "正則模式，如 (\\d+)粒",
+            "Regex pattern, e.g. (\\d+)粒",
+            "正規表現パターン（例：(\\d+)粒）",
+            "정규식 패턴, 예: (\\d+)粒",
+        ),
+    },
+    Msg {
+        key: "vocab.corrections_regex_replacement_placeholder",
+        text: row(
+            "替换结果，如 $1例",
+            "替換結果，如 $1例",
+            "Replacement, e.g. $1例",
+            "置換結果（例：$1例）",
+            "치환 결과, 예: $1例",
+        ),
+    },
+    Msg {
         key: "vocab.corrections_pattern_placeholder",
         text: row(
             "误识别写法，如 {num}粒",
@@ -1904,11 +1948,11 @@ pub const CATALOG: &[Msg] = &[
     Msg {
         key: "vocab.corrections_tip",
         text: row(
-            "修正常见 ASR 误识别，支持 {num} 数字通配。",
-            "修正常見 ASR 誤識別，支援 {num} 數字通配。",
-            "Fix common ASR mistakes. Supports {num} number wildcard.",
-            "ASR の誤認識を修正。{num} 数字ワイルドカード対応。",
-            "ASR 오인식 수정. {num} 숫자 와일드카드 지원.",
+            "修正常见 ASR 误识别，支持 {num} 数字通配或正则规则。",
+            "修正常見 ASR 誤識別，支援 {num} 數字通配或正則規則。",
+            "Fix common ASR mistakes. Supports {num} wildcard or regex rules.",
+            "ASR の誤認識を修正。{num} または正規表現ルールに対応。",
+            "ASR 오인식 수정. {num} 또는 정규식 규칙 지원.",
         ),
     },
     Msg {

@@ -20,6 +20,8 @@ export function Corrections() {
     setRulePatternDraft,
     ruleReplacementDraft,
     setRuleReplacementDraft,
+    ruleMode,
+    setRuleMode,
     onAddCorrectionRule,
     onRemoveCorrectionRule,
     onToggleCorrectionRule,
@@ -43,7 +45,11 @@ export function Corrections() {
               className="ol-col-5"
               value={rulePatternDraft}
               onChange={(e) => setRulePatternDraft(e.target.value)}
-              placeholder={t('vocab.corrections.patternPlaceholder')}
+              placeholder={t(
+                ruleMode === 'regex'
+                  ? 'vocab.corrections.regexPatternPlaceholder'
+                  : 'vocab.corrections.patternPlaceholder',
+              )}
             />
             {!mobile && (
               <span
@@ -58,7 +64,11 @@ export function Corrections() {
               className="ol-col-4"
               value={ruleReplacementDraft}
               onChange={(e) => setRuleReplacementDraft(e.target.value)}
-              placeholder={t('vocab.corrections.replacementPlaceholder')}
+              placeholder={t(
+                ruleMode === 'regex'
+                  ? 'vocab.corrections.regexReplacementPlaceholder'
+                  : 'vocab.corrections.replacementPlaceholder',
+              )}
             />
             <Btn
               size="sm"
@@ -71,6 +81,25 @@ export function Corrections() {
               {t('common.add')}
             </Btn>
           </div>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 12,
+              color: 'var(--ol-ink-3)',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={ruleMode === 'regex'}
+              onChange={(e) => setRuleMode(e.target.checked ? 'regex' : 'literal')}
+            />
+            {t('vocab.corrections.regexMode')}
+            <span style={{ color: 'var(--ol-ink-4)' }}>
+              {t('vocab.corrections.regexModeHint')}
+            </span>
+          </label>
           {learnedRuleCount > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <label
@@ -163,6 +192,22 @@ function CorrectionRuleChip({ rule, onToggle, onRemove }: CorrectionRuleChipProp
       >
         {rule.pattern} → {rule.replacement}
       </button>
+      {rule.mode === 'regex' && (
+        <span
+          title={t('vocab.corrections.regexModeHint')}
+          style={{
+            padding: '1px 5px',
+            borderRadius: 'var(--ol-radius)',
+            fontSize: 10,
+            background: 'var(--ol-blue-soft)',
+            color: 'var(--ol-ink-3)',
+            fontFamily: 'inherit',
+            letterSpacing: 0.2,
+          }}
+        >
+          {t('vocab.corrections.regexBadge')}
+        </span>
+      )}
       {rule.source === 'learned' && (
         <span
           title={t('vocab.corrections.learnedTip')}
