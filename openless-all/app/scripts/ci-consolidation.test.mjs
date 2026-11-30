@@ -19,7 +19,6 @@ assert.match(detect.run, /desktop-only=\$DESKTOP_ONLY.*\$GITHUB_OUTPUT/);
 assert.equal(ci.jobs.changes.outputs['desktop-only'], '${{ steps.detect.outputs.desktop-only }}');
 const includeNonDesktop = "needs.changes.outputs.desktop-only != 'true'";
 for (const [id, area] of [
-  ['ui-motion-browsers', 'frontend'],
   ['android-check', 'android'],
   ['harmony-check', 'harmony'],
 ]) {
@@ -28,10 +27,8 @@ for (const [id, area] of [
     `${includeNonDesktop} && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && needs.changes.outputs.${area} != 'false'`,
   );
 }
-assert.equal(
-  ci.jobs['ui-motion'].if,
-  `(github.event_name != 'workflow_dispatch' || (inputs.live_acceptance == 'off' && inputs.platform != 'core-browser' && inputs.platform != 'linux-clipboard' && inputs.platform != 'dictation-materials')) && always() && !(${desktopOnly})`,
-);
+assert.equal(ci.jobs['ui-motion-browsers'], undefined, 'UI browser motion CI is removed');
+assert.equal(ci.jobs['ui-motion'], undefined, 'UI motion gate CI is removed');
 assert.equal(
   ci.jobs['windows-checks']['runs-on'],
   "${{ needs.changes.outputs.desktop-only == 'false' && 'ubuntu-latest' || 'macos-latest' }}",
@@ -63,13 +60,13 @@ for (const command of [
   'swift test',
   'cargo test',
   'cargo clippy',
-  'test-interface-resources.py',
   'build-predictions.py',
   'test-predictions.sh',
   'test-audio.sh',
 ]) {
   assert.ok(testCommands.includes(command), `retain iOS check: ${command}`);
 }
+assert.ok(!testCommands.includes('test-interface-resources.py'), 'iOS UI resource check is removed');
 const device = ci.jobs['ios-device-build'];
 assert.deepEqual(
   device.needs,
@@ -111,7 +108,7 @@ for (const name of [
   'Test shared keyboard contracts',
   'Test mobile Core and iOS Host',
   'Check mobile Core',
-  'Test interface resources, predictions and native audio',
+  'Test predictions and native audio',
 ]) {
   assert.ok(test.steps.find((s) => s.name === name)['timeout-minutes'] > 0);
 }
@@ -167,7 +164,6 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
   }
 }
 assert.match(ci.jobs.changes.if, /inputs\.platform != 'core-browser'/);
-assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'core-browser'/);
 const clipboardValidation = ci.jobs['linux-clipboard-validation'];
 assert.equal(clipboardValidation.uses, './.github/workflows/linux-clipboard-validation.yml');
 assert.equal(clipboardValidation.needs, undefined);
@@ -183,10 +179,9 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
   }
 }
 assert.match(ci.jobs.changes.if, /inputs\.platform != 'linux-clipboard'/);
-assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'linux-clipboard'/);
 const focusedWorkflow = workflow('core-browser-validation.yml');
 assert.deepEqual(Object.keys(focusedWorkflow.on), ['workflow_call']);
-assert.deepEqual(Object.keys(focusedWorkflow.jobs), ['core-tests', 'core', 'linux', 'browsers']);
+assert.deepEqual(Object.keys(focusedWorkflow.jobs), ['core-tests', 'core', 'linux']);
 const coreTests = focusedWorkflow.jobs['core-tests'];
 assert.deepEqual(coreTests.strategy.matrix.configuration, ['default', 'desktop']);
 assert.equal(coreTests.strategy['fail-fast'], false);
@@ -215,10 +210,7 @@ const clipboardJob = clipboardWorkflow.jobs.linux;
 const linuxRegression = clipboardJob.steps.map((s) => s.run ?? '').join('\n');
 assert.match(linuxRegression, /cargo clippy --locked -p openless-linux-egui --all-targets -- -D warnings/);
 assert.match(linuxRegression, /xvfb-run -a cargo test --locked -p openless-linux-egui --lib references_x11_ -- --ignored --test-threads=1/);
-const focusedBrowsers = focusedWorkflow.jobs.browsers;
-assert.deepEqual(focusedBrowsers.strategy.matrix.browser, ['chromium', 'webkit']);
-const browserCommand = focusedBrowsers.steps.find((s) => s.name === 'Run Ask, history learning and dictation material specs').run;
-assert.match(browserCommand, /npm run test:ui-motion -- e2e\/ask-window\.spec\.ts e2e\/history-learning\.spec\.ts e2e\/dictation-materials\.spec\.ts --project=/);
+assert.equal(focusedWorkflow.jobs.browsers, undefined, 'Focused browser UI checks are removed');
 const materialHosts = ci.jobs['dictation-material-hosts'];
 assert.equal(materialHosts.uses, './.github/workflows/dictation-material-hosts.yml');
 assert.equal(materialHosts.needs, undefined);
@@ -232,7 +224,6 @@ for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
   }
 }
 assert.match(ci.jobs.changes.if, /inputs\.platform != 'dictation-materials'/);
-assert.match(ci.jobs['ui-motion'].if, /inputs\.platform != 'dictation-materials'/);
 const hostJob = workflow('dictation-material-hosts.yml').jobs.hosts;
 assert.deepEqual(hostJob.strategy.matrix.os, ['macos-latest', 'windows-latest']);
 assert.equal(hostJob.strategy['fail-fast'], false);
@@ -241,7 +232,7 @@ assert.match(hostCommands, /cargo test --locked --manifest-path src-tauri\/Cargo
 assert.match(hostCommands, /cargo test --locked -p openless-capsule --features ui,host/);
 assert.match(hostJob.steps.at(-1).if, /always\(\)/);
 assert.match(hostJob.steps.at(-1).run, /Unowned validation output/);
-for (const job of [coreTests, clipboardJob, focusedBrowsers]) {
+for (const job of [coreTests, clipboardJob]) {
   assert.ok(job.steps.at(-1).name.startsWith('Clean owned'));
   assert.match(job.steps.at(-1).if, /always\(\)/);
   assert.match(job.steps.at(-1).run, /test ! -L/);

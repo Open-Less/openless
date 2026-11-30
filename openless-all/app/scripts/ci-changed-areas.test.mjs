@@ -395,11 +395,8 @@ check(
   workflow.includes("needs.changes.outputs.capsule != 'false'"),
   true,
 );
-check(
-  'ui motion gate follows the rendered surface',
-  /inputs\.platform == 'all'\) && needs\.changes\.outputs\.frontend != 'false'/.test(workflow),
-  true,
-);
+check('UI browser motion CI is removed', workflow.includes('\n  ui-motion-browsers:'), false);
+check('UI motion gate CI is removed', workflow.includes('\n  ui-motion:'), false);
 check(
   'harmony gate is fail-open',
   workflow.includes("needs.changes.outputs.harmony != 'false'"),

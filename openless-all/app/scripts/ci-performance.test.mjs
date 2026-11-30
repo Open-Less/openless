@@ -19,7 +19,7 @@ const workflow = (name) =>
   load(readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), 'utf8'));
 const ci = workflow('ci.yml');
 const desktop = workflow('release-tauri.yml');
-const browserGate = ci.jobs['ui-motion'].steps[0].run;
+assert.equal(ci.jobs['ui-motion'], undefined, 'UI motion gate CI is removed');
 const windowsGate = ci.jobs['windows-checks'].steps[0].run;
 const runGate = (script, env) =>
   spawnSync('bash', ['-e', '-c', script], {
@@ -31,16 +31,6 @@ const runGate = (script, env) =>
 // Exercise the actual shell gates: failure, cancellation and unexpected skips
 // must not turn an existing required check green after parallelising its work.
 for (const outcome of ['success', 'failure', 'cancelled', 'skipped']) {
-  assert.equal(
-    runGate(browserGate, {
-      CHANGES_RESULT: 'success',
-      FRONTEND: 'true',
-      MACOS_ONLY: 'false',
-      BROWSERS_RESULT: outcome,
-    }),
-    outcome === 'success' ? 0 : 1,
-    `browser gate: ${outcome}`,
-  );
   for (const compiler of ['STABLE_RESULT', 'MSRV_RESULT']) {
     assert.equal(
       runGate(windowsGate, {
@@ -56,24 +46,6 @@ for (const outcome of ['success', 'failure', 'cancelled', 'skipped']) {
     );
   }
 }
-assert.equal(
-  runGate(browserGate, {
-    CHANGES_RESULT: 'success',
-    FRONTEND: 'false',
-    MACOS_ONLY: 'false',
-    BROWSERS_RESULT: 'skipped',
-  }),
-  0,
-);
-assert.equal(
-  runGate(browserGate, {
-    CHANGES_RESULT: 'failure',
-    FRONTEND: '',
-    MACOS_ONLY: 'false',
-    BROWSERS_RESULT: 'skipped',
-  }),
-  1,
-);
 assert.equal(
   runGate(windowsGate, {
     CHANGES_RESULT: 'success',
