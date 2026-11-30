@@ -67,6 +67,17 @@ export function createPreviewHistory(
       if (entryFor(id).hasAudioRecording !== true) throw new Error('recording not found');
       return previewRecording();
     },
+    readReferenceImage(_id: string, _fileName: string): string | null {
+      return null;
+    },
+    deleteReferenceImage(id: string, sequence: number): DictationSession | null {
+      const entry = entries.find((item) => item.id === id);
+      if (!entry) return null;
+      const references = (entry.references ?? []).map((ref) =>
+        ref.sequence === sequence ? { ...ref, storedFile: null } : ref,
+      );
+      return replaceEntry({ ...entry, references });
+    },
     retranscribe(id: string) {
       const entry = entryFor(id);
       if (active === id)

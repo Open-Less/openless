@@ -252,7 +252,7 @@ pub fn split_front_app_opt(label: Option<&str>) -> FrontApp {
 /// cap truncates (heavy users push last week out within days).
 pub use crate::activity::ActivityDay;
 
-pub use crate::types::DictationSession;
+pub use crate::types::{DictationSession, HistoryReference, HistoryReferenceKind};
 
 pub use crate::types::DictionaryEntry;
 
@@ -4199,6 +4199,7 @@ mod tests {
             pipeline_mode: None,
             asr_ms: Some(230),
             polish_ms: Some(1450),
+            references: Vec::new(),
         };
         let json = serde_json::to_value(&session).expect("serialize");
         assert_eq!(json["source"], "selection_polish");

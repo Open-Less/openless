@@ -220,7 +220,8 @@ pub mod contract {
         DictationSession, DictationStartOptions, DictationStateSnapshot, DictionaryEntry,
         DirectoryResourceResolver, DownloadProgress, EngineFailure, EngineFailureStage,
         EngineProgress, EngineProgressSink, EngineResult, EngineStage, EventRecvError,
-        EventSubscription, HistoryChange, HistoryInsertStatus, HistorySource, HostAction,
+        EventSubscription, HistoryChange, HistoryInsertStatus, HistoryReference,
+        HistoryReferenceKind, HistorySource, HostAction,
         HostActions, HostContextAdapter, HostContextCapture, HotkeyRuntimeTarget, HotkeyStatus,
         InMemoryCredentialStore, InsertFallbackPayload, InsertOutcome, LessComputerEvent,
         LessComputerEventKind, LessComputerHotkeyAction, LessComputerVoiceSession, LocalAsrMirror,
@@ -402,7 +403,8 @@ pub use style_packs::*;
 pub use types::InsertStatus as DictationInsertStatus;
 pub use types::{
     CorrectionRule, DictationPhase, DictationResult, DictationSession, DictationStateSnapshot,
-    DictionaryEntry, DownloadProgress, HistoryChange, HistoryInsertStatus, HistorySource,
+    DictionaryEntry, DownloadProgress, HistoryChange, HistoryInsertStatus, HistoryReference,
+    HistoryReferenceKind, HistorySource,
     InsertFallbackPayload, NotificationLevel, NotificationPayload, PermissionSnapshot,
     PermissionState, PolishDelta, PolishMode, PreferencesChange, RuleSource,
     SelectionVoiceIntentMode, SelectionVoiceManualIntent, SessionId, StylePackChange,

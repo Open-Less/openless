@@ -2617,6 +2617,7 @@ fn recording_history_entry(
         pipeline_mode: Some(pipeline_mode.into()),
         asr_ms: None,
         polish_ms: None,
+        references: Vec::new(),
     }
 }
 
@@ -8448,6 +8449,22 @@ impl OpenLessBackend {
         Ok(())
     }
 
+    pub fn delete_history_reference_image(
+        &self,
+        id: &str,
+        sequence: u32,
+    ) -> Result<Option<DictationSession>, BackendError> {
+        let updated = self.history.delete_reference_image(id, sequence)?;
+        if updated.is_some() {
+            self.publish_history_changed();
+        }
+        Ok(updated)
+    }
+
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.config.data_dir
+    }
+
     pub fn update_history_entry(&self, session: DictationSession) -> Result<bool, BackendError> {
         let updated = self.history.update_entry(session)?;
         if updated {
@@ -10123,7 +10140,7 @@ impl OpenLessBackend {
                 Ok(outcome) => Some(outcome),
                 Err(error) => {
                     self.mark_dictation_failed(session_id, &error);
-                    self.persist_failed_dictation(
+                    self.persist_failed_dictation_with_references(
                         &context,
                         session_id,
                         if error.code == BackendErrorCode::OutcomeUnknown {
@@ -10144,6 +10161,7 @@ impl OpenLessBackend {
                             && !context.skips_polish_for_short_text(&engine_result.raw_text),
                         engine_result.asr_call_label.clone(),
                         engine_result.llm_call_label.clone(),
+                        Some(&references),
                     );
                     let _ = self.cancel_text_insertion(session_id).await;
                     let _ = self.hide_dictation_feedback(session_id);
@@ -10240,7 +10258,13 @@ impl OpenLessBackend {
         self.reset_dictation_session(session_id);
         self.cleanup_voice_activation_after_dictation(session_id)
             .await;
-        self.persist_completed_dictation(&context, &result, insert_outcome, &engine_result);
+        self.persist_completed_dictation(
+            &context,
+            &result,
+            insert_outcome,
+            &engine_result,
+            &references,
+        );
         self.cleanup_cloud_note(session_id, true)?;
         host_result?;
         Ok(result)
@@ -10344,6 +10368,7 @@ impl OpenLessBackend {
         result: &DictationResult,
         insert_outcome: Option<InsertOutcome>,
         engine_result: &crate::ports::EngineResult,
+        references: &[crate::dictation_references::Reference],
     ) {
         if context.output_target == DictationOutputTarget::Qa
             || context.output_target == DictationOutputTarget::VoiceEdit
@@ -10385,6 +10410,11 @@ impl OpenLessBackend {
             engine_result.asr_call_label.as_ref(),
             engine_result.llm_call_label.as_ref(),
         );
+        let archived_references = crate::history::archive_history_references(
+            &self.config.data_dir,
+            &result.session_id.to_string(),
+            references,
+        );
         let session = DictationSession {
             id: result.session_id.to_string(),
             created_at: self.history_created_at(&result.session_id.to_string()),
@@ -10412,6 +10442,7 @@ impl OpenLessBackend {
             pipeline_mode: Some(pipeline_mode.to_string()),
             asr_ms: attribution.asr_ms,
             polish_ms: attribution.polish_ms,
+            references: archived_references,
         };
         let activity_app = session.app_name.clone();
         if matches!(
@@ -10464,6 +10495,42 @@ impl OpenLessBackend {
         asr_call_label: Option<crate::auxiliary::AsrCallLabel>,
         llm_call_label: Option<crate::polish::LlmCallLabel>,
     ) {
+        self.persist_failed_dictation_with_references(
+            context,
+            session_id,
+            error_code,
+            raw_text,
+            final_text,
+            polish_source,
+            duration_ms,
+            asr_ms,
+            polish_ms,
+            has_audio_recording,
+            llm_used,
+            asr_call_label,
+            llm_call_label,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn persist_failed_dictation_with_references(
+        &self,
+        context: &DictationContext,
+        session_id: SessionId,
+        error_code: &str,
+        raw_text: String,
+        final_text: String,
+        polish_source: Option<String>,
+        duration_ms: Option<u64>,
+        asr_ms: Option<u64>,
+        polish_ms: Option<u64>,
+        has_audio_recording: Option<bool>,
+        llm_used: bool,
+        asr_call_label: Option<crate::auxiliary::AsrCallLabel>,
+        llm_call_label: Option<crate::polish::LlmCallLabel>,
+        captured_references: Option<&[crate::dictation_references::Reference]>,
+    ) {
         if matches!(
             context.output_target,
             DictationOutputTarget::CloudNote | DictationOutputTarget::AskComposer
@@ -10485,6 +10552,19 @@ impl OpenLessBackend {
             polish_ms,
             asr_call_label.as_ref(),
             llm_call_label.as_ref(),
+        );
+        let fallback_references;
+        let refs_slice = match captured_references {
+            Some(refs) => refs,
+            None => {
+                fallback_references = self.deps.text_inserter.dictation_references(session_id);
+                &fallback_references
+            }
+        };
+        let failed_references = crate::history::archive_history_references(
+            &self.config.data_dir,
+            &session_id.to_string(),
+            refs_slice,
         );
         let session = DictationSession {
             id: session_id.to_string(),
@@ -10515,6 +10595,7 @@ impl OpenLessBackend {
             pipeline_mode: Some(pipeline_mode.to_string()),
             asr_ms: attribution.asr_ms,
             polish_ms: attribution.polish_ms,
+            references: failed_references,
         };
         if let Err(error) = self.upsert_history(
             session,
@@ -14389,6 +14470,7 @@ mod tests {
             pipeline_mode: None,
             asr_ms: None,
             polish_ms: None,
+            references: Vec::new(),
         }
     }
 

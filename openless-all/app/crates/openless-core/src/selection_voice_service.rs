@@ -787,6 +787,7 @@ impl SelectionVoicePersistence {
             pipeline_mode: Some(pipeline_mode.to_string()),
             asr_ms: None,
             polish_ms: None,
+            references: Vec::new(),
         };
         let activity_app = session.app_name.clone();
         let mut changed = false;

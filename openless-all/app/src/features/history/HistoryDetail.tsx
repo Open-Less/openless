@@ -17,7 +17,9 @@ import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
 import { AudioRecordingPlayer } from './AudioRecordingPlayer';
 import { HistoryActionMenu } from './HistoryActionMenu';
+import { HistoryCopiedMaterials } from './HistoryCopiedMaterials';
 import { RepolishPanel, HistoryResultCard } from './RepolishPanel';
+import { formatHistoryTextWithReferences } from './copiedMaterials';
 import { formatDuration, formatStepDuration, TRUNCATED_PILL_STYLE } from './presentation';
 import { hasSelectionOriginal } from './selectionOriginals';
 import { useHistoryEntryActions } from './useHistoryEntryActions';
@@ -34,6 +36,7 @@ interface Props {
   packsError: string | null;
   confirm: Interaction['confirm'];
   notify: Interaction['notify'];
+  openDialog: Interaction['openDialog'];
 }
 
 export function HistoryDetail({
@@ -46,6 +49,7 @@ export function HistoryDetail({
   packsError,
   confirm,
   notify,
+  openDialog,
 }: Props) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || i18n.language;
@@ -238,12 +242,27 @@ export function HistoryDetail({
             <div className="ol-history-content-pane">
               <AssistantMarkdown
                 markdown={
-                  item.finalText ||
-                  item.rawTranscript ||
-                  t('quickNote.noTranscript', 'No transcript yet.')
+                  formatHistoryTextWithReferences(
+                    item.finalText ||
+                      item.rawTranscript ||
+                      t('quickNote.noTranscript', 'No transcript yet.'),
+                    item.references,
+                    locale,
+                    t,
+                  )
                 }
               />
             </div>
+          )}
+          {item.references && item.references.length > 0 && (
+            <HistoryCopiedMaterials
+              sessionId={item.id}
+              references={item.references}
+              locale={locale}
+              confirm={confirm}
+              notify={notify}
+              openDialog={openDialog}
+            />
           )}
         </div>
         <div className="ol-history-content-footer">

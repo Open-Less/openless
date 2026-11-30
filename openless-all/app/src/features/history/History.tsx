@@ -18,6 +18,7 @@ import { useModalActive } from '../../ui/layout/AppViewport';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { HistoryDetail } from './HistoryDetail';
 import { HistoryList } from './HistoryList';
+import { matchesHistoryQuery } from './copiedMaterials';
 import { errorMessage, styleLabelFor, useModeLabel } from './presentation';
 import { useHistoryOriginalSelection } from './useHistoryOriginalSelection';
 
@@ -25,7 +26,7 @@ const emptyHistory: DictationSession[] = [];
 
 export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean } = {}) {
   const { t } = useTranslation();
-  const { confirm, notify } = useInteraction(quickNotesOnly ? 'quick-note' : 'history');
+  const { confirm, notify, openDialog } = useInteraction(quickNotesOnly ? 'quick-note' : 'history');
   const modalActive = useModalActive();
   const { prefs } = useHotkeySettings();
   const modeLabel = useModeLabel();
@@ -134,10 +135,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
   const filtered = useMemo(() => {
     const term = debouncedQuery.trim().toLowerCase();
     if (!term) return items;
-    return items.filter(
-      ({ rawTranscript, finalText }) =>
-        rawTranscript.toLowerCase().includes(term) || finalText.toLowerCase().includes(term),
-    );
+    return items.filter((entry) => matchesHistoryQuery(entry, term));
   }, [items, debouncedQuery]);
   const originalSelection = useHistoryOriginalSelection(
     quickNotesOnly ? emptyHistory : filtered,
@@ -231,6 +229,7 @@ export function History({ quickNotesOnly = false }: { quickNotesOnly?: boolean }
               packsError={packsError}
               confirm={confirm}
               notify={notify}
+              openDialog={openDialog}
             />
           ) : (
             <Card padding={20} className="ol-thinscroll ol-col-8" style={{ overflow: 'auto' }}>

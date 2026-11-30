@@ -17,6 +17,7 @@ import {
 } from '../../lib/history-retranscribe';
 import { getRuntimeOS } from '../../runtime/environment';
 import { audioBytes, recordingFileName } from './audio';
+import { formatHistoryTextWithReferences } from './copiedMaterials';
 import { errorMessage, historyTitle, isUserCancelled } from './presentation';
 
 export function useHistoryEntryActions(
@@ -25,7 +26,8 @@ export function useHistoryEntryActions(
   confirm: Interaction['confirm'],
   notify: Interaction['notify'],
 ) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || i18n.language;
   const { prefs, updatePrefs } = useHotkeySettings();
   const [actionError, setActionError] = useState<string | null>(null);
   const [audioMissing, setAudioMissing] = useState(false);
@@ -98,7 +100,10 @@ export function useHistoryEntryActions(
   const onCopy = async (raw: boolean) => {
     const showCopied = raw ? setJustCopiedRaw : setJustCopied;
     try {
-      const text = raw || !item.finalText.trim() ? item.rawTranscript : item.finalText;
+      const text =
+        raw || !item.finalText.trim()
+          ? item.rawTranscript
+          : formatHistoryTextWithReferences(item.finalText, item.references, locale, t);
       await copyTextToClipboard(text);
       if (!active.current) return;
       setActionError(null);
