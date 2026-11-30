@@ -2581,11 +2581,47 @@ impl SharedOmniDictationEngine {
     }
 }
 
+type SharedOmniRecordingStop =
+    futures_util::future::Shared<BoxFuture<'static, Result<(), BackendError>>>;
+
+#[derive(Default)]
+struct OmniRecordingState {
+    recording: Option<Box<dyn ActiveRecording>>,
+    archive: Option<Arc<dyn crate::ports::RecordingArchive>>,
+    stopped: Option<SharedOmniRecordingStop>,
+    stop_requested: bool,
+}
+
+impl OmniRecordingState {
+    fn attach(&mut self, recording: Box<dyn ActiveRecording>) -> Option<SharedOmniRecordingStop> {
+        self.archive = recording.archive();
+        if self.stop_requested {
+            let stopping = futures_util::FutureExt::shared(recording.stop());
+            self.stopped = Some(stopping.clone());
+            Some(stopping)
+        } else {
+            self.recording = Some(recording);
+            None
+        }
+    }
+
+    fn request_stop(&mut self) -> Option<SharedOmniRecordingStop> {
+        self.stop_requested = true;
+        if let Some(stopping) = &self.stopped {
+            return Some(stopping.clone());
+        }
+        let recording = self.recording.take()?;
+        let stopping = futures_util::FutureExt::shared(recording.stop());
+        self.stopped = Some(stopping.clone());
+        Some(stopping)
+    }
+}
+
 struct OmniSession {
     context: RwLock<Arc<DictationContext>>,
     provider: Arc<crate::omni::OmniProvider>,
     pcm: Arc<OmniPcm>,
-    recording: Mutex<Option<Box<dyn ActiveRecording>>>,
+    recording: Mutex<OmniRecordingState>,
     cancellation: Arc<ProviderCancellation>,
     finishing: AtomicBool,
     progress: Arc<dyn EngineProgressSink>,
@@ -2791,7 +2827,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 context: RwLock::new(Arc::clone(&context)),
                 provider,
                 pcm: Arc::clone(&pcm),
-                recording: Mutex::new(None),
+                recording: Mutex::new(OmniRecordingState::default()),
                 cancellation,
                 finishing: AtomicBool::new(false),
                 progress: Arc::clone(&progress),
@@ -2852,11 +2888,14 @@ impl DictationEngine for SharedOmniDictationEngine {
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(cancelled_omni_error());
             }
-            *session.recording.lock() = Some(recording);
+            let early_stop = session.recording.lock().attach(recording);
+            if let Some(stopping) = early_stop {
+                let _ = stopping.await;
+            }
             if session.cancellation.is_cancelled() {
-                let recording = session.recording.lock().take();
-                if let Some(recording) = recording {
-                    let _ = recording.stop().await;
+                let stopping = session.recording.lock().request_stop();
+                if let Some(stopping) = stopping {
+                    let _ = stopping.await;
                 }
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(cancelled_omni_error());
@@ -2887,7 +2926,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 context: RwLock::new(Arc::clone(&context)),
                 provider,
                 pcm: Arc::clone(&pcm),
-                recording: Mutex::new(None),
+                recording: Mutex::new(OmniRecordingState::default()),
                 cancellation,
                 finishing: AtomicBool::new(false),
                 progress: Arc::clone(&progress),
@@ -2939,17 +2978,37 @@ impl DictationEngine for SharedOmniDictationEngine {
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(cancelled_omni_error());
             }
-            *session.recording.lock() = Some(recording);
+            let early_stop = session.recording.lock().attach(recording);
+            if let Some(stopping) = early_stop {
+                let _ = stopping.await;
+            }
             if session.cancellation.is_cancelled() {
-                let recording = session.recording.lock().take();
-                if let Some(recording) = recording {
-                    let _ = recording.stop().await;
+                let stopping = session.recording.lock().request_stop();
+                if let Some(stopping) = stopping {
+                    let _ = stopping.await;
                 }
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(cancelled_omni_error());
             }
             cleanup.armed = false;
             Ok(())
+        })
+    }
+
+    fn stop_recording(
+        &self,
+        session_id: SessionId,
+    ) -> BoxFuture<'static, Result<bool, BackendError>> {
+        let session = self.sessions.lock().get(&session_id).cloned();
+        Box::pin(async move {
+            let Some(session) = session else {
+                return Ok(false);
+            };
+            let stopping = session.recording.lock().request_stop();
+            if let Some(stopping) = stopping {
+                stopping.await?;
+            }
+            Ok(true)
         })
     }
 
@@ -2975,17 +3034,19 @@ impl DictationEngine for SharedOmniDictationEngine {
             }
             let _cleanup = OmniSessionGuard::new(&sessions, session_id, &session);
             let context = Arc::clone(&session.context.read());
-            let recording = session.recording.lock().take();
-            if context.audio_source == DictationAudioSource::Microphone && recording.is_none() {
+            let (archive, stopping) = {
+                let mut state = session.recording.lock();
+                (state.archive.clone(), state.request_stop())
+            };
+            if context.audio_source == DictationAudioSource::Microphone && stopping.is_none() {
                 return Err(EngineFailure::from(BackendError::new(
                     BackendErrorCode::InvalidState,
                     "Omni recording is not ready",
                 )));
             }
-            let archive = recording.as_ref().and_then(|recording| recording.archive());
             let duration_ms = session.pcm.duration_ms();
-            if let Some(recording) = recording {
-                if let Err(error) = recording.stop().await {
+            if let Some(stopping) = stopping {
+                if let Err(error) = stopping.await {
                     remove_omni_session(&sessions, session_id, &session);
                     let mut failure = EngineFailure::new(error, EngineFailureStage::Transcribing);
                     failure.duration_ms = Some(duration_ms);
@@ -3249,9 +3310,9 @@ impl DictationEngine for SharedOmniDictationEngine {
             if let Some(live) = session.pcm.live.lock().as_ref() {
                 live.cancel();
             }
-            let recording = session.recording.lock().take();
-            if let Some(recording) = recording {
-                recording.stop().await?;
+            let stopping = session.recording.lock().request_stop();
+            if let Some(stopping) = stopping {
+                stopping.await?;
             }
             remove_omni_session(&sessions, session_id, &session);
             Ok(())

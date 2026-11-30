@@ -71,8 +71,14 @@ pub(crate) fn status() -> Status {
     STATE.lock().status.clone()
 }
 
+fn emit_status(status: &Status) {
+    if let Some(emit) = LISTENER.get() {
+        emit(status);
+    }
+}
+
 impl State {
-    fn update(&mut self, phase: Phase, bytes: u64, error: Option<String>) {
+    fn update(&mut self, phase: Phase, bytes: u64, error: Option<String>) -> Status {
         let s = &mut self.status;
         s.phase = phase;
         s.downloaded_bytes = bytes;
@@ -83,10 +89,13 @@ impl State {
         };
         s.error = error;
         s.revision += 1;
-        if let Some(emit) = LISTENER.get() {
-            emit(s);
-        }
+        s.clone()
     }
+}
+
+fn update_status(phase: Phase, bytes: u64, error: Option<String>) {
+    let snapshot = STATE.lock().update(phase, bytes, error);
+    emit_status(&snapshot);
 }
 
 pub(crate) fn cancel() {
@@ -106,13 +115,13 @@ pub(crate) async fn prepare() -> Result<()> {
 }
 
 pub(super) async fn prepare_in(data_dir: PathBuf, allow_download: bool) -> Result<()> {
-    let mut done = {
+    let (mut done, initial_status) = {
         let mut state = STATE.lock();
         if state.status.phase == Phase::Ready {
             return Ok(());
         }
         if let Some(job) = &state.job {
-            job.done.clone()
+            (job.done.clone(), None)
         } else {
             let (cancel_tx, cancel_rx) = watch::channel(false);
             let (done_tx, done_rx) = watch::channel(None);
@@ -120,31 +129,38 @@ pub(super) async fn prepare_in(data_dir: PathBuf, allow_download: bool) -> Resul
                 cancel: cancel_tx,
                 done: done_rx.clone(),
             });
-            state.update(Phase::Checking, 0, None);
+            let snapshot = state.update(Phase::Checking, 0, None);
             tokio::spawn(async move {
                 let result = tokio::spawn(install(data_dir, allow_download, cancel_rx))
                     .await
                     .context("Sherpa installer stopped")
                     .and_then(|r| r);
-                let mut state = STATE.lock();
-                let cancelled = state.job.take().is_some_and(|job| *job.cancel.borrow());
-                let result = result.map_err(|e| format!("{e:#}"));
-                let (phase, error) = match &result {
-                    Ok(()) => (Phase::Ready, None),
-                    Err(_) if cancelled => (Phase::Cancelled, None),
-                    Err(e) => (Phase::Error, Some(e.clone())),
+                let (snapshot, result) = {
+                    let mut state = STATE.lock();
+                    let cancelled = state.job.take().is_some_and(|job| *job.cancel.borrow());
+                    let result = result.map_err(|e| format!("{e:#}"));
+                    let (phase, error) = match &result {
+                        Ok(()) => (Phase::Ready, None),
+                        Err(_) if cancelled => (Phase::Cancelled, None),
+                        Err(e) => (Phase::Error, Some(e.clone())),
+                    };
+                    let bytes = if phase == Phase::Ready {
+                        state.status.total_bytes
+                    } else {
+                        state.status.downloaded_bytes
+                    };
+                    let snapshot = state.update(phase, bytes, error);
+                    (snapshot, result)
                 };
-                let bytes = if phase == Phase::Ready {
-                    state.status.total_bytes
-                } else {
-                    state.status.downloaded_bytes
-                };
-                state.update(phase, bytes, error);
+                emit_status(&snapshot);
                 done_tx.send_replace(Some(result));
             });
-            done_rx
+            (done_rx, Some(snapshot))
         }
     };
+    if let Some(snapshot) = initial_status {
+        emit_status(&snapshot);
+    }
     let result = done
         .wait_for(Option::is_some)
         .await
@@ -158,9 +174,12 @@ fn check_cancel(cancel: &watch::Receiver<bool>) -> Result<()> {
     Ok(())
 }
 fn begin_load(cancel: &watch::Receiver<bool>, bytes: u64) -> Result<()> {
-    let mut state = STATE.lock();
-    check_cancel(cancel)?;
-    state.update(Phase::Loading, bytes, None);
+    let snapshot = {
+        let mut state = STATE.lock();
+        check_cancel(cancel)?;
+        state.update(Phase::Loading, bytes, None)
+    };
+    emit_status(&snapshot);
     Ok(())
 }
 
@@ -236,7 +255,7 @@ async fn install(
     let staging = tempfile::tempdir_in(work)?;
     let part = staging.path().join("runtime.tar.bz2.part");
     let download = async {
-        STATE.lock().update(Phase::Downloading, 0, None);
+        update_status(Phase::Downloading, 0, None);
         let url = asset.url();
         let mut response = crate::polish::http_client_builder(&url, 300)
             .build()?
@@ -255,7 +274,7 @@ async fn install(
             );
             file.write_all(&chunk).await?;
             if bytes == asset.bytes || last_event.elapsed().as_millis() >= 80 {
-                STATE.lock().update(Phase::Downloading, bytes, None);
+                update_status(Phase::Downloading, bytes, None);
                 last_event = std::time::Instant::now();
             }
         }
@@ -273,7 +292,7 @@ async fn install(
         result = download => result?,
     }
     tokio::task::spawn_blocking(move || {
-        STATE.lock().update(Phase::Verifying, asset.bytes, None);
+        update_status(Phase::Verifying, asset.bytes, None);
         ensure!(
             digest(&part)? == asset.sha256,
             "Sherpa archive SHA-256 mismatch"
@@ -281,7 +300,7 @@ async fn install(
         check_cancel(&cancel)?;
         let archive = staging.path().join("runtime.tar.bz2");
         fs::rename(part, &archive)?;
-        STATE.lock().update(Phase::Extracting, asset.bytes, None);
+        update_status(Phase::Extracting, asset.bytes, None);
         let extracted = staging.path().join("libraries");
         fs::create_dir(&extracted)?;
         let prefix = Path::new(asset.stem).join("lib");

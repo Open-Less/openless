@@ -50,16 +50,40 @@ export function SherpaEngineStatus() {
   });
   const repo = status?.repositoryUrl ?? SHERPA_REPOSITORY;
   return (
-    <Collapse open={phase !== 'ready' || !!error}>
+    <Collapse open={!!error || (status !== undefined && status.phase !== 'ready')}>
       <section
         aria-label={t('localAsr.sherpaEngineTitle')}
-        style={{ display: 'grid', gap: 8, minWidth: 0, marginBlock: 12 }}
+        style={{
+          display: 'grid',
+          gap: 8,
+          minWidth: 0,
+          marginBlock: 12,
+          padding: '12px 14px',
+          borderRadius: 'var(--ol-r-md)',
+          background: 'var(--ol-surface-2)',
+          border: '1px solid var(--ol-line-soft)',
+        }}
       >
-        <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '4px 12px' }}>
-          <strong>{t('localAsr.sherpaEngineTitle')}</strong>
-          <span role="status">{t(phaseLabels[error ? 'error' : phase])}</span>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'baseline',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '4px 12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '4px 10px' }}>
+            <strong style={{ fontSize: 13, color: 'var(--ol-ink)' }}>
+              {t('localAsr.sherpaEngineTitle')}
+            </strong>
+            <span role="status" style={{ fontSize: 12.5, color: 'var(--ol-ink-3)' }}>
+              {t(phaseLabels[error ? 'error' : phase])}
+            </span>
+          </div>
           <a
             href={repo}
+            style={{ fontSize: 12, color: 'var(--ol-blue)', textDecoration: 'none' }}
             onClick={(event) => {
               event.preventDefault();
               void openExternal(repo).catch((e) => setError(String(e)));
@@ -73,12 +97,18 @@ export function SherpaEngineStatus() {
             aria-label={t('localAsr.sherpaEngineTitle')}
             max={100}
             value={showBytes ? status?.percent : undefined}
-            style={{ width: '100%' }}
+            style={{ width: '100%', height: 6, accentColor: 'var(--ol-blue)' }}
           />
         )}
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
           {showBytes && status && (
-            <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+            <span
+              style={{
+                fontSize: 12,
+                color: 'var(--ol-ink-3)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
               {percent.format(status.percent / 100)} · {format.format(status.downloadedBytes / 1e6)}{' '}
               / {format.format(status.totalBytes / 1e6)} MB
             </span>
