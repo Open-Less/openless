@@ -1,7 +1,7 @@
 diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 --- a/crates/openless-core/src/api.rs
 +++ b/crates/openless-core/src/api.rs
-@@ -6539,8 +6539,13 @@
+@@ -6760,8 +6760,13 @@
          };
          // Keep finalization outside this critical section. A failed save changes neither
          // the active target nor the remembered choice, and no other preference is overwritten.
@@ -17,7 +17,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
          state.dictation_context = Some(Arc::new(updated));
          // The common stop boundary must also send the changed context to a streaming engine.
          state.dictation_translation_requested = Some(true);
-@@ -7414,6 +7419,146 @@
+@@ -7635,6 +7640,146 @@
          self.preferences.get()
      }
  
@@ -164,7 +164,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
      /// Consumes the "first launch of this major version" splash PV marker:
      /// returns false when the config's `splash_seen_version` matches the
      /// given current major (no replay); on mismatch it writes back the major
-@@ -7541,6 +7686,7 @@
+@@ -7788,6 +7933,7 @@
              };
          crate::sync_dictation_hotkey_legacy_fields(&mut previous);
          crate::sync_dictation_hotkey_legacy_fields(&mut preferences);
@@ -172,7 +172,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
          // The splash marker may only advance via take_splash_playback: when a
          // whole-document submit (old frontend, or a request that hasn't read
          // the marker back) omits the field, serde's default would write the
-@@ -8745,10 +8891,42 @@
+@@ -9061,10 +9207,42 @@
          self.start_reserved_dictation(reservation, options).await
      }
  
@@ -215,7 +215,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
      ) -> Result<SessionId, BackendError> {
          let DictationReservation {
              session_id,
-@@ -8765,7 +8943,19 @@
+@@ -9082,7 +9260,19 @@
                  return Err(error);
              }
          }
@@ -236,8 +236,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
              .capture_dictation_context_with_host(
                  &options,
                  DictationContextPurpose::Dictation,
-@@ -8777,8 +8967,10 @@
-                 inserter.as_ref(),
+@@ -9095,7 +9285,9 @@
                  insertion_preferences.as_deref(),
              )
              .await
@@ -248,7 +247,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
              Ok(context) => Arc::new(context),
              Err(error) => {
                  self.schedule_pending_audio_capture_discard(pending_capture.take());
-@@ -10418,6 +10608,44 @@
+@@ -10768,6 +10960,44 @@
          }
      }
  
@@ -293,7 +292,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
      async fn capture_dictation_context(
          &self,
          options: &DictationStartOptions,
-@@ -10480,6 +10700,11 @@
+@@ -10838,6 +11068,11 @@
              assigned_ids.iter().map(String::as_str), active_id, &preferences.active_style_pack_id,
          )?;
          let mut captured_options = options.clone();
@@ -305,10 +304,13 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
          let document_context = if foreground_output
              && document_permission.as_ref().is_some_and(|permit| permit.is_valid()) {
              host_context.capture_document_context().await
-@@ -14018,6 +14243,285 @@
-     }
+@@ -14574,6 +14809,285 @@
+         assert_eq!(events.try_recv(), Err(crate::events::EventRecvError::Empty));
  
-     #[test]
+         let _ = std::fs::remove_dir_all(data_dir);
++    }
++
++    #[test]
 +    fn translation_targets_business_apis_persist_order_selection_and_events() {
 +        let (backend, _) = backend();
 +        let mut events = backend.subscribe();
@@ -585,13 +587,10 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +            assert!(engine.contexts().is_empty());
 +        }
 +        backend.shutdown().await.unwrap();
-+    }
-+
-+    #[test]
-     fn focused_microphone_selection_persists_and_publishes_once() {
-         let (backend, _) = backend();
-         let mut events = backend.subscribe();
-@@ -15882,6 +16386,7 @@
+     }
+ 
+     #[test]
+@@ -16729,6 +17243,7 @@
              backend.get_preferences().translation_target_language,
              "日本語"
          );
@@ -599,7 +598,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
          assert_eq!(
              backend.get_preferences().microphone_device_name,
              "next microphone"
-@@ -15895,6 +16400,35 @@
+@@ -16742,6 +17257,35 @@
              Some("captured microphone")
          );
          assert!(last.polish.translation_active);
@@ -977,10 +976,10 @@ diff --git a/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs b/cr
 diff --git a/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs b/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs
 --- a/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs
 +++ b/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs
-@@ -107,6 +107,22 @@
-                 .and_then(|s| s.split_once(':'))
-                 .map(|(name, _)| name)
+@@ -109,6 +109,22 @@
          })
+         // The flattened map has no wire key. Its entries are classified by the host.
+         .filter(|name| *name != "host_extensions")
 +        .collect();
 +    // Wire-presence metadata is not persisted or synced. Verify the explicit
 +    // exception against actual serialization rather than exempting new fields.
@@ -1003,7 +1002,7 @@ diff --git a/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs b/crate
 diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-core/src/dictation_context.rs
 --- a/crates/openless-core/src/dictation_context.rs
 +++ b/crates/openless-core/src/dictation_context.rs
-@@ -44,7 +44,10 @@
+@@ -62,6 +62,9 @@
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub struct DictationStartOptions {
      pub translation_requested: bool,
@@ -1013,8 +1012,7 @@ diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-cor
      pub skip_auto_style: bool,
      pub audio_source: DictationAudioSource,
      pub insert_text: bool,
-     pub output_target: DictationOutputTarget,
-@@ -56,7 +59,8 @@
+@@ -75,6 +78,7 @@
      fn default() -> Self {
          Self {
              translation_requested: false,
@@ -1022,8 +1020,7 @@ diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-cor
              skip_auto_style: false,
              audio_source: DictationAudioSource::Microphone,
              insert_text: true,
-             output_target: DictationOutputTarget::ForegroundApp,
-@@ -131,6 +135,8 @@
+@@ -152,6 +156,8 @@
      pub hotwords: Vec<String>,
      pub working_languages: Vec<String>,
      pub translation_target_language: String,
@@ -1032,7 +1029,7 @@ diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-cor
      pub translation_active: bool,
      pub edit_plan_input: bool,
      /// Selected text uses its own prompt envelope, separate from voice transcripts.
-@@ -281,8 +287,12 @@
+@@ -345,8 +351,12 @@
              omni,
          } = providers;
          let hotwords = normalize_hotwords(hotwords);
@@ -1047,7 +1044,7 @@ diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-cor
          let translation_active = translation_effective(
              options.translation_requested,
              &translation_target_language,
-@@ -409,6 +419,7 @@
+@@ -486,6 +496,7 @@
                  hotwords,
                  working_languages: preferences.working_languages.clone(),
                  translation_target_language,
@@ -1055,7 +1052,7 @@ diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-cor
                  translation_active,
                  edit_plan_input: false,
                  selection_input: false,
-@@ -949,6 +960,56 @@
+@@ -1085,6 +1096,56 @@
      }
  
      #[test]
@@ -1247,22 +1244,21 @@ diff --git a/crates/openless-core/src/ports.rs b/crates/openless-core/src/ports.
 diff --git a/crates/openless-core/src/preference_patch.rs b/crates/openless-core/src/preference_patch.rs
 --- a/crates/openless-core/src/preference_patch.rs
 +++ b/crates/openless-core/src/preference_patch.rs
-@@ -23,7 +23,9 @@
+@@ -55,7 +55,9 @@
      if let Some(mode) = edits.get("/capsuleDisplayMode") {
          document["capsuleDisplayModeV2"] = mode.clone();
      }
--    serde_json::from_value(document).map_err(invalid)
-+    let mut patched = serde_json::from_value(document).map_err(invalid)?;
+-    UserPreferences::decode_value_with_profile(document, profile).map_err(invalid)
++    let mut patched = UserPreferences::decode_value_with_profile(document, profile).map_err(invalid)?;
 +    crate::settings::reconcile_translation_settings(current, &mut patched)?;
 +    Ok(patched)
  }
  
  fn invalid(error: impl std::fmt::Display) -> BackendError {
-@@ -57,6 +59,24 @@
- #[cfg(test)]
- mod tests {
-     use super::*;
-+
+@@ -145,6 +147,23 @@
+         }
+         assert_eq!(current.host_extensions["rules"]["a/b"][0]["match"], "foo");
+     }
 +    #[test]
 +    fn translation_drafts_survive_rebasing_and_serialization_before_save() {
 +        let current = UserPreferences::default();
@@ -1286,7 +1282,7 @@ diff --git a/crates/openless-core/src/preference_patch.rs b/crates/openless-core
 diff --git a/crates/openless-core/src/preferences.rs b/crates/openless-core/src/preferences.rs
 --- a/crates/openless-core/src/preferences.rs
 +++ b/crates/openless-core/src/preferences.rs
-@@ -268,6 +268,7 @@
+@@ -339,6 +339,7 @@
      }
  
      pub fn set(&self, mut preferences: UserPreferences) -> Result<(), BackendError> {
@@ -1294,7 +1290,7 @@ diff --git a/crates/openless-core/src/preferences.rs b/crates/openless-core/src/
          self.update(|current| {
              // The sync transaction owns this field; stale whole-document saves cannot reroute its token.
              preferences.sync_custom_server_origin = current.sync_custom_server_origin.clone();
-@@ -376,6 +377,7 @@
+@@ -479,6 +480,7 @@
          &self,
          mut preferences: UserPreferences,
      ) -> Result<(), BackendError> {
@@ -1326,12 +1322,10 @@ diff --git a/crates/openless-core/src/provider_registry.rs b/crates/openless-cor
 diff --git a/crates/openless-core/src/settings.rs b/crates/openless-core/src/settings.rs
 --- a/crates/openless-core/src/settings.rs
 +++ b/crates/openless-core/src/settings.rs
-@@ -17,6 +17,125 @@
-         )
-         .retryable(false))
+@@ -122,6 +122,125 @@
      }
-+}
-+
+ }
+ 
 +/// Preserve historical custom names on load, while canonicalizing catalog aliases.
 +pub(crate) fn canonical_translation_target(value: &str) -> String {
 +    crate::language_catalog::native_language_name(value).unwrap_or_else(|| value.trim().to_string())
@@ -1449,11 +1443,12 @@ diff --git a/crates/openless-core/src/settings.rs b/crates/openless-core/src/set
 +        ));
 +    }
 +    Ok(target)
- }
- 
++}
++
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-@@ -350,4 +469,142 @@
-             );
+ #[serde(rename_all = "snake_case")]
+ pub enum SettingsCollisionPolicy {
+@@ -453,3 +572,141 @@
          }
      }
  }
@@ -1598,7 +1593,7 @@ diff --git a/crates/openless-core/src/settings.rs b/crates/openless-core/src/set
 diff --git a/crates/openless-core/src/shared_types.rs b/crates/openless-core/src/shared_types.rs
 --- a/crates/openless-core/src/shared_types.rs
 +++ b/crates/openless-core/src/shared_types.rs
-@@ -572,12 +572,21 @@
+@@ -559,12 +559,21 @@
      /// model knows which languages the user works in. See issue #4.
      #[serde(default = "default_working_languages")]
      pub working_languages: Vec<String>,
@@ -1624,24 +1619,29 @@ diff --git a/crates/openless-core/src/shared_types.rs b/crates/openless-core/src
      /// Chinese output script preference (not exposed as a UI switch):
      /// - Simplified: prefer simplified for Chinese output
      /// - Traditional: prefer traditional for Chinese output
-@@ -1152,6 +1161,8 @@
-     windows_show_openless_in_keyboard_list: bool,
+@@ -1173,6 +1182,9 @@
+             windows_show_openless_in_keyboard_list: true,
+             working_languages: default_working_languages(),
+             translation_target_language: String::new(),
++            translation_target_languages: Vec::new(),
++            translation_target_languages_present: false,
++            translation_target_language_input: None,
+             chinese_script_preference: ChineseScriptPreference::Auto,
+             output_language_preference: OutputLanguagePreference::Auto,
+             qa_hotkey: profile
+diff --git a/crates/openless-core/src/compat_v1_wire.rs b/crates/openless-core/src/compat_v1_wire.rs
+--- a/crates/openless-core/src/compat_v1_wire.rs
++++ b/crates/openless-core/src/compat_v1_wire.rs
+@@ -121,6 +121,8 @@
      working_languages: Vec<String>,
+     #[serde(default)]
      translation_target_language: String,
 +    #[serde(default)]
 +    translation_target_languages: Option<Vec<String>>,
+     #[serde(default)]
      chinese_script_preference: ChineseScriptPreference,
      #[serde(default)]
-     output_language_preference: OutputLanguagePreference,
-@@ -1423,6 +1434,7 @@
-             windows_show_openless_in_keyboard_list: prefs.windows_show_openless_in_keyboard_list,
-             working_languages: prefs.working_languages,
-             translation_target_language: prefs.translation_target_language,
-+            translation_target_languages: None,
-             chinese_script_preference: prefs.chinese_script_preference,
-             output_language_preference: prefs.output_language_preference,
-             qa_hotkey: prefs.qa_hotkey,
-@@ -1555,6 +1567,15 @@
+@@ -409,6 +411,15 @@
                  selection_polish_hotkey = None;
              }
          }
@@ -1657,7 +1657,7 @@ diff --git a/crates/openless-core/src/shared_types.rs b/crates/openless-core/src
          let streaming_insert_default_migrated = wire.streaming_insert_default_migrated;
          let streaming_insert = if streaming_insert_default_migrated {
              wire.streaming_insert
-@@ -1662,7 +1683,10 @@
+@@ -562,7 +573,10 @@
              ),
              windows_show_openless_in_keyboard_list: wire.windows_show_openless_in_keyboard_list,
              working_languages: wire.working_languages,
@@ -1668,17 +1668,7 @@ diff --git a/crates/openless-core/src/shared_types.rs b/crates/openless-core/src
 +            translation_target_language_input,
              chinese_script_preference: wire.chinese_script_preference,
              output_language_preference: wire.output_language_preference,
-             qa_hotkey: if cfg!(target_os = "linux") {
-@@ -2083,6 +2107,9 @@
-             windows_show_openless_in_keyboard_list: true,
-             working_languages: default_working_languages(),
-             translation_target_language: String::new(),
-+            translation_target_languages: Vec::new(),
-+            translation_target_languages_present: false,
-+            translation_target_language_input: None,
-             chinese_script_preference: ChineseScriptPreference::Auto,
-             output_language_preference: OutputLanguagePreference::Auto,
-             qa_hotkey: default_qa_hotkey(),
+             qa_hotkey: if profile.hotkeys.supports_qa_hotkey {
 diff --git a/crates/openless-core/tests/linux_archive_ranges.rs b/crates/openless-core/tests/linux_archive_ranges.rs
 --- a/crates/openless-core/tests/linux_archive_ranges.rs
 +++ b/crates/openless-core/tests/linux_archive_ranges.rs

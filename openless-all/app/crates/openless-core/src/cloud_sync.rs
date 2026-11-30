@@ -394,7 +394,15 @@ impl CloudSyncService {
             (dictionary_path.to_path_buf(), encode(&dictionary)?),
             (corrections_path.to_path_buf(), encode(&corrections)?),
             (packs_path.to_path_buf(), encode(&next_packs)?),
-            (preferences_path.to_path_buf(), encode(&next_preferences)?),
+            (
+                preferences_path.to_path_buf(),
+                encode(
+                    &self
+                        .repositories
+                        .preferences
+                        .disk_value(&next_preferences)?,
+                )?,
+            ),
         ]);
         RestoreTransaction::prepare(writes)?.commit()?;
         *packs = next_packs;

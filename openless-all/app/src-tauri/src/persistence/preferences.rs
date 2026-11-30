@@ -14,7 +14,7 @@ impl PreferencesStore {
     pub fn new() -> Result<Self> {
         let directory = data_dir()?;
         ensure_dir(&directory)?;
-        let inner = openless_core::PreferencesStore::open_with_profile_defaults(
+        let inner = openless_core::PreferencesStore::open_with_profile(
             directory.join(PREFERENCES_FILE), &crate::build_identity::platform_profile(),
         ).context("open preferences store")?;
         Ok(Self {
@@ -24,8 +24,9 @@ impl PreferencesStore {
 
     pub(crate) fn new_fallback() -> Self {
         Self {
-            inner: Arc::new(openless_core::PreferencesStore::fallback(
+            inner: Arc::new(openless_core::PreferencesStore::fallback_with_profile(
                 fallback_store_path("openless_prefs_fallback.json"),
+                &crate::build_identity::platform_profile(),
             )),
         }
     }

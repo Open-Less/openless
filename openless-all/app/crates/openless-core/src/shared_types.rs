@@ -1,15 +1,14 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_variables))]
 //! Shared value types used by every OpenLess host.
 
 use crate::platform_profile::{PlatformProfile, ShortcutPlatformRules};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::android_types::{
     default_android_insert_strategy, default_android_overlay_activation_mode,
     default_android_overlay_cancel_swipe_direction, default_android_overlay_gesture_actions,
     default_android_overlay_left_swipe_action, default_android_overlay_size_dp,
-    default_android_overlay_trigger, normalize_android_insert_strategy,
-    normalize_android_overlay_size_dp,
+    default_android_overlay_trigger,
 };
 pub use crate::android_types::{
     AndroidAccessibilityDiagnosis, AndroidAccessibilityRecoveryOutcome,
@@ -47,15 +46,15 @@ pub fn effective_pipeline_mode(enabled: bool, configured: PipelineMode) -> Pipel
     }
 }
 
-fn default_pipeline_mode() -> PipelineMode {
+pub(crate) fn default_pipeline_mode() -> PipelineMode {
     PipelineMode::Traditional
 }
 
-fn default_multimodal_pipeline_enabled() -> bool {
+pub(crate) fn default_multimodal_pipeline_enabled() -> bool {
     false
 }
 
-fn default_active_omni_provider() -> String {
+pub(crate) fn default_active_omni_provider() -> String {
     "custom".into()
 }
 
@@ -379,44 +378,24 @@ pub use crate::types::{VocabPreset, VocabPresetStore};
 
 pub use crate::style_packs::*;
 
-fn default_true() -> bool {
+pub(crate) fn default_true() -> bool {
     true
 }
 
-fn default_silence_auto_stop_seconds() -> f32 {
+pub(crate) fn default_silence_auto_stop_seconds() -> f32 {
     3.0
 }
 
-fn default_voice_activation_wake_phrase() -> String {
+pub(crate) fn default_voice_activation_wake_phrase() -> String {
     crate::voice_activation::DEFAULT_WAKE_PHRASE.into()
 }
 
-fn default_voice_activation_finish_phrase() -> String {
+pub(crate) fn default_voice_activation_finish_phrase() -> String {
     crate::voice_activation::DEFAULT_FINISH_PHRASE.into()
 }
 
-fn default_voice_activation_timeout_seconds() -> u32 {
+pub(crate) fn default_voice_activation_timeout_seconds() -> u32 {
     crate::voice_activation::DEFAULT_TIMEOUT_SECONDS
-}
-
-fn resolve_windows_insertion_mode(
-    mode: WindowsInsertionMode,
-    legacy_sendinput_only: bool,
-) -> WindowsInsertionMode {
-    if mode != WindowsInsertionMode::Tsf {
-        mode
-    } else if legacy_sendinput_only {
-        WindowsInsertionMode::SendInput
-    } else {
-        WindowsInsertionMode::Tsf
-    }
-}
-
-fn resolve_windows_sendinput_insertion_only_legacy(
-    mode: WindowsInsertionMode,
-    legacy_sendinput_only: bool,
-) -> bool {
-    resolve_windows_insertion_mode(mode, legacy_sendinput_only) == WindowsInsertionMode::SendInput
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -604,7 +583,7 @@ pub struct UserPreferences {
     /// `Some(...)` the coordinator registers the combo (modifier + primary
     /// key) via the global-hotkey crate. Defaults to Cmd+Shift+; (macOS) /
     /// Ctrl+Shift+; (Windows). See issue #118.
-    #[serde(default = "default_qa_hotkey")]
+    #[serde(default)]
     pub qa_hotkey: Option<ShortcutBinding>,
     /// Additional key held with the user-selected recording shortcut. Empty disables Ask.
     #[serde(default = "default_qa_companion_key")]
@@ -618,7 +597,7 @@ pub struct UserPreferences {
     #[serde(default)]
     pub quick_note_hotkey: Option<ShortcutBinding>,
     /// Global hotkey for selection polish. Defaults to right Alt on Windows; off on other platforms.
-    #[serde(default = "default_selection_polish_hotkey")]
+    #[serde(default)]
     pub selection_polish_hotkey: Option<ShortcutBinding>,
     /// Style pack used exclusively for written selection polish; migrates to the default built-in light-polish pack when unset.
     #[serde(default = "default_active_style_pack_id")]
@@ -664,10 +643,10 @@ pub struct UserPreferences {
     /// registered); `Some(...)` = registered. Defaults to `Some(default key)`
     /// — zero behavior change for existing users, only newly clearable
     /// (issue #576).
-    #[serde(default = "default_switch_style_hotkey")]
+    #[serde(default)]
     pub switch_style_hotkey: Option<ShortcutBinding>,
     /// "Open App" global hotkey. `None` = disabled; `Some(...)` = registered. Defaults to `Some(default key)`.
-    #[serde(default = "default_open_app_hotkey")]
+    #[serde(default)]
     pub open_app_hotkey: Option<ShortcutBinding>,
     /// Direct style-pack hotkeys: each entry binds a global combo to a
     /// specific style-pack id (issue #759). Binding by id rather than "Nth
@@ -988,36 +967,12 @@ pub struct UserPreferences {
     /// (https-only, no userinfo/query/fragment, root path) before being saved.
     #[serde(default)]
     pub sync_custom_server_origin: Option<String>,
+    /// Host-declared v1 fields visible on the settings wire.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub host_extensions: BTreeMap<String, serde_json::Value>,
 }
 
 impl UserPreferences {
-    pub fn default_for_profile(profile: &PlatformProfile) -> Self {
-        let trigger = profile.hotkeys.default_legacy_trigger;
-        let app_shortcut = |primary: &str| {
-            Some(ShortcutBinding {
-                primary: primary.into(),
-                modifiers: profile.shortcut_rules.app_shortcut_modifiers(),
-            })
-        };
-        Self {
-            active_asr_provider: profile.default_asr_provider.clone(),
-            hotkey: HotkeyBinding {
-                trigger,
-                mode: HotkeyMode::Toggle,
-                keys: None,
-            },
-            dictation_hotkey: crate::shortcut_types::binding_from_legacy_trigger(trigger),
-            qa_hotkey: profile.hotkeys.supports_qa_hotkey.then(|| {
-                ShortcutBinding::default_qa_with_rules(profile.shortcut_rules.as_ref())
-            }),
-            selection_polish_hotkey: profile.hotkeys.default_selection_polish_hotkey.clone(),
-            skip_auto_style_hotkey: profile.hotkeys.default_skip_auto_style_hotkey.clone(),
-            switch_style_hotkey: app_shortcut("S"),
-            open_app_hotkey: app_shortcut("O"),
-            ..Self::default()
-        }
-    }
-
     pub fn translation_shift_tap_count(&self) -> u8 {
         self.translation_shift_tap_count
             .map_or(1, std::num::NonZeroU8::get)
@@ -1036,939 +991,52 @@ impl UserPreferences {
     }
 }
 
-fn default_local_asr_model() -> String {
+pub(crate) fn default_local_asr_model() -> String {
     "qwen3-asr-0.6b".into()
 }
 
-fn default_local_whisper_model() -> String {
+pub(crate) fn default_local_whisper_model() -> String {
     crate::local_asr_catalog::WHISPER_MODEL_ID.into()
 }
 
-fn default_remote_input_port() -> u16 {
+pub(crate) fn default_remote_input_port() -> u16 {
     8443
 }
 
-fn default_remote_input_mode() -> String {
+pub(crate) fn default_remote_input_mode() -> String {
     "toggle".into()
 }
 
-fn default_history_retention_days() -> u32 {
+pub(crate) fn default_history_retention_days() -> u32 {
     7
 }
 
-fn default_polish_context_window_minutes() -> u32 {
+pub(crate) fn default_polish_context_window_minutes() -> u32 {
     5
 }
 
-fn default_polish_skip_max_chars() -> u32 {
+pub(crate) fn default_polish_skip_max_chars() -> u32 {
     0
 }
 
-fn default_local_asr_mirror() -> String {
+pub(crate) fn default_local_asr_mirror() -> String {
     "huggingface".into()
 }
 
-fn default_local_asr_keep_loaded_secs() -> u32 {
+pub(crate) fn default_local_asr_keep_loaded_secs() -> u32 {
     300
 }
 
-fn default_foundry_local_asr_model() -> String {
+pub(crate) fn default_foundry_local_asr_model() -> String {
     crate::local_asr_catalog::FOUNDRY_DEFAULT_MODEL_ALIAS.into()
 }
 
-fn default_foundry_local_runtime_source() -> String {
+pub(crate) fn default_foundry_local_runtime_source() -> String {
     "auto".into()
 }
 
-fn default_sherpa_onnx_model() -> String {
+pub(crate) fn default_sherpa_onnx_model() -> String {
     crate::local_asr_catalog::SHERPA_DEFAULT_MODEL_ALIAS.into()
-}
-
-fn default_active_asr_provider() -> String {
-    PlatformProfile::current_host_transitional().default_asr_provider
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct UserPreferencesWire {
-    hotkey: HotkeyBinding,
-    dictation_hotkey: Option<ShortcutBinding>,
-    default_mode: PolishMode,
-    enabled_modes: Vec<PolishMode>,
-    #[serde(default)]
-    active_style_pack_id: Option<String>,
-    #[serde(default)]
-    style_system_prompts: StyleSystemPrompts,
-    #[serde(default)]
-    custom_style_prompts: CustomStylePrompts,
-    launch_at_login: bool,
-    show_capsule: bool,
-    #[serde(default)]
-    capsule_style: CapsuleStyle,
-    #[serde(default)]
-    capsule_display_mode: CapsuleDisplayMode,
-    capsule_display_mode_v2: Option<CapsuleDisplayMode>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    translation_shift_tap_count: Option<std::num::NonZeroU8>,
-    #[serde(default = "default_true")]
-    capsule_transcript_enabled: bool,
-    #[serde(default = "default_capsule_transcript_font_size")]
-    capsule_transcript_font_size: u8,
-    #[serde(default)]
-    mute_during_recording: bool,
-    #[serde(default)]
-    audio_enhancement_enabled: bool,
-    #[serde(default)]
-    echo_cancellation_enabled: bool,
-    #[serde(default)]
-    audio_dsp: crate::audio_dsp::AudioDspConfig,
-    #[serde(default)]
-    stable_transcription_enabled: bool,
-    #[serde(default)]
-    low_latency_dictation_enabled: bool,
-    #[serde(default = "default_true")]
-    audio_cue_on_record: bool,
-    #[serde(default)]
-    silence_auto_stop_enabled: bool,
-    #[serde(default = "default_silence_auto_stop_seconds")]
-    silence_auto_stop_seconds: f32,
-    #[serde(default)]
-    microphone_device_name: String,
-    #[serde(default)]
-    voice_activation_enabled: bool,
-    #[serde(default)]
-    voice_activation_hotkey_linked: bool,
-    #[serde(default = "default_true")]
-    voice_activation_wake_enabled: bool,
-    #[serde(default = "default_true")]
-    voice_activation_finish_enabled: bool,
-    #[serde(default = "default_voice_activation_wake_phrase")]
-    voice_activation_wake_phrase: String,
-    #[serde(default = "default_voice_activation_finish_phrase")]
-    voice_activation_finish_phrase: String,
-    #[serde(default = "default_true")]
-    voice_activation_timeout_enabled: bool,
-    #[serde(default = "default_voice_activation_timeout_seconds")]
-    voice_activation_timeout_seconds: u32,
-    active_asr_provider: String,
-    active_llm_provider: String,
-    #[serde(default = "default_pipeline_mode")]
-    pipeline_mode: PipelineMode,
-    #[serde(default = "default_multimodal_pipeline_enabled")]
-    multimodal_pipeline_enabled: bool,
-    #[serde(default = "default_active_omni_provider")]
-    active_omni_provider: String,
-    #[serde(default)]
-    llm_thinking_enabled: bool,
-    #[serde(default = "default_true")]
-    use_system_proxy: bool,
-    restore_clipboard_after_paste: bool,
-    #[serde(default)]
-    paste_shortcut: PasteShortcut,
-    allow_non_tsf_insertion_fallback: bool,
-    #[serde(default)]
-    windows_insertion_mode: WindowsInsertionMode,
-    #[serde(
-        default,
-        rename = "windowsSendInputNewlineMode",
-        alias = "windowsSendinputNewlineMode"
-    )]
-    windows_sendinput_newline_mode: WindowsSendInputNewlineMode,
-    #[serde(default)]
-    macos_newline_mode: MacosNewlineMode,
-    #[serde(
-        default,
-        rename = "windowsSendInputInsertionOnly",
-        alias = "windowsSendinputInsertionOnly"
-    )]
-    windows_sendinput_insertion_only: bool,
-    #[serde(default = "default_true", rename = "windowsShowOpenlessInKeyboardList")]
-    windows_show_openless_in_keyboard_list: bool,
-    working_languages: Vec<String>,
-    translation_target_language: String,
-    chinese_script_preference: ChineseScriptPreference,
-    #[serde(default)]
-    output_language_preference: OutputLanguagePreference,
-    qa_hotkey: Option<ShortcutBinding>,
-    #[serde(default = "default_qa_companion_key")]
-    qa_companion_key: String,
-    #[serde(default = "default_true")]
-    dictation_references_enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    qa_shortcut_behavior: Option<QaShortcutBehavior>,
-    #[serde(default)]
-    quick_note_hotkey: Option<ShortcutBinding>,
-    /// Outer `None` means the field was absent in a pre-Selection-Polish file;
-    /// `Some(None)` means the user explicitly disabled it.
-    #[serde(default, deserialize_with = "deserialize_selection_polish_hotkey")]
-    selection_polish_hotkey: Option<Option<ShortcutBinding>>,
-    #[serde(default = "default_active_style_pack_id")]
-    selection_polish_style_pack_id: String,
-    #[serde(default)]
-    selection_polish_output_mode: SelectionPolishOutputMode,
-    #[serde(default)]
-    selection_voice_enabled: bool,
-    #[serde(default)]
-    voice_edit_enabled: bool,
-    #[serde(default)]
-    selection_voice_intent_mode: SelectionVoiceIntentMode,
-    #[serde(default)]
-    selection_voice_manual_intent: SelectionVoiceManualIntent,
-    #[serde(default = "default_selection_voice_edit_keywords")]
-    selection_voice_edit_keywords: Vec<String>,
-    #[serde(default)]
-    selection_voice_edit_plan_format: crate::edit_plan::EditPlanFormat,
-    #[serde(default)]
-    selection_voice_edit_system_prompt: String,
-    qa_save_history: bool,
-    custom_combo_hotkey: Option<ComboBinding>,
-    translation_hotkey: Option<ShortcutBinding>,
-    skip_auto_style_hotkey: Option<ShortcutBinding>,
-    #[serde(default)]
-    skip_auto_style_picker_enabled: bool,
-    switch_style_hotkey: Option<ShortcutBinding>,
-    open_app_hotkey: Option<ShortcutBinding>,
-    #[serde(default)]
-    style_pack_hotkeys: Vec<StylePackHotkey>,
-    #[serde(default)]
-    testing_features_enabled: bool,
-    #[serde(default)]
-    coding_agent_enabled: bool,
-    #[serde(default = "default_coding_agent_provider")]
-    coding_agent_provider: String,
-    #[serde(default)]
-    coding_agent_model: Option<String>,
-    #[serde(default = "default_coding_agent_permission_mode")]
-    coding_agent_permission_mode: String,
-    #[serde(default)]
-    coding_agent_workdir: Option<String>,
-    #[serde(default)]
-    coding_agent_exe: Option<String>,
-    #[serde(default = "default_coding_agent_voice_hotkey")]
-    coding_agent_voice_hotkey: Option<ShortcutBinding>,
-    #[serde(default = "default_coding_agent_panel_hotkey")]
-    coding_agent_panel_hotkey: Option<ShortcutBinding>,
-    #[serde(default)]
-    coding_agent_quick_hotkey: Option<ShortcutBinding>,
-    #[serde(default)]
-    remote_input_enabled: bool,
-    #[serde(default = "default_remote_input_port")]
-    remote_input_port: u16,
-    #[serde(default)]
-    remote_input_pin: String,
-    #[serde(default = "default_remote_input_mode")]
-    remote_input_default_mode: String,
-    #[serde(default = "default_local_asr_model")]
-    local_asr_active_model: String,
-    /// `None` preserves "the field was absent in the old config" for local ASR model preference migration.
-    #[serde(default)]
-    local_whisper_active_model: Option<String>,
-    #[serde(default = "default_local_asr_mirror")]
-    local_asr_mirror: String,
-    #[serde(default = "default_local_asr_keep_loaded_secs")]
-    local_asr_keep_loaded_secs: u32,
-    #[serde(default)]
-    local_asr_models_base_dir: String,
-    #[serde(default = "default_foundry_local_asr_model")]
-    foundry_local_asr_model: String,
-    #[serde(default = "default_foundry_local_runtime_source")]
-    foundry_local_runtime_source: String,
-    #[serde(default)]
-    foundry_local_asr_language_hint: String,
-    #[serde(default = "default_local_asr_keep_loaded_secs")]
-    foundry_local_asr_keep_loaded_secs: u32,
-    #[serde(default = "default_sherpa_onnx_model")]
-    sherpa_onnx_model: String,
-    #[serde(default)]
-    sherpa_onnx_language_hint: String,
-    #[serde(default = "default_local_asr_keep_loaded_secs")]
-    sherpa_onnx_keep_loaded_secs: u32,
-    #[serde(default)]
-    local_asr_fallback_enabled: bool,
-    #[serde(default)]
-    update_channel: UpdateChannel,
-    #[serde(default)]
-    update_channel_explicit: Option<bool>,
-    #[serde(default = "default_history_retention_days")]
-    history_retention_days: u32,
-    #[serde(default = "default_polish_context_window_minutes")]
-    polish_context_window_minutes: u32,
-    #[serde(default = "default_polish_skip_max_chars")]
-    polish_skip_max_chars: u32,
-    #[serde(default)]
-    polish_strategy_enabled: bool,
-    #[serde(default)]
-    polish_strategy_script: String,
-    #[serde(default)]
-    start_minimized: bool,
-    #[serde(default)]
-    theme_mode: ThemeMode,
-    #[serde(default = "default_true")]
-    streaming_insert: bool,
-    #[serde(default)]
-    streaming_insert_default_migrated: bool,
-    #[serde(default = "default_true")]
-    streaming_insert_save_clipboard: bool,
-    #[serde(default)]
-    windows_composition_input: bool,
-    #[serde(default)]
-    macos_composition_input: bool,
-    #[serde(default = "default_true")]
-    cursor_context_enabled: bool,
-    #[serde(default)]
-    vocabulary_learning_enabled: bool,
-    #[serde(default)]
-    expression_learning_enabled: bool,
-    vocabulary_learning_settings: VocabularyLearningSettings,
-    #[serde(default = "default_true")]
-    show_overview_activity_heatmap: bool,
-    #[serde(default)]
-    stacked_row_layout: bool,
-    #[serde(default)]
-    conservative_layout: bool,
-    #[serde(default = "default_true")]
-    auto_update_check: bool,
-    #[serde(default)]
-    history_max_entries: Option<u32>,
-    #[serde(default)]
-    record_audio_for_debug: bool,
-    #[serde(default)]
-    debug_archive_processed: bool,
-    #[serde(default)]
-    debug_archive_raw: bool,
-    #[serde(default)]
-    aec_reference_device_name: String,
-    #[serde(default)]
-    audio_recording_max_entries: Option<u32>,
-    #[serde(default)]
-    quick_note_export_directory: String,
-    #[serde(default)]
-    marketplace_base_url: String,
-    #[serde(default)]
-    marketplace_dev_login: String,
-    #[serde(default = "default_android_insert_strategy")]
-    android_insert_strategy: AndroidInsertStrategy,
-    #[serde(default = "default_android_overlay_trigger")]
-    android_overlay_trigger: AndroidOverlayTrigger,
-    #[serde(default = "default_android_overlay_activation_mode")]
-    android_overlay_activation_mode: AndroidOverlayActivationMode,
-    #[serde(default = "default_android_overlay_left_swipe_action")]
-    android_overlay_left_swipe_action: AndroidOverlayLeftSwipeAction,
-    #[serde(default = "default_android_overlay_cancel_swipe_direction")]
-    android_overlay_cancel_swipe_direction: AndroidOverlayCancelSwipeDirection,
-    #[serde(default)]
-    android_overlay_gesture_actions: Option<AndroidOverlayGestureActions>,
-    #[serde(default = "default_android_overlay_size_dp")]
-    android_overlay_size_dp: u32,
-    #[serde(default)]
-    splash_seen_version: String,
-    #[serde(default)]
-    sync_custom_server_origin: Option<String>,
-}
-
-fn deserialize_selection_polish_hotkey<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<ShortcutBinding>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    // A nested Option normally collapses an explicit JSON `null` and a missing
-    // field into the same value. Keep the outer Option as a presence marker so
-    // users can actually disable this shortcut and legacy files can migrate.
-    Option::<ShortcutBinding>::deserialize(deserializer).map(Some)
-}
-
-/// Migrates the legacy shared `localAsrActiveModel` into the separate Qwen /
-/// Whisper preferences.
-///
-/// The old field was shared by both providers, so a straight string copy is
-/// wrong: a Qwen legacy value leaves Whisper at its default; a legacy value
-/// mistakenly stored as a Whisper id migrates to Whisper and Qwen resets to
-/// its default. When the new field exists explicitly it wins, but only
-/// Whisper model ids are accepted.
-fn migrate_local_asr_models(
-    legacy_model: String,
-    whisper_model: Option<String>,
-) -> (String, String) {
-    let legacy_id = crate::local_asr_catalog::LocalAsrModelId::from_wire_id(&legacy_model);
-    let qwen_model = legacy_id
-        .filter(|id| id.is_qwen())
-        .map(|id| id.as_str().to_string())
-        .unwrap_or_else(default_local_asr_model);
-    let migrated_whisper = match whisper_model {
-        Some(model) => crate::local_asr_catalog::LocalAsrModelId::from_wire_id(&model)
-            .filter(|id| id.is_whisper())
-            .map(|id| id.as_str().to_string())
-            .unwrap_or_else(default_local_whisper_model),
-        None => legacy_id
-            .filter(|id| id.is_whisper())
-            .map(|id| id.as_str().to_string())
-            .unwrap_or_else(default_local_whisper_model),
-    };
-    (qwen_model, migrated_whisper)
-}
-
-impl Default for UserPreferencesWire {
-    fn default() -> Self {
-        let prefs = UserPreferences::default();
-        Self {
-            hotkey: prefs.hotkey,
-            dictation_hotkey: None,
-            default_mode: prefs.default_mode,
-            enabled_modes: prefs.enabled_modes,
-            active_style_pack_id: Some(prefs.active_style_pack_id),
-            style_system_prompts: prefs.style_system_prompts,
-            custom_style_prompts: prefs.custom_style_prompts,
-            launch_at_login: prefs.launch_at_login,
-            show_capsule: prefs.show_capsule,
-            capsule_style: prefs.capsule_style,
-            capsule_display_mode: prefs.capsule_display_mode,
-            capsule_display_mode_v2: prefs.capsule_display_mode_v2,
-            translation_shift_tap_count: prefs.translation_shift_tap_count,
-            capsule_transcript_enabled: prefs.capsule_transcript_enabled,
-            capsule_transcript_font_size: prefs.capsule_transcript_font_size,
-            mute_during_recording: prefs.mute_during_recording,
-            audio_enhancement_enabled: prefs.audio_enhancement_enabled,
-            echo_cancellation_enabled: prefs.echo_cancellation_enabled,
-            audio_dsp: prefs.audio_dsp.normalized(),
-            stable_transcription_enabled: prefs.stable_transcription_enabled,
-            low_latency_dictation_enabled: prefs.low_latency_dictation_enabled,
-            audio_cue_on_record: prefs.audio_cue_on_record,
-            silence_auto_stop_enabled: prefs.silence_auto_stop_enabled,
-            silence_auto_stop_seconds: prefs.silence_auto_stop_seconds,
-            microphone_device_name: prefs.microphone_device_name,
-            voice_activation_enabled: prefs.voice_activation_enabled,
-            voice_activation_hotkey_linked: prefs.voice_activation_hotkey_linked,
-            voice_activation_wake_enabled: prefs.voice_activation_wake_enabled,
-            voice_activation_finish_enabled: prefs.voice_activation_finish_enabled,
-            voice_activation_wake_phrase: prefs.voice_activation_wake_phrase,
-            voice_activation_finish_phrase: prefs.voice_activation_finish_phrase,
-            voice_activation_timeout_enabled: prefs.voice_activation_timeout_enabled,
-            voice_activation_timeout_seconds: prefs.voice_activation_timeout_seconds,
-            active_asr_provider: prefs.active_asr_provider,
-            active_llm_provider: prefs.active_llm_provider,
-            pipeline_mode: prefs.pipeline_mode,
-            multimodal_pipeline_enabled: prefs.multimodal_pipeline_enabled,
-            active_omni_provider: prefs.active_omni_provider,
-            llm_thinking_enabled: prefs.llm_thinking_enabled,
-            use_system_proxy: prefs.use_system_proxy,
-            restore_clipboard_after_paste: prefs.restore_clipboard_after_paste,
-            paste_shortcut: prefs.paste_shortcut,
-            allow_non_tsf_insertion_fallback: prefs.allow_non_tsf_insertion_fallback,
-            windows_insertion_mode: prefs.windows_insertion_mode,
-            windows_sendinput_newline_mode: prefs.windows_sendinput_newline_mode,
-            macos_newline_mode: prefs.macos_newline_mode,
-            windows_sendinput_insertion_only: prefs.windows_sendinput_insertion_only,
-            windows_show_openless_in_keyboard_list: prefs.windows_show_openless_in_keyboard_list,
-            working_languages: prefs.working_languages,
-            translation_target_language: prefs.translation_target_language,
-            chinese_script_preference: prefs.chinese_script_preference,
-            output_language_preference: prefs.output_language_preference,
-            qa_hotkey: prefs.qa_hotkey,
-            qa_companion_key: prefs.qa_companion_key,
-            dictation_references_enabled: prefs.dictation_references_enabled,
-            qa_shortcut_behavior: prefs.qa_shortcut_behavior,
-            quick_note_hotkey: prefs.quick_note_hotkey,
-            selection_polish_hotkey: None,
-            selection_polish_style_pack_id: prefs.selection_polish_style_pack_id,
-            selection_polish_output_mode: prefs.selection_polish_output_mode,
-            selection_voice_enabled: prefs.selection_voice_enabled,
-            voice_edit_enabled: prefs.voice_edit_enabled,
-            selection_voice_intent_mode: prefs.selection_voice_intent_mode,
-            selection_voice_manual_intent: prefs.selection_voice_manual_intent,
-            selection_voice_edit_keywords: prefs.selection_voice_edit_keywords,
-            selection_voice_edit_plan_format: prefs.selection_voice_edit_plan_format,
-            selection_voice_edit_system_prompt: prefs.selection_voice_edit_system_prompt,
-            qa_save_history: prefs.qa_save_history,
-            custom_combo_hotkey: prefs.custom_combo_hotkey,
-            translation_hotkey: None,
-            skip_auto_style_hotkey: None,
-            skip_auto_style_picker_enabled: prefs.skip_auto_style_picker_enabled,
-            // Carry the default key (Some) so a missing field still means enabled; None exclusively means "user disabled".
-            switch_style_hotkey: prefs.switch_style_hotkey,
-            open_app_hotkey: prefs.open_app_hotkey,
-            style_pack_hotkeys: prefs.style_pack_hotkeys,
-            testing_features_enabled: prefs.testing_features_enabled,
-            coding_agent_enabled: prefs.coding_agent_enabled,
-            coding_agent_provider: prefs.coding_agent_provider,
-            coding_agent_model: prefs.coding_agent_model,
-            coding_agent_permission_mode: prefs.coding_agent_permission_mode,
-            coding_agent_workdir: prefs.coding_agent_workdir,
-            coding_agent_exe: prefs.coding_agent_exe,
-            coding_agent_voice_hotkey: prefs.coding_agent_voice_hotkey,
-            coding_agent_panel_hotkey: prefs.coding_agent_panel_hotkey,
-            coding_agent_quick_hotkey: prefs.coding_agent_quick_hotkey,
-            remote_input_enabled: prefs.remote_input_enabled,
-            remote_input_port: prefs.remote_input_port,
-            remote_input_pin: prefs.remote_input_pin,
-            remote_input_default_mode: prefs.remote_input_default_mode,
-            local_asr_active_model: prefs.local_asr_active_model,
-            // New fields must stay None: deserializing old configs needs to distinguish "field missing" from an explicit value.
-            local_whisper_active_model: None,
-            local_asr_mirror: prefs.local_asr_mirror,
-            local_asr_keep_loaded_secs: prefs.local_asr_keep_loaded_secs,
-            local_asr_models_base_dir: prefs.local_asr_models_base_dir,
-            foundry_local_asr_model: prefs.foundry_local_asr_model,
-            foundry_local_runtime_source: prefs.foundry_local_runtime_source,
-            foundry_local_asr_language_hint: prefs.foundry_local_asr_language_hint,
-            foundry_local_asr_keep_loaded_secs: prefs.foundry_local_asr_keep_loaded_secs,
-            sherpa_onnx_model: prefs.sherpa_onnx_model,
-            sherpa_onnx_language_hint: prefs.sherpa_onnx_language_hint,
-            sherpa_onnx_keep_loaded_secs: prefs.sherpa_onnx_keep_loaded_secs,
-            local_asr_fallback_enabled: prefs.local_asr_fallback_enabled,
-            update_channel: prefs.update_channel,
-            // None preserves the fact that the old config lacked the marker; deserialization treats only historical Beta as explicit.
-            update_channel_explicit: None,
-            history_retention_days: prefs.history_retention_days,
-            polish_context_window_minutes: prefs.polish_context_window_minutes,
-            polish_skip_max_chars: prefs.polish_skip_max_chars,
-            polish_strategy_enabled: prefs.polish_strategy_enabled,
-            polish_strategy_script: prefs.polish_strategy_script,
-            start_minimized: prefs.start_minimized,
-            theme_mode: prefs.theme_mode,
-            streaming_insert: prefs.streaming_insert,
-            streaming_insert_default_migrated: prefs.streaming_insert_default_migrated,
-            streaming_insert_save_clipboard: prefs.streaming_insert_save_clipboard,
-            windows_composition_input: prefs.windows_composition_input,
-            macos_composition_input: prefs.macos_composition_input,
-            cursor_context_enabled: prefs.cursor_context_enabled,
-            vocabulary_learning_enabled: prefs.vocabulary_learning_enabled,
-            expression_learning_enabled: prefs.expression_learning_enabled,
-            vocabulary_learning_settings: prefs.vocabulary_learning_settings,
-            show_overview_activity_heatmap: prefs.show_overview_activity_heatmap,
-            stacked_row_layout: prefs.stacked_row_layout,
-            conservative_layout: prefs.conservative_layout,
-            auto_update_check: prefs.auto_update_check,
-            history_max_entries: prefs.history_max_entries,
-            record_audio_for_debug: prefs.record_audio_for_debug,
-            debug_archive_processed: prefs.debug_archive_processed,
-            debug_archive_raw: prefs.debug_archive_raw,
-            aec_reference_device_name: prefs.aec_reference_device_name.clone(),
-            audio_recording_max_entries: prefs.audio_recording_max_entries,
-            quick_note_export_directory: prefs.quick_note_export_directory.clone(),
-            marketplace_base_url: prefs.marketplace_base_url,
-            marketplace_dev_login: prefs.marketplace_dev_login,
-            android_insert_strategy: prefs.android_insert_strategy,
-            android_overlay_trigger: prefs.android_overlay_trigger,
-            android_overlay_activation_mode: prefs.android_overlay_activation_mode,
-            android_overlay_left_swipe_action: prefs.android_overlay_left_swipe_action,
-            android_overlay_cancel_swipe_direction: prefs.android_overlay_cancel_swipe_direction,
-            android_overlay_gesture_actions: None,
-            android_overlay_size_dp: prefs.android_overlay_size_dp,
-            splash_seen_version: prefs.splash_seen_version,
-            sync_custom_server_origin: prefs.sync_custom_server_origin,
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for UserPreferences {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let wire = UserPreferencesWire::deserialize(deserializer)?;
-        let dictation_hotkey = match wire.dictation_hotkey {
-            Some(binding) => binding,
-            None => default_dictation_hotkey_from_legacy(&wire.hotkey, &wire.custom_combo_hotkey)
-                .map_err(serde::de::Error::custom)?,
-        };
-        let selection_polish_hotkey_was_missing = wire.selection_polish_hotkey.is_none();
-        let mut selection_polish_hotkey = wire
-            .selection_polish_hotkey
-            .unwrap_or_else(default_selection_polish_hotkey);
-        if selection_polish_hotkey_was_missing {
-            // The 1.3.15 selection-polish default key (Windows = right Alt)
-            // must not steal or collide with an existing user binding:
-            // - Users who never customized the recording key (still the
-            //   historical Right Control default): keep the new feature off
-            //   so the right Alt global key doesn't disturb existing habits;
-            // - Overlap with the recording key (strings may differ but the
-            //   physical key matches, e.g. legacy rightAlt derives
-            //   RightOption while the default is RightAlt): disable as well,
-            //   otherwise every settings save is rejected by hotkey-conflict
-            //   validation and all changes are lost (#904).
-            let legacy_default_user = cfg!(target_os = "windows")
-                && is_right_control_modifier_shortcut(&dictation_hotkey);
-            let default_taken_by_dictation =
-                selection_polish_hotkey.as_ref().is_some_and(|binding| {
-                    crate::shortcut_types::bindings_overlap(binding, &dictation_hotkey)
-                });
-            if legacy_default_user || default_taken_by_dictation {
-                selection_polish_hotkey = None;
-            }
-        }
-        let streaming_insert_default_migrated = wire.streaming_insert_default_migrated;
-        let streaming_insert = if streaming_insert_default_migrated {
-            wire.streaming_insert
-        } else {
-            true
-        };
-        let (local_asr_active_model, local_whisper_active_model) =
-            migrate_local_asr_models(wire.local_asr_active_model, wire.local_whisper_active_model);
-        let update_channel_explicit = wire
-            .update_channel_explicit
-            .unwrap_or(matches!(wire.update_channel, UpdateChannel::Beta));
-        let android_overlay_gesture_actions =
-            wire.android_overlay_gesture_actions
-                .unwrap_or_else(|| AndroidOverlayGestureActions {
-                    up: if wire.android_overlay_cancel_swipe_direction
-                        == AndroidOverlayCancelSwipeDirection::Up
-                    {
-                        AndroidOverlayGestureAction::Cancel
-                    } else {
-                        AndroidOverlayGestureAction::None
-                    },
-                    down: if wire.android_overlay_cancel_swipe_direction
-                        == AndroidOverlayCancelSwipeDirection::Down
-                    {
-                        AndroidOverlayGestureAction::Cancel
-                    } else {
-                        AndroidOverlayGestureAction::None
-                    },
-                    left: match wire.android_overlay_left_swipe_action {
-                        AndroidOverlayLeftSwipeAction::Translation => {
-                            AndroidOverlayGestureAction::Translation
-                        }
-                        AndroidOverlayLeftSwipeAction::StylePack => {
-                            AndroidOverlayGestureAction::StylePack
-                        }
-                    },
-                    right: AndroidOverlayGestureAction::None,
-                });
-
-        let skip_auto_style_hotkey = wire.skip_auto_style_hotkey.clone().unwrap_or_else(|| {
-            let proposed = default_skip_auto_style_hotkey();
-            // A newly introduced default must never steal an existing user's key.
-            let occupied = [
-                Some(&dictation_hotkey), wire.translation_hotkey.as_ref(), wire.qa_hotkey.as_ref(),
-                wire.switch_style_hotkey.as_ref(), wire.open_app_hotkey.as_ref(),
-                wire.quick_note_hotkey.as_ref(), wire.coding_agent_voice_hotkey.as_ref(),
-                wire.coding_agent_panel_hotkey.as_ref(), wire.coding_agent_quick_hotkey.as_ref(),
-                selection_polish_hotkey.as_ref(),
-            ].into_iter().flatten().any(|other| crate::shortcut_types::bindings_overlap(&proposed, other));
-            if occupied { ShortcutBinding::unassigned() } else { proposed }
-        });
-        // Older previews assigned bare Alt on Windows. Until a paired,
-        // menu-safe native implementation is verified, migrate modifier taps
-        // to unassigned; custom global combinations remain available.
-        #[cfg(target_os = "windows")]
-        let skip_auto_style_hotkey =
-            if crate::shortcut_types::legacy_modifier_trigger(&skip_auto_style_hotkey).is_some() {
-                ShortcutBinding::unassigned()
-            } else {
-                skip_auto_style_hotkey
-            };
-        Ok(Self {
-            hotkey: wire.hotkey,
-            dictation_hotkey,
-            default_mode: wire.default_mode,
-            enabled_modes: wire.enabled_modes,
-            active_style_pack_id: wire
-                .active_style_pack_id
-                .filter(|id| !id.trim().is_empty())
-                .unwrap_or_else(|| builtin_style_pack_id(wire.default_mode).to_string()),
-            style_system_prompts: wire
-                .style_system_prompts
-                .with_legacy_custom_prompts(&wire.custom_style_prompts),
-            custom_style_prompts: wire.custom_style_prompts,
-            launch_at_login: wire.launch_at_login,
-            show_capsule: wire.show_capsule,
-            capsule_style: wire.capsule_style,
-            capsule_display_mode: wire
-                .capsule_display_mode_v2
-                .unwrap_or(wire.capsule_display_mode),
-            capsule_display_mode_v2: wire
-                .capsule_display_mode_v2
-                .or_else(|| wire.capsule_display_mode.extended_sync_mode()),
-            translation_shift_tap_count: wire.translation_shift_tap_count,
-            capsule_transcript_enabled: wire.capsule_transcript_enabled,
-            capsule_transcript_font_size: wire.capsule_transcript_font_size.clamp(12, 20),
-            mute_during_recording: wire.mute_during_recording,
-            audio_enhancement_enabled: wire.audio_enhancement_enabled,
-            echo_cancellation_enabled: wire.echo_cancellation_enabled,
-            audio_dsp: wire.audio_dsp.normalized(),
-            stable_transcription_enabled: wire.stable_transcription_enabled,
-            low_latency_dictation_enabled: wire.low_latency_dictation_enabled,
-            audio_cue_on_record: wire.audio_cue_on_record,
-            silence_auto_stop_enabled: wire.silence_auto_stop_enabled,
-            silence_auto_stop_seconds: wire.silence_auto_stop_seconds,
-            microphone_device_name: wire.microphone_device_name,
-            voice_activation_enabled: wire.voice_activation_enabled,
-            voice_activation_hotkey_linked: wire.voice_activation_hotkey_linked,
-            voice_activation_wake_enabled: wire.voice_activation_wake_enabled,
-            voice_activation_finish_enabled: wire.voice_activation_finish_enabled,
-            voice_activation_wake_phrase: wire.voice_activation_wake_phrase,
-            voice_activation_finish_phrase: wire.voice_activation_finish_phrase,
-            voice_activation_timeout_enabled: wire.voice_activation_timeout_enabled,
-            voice_activation_timeout_seconds: wire.voice_activation_timeout_seconds.clamp(
-                crate::voice_activation::MIN_TIMEOUT_SECONDS,
-                crate::voice_activation::MAX_TIMEOUT_SECONDS,
-            ),
-            active_asr_provider: wire.active_asr_provider,
-            active_llm_provider: wire.active_llm_provider,
-            pipeline_mode: wire.pipeline_mode,
-            multimodal_pipeline_enabled: wire.multimodal_pipeline_enabled,
-            active_omni_provider: wire.active_omni_provider,
-            llm_thinking_enabled: wire.llm_thinking_enabled,
-            use_system_proxy: wire.use_system_proxy,
-            restore_clipboard_after_paste: wire.restore_clipboard_after_paste,
-            paste_shortcut: wire.paste_shortcut,
-            allow_non_tsf_insertion_fallback: wire.allow_non_tsf_insertion_fallback,
-            windows_insertion_mode: resolve_windows_insertion_mode(
-                wire.windows_insertion_mode,
-                wire.windows_sendinput_insertion_only,
-            ),
-            windows_sendinput_newline_mode: wire.windows_sendinput_newline_mode,
-            macos_newline_mode: wire.macos_newline_mode,
-            windows_sendinput_insertion_only: resolve_windows_sendinput_insertion_only_legacy(
-                wire.windows_insertion_mode,
-                wire.windows_sendinput_insertion_only,
-            ),
-            windows_show_openless_in_keyboard_list: wire.windows_show_openless_in_keyboard_list,
-            working_languages: wire.working_languages,
-            translation_target_language: wire.translation_target_language,
-            chinese_script_preference: wire.chinese_script_preference,
-            output_language_preference: wire.output_language_preference,
-            qa_hotkey: if cfg!(target_os = "linux") {
-                wire.qa_hotkey
-            } else {
-                None
-            }, // retired desktop follow-up shortcut
-            qa_companion_key: wire.qa_companion_key,
-            dictation_references_enabled: wire.dictation_references_enabled,
-            qa_shortcut_behavior: wire.qa_shortcut_behavior,
-            quick_note_hotkey: wire.quick_note_hotkey,
-            selection_polish_hotkey,
-            selection_polish_style_pack_id: wire.selection_polish_style_pack_id,
-            selection_polish_output_mode: wire.selection_polish_output_mode,
-            selection_voice_enabled: wire.selection_voice_enabled,
-            voice_edit_enabled: wire.voice_edit_enabled,
-            selection_voice_intent_mode: wire.selection_voice_intent_mode,
-            selection_voice_manual_intent: wire.selection_voice_manual_intent,
-            selection_voice_edit_keywords: wire.selection_voice_edit_keywords,
-            selection_voice_edit_plan_format: wire.selection_voice_edit_plan_format,
-            selection_voice_edit_system_prompt: wire.selection_voice_edit_system_prompt,
-            qa_save_history: wire.qa_save_history,
-            testing_features_enabled: wire.testing_features_enabled,
-            coding_agent_enabled: wire.coding_agent_enabled,
-            coding_agent_provider: wire.coding_agent_provider,
-            coding_agent_model: wire.coding_agent_model,
-            coding_agent_permission_mode: wire.coding_agent_permission_mode,
-            coding_agent_workdir: wire.coding_agent_workdir,
-            coding_agent_exe: wire.coding_agent_exe,
-            coding_agent_voice_hotkey: wire.coding_agent_voice_hotkey,
-            coding_agent_panel_hotkey: wire.coding_agent_panel_hotkey,
-            coding_agent_quick_hotkey: wire.coding_agent_quick_hotkey,
-            remote_input_enabled: wire.remote_input_enabled,
-            remote_input_port: wire.remote_input_port,
-            remote_input_pin: wire.remote_input_pin,
-            remote_input_default_mode: wire.remote_input_default_mode,
-            custom_combo_hotkey: wire.custom_combo_hotkey,
-            translation_hotkey: wire
-                .translation_hotkey
-                .unwrap_or_else(default_translation_hotkey),
-            skip_auto_style_hotkey,
-            skip_auto_style_picker_enabled: wire.skip_auto_style_picker_enabled,
-            // Pass the Option through: None = user disabled — no
-            // unwrap_or_else collapse back to the default key (the root
-            // cause of #576 "can't disable"). A missing field falls to the
-            // wire's serde struct-default Some(default key), so old and new
-            // users stay enabled.
-            switch_style_hotkey: wire.switch_style_hotkey,
-            open_app_hotkey: wire.open_app_hotkey,
-            style_pack_hotkeys: wire.style_pack_hotkeys,
-            local_asr_active_model,
-            local_whisper_active_model,
-            local_asr_mirror: wire.local_asr_mirror,
-            local_asr_keep_loaded_secs: wire.local_asr_keep_loaded_secs,
-            local_asr_models_base_dir: wire.local_asr_models_base_dir,
-            foundry_local_asr_model: wire.foundry_local_asr_model,
-            foundry_local_runtime_source:
-                crate::local_asr_catalog::normalize_foundry_runtime_source(
-                    &wire.foundry_local_runtime_source,
-                ),
-            foundry_local_asr_language_hint: wire.foundry_local_asr_language_hint,
-            foundry_local_asr_keep_loaded_secs: wire.foundry_local_asr_keep_loaded_secs,
-            sherpa_onnx_model: wire.sherpa_onnx_model,
-            sherpa_onnx_language_hint: wire.sherpa_onnx_language_hint,
-            sherpa_onnx_keep_loaded_secs: wire.sherpa_onnx_keep_loaded_secs,
-            local_asr_fallback_enabled: wire.local_asr_fallback_enabled,
-            update_channel: wire.update_channel,
-            update_channel_explicit,
-            history_retention_days: wire.history_retention_days,
-            polish_context_window_minutes: wire.polish_context_window_minutes,
-            polish_skip_max_chars: wire.polish_skip_max_chars,
-            polish_strategy_enabled: wire.polish_strategy_enabled,
-            polish_strategy_script: wire.polish_strategy_script,
-            start_minimized: wire.start_minimized,
-            theme_mode: wire.theme_mode,
-            streaming_insert,
-            streaming_insert_default_migrated: true,
-            streaming_insert_save_clipboard: wire.streaming_insert_save_clipboard,
-            windows_composition_input: wire.windows_composition_input,
-            macos_composition_input: wire.macos_composition_input,
-            cursor_context_enabled: wire.cursor_context_enabled,
-            vocabulary_learning_enabled: wire.vocabulary_learning_enabled,
-            expression_learning_enabled: wire.expression_learning_enabled,
-            vocabulary_learning_settings: wire.vocabulary_learning_settings.normalized(),
-            show_overview_activity_heatmap: wire.show_overview_activity_heatmap,
-            stacked_row_layout: wire.stacked_row_layout,
-            conservative_layout: wire.conservative_layout,
-            auto_update_check: wire.auto_update_check,
-            history_max_entries: wire.history_max_entries,
-            record_audio_for_debug: wire.record_audio_for_debug,
-            debug_archive_processed: wire.debug_archive_processed,
-            debug_archive_raw: wire.debug_archive_raw,
-            aec_reference_device_name: wire.aec_reference_device_name,
-            audio_recording_max_entries: wire.audio_recording_max_entries,
-            quick_note_export_directory: wire.quick_note_export_directory,
-            marketplace_base_url: wire.marketplace_base_url,
-            marketplace_dev_login: wire.marketplace_dev_login,
-            android_insert_strategy: normalize_android_insert_strategy(
-                wire.android_insert_strategy,
-            ),
-            android_overlay_trigger: wire.android_overlay_trigger.normalized(),
-            android_overlay_activation_mode: wire.android_overlay_activation_mode,
-            android_overlay_left_swipe_action: wire.android_overlay_left_swipe_action,
-            android_overlay_cancel_swipe_direction: wire.android_overlay_cancel_swipe_direction,
-            android_overlay_gesture_actions,
-            android_overlay_size_dp: normalize_android_overlay_size_dp(
-                wire.android_overlay_size_dp,
-            ),
-            splash_seen_version: wire.splash_seen_version,
-            sync_custom_server_origin: wire.sync_custom_server_origin,
-        })
-    }
-}
-
-impl UserPreferences {
-    /// Field-by-field rescue of a preferences.json that fails strict
-    /// deserialization.
-    ///
-    /// `UserPreferencesWire`'s container-level `#[serde(default)]` already
-    /// tolerates missing fields (old files read by a newer version). What
-    /// actually fails the whole parse — and silently falls back to defaults,
-    /// wiping every user setting at once — is a field that exists with an
-    /// invalid value, e.g. after a refactor renames an enum variant or
-    /// changes a field type. This is the root cause of "settings unreadable
-    /// after reinstall" reports.
-    ///
-    /// Strategy: parse the JSON as an object, normalize known aliases, then
-    /// try each key in isolation. Since Wire defaults every field, a
-    /// single-key object `{k: v}` fails only when `v` is invalid for field
-    /// `k` — so bad fields can be dropped precisely while all valid settings
-    /// (hotkeys, model choices, styles, ...) survive, followed by one normal
-    /// deserialization. Only input that isn't a JSON object falls back to
-    /// defaults entirely.
-    pub fn salvage_from_json_bytes(bytes: &[u8]) -> Self {
-        let Ok(serde_json::Value::Object(mut map)) =
-            serde_json::from_slice::<serde_json::Value>(bytes)
-        else {
-            return Self::default();
-        };
-
-        normalize_preference_aliases(&mut map);
-
-        let mut cleaned = serde_json::Map::new();
-        for (key, value) in map {
-            if preference_field_is_valid(&key, &value) {
-                cleaned.insert(key, value);
-            } else {
-                log::warn!("[prefs] salvage dropping unparseable field: {key}");
-            }
-        }
-
-        match serde_json::from_value::<Self>(serde_json::Value::Object(cleaned.clone())) {
-            Ok(prefs) => prefs,
-            Err(err) => {
-                if let Some(prefs) = salvage_without_incomplete_legacy_hotkey(cleaned) {
-                    return prefs;
-                }
-                log::warn!(
-                    "[prefs] salvage still failed after field filtering: {err}; using defaults"
-                );
-                Self::default()
-            }
-        }
-    }
-}
-
-fn preference_field_is_valid(key: &str, value: &serde_json::Value) -> bool {
-    let probe =
-        serde_json::Value::Object(std::iter::once((key.to_string(), value.clone())).collect());
-    serde_json::from_value::<UserPreferencesWire>(probe).is_ok()
-}
-
-fn normalize_preference_aliases(map: &mut serde_json::Map<String, serde_json::Value>) {
-    for (canonical, alias) in [
-        ("windowsSendInputNewlineMode", "windowsSendinputNewlineMode"),
-        (
-            "windowsSendInputInsertionOnly",
-            "windowsSendinputInsertionOnly",
-        ),
-    ] {
-        let Some(alias_value) = map.remove(alias) else {
-            continue;
-        };
-        let canonical_valid = map
-            .get(canonical)
-            .map(|value| preference_field_is_valid(canonical, value));
-        let alias_valid = preference_field_is_valid(canonical, &alias_value);
-
-        match canonical_valid {
-            None => {
-                map.insert(canonical.to_string(), alias_value);
-            }
-            Some(true) => log::warn!(
-                "[prefs] salvage dropping duplicate legacy alias {alias}; canonical {canonical} wins"
-            ),
-            Some(false) if alias_valid => {
-                log::warn!(
-                    "[prefs] salvage replacing invalid canonical {canonical} with valid legacy alias {alias}"
-                );
-                map.insert(canonical.to_string(), alias_value);
-            }
-            Some(false) => {}
-        }
-    }
-}
-
-fn salvage_without_incomplete_legacy_hotkey(
-    mut map: serde_json::Map<String, serde_json::Value>,
-) -> Option<UserPreferences> {
-    let is_custom_legacy_hotkey = map
-        .get("hotkey")
-        .and_then(|value| value.get("trigger"))
-        .and_then(serde_json::Value::as_str)
-        == Some("custom");
-    if !is_custom_legacy_hotkey {
-        return None;
-    }
-
-    let has_dictation_hotkey = map
-        .get("dictationHotkey")
-        .and_then(|value| serde_json::from_value::<Option<ShortcutBinding>>(value.clone()).ok())
-        .flatten()
-        .is_some();
-    let has_custom_combo_hotkey = map
-        .get("customComboHotkey")
-        .and_then(|value| serde_json::from_value::<Option<ComboBinding>>(value.clone()).ok())
-        .flatten()
-        .is_some();
-    if has_dictation_hotkey || has_custom_combo_hotkey {
-        return None;
-    }
-
-    map.remove("hotkey");
-    serde_json::from_value::<UserPreferences>(serde_json::Value::Object(map)).ok()
-}
-
-fn default_qa_hotkey() -> Option<ShortcutBinding> {
-    let profile = PlatformProfile::current_host_transitional();
-    profile
-        .hotkeys
-        .supports_qa_hotkey
-        .then(|| ShortcutBinding::default_qa_with_rules(profile.shortcut_rules.as_ref()))
 }
 
 /// Initial action of the recording shortcut plus the Ask companion key.
@@ -1981,31 +1049,21 @@ pub enum QaShortcutBehavior {
     Draft,
 }
 
-fn default_qa_companion_key() -> String {
+pub(crate) fn default_qa_companion_key() -> String {
     "Space".into()
 }
 
-fn default_selection_polish_hotkey() -> Option<ShortcutBinding> {
-    PlatformProfile::current_host_transitional()
-        .hotkeys
-        .default_selection_polish_hotkey
-}
-
-fn default_selection_voice_edit_keywords() -> Vec<String> {
+pub(crate) fn default_selection_voice_edit_keywords() -> Vec<String> {
     // Pre-#987 defaults were edit imperatives; interrogative routing treats these
     // as extra question cues — empty default avoids misrouting e.g. "change this".
     Vec::new()
 }
 
-fn is_right_control_modifier_shortcut(binding: &ShortcutBinding) -> bool {
-    binding.modifiers.is_empty() && binding.primary.eq_ignore_ascii_case("RightControl")
-}
-
-fn default_coding_agent_provider() -> String {
+pub(crate) fn default_coding_agent_provider() -> String {
     "claude-code-cli".to_string()
 }
 
-fn default_coding_agent_permission_mode() -> String {
+pub(crate) fn default_coding_agent_permission_mode() -> String {
     "acceptEdits".to_string()
 }
 
@@ -2036,59 +1094,32 @@ pub(crate) fn default_skip_auto_style_hotkey() -> ShortcutBinding {
         .default_skip_auto_style_hotkey
 }
 
-fn default_switch_style_hotkey() -> Option<ShortcutBinding> {
-    Some(ShortcutBinding {
-        primary: "S".into(),
-        modifiers: default_app_shortcut_modifiers(),
-    })
-}
-
-fn default_open_app_hotkey() -> Option<ShortcutBinding> {
-    Some(ShortcutBinding {
-        primary: "O".into(),
-        modifiers: default_app_shortcut_modifiers(),
-    })
-}
-
-fn default_app_shortcut_modifiers() -> Vec<String> {
-    PlatformProfile::current_host_transitional()
-        .shortcut_rules
-        .app_shortcut_modifiers()
-}
-
-fn default_dictation_hotkey_from_legacy(
-    hotkey: &HotkeyBinding,
-    custom_combo_hotkey: &Option<ComboBinding>,
-) -> Result<ShortcutBinding, String> {
-    if hotkey.trigger == HotkeyTrigger::Custom {
-        if let Some(combo) = custom_combo_hotkey {
-            return Ok(ShortcutBinding {
-                primary: combo.primary.clone(),
-                modifiers: combo.modifiers.clone(),
-            });
-        }
-        return Err(
-            "hotkey.trigger is custom but dictationHotkey/customComboHotkey is missing".into(),
-        );
-    }
-    Ok(crate::shortcut_types::binding_from_legacy_trigger(
-        hotkey.trigger,
-    ))
-}
-
-fn default_working_languages() -> Vec<String> {
+pub(crate) fn default_working_languages() -> Vec<String> {
     vec!["简体中文".into()]
 }
 
 impl Default for UserPreferences {
     fn default() -> Self {
+        Self::default_for_profile(&PlatformProfile::current_host_transitional())
+    }
+}
+
+impl UserPreferences {
+    pub fn default_for_profile(profile: &PlatformProfile) -> Self {
+        let trigger = profile.hotkeys.default_legacy_trigger;
+        let app_shortcut = |primary: &str| {
+            Some(ShortcutBinding {
+                primary: primary.into(),
+                modifiers: profile.shortcut_rules.app_shortcut_modifiers(),
+            })
+        };
         Self {
-            hotkey: HotkeyBinding::default(),
-            dictation_hotkey: default_dictation_hotkey_from_legacy(
-                &HotkeyBinding::default(),
-                &None,
-            )
-            .expect("default legacy hotkey is not custom"),
+            hotkey: HotkeyBinding {
+                trigger,
+                mode: HotkeyMode::Toggle,
+                keys: None,
+            },
+            dictation_hotkey: crate::shortcut_types::binding_from_legacy_trigger(trigger),
             default_mode: PolishMode::Structured,
             enabled_modes: vec![
                 PolishMode::Raw,
@@ -2125,7 +1156,7 @@ impl Default for UserPreferences {
             voice_activation_finish_phrase: default_voice_activation_finish_phrase(),
             voice_activation_timeout_enabled: true,
             voice_activation_timeout_seconds: default_voice_activation_timeout_seconds(),
-            active_asr_provider: default_active_asr_provider(),
+            active_asr_provider: profile.default_asr_provider.clone(),
             active_llm_provider: "ark".into(),
             pipeline_mode: PipelineMode::Traditional,
             multimodal_pipeline_enabled: false,
@@ -2144,12 +1175,15 @@ impl Default for UserPreferences {
             translation_target_language: String::new(),
             chinese_script_preference: ChineseScriptPreference::Auto,
             output_language_preference: OutputLanguagePreference::Auto,
-            qa_hotkey: default_qa_hotkey(),
+            qa_hotkey: profile
+                .hotkeys
+                .supports_qa_hotkey
+                .then(|| ShortcutBinding::default_qa_with_rules(profile.shortcut_rules.as_ref())),
             qa_companion_key: default_qa_companion_key(),
             dictation_references_enabled: true,
             qa_shortcut_behavior: None,
             quick_note_hotkey: None,
-            selection_polish_hotkey: default_selection_polish_hotkey(),
+            selection_polish_hotkey: profile.hotkeys.default_selection_polish_hotkey.clone(),
             selection_polish_style_pack_id: default_active_style_pack_id(),
             selection_polish_output_mode: SelectionPolishOutputMode::default(),
             selection_voice_enabled: false,
@@ -2162,10 +1196,10 @@ impl Default for UserPreferences {
             qa_save_history: false,
             custom_combo_hotkey: None,
             translation_hotkey: default_translation_hotkey(),
-            skip_auto_style_hotkey: default_skip_auto_style_hotkey(),
+            skip_auto_style_hotkey: profile.hotkeys.default_skip_auto_style_hotkey.clone(),
             skip_auto_style_picker_enabled: false,
-            switch_style_hotkey: default_switch_style_hotkey(),
-            open_app_hotkey: default_open_app_hotkey(),
+            switch_style_hotkey: app_shortcut("S"),
+            open_app_hotkey: app_shortcut("O"),
             style_pack_hotkeys: Vec::new(),
             testing_features_enabled: false,
             coding_agent_enabled: false,
@@ -2235,6 +1269,7 @@ impl Default for UserPreferences {
             android_overlay_size_dp: default_android_overlay_size_dp(),
             splash_seen_version: String::new(),
             sync_custom_server_origin: None,
+            host_extensions: BTreeMap::new(),
         }
     }
 }
@@ -4065,7 +3100,7 @@ mod tests {
     }
 }
 
-fn default_capsule_transcript_font_size() -> u8 {
+pub(crate) fn default_capsule_transcript_font_size() -> u8 {
     14
 }
 

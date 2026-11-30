@@ -160,7 +160,11 @@ impl CoreSyncStore {
             .preferences
             .sync_snapshot(permit)
             .map_err(|_| DocumentError::CaptureFailed)?;
-        let prefs: crate::shared_types::UserPreferences = typed(&value)?;
+        let prefs = crate::UserPreferences::decode_value_with_profile(
+            value,
+            self.inner.repositories.preferences.platform_profile(),
+        )
+        .map_err(|_| DocumentError::Unsupported)?;
         let history = self
             .inner
             .repositories
@@ -277,7 +281,9 @@ impl CoreSyncStore {
         let map = preferences
             .as_object_mut()
             .ok_or(DocumentError::InvalidDocument)?;
-        // Unknown preferences have an encrypted home; never spread future keys into native files.
+        // Rebuild declared syncable extensions from the desired set. Undeclared
+        // incoming documents retain their v1 encrypted home.
+        let profile = self.inner.repositories.preferences.platform_profile();
         map.retain(|key, _| preference_field(key).is_some());
         let mut retained = Vec::new();
         let mut ui = serde_json::Map::new();
@@ -292,6 +298,12 @@ impl CoreSyncStore {
             match doc.kind {
                 DocumentKind::Preferences => match preference_field(&doc.id) {
                     Some(field) if field.class == PreferenceClass::Portable => {
+                        map.insert(doc.id.clone(), doc.value.clone());
+                    }
+                    None if profile
+                        .preference_extension(&doc.id)
+                        .is_some_and(|spec| spec.permits_sync()) =>
+                    {
                         map.insert(doc.id.clone(), doc.value.clone());
                     }
                     None => retained.push(doc.clone()),
@@ -413,7 +425,8 @@ impl CoreSyncStore {
                 .unwrap_or_default();
             map.insert(key.into(), Value::String(active));
         }
-        let _: crate::shared_types::UserPreferences = typed(&preferences)?;
+        crate::UserPreferences::decode_value_with_profile(preferences.clone(), profile)
+            .map_err(|_| DocumentError::Unsupported)?;
         if !ui.contains_key("locale") || !ui.contains_key("fontScale") {
             return Err(DocumentError::Unsupported);
         }

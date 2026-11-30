@@ -27,6 +27,16 @@ assert.ok(manifest, 'Windows artifact must include a provenance manifest');
 assert.match(manifest.run, /openless\.artifact-provenance\.v1/);
 assert.match(manifest.run, /source_sha/);
 assert.match(manifest.run, /protocol_revision/);
+assert.match(
+  manifest.run,
+  /windows\\ime\\src\\text_service\.cpp[\s\S]*kStatusProtocolVersion/,
+  'Windows provenance manifest must derive protocol_revision from text_service.cpp rather than a stale literal',
+);
+assert.doesNotMatch(
+  manifest.run,
+  /protocol_revision\s*=\s*'0x[0-9A-Fa-f]+'/,
+  'Windows provenance manifest must not hardcode a stale protocol_revision literal',
+);
 const windowsUpload = steps.find((s) => s.name === 'Upload Windows artifacts');
 assert.match(
   windowsUpload.with.path,

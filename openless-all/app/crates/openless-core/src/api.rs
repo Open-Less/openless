@@ -1801,7 +1801,7 @@ impl BackendRepositories {
         data_dir: &std::path::Path,
         profile: &crate::PlatformProfile,
     ) -> Result<Self, BackendError> {
-        let preferences = Arc::new(PreferencesStore::open_with_profile_defaults(
+        let preferences = Arc::new(PreferencesStore::open_with_profile(
             data_dir.join("preferences.json"),
             profile,
         )?);
@@ -3265,7 +3265,9 @@ impl OpenLessBackend {
         // A blocked backend must not touch either the failed data path or this placeholder.
         config.data_dir = isolated_path;
         let repositories = BackendRepositories {
-            preferences: Arc::new(PreferencesStore::in_memory()),
+            preferences: Arc::new(PreferencesStore::in_memory_with_profile(
+                &config.platform_profile,
+            )),
             history: Arc::new(HistoryStore::at_path(std::path::PathBuf::new())),
             activity: Arc::new(ActivityStore::in_memory()),
             expression_profile: Arc::new(Mutex::new(None)),
@@ -7754,6 +7756,28 @@ impl OpenLessBackend {
         preferences.vocabulary_learning_settings =
             preferences.vocabulary_learning_settings.normalized();
         let mut previous = self.preferences.get();
+        // Whole-document submissions from a v1 client can omit host-declared fields.
+        // Preserve those values and apply the same write policy as field patches.
+        for (key, value) in &preferences.host_extensions {
+            if !self
+                .platform_profile()
+                .preference_extension(key)
+                .is_some_and(|spec| {
+                    spec.editable || previous.host_extensions.get(key) == Some(value)
+                })
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    format!("unknown or read-only preference: {key}"),
+                ));
+            }
+        }
+        for (key, value) in &previous.host_extensions {
+            preferences
+                .host_extensions
+                .entry(key.clone())
+                .or_insert_with(|| value.clone());
+        }
         preferences.capsule_display_mode_v2 =
             if preferences.capsule_display_mode != previous.capsule_display_mode {
                 Some(preferences.capsule_display_mode)

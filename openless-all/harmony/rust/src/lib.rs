@@ -626,9 +626,12 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "update_setting_fields" => {
             let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
-            let preferences =
-                openless_core::preference_patch::patch_preferences(&b.get_preferences(), &edits)
-                    .map_err(|e| e.to_string())?;
+            let preferences = openless_core::preference_patch::patch_preferences_with_profile(
+                &b.get_preferences(),
+                &edits,
+                b.platform_profile(),
+            )
+            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             let outcome = b
                 .update_settings(

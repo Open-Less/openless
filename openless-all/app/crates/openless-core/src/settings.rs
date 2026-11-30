@@ -3,8 +3,110 @@ use serde::{Deserialize, Serialize};
 use crate::errors::BackendError;
 use crate::platform_profile::PlatformProfile;
 use crate::shared_types::{
-    HotkeyMode, ShortcutBinding, StylePackHotkey, UserPreferences, WindowsInsertionMode,
+    AndroidInsertStrategy, HotkeyMode, MacosNewlineMode, PasteShortcut, ShortcutBinding,
+    StylePackHotkey, UserPreferences, WindowsInsertionMode, WindowsSendInputNewlineMode,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DictationInsertionContext {
+    pub enabled: bool,
+    pub allow_streaming: bool,
+    pub observe_edits: bool,
+    pub streaming: bool,
+    pub save_streamed_text_to_clipboard: bool,
+    /// Show the live transcript as an underlined composition in the target (Windows TSF).
+    pub composition_input: bool,
+    pub restore_clipboard_after_paste: bool,
+    pub paste_shortcut: PasteShortcut,
+    pub windows_insertion_mode: WindowsInsertionMode,
+    pub windows_sendinput_newline_mode: WindowsSendInputNewlineMode,
+    pub macos_newline_mode: MacosNewlineMode,
+    pub allow_non_tsf_fallback: bool,
+    pub android_insert_strategy: AndroidInsertStrategy,
+}
+
+impl DictationInsertionContext {
+    pub(crate) fn from_preferences(
+        preferences: &UserPreferences,
+        insertion_preferences: &UserPreferences,
+        options: &crate::DictationStartOptions,
+        insertion: crate::InsertionSessionPolicy,
+    ) -> Self {
+        use crate::DictationOutputTarget;
+        Self {
+            allow_streaming: insertion.allow_streaming,
+            enabled: options.insert_text
+                && !matches!(
+                    options.output_target,
+                    DictationOutputTarget::QuickNote
+                        | DictationOutputTarget::Qa
+                        | DictationOutputTarget::VoiceEdit
+                        | DictationOutputTarget::AskComposer
+                ),
+            observe_edits: preferences.vocabulary_learning_enabled
+                || preferences.expression_learning_enabled,
+            // An undecided Android capture must not stream text into the
+            // foreground app before the terminal gesture classifies it.
+            streaming: !matches!(
+                options.output_target,
+                DictationOutputTarget::Undecided
+                    | DictationOutputTarget::QuickNote
+                    | DictationOutputTarget::Qa
+                    | DictationOutputTarget::VoiceEdit
+                    | DictationOutputTarget::AskComposer
+            ) && insertion_preferences.streaming_insert,
+            save_streamed_text_to_clipboard: insertion_preferences.streaming_insert_save_clipboard,
+            composition_input: insertion.composition_input,
+            restore_clipboard_after_paste: insertion_preferences.restore_clipboard_after_paste,
+            paste_shortcut: insertion_preferences.paste_shortcut,
+            windows_insertion_mode: insertion_preferences.windows_insertion_mode,
+            windows_sendinput_newline_mode: insertion_preferences.windows_sendinput_newline_mode,
+            macos_newline_mode: resolve_macos_newline_mode(
+                insertion_preferences.macos_newline_mode,
+                options.front_app.as_deref(),
+            ),
+            allow_non_tsf_fallback: insertion_preferences.allow_non_tsf_insertion_fallback,
+            android_insert_strategy: insertion_preferences.android_insert_strategy,
+        }
+    }
+}
+
+const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
+    "com.apple.terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.warp",
+    "com.github.wez.wezterm",
+    "io.alacritty",
+    "org.alacritty",
+    "net.kovidgoyal.kitty",
+    "co.zeit.hyper",
+    "org.tabby",
+    "com.tabby",
+    "com.mitchellh.ghostty",
+];
+
+pub fn resolve_macos_newline_mode(
+    configured: MacosNewlineMode,
+    front_app: Option<&str>,
+) -> MacosNewlineMode {
+    if configured != MacosNewlineMode::Auto {
+        return configured;
+    }
+    let front = front_app.map(|label| crate::shared_types::split_front_app_label(label, true));
+    let identity = front
+        .as_ref()
+        .and_then(|front| front.bundle_id.as_deref().or(front.name.as_deref()));
+    if identity.is_some_and(|value| {
+        let value = value.to_ascii_lowercase();
+        TERMINAL_BUNDLE_PREFIXES
+            .iter()
+            .any(|prefix| value.starts_with(prefix))
+    }) {
+        MacosNewlineMode::LineFeed
+    } else {
+        MacosNewlineMode::ShiftReturn
+    }
+}
 
 pub(crate) fn ensure_testing_features_enabled(
     preferences: &UserPreferences,

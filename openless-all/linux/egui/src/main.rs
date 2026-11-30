@@ -3811,7 +3811,10 @@ mod linux_app {
                         if self.history.policy_changed(&latest) {
                             self.history.request(backend.snapshot().history_revision);
                         }
-                        self.preferences = Some(self.settings_save.rebase(&latest));
+                        self.preferences = Some(
+                            self.settings_save
+                                .rebase(&latest, backend.platform_profile()),
+                        );
                     }
                     self.load_remote_status();
                     self.load_library();

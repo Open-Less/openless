@@ -253,8 +253,15 @@ impl CoreSyncStore {
             )?;
             let promote = state.retained_documents.iter().any(|doc| {
                 doc.kind == DocumentKind::Preferences
-                    && preference_field(&doc.id)
+                    && (preference_field(&doc.id)
                         .is_some_and(|field| field.class == PreferenceClass::Portable)
+                        || self
+                            .inner
+                            .repositories
+                            .preferences
+                            .platform_profile()
+                            .preference_extension(&doc.id)
+                            .is_some_and(|spec| spec.permits_sync()))
             });
             (self.capture_readonly(&scope).await?, promote)
         };
@@ -287,12 +294,32 @@ impl CoreSyncStore {
 
     async fn restore_scope_with_android_revision(
         &self,
-        desired: ValidatedSyncDocuments,
+        mut desired: ValidatedSyncDocuments,
         context: RestoreContext,
         android_revision: Option<String>,
     ) -> DocumentResult<ExportedDocuments> {
         self.validate_local_scope(&context.scope)?;
         let scope = context.scope.clone();
+        // V1 accepted the obsolete screenshot shortcut in encrypted device profiles.
+        // Retire it on this receiver before journalling and verifying the native image.
+        if let Some(preferences) = desired
+            .set
+            .documents
+            .iter_mut()
+            .find(|doc| doc.kind == DocumentKind::DeviceProfile && doc.id == self.inner.device.id)
+            .and_then(|doc| doc.value.get_mut("preferences"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            preferences.remove("dictationReferenceKey");
+        }
+        desired
+            .set
+            .documents
+            .retain(|doc| self.permits_sync_document(doc.kind, &doc.id));
+        desired
+            .set
+            .tombstones
+            .retain(|mark| self.permits_sync_document(mark.kind, &mark.id));
         let desired = native::canonicalize_native_documents(desired)?;
         let plan = crate::cloud_sync_e2ee_documents::prepare_sync_restore(desired, context)?
             .with_android_revision(android_revision);
@@ -315,6 +342,17 @@ impl CoreSyncStore {
             store.capture_locked(&scope, &permit).await
         })
         .await
+    }
+
+    fn permits_sync_document(&self, kind: DocumentKind, id: &str) -> bool {
+        kind != DocumentKind::Preferences
+            || self
+                .inner
+                .repositories
+                .preferences
+                .platform_profile()
+                .preference_extension(id)
+                .is_none_or(|spec| spec.permits_sync())
     }
 
     pub async fn record_baseline(

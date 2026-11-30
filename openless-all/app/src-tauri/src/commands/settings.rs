@@ -324,8 +324,13 @@ pub async fn set_settings(
     // port/switch changes after persist).
     let remote_prev = coord.backend().get_preferences();
     if let Some(edits) = &edits {
-        prefs = openless_core::preference_patch::patch_preferences(&prefs, edits)
-            .map_err(|e| e.to_string())?;
+        prefs.host_extensions = remote_prev.host_extensions.clone();
+        prefs = openless_core::preference_patch::patch_preferences_with_profile(
+            &prefs,
+            edits,
+            coord.backend().platform_profile(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     let packs = coord
         .backend()
@@ -406,8 +411,13 @@ pub async fn set_settings(
 ) -> Result<UserPreferences, String> {
     let previous = coord.backend().get_preferences();
     if let Some(edits) = &edits {
-        prefs = openless_core::preference_patch::patch_preferences(&prefs, edits)
-            .map_err(|e| e.to_string())?;
+        prefs.host_extensions = previous.host_extensions.clone();
+        prefs = openless_core::preference_patch::patch_preferences_with_profile(
+            &prefs,
+            edits,
+            coord.backend().platform_profile(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     let packs = coord
         .backend()
@@ -1063,7 +1073,7 @@ fn persist_setting_fields(
     edits: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<(), String> {
     let _host_guard = coord.lock_settings_host();
-    openless_core::preference_patch::update_fields(
+    openless_core::preference_patch::update_fields_with_profile(
         edits,
         || {
             (
@@ -1079,6 +1089,7 @@ fn persist_setting_fields(
                 &TauriSettingsRuntime::new(coord),
             )
         },
+        coord.backend().platform_profile(),
     )
     .map(|_| ())
     .map_err(settings_save_error)

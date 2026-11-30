@@ -1,6 +1,6 @@
 //! Apply field edits through the shared Core patch implementation.
 pub use openless_core::preference_patch::patch_preferences;
-use openless_core::preference_patch::update_fields;
+use openless_core::preference_patch::update_fields_with_profile;
 use openless_core::{BackendError, SettingsUpdateOutcome};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ impl crate::LinuxHost {
         &self,
         edits: &BTreeMap<String, Value>,
     ) -> Result<SettingsUpdateOutcome, BackendError> {
-        update_fields(
+        update_fields_with_profile(
             edits,
             || {
                 (
@@ -19,6 +19,7 @@ impl crate::LinuxHost {
                 )
             },
             |draft, revision| self.update_settings_strict(draft, revision),
+            self.backend().platform_profile(),
         )
     }
 }
@@ -26,7 +27,7 @@ impl crate::LinuxHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openless_core::preference_patch::revision_conflict;
+    use openless_core::preference_patch::{revision_conflict, update_fields};
     use openless_core::{BackendErrorCode, UserPreferences};
 
     #[test]

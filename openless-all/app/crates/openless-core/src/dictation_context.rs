@@ -5,9 +5,7 @@
 
 use crate::audio::AudioProcessingConfig;
 use crate::shared_types::{
-    AndroidInsertStrategy, ChineseScriptPreference, MacosNewlineMode, OutputLanguagePreference,
-    PasteShortcut, PipelineMode, UserPreferences, WindowsInsertionMode,
-    WindowsSendInputNewlineMode,
+    ChineseScriptPreference, OutputLanguagePreference, PipelineMode, UserPreferences,
 };
 use crate::style_packs::{translation_effective, StylePack};
 use crate::types::{DictationSession, PolishMode};
@@ -183,23 +181,7 @@ pub struct PolishHistoryTurn {
     pub polished_text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DictationInsertionContext {
-    pub enabled: bool,
-    pub allow_streaming: bool,
-    pub observe_edits: bool,
-    pub streaming: bool,
-    pub save_streamed_text_to_clipboard: bool,
-    /// Show the live transcript as an underlined composition in the target (Windows TSF).
-    pub composition_input: bool,
-    pub restore_clipboard_after_paste: bool,
-    pub paste_shortcut: PasteShortcut,
-    pub windows_insertion_mode: WindowsInsertionMode,
-    pub windows_sendinput_newline_mode: WindowsSendInputNewlineMode,
-    pub macos_newline_mode: MacosNewlineMode,
-    pub allow_non_tsf_fallback: bool,
-    pub android_insert_strategy: AndroidInsertStrategy,
-}
+pub use crate::settings::DictationInsertionContext;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingPlan {
@@ -521,41 +503,12 @@ impl DictationContext {
                 cursor_context: options.cursor_context.clone().and_then(non_blank_owned),
                 prior_turns,
             },
-            insertion: DictationInsertionContext {
-                allow_streaming: insertion.allow_streaming,
-                enabled: options.insert_text
-                    && !matches!(
-                        options.output_target,
-                        DictationOutputTarget::QuickNote
-                            | DictationOutputTarget::Qa
-                            | DictationOutputTarget::VoiceEdit
-                            | DictationOutputTarget::AskComposer
-                    ),
-                observe_edits: preferences.vocabulary_learning_enabled
-                    || preferences.expression_learning_enabled,
-                // An undecided Android capture must not stream text into the
-                // foreground app before the terminal gesture classifies it.
-                streaming: !matches!(
-                    options.output_target,
-                    DictationOutputTarget::Undecided
-                        | DictationOutputTarget::QuickNote
-                        | DictationOutputTarget::Qa
-                        | DictationOutputTarget::VoiceEdit
-                        | DictationOutputTarget::AskComposer
-                ) && insertion_preferences.streaming_insert,
-                save_streamed_text_to_clipboard: insertion_preferences.streaming_insert_save_clipboard,
-                composition_input: insertion.composition_input,
-                restore_clipboard_after_paste: insertion_preferences.restore_clipboard_after_paste,
-                paste_shortcut: insertion_preferences.paste_shortcut,
-                windows_insertion_mode: insertion_preferences.windows_insertion_mode,
-                windows_sendinput_newline_mode: insertion_preferences.windows_sendinput_newline_mode,
-                macos_newline_mode: crate::streaming_insert::resolve_macos_newline_mode(
-                    insertion_preferences.macos_newline_mode,
-                    options.front_app.as_deref(),
-                ),
-                allow_non_tsf_fallback: insertion_preferences.allow_non_tsf_insertion_fallback,
-                android_insert_strategy: insertion_preferences.android_insert_strategy,
-            },
+            insertion: DictationInsertionContext::from_preferences(
+                preferences,
+                insertion_preferences,
+                options,
+                insertion,
+            ),
         }
     }
 

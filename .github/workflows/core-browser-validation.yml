@@ -62,8 +62,12 @@ jobs:
         run: |
           set -euo pipefail
           case "$CORE_CONFIGURATION" in
-            default) cargo test --locked -p openless-core --lib --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-default.log" ;;
-            desktop) cargo test --locked -p openless-core --lib --features ask-attachments --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-desktop.log" ;;
+            default)
+              cargo test --locked -p openless-core --lib --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-default.log"
+              cargo test --locked -p openless-core --tests --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-default-tests.log" ;;
+            desktop)
+              cargo test --locked -p openless-core --lib --features ask-attachments --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-desktop.log"
+              cargo test --locked -p openless-core --tests --features ask-attachments --timings 2>&1 | tee "$VALIDATION_SCRATCH/reports/core-desktop-tests.log" ;;
             *) exit 1 ;;
           esac
       - name: Record Core evidence
@@ -71,7 +75,7 @@ jobs:
         run: |
           {
             echo "Shared source SHA: $GITHUB_SHA"
-            echo "Ubuntu host cfg; full lib tests: $CORE_CONFIGURATION."
+            echo "Ubuntu library and integration tests for $CORE_CONFIGURATION."
             echo 'Ignored tests remain ignored; no iOS source patch, native Tauri/device or live-provider validation.'
             grep -hE '^test result:|^error:|^failures:|^---- ' "$VALIDATION_SCRATCH"/reports/core-*.log || true
           } | tee "$VALIDATION_SCRATCH/reports/summary.txt" >> "$GITHUB_STEP_SUMMARY"

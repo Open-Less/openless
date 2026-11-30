@@ -135,6 +135,20 @@ impl HotkeyPlatformProfile {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreferenceExtensionSpec {
+    pub key: String,
+    pub editable: bool,
+    pub syncable: bool,
+}
+
+impl PreferenceExtensionSpec {
+    pub(crate) fn permits_sync(&self) -> bool {
+        self.syncable
+            && !crate::cloud_sync_e2ee_documents::registry::excluded_extension_key(&self.key)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PlatformProfile {
     pub capabilities: PlatformCapabilities,
@@ -145,6 +159,7 @@ pub struct PlatformProfile {
     pub front_app_label_has_bundle_id: bool,
     pub local_asr_storage_namespace: String,
     pub deprecated_preference_keys: Vec<String>,
+    pub preference_extensions: Vec<PreferenceExtensionSpec>,
     pub hotkeys: HotkeyPlatformProfile,
     pub shortcut_rules: Arc<dyn ShortcutPlatformRules>,
 }
@@ -163,6 +178,7 @@ impl PlatformProfile {
             front_app_label_has_bundle_id: false,
             local_asr_storage_namespace: "OpenLess".into(),
             deprecated_preference_keys: Vec::new(),
+            preference_extensions: Vec::new(),
             hotkeys: HotkeyPlatformProfile::new(adapter),
             shortcut_rules: Arc::new(rules),
         }
@@ -268,6 +284,35 @@ impl PlatformProfile {
         self
     }
 
+    /// Invalid or ambiguous declarations grant no visibility, edit or sync rights.
+    pub fn with_preference_extensions(mut self, extensions: Vec<PreferenceExtensionSpec>) -> Self {
+        self.preference_extensions = extensions;
+        self.preference_extensions = self.declared_extensions().cloned().collect();
+        self
+    }
+
+    pub(crate) fn declared_extensions(&self) -> impl Iterator<Item = &PreferenceExtensionSpec> {
+        self.preference_extensions
+            .iter()
+            .filter(|spec| self.preference_extension(&spec.key).is_some())
+    }
+
+    pub(crate) fn preference_extension(&self, key: &str) -> Option<&PreferenceExtensionSpec> {
+        let mut matches = self
+            .preference_extensions
+            .iter()
+            .filter(|spec| spec.key == key);
+        let spec = matches.next()?;
+        (matches.next().is_none()
+            && !key.trim().is_empty()
+            && !key.contains('~')
+            && crate::cloud_sync_e2ee_documents::identifier(key).is_ok()
+            && !self.deprecated_preference_keys.iter().any(|old| old == key)
+            && !crate::compat_v1_wire::is_preference_alias(key)
+            && crate::cloud_sync_e2ee_documents::registry::preference_field(key).is_none())
+        .then_some(spec)
+    }
+
     /// Compatibility bridge for callers without an injected host. Remove in Step 7.
     #[doc(hidden)]
     pub fn current_host_transitional() -> Self {
@@ -294,6 +339,31 @@ impl PlatformProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_or_ambiguous_extension_declarations_grant_no_rights() {
+        let extensions = [
+            "",
+            "   ",
+            "a/b",
+            "a~b",
+            "\n",
+            "..",
+            "showCapsule",
+            "windowsSendinputNewlineMode",
+            "twice",
+            "twice",
+            "allowed",
+        ]
+        .map(|key| PreferenceExtensionSpec {
+            key: key.into(),
+            editable: true,
+            syncable: true,
+        });
+        let profile = PlatformProfile::linux().with_preference_extensions(extensions.into());
+        assert_eq!(profile.preference_extensions.len(), 1);
+        assert_eq!(profile.preference_extensions[0].key, "allowed");
+    }
 
     #[test]
     fn named_profiles_describe_desktop_and_mobile_hosts_on_any_target() {

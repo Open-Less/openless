@@ -761,6 +761,11 @@ jobs:
           $manifestDir = Join-Path (Resolve-Path 'src-tauri\target\release\bundle') 'provenance'
           New-Item -ItemType Directory -Force -Path $manifestDir | Out-Null
           $version = (Get-Content 'src-tauri\tauri.conf.json' -Raw | ConvertFrom-Json).version
+          $tsfSource = Get-Content '..\windows\ime\src\text_service.cpp' -Raw
+          if ($tsfSource -notmatch 'kStatusProtocolVersion\s*=\s*(0x[0-9A-Fa-f]+)') {
+            throw 'Unable to read kStatusProtocolVersion from windows/ime/src/text_service.cpp'
+          }
+          $protocolRevision = $Matches[1].ToUpper().Replace('0X', '0x')
           [ordered]@{
             schema = 'openless.artifact-provenance.v1'
             source_sha = $env:OPENLESS_BUILD_ID
@@ -769,7 +774,7 @@ jobs:
             ref = $env:GITHUB_REF
             app_version = $version
             platform = 'windows'
-            protocol_revision = '0x4F4C0009'
+            protocol_revision = $protocolRevision
             issue_1266_diagnostics = ($env:OPENLESS_HANG_DIAGNOSTICS -eq 'true')
             diagnostic_session = $(if ($env:OPENLESS_HANG_DIAGNOSTICS -eq 'true') { 'issue-1266-2e2c7a47' } else { $null })
           } | ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM (Join-Path $manifestDir 'openless-provenance.json')

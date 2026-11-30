@@ -194,6 +194,8 @@ assert.equal(coreTests.if, undefined, 'both configurations must always run');
 const coreCommands = coreTests.steps.map((s) => s.run ?? '').join('\n');
 assert.match(coreCommands, /cargo test --locked -p openless-core --lib --timings/);
 assert.match(coreCommands, /cargo test --locked -p openless-core --lib --features ask-attachments --timings/);
+assert.match(coreCommands, /cargo test --locked -p openless-core --tests --timings/);
+assert.match(coreCommands, /cargo test --locked -p openless-core --tests --features ask-attachments --timings/);
 assert.doesNotMatch(coreCommands, /--ignored|prepare-core\.py/);
 assert.equal(coreTests.steps.find((s) => s.uses === 'actions/upload-artifact@v4').with.name,
   'focused-core-${{ matrix.configuration }}-${{ github.sha }}');

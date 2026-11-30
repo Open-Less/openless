@@ -68,7 +68,8 @@ pub mod output_cleaning;
 mod persistence;
 pub mod platform_profile;
 pub use platform_profile::{
-    BuiltinShortcutPlatformRules, HotkeyPlatformProfile, PlatformProfile, ShortcutPlatformRules,
+    BuiltinShortcutPlatformRules, HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
+    ShortcutPlatformRules,
 };
 pub mod polish;
 pub mod polish_strategy;

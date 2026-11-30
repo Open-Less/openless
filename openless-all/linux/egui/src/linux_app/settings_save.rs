@@ -52,15 +52,21 @@ impl SettingsSave {
         self.observed = Some(next);
     }
 
-    pub(super) fn rebase(&mut self, latest: &UserPreferences) -> UserPreferences {
+    pub(super) fn rebase(
+        &mut self,
+        latest: &UserPreferences,
+        profile: &openless_core::PlatformProfile,
+    ) -> UserPreferences {
         let mut edits = self
             .in_flight
             .as_ref()
             .map(|(_, edits)| edits.clone())
             .unwrap_or_default();
         edits.extend(self.pending.clone());
-        let draft = openless_linux_egui::patch_preferences(latest, &edits)
-            .expect("patches generated from typed preferences");
+        let draft = openless_core::preference_patch::patch_preferences_with_profile(
+            latest, &edits, profile,
+        )
+        .expect("patches generated from typed preferences");
         self.observed = Some(serde_json::to_value(&draft).expect("serializable preferences"));
         draft
     }
@@ -133,7 +139,10 @@ impl OpenLessEguiApp {
             return;
         }
         if let Some(backend) = self.backend() {
-            self.preferences = Some(self.settings_save.rebase(&backend.get_preferences()));
+            self.preferences = Some(
+                self.settings_save
+                    .rebase(&backend.get_preferences(), backend.platform_profile()),
+            );
             self.snapshot = Some(backend.snapshot());
         }
         self.hydrate_text_fields = true;
@@ -889,7 +898,7 @@ mod tests {
             microphone_device_name: "external".into(),
             ..Default::default()
         };
-        let merged = queue.rebase(&latest);
+        let merged = queue.rebase(&latest, &openless_core::PlatformProfile::linux());
         assert_eq!(merged.remote_input_port, 9002);
         assert_eq!(merged.show_capsule, draft.show_capsule);
         assert_eq!(merged.microphone_device_name, "external");
@@ -900,7 +909,12 @@ mod tests {
         assert!(!queue.finish(first, &Ok(())));
         assert!(queue.finish(second, &Err("registration failed".into())));
         assert!(queue.begin().is_none());
-        assert_eq!(queue.rebase(&latest).remote_input_port, 9002);
+        assert_eq!(
+            queue
+                .rebase(&latest, &openless_core::PlatformProfile::linux())
+                .remote_input_port,
+            9002
+        );
         queue.error = None;
         let (retry, _) = queue.begin().unwrap();
         assert!(queue.finish(retry, &Ok(())));

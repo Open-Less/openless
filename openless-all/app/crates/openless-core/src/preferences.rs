@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::atomic_write;
 use crate::shared_types::UserPreferences;
+use crate::PlatformProfile;
 
 fn persistence_error(operation: impl Into<String>) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, operation)
@@ -15,7 +16,7 @@ fn persistence_error(operation: impl Into<String>) -> BackendError {
 
 fn read_preferences(
     path: &Path,
-    profile: &crate::PlatformProfile,
+    profile: &PlatformProfile,
 ) -> Result<UserPreferences, BackendError> {
     let read_only = crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path);
     let bytes = match fs::read(path) {
@@ -26,16 +27,18 @@ fn read_preferences(
         Err(_) => return Err(persistence_error("read preferences")),
     };
     if bytes.is_empty() {
-        return Ok(UserPreferences::default());
+        return Ok(UserPreferences::default_for_profile(profile));
     }
 
-    let preferences = match serde_json::from_slice::<UserPreferences>(&bytes) {
+    let preferences = match UserPreferences::decode_with_profile(&bytes, profile) {
         Ok(preferences) => preferences,
         Err(_error) => {
             if read_only {
                 // Recovery owns the authoritative before/after images. Do not back up,
                 // migrate, or overwrite a partially restored file during construction.
-                return Ok(UserPreferences::salvage_from_json_bytes(&bytes));
+                return Ok(UserPreferences::salvage_from_json_bytes_with_profile(
+                    &bytes, profile,
+                ));
             }
             log::error!(
                 "[prefs] strict decode of {} failed; backing up and salvaging",
@@ -46,8 +49,8 @@ fn read_preferences(
                 "[prefs] original unparseable preferences backed up to {}",
                 backup.display()
             );
-            let salvaged = UserPreferences::salvage_from_json_bytes(&bytes);
-            match preferences_json_preserving_unknown(path, &salvaged)
+            let salvaged = UserPreferences::salvage_from_json_bytes_with_profile(&bytes, profile);
+            match preferences_json_preserving_unknown(path, &salvaged, profile)
                 .and_then(|value| {
                     serde_json::to_vec_pretty(&value)
                         .map_err(|_| persistence_error("encode salvaged preferences"))
@@ -76,7 +79,7 @@ fn read_preferences(
         })
         .unwrap_or(false);
     if !streaming_default_migrated && !read_only {
-        match preferences_json_preserving_unknown(path, &preferences)
+        match preferences_json_preserving_unknown(path, &preferences, profile)
             .and_then(|value| {
                 serde_json::to_vec_pretty(&value)
                     .map_err(|_| persistence_error("encode migrated preferences"))
@@ -97,6 +100,7 @@ fn read_preferences(
 fn preferences_json_preserving_unknown(
     path: &Path,
     preferences: &UserPreferences,
+    profile: &PlatformProfile,
 ) -> Result<serde_json::Value, BackendError> {
     let mut value =
         serde_json::to_value(preferences).map_err(|_| persistence_error("encode preferences"))?;
@@ -106,34 +110,35 @@ fn preferences_json_preserving_unknown(
         Err(_) => return Err(persistence_error("read unknown preference fields")),
     };
     if let Some(bytes) = existing {
-        if let Ok(serde_json::Value::Object(old)) = serde_json::from_slice(&bytes) {
-            let object = value
-                .as_object_mut()
-                .ok_or_else(|| persistence_error("preferences object"))?;
-            let mut old = serde_json::Value::Object(old);
-            if let Some(map) = old.as_object_mut() {
-                map.remove("windowsSendinputInsertionOnly");
-                map.remove("windowsSendinputNewlineMode");
+        if let Ok(serde_json::Value::Object(mut old)) = serde_json::from_slice(&bytes) {
+            // Declared extension values are complete JSON subtrees. Only built-in
+            // fields need the schema-aware nested/array identity merge below.
+            old.retain(|key, _| !crate::compat_v1_wire::is_preference_alias(key));
+            for key in &profile.deprecated_preference_keys {
+                old.remove(key);
             }
-            let mut canonical = serde_json::to_value(preferences)
-                .map_err(|_| persistence_error("encode preferences"))?;
-            preserve_unknown_fields(&mut canonical, &old)?;
-            *object = canonical
-                .as_object_mut()
-                .ok_or_else(|| persistence_error("preferences object"))?
-                .clone();
+            for spec in profile.declared_extensions() {
+                old.remove(&spec.key);
+            }
+            preserve_unknown_fields(&mut value, &serde_json::Value::Object(old))?;
         }
     }
     Ok(value)
 }
 
-fn strip_local_only_preferences(value: &mut serde_json::Value) {
+fn strip_local_only_preferences(value: &mut serde_json::Value, profile: &PlatformProfile) {
     if let serde_json::Value::Object(object) = value {
         object.remove("lowLatencyDictationEnabled");
         object.remove("echoCancellationEnabled");
         object.remove("audioDsp");
         // Retire the removed low-memory mode from legacy sync payloads.
         object.remove("lowMemoryBackgroundEnabled");
+        for spec in profile
+            .declared_extensions()
+            .filter(|spec| !spec.permits_sync())
+        {
+            object.remove(&spec.key);
+        }
     }
 }
 
@@ -208,6 +213,7 @@ fn backup_unparseable_preferences(path: &Path, bytes: &[u8]) -> Result<PathBuf, 
 
 pub struct PreferencesStore {
     path: PathBuf,
+    profile: PlatformProfile,
     state: Mutex<UserPreferences>,
     document_authority: std::sync::Arc<crate::host_document::permission::DocumentAuthority>,
 }
@@ -235,12 +241,19 @@ impl Drop for PreferencesAccess<'_> {
 impl PreferencesStore {
     /// Opens a preferences document at a host-selected path.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, BackendError> {
-        Self::open_with_profile_defaults(path, &crate::PlatformProfile::current_host_transitional())
+        Self::open_with_profile(path, &PlatformProfile::current_host_transitional())
     }
 
     pub fn open_with_profile_defaults(
         path: impl Into<PathBuf>,
-        profile: &crate::PlatformProfile,
+        profile: &PlatformProfile,
+    ) -> Result<Self, BackendError> {
+        Self::open_with_profile(path, profile)
+    }
+
+    pub fn open_with_profile(
+        path: impl Into<PathBuf>,
+        profile: &PlatformProfile,
     ) -> Result<Self, BackendError> {
         let path = path.into();
         if path.as_os_str().is_empty() {
@@ -257,6 +270,7 @@ impl PreferencesStore {
         };
         Ok(Self {
             path,
+            profile: profile.clone(),
             state: Mutex::new(preferences),
             document_authority: Default::default(),
         })
@@ -265,21 +279,38 @@ impl PreferencesStore {
     /// Creates an in-memory fallback. Mutating calls deliberately fail instead
     /// of writing to an implicit temporary or platform directory.
     pub fn in_memory() -> Self {
-        Self {
-            path: PathBuf::new(),
-            state: Mutex::new(UserPreferences::default()),
-            document_authority: Default::default(),
-        }
+        Self::in_memory_with_profile(&PlatformProfile::current_host_transitional())
+    }
+
+    pub fn in_memory_with_profile(profile: &PlatformProfile) -> Self {
+        Self::fallback_with_profile(PathBuf::new(), profile)
     }
 
     /// Creates a default-valued fallback at a path selected by the host.
     /// An empty path retains the memory-only, fail-on-write behavior.
     pub fn fallback(path: impl Into<PathBuf>) -> Self {
+        Self::fallback_with_profile(path, &PlatformProfile::current_host_transitional())
+    }
+
+    pub fn fallback_with_profile(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Self {
         Self {
             path: path.into(),
-            state: Mutex::new(UserPreferences::default()),
+            profile: profile.clone(),
+            state: Mutex::new(UserPreferences::default_for_profile(profile)),
             document_authority: Default::default(),
         }
+    }
+
+    pub fn platform_profile(&self) -> &PlatformProfile {
+        &self.profile
+    }
+
+    /// Disk representation for coordinated writes while the store is locked.
+    pub(crate) fn disk_value(
+        &self,
+        preferences: &UserPreferences,
+    ) -> Result<serde_json::Value, BackendError> {
+        preferences_json_preserving_unknown(&self.path, preferences, &self.profile)
     }
 
     pub fn get(&self) -> UserPreferences {
@@ -339,13 +370,13 @@ impl PreferencesStore {
         if self.path.exists() {
             let bytes =
                 fs::read(&self.path).map_err(|_| persistence_error("read sync preferences"))?;
-            let next = serde_json::from_slice(&bytes)
+            let next = UserPreferences::decode_with_profile(&bytes, &self.profile)
                 .map_err(|_| persistence_error("decode sync preferences"))?;
             self.document_transition(&state, &next);
             *state = next;
         }
-        let mut value = preferences_json_preserving_unknown(&self.path, &state)?;
-        strip_local_only_preferences(&mut value);
+        let mut value = self.disk_value(&state)?;
+        strip_local_only_preferences(&mut value, &self.profile);
         Ok(value)
     }
 
@@ -360,6 +391,20 @@ impl PreferencesStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let serde_json::Value::Object(object) = &mut value {
+            for spec in self
+                .profile
+                .declared_extensions()
+                .filter(|spec| !spec.permits_sync())
+            {
+                match state.host_extensions.get(&spec.key) {
+                    Some(local) => {
+                        object.insert(spec.key.clone(), local.clone());
+                    }
+                    None => {
+                        object.remove(&spec.key);
+                    }
+                }
+            }
             object.insert(
                 "lowLatencyDictationEnabled".to_string(),
                 serde_json::Value::Bool(state.low_latency_dictation_enabled),
@@ -369,7 +414,7 @@ impl PreferencesStore {
                 serde_json::Value::Bool(state.echo_cancellation_enabled),
             );
         }
-        let parsed: UserPreferences = serde_json::from_value(value.clone())
+        let parsed = UserPreferences::decode_value_with_profile(value.clone(), &self.profile)
             .map_err(|_| persistence_error("validate restored preferences"))?;
         let bytes = serde_json::to_vec_pretty(&value)
             .map_err(|_| persistence_error("encode restored preferences"))?;
@@ -393,22 +438,36 @@ impl PreferencesStore {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut next = match fs::read(&self.path) {
-                Ok(bytes) if !bytes.is_empty() => serde_json::from_slice::<UserPreferences>(&bytes)
-                    .map_err(|_| persistence_error("decode preferences before save"))?,
+                Ok(bytes) if !bytes.is_empty() => {
+                    UserPreferences::decode_with_profile(&bytes, &self.profile)
+                        .map_err(|_| persistence_error("decode preferences before save"))?
+                }
                 Ok(_) => state.clone(),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => state.clone(),
                 Err(_) => return Err(persistence_error("read preferences before save")),
             };
-            let previous =
-                serde_json::to_value(&next).map_err(|_| persistence_error("encode preferences"))?;
+            let previous = self.disk_value(&next)?;
             let result = update(&mut next);
-            let value = preferences_json_preserving_unknown(&self.path, &next)?;
+            if next
+                .host_extensions
+                .keys()
+                .any(|key| self.profile.preference_extension(key).is_none())
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "undeclared preference extension",
+                ));
+            }
+            let value = self.disk_value(&next)?;
             let changed = crate::cloud_sync_e2ee_documents::registry::PREFERENCE_FIELDS
                 .iter()
                 .any(|field| {
                     field.class
                         != crate::cloud_sync_e2ee_documents::registry::PreferenceClass::Excluded
                         && previous.get(field.key) != value.get(field.key)
+                })
+                || self.profile.declared_extensions().any(|spec| {
+                    spec.permits_sync() && previous.get(&spec.key) != value.get(&spec.key)
                 });
             let origin = if changed {
                 crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User
@@ -542,7 +601,7 @@ mod tests {
             "audioDsp": {"noiseReduction": "purevox"},
             "microphoneDeviceName": "Built-in Mic",
         });
-        strip_local_only_preferences(&mut value);
+        strip_local_only_preferences(&mut value, &PlatformProfile::linux());
         assert!(value.get("lowLatencyDictationEnabled").is_none());
         assert!(value.get("echoCancellationEnabled").is_none());
         assert!(value.get("audioDsp").is_none());
@@ -553,6 +612,93 @@ mod tests {
     fn missing_low_latency_preference_defaults_off() {
         let preferences: UserPreferences = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(!preferences.low_latency_dictation_enabled);
+    }
+
+    #[test]
+    fn empty_missing_memory_and_fallback_stores_use_the_injected_defaults() {
+        let (directory, path) = temporary_preferences_path();
+        let mut profile = PlatformProfile::windows();
+        profile.default_asr_provider = "injected".into();
+        let missing = PreferencesStore::open_with_profile(&path, &profile).unwrap();
+        fs::write(&path, b"").unwrap();
+        let empty = PreferencesStore::open_with_profile_defaults(&path, &profile).unwrap();
+        for store in [
+            missing,
+            empty,
+            PreferencesStore::in_memory_with_profile(&profile),
+            PreferencesStore::fallback_with_profile(&path, &profile),
+        ] {
+            let prefs = store.get();
+            assert_eq!(prefs.active_asr_provider, "injected");
+            assert_eq!(prefs.hotkey.trigger, profile.hotkeys.default_legacy_trigger);
+            assert_eq!(
+                prefs.selection_polish_hotkey,
+                profile.hotkeys.default_selection_polish_hotkey
+            );
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn extension_edits_and_restore_obey_the_profile_on_disk_in_ipc_and_in_sync() {
+        use serde_json::json;
+        let (directory, path) = temporary_preferences_path();
+        let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(&directory).unwrap();
+        let profile = PlatformProfile::windows().with_preference_extensions(
+            [("rules", true), ("localOnly", false), ("privateKey", true)]
+                .map(|(key, syncable)| crate::PreferenceExtensionSpec {
+                    key: key.into(),
+                    editable: true,
+                    syncable,
+                })
+                .into(),
+        );
+        fs::write(
+            &path,
+            br#"{"rules":[{"match":"foo"}],"diskOnly":[{"nested":1}]}"#,
+        )
+        .unwrap();
+        let store = PreferencesStore::open_with_profile(&path, &profile).unwrap();
+        let generation = gate.generation().unwrap();
+        store
+            .update(|prefs| {
+                prefs
+                    .host_extensions
+                    .insert("localOnly".into(), json!("local"));
+                prefs
+                    .host_extensions
+                    .insert("privateKey".into(), json!("local secret"));
+            })
+            .unwrap();
+        assert_eq!(gate.generation().unwrap(), generation);
+        store
+            .update(|prefs| {
+                prefs
+                    .host_extensions
+                    .insert("rules".into(), json!([{"replace":"bar"}]))
+            })
+            .unwrap();
+        assert!(gate.generation().unwrap() > generation);
+        let ipc = serde_json::to_value(store.get()).unwrap();
+        assert!(ipc.get("diskOnly").is_none());
+        assert_eq!(ipc["rules"], json!([{"replace":"bar"}]));
+        let mut snapshot = store.sync_snapshot_readonly().unwrap();
+        assert_eq!(snapshot["diskOnly"], json!([{"nested":1}]));
+        assert!(snapshot.get("localOnly").is_none());
+        assert!(snapshot.get("privateKey").is_none());
+        snapshot["rules"] = json!([{"restore": true}]);
+        snapshot["localOnly"] = json!("remote");
+        store
+            .sync_replace_raw(snapshot, &gate.try_exclusive().unwrap())
+            .unwrap();
+        let live = store.get();
+        assert_eq!(live.host_extensions["rules"], json!([{"restore":true}]));
+        assert_eq!(live.host_extensions["localOnly"], "local");
+        assert_eq!(live.host_extensions["privateKey"], "local secret");
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["localOnly"], "local");
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
