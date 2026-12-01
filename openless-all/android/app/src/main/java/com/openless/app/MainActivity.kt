@@ -41,6 +41,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     private val recording: MainRecordingPort? by lazy { (application as? MainRecordingOwner)?.mainRecording }
     private val accountFlow by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeAccountFlow::class.java] }
+    private val marketState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeMarketState::class.java] }
+    private var styleDetailId: String? = null
+    private var styleDetailView: NativeStyleDetailView? = null
+    private var historyDeleteScope: NativeCommandQueue.Scope? = null
+    private var historyDeleting = false
+    private var historyDeleteDialog: NativeSheetDialog? = null
     private val recordingVisibilityToken = Any()
     private var resumed = false
     private var microphoneRequestPending = false
@@ -88,7 +94,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
-        if (active && detailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null) showRoute(false)
+        if (active && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null) showRoute(false)
     }
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private fun routeKey() = destination.name + ":" + section.name + (settingsRoute?.let { ":${it.page}:${it.channelId.orEmpty()}" } ?: "")
@@ -114,6 +120,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         historyItemsToRestore = savedInstanceState?.getInt("main.historyShown", 0)?.coerceAtLeast(0) ?: 0
         detailId = savedInstanceState?.getString("main.historyDetailId")?.takeIf { it.isNotBlank() }
         detailScroll = savedInstanceState?.getInt("main.historyDetailScroll", 0)?.coerceAtLeast(0) ?: 0
+        styleDetailId = savedInstanceState?.getString("main.styleDetailId")
         sourceClearance = savedInstanceState?.getInt("main.sourceClearance", 0)?.coerceAtLeast(0) ?: 0
         if (savedInstanceState == null) readEntryIntent(intent)
         val theme = currentTheme
@@ -154,6 +161,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 }
                 // Dialog windows handle their own Back first. Busy dialogs are explicitly non-cancellable.
                 if (screen?.isBusy == true || screen?.hasModal == true) return
+                if (historyDeleting || historyDeleteDialog?.isShowing == true || styleDetailView?.busy == true) return
+                if (styleDetailId != null) { closeStyleDetail(); return }
                 if (detailId != null) { closeHistoryDetail(); return }
                 if (settingsRoute != null) { openSettingsPage(settingsRoute?.parent); return }
                 if (backStack.isNotEmpty()) {
@@ -199,6 +208,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         screen?.dispose(); screen = null
         cancelDetailRead()
         detailView?.dispose(); detailView = null
+        styleDetailView?.dispose(); styleDetailView = null
+        if (historyDeleting) { detailRecord = null; refreshAfterDetail = true }
+        historyDeleteScope?.close(); historyDeleteScope = null; historyDeleting = false
+        historyDeleteDialog?.dismiss(); historyDeleteDialog = null
         noticeDialog?.dismiss(); noticeDialog = null
         super.onStop()
     }
@@ -210,16 +223,20 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         screen?.dispose()
         cancelDetailRead()
         detailView?.dispose(); detailView = null
+        styleDetailView?.dispose(); styleDetailView = null
+        historyDeleteScope?.close(); historyDeleteScope = null
+        historyDeleteDialog?.dismiss(); historyDeleteDialog = null
         noticeDialog?.dismiss(); noticeDialog = null
         super.onDestroy()
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (screen?.isBusy == true || screen?.hasModal == true || noticeDialog != null) return
+        if (historyDeleting || historyDeleteDialog != null || styleDetailView?.busy == true || screen?.isBusy == true || screen?.hasModal == true || noticeDialog != null) return
         setIntent(intent)
         cancelDetailRead()
         settingsRoute = null
         detailId = null; detailRecord = null; detailScroll = 0; refreshAfterDetail = false
+        styleDetailId = null
         readEntryIntent(intent)
         if (active && capabilities != null) showRoute(false)
     }
@@ -245,6 +262,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         outState.putInt("main.historyShown", historyItemsToRestore)
         outState.putInt("main.sourceClearance", sourceClearance)
         // Persist identity, not potentially megabytes of transcript text in the Binder Bundle.
+        outState.putString("main.styleDetailId", styleDetailId)
         outState.putString("main.historyDetailId", detailId)
         outState.putInt("main.historyDetailScroll", detailScroll)
         outState.putStringArrayList("main.stack", ArrayList(backStack))
@@ -289,6 +307,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         saveScroll()
         cancelDetailRead()
         detailView?.dispose(); detailView = null
+        styleDetailView?.dispose(); styleDetailView = null
         screen?.dispose(); screen = null
         body.removeAllViews()
         val column = MainUiViews.column(this, 24)
@@ -307,7 +326,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (detailRecord != null) detailView?.let { detailScroll = it.scrollPosition }
     }
     private fun navigate(next: MainDestination, nextSection: StyleSection = section) {
-        if (detailId != null || noticeDialog != null || screen?.hasModal == true || screen?.isBusy == true) return
+        if (detailId != null || styleDetailId != null || noticeDialog != null || screen?.hasModal == true || screen?.isBusy == true) return
         if (destination == next && (next != MainDestination.STYLE || section == nextSection)) return
         saveScroll()
         backStack.addLast(routeKey())
@@ -347,6 +366,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         saveScroll()
         cancelDetailRead()
         detailView?.dispose(); detailView = null
+        styleDetailView?.dispose(); styleDetailView = null
         screen?.dispose(); screen = null
         body.removeAllViews()
         val next = NativeMainScreen(this, gateway, destination, section, caps, uncertainMutation = uncertainMutation,
@@ -354,15 +374,17 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             navigate = { navigate(it) }, openHistoryDetail = ::openHistoryDetail,
             restoredHistoryItems = historyItemsToRestore,
             settingsRoute = settingsRoute, openSettingsPage = ::openSettingsPage, accountFlow = accountFlow,
+            marketState = marketState, openStyleDetail = ::openStyleDetail,
             theme = currentTheme, onThemeChanged = { mode -> setThemeMode(mode); showRoute(false) },
             modalChanged = { visible -> modalVisible = visible; updateDock() })
         uncertainMutation = false
         screen = next
         screenRouteKey = routeKey()
         body.addView(next.scroll, FrameLayout.LayoutParams(-1, -1))
-        if (detailId != null) next.setBottomClearance(sourceClearance)
+        if (detailId != null || styleDetailId != null) next.setBottomClearance(sourceClearance)
         if (detailId != null) showHistoryDetailPage()
-        if (voiceEditNotice && detailId == null) {
+        else if (styleDetailId != null) showStyleDetailPage()
+        if (voiceEditNotice && detailId == null && styleDetailId == null) {
             voiceEditNotice = false
             modalVisible = true
             noticeDialog = NativeSheetDialog.Builder(this, currentTheme)
@@ -393,7 +415,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             visibility = View.INVISIBLE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
-        val page = NativeHistoryDetailView(this, ::closeHistoryDetail, currentTheme)
+        val page = NativeHistoryDetailView(this, ::closeHistoryDetail, currentTheme,
+            onDelete = if ("delete_native_history_entry" in capabilities?.commands.orEmpty()) ::confirmHistoryDelete else null)
         detailView = page
         body.addView(page, FrameLayout.LayoutParams(-1, -1))
         val record = detailRecord
@@ -403,6 +426,61 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         } else restoreHistoryDetail()
         updateDock()
         updateRecordingVisibility()
+    }
+    private fun openStyleDetail(pack: NativeMarketPack) {
+        if (!active || styleDetailId != null || screen?.isBusy == true || screen?.hasModal == true) return
+        saveScroll()
+        styleDetailId = pack.id
+        currentFocus?.clearFocus()
+        WindowCompat.getInsetsController(window, root).hide(WindowInsetsCompat.Type.ime())
+        showStyleDetailPage()
+        styleDetailView?.let { animatePage(it, expand = true) }
+    }
+    private fun showStyleDetailPage() {
+        val id = styleDetailId ?: return
+        screen?.scroll?.apply { visibility = View.INVISIBLE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+        styleDetailView = NativeStyleDetailView(this, gateway, marketState, id, marketState.rows.firstOrNull { it.id == id },
+            capabilities?.commands.orEmpty(), currentTheme, ::closeStyleDetail).also { body.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+        updateDock(); updateRecordingVisibility()
+    }
+    private fun closeStyleDetail() {
+        if (!active || styleDetailView?.busy == true) return
+        styleDetailView?.let { it.dispose(); body.removeView(it) }
+        styleDetailView = null; styleDetailId = null
+        showRoute(false)
+    }
+    private fun confirmHistoryDelete() {
+        val id = detailId ?: return
+        if (!active || historyDeleting || historyDeleteDialog?.isShowing == true) return
+        val sheet = NativeSheetDialog.Builder(this, currentTheme).setTitle(t("删除这条历史及录音？", "Delete this history entry and its recordings?"))
+            .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("删除", "Delete"), null).create()
+        historyDeleteDialog = sheet
+        sheet.setOnDismissListener { if (historyDeleteDialog === sheet) historyDeleteDialog = null }
+        sheet.show()
+        sheet.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            if (historyDeleting) return@setOnClickListener
+            historyDeleting = true
+            sheet.setCancelable(false); sheet.setCanceledOnTouchOutside(false)
+            sheet.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = false
+            sheet.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).isEnabled = false
+            val scope = gateway.openScope().also { historyDeleteScope = it }
+            gateway.invoke(scope, "delete_native_history_entry", org.json.JSONObject().put("id", id), { it as org.json.JSONObject }) { reply ->
+                if (!active || detailId != id) return@invoke
+                historyDeleting = false
+                historyDeleteScope?.close(); historyDeleteScope = null
+                reply.fold({ result ->
+                    sheet.dismiss(); historyDeleteDialog = null
+                    refreshAfterDetail = true
+                    closeHistoryDetail()
+                    if (!result.optBoolean("recordingFilesRemoved", true)) NativeToast.show(this,
+                        t("记录已删除，但部分录音文件未能清理。", "Entry deleted, but some audio files could not be removed."), currentTheme)
+                }, {
+                    sheet.setCancelable(true); sheet.setCanceledOnTouchOutside(true)
+                    sheet.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).apply { isEnabled = true; text = t("关闭并检查", "Close and check") }
+                    NativeToast.show(this, t("删除结果未确认，不会自动重试。", "Deletion was not confirmed; it will not be retried automatically."), currentTheme)
+                })
+            }
+        }
     }
     private fun cancelDetailRead() {
         detailEpoch++
@@ -443,7 +521,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         request(0)
     }
     private fun closeHistoryDetail() {
-        if (!active || detailId == null) return
+        if (!active || detailId == null || historyDeleting || historyDeleteDialog?.isShowing == true) return
         cancelDetailRead()
         detailView?.let { it.dispose(); body.removeView(it) }
         detailView = null
@@ -465,7 +543,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun requestRecordingStart() {
         val port = recording ?: return
         if (!active || !resumed || destination != MainDestination.OVERVIEW || capabilities?.voice != true ||
-            microphoneRequestPending || detailId != null || noticeDialog != null) return
+            microphoneRequestPending || detailId != null || styleDetailId != null || noticeDialog != null) return
         if (microphoneGranted()) {
             port.startFromUserGesture()
             return
@@ -495,12 +573,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
     }
     private fun updateRecordingVisibility() {
-        recording?.setVisible(recordingVisibilityToken, active && resumed && detailId == null && destination == MainDestination.OVERVIEW && capabilities?.voice == true && screen != null)
+        recording?.setVisible(recordingVisibilityToken, active && resumed && detailId == null && styleDetailId == null && destination == MainDestination.OVERVIEW && capabilities?.voice == true && screen != null)
     }
     private fun updateDock() {
         if (!::dock.isInitialized) return
-        dock.bind(destination, section, enabled = capabilities != null && !modalVisible && detailId == null)
-        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && settingsRoute == null
+        dock.bind(destination, section, enabled = capabilities != null && !modalVisible && detailId == null && styleDetailId == null)
+        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && styleDetailId == null && settingsRoute == null
         dock.setDockVisible(visible)
         dockScrim.visibility = if (visible) View.VISIBLE else View.GONE
         updateClearance()
@@ -509,7 +587,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (!::dock.isInitialized) return
         val clearance = if (dock.visibility == View.VISIBLE) dock.height + bottomInset + dp(16) else 0
         // Keep the source card/list geometry stable while a fullscreen detail covers it.
-        if (detailId == null) screen?.setBottomClearance(clearance)
+        if (detailId == null && styleDetailId == null) screen?.setBottomClearance(clearance)
+        styleDetailView?.setBottomClearance(if (keyboardVisible) 0 else bottomInset)
         detailView?.setBottomClearance(if (keyboardVisible) dp(16) else bottomInset + dp(16))
     }
     override fun onCoreEvent(kind: String, payloadJson: String) {
@@ -517,6 +596,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (kind == "android:overlay-state" || kind == "backend:bootstrap") screen?.refreshPlatformStatus()
         if (kind == "android:overlay-state") return
         if (detailId != null) { refreshAfterDetail = true; return }
+        if (styleDetailId != null) return
+        if (destination == MainDestination.STYLE && section == StyleSection.MARKETPLACE) return
         // Events are invalidation hints only; do not parse large JSON or assume recording ownership on main.
         main.removeCallbacks(refresh)
         main.postDelayed(refresh, 250)

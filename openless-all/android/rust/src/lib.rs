@@ -229,12 +229,14 @@ const SUPPORTED: &[&str] = &[
     "list_history",
     "get_activity_stats",
     "get_history_count",
+    "delete_native_history_entry",
     "list_vocab",
     "get_native_vocabulary_page",
     "get_native_translation_config",
     "add_vocab",
     "remove_vocab",
     "update_vocab",
+    "update_native_vocabulary_entry",
     "set_vocab_enabled",
     "list_correction_rules",
     "list_style_packs",
@@ -407,6 +409,22 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             let items = records.iter().skip(offset).take(limit).collect::<Vec<_>>();
             json!({"total":records.len(),"items":items})
         }
+        "delete_native_history_entry" => {
+            let id = required(&args, "id")?;
+            let uuid: openless_core::SessionId = serde_json::from_value(json!(id)).map_err(|_| "Invalid history identity")?;
+            if uuid.to_string() != id { return Err("Non-canonical history identity".into()); }
+            if b.snapshot().dictation.session_id == Some(uuid) { return Err("Cannot delete an active recording".into()); }
+            b.delete_history(id).map_err(|e| e.to_string())?;
+            let mut cleaned = true;
+            for directory in ["recordings", "quick-notes/recordings"] {
+                for suffix in [".wav", ".raw.wav"] {
+                    if let Err(error) = std::fs::remove_file(host.data.join(directory).join(format!("{id}{suffix}"))) {
+                        if error.kind() != std::io::ErrorKind::NotFound { cleaned = false; }
+                    }
+                }
+            }
+            json!({"recordingFilesRemoved":cleaned})
+        }
         "get_history_count" => json!(b.list_history().map_err(|e| e.to_string())?.len()),
         "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),
         "get_native_translation_config" => {
@@ -427,12 +445,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             if !matches!(source, "all" | "manual" | "learned") { return Err("Invalid vocabulary source".into()); }
             let offset = args["offset"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("Invalid offset")?;
             let limit = args["limit"].as_u64().filter(|n| (1..=100).contains(n)).ok_or("Invalid limit")? as usize;
+            let query = args["query"].as_str().unwrap_or_default().trim().chars().take(160).collect::<String>().to_lowercase();
             let entries = b.list_vocabulary().map_err(|e| e.to_string())?;
             let mut total = 0usize;
             let mut items = Vec::with_capacity(limit);
             for entry in &entries {
                 let classified = if entry.note.as_deref() == Some(openless_core::shared_types::LEARNED_VOCAB_NOTE) { "learned" } else { "manual" };
                 if source != "all" && source != classified { continue; }
+                if !query.is_empty() && !entry.phrase.to_lowercase().contains(&query)
+                    && !entry.note.as_deref().is_some_and(|note| note.to_lowercase().contains(&query)) { continue; }
                 if total >= offset && items.len() < limit {
                     let mut value = json!(entry);
                     value["source"] = json!(classified);
@@ -452,6 +473,16 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "remove_vocab" => {
             b.remove_vocabulary(required(&args, "id")?)
                 .map_err(|e| e.to_string())?;
+            Value::Null
+        }
+        "update_native_vocabulary_entry" => {
+            let phrase = required(&args, "phrase")?.trim();
+            let note = args["note"].as_str().ok_or("Expected vocabulary note")?.trim();
+            if phrase.is_empty() || phrase.len() > 512 || phrase.contains(['\r','\n']) || note.len() > 4096 {
+                return Err("Vocabulary phrase or note is invalid".into());
+            }
+            b.update_vocabulary_entry(required(&args,"id")?, phrase.into(), (!note.is_empty()).then(|| note.into()))
+                .map_err(|e|e.to_string())?;
             Value::Null
         }
         "update_vocab" => {
@@ -730,7 +761,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         )).map_err(|e| e.to_string())?),
         "cloud_sync_e2ee_sign_in_with_token" => json!(host.runtime.block_on(b.cloud_sync_e2ee_sign_in_with_token()).map_err(|e| e.to_string())?),
         "list_native_marketplace" => {
-            let request = serde_json::from_value(args).map_err(|_| "Invalid marketplace query")?;
+            let request: openless_core::domains::MarketplaceQuery = serde_json::from_value(args).map_err(|_| "Invalid marketplace query")?;
+            if request.limit.is_some_and(|limit| !(1..=200).contains(&limit)) || request.sort.as_deref().is_some_and(|sort| !matches!(sort,"new"|"popular")) || request.query.as_ref().is_some_and(|query| query.chars().count() > 160) {
+                return Err("Unsupported marketplace query options".into());
+            }
             json!(host.runtime.block_on(b.services().marketplace.list(request)).map_err(|e| e.to_string())?)
         }
         "get_native_marketplace_detail" => json!(host.runtime.block_on(b.services().marketplace.detail(required(&args,"id")?.into())).map_err(|e| e.to_string())?),
@@ -1387,6 +1421,43 @@ mod tests {
         assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
         assert_eq!(page("manual", 0).unwrap()["items"][0]["phrase"], "Term one");
         assert!(page("unknown", 0).is_err());
+        close_preferences_fixture(host);
+    }
+
+    #[test]
+    fn dictionary_note_edit_is_atomic_preserves_identity_and_searches_notes_before_pagination() {
+        let host = preferences_fixture("vocab-notes");
+        let row = dispatch(&host, "add_vocab", json!({"phrase":"Term one","note":"old note"})).unwrap();
+        let id = row["id"].as_str().unwrap();
+        dispatch(&host,"set_vocab_enabled", json!({"id":id,"enabled":false})).unwrap();
+        dispatch(&host, "update_native_vocabulary_entry", json!({"id":id,"phrase":"Term renamed","note":"needle note"})).unwrap();
+        let result = dispatch(&host, "get_native_vocabulary_page", json!({"source":"all","offset":0,"limit":50,"query":"NEEDLE"})).unwrap();
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["id"], id);
+        assert_eq!(result["items"][0]["enabled"], false);
+        dispatch(&host,"add_vocab",json!({"phrase":"Existing","note":""})).unwrap();
+        assert!(dispatch(&host,"update_native_vocabulary_entry",json!({"id":id,"phrase":"Existing","note":"must not replace"})).is_err());
+        let rows = host.backend.list_vocabulary().unwrap();
+        assert_eq!(rows.iter().find(|entry|entry.id == id).unwrap().note.as_deref(), Some("needle note"));
+        close_preferences_fixture(host);
+    }
+
+    #[test]
+    fn history_delete_rejects_path_input_and_only_removes_owned_archive_names() {
+        let host = preferences_fixture("history-delete");
+        let id = openless_core::SessionId::new().to_string();
+        let folder = host.data.join("recordings");
+        std::fs::create_dir_all(&folder).unwrap();
+        let archive = folder.join(format!("{id}.wav"));
+        std::fs::write(&archive, b"test-owned archive").unwrap();
+        let neighbor = folder.join("unrelated.wav");
+        std::fs::write(&neighbor,b"keep").unwrap();
+        assert!(dispatch(&host,"delete_native_history_entry",json!({"id":"../unrelated"})).is_err());
+        assert!(archive.exists());
+        let reply = dispatch(&host,"delete_native_history_entry",json!({"id":id})).unwrap();
+        assert_eq!(reply["recordingFilesRemoved"], true);
+        assert!(!archive.exists());
+        assert!(neighbor.exists());
         close_preferences_fixture(host);
     }
 

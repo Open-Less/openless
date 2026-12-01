@@ -40,6 +40,8 @@ class NativeMainScreen(
     private val settingsRoute: NativeSettingsRoute? = null,
     private val openSettingsPage: (NativeSettingsRoute?) -> Unit = {},
     private val accountFlow: NativeAccountFlow? = null,
+    private val marketState: NativeMarketState = NativeMarketState(),
+    private val openStyleDetail: (NativeMarketPack) -> Unit = {},
     private val theme: MainUiTheme = MainUiTheme.from(activity),
     private val onThemeChanged: (String) -> Unit = {},
     private val modalChanged: (Boolean) -> Unit
@@ -61,10 +63,14 @@ class NativeMainScreen(
     private var accountView: NativeAccountSettingsView? = null
     private var channelForm: NativeChannelEditorView? = null
     private var localModelsView: NativeLocalModelsView? = null
+    private var marketView: NativeStyleMarketView? = null
+    private var vocabularyQuery = ""
+    private var shizukuStatusView: android.widget.TextView? = null
+    private var shizukuWorking = false
     var historyItemsShown: Int = 0
         private set
     val hasModal: Boolean get() = dialog != null
-    val isBusy: Boolean get() = mutationBusy || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true
+    val isBusy: Boolean get() = mutationBusy || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuWorking
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
         recordingCard?.bindPermission(granted, pending, message)
@@ -107,6 +113,7 @@ class NativeMainScreen(
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
         localModelsView?.close(); localModelsView = null
+        marketView?.close(); marketView = null
         recordingCard?.close(); recordingCard = null
         dialog?.setOnDismissListener(null)
         dialog?.dismiss(); dialog = null
@@ -166,6 +173,7 @@ class NativeMainScreen(
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
         localModelsView?.close(); localModelsView = null
+        marketView?.close(); marketView = null
         val route = settingsRoute
         if (destination == MainDestination.SETTINGS && route != null) {
             content.addView(MainUiViews.subpageHeader(activity, settingsTitle(route.page), theme) { openSettingsPage(route.parent) },
@@ -256,6 +264,11 @@ class NativeMainScreen(
     }
     private fun vocabulary() {
         val results = MainUiViews.column(activity)
+        lateinit var showCurrent: () -> Unit
+        content.addView(NativeSearchBar(activity, t("搜索词条与备注", "Search phrases and notes"), vocabularyQuery, theme) {
+            vocabularyQuery = it
+            showCurrent()
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
         val paged = "get_native_vocabulary_page" in capabilities.commands
         var legacy: NativeListPage<NativeVocabulary>? = null
         val filters = listOf("all", "learned", "manual")
@@ -271,8 +284,10 @@ class NativeMainScreen(
             var more: View? = null
             fun append(page: NativeListPage<NativeVocabulary>, offset: Int) {
                 if (panel.parent !== results) return // a newer selection owns the visible results
-                val items = if (paged || index == 0) page.items else page.items.filter {
-                    it.source == if (index == 1) NativeVocabularySource.LEARNED else NativeVocabularySource.MANUAL
+                val query = vocabularyQuery.trim()
+                val items = if (paged) page.items else page.items.filter {
+                    (index == 0 || it.source == if (index == 1) NativeVocabularySource.LEARNED else NativeVocabularySource.MANUAL) &&
+                        (query.isEmpty() || it.phrase.contains(query, true) || it.note.contains(query, true))
                 }
                 if (offset == 0 && items.isEmpty()) panel.addView(vocabularyEmpty(activity, if (index == 0)
                     t("还没有词条", "No phrases yet") else t("此分类暂无词条", "No phrases in this category"),
@@ -293,7 +308,7 @@ class NativeMainScreen(
                 if (disposed || panel.parent !== results) return
                 more?.let { it.isEnabled = false; panel.removeView(it) }
                 more = null
-                load("get_native_vocabulary_page", JSONObject().put("source", filters[index]).put("offset", offset).put("limit", 50),
+                load("get_native_vocabulary_page", JSONObject().put("source", filters[index]).put("offset", offset).put("limit", 50).put("query", vocabularyQuery.trim().take(160)),
                     NativeScreenData::vocabularyPage, target = panel) { page ->
                     append(page, offset)
                     val next = offset + page.items.size
@@ -308,6 +323,7 @@ class NativeMainScreen(
                 legacy = it; append(it, 0)
             }
         }
+        showCurrent = { showFilter(vocabularySelected) }
         val control = NativeSegmentedControl(activity, listOf(t("所有", "All"), t("自动添加", "Learned"), t("手动添加", "Manual")), theme) { index ->
             vocabularySelected = index
             showFilter(index)
@@ -336,7 +352,9 @@ class NativeMainScreen(
         val phrase = NativeTextField(activity, theme).apply { hint = t("词条", "Phrase"); setText(row?.phrase ?: ""); minHeight = activity.dp(48); contentDescription = hint }
         fields.addView(phrase)
         val note = NativeTextField(activity, theme).apply { hint = t("备注（可选）", "Note (optional)"); minHeight = activity.dp(48); contentDescription = hint }
-        if (row == null) fields.addView(note)
+        val notesSupported = row == null || "update_native_vocabulary_entry" in capabilities.commands
+        note.setText(row?.note.orEmpty())
+        if (notesSupported) fields.addView(note)
         val status = MainUiViews.text(activity, "", 14f, theme.danger)
         fields.addView(status)
         val editor = NativeSheetDialog.Builder(activity, theme).setTitle(if (row == null) t("添加词条", "Add phrase") else t("编辑词条", "Edit phrase"))
@@ -345,9 +363,15 @@ class NativeMainScreen(
         editor.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val text = phrase.text.toString().trim()
             if (text.isEmpty()) { phrase.error = t("请输入词条", "Enter a phrase"); return@setOnClickListener }
-            val command = if (row == null) "add_vocab" else "update_vocab"
+            if (text.contains('\n') || text.contains('\r') || text.toByteArray(Charsets.UTF_8).size > 512) {
+                phrase.error = t("词条不能换行或超过 512 字节", "Phrase cannot contain newlines or exceed 512 bytes"); return@setOnClickListener
+            }
+            val noteText = note.text.toString().trim()
+            if (noteText.toByteArray(Charsets.UTF_8).size > 4096) { note.error = t("备注过长", "Note is too long"); return@setOnClickListener }
+            val command = if (row == null) "add_vocab" else if (notesSupported) "update_native_vocabulary_entry" else "update_vocab"
             val args = JSONObject().put("phrase", text)
-            if (row != null) args.put("id", row.id) else args.put("note", note.text.toString().trim())
+            if (row != null) args.put("id", row.id)
+            if (notesSupported) args.put("note", noteText)
             mutate(editor, status, command, args,
                 if (row == null) ({ value: Any -> NativeScreenData.createdVocabulary(value); true }) else NativeScreenData::completedMutation)
         }
@@ -467,7 +491,8 @@ class NativeMainScreen(
     private fun styles() {
         if (section == StyleSection.TRANSLATION) { translation(); return }
         if (section == StyleSection.MARKETPLACE && "list_native_marketplace" in capabilities.commands) {
-            marketplace()
+            marketView = NativeStyleMarketView(activity, gateway, marketState, theme, openStyleDetail)
+                .also { content.addView(it) }
             return
         }
         if (section != StyleSection.MY_STYLES) {
@@ -477,6 +502,7 @@ class NativeMainScreen(
         load("list_style_packs", decode = NativeScreenData::styles) { page ->
             pageSummary(page.total, page.items.size)
             val rows = page.items
+            marketState.installed = rows
             if (rows.isEmpty()) line(t("暂无风格包", "No style packs"))
             rows.forEach { item ->
                 val state = when {
@@ -490,40 +516,6 @@ class NativeMainScreen(
                 card(item.name, "${item.description} · $state", choose)
             }
         }
-    }
-    private fun marketplace() {
-        val query = NativeTextField(activity, theme).apply { hint = t("搜索风格", "Search styles"); setSingleLine() }
-        content.addView(query)
-        val results = MainUiViews.column(activity)
-        lateinit var refresh: (String) -> Unit
-        action(t("搜索 / 刷新", "Search / refresh")) { refresh(query.text.toString().trim()) }
-        content.addView(results)
-        var generation = 0L
-        refresh = { search ->
-            val current = ++generation
-            results.removeAllViews()
-            load("list_native_marketplace", JSONObject().put("query", search.take(160)).put("limit", 50),
-                NativeScreenData::marketplace, target = results) { items ->
-                if (current == generation) {
-                    if (items.isEmpty()) results.addView(MainUiViews.text(activity, t("暂无匹配风格", "No matching styles"), 16f, theme.secondaryText))
-                    items.forEach { item ->
-                        val entry = MainProductRow(activity, theme).apply {
-                            bind(item.name, listOf(item.description, item.author.takeIf { it.isNotBlank() }?.let { "@$it" }).filterNotNull().joinToString("\n"),
-                                onClick = {
-                                    if (!disposed && !hasModal && !isBusy && "get_native_marketplace_detail" in capabilities.commands) {
-                                        load("get_native_marketplace_detail", JSONObject().put("id", item.id), { it as JSONObject }, target = results) { detail ->
-                                            if (current == generation && !hasModal) confirmStyle(detail.optString("name", item.name),
-                                                detail.optString("description", item.description), "install_native_marketplace_pack", item.id)
-                                        }
-                                    }
-                                })
-                        }
-                        results.addView(entry, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
-                    }
-                }
-            }
-        }
-        refresh("")
     }
     private fun confirmStyle(title: String, description: String, command: String, id: String) {
         val status = MainUiViews.text(activity, "", 14f, theme.secondaryText)
@@ -584,6 +576,13 @@ class NativeMainScreen(
         }
     }
     fun refreshPlatformStatus() {
+        if (disposed) return
+        shizukuStatusView?.text = runCatching {
+            val status = JSONObject(OpenLessShizukuBridge.getStatusJson(activity))
+            listOf(status.optString("state"), if (status.optJSONObject("accessibility")?.optBoolean("operational") == true)
+                t("无障碍连接可用", "Accessibility connection available") else t("无障碍连接未就绪", "Accessibility connection not ready"),
+                status.optString("lastPermissionMessageKey").takeIf { it.isNotBlank() }).filterNotNull().joinToString(" · ")
+        }.getOrDefault(t("无法读取 Shizuku 状态", "Could not read Shizuku status"))
         overlayStatus?.text = when {
             !android.provider.Settings.canDrawOverlays(activity) -> t("需要在系统设置允许显示在其他应用上层", "Allow display over other apps in system settings")
             !NativeRuntime.canRunOverlay() -> t("此构建或宿主尚未开放悬浮球", "Overlay is not enabled by this build or host")
@@ -595,6 +594,34 @@ class NativeMainScreen(
         "always" -> t("始终显示", "Always")
         "never" -> t("关闭", "Off")
         else -> t("仅在后台", "Background only")
+    }
+    private fun confirmShizukuRecovery() {
+        val status = MainUiViews.text(activity, "", 14f, theme.secondaryText)
+        val sheet = NativeSheetDialog.Builder(activity, theme).setTitle(t("恢复无障碍服务？", "Recover accessibility service?"))
+            .setMessage(t("仅在你确认后，通过现有 Shizuku 恢复流程检查并恢复服务。不会自动授予 Shizuku 权限。", "Only after confirmation, the existing Shizuku recovery flow checks and recovers accessibility. Shizuku permission is never granted automatically."))
+            .setView(status).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("恢复", "Recover"), null).create()
+        showDialog(sheet)
+        sheet.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            if (shizukuWorking || disposed) return@setOnClickListener
+            shizukuWorking = true
+            sheet.setCancelable(false); sheet.setCanceledOnTouchOutside(false)
+            sheet.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
+            sheet.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled = false
+            status.text = t("正在检查并恢复…", "Checking and recovering…")
+            val app = activity.applicationContext
+            Thread({
+                val success = runCatching { JSONObject(OpenLessShizukuBridge.recoverAccessibilityJson(app, true)).optString("outcome") == "Success" }.getOrDefault(false)
+                activity.runOnUiThread {
+                    if (disposed) return@runOnUiThread
+                    shizukuWorking = false
+                    sheet.setCancelable(true); sheet.setCanceledOnTouchOutside(true)
+                    sheet.getButton(DialogInterface.BUTTON_NEGATIVE).apply { isEnabled = true; text = t("关闭", "Close") }
+                    status.text = if (success) t("恢复流程完成，请检查当前连接状态。", "Recovery completed. Check the current connection state.")
+                        else t("恢复未完成或无法确认。请在系统无障碍设置中检查服务，再重新读取状态。", "Recovery did not complete or could not be confirmed. Check system accessibility settings and refresh status.")
+                    refreshPlatformStatus()
+                }
+            }, "NativeShizukuRecovery").apply { isDaemon = true }.start()
+        }
     }
     private fun editOverlayMode(snapshot: NativeSettingsSnapshot) {
         val modes = arrayOf("always", "background", "never")
@@ -884,16 +911,31 @@ class NativeMainScreen(
         row(permissions, t("无障碍服务", "Accessibility service"), subtitle = listOf(if(accessibilityEnabled)t("已启用","Enabled") else t("未启用","Not enabled"),t("用于严格绑定外部编辑器目标；不会自动启用。", "Used for strict external-editor targeting; never enabled automatically.")).joinToString(" · ")) {
             runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
-        val shizukuStatus=runCatching{JSONObject(OpenLessShizukuBridge.getStatusJson(activity))}.getOrNull()
-        if(shizukuStatus!=null){
-            val state=shizukuStatus.optString("state").ifBlank{ "unknown" }
-            val operational=shizukuStatus.optJSONObject("accessibility")?.optBoolean("operational",false)==true
-            row(permissions, t("Shizuku 状态", "Shizuku status"), listOf(state,if(operational)t("插入诊断可用","Insertion diagnostics available") else t("未就绪","Not ready")).joinToString(" · ")) {
-                val labels=arrayOf(t("请求 Shizuku 权限","Request Shizuku permission"),t("打开 Shizuku 管理器","Open Shizuku manager"))
-                showDialog(NativeSheetDialog.Builder(activity, theme).setTitle(t("Shizuku 操作","Shizuku actions")).setItems(labels){_,which ->
-                    if(which==0) OpenLessShizukuBridge.requestPermission(activity) else OpenLessShizukuBridge.openShizukuApp(activity)
-                }.setNegativeButton(t("取消","Cancel"),null).create())
-            }
+        shizukuStatusView = MainUiViews.text(activity, "", 14f, theme.secondaryText).apply {
+            setPadding(activity.dp(16), activity.dp(12), activity.dp(16), activity.dp(12))
+            permissions.rows.addView(this)
+        }
+        refreshPlatformStatus()
+        row(permissions, t("Shizuku 状态与恢复", "Shizuku status and recovery")) {
+            val options = arrayOf(t("检查状态", "Check status"), t("请求 Shizuku 权限", "Request Shizuku permission"),
+                t("打开 Shizuku 管理器", "Open Shizuku manager"), t("恢复无障碍服务", "Recover accessibility service"))
+            showDialog(NativeSheetDialog.Builder(activity, theme).setTitle(t("Shizuku", "Shizuku"))
+                .setItems(options) { _, index ->
+                    when (index) {
+                        0 -> { refreshPlatformStatus(); NativeToast.show(activity, shizukuStatusView?.text ?: "", theme) }
+                        1 -> {
+                            val accepted = runCatching { OpenLessShizukuBridge.requestPermission(activity) }.getOrDefault(false)
+                            NativeToast.show(activity, if (accepted) t("已发起权限请求，请在系统界面确认。", "Permission request sent. Confirm in the system UI.")
+                                else t("请求未被接受，请检查管理器与服务状态。", "Permission request was not accepted. Check the manager and service."), theme)
+                            refreshPlatformStatus()
+                        }
+                        2 -> {
+                            if (!runCatching { OpenLessShizukuBridge.openShizukuApp(activity) }.getOrDefault(false))
+                                NativeToast.show(activity, t("无法打开 Shizuku 管理器。", "Could not open the Shizuku manager."), theme)
+                        }
+                        3 -> confirmShizukuRecovery()
+                    }
+                }.setNegativeButton(t("关闭", "Close"), null).create())
         }
         val enabledImes=android.provider.Settings.Secure.getString(activity.contentResolver,android.provider.Settings.Secure.ENABLED_INPUT_METHODS).orEmpty()
         val defaultIme=android.provider.Settings.Secure.getString(activity.contentResolver,android.provider.Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()

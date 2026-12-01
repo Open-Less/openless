@@ -204,6 +204,11 @@ impl DictionaryStore {
     /// Rename an entry in place so its id / hits / enabled state survive the edit.
     /// Empty phrases and phrases colliding with another entry are rejected.
     pub fn update_phrase(&self, id: &str, phrase: String) -> Result<(), BackendError> {
+        self.update_entry(id, phrase, None)
+    }
+
+    /// `None` preserves the existing note; `Some(None)` explicitly clears it.
+    pub fn update_entry(&self, id: &str, phrase: String, note: Option<Option<String>>) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             &self.path,
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
@@ -235,8 +240,10 @@ impl DictionaryStore {
                             "dictionary entry not found",
                         )
                     })?;
-                if entry.phrase != phrase {
+                let changed = entry.phrase != phrase || note.as_ref().is_some_and(|value| value != &entry.note);
+                if changed {
                     entry.phrase = phrase;
+                    if let Some(note) = note { entry.note = note; }
                     self.write_locked(&entries)?;
                 }
                 Ok(())

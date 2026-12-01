@@ -15,8 +15,10 @@ data class NativeVocabulary(val id: String, val phrase: String, val note: String
 data class NativeLanguage(val code: String, val name: String)
 data class NativeTranslationConfig(val target: String, val effective: Boolean, val revision: Long,
                                    val writable: Boolean, val catalog: List<NativeLanguage>)
-data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean, val active: Boolean = false)
-data class NativeMarketPack(val id: String, val name: String, val description: String, val author: String)
+data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean, val active: Boolean = false, val originPackId: String? = null)
+data class NativeMarketPack(val id: String, val name: String, val description: String, val author: String,
+                            val version: String, val baseMode: String, val tags: List<String>, val downloads: Long?, val likes: Long?)
+data class NativeMarketDetail(val pack: NativeMarketPack, val prompt: String)
 data class NativeActivityDay(val date: String, val count: Long, val chars: Long, val durationMs: Long)
 data class NativeTrendPoint(val date: String, val label: String, val count: Long, val fraction: Float)
 data class NativeOverviewTrend(val points: List<NativeTrendPoint>, val totalCount: Long)
@@ -128,12 +130,25 @@ object NativeScreenData {
         check(o.getLong("revision") > config.revision && o.getJSONObject("preferences").getString("translationTargetLanguage") == target)
         return true
     }
-    fun styles(value: Any): NativeListPage<NativeStyle> = bounded(value) { o ->
-        NativeStyle(o.getString("id"), o.getString("name"), o.getString("description"), o.getBoolean("enabled"), o.optBoolean("active"))
+    private fun style(o: JSONObject) = NativeStyle(o.getString("id"), o.getString("name"),
+        o.getString("description"), o.getBoolean("enabled"), o.optBoolean("active"), optional(o, "originPackId").takeIf { it.isNotBlank() })
+    fun styles(value: Any): NativeListPage<NativeStyle> = bounded(value, ::style)
+    fun installedStyles(value: Any): List<NativeStyle> = rows(value, ::style)
+    private fun marketPack(o: JSONObject) = NativeMarketPack(o.getString("id"), o.getString("name"),
+        optional(o, "description"), optional(o, "authorLogin"), optional(o, "version"), optional(o, "baseMode"),
+        o.optJSONArray("tags")?.let { tags -> (0 until minOf(tags.length(), 16)).mapNotNull { tags.optString(it).takeIf(String::isNotBlank) } }.orEmpty(),
+        if (o.isNull("downloadCount")) null else o.getLong("downloadCount"),
+        if (o.isNull("likeCount")) null else o.getLong("likeCount"))
+    fun marketplace(value: Any): List<NativeMarketPack> {
+        check((value as JSONArray).length() <= 200) { "Marketplace result exceeds supported limit" }
+        return rows(value, ::marketPack)
     }
-    fun marketplace(value: Any): List<NativeMarketPack> = bounded(value) { o ->
-        NativeMarketPack(o.getString("id"), o.getString("name"), o.getString("description"), o.getString("authorLogin"))
-    }.items
+    fun marketplaceDetail(value: Any): NativeMarketDetail {
+        val o = value as JSONObject
+        return NativeMarketDetail(marketPack(o), optional(o, "prompt"))
+    }
+    fun installedMatch(styles: List<NativeStyle>, id: String): NativeStyle? = styles
+        .filter { it.id == id || it.originPackId == id }.let { matches -> matches.firstOrNull { it.active } ?: matches.firstOrNull() }
     fun activity(value: Any): List<NativeActivityDay> = rows(value) { o ->
         NativeActivityDay(o.getString("date"), o.getLong("count"), o.getLong("chars"), o.getLong("durationMs")).also {
             check(it.count >= 0 && it.chars >= 0 && it.durationMs >= 0) { "Negative activity totals" }

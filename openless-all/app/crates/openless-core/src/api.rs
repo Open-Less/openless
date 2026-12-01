@@ -8662,6 +8662,12 @@ impl OpenLessBackend {
         Ok(())
     }
 
+    pub fn update_vocabulary_entry(&self, id: &str, phrase: String, note: Option<String>) -> Result<(), BackendError> {
+        self.vocabulary.update_entry(id, phrase, Some(note))?;
+        self.publish_vocabulary_changed();
+        Ok(())
+    }
+
     pub fn list_correction_rules(&self) -> Result<Vec<CorrectionRule>, BackendError> {
         self.correction_rules.list()
     }

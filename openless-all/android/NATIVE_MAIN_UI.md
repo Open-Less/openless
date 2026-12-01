@@ -24,13 +24,21 @@ being migrated. Keeping their classes/JNI names is not proof they work.
 - Native five-destination shell, bottom content scrim, animated two-platter Dock,
   route/style/scroll restoration, system/IME insets and native modal controls.
 - Real retained-history/activity reads, paged history details, vocabulary CRUD,
-  style activation, marketplace list/detail/install, native settings and channel
-  editing. History pages are bounded to 50
+  style activation, independent marketplace list/detail/install pages, native
+  settings and channel editing. The market query/sort/results survive tab and
+  detail round trips in an Activity ViewModel. Query epochs guard both success
+  and failure; refresh errors keep visible cached cards; limits grow 20 to 200
+  with identity deduplication. Installed badges match pack ID or originPackId.
+  Market details have separate read retry and a fixed install/use/current action.
+  History deletion requires explicit confirmation and rejects active recordings;
+  vocabulary edits save phrase and note in one Core transaction. History pages are bounded to 50
   records per request and expose the retained total; the UI loads more explicitly
   without silently assuming the first preview is the whole history. History
   cards format metadata and render a bounded three-line excerpt; detail and
   clipboard still use complete text. Vocabulary pages filter before applying
-  offsets, and old hosts are explicitly limited to their bounded preview.
+  offsets, including phrase/note search, and old hosts are explicitly limited to
+  their bounded preview. Shizuku settings expose status, permission/manager action
+  feedback and the original confirmation-gated recovery flow on a worker.
 - Translation settings read the shared language catalog, Core's actual single
   target and LLM configuration status. Changing or clearing the target uses
   the existing revision-checked preference transaction. Android does not

@@ -73,6 +73,9 @@ class UiFixtureGateway : NativeUiGateway {
     var modelInstalled = false
     var localActive = false
     var translationWritable = true
+    var marketInstalled = false
+    var marketActive = false
+    var deletedHistory = mutableSetOf<String>()
     private var preferences = JSONObject().put("themeMode", "system").put("historyRetentionDays", 30)
         .put("recordAudioForDebug", false).put("androidOverlayTrigger", "background").put("translationTargetLanguage", "English")
     private var revision = 7L
@@ -119,7 +122,10 @@ class UiFixtureGateway : NativeUiGateway {
                 }.filter { args.getString("source").let { source -> source == "all" || source == it.getString("source") } }
                 JSONObject().put("total", rows.size).put("items", JSONArray(rows.drop(args.getInt("offset")).take(args.getInt("limit"))))
             }
-            "list_style_packs" -> JSONArray().put(JSONObject().put("id", "style1").put("name", "Actual style").put("description", "Stored description").put("enabled", true))
+            "list_style_packs" -> JSONArray().put(JSONObject().put("id", "style1").put("name", "Actual style").put("description", "Stored description").put("enabled", true)).apply {
+                if (marketInstalled) put(JSONObject().put("id", "installed-fixture").put("originPackId", "fixture-market").put("name", "Actual market pack")
+                    .put("description", "Market description").put("enabled", true).put("active", marketActive))
+            }
             "get_settings_snapshot" -> JSONObject().put("revision", revision).put("preferences", preferences)
             "update_setting_fields" -> {
                 mutationArguments.add(args)
@@ -155,8 +161,16 @@ class UiFixtureGateway : NativeUiGateway {
                 .put("serviceOrigin", "https://apic.openless.top:9443").put("account", JSONObject().put("login", "fixture-user"))
             "list_native_marketplace" -> JSONArray().put(JSONObject().put("id", "fixture-market").put("name", "Actual market pack")
                 .put("description", "Market description").put("authorLogin", "fixture-author"))
-            "get_native_marketplace_detail", "install_native_marketplace_pack" -> JSONObject().put("id", "fixture-market")
-                .put("name", "Actual market pack").put("description", "Market description")
+            "get_native_marketplace_detail" -> JSONObject().put("id", args.getString("id"))
+                .put("name", "Actual market pack").put("description", "Market description").put("authorLogin", "fixture-author")
+                .put("version", "1.0").put("baseMode", "light").put("prompt", "Actual prompt")
+            "install_native_marketplace_pack", "activate_native_style" -> {
+                marketInstalled = true
+                if (command == "activate_native_style") { check(args.getString("id") == "installed-fixture"); marketActive = true }
+                JSONObject().put("id", "installed-fixture").put("originPackId", "fixture-market").put("name", "Actual market pack")
+                    .put("description", "Market description").put("enabled", true).put("active", marketActive)
+            }
+            "delete_native_history_entry" -> { mutationArguments.add(args); deletedHistory += args.getString("id"); JSONObject().put("recordingFilesRemoved", true) }
             "get_credentials" -> JSONObject().put("activeAsrProvider", "whisper").put("activeLlmProvider", "openai")
                 .put("pipelineMode", "traditional").put("asrConfigured", true).put("llmConfigured", false).put("omniConfigured", false)
             "list_provider_descriptors" -> if (args.getString("kind") == "omni") JSONArray().put(JSONObject().put("providerType", "custom")
@@ -167,7 +181,7 @@ class UiFixtureGateway : NativeUiGateway {
             "get_host_port_status" -> JSONObject().put("recorder", "fixture-recorder").put("textInsertion", "fixture-insertion").put("overlayControl", "not-implemented")
             "get_settings" -> JSONObject().put("themeMode", "system").put("historyRetentionDays", 30).put("recordAudioForDebug", false)
             "list_channels" -> JSONArray().put(JSONObject().put("id", "channel1").put("name", "Added channel").put("providerType", "openai").put("enabled", true))
-            "add_vocab", "update_vocab", "remove_vocab", "set_vocab_enabled" -> {
+            "add_vocab", "update_vocab", "update_native_vocabulary_entry", "remove_vocab", "set_vocab_enabled" -> {
                 mutationArguments.add(args)
                 duringMutation?.invoke()
                 if (failMutation) error("fixture mutation acknowledgement lost")
@@ -179,7 +193,7 @@ class UiFixtureGateway : NativeUiGateway {
         JSONObject().put("ok", true).put("value", value).toString()
     }
     private fun historyItems() = JSONArray().apply {
-        if (!emptyHistory) repeat(120) { index -> put(historyOverrides[index] ?: JSONObject().put("id", "h$index")
+        if (!emptyHistory) repeat(120) { index -> if ("h$index" !in deletedHistory) put(historyOverrides[index] ?: JSONObject().put("id", "h$index")
             .put("createdAt", "2026-11-28T00:00:00Z").put("rawTranscript", "Original $index")
             .put("finalText", "Record $index").put("hasAudioRecording", false)) }
     }
@@ -191,7 +205,7 @@ class UiFixtureGateway : NativeUiGateway {
             (if (pagedHistorySupported) listOf("get_history_page") else emptyList()) +
             (if (batchAPorts) listOf("get_native_channel_fields", "validate_native_channel", "create_channel", "set_credential", "rename_channel",
                 "set_channel_enabled", "reorder_channels", "delete_channel", "cloud_sync_e2ee_status", "list_native_marketplace",
-                "get_native_marketplace_detail", "install_native_marketplace_pack") else emptyList()) +
+                "get_native_marketplace_detail", "install_native_marketplace_pack", "activate_native_style", "delete_native_history_entry", "update_native_vocabulary_entry") else emptyList()) +
             (if (batchBPorts) listOf("get_native_translation_config", "get_native_vocabulary_page") else emptyList()) +
             (if (omniModelPorts) listOf("get_native_omni_status", "set_native_omni_provider", "list_provider_models", "get_native_local_models",
                 "start_native_model_download", "cancel_native_model_download", "cleanup_native_model", "activate_native_model",
@@ -571,17 +585,83 @@ class NativeMainActivityTest {
         assertEquals(1, host.commands.count { it == "cloud_sync_e2ee_status" })
         assertEquals(1, host.mutationArguments.size)
     }
-    @Test fun marketLoadsRealPreviewAndInstallsOnlyAfterExplicitConfirmation() {
+    @Test fun marketLoadsIndependentDetailAndUpdatesInstalledThenActivatedIdentity() {
         host.batchAPorts = true
         val activity = start()
         tapDock(activity, "Style"); tapDock(activity, "Market")
-        assertTrue(texts(root(activity)).contains("Actual market pack"))
+        val search = all(root(activity)).filterIsInstance<EditText>().single()
+        search.setText("audio")
+        mainLooper().idleFor(java.time.Duration.ofMillis(300)); settle()
+        val card = all(root(activity)).filterIsInstance<TextView>().single { it.text.toString() == "Actual market pack" }.parent.parent as View
+        assertTrue(card.performClick()); settle()
+        val page = all(root(activity)).filterIsInstance<NativeStyleDetailView>().single()
+        assertTrue(texts(page).contains("Actual prompt"))
         assertFalse(host.commands.contains("install_native_marketplace_pack"))
-        all(root(activity)).filterIsInstance<com.openless.app.mainui.components.MainProductRow>().single().performClick(); settle()
-        val dialog = latestDialog()
-        assertFalse(host.commands.contains("install_native_marketplace_pack"))
-        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        assertEquals(View.GONE, dock(activity).visibility)
+        button(page, "Download and install").performClick(); settle()
         assertEquals("fixture-market", host.requests.single { it.first == "install_native_marketplace_pack" }.second.getString("id"))
+        button(page, "Use this style").performClick(); settle()
+        assertEquals("installed-fixture", host.requests.single { it.first == "activate_native_style" }.second.getString("id"))
+        assertFalse(button(page, "Current style").isEnabled)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals("audio", all(root(activity)).filterIsInstance<EditText>().single().text.toString())
+        assertTrue(texts(root(activity)).contains("Current"))
+        assertEquals(2, host.commands.count { it == "list_native_marketplace" })
+        tapDock(activity, "Words"); tapDock(activity, "Style"); tapDock(activity, "Market")
+        assertEquals("audio", all(root(activity)).filterIsInstance<EditText>().single().text.toString())
+        assertEquals(2, host.commands.count { it == "list_native_marketplace" })
+    }
+    @Test fun deletingHistoryRequiresCustomConfirmationThenRefreshesSourceAndClosesDetail() {
+        host.batchAPorts = true
+        val activity = start("history")
+        openRecord(activity)
+        button(detail(activity), "Delete history entry").performClick(); settle()
+        val confirm = latestDialog()
+        assertFalse(host.commands.contains("delete_native_history_entry"))
+        confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
+        assertTrue(all(root(activity)).any { it is NativeHistoryDetailView })
+        button(detail(activity), "Delete history entry").performClick(); settle()
+        latestDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        assertEquals("h0", host.requests.single { it.first == "delete_native_history_entry" }.second.getString("id"))
+        assertFalse(all(root(activity)).any { it is NativeHistoryDetailView })
+        assertFalse(texts(root(activity)).contains("Record 0"))
+        assertEquals(View.VISIBLE, dock(activity).visibility)
+    }
+    @Test fun existingVocabularyEditsPhraseAndNoteInOneCommandAndSearchesLegacyPreview() {
+        host.batchAPorts = true
+        val activity = start("vocabulary")
+        all(root(activity)).filterIsInstance<NativeVocabularyRow>().single().performClick(); settle()
+        val actions = latestDialog()
+        actions.listView.performItemClick(actions.listView.getChildAt(0), 0, 0); settle()
+        val editor = latestDialog()
+        val inputs = all(editor.window!!.decorView).filterIsInstance<EditText>()
+        assertEquals(2, inputs.size)
+        assertEquals("Actual note", inputs[1].text.toString())
+        inputs[0].setText("Changed phrase"); inputs[1].setText("Changed note")
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        val edit = host.requests.single { it.first == "update_native_vocabulary_entry" }.second
+        assertEquals("v1", edit.getString("id"))
+        assertEquals("Changed note", edit.getString("note"))
+        val search = all(root(activity)).filterIsInstance<EditText>().single()
+        search.setText("missing"); settle()
+        assertTrue(all(root(activity)).none { it is NativeVocabularyRow })
+        search.setText("actual note"); settle()
+        assertEquals(1, all(root(activity)).filterIsInstance<NativeVocabularyRow>().size)
+    }
+    @Test fun shizukuRecoveryHasExplicitConfirmationAndCancelDoesNotLaunchOrWrite() {
+        host.settingsSupported = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Keyboard and floating overlay")
+        tapSettingsRow(activity, "Shizuku status and recovery")
+        val menu = latestDialog()
+        assertTrue(texts(menu.window!!.decorView).contains("Check status"))
+        assertTrue(texts(menu.window!!.decorView).contains("Recover accessibility service"))
+        menu.listView.performItemClick(menu.listView.getChildAt(3), 3, 3); settle()
+        val confirm = latestDialog()
+        assertTrue(texts(confirm.window!!.decorView).contains("Recover accessibility service?"))
+        confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
+        assertTrue(host.mutationArguments.isEmpty())
+        assertNull(shadowOf(activity).nextStartedActivity)
     }
     @Test fun rootScrimTracksDockAndNeverOwnsTouchOrAccessibility() {
         val activity = start()

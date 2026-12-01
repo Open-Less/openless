@@ -14,7 +14,8 @@ import com.openless.app.mainui.components.*
 class NativeHistoryDetailView(
     context: Context,
     onClose: () -> Unit,
-    private val theme: MainUiTheme = MainUiTheme.from(context)
+    private val theme: MainUiTheme = MainUiTheme.from(context),
+    private val onDelete: (() -> Unit)? = null
 ) : LinearLayout(context) {
     private val copy = MainUiCopy()
     private fun t(zh: String, en: String) = copy.text(zh, en)
@@ -125,6 +126,7 @@ class NativeHistoryDetailView(
             }
             context.startActivity(Intent.createChooser(share, t("分享到…", "Share via…")))
         }
+        onDelete?.let { delete -> action(t("删除记录", "Delete history entry"), true, delete) }
         applyScrollRestore()
     }
 }
