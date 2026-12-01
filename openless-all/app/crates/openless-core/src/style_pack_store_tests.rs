@@ -826,7 +826,7 @@ fn intent_repair_preserves_exact_upstream_prefix_with_one_final_suffix_and_insta
 #[test]
 fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
     use crate::style_packs::{
-        builtin_intent_pack, original_intent_pack, released_intent_v1_1_pack, released_intent_v1_2_pack, released_intent_v1_3_pack, StylePackKind,
+        builtin_intent_pack, original_intent_pack, released_intent_v1_1_pack, released_intent_v1_2_pack, released_intent_v1_3_pack, released_intent_v1_4_pack, StylePackKind,
         BUILTIN_INTENT_ID,
     };
     for release in [
@@ -834,6 +834,8 @@ fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
         released_intent_v1_1_pack(),
         released_intent_v1_2_pack(),
         released_intent_v1_3_pack(),
+        released_intent_v1_4_pack(),
+        crate::style_packs::released_intent_v1_5_pack(),
         builtin_intent_pack(),
     ] {
         for alias in [false, true] {
@@ -907,13 +909,15 @@ fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
 #[test]
 fn intent_repair_never_overwrites_edited_or_unproven_releases() {
     use crate::style_packs::{
-        builtin_intent_pack, original_intent_pack, released_intent_v1_1_pack, released_intent_v1_2_pack, released_intent_v1_3_pack, StylePackKind,
+        builtin_intent_pack, original_intent_pack, released_intent_v1_1_pack, released_intent_v1_2_pack, released_intent_v1_3_pack, released_intent_v1_4_pack, StylePackKind,
     };
     for release in [
         original_intent_pack(),
         released_intent_v1_1_pack(),
         released_intent_v1_2_pack(),
         released_intent_v1_3_pack(),
+        released_intent_v1_4_pack(),
+        crate::style_packs::released_intent_v1_5_pack(),
         builtin_intent_pack(),
     ] {
         for alias in [false, true] {
@@ -966,14 +970,14 @@ fn intent_repair_never_overwrites_edited_or_unproven_releases() {
 fn shared_intent_installs_for_independent_stores_and_keeps_one_final_revision_tail() {
     use crate::style_packs::{builtin_intent_pack, DICTATION_REVISION_RULES};
     let expected = builtin_intent_pack();
-    assert_eq!(expected.version, "1.4.0");
+    assert_eq!(expected.version, "1.6.0");
     assert_eq!(expected.prompt, expected.selection_prompt);
     let body = include_str!("builtin_styles/intent-reconstruction-shared-v1.md").trim_end();
     assert_eq!(expected.prompt, format!("{body}\n\n{DICTATION_REVISION_RULES}"));
     assert_eq!(expected.prompt.matches(DICTATION_REVISION_RULES).count(), 1);
     assert!(body.contains("<raw_transcript>") && body.contains("<selected_text>"));
     assert!(body.contains("内部确认最终意思"));
-    assert!(body.contains("不强制五层，不留空标题"));
+    assert!(body.contains("不能只加标点、切段或给原句编号"));
     for _ in 0..2 {
         let root = TestDir::new("shared-intent-new-user");
         let store = StylePackStore::at_data_dir(root.path()).unwrap();

@@ -36,8 +36,8 @@ for (const name of ['check-linux.yml', 'release-linux.yml']) {
 // ── 2. CI：测试与打包是两个并行作业，都按 changes 的区域门禁执行 ─────────────
 assert.deepEqual(
   [...ci.matchAll(/^  (linux-[\w-]+):/gm)].map((match) => match[1]),
-  ['linux-check', 'linux-package'],
-  'ci.yml must expose exactly the Linux test and package jobs',
+  ['linux-clipboard-validation', 'linux-validation', 'linux-check', 'linux-package'],
+  'ci.yml retains focused opt-in validation alongside Linux test and package jobs',
 );
 for (const job of ['linux-check', 'linux-package']) {
   const start = ci.indexOf(`\n  ${job}:`);
@@ -57,7 +57,8 @@ assert.match(
   /cargo test --locked --manifest-path src-tauri\/backend-tests\/Cargo\.toml --test remote_tls/,
 );
 // `cargo test --all-targets` 已经编译了全部 target，再加一次 `cargo check` 是白编译。
-assert.doesNotMatch(ci, /cargo check --locked -p openless-linux-host/);
+const linuxCheck = ci.slice(ci.indexOf('\n  linux-check:'), ci.indexOf('\n  linux-package:'));
+assert.doesNotMatch(linuxCheck, /cargo check --locked -p openless-linux-host/);
 assert.match(ci, /check-core-deps\.ps1 openless-linux-host/);
 assert.match(ci, /ctest --test-dir build --output-on-failure/);
 

@@ -1,0 +1,343 @@
+package com.openless.app
+
+import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.openless.app.mainui.components.*
+import com.openless.app.mainui.capture.MainRecordingPort
+import com.openless.app.mainui.capture.MainRecordingOwner
+import com.openless.app.mainui.core.NativeCommandQueue
+import com.openless.app.mainui.core.NativeCoreEvents
+import com.openless.app.mainui.core.NativeUiGateway
+import com.openless.app.mainui.core.NativeUiGatewayOwner
+import com.openless.app.mainui.navigation.NativeEntryPoints
+import com.openless.app.mainui.screens.*
+import java.util.ArrayDeque
+
+/** Native Views entry. The Application owns Core; Activity owns only visible-screen scopes.
+ * https://developer.android.com/reference/androidx/activity/ComponentActivity
+ * https://developer.android.com/develop/ui/views/layout/sw-keyboard
+ * https://developer.android.com/guide/navigation/navigation-custom-back
+ */
+class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
+    private val gateway: NativeUiGateway by lazy {
+        (application as? NativeUiGatewayOwner)?.nativeUiGateway
+            ?: error("Application does not provide the native UI gateway")
+    }
+    private val recording: MainRecordingPort? by lazy { (application as? MainRecordingOwner)?.mainRecording }
+    private val recordingVisibilityToken = Any()
+    private var resumed = false
+    private var microphoneRequestPending = false
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        microphoneRequestPending = false
+        val allowed = granted && microphoneGranted()
+        screen?.bindRecordingPermission(allowed, false, if (allowed)
+            t("已允许麦克风。请再次点按开始录音。", "Microphone allowed. Tap Start recording again.")
+            else t("未允许麦克风。可在系统应用设置中开启，再返回手动开始。", "Microphone was not allowed. Enable it in Android app settings, then return and start manually."))
+        // Permission success is preparation only, never a replay of startFromUserGesture.
+    }
+    private val copy = MainUiCopy()
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var root: FrameLayout
+    private lateinit var body: FrameLayout
+    private lateinit var dock: FloatingMainDock
+    private var startupScope: NativeCommandQueue.Scope? = null
+    private var subscription: NativeCoreEvents.Subscription? = null
+    private var screen: NativeMainScreen? = null
+    private var screenRouteKey: String? = null
+    private var capabilities: NativeMainCapabilities? = null
+    private var destination = MainDestination.OVERVIEW
+    private var section = StyleSection.MY_STYLES
+    private var keyboardVisible = false
+    private var bottomInset = 0
+    private var modalVisible = false
+    private var epoch = 0L
+    private var active = false
+    private var uncertainMutation = false
+    private var voiceEditNotice = false
+    private var noticeDialog: android.app.AlertDialog? = null
+    private val scrollPositions = mutableMapOf<String, Int>()
+    private val backStack = ArrayDeque<String>()
+    private val refresh = Runnable {
+        if (active && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null) showRoute(false)
+    }
+    private fun t(zh: String, en: String) = copy.text(zh, en)
+    private fun routeKey() = destination.name + ":" + section.name
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        destination = savedInstanceState?.getString("main.destination")?.let { name ->
+            MainDestination.values().firstOrNull { it.name == name }
+        } ?: MainDestination.OVERVIEW
+        section = savedInstanceState?.getString("main.section")?.let { name ->
+            StyleSection.values().firstOrNull { it.name == name }
+        } ?: StyleSection.MY_STYLES
+        savedInstanceState?.getBundle("main.scrolls")?.let { values ->
+            values.keySet().forEach { key -> scrollPositions[key] = values.getInt(key).coerceAtLeast(0) }
+        }
+        savedInstanceState?.getStringArrayList("main.stack")?.forEach { backStack.addLast(it) }
+        uncertainMutation = savedInstanceState?.getBoolean("main.uncertainMutation", false) ?: false
+        if (savedInstanceState == null) readEntryIntent(intent)
+        val theme = MainUiTheme.from(this)
+        root = FrameLayout(this).apply { setBackgroundColor(theme.canvas) }
+        body = FrameLayout(this)
+        root.addView(body, FrameLayout.LayoutParams(-1, -1))
+        dock = FloatingMainDock(this, DockLabels(t("概览", "Home"), t("历史", "History"), t("词典", "Words"),
+            t("设置", "Settings"), t("风格", "Style"), t("我的风格", "My styles"), t("风格市场", "Market"), t("翻译目标", "Translate")),
+            onDestination = { next -> navigate(next) },
+            onStyleSection = { next -> navigate(MainDestination.STYLE, next) }, theme = theme)
+        root.addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            marginStart = dp(16); marginEnd = dp(16); bottomMargin = dp(8)
+        })
+        dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateClearance() }
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val system = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            keyboardVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            bottomInset = system.bottom
+            body.setPadding(system.left, system.top, system.right, if (keyboardVisible) ime.bottom else 0)
+            val params = dock.layoutParams as FrameLayout.LayoutParams
+            params.leftMargin = system.left + dp(16)
+            params.rightMargin = system.right + dp(16)
+            params.bottomMargin = system.bottom + dp(8)
+            dock.layoutParams = params
+            updateDock()
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (keyboardVisible) {
+                    WindowCompat.getInsetsController(window, root).hide(WindowInsetsCompat.Type.ime())
+                    return
+                }
+                // Dialog windows handle their own Back first. Busy dialogs are explicitly non-cancellable.
+                if (screen?.isBusy == true || screen?.hasModal == true) return
+                if (backStack.isNotEmpty()) {
+                    restoreRoute(backStack.removeLast())
+                    showRoute(false)
+                } else if (destination != MainDestination.OVERVIEW) {
+                    destination = MainDestination.OVERVIEW; showRoute(false)
+                } else {
+                    isEnabled = false
+                    try { onBackPressedDispatcher.onBackPressed() } finally { isEnabled = true }
+                }
+            }
+        })
+    }
+
+    override fun onStart() {
+        super.onStart()
+        active = true
+        subscription = NativeCoreEvents.observe(this)
+        beginStartup()
+    }
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        screen?.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        updateRecordingVisibility()
+    }
+    override fun onPause() {
+        resumed = false
+        recording?.setVisible(recordingVisibilityToken, false)
+        super.onPause()
+    }
+    override fun onStop() {
+        active = false
+        recording?.setVisible(recordingVisibilityToken, false)
+        main.removeCallbacks(refresh)
+        subscription?.close(); subscription = null
+        startupScope?.close(); startupScope = null
+        saveScroll()
+        if (screen?.isBusy == true) uncertainMutation = true
+        screen?.dispose(); screen = null
+        noticeDialog?.dismiss(); noticeDialog = null
+        super.onStop()
+    }
+    override fun onDestroy() {
+        main.removeCallbacks(refresh)
+        recording?.setVisible(recordingVisibilityToken, false)
+        startupScope?.close()
+        subscription?.close()
+        screen?.dispose()
+        noticeDialog?.dismiss(); noticeDialog = null
+        super.onDestroy()
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (screen?.isBusy == true || screen?.hasModal == true || noticeDialog != null) return
+        setIntent(intent)
+        readEntryIntent(intent)
+        if (active && capabilities != null) showRoute(false)
+    }
+    private fun readEntryIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(NativeEntryPoints.EXTRA_DESTINATION)
+        destination = when (target) {
+            "overview" -> MainDestination.OVERVIEW
+            "history" -> MainDestination.HISTORY
+            "vocabulary" -> MainDestination.VOCABULARY
+            "settings" -> MainDestination.SETTINGS
+            "style" -> MainDestination.STYLE
+            else -> destination
+        }
+        if (intent?.getStringExtra(NativeEntryPoints.EXTRA_PANEL) == "voice-edit") voiceEditNotice = true
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        saveScroll()
+        outState.putBoolean("main.uncertainMutation", uncertainMutation || screen?.isBusy == true)
+        outState.putString("main.destination", destination.name)
+        outState.putString("main.section", section.name)
+        outState.putStringArrayList("main.stack", ArrayList(backStack))
+        val positions = Bundle()
+        scrollPositions.forEach { (key, value) -> positions.putInt(key, value) }
+        outState.putBundle("main.scrolls", positions)
+        super.onSaveInstanceState(outState)
+    }
+    private fun beginStartup() {
+        val current = ++epoch
+        startupScope?.close()
+        val scope = gateway.openScope().also { startupScope = it }
+        capabilities = null
+        updateRecordingVisibility()
+        showStatus(t("正在连接原生数据服务…", "Connecting native data service…"))
+        gateway.initialize(applicationContext, scope) { startup ->
+            if (!active || epoch != current) return@initialize
+            startup.fold(onSuccess = {
+                gateway.invoke(scope, "get_native_capabilities", decode = NativeScreenData::capabilities) { result ->
+                    if (!active || epoch != current) return@invoke
+                    result.fold(onSuccess = { caps ->
+                        capabilities = caps
+                        showRoute(false)
+                    }, onFailure = { showStartupError() })
+                }
+            }, onFailure = { showStartupError() })
+        }
+    }
+    private fun showStartupError() {
+        showStatus(t("原生数据服务尚未准备完成。未启用录音或悬浮窗。", "Native data service is not ready. Recording and overlay have not been enabled."), true)
+    }
+    private fun showStatus(message: String, retry: Boolean = false) {
+        screen?.dispose(); screen = null
+        body.removeAllViews()
+        val column = MainUiViews.column(this, 24)
+        column.addView(MainUiViews.text(this, message, 16f))
+        if (retry) column.addView(MainUiViews.action(this, t("重试连接", "Retry connection"), onClick = { beginStartup() }))
+        body.addView(column)
+        updateDock()
+    }
+    private fun saveScroll() { screen?.let { current -> screenRouteKey?.let { scrollPositions[it] = current.scroll.scrollY } } }
+    private fun navigate(next: MainDestination, nextSection: StyleSection = section) {
+        if (noticeDialog != null || screen?.hasModal == true || screen?.isBusy == true) return
+        if (destination == next && (next != MainDestination.STYLE || section == nextSection)) return
+        saveScroll()
+        backStack.addLast(routeKey())
+        while (backStack.size > 32) backStack.removeFirst()
+        destination = next; section = nextSection
+        showRoute(false)
+    }
+    private fun restoreRoute(key: String) {
+        saveScroll()
+        val parts = key.split(':')
+        destination = MainDestination.values().firstOrNull { it.name == parts.firstOrNull() } ?: MainDestination.OVERVIEW
+        section = StyleSection.values().firstOrNull { it.name == parts.getOrNull(1) } ?: StyleSection.MY_STYLES
+    }
+    private fun showRoute(resetScroll: Boolean) {
+        val caps = capabilities ?: return
+        saveScroll()
+        screen?.dispose(); screen = null
+        body.removeAllViews()
+        val next = NativeMainScreen(this, gateway, destination, section, caps, uncertainMutation = uncertainMutation,
+            recordingPort = recording, microphoneGranted = microphoneGranted(), onRecordingStart = { requestRecordingStart() },
+            navigate = { navigate(it) }, modalChanged = { visible -> modalVisible = visible; updateDock() })
+        uncertainMutation = false
+        screen = next
+        screenRouteKey = routeKey()
+        body.addView(next.scroll, FrameLayout.LayoutParams(-1, -1))
+        if (voiceEditNotice) {
+            voiceEditNotice = false
+            modalVisible = true
+            noticeDialog = android.app.AlertDialog.Builder(this)
+                .setTitle(t("选区语音编辑迁移中", "Voice edit is being migrated"))
+                .setMessage(t("原生编辑端口尚未接入。不会读取、覆盖或写入外部输入框。", "The native editor port is not connected. No external text will be read, replaced or inserted."))
+                .setPositiveButton(t("知道了", "OK"), null).create().also { dialog ->
+                    dialog.setOnDismissListener { noticeDialog = null; modalVisible = false; updateDock() }
+                    dialog.show()
+                }
+        }
+        updateDock()
+        val position = if (resetScroll) 0 else scrollPositions[routeKey()] ?: 0
+        next.restoreScroll(position)
+        next.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        updateRecordingVisibility()
+    }
+    private fun microphoneGranted(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun requestRecordingStart() {
+        val port = recording ?: return
+        if (!active || !resumed || destination != MainDestination.OVERVIEW || capabilities?.voice != true ||
+            microphoneRequestPending || noticeDialog != null) return
+        if (microphoneGranted()) {
+            port.startFromUserGesture()
+            return
+        }
+        if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            modalVisible = true
+            noticeDialog = android.app.AlertDialog.Builder(this)
+                .setTitle(t("麦克风权限", "Microphone permission"))
+                .setMessage(t("仅在你点按录音时采集声音。授权后不会自动录音，需要再次点按开始。", "Audio is captured only when you start recording. Allowing permission does not automatically start capture; tap Start again."))
+                .setNegativeButton(t("暂不", "Not now"), null)
+                .setPositiveButton(t("继续授权", "Continue")) { _, _ -> launchMicrophonePermission() }
+                .create().also { dialog ->
+                    dialog.setOnDismissListener { noticeDialog = null; modalVisible = false; updateDock() }
+                    dialog.show()
+                }
+            updateDock()
+        } else launchMicrophonePermission()
+    }
+    private fun launchMicrophonePermission() {
+        if (microphoneRequestPending) return
+        microphoneRequestPending = true
+        screen?.bindRecordingPermission(false, true)
+        try { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
+        catch (_: RuntimeException) {
+            microphoneRequestPending = false
+            screen?.bindRecordingPermission(false, false, t("无法打开授权界面，请在系统应用设置中检查麦克风权限。", "Could not open permission request. Check microphone permission in Android app settings."))
+        }
+    }
+    private fun updateRecordingVisibility() {
+        recording?.setVisible(recordingVisibilityToken, active && resumed && destination == MainDestination.OVERVIEW && capabilities?.voice == true && screen != null)
+    }
+    private fun updateDock() {
+        if (!::dock.isInitialized) return
+        dock.bind(destination, section, enabled = capabilities != null && !modalVisible)
+        dock.setDockVisible(capabilities != null && !keyboardVisible && !modalVisible)
+        updateClearance()
+    }
+    private fun updateClearance() {
+        if (!::dock.isInitialized) return
+        val clearance = if (dock.visibility == View.VISIBLE) dock.height + bottomInset + dp(16) else 0
+        screen?.setBottomClearance(clearance)
+    }
+    override fun onCoreEvent(kind: String, payloadJson: String) {
+        if (!active || capabilities == null) return
+        // Events are invalidation hints only; do not parse large JSON or assume recording ownership on main.
+        main.removeCallbacks(refresh)
+        main.postDelayed(refresh, 250)
+    }
+}

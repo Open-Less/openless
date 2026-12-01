@@ -1,5 +1,5 @@
-import type { CorrectionRule, DictionaryEntry, VocabPresetStore } from '../types';
-import { invokeOrMock } from './shared';
+import type { CorrectionRule, DictionaryEntry, VocabPreset, VocabPresetStore } from '../types';
+import { invokeOrMock, isTauriNow } from './shared';
 import { isLinuxHost } from '../../runtime/environment';
 
 // The focused native window owns the Wayland clipboard; a headless fcitx5
@@ -150,4 +150,120 @@ export function listVocabPresets(): Promise<VocabPresetStore> {
 
 export function saveVocabPresets(store: VocabPresetStore): Promise<void> {
   return invokeOrMock('save_vocab_presets', { store }, () => undefined);
+}
+
+type VocabularyGroups = [activeId: string | null, groups: VocabPreset[]];
+const PREVIEW_GROUPS_KEY = 'ol.preview.vocabGroups';
+
+function readPreviewGroups(): VocabularyGroups {
+  const saved = localStorage.getItem(PREVIEW_GROUPS_KEY);
+  return saved ? JSON.parse(saved) : [null, []];
+}
+
+function updatePreviewGroups<T>(update: (state: VocabularyGroups) => T): T {
+  const state = readPreviewGroups();
+  const result = update(state);
+  localStorage.setItem(PREVIEW_GROUPS_KEY, JSON.stringify(state));
+  return result;
+}
+
+export function listVocabGroups(): Promise<VocabularyGroups> {
+  return invokeOrMock('list_vocab_groups', undefined, readPreviewGroups);
+}
+
+export function setActiveVocabGroup(id: string | null): Promise<void> {
+  return invokeOrMock('set_active_vocab_group', { id }, () =>
+    updatePreviewGroups((state) => {
+      if (id !== null && !state[1].some((group) => group.id === id))
+        throw new Error('Vocabulary group no longer exists');
+      state[0] = id;
+    }),
+  );
+}
+
+function collectAdditions(phrases: string[], existing: string[]) {
+  const keys = new Set(existing.map((phrase) => phrase.trim().toLowerCase()));
+  return phrases
+    .map((phrase) => phrase.trim())
+    .filter((phrase) => {
+      const key = phrase.toLowerCase();
+      if (!phrase || keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    });
+}
+
+export function writeVocabGroup(
+  expected: VocabPreset | null,
+  draft: VocabPreset,
+): Promise<VocabPreset> {
+  return invokeOrMock('write_vocab_group', { expected, draft }, () =>
+    updatePreviewGroups(([, groups]) => {
+      const group = {
+        id: draft.id,
+        name: draft.name.trim(),
+        phrases:
+          JSON.stringify(draft.phrases) === JSON.stringify(expected?.phrases)
+            ? draft.phrases
+            : collectAdditions(draft.phrases, []),
+      };
+      const index = groups.findIndex(({ id }) => id === draft.id);
+      if (JSON.stringify(groups[index]) === JSON.stringify(group)) return group;
+      if (JSON.stringify(groups[index] ?? null) !== JSON.stringify(expected)) {
+        throw new Error('Vocabulary group changed since it was opened');
+      }
+      if (index === -1) groups.push(group);
+      else groups[index] = group;
+      return group;
+    }),
+  );
+}
+
+export function appendVocabPhrases(groupId: string | null, phrases: string[]): Promise<number> {
+  return invokeOrMock('append_vocab_phrases', { groupId, phrases }, () => {
+    if (groupId !== null) {
+      return updatePreviewGroups(([, groups]) => {
+        const group = groups.find(({ id }) => id === groupId);
+        if (!group) throw new Error('Vocabulary group no longer exists');
+        const additions = collectAdditions(phrases, group.phrases);
+        group.phrases.push(...additions);
+        return additions.length;
+      });
+    }
+    const additions = collectAdditions(
+      phrases,
+      mockVocab.map(({ phrase }) => phrase),
+    );
+    mockVocab.unshift(
+      ...additions.map((phrase) => ({
+        id: crypto.randomUUID(),
+        phrase,
+        note: null,
+        enabled: true,
+        hits: 0,
+        createdAt: new Date().toISOString(),
+      })),
+    );
+    if (additions.length > 0) window.dispatchEvent(new Event('vocab:updated'));
+    return additions.length;
+  });
+}
+
+export async function deleteVocabGroup(id: string): Promise<void> {
+  if (!isTauriNow()) {
+    updatePreviewGroups((state) => {
+      state[1] = state[1].filter((group) => group.id !== id);
+      if (state[0] === id) state[0] = null;
+    });
+    return;
+  }
+  const [activeId] = await listVocabGroups();
+  if (activeId === id) {
+    await setActiveVocabGroup(null);
+  }
+  const store = await listVocabPresets();
+  await saveVocabPresets({
+    ...store,
+    custom: store.custom.filter((group) => group.id !== id),
+  });
 }

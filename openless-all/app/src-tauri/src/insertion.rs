@@ -9,6 +9,10 @@ use crate::types::{InsertStatus, PasteShortcut};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[path = "insertion/clipboard_delivery.rs"]
 pub(crate) mod clipboard_delivery;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) mod material_delivery;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) mod owned_clipboard;
 
 /// Put a text into the clipboard; used by the "Copy" button on the insertion-failure fallback card.
 ///
@@ -55,6 +59,17 @@ pub(crate) fn clipboard_sequence() -> Option<u64> {
 pub struct TextInserter;
 
 impl TextInserter {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(crate) fn insert_materials(
+        &self,
+        parts: &[openless_core::dictation_references::DeliveryPart],
+        restore: bool,
+        shortcut: PasteShortcut,
+        target: impl material_delivery::MaterialTarget,
+    ) -> InsertStatus {
+        let Ok(mut clipboard) = NativeClipboardDelivery::new(shortcut) else { return InsertStatus::Failed; };
+        material_delivery::deliver(&mut clipboard, parts, restore, target)
+    }
     pub fn new() -> Self {
         Self
     }
@@ -76,6 +91,27 @@ impl TextInserter {
         };
         clipboard_delivery::insert_with_confirmation(
             &mut clipboard, text, restore, None, || true, Some(confirm),
+        )
+    }
+
+    /// Borrow the clipboard through dispatch, the consumption window and optional restore.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn insert_selection_guarded(
+        &self,
+        text: &str,
+        expected_clipboard: Option<u64>,
+        still_current: impl FnMut() -> bool,
+        confirm: impl FnOnce() -> bool,
+    ) -> InsertStatus {
+        let mut clipboard = match NativeClipboardDelivery::new(PasteShortcut::CtrlV) {
+            Ok(clipboard) => clipboard,
+            Err(_) => return InsertStatus::Failed,
+        };
+        // Successful selection delivery leaves the clipboard alone after paste;
+        // the protected original is already durable in history. An uncertain
+        // dispatch retains the result and must never be retried automatically.
+        clipboard_delivery::insert_with_confirmation(
+            &mut clipboard, text, false, expected_clipboard, still_current, Some(confirm),
         )
     }
 
@@ -241,6 +277,19 @@ fn map_sendinput_type_result(
 struct NativeClipboardDelivery {
     clipboard: arboard::Clipboard,
     shortcut: PasteShortcut,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    receipt: Option<owned_clipboard::Receipt>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl material_delivery::MaterialClipboard for NativeClipboardDelivery {
+    fn set_image(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let own_write = crate::dictation_references::self_write();
+        let receipt = owned_clipboard::write_image(path)?;
+        own_write.commit_revision(Some(receipt.revision));
+        self.receipt = Some(receipt);
+        Ok(())
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -249,6 +298,8 @@ impl NativeClipboardDelivery {
         Ok(Self {
             clipboard: arboard::Clipboard::new().map_err(|error| error.to_string())?,
             shortcut,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            receipt: None,
         })
     }
 }
@@ -264,9 +315,36 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     }
 
     fn set_text(&mut self, text: &str) -> Result<(), String> {
-        self.clipboard
-            .set_text(text.to_string())
-            .map_err(|error| error.to_string())
+        clipboard_delivery::ClipboardDelivery::set_text_if_revision(self, text, None)?.then_some(()).ok_or_else(|| "clipboard ownership changed".into())
+    }
+    fn set_text_if_revision(&mut self, text: &str, expected: Option<u64>) -> Result<bool, String> {
+        let own_write = crate::dictation_references::self_write();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let receipt = match owned_clipboard::write_text(text, expected) {
+                Ok(receipt) => receipt,
+                Err(_) if expected.is_some() && expected != clipboard_sequence() => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            own_write.commit_revision(Some(receipt.revision));
+            self.receipt = Some(receipt);
+            Ok(true)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        { let _ = own_write; if expected.is_some() && expected != clipboard_sequence() { return Ok(false); } self.clipboard.set_text(text.to_string()).map(|()| true).map_err(|e| e.to_string()) }
+    }
+
+    fn owned_sequence(&self) -> Option<u64> {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        { self.receipt.as_ref().map(|r| r.revision) }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        { None }
+    }
+    fn owns_write(&mut self, revision: Option<u64>) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        { self.receipt.as_ref().is_some_and(|r| Some(r.revision) == revision && owned_clipboard::owns(r)) }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        { let _ = revision; false }
     }
 
     fn sequence(&self) -> Option<u64> {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { CloudIcon, XIcon } from 'lucide-react';
 import { isTauriHost } from '../../runtime/environment';
@@ -14,6 +15,7 @@ import {
 } from '../../api/cloud-sync';
 import { CloudSyncSection, CloudSyncTermsDialog, prepareEncryptedSync } from './CloudSyncSection';
 import { PresenceModal } from '../../ui/overlays/Modal';
+import { Button } from '../../ui/controls/Button';
 
 /** Core owns eligibility and the durable once-per-installation claim. */
 export function CloudSyncSetupPrompt({
@@ -228,7 +230,7 @@ export function CloudSyncSetupPrompt({
             style={{ color: 'var(--ol-blue)', marginBottom: 16 }}
           />
           <h2 id="sync-setup-title" style={{ fontSize: 20, margin: '0 0 8px' }}>
-            {t('cloudSyncE2ee.setupPromptTitle')}
+            <HeadingText>{t('cloudSyncE2ee.setupPromptTitle')}</HeadingText>
           </h2>
           <p style={{ color: 'var(--ol-ink-3)', lineHeight: 1.65 }}>
             {t('cloudSyncE2ee.setupPromptBody')}
@@ -242,24 +244,24 @@ export function CloudSyncSetupPrompt({
               marginTop: 20,
             }}
           >
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               className="ol-tool-button"
               ref={focusRef}
               onClick={() => setOpen(false)}
             >
               {t('cloudSyncE2ee.setupPromptLater')}
-            </button>
-            <button
-              type="button"
-              className="ol-tool-button is-primary"
+            </Button>
+            <Button
+              variant="primary"
+              className="ol-tool-button"
               onClick={() => {
                 setOpen(false);
                 onSetup();
               }}
             >
               {t('cloudSyncE2ee.setupPromptOpen')}
-            </button>
+            </Button>
           </div>
         </section>
       )}
@@ -273,8 +275,8 @@ export function CloudSyncWelcome({ inline = false }: { inline?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button
-        type="button"
+      <Button
+        variant="secondary"
         className="ol-tool-button"
         disabled={!isTauriHost()}
         onClick={() => setOpen(true)}
@@ -282,7 +284,7 @@ export function CloudSyncWelcome({ inline = false }: { inline?: boolean }) {
       >
         <CloudIcon size={16} />
         {t('cloudSync.restore')}
-      </button>
+      </Button>
       <PresenceModal
         open={Boolean(open)}
         onClose={() => setOpen(false)}
@@ -292,14 +294,16 @@ export function CloudSyncWelcome({ inline = false }: { inline?: boolean }) {
           open && (
             <>
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
                   className="ol-tool-button"
                   aria-label={t('common.close')}
                   onClick={() => setOpen(false)}
                 >
                   <XIcon size={18} />
-                </button>
+                </Button>
               </div>
               <CloudSyncSection />
             </>

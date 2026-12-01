@@ -1,4 +1,4 @@
-// About → version info / check updates / font size / doc links.
+// About → version info / check updates / website, docs and community links.
 // "Personalization" was once its own tab but was left with only font size, so it merged into "About".
 // "Join the Beta channel" moved to the bottom of the Advanced page (see BetaChannelSection); here the
 // icon area keeps only the stable-channel "check updates" button.
@@ -12,12 +12,9 @@ import type { PlatformCapabilities } from '../../../api/contracts';
 import { APP_VERSION_LABEL } from '../../../lib/appVersion';
 import { Card } from '../../../ui/layout/Card';
 import { useConservativeLayout, useLayoutStack } from '../../../lib/useMobileLayout';
-import { btnGhostStyle } from '../../../ui/controls/settingsFieldStyles';
-import { SectionTitle } from '../../../ui/layout/SectionTitle';
 import { officialLinks } from '../../../lib/officialLinks';
 import { CheckUpdateButton } from './CheckUpdateButton';
-
-const RELEASE_NOTES_URL = 'https://github.com/Open-Less/openless/releases';
+import { Button } from '../../../ui/controls/Button';
 
 export function AboutSection() {
   const { t, i18n } = useTranslation();
@@ -99,78 +96,88 @@ export function AboutSection() {
         </div>
       </Card>
 
-      {/* Personalization (font size) removed as requested (page slimming). */}
-
-      {/* ─── Documentation links ─────────────────────────────────────── */}
+      {/* ─── Official website and docs ──────────────────────────────────── */}
       <Card>
-        <SectionTitle>{t('settings.about.linksTitle')}</SectionTitle>
+        <Row label={t('aboutResources.website')}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(links.home)}>
+            openless.top ↗
+          </Button>
+        </Row>
+        <Row label={t('aboutResources.docs')}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
+            {t('modal.about.docs')} ↗
+          </Button>
+        </Row>
+      </Card>
+
+      {/* ─── Source, feedback, community, credits ───────────────────────── */}
+      <Card>
         <Row label={t('modal.about.source')}>
-          <button
-            style={btnGhostStyle}
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => openExternal('https://github.com/Open-Less/openless')}
           >
             GitHub
-          </button>
+          </Button>
         </Row>
-        <Row label={t('modal.about.docs')}>
-          <button style={btnGhostStyle} onClick={() => openExternal(links.docs)}>
-            {t('modal.about.docs')}
-          </button>
+        <Row label={t('modal.about.feedback')}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => openExternal('https://github.com/Open-Less/openless/issues')}
+          >
+            {t('modal.about.feedbackBtn')}
+          </Button>
         </Row>
-        <Row label={t('modal.sections.helpCenter')}>
-          <button style={btnGhostStyle} onClick={() => openExternal(links.docs)}>
-            {t('modal.sections.helpCenter')}
-          </button>
-        </Row>
-        <Row label={t('modal.sections.releaseNotes')}>
-          <button style={btnGhostStyle} onClick={() => openExternal(RELEASE_NOTES_URL)}>
-            {t('modal.sections.releaseNotes')}
-          </button>
+        <Row label={t('modal.about.qq')}>
+          <Button variant="secondary" size="sm" onClick={() => void openExternal(links.community)}>
+            {t('modal.about.qq')} ↗
+          </Button>
         </Row>
         <Row label={t('shell.footer.helpPopover.credits')}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <button
-              style={btnGhostStyle}
+            <Button
+              variant="secondary"
+              size="sm"
               title="Rare UI GitHub Activity — MIT License + Commons Clause"
               onClick={() => void openExternal('https://rareui.com/components/githubactivity')}
             >
               Rare UI · GitHub Activity
-            </button>
-            <button
-              style={btnGhostStyle}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               title="Rare UI Password Input — MIT License + Commons Clause"
               onClick={() => void openExternal('https://www.rareui.com/components/passwordinput')}
             >
               Rare UI · Password Input
-            </button>
-            <button
-              style={btnGhostStyle}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               title="Rare UI Toast — MIT License + Commons Clause"
               onClick={() => void openExternal('https://www.rareui.com/components/toast')}
             >
               Rare UI · Toast
-            </button>
-            <button
-              style={btnGhostStyle}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               title="Rare UI Prompt Box — MIT License + Commons Clause"
               onClick={() => void openExternal('https://rareui.com/components/promptbox')}
             >
               Rare UI · Prompt Box
-            </button>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              title="Kubai Icons — MIT License"
+              onClick={() => void openExternal('https://icons.kubai.design/')}
+            >
+              Kubai Icons
+            </Button>
           </div>
-        </Row>
-        <Row label={t('modal.about.feedback')}>
-          <button
-            style={btnGhostStyle}
-            onClick={() => openExternal('https://github.com/Open-Less/openless/issues')}
-          >
-            {t('modal.about.feedbackBtn')}
-          </button>
-        </Row>
-        <Row label={t('modal.about.qq')}>
-          <button style={btnGhostStyle} onClick={() => void openExternal(links.community)}>
-            {t('modal.about.qq')} ↗
-          </button>
         </Row>
       </Card>
     </>

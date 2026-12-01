@@ -49,14 +49,21 @@ mod ask_window {
 mod unicode_keystroke {
     pub fn is_secure_input_enabled() -> bool { false }
 }
+mod host_document {
+    pub mod macos {
+        pub fn record_learning_key(_: i64, _: u64, _: bool) {}
+    }
+}
 #[path = "../../src/mobile_stubs/combo_hotkey.rs"]
 mod combo_hotkey;
 #[path = "../../src/hotkey.rs"]
 mod hotkey;
-#[path = "../../src/recording_companion.rs"]
-mod recording_companion;
+#[path = "../../src/build_identity.rs"]
+mod build_identity;
 #[path = "../../src/side_aware_combo.rs"]
 mod side_aware_combo;
+#[path = "../../src/capsule_style_menu.rs"]
+mod capsule_style_menu;
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
@@ -70,4 +77,10 @@ async fn skip_auto_style_held_recording_key_uses_real_ask_keyboard_route() {
     );
     hotkey::platform::tests::skip_auto_style_mac_held_ask_controller();
     // Drop desktop: subsequent cases revert to the stock route.
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn style_menu_native_callback_preserves_key_pairs_across_open_close_and_cancel() {
+    hotkey::platform::tests::style_menu_real_callback_preserves_key_pairs_across_open_close_and_cancel();
 }

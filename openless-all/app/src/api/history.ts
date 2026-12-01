@@ -10,8 +10,13 @@ export { getActivityApps, type YearlyActivityApps } from '../data/history';
 export {
   getActivityAppIcons,
   readAudioRecording,
+  readHistoryReferenceImage,
   type HistoryRetranscriptionResult,
 } from '../lib/ipc/history';
+
+export function deleteHistoryReferenceImage(sessionId: string, sequence: number) {
+  return historyStore.mutate(() => commands.deleteHistoryReferenceImage(sessionId, sequence));
+}
 
 export function deleteHistoryEntry(id: string): Promise<void> {
   return historyStore.mutate(() => commands.deleteHistoryEntry(id));
@@ -56,3 +61,5 @@ export async function exportAudioRecording(sessionId: string): Promise<void> {
   }
   downloadUrl(dataUrl, `openless-recording-${sessionId}.wav`);
 }
+
+export { beginHistoryLearning, submitHistoryLearning, acceptHistoryLearning, cancelHistoryLearning, type HistoryLearningSource, type HistoryLearningCandidate, type HistoryLearningResult, type HistoryLearningErrorKey } from '../lib/ipc/historyLearning';

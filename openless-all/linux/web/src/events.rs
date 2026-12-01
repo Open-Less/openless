@@ -16,7 +16,10 @@ pub fn capsule_payload(state: &DictationStateSnapshot, style: CapsuleStyle) -> s
         Cancelled => "cancelled",
         Failed => "error",
     };
+    let references = state.session_id.map(openless_linux_host::dictation_references::feedback).unwrap_or_default();
     serde_json::json!({
+        "referenceCount": references.count,
+        "referenceNotice": references.notice,
         "state": presentation,
         "sessionId": state.session_id.map(|id| id.to_string()),
         "level": state.level,

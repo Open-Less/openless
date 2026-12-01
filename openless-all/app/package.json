@@ -1,7 +1,7 @@
 {
   "name": "openless-app",
   "private": true,
-  "version": "2.0.3-Beta.3+build.noask.20261123",
+  "version": "2.0.3-Beta.5",
   "type": "module",
   "scripts": {
     "pretest": "npm run build",
@@ -44,12 +44,15 @@
     "@tauri-apps/plugin-dialog": "^2.7.2",
     "@tauri-apps/plugin-shell": "^2.3.5",
     "@tauri-apps/plugin-updater": "^2.10.1",
+    "budoux": "^0.10.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "csv-parse": "^7.0.3",
     "dompurify": "^3.4.8",
     "figma-squircle": "^1.1.0",
     "framer-motion": "^12.39.0",
     "i18next": "^26.0.8",
+    "kubai-icons": "^0.18.0",
     "lucide-react": "^1.23.0",
     "marked": "^11.2.0",
     "motion": "12.40.0",
@@ -57,6 +60,7 @@
     "react-dom": "^18.3.1",
     "react-i18next": "^17.0.6",
     "react-use-measure": "2.1.7",
+    "read-excel-file": "^9.3.20",
     "tailwind-merge": "^3.6.0",
     "tailwindcss": "^4.3.2"
   },

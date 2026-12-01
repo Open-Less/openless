@@ -44,6 +44,7 @@ export interface EnablePreparation {
   status: EncryptedSyncStatus;
 }
 
+export type RestoreMode = 'replace' | 'merge' | 'keep_local';
 export interface SyncConflictChoice {
   id: string;
   side: 'local' | 'cloud';
@@ -56,6 +57,11 @@ export interface RestorePreview {
   counts: Record<string, number>;
   deviceSettingsToReview: string[];
   conflicts: Array<{ id: string; kind: string; reason: string; localLabel?: string; cloudLabel?: string }>;
+  localUpdatedAt?: string | null;
+  remoteUpdatedAt?: string | null;
+  localDeviceOs?: string | null;
+  remoteDeviceOs?: string | null;
+  recommendedMode?: RestoreMode | null;
 }
 
 export interface EncryptedSyncEventScope {
@@ -147,7 +153,7 @@ export const cloudSyncE2eePreviewRestore = (observedRevision: string): Promise<R
   );
 export const cloudSyncE2eeApplyRestore = (input: {
   previewId: string;
-  mode: 'replace' | 'merge';
+  mode: RestoreMode;
   conflictChoices: SyncConflictChoice[];
 }): Promise<EncryptedSyncStatus> =>
   invokeOrMock('cloud_sync_e2ee_apply_restore', input, () =>

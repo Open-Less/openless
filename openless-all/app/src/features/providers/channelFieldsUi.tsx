@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { Icon } from '../../components/Icon';
 import { useLayoutStack, useConservativeLayout } from '../../lib/useMobileLayout';
 
@@ -41,7 +42,7 @@ export function ChannelSectionHeading({
         }}
       >
         {icon && <Icon name={icon} size={15} />}
-        {title}
+        <HeadingText>{title}</HeadingText>
       </h3>
       {description && (
         <p style={{ margin: '6px 0 0', color: 'var(--ol-ink-3)', fontSize: 12, lineHeight: 1.65 }}>
@@ -76,20 +77,3 @@ export function matchesEndpointPreset(value: string, endpoint: string): boolean 
     return false;
   }
 }
-
-export const iconBtnStyle: CSSProperties = {
-  width: 32,
-  height: 32,
-  border: '0.5px solid var(--ol-line-strong)',
-  borderRadius: 'var(--ol-control-radius)',
-  background: 'var(--ol-control-solid)',
-  boxShadow: '0 1px 2px rgba(0,0,0,0.04)',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  color: 'var(--ol-ink-3)',
-  cursor: 'pointer',
-  flexShrink: 0,
-  transition:
-    'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick), transform 0.12s var(--ol-motion-quick)',
-};

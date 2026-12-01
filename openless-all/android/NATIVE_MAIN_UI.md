@@ -1,0 +1,120 @@
+# Native Android main application — migration checkpoint
+
+**This target is not ready to replace the user's installed application.** The
+native Views and data-host foundation is compilable, but recording, full
+credentials, strict insertion, voice editing and overlay runtime ports are still
+being migrated. Keeping their classes/JNI names is not proof they work.
+
+## Boundaries
+
+- Kotlin Android Views, not Compose, TauriActivity or an embedded browser.
+- The independent Rust workspace in [rust](<rust/PORTING.md>) links Core/Tokio/JNI,
+  not Tauri/Wry/Tao. It deliberately keeps the `openless_lib` library name and
+  existing JNI identities for compatibility.
+- The existing IME, overlay and accessibility sources are staged from the
+  canonical Kotlin directory. Old Application/browser warmup sources are excluded
+  from this target and replaced by native classes with compatible names.
+- Desktop Tauri is unchanged. The legacy Android build remains available while
+  required ports are incomplete; do not remove the working user path prematurely.
+- Browser authorization/help must use external Android intents, never a hidden
+  browser instance to recover state or warm Core.
+
+## Current implementation
+
+- Native five-destination shell, floating two-platter Dock, route/style/scroll
+  restoration, system/IME insets and native modal controls.
+- Real retained-history/activity reads, paged history details, vocabulary CRUD,
+  read-only styles/settings/channel metadata. History pages are bounded to 50
+  records per request and expose the retained total; the UI loads more explicitly
+  without silently assuming the first preview is the whole history.
+- JNI startup and commands execute on workers. JSON DTO decoding also stays off
+  the UI thread; closed screen scopes clear callbacks without stopping the
+  process-wide IME/overlay host or pretending to roll back dispatched operations.
+- The native event receiver has independent subscriptions; it does not steal the
+  existing IME/overlay callback slot. Old events do not target new subscriptions.
+- Settings snapshot and CAS response pairing is protected by a host preference
+  gate. Future write/restore entry points must join it or use a formal Core atomic
+  snapshot API; this is not a claim that all Core producers are globally locked.
+- Original-v2 credential writes and channel metadata transactions use the existing
+  Kotlin vault, verified private persistence and the Core write gate. Legacy,
+  authorization/restore and activation effects remain explicitly unavailable.
+- Real AudioRecord/DSP/archive and cloud/Omni/arm64 Sherpa adapters are wired into
+  the process-owned main-app recording command. The overview has a native recording
+  card with explicit permission/user-action/promotion stages, session-bound stop
+  and cancel, real finite level and nonempty result/copy controls. Permission
+  success never automatically replays Start. Local model assets, catalog, licenses
+  and roots are preserved rather than replaced by cloud-only ASR.
+- Main recording capability is separate from distribution readiness and from the
+  still-unported IME/overlay producer commands. Production startup does not start
+  capture. Local injected-controller/Views tests do not certify a phone's actual
+  microphone, provider credentials, recognition, background limits or OEM behavior.
+- A process-local capture-admission registry is bound through Core's explicit
+  reservation observer before engine startup. The native microphone service uses
+  actual platform promotion receipts and identity-bound teardown events, not a
+  permission bit or an enqueued Intent as proof of capture eligibility. See
+  [capture admission](<NATIVE_CAPTURE_ADMISSION.md>) for integration requirements.
+
+The detailed supported/unported command and data matrix is in
+[PORTING.md](<rust/PORTING.md>). `backend.running` is data-runtime lifecycle only;
+read capabilities before enabling recording, overlays or mutations. Unsupported
+operations fail visibly, rather than returning fake success or empty credentials.
+
+## Overlay and IME preservation is mandatory
+
+The [native manifest](<app/src/main/AndroidManifest.xml>) retains the IME,
+microphone overlay service, special-use runtime service, separate accessibility
+process, receivers, permission activities, Shizuku and the constrained FileProvider.
+The real Application uses a tested native overlay policy for background/always/
+never, permission denial, migration and rotation handoffs. Closing the main UI
+never shuts down the shared backend.
+
+**These structural/policy checks do not certify live window, microphone or
+insertion behavior.** Current host metadata is `readyForDistribution=false`.
+Packaging scans the actual native library's NUL-terminated metadata in bounded
+memory, rejects missing/invalid/duplicate/false metadata and refuses incomplete
+payloads. There is no `allowIncomplete` publishing switch.
+
+## Local compile/test
+
+Use a complete JDK21, Android platform37 and the shared external caches. For
+example, with environment variables pointing to installed tools:
+
+```sh
+export JAVA_HOME=/absolute/path/to/jdk21
+export ANDROID_HOME=/absolute/path/to/android-sdk
+export GRADLE_USER_HOME=/absolute/external/cache/gradle
+export OPENLESS_CACHE_ROOT=/absolute/external/cache
+./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
+```
+
+The wrapper prefers the mechanical cache when present and writable, otherwise a
+portable user cache. Build/project caches are kept outside the source checkout.
+An explicit absolute `-PopenlessBuildRoot=...` can isolate another worktree.
+
+No native payload is required just to compile/test. Actual APK/AAB packaging
+requires `-PopenlessNativeStage=/absolute/stage` with real ABI-matched libraries,
+Rime data/precompiled resources/licenses and a distribution-ready host. The
+current partial host must be rejected, even though its ELF and JNI exports are
+valid. Synthetic parser tests accepting a `true` marker do not prove functionality.
+
+Production dependencies are limited to AndroidX core/activity/annotation and
+Shizuku. Unused direct KTX helpers, Material, AppCompat, WebKit and Tauri modules
+are not added. Required transitive AndroidX runtime dependencies stay. The
+`org.json` test runtime is only for JVM wire-contract tests, never the APK.
+
+## Data and size acceptance
+
+Keep application ID `com.openless.app`, Core data under `filesDir/OpenLess`, its
+`cache/` child, credential envelope/AAD/Keystore aliases, Rime profiles and local
+learning/clipboard formats. Never uninstall, clear user data, reset keys or
+silently treat a malformed legacy store as empty. Actual upgrade/recovery
+fixtures and device verification remain required. The old mirrored locale does
+not retain whether the user chose the system default; do not guess this intent or
+open a hidden browser to infer it.
+
+Size comparisons must use the same ABI, functionality/assets, Rust profile,
+strip/R8 settings, compression/alignment and signing policy. Do not compare this
+data-only debug `.so` with an optimized full APK and call it a size saving. Keep
+Rime, offline ASR/model capabilities and licenses unless a separate, evidenced
+functional decision permits removal. No install, permissions, default-IME or
+physical microphone/overlay test has been performed in this checkpoint.

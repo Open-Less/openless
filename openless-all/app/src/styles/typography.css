@@ -1,0 +1,143 @@
+:where(
+  h1,
+  h2,
+  h3,
+  .ol-text-heading,
+  .ol-section-title,
+  .ol-settings-page-title,
+  .ol-empty-title,
+  .ol-usage-card-title,
+  .ol-advanced-entry-title,
+  .ol-settings-category-copy strong,
+  .ol-github-login-title,
+  .ol-github-login-success-title
+) {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+:where(
+  p,
+  li,
+  .ol-text-description,
+  [data-slot='empty-description'],
+  .ol-empty-desc,
+  .ol-settings-page-subtitle,
+  .ol-tool-description,
+  .ol-guide-description,
+  .ol-segmented-description,
+  .ol-advanced-entry-description,
+  .ol-setting-row-description,
+  .ol-notification-description,
+  .ol-model-description,
+  .ol-confirm-dialog-description,
+  .ol-usage-banner,
+  .ol-app-style-hint,
+  .ol-github-login-hint
+) {
+  text-wrap: pretty;
+}
+
+.ol-text-description {
+  white-space: normal;
+}
+
+:where(
+  td,
+  time,
+  output,
+  [data-numeric],
+  .ol-text-numeric,
+  .ol-shortcuts-count,
+  .ol-usage-cache-rate,
+  .ol-usage-cache-sub,
+  .ol-usage-service-count,
+  .ol-usage-count-chip,
+  .ol-usage-metric-card dd,
+  .ol-usage-metric-badge,
+  .ol-history-detail-time,
+  .ol-history-pipeline-duration,
+  .ol-percent-loader-label,
+  .ol-github-login-code,
+  .ol-translation-count
+) {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(
+  button:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger):not(.ol-app-member-option):not(.ol-language-choice):not(.ol-marketplace-upload-option):not(.ol-marketplace-card-trigger):not(.ol-history-row),
+  [role='button']:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger),
+  .ol-text-label
+) {
+  white-space: nowrap;
+}
+
+.ol-text-ellipsis,
+.ol-settings-rail-label,
+.ol-usage-model-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:where([lang]:lang(zh)) {
+  text-autospace: normal;
+  text-spacing-trim: trim-start;
+}
+
+:where(
+  [lang]:not(:lang(zh)),
+  pre,
+  code,
+  kbd,
+  samp,
+  input,
+  select,
+  textarea,
+  [contenteditable],
+  .ol-text-mono,
+  [style*='font-family: var(--ol-font-mono)'],
+  [style*='font-family: monospace'],
+  .ol-word-card-text,
+  .ol-percent-loader-label,
+  .ol-polish-strategy-field,
+  .ol-usage-model-name,
+  .ol-usage-time,
+  .ol-usage-report-target,
+  .ol-usage-service-target,
+  .ol-usage-provider-tag,
+  .ol-history-detail-time,
+  .ol-history-pipeline-duration,
+  .ol-history-pipeline-snippet,
+  .ol-github-login-code,
+  .ol-github-login-account-handle
+) {
+  text-autospace: no-autospace;
+  text-spacing-trim: initial;
+}
+
+:where(p[data-first-line-indent]):lang(zh) {
+  text-spacing-trim: space-first;
+}
+
+.ol-heading-words:lang(zh) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+/* Opt in only for full-width prose, under a container with a known usable measure. */
+.ol-dialog-body,
+.ol-model-description {
+  container-name: ol-prose;
+  container-type: inline-size;
+}
+
+@container ol-prose (min-width: 15em) {
+  :where(p.ol-text-prose, .ol-model-description > p, .ol-dialog-disclosure p):lang(zh) {
+    max-inline-size: 26em;
+    max-inline-size: round(down, min(100%, 26em), 1em);
+    text-align: justify;
+  }
+}

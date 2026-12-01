@@ -111,6 +111,12 @@ function context({ native = true, blocked = false, previewScenario } = {}) {
         return prepareResult ? prepareResult() : { nextStep: 'ready' };
       },
     },
+    '../../ui/layout/HeadingText': {
+      HeadingText: ({ children }) => children,
+    },
+    '../../ui/controls/Button': {
+      Button: (props) => jsx('button', props),
+    },
     '../../ui/overlays/Modal': {
       // Eligibility tests do not advance animation clocks; closed presence has
       // no interactive content. Browser tests verify its retained inert exit.

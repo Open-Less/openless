@@ -10,6 +10,12 @@ impl LinuxTextInserter {
     pub fn new(accessibility: Arc<TextAccess>) -> Self { Self { fcitx: Fcitx5TextInserter::new(false), accessibility } }
 }
 impl TextInserter for LinuxTextInserter {
+    fn enrich_dictation_text(&self, session: SessionId, text: String, duration_ms: u64) -> String {
+        crate::dictation_references::enrich(session, text, duration_ms)
+    }
+    fn dictation_references(&self, session: SessionId) -> Vec<openless_core::dictation_references::Reference> {
+        crate::dictation_references::references(session)
+    }
     fn capture_target_for_session(&self, session: SessionId) -> Option<CapturedTextTarget> {
         if crate::fcitx5_available() {
             if let Some(target) = self.fcitx.capture_target_for_session(session) { return Some(target); }
@@ -45,6 +51,12 @@ impl openless_core::ports::HostContextAdapter for ActiveAppFallbackContext {
 }
 struct FrozenInserter(Option<Arc<InsertionTarget>>);
 impl TextInserter for FrozenInserter {
+    fn enrich_dictation_text(&self, session: SessionId, text: String, duration_ms: u64) -> String {
+        crate::dictation_references::enrich(session, text, duration_ms)
+    }
+    fn dictation_references(&self, session: SessionId) -> Vec<openless_core::dictation_references::Reference> {
+        crate::dictation_references::references(session)
+    }
     fn begin(&self, _: SessionId, _: Arc<DictationContext>) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let target = self.0.clone();
         Box::pin(async move { Ok(Arc::new(AccessibilitySession { target, closed: Arc::new(AtomicBool::new(false)), finished: Arc::new(AtomicBool::new(false)) }) as Arc<dyn TextInsertionSession>) })

@@ -46,9 +46,11 @@
   margin-left: auto;
 }
 
-.ol-usage-clear-btn:not(:disabled):hover {
-  color: var(--ol-err) !important;
-  background: color-mix(in srgb, var(--ol-err) 10%, var(--ol-surface-2)) !important;
+@media (hover: hover) {
+  .ol-usage-clear-btn:not(:disabled):hover {
+    color: var(--ol-err) !important;
+    background: color-mix(in srgb, var(--ol-err) 10%, var(--ol-surface-2)) !important;
+  }
 }
 
 /* Status & error banners */
@@ -284,8 +286,8 @@
   background: var(--ol-ink-4);
   opacity: 0.14;
   transition:
-    height 180ms var(--ol-motion-soft),
-    opacity 160ms var(--ol-motion-quick);
+    height var(--duration-sm) var(--ease-in-out),
+    opacity var(--duration-exit-sm) var(--ease-out);
 }
 
 .ol-usage-chart[data-dense='true'] .ol-usage-chart-bar {
@@ -301,8 +303,10 @@
   opacity: 1;
 }
 
-.ol-usage-chart-col:hover .ol-usage-chart-bar[data-active='true'] {
-  opacity: 1;
+@media (hover: hover) {
+  .ol-usage-chart-col:hover .ol-usage-chart-bar[data-active='true'] {
+    opacity: 1;
+  }
 }
 
 .ol-usage-chart-dates {
@@ -349,15 +353,17 @@
   gap: 16px;
   padding: 13px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-cache-row:last-child {
   border-bottom: 0;
 }
 
-.ol-usage-cache-row:hover {
-  background: var(--ol-choice-hover-bg);
+@media (hover: hover) {
+  .ol-usage-cache-row:hover {
+    background: var(--ol-choice-hover-bg);
+  }
 }
 
 .ol-usage-cache-main {
@@ -426,7 +432,7 @@
   border-radius: 99px;
   background: var(--ol-ink-4);
   opacity: 0.25;
-  transition: width 220ms var(--ol-motion-soft);
+  transition: width var(--duration-sm) linear;
 }
 
 .ol-usage-meter-fill[data-active='true'] {
@@ -440,15 +446,17 @@
   gap: 8px;
   padding: 12px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-service-row:last-child {
   border-bottom: 0;
 }
 
-.ol-usage-service-row:hover {
-  background: var(--ol-choice-hover-bg);
+@media (hover: hover) {
+  .ol-usage-service-row:hover {
+    background: var(--ol-choice-hover-bg);
+  }
 }
 
 .ol-usage-service-top {
@@ -603,7 +611,7 @@
 .ol-usage-report-item {
   padding: 14px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
   container-type: inline-size;
 }
 
@@ -611,8 +619,10 @@
   border-bottom: 0;
 }
 
-.ol-usage-report-item:hover {
-  background: var(--ol-choice-hover-bg);
+@media (hover: hover) {
+  .ol-usage-report-item:hover {
+    background: var(--ol-choice-hover-bg);
+  }
 }
 
 .ol-usage-report-head {
@@ -701,15 +711,17 @@
   gap: 12px;
   padding: 12px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-recent-row:last-child {
   border-bottom: 0;
 }
 
-.ol-usage-recent-row:hover {
-  background: var(--ol-choice-hover-bg);
+@media (hover: hover) {
+  .ol-usage-recent-row:hover {
+    background: var(--ol-choice-hover-bg);
+  }
 }
 
 .ol-usage-recent-row > .ol-usage-time {

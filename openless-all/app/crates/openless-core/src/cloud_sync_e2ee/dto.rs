@@ -146,6 +146,7 @@ pub struct EnablePreparation {
 pub enum RestoreMode {
     Replace,
     Merge,
+    KeepLocal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +187,16 @@ pub struct RestorePreview {
     pub counts: BTreeMap<String, usize>,
     pub device_settings_to_review: Vec<String>,
     pub conflicts: Vec<SyncConflictItem>,
+    #[serde(default)]
+    pub local_updated_at: Option<String>,
+    #[serde(default)]
+    pub remote_updated_at: Option<String>,
+    #[serde(default)]
+    pub local_device_os: Option<String>,
+    #[serde(default)]
+    pub remote_device_os: Option<String>,
+    #[serde(default)]
+    pub recommended_mode: Option<RestoreMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -68,7 +68,7 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
         Ok(PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("OpenLess"))
+            .join(crate::build_identity::DIRECTORY))
     }
 
     #[cfg(target_os = "windows")]

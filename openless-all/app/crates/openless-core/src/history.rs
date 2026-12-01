@@ -1,18 +1,237 @@
 //! Newest-first dictation history with retention and count caps.
 
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::{Clock, SystemClock};
+use crate::dictation_references::{self, Reference, ReferenceKind};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::{atomic_write, persistence_error};
-use crate::types::{DictationSession, HistorySource};
+use crate::types::{DictationSession, HistoryReference, HistoryReferenceKind, HistorySource};
 
 pub const HISTORY_CAP: usize = 200;
+const HISTORY_MATERIALS_DIR: &str = "history-materials";
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "heic"];
+
+pub fn history_materials_root(data_dir: &Path) -> PathBuf {
+    data_dir.join(HISTORY_MATERIALS_DIR)
+}
+
+pub fn is_safe_history_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= 128
+        && session_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+pub fn is_safe_history_material_filename(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("image-") else {
+        return false;
+    };
+    let Some((digits, ext)) = rest.split_once('.') else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.len() <= 8
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && IMAGE_EXTENSIONS.contains(&ext)
+}
+
+pub fn history_materials_session_dir(data_dir: &Path, session_id: &str) -> Option<PathBuf> {
+    is_safe_history_session_id(session_id)
+        .then(|| history_materials_root(data_dir).join(session_id))
+}
+
+pub fn history_material_file_path(
+    data_dir: &Path,
+    session_id: &str,
+    file_name: &str,
+) -> Option<PathBuf> {
+    if !is_safe_history_material_filename(file_name) {
+        return None;
+    }
+    Some(history_materials_session_dir(data_dir, session_id)?.join(file_name))
+}
+
+pub fn history_material_mime(file_name: &str) -> Option<&'static str> {
+    let ext = Path::new(file_name).extension()?.to_str()?;
+    match ext {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "tif" | "tiff" => Some("image/tiff"),
+        "bmp" => Some("image/bmp"),
+        "heic" => Some("image/heic"),
+        _ => None,
+    }
+}
+
+fn is_image_reference(reference: &Reference) -> bool {
+    match reference.kind {
+        ReferenceKind::ClipboardImage | ReferenceKind::Screenshot => true,
+        ReferenceKind::File => reference
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())),
+        ReferenceKind::ClipboardText | ReferenceKind::Link | ReferenceKind::Directory => false,
+    }
+}
+
+fn normalized_image_extension(path: &Path) -> &'static str {
+    let Some(ext) = path.extension().and_then(|v| v.to_str()) else {
+        return "png";
+    };
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        "gif" => "gif",
+        "webp" => "webp",
+        "tif" | "tiff" => "tiff",
+        "bmp" => "bmp",
+        "heic" => "heic",
+        _ => "png",
+    }
+}
+
+fn archive_image_file(
+    data_dir: &Path,
+    session_id: &str,
+    image_index: u32,
+    source: &Path,
+) -> Option<String> {
+    let meta = fs::symlink_metadata(source).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > dictation_references::MAX_BYTES
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(source)
+        .ok()?
+        .take(dictation_references::MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > dictation_references::MAX_BYTES {
+        return None;
+    }
+    let ext = normalized_image_extension(source);
+    let file_name = format!("image-{image_index}.{ext}");
+    let dest = history_material_file_path(data_dir, session_id, &file_name)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
+    atomic_write(&dest, &bytes).ok()?;
+    Some(file_name)
+}
+
+/// Snapshot copied references into persistent history records.
+/// Images that still exist on disk are archived under `<data_dir>/history-materials/<session_id>/`;
+/// images that were already deleted are recorded without `stored_file` so History renders only the
+/// numbered placeholder (e.g. "图片一").
+pub fn archive_history_references(
+    data_dir: &Path,
+    session_id: &str,
+    references: &[Reference],
+) -> Vec<HistoryReference> {
+    let mut ordered: Vec<&Reference> = references.iter().collect();
+    ordered.sort_by_key(|r| (r.elapsed_ms, r.sequence));
+    let mut out = Vec::with_capacity(ordered.len());
+    let mut image_counter = 0u32;
+
+    for (idx, reference) in ordered.into_iter().enumerate() {
+        let sequence = idx as u32 + 1;
+        if is_image_reference(reference) {
+            image_counter += 1;
+            let stored_file = if !dictation_references::expired(reference) {
+                archive_image_file(data_dir, session_id, image_counter, &reference.path)
+            } else {
+                None
+            };
+            out.push(HistoryReference {
+                sequence,
+                kind: HistoryReferenceKind::Image,
+                image_index: Some(image_counter),
+                name: (!reference.name.trim().is_empty()).then(|| reference.name.clone()),
+                text: None,
+                url: reference.original_url.clone(),
+                stored_file,
+                rendered_token: Some(dictation_references::render(reference)),
+                size_bytes: (reference.size > 0).then_some(reference.size),
+            });
+            continue;
+        }
+
+        match reference.kind {
+            ReferenceKind::ClipboardText | ReferenceKind::Link => {
+                let text = reference
+                    .inline
+                    .clone()
+                    .or_else(|| reference.original_url.clone());
+                out.push(HistoryReference {
+                    sequence,
+                    kind: if reference.kind == ReferenceKind::Link {
+                        HistoryReferenceKind::Link
+                    } else {
+                        HistoryReferenceKind::Text
+                    },
+                    image_index: None,
+                    name: (!reference.name.trim().is_empty()).then(|| reference.name.clone()),
+                    text,
+                    url: reference.original_url.clone(),
+                    stored_file: None,
+                    rendered_token: None,
+                    size_bytes: (reference.size > 0).then_some(reference.size),
+                });
+            }
+            ReferenceKind::File | ReferenceKind::Directory => {
+                out.push(HistoryReference {
+                    sequence,
+                    kind: if reference.kind == ReferenceKind::Directory {
+                        HistoryReferenceKind::Directory
+                    } else {
+                        HistoryReferenceKind::File
+                    },
+                    image_index: None,
+                    name: (!reference.name.trim().is_empty()).then(|| reference.name.clone()),
+                    text: None,
+                    url: None,
+                    stored_file: None,
+                    rendered_token: Some(dictation_references::render(reference)),
+                    size_bytes: (reference.size > 0).then_some(reference.size),
+                });
+            }
+            ReferenceKind::ClipboardImage | ReferenceKind::Screenshot => {}
+        }
+    }
+
+    out
+}
+
+pub fn remove_history_materials(data_dir: &Path, session_id: &str) {
+    let Some(dir) = history_materials_session_dir(data_dir, session_id) else {
+        return;
+    };
+    if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+    {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
 
 pub struct HistoryStore {
     path: PathBuf,
     lock: Mutex<()>,
+    learning_revision: AtomicU64,
     /// 保留裁剪和「最近 N 分钟」都只认这一个时钟，而不是各自去读
     /// `chrono::Utc::now()`：后者会让注入固定时钟的后端（测试、回放）里
     /// `created_at` 与裁剪依据分成两套时间，条目可能在写入的瞬间就超期。
@@ -30,6 +249,7 @@ impl HistoryStore {
         Self {
             path,
             lock: Mutex::new(()),
+            learning_revision: AtomicU64::new(0),
             clock: Mutex::new(Arc::new(SystemClock)),
         }
     }
@@ -67,6 +287,7 @@ impl HistoryStore {
         let _guard = self.lock_store()?;
         let bytes = serde_json::to_vec_pretty(records)
             .map_err(|_| persistence_error("encode restored history"))?;
+        self.learning_revision.fetch_add(1, Ordering::AcqRel);
         crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)
     }
 
@@ -82,6 +303,7 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 let mut sessions = self.read_locked()?;
+                let before_ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
                 let ask = session.source == HistorySource::Qa;
                 sessions.insert(0, session);
                 if ask {
@@ -89,7 +311,9 @@ impl HistoryStore {
                 } else {
                     retain_with_policy(&mut sessions, retention_days, max_entries, self.now_utc());
                 }
-                self.write_locked(&sessions)
+                self.write_locked(&sessions)?;
+                self.cleanup_pruned_materials(&before_ids, &sessions);
+                Ok(())
             },
         )
     }
@@ -108,17 +332,23 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 let mut sessions = self.read_locked()?;
+                let before_ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
                 if let Some(existing) = sessions.iter_mut().find(|item| item.id == session.id) {
                     let mut replacement = session;
                     if replacement.has_audio_recording.is_none() {
                         replacement.has_audio_recording = existing.has_audio_recording;
+                    }
+                    if replacement.references.is_empty() && !existing.references.is_empty() {
+                        replacement.references = existing.references.clone();
                     }
                     *existing = replacement;
                 } else {
                     sessions.insert(0, session);
                 }
                 retain_with_policy(&mut sessions, retention_days, max_entries, self.now_utc());
-                self.write_locked(&sessions)
+                self.write_locked(&sessions)?;
+                self.cleanup_pruned_materials(&before_ids, &sessions);
+                Ok(())
             },
         )
     }
@@ -168,7 +398,49 @@ impl HistoryStore {
                 if sessions.len() != before {
                     self.write_locked(&sessions)?;
                 }
+                if let Some(data_dir) = self.path.parent() {
+                    remove_history_materials(data_dir, id);
+                }
                 Ok(())
+            },
+        )
+    }
+
+    pub fn delete_reference_image(
+        &self,
+        id: &str,
+        sequence: u32,
+    ) -> Result<Option<DictationSession>, BackendError> {
+        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+            &self.path,
+            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            || {
+                let _guard = self.lock_store()?;
+                let mut sessions = self.read_locked()?;
+                let Some(slot) = sessions.iter_mut().find(|session| session.id == id) else {
+                    return Ok(None);
+                };
+                let Some(reference) = slot
+                    .references
+                    .iter_mut()
+                    .find(|reference| reference.sequence == sequence)
+                else {
+                    return Ok(Some(slot.clone()));
+                };
+                let removed_file = reference.stored_file.take();
+                let updated = slot.clone();
+                if removed_file.is_some() {
+                    self.write_locked(&sessions)?;
+                    if let (Some(data_dir), Some(file_name)) = (self.path.parent(), removed_file) {
+                        if let Some(path) = history_material_file_path(data_dir, id, &file_name) {
+                            let _ = fs::remove_file(&path);
+                            if let Some(parent) = path.parent() {
+                                let _ = fs::remove_dir(parent);
+                            }
+                        }
+                    }
+                }
+                Ok(Some(updated))
             },
         )
     }
@@ -197,14 +469,56 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let quick_notes = self
-                    .read_locked()?
+                let existing = self.read_locked()?;
+                let removed_ids: Vec<String> = existing
+                    .iter()
+                    .filter(|session| session.source != HistorySource::QuickNote)
+                    .map(|session| session.id.clone())
+                    .collect();
+                let quick_notes = existing
                     .into_iter()
                     .filter(|session| session.source == HistorySource::QuickNote)
                     .collect::<Vec<_>>();
-                self.write_locked(&quick_notes)
+                self.write_locked(&quick_notes)?;
+                if let Some(data_dir) = self.path.parent() {
+                    for id in removed_ids {
+                        remove_history_materials(data_dir, &id);
+                    }
+                }
+                Ok(())
             },
         )
+    }
+
+    fn cleanup_pruned_materials(&self, before_ids: &[String], kept: &[DictationSession]) {
+        let Some(data_dir) = self.path.parent() else {
+            return;
+        };
+        let kept_set: HashSet<&str> = kept.iter().map(|s| s.id.as_str()).collect();
+        for id in before_ids {
+            if !kept_set.contains(id.as_str()) {
+                remove_history_materials(data_dir, id);
+            }
+        }
+    }
+
+    /// Execute source validation and its sink under the same history write lock.
+    /// Every write attempt invalidates old feedback, including restore and A→B→A.
+    pub(crate) fn with_learning_source<T>(
+        &self, id: &str, expected: Option<u64>,
+        operation: impl FnOnce(&DictationSession, u64) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let _guard = self.lock_store().map_err(|_| BackendError::new(
+            BackendErrorCode::Internal, "learningStoreFailed"))?;
+        let revision = self.learning_revision.load(Ordering::Acquire);
+        if expected.is_some_and(|value| value != revision) {
+            return Err(BackendError::new(BackendErrorCode::InvalidArgument, "learningSourceExpired"));
+        }
+        let records = self.read_locked().map_err(|_| BackendError::new(
+            BackendErrorCode::Internal, "learningStoreFailed"))?;
+        let entry = records.iter().find(|entry| entry.id == id).ok_or_else(||
+            BackendError::new(BackendErrorCode::InvalidArgument, "learningSourceExpired"))?;
+        operation(entry, revision)
     }
 
     fn lock_store(&self) -> Result<std::sync::MutexGuard<'_, ()>, BackendError> {
@@ -220,6 +534,7 @@ impl HistoryStore {
     fn write_locked(&self, sessions: &[DictationSession]) -> Result<(), BackendError> {
         let json = serde_json::to_vec_pretty(sessions)
             .map_err(|_| persistence_error("encode history entries"))?;
+        self.learning_revision.fetch_add(1, Ordering::AcqRel);
         atomic_write(&self.path, &json)
     }
 }
@@ -315,7 +630,37 @@ mod tests {
             pipeline_mode: None,
             asr_ms: None,
             polish_ms: None,
+            references: Vec::new(),
         }
+    }
+
+    #[test]
+    fn legacy_selection_history_keeps_the_full_original_separate_from_the_result() {
+        let path = std::env::temp_dir().join(format!(
+            "openless-legacy-selection-{}.json", uuid::Uuid::new_v4()
+        ));
+        let original = format!(" \t{} LEGACY_MIDDLE {}\n ", "字".repeat(9000), "尾".repeat(9000));
+        let mut row = session("legacy-selection", chrono::Utc::now().to_rfc3339());
+        row.source = HistorySource::SelectionPolish;
+        row.raw_transcript = original.clone();
+        row.final_text = "existing result".into();
+        let mut legacy = serde_json::to_value(&row).unwrap();
+        for field in ["asrTranscript", "polishSource", "pipelineMode", "hasAudioRecording"] {
+            legacy.as_object_mut().unwrap().remove(field);
+        }
+        let bytes = serde_json::to_vec(&vec![legacy]).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let store = HistoryStore::at_path(path.clone());
+        let mut read = store.list().unwrap().remove(0);
+        assert_eq!(read.raw_transcript, original);
+        assert_eq!(read.final_text, "existing result");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        read.final_text = "new result".into();
+        store.update_entry(read).unwrap();
+        let read = store.list().unwrap();
+        assert_eq!(read[0].raw_transcript, original);
+        assert_eq!(read[0].final_text, "new result");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -517,5 +862,97 @@ mod tests {
         store.upsert_with_retention(replacement, 0, None).unwrap();
         assert_eq!(store.list().unwrap()[0].has_audio_recording, Some(true));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn archive_history_references_stores_live_images_keeps_deleted_placeholders_and_cleans_up() {
+        let root = std::env::temp_dir().join(format!(
+            "openless-history-materials-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let staging = root.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let live_image = staging.join("copy1.png");
+        std::fs::write(&live_image, b"\x89PNG\r\n\x1a\nfake-image").unwrap();
+        let deleted_image = staging.join("copy2.png");
+        let text_file = staging.join("copy3.txt");
+        std::fs::write(&text_file, b"copied snippet").unwrap();
+
+        let refs = vec![
+            Reference {
+                kind: ReferenceKind::ClipboardImage,
+                elapsed_ms: 100,
+                sequence: 1,
+                path: live_image.clone(),
+                source: "clipboard".into(),
+                size: 18,
+                name: "Copied image 1".into(),
+                original_url: None,
+                inline: None,
+                transcript_chars: Some(4),
+                original_only: false,
+            },
+            Reference {
+                kind: ReferenceKind::ClipboardText,
+                elapsed_ms: 200,
+                sequence: 2,
+                path: text_file,
+                source: "clipboard".into(),
+                size: 14,
+                name: "Copied text 2".into(),
+                original_url: None,
+                inline: Some("copied snippet".into()),
+                transcript_chars: Some(8),
+                original_only: false,
+            },
+            Reference {
+                kind: ReferenceKind::ClipboardImage,
+                elapsed_ms: 300,
+                sequence: 3,
+                path: deleted_image,
+                source: "clipboard".into(),
+                size: 12,
+                name: "Copied image 3".into(),
+                original_url: None,
+                inline: None,
+                transcript_chars: Some(12),
+                original_only: false,
+            },
+        ];
+
+        let data_dir = root.join("data");
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let archived = archive_history_references(&data_dir, &session_id, &refs);
+        assert_eq!(archived.len(), 3);
+        assert_eq!(archived[0].kind, HistoryReferenceKind::Image);
+        assert_eq!(archived[0].image_index, Some(1));
+        assert_eq!(archived[0].stored_file.as_deref(), Some("image-1.png"));
+        let stored_path = history_material_file_path(&data_dir, &session_id, "image-1.png").unwrap();
+        assert!(stored_path.is_file());
+        assert_eq!(archived[1].kind, HistoryReferenceKind::Text);
+        assert_eq!(archived[1].text.as_deref(), Some("copied snippet"));
+        assert_eq!(archived[2].kind, HistoryReferenceKind::Image);
+        assert_eq!(archived[2].image_index, Some(2));
+        assert_eq!(archived[2].stored_file, None);
+
+        // Removing the staging copy must not affect OpenLess's archived copy.
+        std::fs::remove_file(&live_image).unwrap();
+        assert!(stored_path.is_file());
+
+        let store = HistoryStore::at_data_dir(&data_dir);
+        let mut entry = session(&session_id, chrono::Utc::now().to_rfc3339());
+        entry.references = archived;
+        store.append_with_retention(entry, 0, None).unwrap();
+
+        // Deleting an archived image clears stored_file & deletes the file while keeping the numbered slot.
+        let updated = store
+            .delete_reference_image(&session_id, 1)
+            .unwrap()
+            .expect("entry exists");
+        assert_eq!(updated.references[0].image_index, Some(1));
+        assert_eq!(updated.references[0].stored_file, None);
+        assert!(!stored_path.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

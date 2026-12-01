@@ -1,5 +1,7 @@
 'use client'
 
+import { motionCurve, motionDuration, reducedSwap } from '../../../../src/lib/motionTiming'
+
 import {
     AnimatePresence,
     motion,
@@ -46,20 +48,19 @@ const SCRIBBLE: Transition = {
 }
 const TWINKLE_PATH = 'M18 2Q18.4 4.6 21 5Q18.4 5.4 18 8Q17.6 5.4 15 5Q17.6 4.6 18 2Z'
 
-const SWAP: Transition = { type: 'spring', duration: 0.5, bounce: 0.15 }
-const ICON: Transition = { type: 'spring', duration: 0.55, bounce: 0.35 }
+const SWAP: Transition = { duration: motionDuration.sm / 1000, ease: motionCurve.strong }
 const INSTANT: Transition = { duration: 0 }
 
 const swapVariants: Variants = {
     enter: { y: 8, opacity: 0, filter: 'blur(4px)' },
     center: { y: 0, opacity: 1, filter: 'blur(0px)' },
-    exit: { y: -8, opacity: 0, filter: 'blur(4px)' },
+    exit: { y: -8, opacity: 0, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
 const iconVariants: Variants = {
     enter: { scale: 0.5, opacity: 0, rotate: -30, filter: 'blur(4px)' },
     center: { scale: 1, opacity: 1, rotate: 0, filter: 'blur(0px)' },
-    exit: { scale: 0.5, opacity: 0, rotate: 30, filter: 'blur(4px)' },
+    exit: { scale: 0.5, opacity: 0, rotate: 30, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
 // the highlight sits mid gradient and the size leaves room either side, so each sweep starts off screen
@@ -72,7 +73,7 @@ const STROKE = {
     strokeLinejoin: 'round',
 } as const
 
-const LOOP = { repeat: Infinity, ease: 'easeInOut' } as const
+const LOOP = { repeat: Infinity, ease: motionCurve.move } as const
 
 const isBuiltIn = (state: string): state is AiStatusState => Object.hasOwn(DEFAULT_STATES, state)
 
@@ -154,11 +155,11 @@ function AiStatus({
                     <motion.span
                         key={state}
                         aria-hidden
-                        variants={iconVariants}
+                        variants={reduced ? reducedSwap : iconVariants}
                         initial="enter"
                         animate="center"
                         exit="exit"
-                        transition={reduced ? INSTANT : ICON}
+                        transition={swap}
                         className="flex items-center justify-center"
                     >
                         {icon ?? config.icon ?? <AiStatusIcon state={state} />}
@@ -171,14 +172,14 @@ function AiStatus({
                 className="relative overflow-x-clip"
                 initial={false}
                 animate={{ width: bounds.width || 'auto' }}
-                transition={swap}
+                transition={reduced ? INSTANT : { duration: motionDuration.sm / 1000, ease: motionCurve.move }}
             >
                 <div ref={measureRef} className="flex w-max items-center gap-1.5 whitespace-nowrap">
                     <span className="relative grid">
                         <AnimatePresence initial={false} mode="popLayout">
                             <motion.span
                                 key={text}
-                                variants={swapVariants}
+                                variants={reduced ? reducedSwap : swapVariants}
                                 initial="enter"
                                 animate="center"
                                 exit="exit"
@@ -195,7 +196,7 @@ function AiStatus({
                             <motion.span
                                 key={detail}
                                 data-slot="ai-status-detail"
-                                variants={swapVariants}
+                                variants={reduced ? reducedSwap : swapVariants}
                                 initial="enter"
                                 animate="center"
                                 exit="exit"
@@ -325,7 +326,7 @@ function AiStatusIcon({ state }: AiStatusIconProps) {
                         strokeWidth={2.5}
                         initial={{ pathLength: reduced ? 1 : 0 }}
                         animate={{ pathLength: 1 }}
-                        transition={reduced ? INSTANT : { type: 'spring', duration: 0.6, bounce: 0, delay: 0.1 }}
+                        transition={reduced ? INSTANT : { ...SWAP, delay: 0.1 }}
                     />
                 </svg>
             )
@@ -337,7 +338,7 @@ function AiStatusIcon({ state }: AiStatusIconProps) {
                         d="M7 7L17 17M17 7L7 17"
                         strokeWidth={2.5}
                         animate={reduced ? undefined : { x: [0, -3, 3, -2, 2, 0] }}
-                        transition={{ duration: 0.45, delay: 0.1 }}
+                        transition={{ duration: motionDuration.md / 1000, delay: 0.1, ease: motionCurve.move }}
                     />
                 </svg>
             )

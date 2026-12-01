@@ -1,6 +1,7 @@
 import {
   ADVANCED_PAGES,
   SETTINGS_SECTIONS,
+  advancedPageDescriptionKey,
   searchSettingsSections,
   showsCursorContextControl,
   visibleSettingsSections,
@@ -22,7 +23,7 @@ const assert = {
 
 for (const os of ['mac', 'win'] as const) {
   const nativePages = visibleGeneralPages('desktop', os, true).map((page) => page.id);
-  assert.equal(nativePages.includes('askEntry'), true, `${os}: desktop has Ask Anything settings`);
+  assert.equal(nativePages.includes('askEntry'), false, `${os}: Ask settings stay hidden during the temporary hold`);
   assert.equal(nativePages.includes('askHistory'), false, `${os}: desktop has one Ask subpage`);
 }
 for (const pages of [
@@ -38,8 +39,8 @@ for (const pages of [
   );
   assert.equal(
     pages.some((page) => page.id === 'askHistory'),
-    true,
-    'keeps legacy history settings',
+    false,
+    'Ask history settings stay hidden during the temporary hold',
   );
 }
 
@@ -150,6 +151,29 @@ assert.equal(
   'Harmony has no cursor-context reader',
 );
 const advancedIds: readonly string[] = ADVANCED_PAGES.map((item) => item.id);
+for (const pages of [
+  visibleAdvancedPages(undefined, 'mac', true),
+  visibleAdvancedPages('android', 'android', true),
+  visibleAdvancedPages('mobile', 'mac', true),
+  visibleAdvancedPages('harmony', 'harmony', true),
+  visibleAdvancedPages('desktop', 'win', false),
+  visibleAdvancedPages('desktop', 'mac', false),
+  visibleAdvancedPages('desktop', 'mac'),
+]) {
+  assert.equal(pages.some(({ id }) => id === 'dictationReferences'), false, 'attachments require desktop support');
+}
+for (const os of ['mac', 'win'] as const) {
+  assert.equal(
+    visibleAdvancedPages('desktop', os, true).some(({ id }) => id === 'dictationReferences'),
+    true,
+    `${os}: attachments are available when the desktop host reports support`,
+  );
+}
+assert.equal(
+  advancedPageDescriptionKey('dictationReferences'),
+  undefined,
+  'the attachments entry shows only its title and experimental marker',
+);
 assert.equal(
   advancedIds.includes('vocabularyLearning'),
   false,

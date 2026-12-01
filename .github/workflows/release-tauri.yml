@@ -30,6 +30,11 @@ on:
     - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
+      dev_build:
+        description: Apple Silicon OpenLess.app development DMG only (official OpenLess identity, no publishing)
+        type: boolean
+        required: false
+        default: false
       artifact_validation:
         description: Validate existing Beta.2 desktop artifacts only (no builds or publishing)
         type: boolean
@@ -61,10 +66,78 @@ on:
 # Tag publishes and draft repairs use a unique group
 # and are not cancelled: cancelling them would abort a release.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && inputs.release_tag == '' && format('{0}-{1}-{2}-{3}', github.ref, inputs.platform, inputs.windows_hang_diagnostics, inputs.macos_smoke_sha) || format('{0}-{1}', github.ref, github.run_id) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && inputs.release_tag == '' && format('{0}-{1}-{2}-{3}-{4}', github.ref, inputs.platform, inputs.windows_hang_diagnostics, inputs.macos_smoke_sha, inputs.dev_build) || format('{0}-{1}', github.ref, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && inputs.release_tag == '' }}
 
 jobs:
+  dev-macos:
+    name: Apple Silicon Dev package
+    # The weekly beta run seeds the same dependency cache for future branches.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dev_build)
+    runs-on: macos-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      # Match the macOS CI memory budget; one job serialized every dependency.
+      CARGO_BUILD_JOBS: '2'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      # Trial packages keep optimized code, but skip the expensive final LTO pass.
+      # The normal release job below retains Thin LTO.
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      APPLE_SIGNING_IDENTITY: '-'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/cache-npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Configure Dev build environment
+        working-directory: openless-all/app
+        run: bash ../macos/scripts/macos-build-env.sh
+      - name: Cache Dev Rust dependencies
+        id: dev_rust_cache
+        uses: swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust-dev
+          shared-key: tauri-macos-dev
+          workspaces: 'openless-all/app/src-tauri -> target'
+          # Explicit branch dispatches may warm their next trial build. PRs never
+          # enter this job; tag dispatches cannot save. Cache dependencies, not app binaries
+          # or incremental state; cache-maintenance enforces the repository budget.
+          save-if: ${{ github.ref == 'refs/heads/beta' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) }}
+      - name: Verify Dev build cache contracts
+        run: |
+          node openless-all/app/scripts/dev-build-cache.test.mjs
+          node openless-all/app/scripts/ci-cache-sharing.test.mjs
+      - name: Compile and package Dev
+        working-directory: openless-all/app
+        run: |
+          npm ci
+          npm run tauri -- build --ci --bundles dmg --config src-tauri/tauri.trial.conf.json -- --locked --timings
+      - name: Upload Dev Cargo timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-macos-cargo-timings
+          path: openless-all/app/src-tauri/target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload Dev package
+        uses: actions/upload-artifact@v4
+        with:
+          name: openless-trial-macos-aarch64
+          path: openless-all/app/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
   prepare-release:
     name: Prepare shared draft
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref_name, '-tauri')
@@ -89,7 +162,7 @@ jobs:
   build:
     needs: prepare-release
     # Branch/manual desktop builds still run when the tag-only preflight is skipped.
-    if: ${{ !inputs.artifact_validation && !cancelled() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped') }}
+    if: ${{ !inputs.dev_build && !inputs.artifact_validation && !cancelled() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped') }}
     # Read-only. Tag and repair publishes run in `publish`, which is the only
     # job that needs contents: write. The tag/repair guard stays on that job.
     permissions:
@@ -245,13 +318,13 @@ jobs:
           # Weekly beta builds maintain this tree; tags only restore it.
           save-if: ${{ github.ref == 'refs/heads/beta' && inputs.release_tag == '' }}
 
-      - name: Prepare Windows Sherpa static libraries
+      - name: Prepare Windows Sherpa libraries for historical tags
         timeout-minutes: 15
-        if: matrix.platform == 'windows-latest'
+        if: matrix.platform == 'windows-latest' && (hashFiles('openless-all/windows/scripts/prepare-windows-sherpa.ps1', 'openless-all/app/scripts/prepare-windows-sherpa.ps1') != '')
         working-directory: 'openless-all/app'
         shell: pwsh
         run: |
-          # Historical tags may retain the app/scripts layout; prefer the checked-out new layout.
+          # Only pre-split tags have a build-time Sherpa preparation script.
           if (Test-Path -LiteralPath '../windows/scripts/prepare-windows-sherpa.ps1' -PathType Leaf) {
             $prepareScript = '../windows/scripts/prepare-windows-sherpa.ps1'
           } elseif (Test-Path -LiteralPath 'scripts/prepare-windows-sherpa.ps1' -PathType Leaf) {
@@ -864,7 +937,7 @@ jobs:
 
   artifact-validation-macos:
     name: Existing Beta.2 macOS artifact acceptance
-    if: github.event_name == 'workflow_dispatch' && inputs.artifact_validation && startsWith(github.ref, 'refs/heads/') && inputs.release_tag == '' && (inputs.platform == 'all' || inputs.platform == 'macos-aarch64')
+    if: github.event_name == 'workflow_dispatch' && !inputs.dev_build && inputs.artifact_validation && startsWith(github.ref, 'refs/heads/') && inputs.release_tag == '' && (inputs.platform == 'all' || inputs.platform == 'macos-aarch64')
     runs-on: macos-latest
     timeout-minutes: 10
     permissions:
@@ -906,7 +979,7 @@ jobs:
 
   artifact-validation-windows:
     name: Existing Beta.2 Windows artifact acceptance
-    if: github.event_name == 'workflow_dispatch' && inputs.artifact_validation && startsWith(github.ref, 'refs/heads/') && inputs.release_tag == '' && (inputs.platform == 'all' || inputs.platform == 'windows')
+    if: github.event_name == 'workflow_dispatch' && !inputs.dev_build && inputs.artifact_validation && startsWith(github.ref, 'refs/heads/') && inputs.release_tag == '' && (inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -955,7 +1028,7 @@ jobs:
       cancel-in-progress: false
     needs: build
     if: >-
-      !cancelled() &&
+      !inputs.dev_build && !cancelled() &&
       (needs.build.result == 'success' || needs.build.result == 'failure') &&
       ((startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref, '-tauri')) || inputs.release_tag != '')
     runs-on: ubuntu-latest

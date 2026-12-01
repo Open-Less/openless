@@ -18,6 +18,8 @@ import { useModalActive } from '../../ui/layout/AppViewport';
 import { isLinuxHost } from '../../runtime/environment';
 import { listenHostEvent } from '../../lib/hostEventBus';
 import { getLinuxTextAccessStatus } from '../../api/permissions';
+import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import './voice-edit-panel.css';
 
 const isTerminal = (phase: VoiceEditSnapshot['phase']) =>
@@ -177,21 +179,27 @@ export function VoiceEditPanel({
       <section className={`ol-voice-edit-content${embedded ? ' is-embedded' : ''}`}>
         {!snapshot || isTerminal(snapshot.phase) ? (
           <div className="ol-voice-edit-empty">
-            <p>{t(embedded ? 'voiceEdit.androidTargetHint' : 'voiceEdit.targetHint')}</p>
-            {!embedded && !selectionOnly && (
-              <button
-                className="ol-tool-button is-primary"
-                disabled={busy || closing}
-                onClick={() => void run(() => startVoiceEditSession())}
-              >
-                <Mic size={18} />
-                {t('voiceEdit.startDraft')}
-              </button>
-            )}
+            <EmptyState
+              size="page"
+              kind="first-use"
+              wireframe="voice-edit"
+              title={t('emptyStates.firstUse.voiceEditTitle')}
+              description={t(embedded ? 'voiceEdit.androidTargetHint' : 'emptyStates.firstUse.voiceEditDesc')}
+              primaryAction={
+                !embedded && !selectionOnly
+                  ? {
+                      label: t('emptyStates.firstUse.voiceEditStart'),
+                      icon: 'mic',
+                      disabled: busy || closing,
+                      onClick: () => void run(() => startVoiceEditSession()),
+                    }
+                  : undefined
+              }
+            />
             {linux && fullField && (
-              <button className="ol-tool-button" disabled={busy || closing} onClick={() => void run(captureVoiceEditField)}>
+              <Button variant="secondary" disabled={busy || closing} onClick={() => void run(captureVoiceEditField)}>
                 {i18n.language.startsWith('zh') ? '读取并编辑当前字段' : 'Capture and edit the current field'}
-              </button>
+              </Button>
             )}
           </div>
         ) : (
@@ -236,54 +244,59 @@ export function VoiceEditPanel({
             ) : null}
             <div className="ol-voice-edit-actions">
               {phase === 'dictating' ? (
-                <button
-                  className="ol-tool-button is-primary"
+                <Button
+                  variant="primary"
+                  className="ol-tool-button"
                   disabled={busy || closing}
                   onClick={() => void runSession(finalizeVoiceEditDictation)}
                 >
                   <Square size={16} />
                   {t('voiceEdit.finishDraft')}
-                </button>
+                </Button>
               ) : null}
               {phase === 'draft_ready' || phase === 'preview' ? (
-                <button
+                <Button
+                  variant="secondary"
                   className="ol-tool-button"
                   disabled={busy || closing}
                   onClick={() => void runSession(startVoiceEditInstruction)}
                 >
                   <Mic size={16} />
                   {t('voiceEdit.nextInstruction')}
-                </button>
+                </Button>
               ) : null}
               {phase === 'editing' ? (
-                <button
-                  className="ol-tool-button is-primary"
+                <Button
+                  variant="primary"
+                  className="ol-tool-button"
                   disabled={busy || closing}
                   onClick={() => void runSession(finalizeVoiceEditInstruction)}
                 >
                   <Square size={16} />
                   {t('voiceEdit.finishInstruction')}
-                </button>
+                </Button>
               ) : null}
               {phase === 'draft_ready' || phase === 'preview' ? (
-                <button
-                  className="ol-tool-button is-primary"
+                <Button
+                  variant="primary"
+                  className="ol-tool-button"
                   disabled={busy || closing}
                   onClick={() => void runSession(commitVoiceEditSession)}
                 >
                   <Check size={16} />
                   {t('voiceEdit.commit')}
-                </button>
+                </Button>
               ) : null}
               {canCancel ? (
-                <button
+                <Button
+                  variant="ghost"
                   className="ol-tool-button ol-voice-edit-cancel"
                   disabled={closing}
                   onClick={() => void runSession(cancelVoiceEditSession)}
                 >
                   <X size={16} />
                   {t('common.cancel')}
-                </button>
+                </Button>
               ) : null}
             </div>
           </>
@@ -294,14 +307,15 @@ export function VoiceEditPanel({
           </div>
         ) : null}
         {!embedded && !selectionOnly && snapshot && isTerminal(snapshot.phase) ? (
-          <button
+          <Button
+            variant="secondary"
             className="ol-tool-button"
             disabled={busy || closing}
             onClick={() => void run(() => startVoiceEditSession())}
           >
             <RotateCcw size={16} />
             {t('voiceEdit.restart')}
-          </button>
+          </Button>
         ) : null}
       </section>
     </main>

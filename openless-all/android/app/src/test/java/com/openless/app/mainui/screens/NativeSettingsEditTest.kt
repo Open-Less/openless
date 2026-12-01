@@ -1,0 +1,37 @@
+package com.openless.app.mainui.screens
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Pure DTO/patch tests: no Application, JNI, preference file, permissions or editor. */
+class NativeSettingsEditTest {
+    private fun snapshot(revision:Any=7)=JSONObject().put("revision",revision)
+        .put("preferences",JSONObject().put("themeMode","system").put("historyRetentionDays",30).put("recordAudioForDebug",false))
+    @Test fun snapshotCarriesTheSamePreferencesAndExactRevision(){
+        val s=NativeScreenData.settingsSnapshot(snapshot())
+        assertEquals(7L,s.revision);assertEquals(30,s.preferences.retentionDays);assertFalse(s.preferences.debugAudio)
+    }
+    @Test fun fieldPatchNeverReplacesThemeOrUnrelatedPreferences(){
+        val s=NativeScreenData.settingsSnapshot(snapshot())
+        val args=NativeScreenData.retentionPatch(s,90,true)
+        assertEquals(7L,args.getLong("expectedRevision"))
+        val edits=args.getJSONObject("edits")
+        assertEquals(2,edits.length());assertEquals(90,edits.getInt("/historyRetentionDays"));assertTrue(edits.getBoolean("/recordAudioForDebug"))
+        assertFalse(edits.has("/themeMode"));assertFalse(args.has("preferences"))
+    }
+    @Test fun unchangedControlsProduceNoDispatchedMutation(){
+        val s=NativeScreenData.settingsSnapshot(snapshot())
+        assertEquals(0,NativeScreenData.retentionPatch(s,30,false).getJSONObject("edits").length())
+    }
+    @Test fun disablingDebugAudioRetainsTheExplicitFalseValue(){
+        val s=NativeSettingsSnapshot(NativeSettings("system",30,true),42)
+        val edits=NativeScreenData.retentionPatch(s,30,false).getJSONObject("edits")
+        assertEquals(1,edits.length());assertTrue(edits.has("/recordAudioForDebug"));assertFalse(edits.getBoolean("/recordAudioForDebug"))
+    }
+    @Test fun malformedRevisionOrRetentionCannotBeSilentlyCoerced(){
+        for(value in listOf("7",7.5,-1))assertTrue(runCatching{NativeScreenData.settingsSnapshot(snapshot(value))}.isFailure)
+        val s=NativeScreenData.settingsSnapshot(snapshot())
+        assertTrue(runCatching{NativeScreenData.retentionPatch(s,-1,true)}.isFailure)
+    }
+}

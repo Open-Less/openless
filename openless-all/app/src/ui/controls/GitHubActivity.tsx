@@ -11,6 +11,8 @@ import * as React from 'react';
 import { AppWindow } from 'lucide-react';
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
 import { usePopupViewport } from '../layout/AppViewport';
+import { HoverLabelController } from '../../lib/hoverIntent';
+import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
 import { motion, useReducedMotion, type Transition } from 'framer-motion';
 import '../styles/github-activity.css';
 
@@ -42,12 +44,10 @@ const gapFor = (cellSize: number) => Math.max(2, Math.round(cellSize / 4));
 // never zero: weeks.slice(-0) would hand back the whole history instead of nothing
 const weeksFor = (months: number) => Math.max(1, Math.ceil(months * WEEKS_PER_MONTH));
 
-const PANEL_CURVE = [0.32, 0.72, 0, 1] as const;
-const PANEL_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
-const PANEL_DURATION_MS = 360;
+const PANEL_DURATION_MS = motionDuration.lg;
 const PANEL_TRANSITION: Transition = {
   duration: PANEL_DURATION_MS / 1000,
-  ease: PANEL_CURVE,
+  ease: motionCurve.move,
 };
 const TOOLTIP_EDGE = 8;
 
@@ -95,7 +95,7 @@ const LEVEL_OPACITY: Record<ContributionLevel, number> = {
 
 type LevelStyle = { backgroundColor: string; opacity: number };
 
-type HoveredDay = { day: Contribution; anchor: HTMLElement };
+type HoveredDay = { day: Contribution; anchor: HTMLElement; instant?: boolean };
 
 function toScale(accent: string | string[]): LevelStyle[] {
   if (typeof accent === 'string') {
@@ -123,16 +123,19 @@ function toWeeks(contributions: Contribution[]) {
 function DayTooltip({
   hovered,
   text,
+  id,
   clear,
 }: {
   hovered: HoveredDay;
   text: string;
+  id: string;
   clear: () => void;
 }) {
   const { boundary, container } = usePopupViewport();
   return (
     <BaseTooltip.Root
       open
+      disableHoverablePopup
       onOpenChange={(open) => {
         if (!open) clear();
       }}
@@ -147,7 +150,12 @@ function DayTooltip({
           sideOffset={TOOLTIP_EDGE}
           className="ol-tooltip-positioner ol-gha-tooltip"
         >
-          <BaseTooltip.Popup role="tooltip" className="ol-tooltip-bubble ol-gha-tooltip-bubble">
+          <BaseTooltip.Popup
+            id={id}
+            role="tooltip"
+            className="ol-tooltip-bubble ol-gha-tooltip-bubble"
+            data-instant={hovered.instant ? '' : undefined}
+          >
             {text}
           </BaseTooltip.Popup>
         </BaseTooltip.Positioner>
@@ -182,19 +190,39 @@ const ContributionGrid = ({
   const weeks = React.useMemo(() => toWeeks(contributions), [contributions]);
   const gap = cellGap;
   const ref = React.useRef<HTMLDivElement>(null);
+  const tooltipId = React.useId();
   const [hovered, setHovered] = React.useState<HoveredDay>();
+  const [focusedDate, setFocusedDate] = React.useState<string>();
+  const cellRefs = React.useRef(new Map<string, HTMLDivElement>());
 
   const cap = Math.min(weeks.length, weeksFor(months));
   const visible = weeks.slice(weeks.length - cap);
+  const flatDays = React.useMemo(() => visible.flat(), [visible]);
+  const defaultFocusableDate = flatDays[flatDays.length - 1]?.date;
+
+  const controller = React.useMemo(
+    () =>
+      new HoverLabelController<Contribution>((item) => {
+        setHovered(
+          item ? { day: item.data, anchor: item.anchor, instant: item.instant } : undefined,
+        );
+      }),
+    [],
+  );
+
+  React.useEffect(() => () => controller.dispose(), [controller]);
 
   React.useLayoutEffect(() => {
     const scroll = ref.current;
     if (scroll) scroll.scrollLeft = fitToWidth ? 0 : scroll.scrollWidth;
-    setHovered(undefined);
-  }, [weeks, fitToWidth, cellSize, cellGap]);
+    controller.dismiss();
+  }, [weeks, fitToWidth, cellSize, cellGap, controller]);
 
-  const hover = (day: Contribution) => (event: React.PointerEvent<HTMLElement>) => {
-    setHovered({ day, anchor: event.currentTarget });
+  const moveFocus = (weekIndex: number, dayIndex: number) => {
+    const target = visible[weekIndex]?.[dayIndex];
+    if (!target) return;
+    setFocusedDate(target.date);
+    cellRefs.current.get(target.date)?.focus();
   };
 
   return (
@@ -202,10 +230,12 @@ const ContributionGrid = ({
       ref={ref}
       className="ol-gha-grid"
       data-fit={fitToWidth || undefined}
-      tabIndex={0}
-      role="img"
+      role="group"
       aria-label={label}
-      onScroll={() => setHovered(undefined)}
+      onScroll={() => controller.dismiss()}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') controller.dismiss();
+      }}
     >
       <div className="ol-gha-grid-inner">
         {showMonths && (
@@ -221,27 +251,86 @@ const ContributionGrid = ({
         <div
           className="ol-gha-weeks"
           style={{ gap }}
+          onPointerMove={(event) => {
+            if (event.pointerType !== 'touch') {
+              controller.recordPointerMove(event.clientX, event.clientY);
+            }
+          }}
           onPointerLeave={(event) => {
-            if (event.pointerType !== 'touch') setHovered(undefined);
+            if (event.pointerType !== 'touch') controller.leaveGroup();
           }}
         >
           {visible.map((week, weekIndex) => (
             <div key={weekIndex} className="ol-gha-week" style={{ gap }}>
-              {week.map((day) => (
-                <div
-                  key={day.date}
-                  onPointerEnter={(event) => {
-                    if (event.pointerType !== 'touch') hover(day)(event);
-                  }}
-                  onPointerDown={(event) => {
-                    if (event.pointerType === 'touch') hover(day)(event);
-                  }}
-                  className="ol-gha-cell"
-                  style={{ width: cellSize, height: cellSize }}
-                >
-                  <div className="ol-gha-cell-fill" style={scale[day.level] ?? scale[0]} />
-                </div>
-              ))}
+              {week.map((day, dayIndex) => {
+                const isActive = hovered?.day.date === day.date;
+                const isTabStop = (focusedDate ?? defaultFocusableDate) === day.date;
+                return (
+                  <div
+                    key={day.date}
+                    ref={(node) => {
+                      if (node) cellRefs.current.set(day.date, node);
+                      else cellRefs.current.delete(day.date);
+                    }}
+                    role="button"
+                    tabIndex={isTabStop ? 0 : -1}
+                    aria-label={formatDay(day)}
+                    aria-describedby={isActive ? tooltipId : undefined}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === 'touch') return;
+                      controller.enterTrigger(
+                        { id: day.date, anchor: event.currentTarget, data: day },
+                        { x: event.clientX, y: event.clientY },
+                      );
+                    }}
+                    onPointerLeave={(event) => {
+                      if (event.pointerType !== 'touch') controller.leaveTrigger(day.date);
+                    }}
+                    onPointerDown={(event) => {
+                      if (event.pointerType === 'touch') {
+                        if (isActive) controller.dismiss();
+                        else controller.focusTrigger({ id: day.date, anchor: event.currentTarget, data: day });
+                      } else {
+                        controller.pressTrigger(day.date);
+                      }
+                    }}
+                    onFocus={(event) => {
+                      setFocusedDate(day.date);
+                      if (event.currentTarget.matches(':focus-visible')) {
+                        controller.focusTrigger({ id: day.date, anchor: event.currentTarget, data: day });
+                      }
+                    }}
+                    onBlur={() => controller.blurTrigger(day.date)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowRight') {
+                        event.preventDefault();
+                        moveFocus(Math.min(visible.length - 1, weekIndex + 1), dayIndex);
+                      } else if (event.key === 'ArrowLeft') {
+                        event.preventDefault();
+                        moveFocus(Math.max(0, weekIndex - 1), dayIndex);
+                      } else if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        moveFocus(weekIndex, Math.min(week.length - 1, dayIndex + 1));
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        moveFocus(weekIndex, Math.max(0, dayIndex - 1));
+                      } else if (event.key === 'Home') {
+                        event.preventDefault();
+                        moveFocus(0, dayIndex);
+                      } else if (event.key === 'End') {
+                        event.preventDefault();
+                        moveFocus(visible.length - 1, dayIndex);
+                      } else if (event.key === 'Escape') {
+                        controller.dismiss();
+                      }
+                    }}
+                    className="ol-gha-cell"
+                    style={{ width: cellSize, height: cellSize }}
+                  >
+                    <div className="ol-gha-cell-fill" style={scale[day.level] ?? scale[0]} />
+                  </div>
+                );
+              })}
             </div>
           ))}
         </div>
@@ -250,7 +339,8 @@ const ContributionGrid = ({
         <DayTooltip
           hovered={hovered}
           text={formatDay(hovered.day)}
-          clear={() => setHovered(undefined)}
+          id={tooltipId}
+          clear={() => controller.dismiss()}
         />
       )}
     </div>
@@ -280,7 +370,7 @@ const AppPreview = ({ app }: { app: ActivityApp }) => (
     name={app.name}
     className="ol-gha-app-avatar"
     fallback={
-      <span className="ol-gha-app-preview-name" title={app.name}>
+      <span className="ol-gha-app-preview-name">
         {app.name}
       </span>
     }
@@ -452,7 +542,7 @@ const GitHubActivity = ({
       }
       const animation = panel.animate([{ height: `${from}px` }, { height: `${target}px` }], {
         duration: PANEL_DURATION_MS,
-        easing: PANEL_EASING,
+        easing: motionEasing('move'),
       });
       panelMotion.current = animation;
       animation.onfinish = () => {

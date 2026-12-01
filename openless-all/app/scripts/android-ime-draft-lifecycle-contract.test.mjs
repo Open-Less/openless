@@ -46,7 +46,10 @@ test('discard cancels draft dictation before restoring the host result at the cu
 
 test('input restart cancels the session and closes the draft before initializing input', () => {
   const start = body('override fun onStartInput(');
-  assert.match(start, /^\s*cancelImeSession\(\)\s+closeDraft\(\)\s+super\.onStartInput\(/);
+  assert.match(
+    start,
+    /^\s*cancelImeSession\(\)\s+(?:revokeProducerTarget\(\)\s+)?closeDraft\(\)\s+super\.onStartInput\(/,
+  );
   for (const signature of ['override fun onFinishInputView(', 'override fun onFinishInput()']) {
     assert.match(body(signature), /closeDraft\(\)/);
   }

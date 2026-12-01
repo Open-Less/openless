@@ -290,12 +290,14 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                             line_breaks: 1,
                             exclamations: 0,
                             terminal_punctuation: 0,
+                            ..Default::default()
                         },
                     )
                     .unwrap();
             }
             prefs.expression_learning_enabled = true;
             prefs.cursor_context_enabled = true;
+            prefs.polish_context_window_minutes = 0;
             prefs.stable_transcription_enabled = stable;
             prefs.active_asr_provider = "sherpa-onnx-local".into();
             prefs.translation_target_language = "English".into();
@@ -883,4 +885,564 @@ async fn rapid_three_submissions_keep_pcm_and_join_final_input_before_the_next()
         }
         backend.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn async_cloud_startup_enters_recording_immediately_and_preserves_pcm_on_early_stop() {
+    use crate::ports::{
+        ActiveRecording, AudioConsumer, AudioRecorder, RecordingProgressSink, TextStreamSink,
+        TranscriptOutput, TranscriptionEngine, TranscriptionSession,
+    };
+
+    struct Recorder;
+    struct Recording(Arc<dyn AudioConsumer>);
+    impl AudioRecorder for Recorder {
+        fn start(
+            &self,
+            _: SessionId,
+            _: Arc<DictationContext>,
+            consumer: Arc<dyn AudioConsumer>,
+            _: Arc<dyn RecordingProgressSink>,
+        ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
+            consumer.consume_pcm_chunk(&[7u8, 1].repeat(1_600));
+            Box::pin(async move { Ok(Box::new(Recording(consumer)) as Box<dyn ActiveRecording>) })
+        }
+    }
+    impl ActiveRecording for Recording {
+        fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+            self.0.consume_pcm_chunk(&[9u8, 2]);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct SlowCloudTranscriber {
+        connect_gate: Arc<tokio::sync::Semaphore>,
+        received_pcm: Arc<Mutex<Vec<u8>>>,
+    }
+    struct SlowCloudSession {
+        received_pcm: Arc<Mutex<Vec<u8>>>,
+    }
+    impl AudioConsumer for SlowCloudSession {
+        fn consume_pcm_chunk(&self, pcm: &[u8]) {
+            self.received_pcm.lock().unwrap().extend_from_slice(pcm);
+        }
+    }
+    impl TranscriptionSession for SlowCloudSession {
+        fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
+            Box::pin(async {
+                Ok(TranscriptOutput {
+                    text: "early stop transcript".into(),
+                    duration_ms: 120,
+                })
+            })
+        }
+        fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    impl TranscriptionEngine for SlowCloudTranscriber {
+        fn start(
+            &self,
+            _: SessionId,
+            _: Arc<DictationContext>,
+            _: Arc<dyn TextStreamSink>,
+        ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
+            let gate = Arc::clone(&self.connect_gate);
+            let received_pcm = Arc::clone(&self.received_pcm);
+            Box::pin(async move {
+                gate.acquire().await.unwrap().forget();
+                Ok(Arc::new(SlowCloudSession { received_pcm }) as Arc<dyn TranscriptionSession>)
+            })
+        }
+    }
+
+    let data = TestDataDir::new("async-cloud-startup");
+    let connect_gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let received_pcm = Arc::new(Mutex::new(Vec::new()));
+    let mut deps = BackendDependencies::unsupported();
+    deps.task_spawner = Arc::new(TokioTaskSpawner);
+    deps.host_actions = Arc::new(FakeHost::default());
+    deps.text_inserter = Arc::new(FakeInserter);
+    deps.credential_store = llm_configured_credentials();
+    deps.dictation_engine = Arc::new(crate::DictationEngineRouter::new(Arc::new(
+        crate::PipelineDictationEngine::new(
+            Arc::new(Recorder),
+            Arc::new(SlowCloudTranscriber {
+                connect_gate: Arc::clone(&connect_gate),
+                received_pcm: Arc::clone(&received_pcm),
+            }),
+            Arc::new(crate::testing::FixtureTextPolisher::successful("unused")),
+        )
+        .with_async_startup_spawner(Arc::new(TokioTaskSpawner)),
+    )));
+    let backend = Arc::new(
+        OpenLessBackend::new(
+            BackendConfig {
+                data_dir: data.path().into(),
+                ..Default::default()
+            },
+            deps,
+        )
+        .unwrap(),
+    );
+    backend.start().await.unwrap();
+    backend
+        .activate_style_pack(crate::style_packs::BUILTIN_STYLE_PACK_RAW_ID)
+        .unwrap();
+
+    // Must enter Recording without waiting for cloud WebSocket handshake.
+    let id = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        backend.start_dictation(),
+    )
+    .await
+    .expect("start_dictation must not block on cloud ASR connect")
+    .unwrap();
+    assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Recording);
+
+    // Stop before handshake finishes; capture must still release immediately.
+    let owner = Arc::clone(&backend);
+    let stopping = tokio::spawn(async move { owner.stop_dictation_session(id).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        backend.wait_for_dictation_submission(id),
+    )
+    .await
+    .expect("submission must not wait for cloud ASR connect");
+
+    // Release cloud connect; buffered PCM must be replayed completely.
+    connect_gate.add_permits(1);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), stopping)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.raw_text, "early stop transcript");
+    let mut expected_pcm = [7u8, 1].repeat(1_600);
+    expected_pcm.extend_from_slice(&[9u8, 2]);
+    assert_eq!(*received_pcm.lock().unwrap(), expected_pcm);
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_refreshes_prior_turns() {
+    use crate::ports::{
+        ActiveRecording, AudioConsumer, AudioRecorder, PolishOutput, RecordingProgressSink,
+        TextPolisher, TextStreamSink, TranscriptOutput, TranscriptionEngine, TranscriptionSession,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    struct Recorder(AtomicUsize);
+    struct Recording;
+    impl AudioRecorder for Recorder {
+        fn start(
+            &self,
+            _: SessionId,
+            _: Arc<DictationContext>,
+            consumer: Arc<dyn AudioConsumer>,
+            _: Arc<dyn RecordingProgressSink>,
+        ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            consumer.consume_pcm_chunk(&[n as u8, 1].repeat(1_600));
+            Box::pin(async move { Ok(Box::new(Recording) as Box<dyn ActiveRecording>) })
+        }
+    }
+    impl ActiveRecording for Recording {
+        fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct OutOfOrderTranscriber {
+        counter: AtomicUsize,
+        seg1_release: Arc<tokio::sync::Semaphore>,
+        seg2_asr_done: Arc<tokio::sync::Notify>,
+    }
+    struct SegmentTranscript {
+        n: usize,
+        seg1_release: Arc<tokio::sync::Semaphore>,
+        seg2_asr_done: Arc<tokio::sync::Notify>,
+    }
+    impl AudioConsumer for SegmentTranscript {
+        fn consume_pcm_chunk(&self, _: &[u8]) {}
+    }
+    impl TranscriptionSession for SegmentTranscript {
+        fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
+            let n = self.n;
+            let seg1_release = Arc::clone(&self.seg1_release);
+            let seg2_asr_done = Arc::clone(&self.seg2_asr_done);
+            Box::pin(async move {
+                if n == 1 {
+                    seg1_release.acquire().await.unwrap().forget();
+                } else if n == 2 {
+                    seg2_asr_done.notify_one();
+                }
+                Ok(TranscriptOutput {
+                    text: format!("raw segment {n} long enough to polish"),
+                    duration_ms: 400,
+                })
+            })
+        }
+        fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    impl TranscriptionEngine for OutOfOrderTranscriber {
+        fn start(
+            &self,
+            _: SessionId,
+            _: Arc<DictationContext>,
+            _: Arc<dyn TextStreamSink>,
+        ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
+            let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let session = Arc::new(SegmentTranscript {
+                n,
+                seg1_release: Arc::clone(&self.seg1_release),
+                seg2_asr_done: Arc::clone(&self.seg2_asr_done),
+            });
+            Box::pin(async move { Ok(session as Arc<dyn TranscriptionSession>) })
+        }
+    }
+
+    type RecordedPolishCall = (String, Vec<(String, String)>);
+
+    #[derive(Default)]
+    struct CapturingPolisher {
+        calls: Arc<Mutex<Vec<RecordedPolishCall>>>,
+    }
+    impl TextPolisher for CapturingPolisher {
+        fn polish(
+            &self,
+            _: SessionId,
+            context: Arc<DictationContext>,
+            raw_text: String,
+            _: Arc<dyn TextStreamSink>,
+        ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+            let calls = Arc::clone(&self.calls);
+            Box::pin(async move {
+                let turns: Vec<(String, String)> = context
+                    .polish
+                    .prior_turns
+                    .iter()
+                    .map(|turn| (turn.raw_text.clone(), turn.polished_text.clone()))
+                    .collect();
+                calls.lock().unwrap().push((raw_text.clone(), turns));
+                Ok(PolishOutput::text(format!("polished:{raw_text}")))
+            })
+        }
+        fn cancel(&self, _: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let data = TestDataDir::new("concurrent-asr-prior-turns");
+    let seg1_release = Arc::new(tokio::sync::Semaphore::new(0));
+    let seg2_asr_done = Arc::new(tokio::sync::Notify::new());
+    let polisher = Arc::new(CapturingPolisher::default());
+    let mut deps = BackendDependencies::unsupported();
+    deps.task_spawner = Arc::new(TokioTaskSpawner);
+    deps.host_actions = Arc::new(FakeHost::default());
+    deps.text_inserter = Arc::new(FakeInserter);
+    deps.credential_store = llm_configured_credentials();
+    deps.dictation_engine = Arc::new(crate::DictationEngineRouter::new(Arc::new(
+        crate::PipelineDictationEngine::new(
+            Arc::new(Recorder(AtomicUsize::new(0))),
+            Arc::new(OutOfOrderTranscriber {
+                counter: AtomicUsize::new(0),
+                seg1_release: Arc::clone(&seg1_release),
+                seg2_asr_done: Arc::clone(&seg2_asr_done),
+            }),
+            polisher.clone(),
+        )
+        .with_async_startup_spawner(Arc::new(TokioTaskSpawner)),
+    )));
+    let backend = Arc::new(
+        OpenLessBackend::new(
+            BackendConfig {
+                data_dir: data.path().into(),
+                ..Default::default()
+            },
+            deps,
+        )
+        .unwrap(),
+    );
+    backend.start().await.unwrap();
+    let mut prefs = backend.get_preferences();
+    prefs.polish_context_window_minutes = 5;
+    prefs.polish_skip_max_chars = 0;
+    backend.set_preferences(prefs).unwrap();
+
+    // Start & submit segment 1 (its ASR stays blocked).
+    let id1 = backend.start_dictation().await.unwrap();
+    let b1 = Arc::clone(&backend);
+    let stop1 = tokio::spawn(async move { b1.stop_dictation_session(id1).await });
+    backend.wait_for_dictation_submission(id1).await;
+
+    // Start & submit segment 2 while segment 1 has not finished ASR or persisted history.
+    let id2 = backend.start_dictation().await.unwrap();
+    let b2 = Arc::clone(&backend);
+    let stop2 = tokio::spawn(async move { b2.stop_dictation_session(id2).await });
+    backend.wait_for_dictation_submission(id2).await;
+
+    // Prove Stage A ran concurrently: segment 2 finishes ASR while segment 1 is still blocked.
+    tokio::time::timeout(std::time::Duration::from_secs(2), seg2_asr_done.notified())
+        .await
+        .expect("segment 2 ASR must run concurrently while segment 1 ASR is in flight");
+    // Stage B must NOT let segment 2 polish ahead of segment 1.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(
+        polisher.calls.lock().unwrap().is_empty(),
+        "segment 2 must wait in Stage B FIFO queue until segment 1 completes"
+    );
+
+    // Release segment 1; both complete strictly in FIFO order, and segment 2 sees segment 1 in prior_turns.
+    seg1_release.add_permits(1);
+    let r1 = tokio::time::timeout(std::time::Duration::from_secs(2), stop1)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let r2 = tokio::time::timeout(std::time::Duration::from_secs(2), stop2)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(r1.polished_text, "polished:raw segment 1 long enough to polish");
+    assert_eq!(r2.polished_text, "polished:raw segment 2 long enough to polish");
+
+    {
+        let recorded = polisher.calls.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, "raw segment 1 long enough to polish");
+        assert!(recorded[0].1.is_empty(), "segment 1 had no prior turns");
+        assert_eq!(recorded[1].0, "raw segment 2 long enough to polish");
+        assert_eq!(
+            recorded[1].1,
+            vec![(
+                "raw segment 1 long enough to polish".to_string(),
+                "polished:raw segment 1 long enough to polish".to_string()
+            )],
+            "segment 2 must receive segment 1's newly persisted turn in prior_turns"
+        );
+    }
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_processing() {
+    use crate::ports::{
+        ActiveRecording, AudioConsumer, AudioRecorder, RecordingProgressSink, TextStreamSink,
+        TranscriptOutput, TranscriptionEngine, TranscriptionSession,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    struct Recorder(AtomicUsize);
+    struct Recording;
+    impl AudioRecorder for Recorder {
+        fn start(
+            &self,
+            _: SessionId,
+            _: Arc<DictationContext>,
+            consumer: Arc<dyn AudioConsumer>,
+            _: Arc<dyn RecordingProgressSink>,
+        ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            consumer.consume_pcm_chunk(&[n as u8, 1].repeat(1_600));
+            Box::pin(async move { Ok(Box::new(Recording) as Box<dyn ActiveRecording>) })
+        }
+    }
+    impl ActiveRecording for Recording {
+        fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct BlockingTranscriber {
+        counter: AtomicUsize,
+        release_first: Arc<tokio::sync::Semaphore>,
+    }
+    struct BlockingSession {
+        n: usize,
+        release_first: Arc<tokio::sync::Semaphore>,
+    }
+    impl AudioConsumer for BlockingSession {
+        fn consume_pcm_chunk(&self, _: &[u8]) {}
+    }
+    impl TranscriptionSession for BlockingSession {
+        fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
+            let n = self.n;
+            let release_first = Arc::clone(&self.release_first);
+            Box::pin(async move {
+                if n == 1 {
+                    release_first.acquire().await.unwrap().forget();
+                }
+                Ok(TranscriptOutput {
+                    text: format!("toggle segment {n}"),
+                    duration_ms: 200,
+                })
+            })
+        }
+        fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    impl TranscriptionEngine for BlockingTranscriber {
+        fn start(
+            &self,
+            _: SessionId,
+            _: Arc<DictationContext>,
+            _: Arc<dyn TextStreamSink>,
+        ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
+            let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let session = Arc::new(BlockingSession {
+                n,
+                release_first: Arc::clone(&self.release_first),
+            });
+            Box::pin(async move { Ok(session as Arc<dyn TranscriptionSession>) })
+        }
+    }
+
+    let data = TestDataDir::new("toggle-fn-rapid");
+    let release_first = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut deps = BackendDependencies::unsupported();
+    deps.task_spawner = Arc::new(TokioTaskSpawner);
+    deps.host_actions = Arc::new(FakeHost::default());
+    deps.text_inserter = Arc::new(FakeInserter);
+    deps.credential_store = llm_configured_credentials();
+    deps.dictation_engine = Arc::new(crate::DictationEngineRouter::new(Arc::new(
+        crate::PipelineDictationEngine::new(
+            Arc::new(Recorder(AtomicUsize::new(0))),
+            Arc::new(BlockingTranscriber {
+                counter: AtomicUsize::new(0),
+                release_first: Arc::clone(&release_first),
+            }),
+            Arc::new(crate::testing::FixtureTextPolisher::successful("unused")),
+        )
+        .with_async_startup_spawner(Arc::new(TokioTaskSpawner)),
+    )));
+    let backend = Arc::new(
+        OpenLessBackend::new(
+            BackendConfig {
+                data_dir: data.path().into(),
+                ..Default::default()
+            },
+            deps,
+        )
+        .unwrap(),
+    );
+    backend.start().await.unwrap();
+    backend
+        .activate_style_pack(crate::style_packs::BUILTIN_STYLE_PACK_RAW_ID)
+        .unwrap();
+    let mut prefs = backend.get_preferences();
+    prefs.hotkey.mode = crate::shared_types::HotkeyMode::Toggle;
+    prefs.hotkey.trigger = crate::shared_types::HotkeyTrigger::Fn;
+    prefs.dictation_hotkey = crate::shared_types::ShortcutBinding {
+        modifiers: Vec::new(),
+        primary: "Fn".into(),
+    };
+    backend.set_preferences(prefs).unwrap();
+
+    let t0 = std::time::Instant::now();
+    // Tap 1: start segment 1.
+    let started1 = backend
+        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
+            press_id: 1,
+            at: t0,
+        })
+        .await
+        .unwrap();
+    let id1 = match started1 {
+        CliDispatchOutcome::DictationStarted(id) => id,
+        other => panic!("expected segment 1 start, got {other:?}"),
+    };
+    let _ = backend
+        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
+            press_id: 1,
+            at: t0 + std::time::Duration::from_millis(60),
+        })
+        .await
+        .unwrap();
+
+    // Tap 2: stop segment 1 (background task keeps processing while mic releases).
+    let b1 = Arc::clone(&backend);
+    let stop1 = tokio::spawn(async move {
+        b1.dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
+            press_id: 2,
+            at: t0 + std::time::Duration::from_millis(400),
+        })
+        .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        backend.wait_for_dictation_submission(id1),
+    )
+    .await
+    .expect("segment 1 must release capture immediately");
+    let _ = backend
+        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
+            press_id: 2,
+            at: t0 + std::time::Duration::from_millis(460),
+        })
+        .await
+        .unwrap();
+
+    // Tap 3 immediately (40ms after tap 2): start segment 2 while segment 1 is still processing!
+    let started2 = backend
+        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
+            press_id: 3,
+            at: t0 + std::time::Duration::from_millis(500),
+        })
+        .await
+        .unwrap();
+    let id2 = match started2 {
+        CliDispatchOutcome::DictationStarted(id) => id,
+        other => panic!("expected immediate segment 2 start, got {other:?}"),
+    };
+    assert_ne!(id1, id2);
+    let _ = backend
+        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
+            press_id: 3,
+            at: t0 + std::time::Duration::from_millis(560),
+        })
+        .await
+        .unwrap();
+
+    // Tap 4: stop segment 2.
+    let b2 = Arc::clone(&backend);
+    let stop2 = tokio::spawn(async move {
+        b2.dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
+            press_id: 4,
+            at: t0 + std::time::Duration::from_millis(900),
+        })
+        .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        backend.wait_for_dictation_submission(id2),
+    )
+    .await
+    .expect("segment 2 must release capture immediately");
+
+    // Release segment 1 and verify both segments finish cleanly.
+    release_first.add_permits(1);
+    let res1 = tokio::time::timeout(std::time::Duration::from_secs(2), stop1)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let res2 = tokio::time::timeout(std::time::Duration::from_secs(2), stop2)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        res1,
+        CliDispatchOutcome::DictationCompleted(ref result) if result.raw_text == "toggle segment 1"
+    ));
+    assert!(matches!(
+        res2,
+        CliDispatchOutcome::DictationCompleted(ref result) if result.raw_text == "toggle segment 2"
+    ));
+    backend.shutdown().await.unwrap();
 }

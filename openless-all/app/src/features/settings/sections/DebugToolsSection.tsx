@@ -13,6 +13,7 @@ import type { HostDocumentReadResult } from '../../../api/contracts';
 import { useHotkeySettings } from '../../../data/preferences';
 import { Button as Btn } from '../../../ui/controls/Button';
 import { Card } from '../../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../../ui/feedback/LoadingSkeleton';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
@@ -90,7 +91,7 @@ export function DebugToolsSection() {
   if (!prefs) {
     return (
       <Card>
-        <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} />
       </Card>
     );
   }

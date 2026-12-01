@@ -1,5 +1,6 @@
 //! Vocabulary entries, hit accounting, and preset persistence.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -82,6 +83,57 @@ impl DictionaryStore {
     pub fn list(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
         let _guard = self.lock_store()?;
         crate::persistence::read_lossless_rows(&self.path, &["notes", "hitCount"])
+    }
+
+    pub(crate) fn selected_group(&self) -> Result<Option<VocabPreset>, BackendError> {
+        let Some(data_dir) = self
+            .path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+        else {
+            return Ok(None);
+        };
+        match active_vocab_group_id(data_dir)? {
+            Some(id) => Ok(list_vocab_presets(data_dir)?
+                .custom
+                .into_iter()
+                .find(|group| group.id == id)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn effective_phrases(&self) -> Result<Vec<String>, BackendError> {
+        if let Some(group) = self.selected_group()? {
+            return Ok(group_phrases(group));
+        }
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.phrase)
+            .collect())
+    }
+
+    pub(crate) fn append_phrases(&self, phrases: Vec<String>) -> Result<usize, BackendError> {
+        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+            &self.path,
+            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            || {
+                let _guard = self.lock_store()?;
+                let mut entries = self.read_locked()?;
+                let additions =
+                    unique_phrases(phrases, entries.iter().map(|entry| entry.phrase.as_str()));
+                let count = additions.len();
+                if count > 0 {
+                    entries.splice(
+                        0..0,
+                        additions.into_iter().map(|phrase| new_entry(phrase, None)),
+                    );
+                    self.write_locked(&entries)?;
+                }
+                Ok(count)
+            },
+        )
     }
 
     pub(crate) fn sync_snapshot(
@@ -323,6 +375,130 @@ pub fn list_vocab_presets(data_dir: &Path) -> Result<VocabPresetStore, BackendEr
     crate::persistence::read_lossless_object(&data_dir.join("vocab-presets.json"))
 }
 
+const ACTIVE_GROUP_FILE: &str = "active-vocab-group.json";
+static PRESET_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn active_vocab_group_id(data_dir: &Path) -> Result<Option<String>, BackendError> {
+    crate::persistence::read_lossless_object(&data_dir.join(ACTIVE_GROUP_FILE))
+}
+
+pub(crate) fn set_active_vocab_group(
+    data_dir: &Path,
+    id: Option<&str>,
+) -> Result<(), BackendError> {
+    if let Some(id) = id {
+        if id.is_empty()
+            || !list_vocab_presets(data_dir)?
+                .custom
+                .iter()
+                .any(|group| group.id == id)
+        {
+            return Err(group_missing());
+        }
+    }
+    let json =
+        serde_json::to_vec(&id).map_err(|_| persistence_error("encode active vocabulary group"))?;
+    atomic_write(&data_dir.join(ACTIVE_GROUP_FILE), &json)
+}
+
+pub(crate) fn write_vocab_group(
+    data_dir: &Path,
+    expected: Option<VocabPreset>,
+    mut draft: VocabPreset,
+) -> Result<VocabPreset, BackendError> {
+    draft.name = draft.name.trim().to_string();
+    if draft.name.is_empty() {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidArgument,
+            "vocabulary group name is empty",
+        ));
+    }
+    let valid_id = match &expected {
+        Some(group) => !draft.id.is_empty() && group.id == draft.id,
+        None => draft
+            .id
+            .strip_prefix("user-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+    };
+    if !valid_id {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidArgument,
+            "invalid vocabulary group ID",
+        ));
+    }
+    if expected
+        .as_ref()
+        .is_none_or(|group| group.phrases != draft.phrases)
+    {
+        draft.phrases = unique_phrases(draft.phrases, std::iter::empty());
+    }
+    mutate_vocab_presets(data_dir, |store| {
+        let current = store.custom.iter_mut().find(|group| group.id == draft.id);
+        match (current, expected) {
+            // A retry can arrive after the previous attempt replaced the file.
+            (Some(current), _) if *current == draft => Ok((draft, false)),
+            (Some(current), Some(expected)) if *current == expected => {
+                *current = draft.clone();
+                Ok((draft, true))
+            }
+            (None, None) => {
+                store.custom.push(draft.clone());
+                Ok((draft, true))
+            }
+            (None, Some(_)) => Err(group_missing()),
+            (Some(_), _) => Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "vocabulary group changed since it was opened",
+            )),
+        }
+    })
+}
+
+pub(crate) fn append_vocab_group_phrases(
+    data_dir: &Path,
+    id: &str,
+    phrases: Vec<String>,
+) -> Result<usize, BackendError> {
+    mutate_vocab_presets(data_dir, |store| {
+        let group = store
+            .custom
+            .iter_mut()
+            .find(|group| group.id == id)
+            .ok_or_else(group_missing)?;
+        let additions = unique_phrases(phrases, group.phrases.iter().map(String::as_str));
+        let count = additions.len();
+        group.phrases.extend(additions);
+        Ok((count, count > 0))
+    })
+}
+
+fn group_missing() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::InvalidArgument,
+        "vocabulary group no longer exists",
+    )
+}
+
+pub(crate) fn group_phrases(group: VocabPreset) -> Vec<String> {
+    unique_phrases(group.phrases, std::iter::empty())
+}
+
+fn unique_phrases<'a>(
+    phrases: Vec<String>,
+    existing: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut seen: HashSet<_> = existing
+        .map(|phrase| phrase.trim().to_lowercase())
+        .collect();
+    phrases
+        .into_iter()
+        .filter_map(|phrase| {
+            let phrase = phrase.trim();
+            (!phrase.is_empty() && seen.insert(phrase.to_lowercase())).then(|| phrase.to_string())
+        })
+        .collect()
+}
+
 pub fn builtin_vocab_presets() -> Vec<VocabPreset> {
     serde_json::from_str(include_str!("../../../assets/vocab-presets.json"))
         .expect("bundled vocabulary presets must be valid JSON")
@@ -352,16 +528,35 @@ pub fn resolve_vocab_presets(store: &VocabPresetStore) -> Vec<VocabPreset> {
 }
 
 pub fn save_vocab_presets(data_dir: &Path, store: &VocabPresetStore) -> Result<(), BackendError> {
+    mutate_vocab_presets(data_dir, |current| {
+        let changed = current != store;
+        if changed {
+            *current = store.clone();
+        }
+        Ok(((), changed))
+    })
+}
+
+fn mutate_vocab_presets<T>(
+    data_dir: &Path,
+    mutate: impl FnOnce(&mut VocabPresetStore) -> Result<(T, bool), BackendError>,
+) -> Result<T, BackendError> {
+    let path = data_dir.join("vocab-presets.json");
     crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-        &data_dir.join("vocab-presets.json"),
+        &path,
         crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
         || {
-            // A typed replacement may not erase fields introduced by a newer app.
-            let _: VocabPresetStore =
-                crate::persistence::read_lossless_object(&data_dir.join("vocab-presets.json"))?;
-            let json = serde_json::to_vec_pretty(store)
-                .map_err(|_| persistence_error("encode vocabulary presets"))?;
-            atomic_write(&data_dir.join("vocab-presets.json"), &json)
+            let _guard = PRESET_WRITE_LOCK
+                .lock()
+                .map_err(|_| persistence_error("lock vocabulary presets"))?;
+            let mut store = list_vocab_presets(data_dir)?;
+            let (result, changed) = mutate(&mut store)?;
+            if changed {
+                let json = serde_json::to_vec_pretty(&store)
+                    .map_err(|_| persistence_error("encode vocabulary presets"))?;
+                atomic_write(&path, &json)?;
+            }
+            Ok(result)
         },
     )
 }
@@ -381,6 +576,117 @@ pub(crate) fn save_vocab_presets_for_sync(
 mod tests {
     use super::*;
     use crate::types::VocabPreset;
+
+    fn temp_group_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("openless-vocab-groups-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn vocabulary_groups_keep_legacy_data_and_detect_conflicting_edits() {
+        let dir = temp_group_dir();
+        let data_dir = dir.as_path();
+        std::fs::write(
+            data_dir.join("vocab-presets.json"),
+            r#"{"custom":[{"id":"user-1","name":"教育","phrases":["张宇晨","OpenLess"]}]}"#,
+        )
+        .unwrap();
+        let legacy = list_vocab_presets(data_dir).unwrap().custom.remove(0);
+        let store = DictionaryStore::at_data_dir(data_dir);
+        let default = store.add("张雨辰".into(), None).unwrap();
+        assert_eq!(store.effective_phrases().unwrap(), vec!["张雨辰"]);
+
+        set_active_vocab_group(data_dir, Some(&legacy.id)).unwrap();
+        assert_eq!(
+            store.effective_phrases().unwrap(),
+            vec!["张宇晨", "OpenLess"]
+        );
+        let added = append_vocab_group_phrases(
+            data_dir,
+            &legacy.id,
+            vec![
+                " openless ".into(),
+                "李四".into(),
+                " 李四 ".into(),
+                "".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(added, 1);
+        let conflict = write_vocab_group(
+            data_dir,
+            Some(legacy.clone()),
+            VocabPreset {
+                name: "一班".into(),
+                phrases: vec![],
+                ..legacy
+            },
+        )
+        .unwrap_err();
+        assert_eq!(conflict.code, BackendErrorCode::Busy);
+        let record = list_vocab_presets(data_dir).unwrap().custom.remove(0);
+        let saved = write_vocab_group(
+            data_dir,
+            Some(record.clone()),
+            VocabPreset {
+                name: "一班".into(),
+                ..record
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.id, "user-1");
+        let reopened = DictionaryStore::at_data_dir(data_dir);
+        assert_eq!(reopened.selected_group().unwrap(), Some(saved));
+        assert_eq!(
+            reopened.effective_phrases().unwrap(),
+            vec!["张宇晨", "OpenLess", "李四"]
+        );
+        assert_eq!(reopened.list().unwrap(), vec![default]);
+
+        let empty = VocabPreset {
+            id: format!("user-{}", uuid::Uuid::new_v4().simple()),
+            name: "空词库".into(),
+            phrases: vec![],
+        };
+        crate::persistence::fail_next_atomic_write(&data_dir.join("vocab-presets.json"), true);
+        let uncertain = write_vocab_group(data_dir, None, empty.clone()).unwrap_err();
+        assert_eq!(uncertain.code, BackendErrorCode::OutcomeUnknown);
+        let empty = write_vocab_group(data_dir, None, empty).unwrap();
+        assert_eq!(list_vocab_presets(data_dir).unwrap().custom.len(), 2);
+        set_active_vocab_group(data_dir, Some(&empty.id)).unwrap();
+        assert!(reopened.effective_phrases().unwrap().is_empty());
+        save_vocab_presets(data_dir, &VocabPresetStore::default()).unwrap();
+        assert_eq!(reopened.effective_phrases().unwrap(), vec!["张雨辰"]);
+        assert!(append_vocab_group_phrases(data_dir, &empty.id, vec!["新词".into()]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn vocabulary_batch_append_preserves_disabled_spellings_and_is_retryable() {
+        let dir = temp_group_dir();
+        let store = DictionaryStore::at_data_dir(&dir);
+        let previous = store
+            .add("OpenLess".into(), Some("existing note".into()))
+            .unwrap();
+        store.set_enabled(&previous.id, false).unwrap();
+        let mut import: Vec<String> = (0..350).map(|index| format!("名单 {index}")).collect();
+        import.extend([" openless ".into(), "".into(), "名单 0 ".into()]);
+        crate::persistence::fail_next_atomic_write(&dir.join("dictionary.json"), false);
+        assert!(store.append_phrases(import.clone()).is_err());
+        assert_eq!(store.list().unwrap().len(), 1);
+        assert_eq!(store.append_phrases(import.clone()).unwrap(), 350);
+        assert_eq!(store.append_phrases(import).unwrap(), 0);
+        let entries = store.list().unwrap();
+        assert_eq!(entries.len(), 351);
+        assert_eq!(entries[0].phrase, "名单 0");
+        let preserved = entries.last().unwrap();
+        assert_eq!(preserved.id, previous.id);
+        assert_eq!(preserved.phrase, previous.phrase);
+        assert_eq!(preserved.note, previous.note);
+        assert!(!preserved.enabled);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn temp_store() -> (DictionaryStore, PathBuf) {
         let path = std::env::temp_dir().join(format!(

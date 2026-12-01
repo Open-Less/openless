@@ -1,0 +1,300 @@
+/* Shared EmptyState component — page, card, row, and menu scales. */
+
+@keyframes ol-empty-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ol-empty-in-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ol-empty-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ol-empty {
+  animation: ol-empty-in 300ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ol-empty {
+    animation: ol-empty-in-fade 180ms ease-out both;
+  }
+}
+
+/* Duotone icons: mark at 100% currentColor, body mixed over surface for light & dark. */
+.ol-empty-duotone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ol-empty-accent);
+  --kd-b: color-mix(in srgb, currentColor 28%, var(--ol-surface));
+}
+
+.ol-empty-duotone[data-tone='neutral'] {
+  color: var(--ol-ink-3);
+}
+
+.ol-empty-duotone[data-tone='error'] {
+  color: var(--ol-err);
+}
+
+.ol-empty-duotone > svg {
+  display: block;
+}
+
+.ol-empty-wireframe {
+  display: block;
+  flex-shrink: 0;
+}
+
+.ol-empty-spin {
+  animation: ol-empty-spin 800ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ol-empty-spin {
+    animation: none;
+  }
+}
+
+/* ---- Page size ---- */
+.ol-empty--page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  width: 100%;
+  padding: clamp(28px, 7vh, 56px) 24px clamp(36px, 10vh, 80px);
+  gap: 10px;
+}
+
+.ol-empty--page .ol-empty-picture {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.ol-empty--page .ol-empty-title {
+  margin: 0;
+  max-width: 360px;
+  font-size: 14px;
+  font-weight: var(--ol-font-weight-semibold);
+  line-height: 1.4;
+  color: var(--ol-ink);
+  text-wrap: balance;
+}
+
+.ol-empty--page .ol-empty-desc {
+  margin: 0;
+  max-width: 360px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ol-ink-3);
+}
+
+.ol-empty--page .ol-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* ---- Card size (single horizontal row: 40x40 tile + title + trailing ghost button) ---- */
+.ol-empty--card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 12px 14px;
+  border-radius: var(--ol-r-md);
+  border: 0.5px solid var(--ol-line);
+  background: var(--ol-surface-2);
+  text-align: left;
+}
+
+.ol-empty--card .ol-empty-tile {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--ol-control-radius);
+  border: 0.5px solid var(--ol-pill-blue-border);
+  background: var(--ol-empty-tile-bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ol-empty--card .ol-empty-duotone {
+  --kd-b: color-mix(in srgb, currentColor 26%, var(--ol-surface-2));
+}
+
+.ol-empty--card[data-kind='no-access'] .ol-empty-tile,
+.ol-empty--card[data-kind='all-done'] .ol-empty-tile {
+  border-color: var(--ol-line);
+  background: var(--ol-empty-tile-neutral-bg);
+}
+
+.ol-empty--card[data-kind='failed'] {
+  border-color: color-mix(in srgb, var(--ol-err) 28%, var(--ol-line));
+  background: color-mix(in srgb, var(--ol-err) 6%, var(--ol-surface-2));
+}
+
+.ol-empty--card[data-kind='failed'] .ol-empty-tile {
+  border-color: color-mix(in srgb, var(--ol-err) 28%, transparent);
+  background: color-mix(in srgb, var(--ol-err) 12%, var(--ol-surface-2));
+}
+
+.ol-empty--card .ol-empty-body {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ol-empty--card .ol-empty-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: var(--ol-font-weight-medium);
+  line-height: 1.45;
+  color: var(--ol-ink);
+  overflow-wrap: anywhere;
+}
+
+.ol-empty--card .ol-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* ---- Row size (list-row height: muted text + trailing ghost/text action) ---- */
+.ol-empty--row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 12px;
+  border-radius: var(--ol-control-radius);
+  border: 1px dashed var(--ol-line);
+  background: transparent;
+  text-align: left;
+}
+
+.ol-empty--row[data-kind='failed'] {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--ol-err) 30%, var(--ol-line));
+  background: color-mix(in srgb, var(--ol-err) 5%, var(--ol-surface));
+}
+
+.ol-empty--row .ol-empty-body {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.ol-empty--row .ol-empty-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: var(--ol-font-weight-normal);
+  line-height: 1.45;
+  color: var(--ol-ink-3);
+  overflow-wrap: anywhere;
+}
+
+.ol-empty--row[data-kind='failed'] .ol-empty-title {
+  color: var(--ol-ink-2);
+}
+
+.ol-empty--row .ol-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* ---- Menu size (single faint-grey line, no icon, no button) ---- */
+.ol-empty--menu {
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ol-ink-4);
+  text-align: center;
+  user-select: none;
+}
+
+/* ---- Collapsible technical details for failed states ---- */
+.ol-empty-details {
+  width: 100%;
+  max-width: 420px;
+  margin-top: 2px;
+  text-align: left;
+}
+
+.ol-empty--card .ol-empty-details,
+.ol-empty--row .ol-empty-details {
+  max-width: none;
+  flex-basis: 100%;
+}
+
+.ol-empty-details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ol-ink-4);
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .ol-empty-details-toggle:hover {
+    color: var(--ol-ink-2);
+  }
+}
+
+.ol-empty-details-code {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ol-line);
+  background: var(--ol-surface-2);
+  font-family: var(--ol-font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ol-ink-3);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 120px;
+  overflow-y: auto;
+}

@@ -8,6 +8,7 @@ import {
   newGuideProgress,
   readGuideProgress,
   saveGuideProgress,
+  markTutorialSeen,
   setDesktopOnboardingFinished,
   type GuideAnswer,
   type GuideProgress,
@@ -22,6 +23,9 @@ import {
 } from '../../api/permissions';
 import { getCredentials } from '../../api/providers';
 import { useHotkeySettings } from '../../data/preferences';
+import { buildTutorialLabels } from './tutorialLabels';
+import { DESKTOP_GUIDE_TUTORIAL } from './tutorialManifest';
+import { APP_VERSION } from '../../lib/appVersion';
 import { useProviderForm } from '../providers/ProviderForm';
 import { getRuntimeOS, isPreviewHost, isTauriHost } from '../../runtime/environment';
 
@@ -157,6 +161,12 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
           setStorageError(true);
         }
       }
+      // Anyone who finished, or left while on a tutorial page, has already met the tutorial.
+      if (finished || steps.indexOf(step) >= steps.indexOf('tutorialShortcut')) {
+        await markTutorialSeen(DESKTOP_GUIDE_TUTORIAL, APP_VERSION, { skipped: !finished }).catch(
+          (reason) => console.warn('[onboarding] tutorial record failed', reason),
+        );
+      }
       if (isTauriHost()) await setDesktopOnboardingFinished(finished);
       await onComplete();
     });
@@ -204,6 +214,8 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
       setEditing(false);
       persist({ ...progress, step: steps[Math.max(0, index - 1)] });
     });
+  const tutorialLabels = buildTutorialLabels(prefs, t);
+  const dictationKey = tutorialLabels.dictationKey;
   const title = (id: GuideStep) =>
     t(
       `desktopGuide.${id === 'welcome' ? 'title' : id === 'recognition' && multimodal ? 'omniTitle' : `${id}Title`}`,
@@ -211,6 +223,7 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
         name: progress.name
           ? `${i18n.language.startsWith('zh') ? '，' : ', '}${progress.name}`
           : '',
+        key: dictationKey,
       },
     );
   const body = (id: GuideStep) =>
@@ -307,5 +320,6 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
     primaryLabel,
     primaryDisabled,
     primaryAction,
+    tutorialLabels,
   };
 }

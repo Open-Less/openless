@@ -1,4 +1,5 @@
 import { segmentInsertUnits, selectInsertTextWindow } from './insertTextAnimation';
+import { motionEasing } from './motionTiming';
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const WORD = /[\p{L}\p{N}\p{M}]/u;
@@ -170,7 +171,7 @@ export function mountTextReveals(
             { opacity: 0, filter: 'blur(2px)' },
             { opacity: 1, filter: 'blur(0px)' },
           ],
-          { duration: ANSWER_REVEAL.durationMs, easing: 'ease-out', fill: 'both' },
+          { duration: ANSWER_REVEAL.durationMs, easing: motionEasing('strong'), fill: 'both' },
         );
         animation.id = 'ol-answer-reveal';
         animation.currentTime = now - active[index].start;

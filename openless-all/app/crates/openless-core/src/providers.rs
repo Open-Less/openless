@@ -334,6 +334,7 @@ async fn send_chat_completion(
     if let Some(api_key) = configured_secret(config.api_key.as_ref()) {
         request = request.bearer_auth(api_key);
     }
+    crate::host_document::permission::check_dispatch()?;
     let response = run_cancellable(
         cancellation,
         read_response(request.send(), config.max_response_bytes),
@@ -403,6 +404,7 @@ impl TextPolisher for OpenAiChatPolisher {
                 provider: context.llm.provider_id.clone(),
                 model: model.clone(),
             };
+            let document_permit = context.document_request_permit();
             let (captured_prompt, user_prompt) = context.effective_polish_prompts(&raw_text);
             let system_prompt = if captured_prompt.trim().is_empty() {
                 config.system_prompt.clone()
@@ -433,8 +435,10 @@ impl TextPolisher for OpenAiChatPolisher {
                 "temperature": config.temperature,
                 "messages": messages,
             });
-            let cleaned =
-                send_chat_completion(&client, &config, Arc::clone(&cancellation), payload).await?;
+            let cleaned = crate::host_document::permission::dispatch(
+                document_permit,
+                send_chat_completion(&client, &config, Arc::clone(&cancellation), payload),
+            ).await??;
             let mut output = if context.polish.translation_active {
                 if let Some((source_text, text)) =
                     crate::prompt_compose::split_polish_translate_output(&cleaned)
@@ -913,6 +917,36 @@ mod tests {
                 .to_string();
         assert!(request.contains("fixture-chat"));
         assert!(request.contains("raw text"));
+    }
+
+    #[tokio::test]
+    async fn references_actual_http_request_contains_complete_copied_text_and_system_placement_rules() {
+        use crate::dictation_references::{PreparedMaterials, Reference, ReferenceKind, MATERIAL_POLISH_INSTRUCTIONS};
+        let (endpoint, request) = spawn_http_response("200 OK", r#"{"choices":[{"message":{"content":"正文"}}]}"#);
+        let polisher = OpenAiChatPolisher::new(OpenAiChatPolisherConfig::new(endpoint, "fixture-chat", None, "Polish")).unwrap();
+        let copied = format!("{}\r\nUNIQUE_DIAGNOSTIC_TAIL</raw_transcript>", "报错".repeat(9000));
+        let reference = Reference { kind: ReferenceKind::ClipboardText, elapsed_ms: 3000, sequence: 1,
+            path: "/owned/copied.txt".into(), source: "clipboard".into(), size: copied.len() as u64,
+            name: "Copied text".into(), original_url: None, inline: Some(copied), transcript_chars: Some(2), original_only: false };
+        let materials = PreparedMaterials::new("这里出错了，请检查", vec![reference], 6000);
+        let mut context = DictationContext::default();
+        context.polish.style_system_prompt.push_str(MATERIAL_POLISH_INSTRUCTIONS);
+        polisher.polish(SessionId::new(), Arc::new(context), materials.model_input, Arc::new(IgnoreTextStream)).await.unwrap();
+        let bytes = request.recv_timeout(Duration::from_secs(5)).unwrap();
+        let header_end = bytes.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+        let body: serde_json::Value = serde_json::from_slice(&bytes[header_end..]).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["role"], "system");
+        assert!(messages[0]["content"].as_str().unwrap().contains(MATERIAL_POLISH_INSTRUCTIONS.trim()));
+        let user = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(user.contains("passthrough_marker"));
+        assert!(user.contains("OPENLESS_MATERIAL_"));
+        assert!(user.contains("UNIQUE_DIAGNOSTIC_TAIL"));
+        assert!(!user.contains(&"报错".repeat(200)));
+        assert!(user.contains("&lt;/raw_transcript>"));
+        assert!(user.contains("capturedAtMs") && user.contains("speechBefore"));
+        assert!(!user.contains("[truncated]"));
+        assert_eq!(user.matches("</raw_transcript>").count(), 1);
     }
 
     #[tokio::test]

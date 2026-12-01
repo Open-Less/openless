@@ -87,7 +87,7 @@ fn skip_auto_style_hotkey_bridge_loop(
             ComboHotkeyEvent::Released { .. } => {
                 if let Some((Some(id), revision)) = owner.take() {
                     if inner.backend.snapshot().preferences_revision == revision {
-                        let _ = inner.backend.toggle_dictation_style_for_session(id);
+                        handle_skip_auto_style_hotkey(&inner, id);
                     }
                 }
             },
@@ -447,23 +447,28 @@ fn handle_selection_workspace_hotkey_pressed(inner: &Arc<Inner>) {
             }
             Err(error) => {
                 log::warn!("[selection-polish] hotkey workflow failed: {error}");
+                let locale = inner.backend.services().remote_input.status()
+                    .map(|status| status.locale)
+                    .unwrap_or_else(|_| inner.backend.config().locale.clone());
                 let message = match error.message.as_str() {
+                    "selectionPolishWriteUnconfirmed" => crate::selection::uncertain_write_message(&locale),
                     "selectionPolishNoSelection" | "selected text must not be empty" => {
-                        "未选中内容"
+                        crate::selection::no_selection_message(&locale)
                     }
                     "selectionPolishSelectionTooLong" => {
-                        "选区超过 4000 字，未替换，以免删掉中间没有读到的原文"
+                        "无法完整读取选区，未替换"
                     }
                     "selectionPolishTargetUnavailable" => "目标输入框不可用，请重新选择",
                     "selectionPolishTargetChanged" | "selectionPolishSelectionChanged" => {
                         "选区已变化，未替换"
                     }
-                    _ if error.message.contains("llmResponseIncomplete")
+                    _ if error.message == "selectionInputTooLarge"
+                        || error.message.contains("llmResponseIncomplete")
                         || error.message.contains("context_length")
                         || error.message.contains("maximum context")
                         || error.message.contains("413") =>
                     {
-                        "服务无法完整处理全文，未替换；原文已保存在 App 的历史记录"
+                        crate::selection::capacity_failure_message(&locale)
                     }
                     "selectionOriginalCopyFailed" | "selectionOriginalUnavailable" => {
                         "无法保护原文，已停止，未替换"
@@ -2221,7 +2226,7 @@ pub(super) fn hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<HotkeyEve
             #[cfg(not(mobile))]
             HotkeyEvent::SkipAutoStyleTapped(context) => {
                 if inner.backend.snapshot().preferences_revision == context.preferences_revision {
-                    let _ = inner.backend.toggle_dictation_style_for_session(context.session_id);
+                    handle_skip_auto_style_hotkey(&inner, context.session_id);
                 }
             }
             #[cfg(not(mobile))]
@@ -2823,6 +2828,8 @@ pub(crate) mod windows_less_computer_tests {
             fixture_coordinator(crate::types::HotkeyMode::Toggle, std::time::Duration::ZERO);
         coordinator.inner.host.begin_insert_fallback_card();
         let expected = CapsulePayload {
+            reference_count: 0,
+            reference_notice: None,
             session_id: None,
             state: CapsuleState::Recording,
             level: 0.0,

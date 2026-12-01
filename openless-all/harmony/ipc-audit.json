@@ -1,9 +1,16 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 194,
+  "total": 206,
   "wired": 108,
-  "missing": 86,
+  "missing": 98,
   "commands": [
+    {
+      "name": "accept_history_learning",
+      "calledFrom": [
+        "src/lib/ipc/historyLearning.ts"
+      ],
+      "implementation": "unimplemented"
+    },
     {
       "name": "accept_pending_correction",
       "calledFrom": [
@@ -54,6 +61,13 @@
       "implementation": "unimplemented"
     },
     {
+      "name": "append_vocab_phrases",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "apply_quick_note_repolish",
       "calledFrom": [
         "src/lib/ipc/history.ts"
@@ -61,11 +75,25 @@
       "implementation": "rust"
     },
     {
+      "name": "begin_history_learning",
+      "calledFrom": [
+        "src/lib/ipc/historyLearning.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "cancel_dictation",
       "calledFrom": [
         "src/lib/ipc/dictation.ts"
       ],
       "implementation": "arkts"
+    },
+    {
+      "name": "cancel_history_learning",
+      "calledFrom": [
+        "src/lib/ipc/historyLearning.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "cancel_selection_voice_intent_prompt",
@@ -362,6 +390,13 @@
       "implementation": "rust"
     },
     {
+      "name": "delete_history_reference_image",
+      "calledFrom": [
+        "src/lib/ipc/history.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "delete_style_pack",
       "calledFrom": [
         "src/lib/ipc/style-packs.ts"
@@ -467,6 +502,13 @@
       "implementation": "unimplemented"
     },
     {
+      "name": "get_capsule_style_menu_request",
+      "calledFrom": [
+        "src/lib/ipc/dictation.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "get_credentials",
       "calledFrom": [
         "src/lib/ipc/asr-credentials.ts"
@@ -479,6 +521,13 @@
         "src/lib/ipc/settings.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "get_dictation_references_status",
+      "calledFrom": [
+        "src/api/dictationReferences.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "get_dictation_style_target",
@@ -719,6 +768,13 @@
       "implementation": "rust"
     },
     {
+      "name": "list_vocab_groups",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "list_vocab_presets",
       "calledFrom": [
         "src/lib/ipc/vocab.ts"
@@ -864,6 +920,13 @@
         "src/lib/ipc/asr-credentials.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "read_history_reference_image",
+      "calledFrom": [
+        "src/lib/ipc/history.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "read_style_pack_icon",
@@ -1039,6 +1102,13 @@
         "src/lib/ipc/style-packs.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "set_active_vocab_group",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "set_android_audio_monitoring",
@@ -1301,6 +1371,13 @@
       "implementation": "unimplemented"
     },
     {
+      "name": "submit_history_learning",
+      "calledFrom": [
+        "src/lib/ipc/historyLearning.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "take_splash_playback",
       "calledFrom": [
         "src/lib/ipc/splash.ts"
@@ -1367,6 +1444,13 @@
       "name": "voice_edit_window_open",
       "calledFrom": [
         "src/lib/ipc/voice-edit-session.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
+      "name": "write_vocab_group",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
       ],
       "implementation": "unimplemented"
     }

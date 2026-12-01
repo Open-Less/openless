@@ -73,6 +73,37 @@ pub enum HistoryInsertStatus {
     NotRequested,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum HistoryReferenceKind {
+    Text,
+    Link,
+    Image,
+    File,
+    Directory,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryReference {
+    pub sequence: u32,
+    pub kind: HistoryReferenceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DictationSession {
@@ -113,6 +144,8 @@ pub struct DictationSession {
     pub asr_ms: Option<u64>,
     #[serde(default)]
     pub polish_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<HistoryReference>,
 }
 
 impl DictationSession {

@@ -23,7 +23,8 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 
 [features]
-default = []
+default = ["x11-clipboard"]
+x11-clipboard = ["dep:x11rb"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
@@ -38,7 +39,9 @@ cpal = { version = "0.18.2", default-features = false, features = ["pipewire", "
 libc = "0.2"
 roxmltree = "0.21.1"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-
+x11rb = { version = "0.14.0", optional = true, features = ["randr", "xfixes"] }
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 axum = { version = "0.8.9", default-features = false, features = ["ws", "http1", "tokio"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server", "http1"] }
 local-ip-address = "0.6"

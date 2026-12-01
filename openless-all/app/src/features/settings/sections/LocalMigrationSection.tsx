@@ -64,7 +64,7 @@ export function LocalMigrationSection() {
         {opening ? t('settings.localMigration.opening') : t('settings.localMigration.open')}
       </Btn>
       {error && (
-        <p role="alert" style={{ margin: '10px 0 0', color: 'var(--ol-danger)', fontSize: 12 }}>
+        <p role="alert" style={{ margin: '10px 0 0', color: 'var(--ol-err)', fontSize: 12 }}>
           {t('settings.localMigration.openFailed')}
         </p>
       )}

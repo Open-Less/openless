@@ -1,10 +1,12 @@
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
+import { SherpaEngineStatus } from './SherpaEngineStatus';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { DownloadStatusText } from '../../ui/feedback/DownloadStatusText';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PresenceModal } from '../../components/ui/Modal';
 import { Collapse } from '../../components/ui/Disclosure';
-import { Icon } from '../../components/Icon';
+import { KubaiLineIcon } from '../../components/KubaiLineIcon';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Card } from '../../ui/layout/Card';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
@@ -23,17 +25,15 @@ import type { ExperimentalAsrController } from '../../lib/useExperimentalAsr';
 export type { ExperimentalAsrController } from '../../lib/useExperimentalAsr';
 export function ExperimentalAsrSection({
   controller,
-  onOpenAsr,
 }: {
   controller: ExperimentalAsrController;
-  onOpenAsr: () => Promise<void>;
+  onOpenAsr?: () => Promise<void>;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm, notify } = useInteraction();
   const downloadOwnerRefs = useExperimentalDownloadOwnerRefs();
   const deleteRequest = useRef(false);
   const { models, error, pending, toggle, remove } = controller;
-  const [navigationError, setNavigationError] = useState<string | null>(null);
   const loading = models.length === 0;
   // Reserve the three rows before the first host response. Recommendation and
   // downstream controls must not suddenly appear below a one-line placeholder.
@@ -56,9 +56,10 @@ export function ExperimentalAsrSection({
       <ExperimentalSectionTitle badge={t('common.experimental')}>
         {t('experimentalAsr.title')}
       </ExperimentalSectionTitle>
-      <Collapse open={!!navigationError || !!error}>
+      <SherpaEngineStatus />
+      <Collapse open={!!error}>
         <p role="alert" style={{ color: 'var(--ol-warn)' }}>
-          {navigationError ?? error}
+          {error}
         </p>
       </Collapse>
       {rows.map((status) => {
@@ -72,6 +73,7 @@ export function ExperimentalAsrSection({
           >
             <SettingRow
               className="ol-experimental-model-row"
+              descriptionPlacement="popover"
               label={
                 status.model === 'text-stream'
                   ? `${name} · ${t('experimentalAsr.recommended')}`
@@ -131,19 +133,6 @@ export function ExperimentalAsrSection({
                   />
                 )}
               </div>
-              <div className="ol-model-action">
-                {status.phase === 'ready' && (
-                  <button
-                    type="button"
-                    className="ol-model-channel-link"
-                    title={t('experimentalAsr.openChannels')}
-                    aria-label={t('experimentalAsr.openChannels')}
-                    onClick={() => void onOpenAsr().catch((e) => setNavigationError(String(e)))}
-                  >
-                    <Icon name="chevRight" size={17} />
-                  </button>
-                )}
-              </div>
               <div className="ol-experimental-model-actions">
                 <div className="ol-experimental-model-action-slot">
                   {status.phase === 'failed' ? (
@@ -159,6 +148,11 @@ export function ExperimentalAsrSection({
                     <Btn
                       size="sm"
                       variant="ghost"
+                      tone="danger"
+                      iconOnly
+                      className="ol-experimental-model-delete"
+                      aria-label={t('localAsr.delete')}
+                      title={t('localAsr.delete')}
                       disabled={pending.includes(status.model) || status.phase === 'removing'}
                       onClick={async () => {
                         if (deleteRequest.current) return;
@@ -181,7 +175,7 @@ export function ExperimentalAsrSection({
                         }
                       }}
                     >
-                      {t('localAsr.delete')}
+                      <KubaiLineIcon name="trash" size={16} />
                     </Btn>
                   ) : null}
                 </div>
@@ -221,6 +215,7 @@ export function ExperimentalAsrGuidance({
   onOpenAsr: () => Promise<void>;
 }) {
   const { t } = useTranslation();
+  const { notify } = useInteraction();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ready = controller.models.filter(needsModelGuidance);
@@ -231,6 +226,13 @@ export function ExperimentalAsrGuidance({
     try {
       if (navigate) await onOpenAsr();
       await controller.acknowledge(ready);
+      if (!navigate) {
+        notify({
+          variant: 'warning',
+          message: t('experimentalAsr.manualChannelToast'),
+          durationMs: 6000,
+        });
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -247,7 +249,7 @@ export function ExperimentalAsrGuidance({
       render={() => (
         <>
           <h2 id="experimental-asr-ready-title" style={{ fontSize: 17 }}>
-            {t('experimentalAsr.readyTitle')}
+            <HeadingText>{t('experimentalAsr.readyTitle')}</HeadingText>
           </h2>
           <p>{ready.map((s) => experimentalAsrName(s.model)).join(' / ')}</p>
           <p style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--ol-ink-3)' }}>

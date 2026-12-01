@@ -259,6 +259,7 @@ impl LinuxBackendBuilder {
             None => Arc::new(LinuxTaskSpawner::capture_current()?),
         };
         let repositories = BackendRepositories::open(&self.config.data_dir)?;
+        crate::dictation_references::initialize(&self.config.data_dir);
         let recordings_dir = self.config.data_dir.join("recordings");
         let recorder = self.recorder.unwrap_or_else(|| {
             Arc::new(LinuxCpalRecorder::with_recordings_dir(None, recordings_dir))
@@ -342,6 +343,7 @@ impl LinuxBackendBuilder {
             repositories,
         )?);
         crate::qa::bind_backend(&backend_slot, &backend);
+        crate::dictation_references::bind_backend(&backend);
         Ok(LinuxBackendRuntime {
             backend,
             host_actions,
@@ -561,10 +563,11 @@ mod tests {
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
-        // Core requires at least 100 ms of canonical 16 kHz mono PCM.
-        let pcm = [1, 0, 2, 0].repeat(800);
-        let recorder = FixtureAudioRecorder::new(vec![pcm.clone()], vec![(100, 0.5)]);
-        let transcription = FixtureTranscriptionEngine::successful("fixture raw", 20);
+        // The shared engine now rejects captures below 100ms. Keep this
+        // pipeline fixture valid while preserving the exact PCM assertion.
+        let fixture_pcm = [1, 0, 2, 0].repeat(1600);
+        let recorder = FixtureAudioRecorder::new(vec![fixture_pcm.clone()], vec![(200, 0.5)]);
+        let transcription = FixtureTranscriptionEngine::successful("fixture raw", 200);
         let credentials = Arc::new(InMemoryCredentialStore::default());
         credentials
             .write(
@@ -599,7 +602,7 @@ mod tests {
         let result = runtime.backend.stop_dictation().await.unwrap();
         assert_eq!(result.raw_text, "fixture raw");
         assert_eq!(result.polished_text, "fixture polished");
-        assert_eq!(transcription.pcm(), pcm);
+        assert_eq!(transcription.pcm(), fixture_pcm);
         assert_eq!(recorder.stop_count(), 1);
         runtime.backend.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(data_dir);
@@ -634,8 +637,26 @@ mod tests {
         .build()?;
         runtime.backend.start().await?;
 
-        runtime.backend.services().qa.show().await?;
-        runtime.backend.services().qa.toggle_recording().await?;
+        let qa = &runtime.backend.services().qa;
+        if !crate::ASK_ANYTHING_AVAILABLE {
+            for result in [
+                qa.show().await,
+                qa.toggle_recording().await,
+                qa.start_question().await,
+                qa.submit_text("question".into()).await,
+                qa.submit_text_in_context("question".into(), None).await,
+            ] {
+                assert_eq!(result.unwrap_err().code, BackendErrorCode::Unsupported);
+            }
+            assert_eq!(qa.snapshot().await?.phase, openless_core::QaPhase::Idle);
+            qa.set_edit_instruction_mode(true).await?;
+            assert_eq!(
+                qa.set_edit_instruction_mode(false).await.unwrap_err().code,
+                BackendErrorCode::Unsupported,
+            );
+        }
+        qa.show().await?;
+        qa.toggle_recording().await?;
         assert_eq!(
             runtime.backend.services().qa.snapshot().await?.phase,
             openless_core::QaPhase::Recording

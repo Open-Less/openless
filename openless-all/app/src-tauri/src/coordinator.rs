@@ -29,6 +29,8 @@ mod capsule_focus;
 #[path = "coordinator/dictation_core.rs"]
 mod dictation;
 mod hotkey_loops;
+#[cfg(not(mobile))]
+mod style_menu;
 mod native_dictation_key;
 mod restore_runtime;
 #[cfg(all(not(mobile), target_os = "windows"))]
@@ -43,6 +45,8 @@ pub(crate) use capsule_focus::{
     restore_focus_target_if_possible,
 };
 use hotkey_loops::*;
+#[cfg(not(mobile))]
+use style_menu::*;
 use native_dictation_key::try_install_mouse_dictation;
 
 // Instance-local Less Computer replay source used by the compatibility command.
@@ -468,7 +472,7 @@ fn shared_backend_from_stores(
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from),
         resource_dir: None,
-        platform: crate::types::PlatformCapabilities::current(),
+        platform: crate::build_identity::platform_capabilities(),
         locale,
     };
     if let Some(error) = startup_error {
@@ -832,6 +836,8 @@ impl Coordinator {
             });
             #[cfg(all(not(mobile), target_os = "windows"))]
             bind_qa_selection_voice_target(&qa_context, &inner.selection_voice_host);
+            #[cfg(not(mobile))]
+            configure_style_menu(&inner);
             Self { inner }
         }
     }
@@ -970,6 +976,7 @@ impl Coordinator {
             shutdown: AtomicBool::new(false),
         });
         bind_qa_selection_voice_target(&qa_context, &selection_voice_host);
+        configure_style_menu(&inner);
         Self { inner }
     }
 
@@ -1153,12 +1160,25 @@ impl Coordinator {
         }
     }
 
+    #[cfg(not(mobile))]
+    pub(crate) async fn dispatch_ask_arbitrated_press(
+        &self,
+        edge: openless_core::DictationHotkeyEdge,
+        still_held: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        if let Err(error) = dictation::dispatch_arbitrated_press(&self.inner, edge, still_held).await
+        {
+            log::warn!("[ask] ordinary Fn dispatch failed: {error}");
+        }
+    }
+
     fn present_core_capsule_at_revision(
         &self,
-        payload: CapsulePayload,
+        mut payload: CapsulePayload,
         expected_epoch: Option<u64>,
         captured_revision: u64,
     ) -> Option<u64> {
+        crate::dictation_references::project(&mut payload);
         let state = payload.state;
         // Core already owns this frame's translation, readiness, and session
         // ownership; the window layer must not rebuild it from stale late

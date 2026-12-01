@@ -1,4 +1,5 @@
 import { motion, useReducedMotion } from 'framer-motion';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SelectLite } from '../../ui/controls/SelectLite';
@@ -9,23 +10,31 @@ import {
   createCapsuleSubscriptions,
   getDictationTranslationTarget,
   selectDictationTranslationTarget,
+  setCapsuleLanguageMenu,
   type DictationTranslationTarget,
 } from '../../api/dictation';
 import { localizedLanguages, nativeLanguageName } from '../../lib/languageCatalog';
 import { isTranslationTargetRedundant } from '../../lib/translationTarget';
-import { useCapsuleLanguageMenu } from './useCapsuleLanguageMenu';
+import { CapsulePickerMenu, type CapsulePickerDeps } from './capsulePickerMenu';
+import { useCapsulePickerMenu } from './useCapsulePickerMenu';
 import './CapsuleStyles.css';
+
+const setNativeMenu: CapsulePickerDeps['setNativeMenu'] = (open, { sessionId }) =>
+  setCapsuleLanguageMenu(open, sessionId);
 
 /** The same Base UI menu as settings, with temporary native headroom above the capsule. */
 export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
+  pickerController,
   visible = true,
   processing = false,
 }: {
+  pickerController?: CapsulePickerMenu;
   visible?: boolean;
   processing?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const reduced = useReducedMotion();
+  const [standalonePicker] = useState(() => pickerController ?? new CapsulePickerMenu());
   const [snapshot, setSnapshot] = useState<DictationTranslationTarget | null>(null);
   const [savedTarget, setSavedTarget] = useState('');
   const [busy, setBusy] = useState(false);
@@ -112,7 +121,10 @@ export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
     setError(false);
   }, [snapshot?.sessionId]);
 
-  const menu = useCapsuleLanguageMenu({
+  const menu = useCapsulePickerMenu({
+    controller: pickerController ?? standalonePicker,
+    kind: 'language',
+    setNativeMenu,
     anchor,
     target: snapshot,
     visible: visible && !processing,
@@ -169,8 +181,8 @@ export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
         reduced
           ? { duration: 0 }
           : visible
-            ? { duration: 0.3, delay: 0.02, ease: [0.22, 1, 0.36, 1] }
-            : { duration: 0.24, delay: 0.18, ease: [0.4, 0, 0.2, 1] }
+            ? { duration: motionDuration.sm / 1000, delay: 0.02, ease: motionCurve.out }
+            : { duration: motionDuration.exitSm / 1000, delay: 0.18, ease: motionCurve.in }
       }
     >
       <span className="ol-classic-translation-label">{t('capsule.translating')}</span>
@@ -189,7 +201,7 @@ export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
               onChange={(value) => void change(value)}
               side="top"
               popupStyle={{ width: 240 }}
-              popupClassName="ol-capsule-language-popup"
+              popupClassName="ol-capsule-picker-popup ol-capsule-language-popup"
             />
           </div>
         </div>

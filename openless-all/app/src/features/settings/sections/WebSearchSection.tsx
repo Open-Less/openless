@@ -1,8 +1,10 @@
 import { TextField } from '../../../ui/controls/TextField';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { readCredential, setCredential } from '../../../api/providers';
 import { Button as Btn } from '../../../ui/controls/Button';
+import { EmptyState } from '../../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../../lib/userFacingError';
 import { Card } from '../../../ui/layout/Card';
 import { SelectLite } from '../../../ui/controls/SelectLite';
 import { SettingRow } from '../../../ui/controls/SettingRow';
@@ -29,48 +31,41 @@ export function WebSearchSection() {
   const heading = useRef<HTMLHeadingElement>(null);
   const { notify } = useInteraction();
   const [config, setConfig] = useState<WebSearchConfig | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const alive = useRef(false);
+
+  const reloadConfig = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const value = await loadSearchConfig();
+      if (alive.current) setConfig(value);
+    } catch (err) {
+      if (!alive.current) return;
+      setLoadError(err instanceof Error ? err.message : String(err));
+      const announce = () => {
+        if (!isInteractive(heading.current)) return false;
+        notify({
+          state: 'failed',
+          message: t('emptyStates.failed.settingsTitle'),
+        });
+        return true;
+      };
+      announce();
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, [notify, t]);
+
   useEffect(() => {
-    let disposed = false;
-    let observer: MutationObserver | undefined;
-    void loadSearchConfig()
-      .then((value) => {
-        if (!disposed) setConfig(value);
-      })
-      .catch(() => {
-        if (disposed) return;
-        const announce = () => {
-          if (!isInteractive(heading.current)) return false;
-          notify({
-            state: 'failed',
-            message: i18n.language.startsWith('zh')
-              ? '读取失败，请重新打开设置。'
-              : 'Could not load settings. Please reopen.',
-          });
-          return true;
-        };
-        if (announce()) return;
-        // An incoming form can finish loading before it becomes interactive.
-        // A retained or exiting form must not publish feedback for the next page.
-        const surface = heading.current?.closest<HTMLElement>('[data-transition-phase]');
-        const entering = () =>
-          surface?.dataset.transitionPhase === 'waiting' ||
-          surface?.dataset.transitionPhase === 'enter';
-        if (surface && entering()) {
-          observer = new MutationObserver(() => {
-            if (announce() || !entering()) observer?.disconnect();
-          });
-          observer.observe(surface, {
-            attributes: true,
-            attributeFilter: ['data-transition-phase'],
-          });
-        }
-      });
+    alive.current = true;
+    void reloadConfig();
     return () => {
-      disposed = true;
-      observer?.disconnect();
+      alive.current = false;
     };
-  }, [i18n, notify]);
+  }, [reloadConfig]);
   return (
     <Card className="ol-web-search-settings">
       <h3 ref={heading}>Web Search</h3>
@@ -80,6 +75,35 @@ export function WebSearchSection() {
           'Search questions using FreeSerp and Keenable within their free limits. Providers receive queries and your IP.',
         )}
       </p>
+      {!config && loading && (
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label={t('common.loading')}
+          style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}
+        >
+          <div className="ol-skeleton" aria-hidden="true" style={{ height: 42, borderRadius: 'var(--ol-control-radius)' }} />
+          <div className="ol-skeleton" aria-hidden="true" style={{ height: 42, borderRadius: 'var(--ol-control-radius)' }} />
+        </div>
+      )}
+      {!config && !loading && loadError && (() => {
+        const friendly = toUserFacingError(loadError, 'settings');
+        return (
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon="circle-alert"
+            title={friendly.title}
+            details={friendly.details}
+            primaryAction={{
+              label: t('emptyStates.tryAgain'),
+              onClick: () => void reloadConfig(),
+              retry: true,
+              loading,
+            }}
+          />
+        );
+      })()}
       {config && (
         <>
           <SettingRow label={text('搜索服务', 'Search provider')}>

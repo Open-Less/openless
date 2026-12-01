@@ -552,15 +552,16 @@ async fn read_asr_channel_credentials(
             (ASR_MODEL_ACCOUNT, Some("deepseek-asr".into())),
         ]));
     }
-    let mut values = HashMap::new();
-    for account in ASR_SNAPSHOT_ACCOUNTS {
-        values.insert(
-            *account,
-            read_channel_credential(credentials, CredentialNamespace::Asr, channel_id, account)
-                .await?,
-        );
-    }
-    Ok(values)
+    let entries = futures_util::future::try_join_all(ASR_SNAPSHOT_ACCOUNTS.iter().map(
+        |account| async move {
+            let value =
+                read_channel_credential(credentials, CredentialNamespace::Asr, channel_id, account)
+                    .await?;
+            Ok::<_, BackendError>((*account, value))
+        },
+    ))
+    .await?;
+    Ok(entries.into_iter().collect())
 }
 
 pub(crate) async fn asr_channel_configured(
@@ -1394,6 +1395,7 @@ async fn run_cloud_polish(
     if cancellation.is_cancelled() {
         return Err(cancelled_provider_error());
     }
+    let document_permit = context.document_request_permit();
     let call_label = match &provider {
         CloudPolisherProvider::OpenAi(provider) => provider.call_label(),
         CloudPolisherProvider::Gemini(_) => crate::polish::LlmCallLabel {
@@ -1422,6 +1424,7 @@ async fn run_cloud_polish(
         context.polish.style_system_prompt.clone()
     };
     let style_system_prompt = context.with_input_scene_prefix(style_system_prompt);
+    let cursor_context = context.request_cursor_context();
     let stream = PolishStreamPublisher::new(
         Arc::clone(&partials),
         Arc::clone(&cancellation),
@@ -1432,7 +1435,8 @@ async fn run_cloud_polish(
     );
     let on_delta = |delta: &str| stream.publish(delta);
     let should_cancel = || stream.should_cancel();
-    let result = if context.polish.selection_input {
+    let result = crate::host_document::permission::dispatch(document_permit, async {
+    if context.polish.selection_input {
         let (system, user) = context.effective_polish_prompts(&raw_text);
         match &provider {
             CloudPolisherProvider::OpenAi(provider) => {
@@ -1461,7 +1465,7 @@ async fn run_cloud_polish(
                         context.polish.chinese_script_preference,
                         context.polish.output_language_preference,
                         context.polish.front_app.as_deref(),
-                        context.polish.cursor_context.as_deref(),
+                        cursor_context.as_deref(),
                         &prior_turns,
                         context.polish.edit_plan_input,
                     )
@@ -1478,7 +1482,7 @@ async fn run_cloud_polish(
                         context.polish.chinese_script_preference,
                         context.polish.output_language_preference,
                         context.polish.front_app.as_deref(),
-                        context.polish.cursor_context.as_deref(),
+                        cursor_context.as_deref(),
                         &prior_turns,
                         context.polish.edit_plan_input,
                         on_delta,
@@ -1497,7 +1501,7 @@ async fn run_cloud_polish(
                         context.polish.chinese_script_preference,
                         context.polish.output_language_preference,
                         context.polish.front_app.as_deref(),
-                        context.polish.cursor_context.as_deref(),
+                        cursor_context.as_deref(),
                         &prior_turns,
                         context.polish.edit_plan_input,
                     )
@@ -1514,7 +1518,7 @@ async fn run_cloud_polish(
                         context.polish.chinese_script_preference,
                         context.polish.output_language_preference,
                         context.polish.front_app.as_deref(),
-                        context.polish.cursor_context.as_deref(),
+                        cursor_context.as_deref(),
                         &prior_turns,
                         context.polish.edit_plan_input,
                         on_delta,
@@ -1523,11 +1527,18 @@ async fn run_cloud_polish(
                     .await
             }
         }
-    };
+    }
+    }).await?;
     if let Some(error) = stream.take_error() {
         return Err(error);
     }
-    let polished = result.map_err(map_polish_error)?;
+    let polished = result.map_err(|error| {
+        if context.polish.selection_input {
+            map_selection_provider_error(error)
+        } else {
+            map_polish_error(error)
+        }
+    })?;
     if cancellation.is_cancelled() {
         return Err(cancelled_provider_error());
     }
@@ -1549,6 +1560,8 @@ async fn run_cloud_polish(
                     "[cloud-provider] polish+translate response missing markers; using plain translation"
                 );
                 // No target section was published, so fallback starts at offset zero.
+                #[cfg(test)]
+                let _intent_fallback = crate::polish::live_acceptance::intent_fallback();
                 let stream = PolishStreamPublisher::new(
                     Arc::clone(&partials),
                     Arc::clone(&cancellation),
@@ -1972,6 +1985,34 @@ fn map_polish_error(error: crate::polish::LLMError) -> BackendError {
         crate::polish::LLMError::Network(_) | crate::polish::LLMError::Timeout
     );
     map_llm_error(error).retryable(transient)
+}
+
+/// The full selection is already durable before reaching a provider. A channel
+/// capacity failure must stay explicit; never retry with a shortened original.
+fn map_selection_provider_error(error: crate::polish::LLMError) -> BackendError {
+    let input_too_large = match &error {
+        crate::polish::LLMError::InvalidResponse { status, body }
+            if matches!(status, 400 | 413 | 422) =>
+        {
+            let body = body.to_ascii_lowercase();
+            *status == 413 || [
+                "context_length_exceeded",
+                "maximum context length",
+                "context window",
+                "input too long",
+                "input_too_long",
+                "input token count exceeds",
+                "request_too_large",
+            ].iter().any(|marker| body.contains(marker))
+        }
+        _ => false,
+    };
+    if input_too_large {
+        let mut error = BackendError::new(BackendErrorCode::Provider, "selectionInputTooLarge");
+        error.details = Some(serde_json::json!({"original_saved": true}));
+        return error;
+    }
+    map_polish_error(error)
 }
 
 pub struct SharedAuxiliaryTextPolisher {
@@ -2413,12 +2454,19 @@ pub(crate) async fn polish_with_omni_text(
             "polish input must not be empty",
         ));
     }
-    let (system_prompt, user_prompt) = context.effective_polish_prompts(raw_text);
     let provider = build_omni_provider(credentials, context).await?;
-    let polished = provider
-        .complete(&system_prompt, &user_prompt, None)
-        .await
-        .map_err(map_omni_error)?;
+    let document_permit = context.document_request_permit();
+    let (system_prompt, user_prompt) = context.effective_polish_prompts(raw_text);
+    let polished = crate::host_document::permission::dispatch(
+        document_permit, provider.complete(&system_prompt, &user_prompt, None),
+    ).await?
+        .map_err(|error| {
+            if context.polish.selection_input {
+                map_selection_provider_error(error)
+            } else {
+                map_omni_error(error)
+            }
+        })?;
     let cleaned = crate::output_cleaning::clean_polish_output(&polished);
     let text = if context.polish.translation_active {
         crate::split_polish_translate_output(&cleaned)
@@ -2534,11 +2582,47 @@ impl SharedOmniDictationEngine {
     }
 }
 
+type SharedOmniRecordingStop =
+    futures_util::future::Shared<BoxFuture<'static, Result<(), BackendError>>>;
+
+#[derive(Default)]
+struct OmniRecordingState {
+    recording: Option<Box<dyn ActiveRecording>>,
+    archive: Option<Arc<dyn crate::ports::RecordingArchive>>,
+    stopped: Option<SharedOmniRecordingStop>,
+    stop_requested: bool,
+}
+
+impl OmniRecordingState {
+    fn attach(&mut self, recording: Box<dyn ActiveRecording>) -> Option<SharedOmniRecordingStop> {
+        self.archive = recording.archive();
+        if self.stop_requested {
+            let stopping = futures_util::FutureExt::shared(recording.stop());
+            self.stopped = Some(stopping.clone());
+            Some(stopping)
+        } else {
+            self.recording = Some(recording);
+            None
+        }
+    }
+
+    fn request_stop(&mut self) -> Option<SharedOmniRecordingStop> {
+        self.stop_requested = true;
+        if let Some(stopping) = &self.stopped {
+            return Some(stopping.clone());
+        }
+        let recording = self.recording.take()?;
+        let stopping = futures_util::FutureExt::shared(recording.stop());
+        self.stopped = Some(stopping.clone());
+        Some(stopping)
+    }
+}
+
 struct OmniSession {
     context: RwLock<Arc<DictationContext>>,
     provider: Arc<crate::omni::OmniProvider>,
     pcm: Arc<OmniPcm>,
-    recording: Mutex<Option<Box<dyn ActiveRecording>>>,
+    recording: Mutex<OmniRecordingState>,
     cancellation: Arc<ProviderCancellation>,
     finishing: AtomicBool,
     progress: Arc<dyn EngineProgressSink>,
@@ -2744,7 +2828,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 context: RwLock::new(Arc::clone(&context)),
                 provider,
                 pcm: Arc::clone(&pcm),
-                recording: Mutex::new(None),
+                recording: Mutex::new(OmniRecordingState::default()),
                 cancellation,
                 finishing: AtomicBool::new(false),
                 progress: Arc::clone(&progress),
@@ -2805,11 +2889,14 @@ impl DictationEngine for SharedOmniDictationEngine {
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(cancelled_omni_error());
             }
-            *session.recording.lock() = Some(recording);
+            let early_stop = session.recording.lock().attach(recording);
+            if let Some(stopping) = early_stop {
+                let _ = stopping.await;
+            }
             if session.cancellation.is_cancelled() {
-                let recording = session.recording.lock().take();
-                if let Some(recording) = recording {
-                    let _ = recording.stop().await;
+                let stopping = session.recording.lock().request_stop();
+                if let Some(stopping) = stopping {
+                    let _ = stopping.await;
                 }
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(cancelled_omni_error());
@@ -2840,7 +2927,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 context: RwLock::new(Arc::clone(&context)),
                 provider,
                 pcm: Arc::clone(&pcm),
-                recording: Mutex::new(None),
+                recording: Mutex::new(OmniRecordingState::default()),
                 cancellation,
                 finishing: AtomicBool::new(false),
                 progress: Arc::clone(&progress),
@@ -2892,17 +2979,37 @@ impl DictationEngine for SharedOmniDictationEngine {
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(cancelled_omni_error());
             }
-            *session.recording.lock() = Some(recording);
+            let early_stop = session.recording.lock().attach(recording);
+            if let Some(stopping) = early_stop {
+                let _ = stopping.await;
+            }
             if session.cancellation.is_cancelled() {
-                let recording = session.recording.lock().take();
-                if let Some(recording) = recording {
-                    let _ = recording.stop().await;
+                let stopping = session.recording.lock().request_stop();
+                if let Some(stopping) = stopping {
+                    let _ = stopping.await;
                 }
                 remove_omni_session(&sessions, session_id, &session);
                 return Err(cancelled_omni_error());
             }
             cleanup.armed = false;
             Ok(())
+        })
+    }
+
+    fn stop_recording(
+        &self,
+        session_id: SessionId,
+    ) -> BoxFuture<'static, Result<bool, BackendError>> {
+        let session = self.sessions.lock().get(&session_id).cloned();
+        Box::pin(async move {
+            let Some(session) = session else {
+                return Ok(false);
+            };
+            let stopping = session.recording.lock().request_stop();
+            if let Some(stopping) = stopping {
+                stopping.await?;
+            }
+            Ok(true)
         })
     }
 
@@ -2928,17 +3035,19 @@ impl DictationEngine for SharedOmniDictationEngine {
             }
             let _cleanup = OmniSessionGuard::new(&sessions, session_id, &session);
             let context = Arc::clone(&session.context.read());
-            let recording = session.recording.lock().take();
-            if context.audio_source == DictationAudioSource::Microphone && recording.is_none() {
+            let (archive, stopping) = {
+                let mut state = session.recording.lock();
+                (state.archive.clone(), state.request_stop())
+            };
+            if context.audio_source == DictationAudioSource::Microphone && stopping.is_none() {
                 return Err(EngineFailure::from(BackendError::new(
                     BackendErrorCode::InvalidState,
                     "Omni recording is not ready",
                 )));
             }
-            let archive = recording.as_ref().and_then(|recording| recording.archive());
             let duration_ms = session.pcm.duration_ms();
-            if let Some(recording) = recording {
-                if let Err(error) = recording.stop().await {
+            if let Some(stopping) = stopping {
+                if let Err(error) = stopping.await {
                     remove_omni_session(&sessions, session_id, &session);
                     let mut failure = EngineFailure::new(error, EngineFailureStage::Transcribing);
                     failure.duration_ms = Some(duration_ms);
@@ -2976,13 +3085,24 @@ impl DictationEngine for SharedOmniDictationEngine {
                         .collect::<Vec<_>>(),
                 )
             };
-            let system_prompt = build_omni_prompt(&context);
+            let document_permit = if session.provider.is_transcription_only() {
+                None
+            } else {
+                context.document_request_permit()
+            };
+            let references = progress.dictation_references(session_id);
+            let request_materials = crate::dictation_references::PreparedMaterials::new("", references.clone(), duration_ms);
+            let sends_materials = !request_materials.is_empty() && !session.provider.is_transcription_only();
+            let mut system_prompt = build_omni_prompt(&context);
+            if sends_materials { system_prompt.push_str(crate::dictation_references::MATERIAL_POLISH_INSTRUCTIONS); }
+            let user_text = if sends_materials { request_materials.model_input.as_str() } else { "" };
             let offset = Arc::new(AtomicU64::new(0));
             let publish_error: Arc<Mutex<Option<BackendError>>> = Arc::new(Mutex::new(None));
             let sink = Arc::clone(&progress);
             let stream_offset = Arc::clone(&offset);
             let stream_error = Arc::clone(&publish_error);
             let on_delta = move |delta: &str| {
+                if sends_materials { return; }
                 if stream_error.lock().is_some() {
                     return;
                 }
@@ -3014,9 +3134,9 @@ impl DictationEngine for SharedOmniDictationEngine {
                     if let Some(live) = live {
                         live.finish().await.map(|transcript| transcript.text).map_err(map_asr_error)
                     } else {
-                        provider.complete_streaming(
-                            &system_prompt, "", Some(&wav), on_delta, should_cancel,
-                        ).await.map_err(map_omni_error)
+                        crate::host_document::permission::dispatch(document_permit, provider.complete_streaming(
+                            &system_prompt, user_text, Some(&wav), on_delta, should_cancel,
+                        )).await?.map_err(map_omni_error)
                     }
                 } => result,
             };
@@ -3070,11 +3190,19 @@ impl DictationEngine for SharedOmniDictationEngine {
             if session.cancellation.is_cancelled() {
                 return Err(EngineFailure::from(cancelled_omni_error()));
             }
+            let speech = request_materials.speech_only(&output);
+            let materials = crate::dictation_references::PreparedMaterials::new(&speech, references, duration_ms);
+            let (polish_failed, output) = if sends_materials {
+                let (reconciled, ok) = materials.reconcile_output(output, duration_ms);
+                (!ok, reconciled)
+            } else {
+                (false, materials.raw_fallback_text())
+            };
             progress
                 .publish(
                     session_id,
                     EngineProgress::PolishDelta(crate::PolishDelta {
-                        text: output.clone(),
+                        text: materials.display(&output),
                         offset: 0,
                         is_final: true,
                     }),
@@ -3083,14 +3211,14 @@ impl DictationEngine for SharedOmniDictationEngine {
             let has_audio_recording = archive.as_ref().map(|item| item.is_available());
             remove_omni_session(&sessions, session_id, &session);
             Ok(EngineResult {
-                raw_text: output.clone(),
+                raw_text: speech,
                 asr_transcript: None,
                 polished_text: output,
                 polish_source: None,
                 asr_call_label: None,
                 llm_call_label: None,
                 duration_ms,
-                polish_failed: false,
+                polish_failed,
                 asr_ms: None,
                 polish_ms,
                 has_audio_recording,
@@ -3183,9 +3311,9 @@ impl DictationEngine for SharedOmniDictationEngine {
             if let Some(live) = session.pcm.live.lock().as_ref() {
                 live.cancel();
             }
-            let recording = session.recording.lock().take();
-            if let Some(recording) = recording {
-                recording.stop().await?;
+            let stopping = session.recording.lock().request_stop();
+            if let Some(stopping) = stopping {
+                stopping.await?;
             }
             remove_omni_session(&sessions, session_id, &session);
             Ok(())

@@ -69,15 +69,17 @@ body,
   background: var(--ol-canvas);
   border-radius: 24px;
   pointer-events: none;
-  animation: ask-grow 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ask-grow var(--duration-lg) var(--ease-out) both;
+  transform-origin: center bottom;
 }
 
 @keyframes ask-grow {
   from {
-    bottom: var(--ask-start-bottom);
-    width: min(100%, var(--ask-start-width));
-    height: var(--ask-start-height);
+    transform: translate(-50%, calc(-1 * var(--ask-start-bottom))) scale(var(--ask-start-scale-x), var(--ask-start-scale-y));
     background: var(--ol-surface);
+  }
+  to {
+    transform: translate(-50%, 0) scale(1, 1);
   }
 }
 
@@ -90,14 +92,14 @@ body,
 
 .ask-thread,
 .ask-presentation[data-expanded='true'] .window-bar {
-  animation: ask-reveal-chat 270ms 190ms ease-out both;
+  animation: ask-reveal-chat var(--duration-md) 190ms var(--ease-out-strong) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ask-expansion-backdrop,
+  .ask-expansion-backdrop { animation: none; }
   .ask-thread,
   .ask-presentation[data-expanded='true'] .window-bar {
-    animation: none;
+    animation: ol-opacity-in var(--duration-reduced) var(--ease-out) both;
   }
 }
 
@@ -177,6 +179,84 @@ body,
 .composer-content [data-slot='prompt-box'] textarea {
   max-height: clamp(44px, 32vh, 112px);
   overflow-y: auto;
+}
+
+.ask-reference-row,
+.ask-reference-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ask-reference-row {
+  padding: 4px 12px 0;
+}
+
+.ask-reference-actions {
+  justify-content: flex-end;
+}
+
+.ask-reference-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: var(--ol-control-radius);
+  background: var(--ol-surface-2);
+  color: var(--ol-ink-2);
+  font-size: 0.9em;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.ask-reference-chip svg {
+  flex: none;
+}
+
+.ask-reference-chip:disabled {
+  opacity: 0.55;
+}
+
+.ask-viewport :is(.ask-reference-chip, .ask-reference-dialog :is(button, textarea, pre)):focus-visible {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 2px;
+}
+
+.composer [data-slot='prompt-box-actions'] {
+  flex-wrap: wrap;
+}
+
+.ask-reference-dialog {
+  display: grid;
+  gap: 8px;
+}
+
+.ask-reference-dialog :is(textarea, pre) {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--ol-line);
+  border-radius: var(--ol-control-radius);
+  background: var(--ol-surface-2);
+  color: var(--ol-ink);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-reference-dialog textarea {
+  resize: vertical;
+}
+
+.ask-reference-dialog pre {
+  max-height: min(30dvh, 14em);
+  overflow: auto;
+}
+
+.ask-reference-error {
+  color: var(--ol-err);
 }
 
 .ask-draft-error-anchor {
@@ -371,11 +451,11 @@ button:focus-visible {
 
 @media (prefers-reduced-motion: no-preference) {
   .attachment-frame[data-measured='true'] {
-    transition: height 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: height var(--duration-md) var(--ease-in-out);
   }
 
   .attachment-card img {
-    transition: opacity 160ms ease-out;
+    transition: opacity var(--duration-sm) var(--ease-out);
   }
 }
 

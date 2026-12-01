@@ -18,6 +18,7 @@ import type { InsertFallbackCardPayload } from '../../api/contracts';
 import { isTauriHost } from '../../runtime/environment';
 import { waitForViewportGeometry } from '../../runtime/windows/viewportGeometry';
 import { useAppViewport } from '../../ui/layout/AppViewport';
+import { Button } from '../../ui/controls/Button';
 
 /// Auto-dismiss delay. Double the vocab card's 10s — this one needs reading.
 const TTL_MS = 20_000;
@@ -181,7 +182,7 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
           display: 'flex',
           flexDirection: 'column',
           minHeight: 0,
-          animation: waiting || reduced ? 'none' : 'capsule-in .28s cubic-bezier(.3,1.1,.4,1) both',
+          animation: waiting ? 'none' : reduced ? 'ol-opacity-in var(--duration-reduced) var(--ease-out) both' : 'capsule-in var(--duration-md) var(--ease-out) both',
         }}
       >
         <div
@@ -240,7 +241,9 @@ function TextButton({
   onClick: () => void;
 }) {
   return (
-    <button
+    <Button
+      variant={primary ? 'primary' : 'secondary'}
+      size="sm"
       disabled={disabled}
       onClick={onClick}
       // The card floats over another app; pressing must not steal focus from where the
@@ -250,23 +253,9 @@ function TextButton({
         event.preventDefault();
         event.stopPropagation();
       }}
-      style={{
-        flex: primary ? 1 : undefined,
-        height: 28,
-        padding: '0 14px',
-        borderRadius: 'var(--ol-radius)',
-        fontSize: 12,
-        fontFamily: 'var(--ol-font-sans)',
-        background: primary ? 'var(--ol-capsule-btn-bg-confirm)' : 'var(--ol-capsule-btn-bg)',
-        color: 'var(--ol-capsule-btn-ink)',
-        border: '0.8px solid var(--ol-capsule-btn-border)',
-        boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)',
-        cursor: 'default',
-        transition:
-          'background 0.16s var(--ol-motion-quick), transform 0.12s var(--ol-motion-quick)',
-      }}
+      style={{ flex: primary ? 1 : undefined }}
     >
       {label}
-    </button>
+    </Button>
   );
 }

@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { PercentLoader } from '../ui/feedback/PercentLoader';
+import { Button } from '../ui/controls/Button';
 
 /** The loader remains indeterminate until the host or route is ready. */
 export function CoreStartupScreen({
@@ -22,13 +23,13 @@ export function CoreStartupScreen({
         <p>{t(error ? 'startup.recovery' : 'startup.loading')}</p>
         {error && !compact && (
           <>
-            <button
+            <Button
+              variant="primary"
               className="ol-startup-retry"
-              type="button"
               onClick={() => window.location.reload()}
             >
               {t('startup.retry')}
-            </button>
+            </Button>
             <details>
               <summary>{t('startup.details')}</summary>
               <pre>{error}</pre>
