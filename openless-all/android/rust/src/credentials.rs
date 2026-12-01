@@ -395,12 +395,10 @@ impl CredentialStore for AndroidCredentials {
         &self,
         mutation: ChannelMutation,
     ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
-        // No local runtime registration/activation or SIWC binding is fabricated.
-        if matches!(
-            mutation,
-            ChannelMutation::ActivateLocalAsr { .. }
-                | ChannelMutation::RegisterExperimentalAsr { .. }
-        ) || matches!(&mutation,ChannelMutation::Create{provider_type,..}|ChannelMutation::SetProviderType{provider_type,..} if provider_type==openless_core::siwc::PROVIDER_ID)
+        // Core has already verified the installed model before requesting Sherpa activation.
+        if matches!(mutation, ChannelMutation::RegisterExperimentalAsr { .. })
+            || matches!(&mutation, ChannelMutation::ActivateLocalAsr { provider_type, .. }
+                if !matches!(provider_type.as_str(), "sherpa-onnx-local" | "sherpa-onnx")) || matches!(&mutation,ChannelMutation::Create{provider_type,..}|ChannelMutation::SetProviderType{provider_type,..} if provider_type==openless_core::siwc::PROVIDER_ID)
         {
             return Box::pin(async { unsupported() });
         }
@@ -414,16 +412,24 @@ impl CredentialStore for AndroidCredentials {
     }
     fn set_active_provider(
         &self,
-        _slot: ProviderSlot,
-        _id: String,
+        slot: ProviderSlot,
+        id: String,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "standalone provider activation/runtime ownership is not ported",
-            ))
-        })
+        if slot != ProviderSlot::Omni {
+            return Box::pin(async { unsupported() });
+        }
+        if !supported_omni(&id) { return Box::pin(async { Err(invalid()) }); }
+        let storage = self.storage.clone();
+        self.mutation(move || storage.mutate(|root| {
+            let omni = object(root, "omni")?;
+            let changed = omni.get("active").and_then(Value::as_str) != Some(id.as_str());
+            if changed { omni.insert("active".into(), json!(id)); }
+            Ok(((), changed))
+        }))
     }
+}
+pub(crate) fn supported_omni(id: &str) -> bool {
+    openless_core::provider_rules::provider_descriptor(openless_core::ProviderKind::Omni, id).is_some()
 }
 fn ensure_mutation_supported(root: &Value, mutation: &ChannelMutation) -> Result<(), BackendError> {
     let target = match mutation {
@@ -730,6 +736,7 @@ fn write_key(
     }
     let field = field(key)?;
     let (slot, id) = target(root, key)?;
+    if slot == ProviderSlot::Omni && !supported_omni(&id) { return Err(invalid()); }
     if slot != ProviderSlot::Omni && entry(root, slot, &id).is_null() {
         return Err(invalid());
     }

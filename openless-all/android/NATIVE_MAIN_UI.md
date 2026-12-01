@@ -47,7 +47,17 @@ being migrated. Keeping their classes/JNI names is not proof they work.
   Kotlin vault, verified private persistence and the Core write gate. Provider
   testing uses saved credentials and the real Core provider service. Changing
   protocol uses a new channel rather than transferring saved keys. Login-bound
-  provider editing and local-model management remain unavailable.
+  provider editing remains unavailable. ASR/LLM/Omni editors distinguish static
+  model presets from explicit remote catalog lookups. Omni's current provider
+  is read and selected through the encrypted vault, not by changing the legacy
+  preference fallback. The pipeline selector persists the configured mode and
+  multimodal enable flag in one revision-checked update.
+- On arm64 Android, the Sherpa model page exposes Core catalog and installation
+  status, mirror selection for downloads, progress, cancellation, resume and
+  partial cleanup. Activation uses Core's installed-model check and updates the
+  actual ASR channel; disabling retires that channel. An active model or one
+  reserved for cloud-ASR fallback must be disabled before deletion. Closing the
+  page stops polling, not the process-owned download; device QA remains required.
 - Account settings use real Core E2EE status, GitHub device authorization, custom
   server configuration and remote backup metadata. GitHub tokens are process-local
   as in legacy Android; custom tokens are in the encrypted Vault. Full sync writes

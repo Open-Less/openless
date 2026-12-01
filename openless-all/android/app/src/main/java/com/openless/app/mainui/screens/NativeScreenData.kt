@@ -28,10 +28,12 @@ data class NativeChannel(val id: String, val name: String, val provider: String,
 enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE, SET_API_KEY }
 data class NativeChannelCommand(val command:String,val args:JSONObject)
 data class NativeSettings(val theme: String, val retentionDays: Int, val debugAudio: Boolean,
-                          val overlayMode: String = "background", val overlayActivation: String = "tap", val overlaySize: Int = 72)
+                          val overlayMode: String = "background", val overlayActivation: String = "tap", val overlaySize: Int = 72,
+                          val pipelineMode: String = "traditional", val multimodalEnabled: Boolean = false,
+                          val localFallback: Boolean = false)
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
 data class NativeCredentialsStatus(val activeAsrProvider:String,val activeLlmProvider:String,val pipelineMode:String,val asrConfigured:Boolean,val llmConfigured:Boolean,val omniConfigured:Boolean)
-data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?, val defaultModel: String? = null)
+data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?, val defaultModel: String? = null, val staticModels: List<String> = emptyList())
 data class NativeLocalModel(val runtime:String,val modelId:String,val displayName:String,val family:String,val mode:String?,val installed:Boolean,val downloadedBytes:Long,val sizeBytes:Long?)
 data class NativeCredentialField(val account:String,val label:String,val secret:Boolean=true)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
@@ -179,7 +181,15 @@ object NativeScreenData {
             else->listOf(NativeCredentialField("ark.api_key","API Key"),NativeCredentialField("ark.endpoint","Endpoint",false),NativeCredentialField("ark.model_id","Model",false))
         }
     }
+    fun modelNames(values: JSONArray): List<String> = (0 until minOf(values.length(), 500))
+        .mapNotNull { values.optString(it).takeIf { value -> value.isNotBlank() && value.length <= 512 && value.none(Char::isISOControl) } }.distinct()
+    fun listModels(value: Any): List<String> = modelNames((value as JSONObject).getJSONArray("models"))
+    fun pipelinePatch(snapshot: NativeSettingsSnapshot, multimodal: Boolean): JSONObject = JSONObject()
+        .put("expectedRevision", snapshot.revision).put("edits", JSONObject()
+            .put("/pipelineMode", if (multimodal) "multimodal" else "traditional").put("/multimodalPipelineEnabled", multimodal))
     fun editorCredentialFields(kind: String, channel: NativeChannel): List<NativeCredentialField> {
+        if (kind == "omni") return listOf(NativeCredentialField("omni.endpoint", "Base URL", false),
+            NativeCredentialField("omni.model", "Model", false), NativeCredentialField("omni.api_key", "API Key"))
         if (kind == "llm") {
             val current = credentialFields(kind, channel)
             return (listOf(NativeCredentialField("ark.endpoint", "Base URL", false),
@@ -221,7 +231,8 @@ object NativeScreenData {
         val o = value as? JSONObject ?: error("Invalid preferences")
         return NativeSettings(o.getString("themeMode"), o.getInt("historyRetentionDays"), o.getBoolean("recordAudioForDebug"),
             o.optString("androidOverlayTrigger", "background").let { if (it == "keyboard") "background" else it },
-            o.optString("androidOverlayActivationMode", "tap"), o.optInt("androidOverlaySizeDp", 72).coerceIn(48, 120))
+            o.optString("androidOverlayActivationMode", "tap"), o.optInt("androidOverlaySizeDp", 72).coerceIn(48, 120),
+            o.optString("pipelineMode", "traditional"), o.optBoolean("multimodalPipelineEnabled"), o.optBoolean("localAsrFallbackEnabled"))
     }
     fun credentials(value: Any): NativeCredentialsStatus {
         val o=value as? JSONObject ?: error("Invalid credentials status")
@@ -232,7 +243,8 @@ object NativeScreenData {
         return (0 until a.length()).map { index ->
             val o=a.getJSONObject(index)
             NativeProviderDescriptor(o.getString("providerType"),o.getString("labelKey"),o.getString("authRequirement"),if(o.isNull("defaultEndpoint"))null else o.getString("defaultEndpoint"),
-                if(o.isNull("defaultModel")) null else o.getString("defaultModel"))
+                if(o.isNull("defaultModel")) null else o.getString("defaultModel"),
+                o.optJSONArray("staticModels")?.let(::modelNames).orEmpty())
         }
     }
     fun localModels(value:Any): List<NativeLocalModel> {

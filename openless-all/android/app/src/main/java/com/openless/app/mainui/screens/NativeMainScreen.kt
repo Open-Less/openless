@@ -60,10 +60,11 @@ class NativeMainScreen(
     private var overlayStatus: android.widget.TextView? = null
     private var accountView: NativeAccountSettingsView? = null
     private var channelForm: NativeChannelEditorView? = null
+    private var localModelsView: NativeLocalModelsView? = null
     var historyItemsShown: Int = 0
         private set
     val hasModal: Boolean get() = dialog != null
-    val isBusy: Boolean get() = mutationBusy || accountView?.busy == true || channelForm?.busy == true
+    val isBusy: Boolean get() = mutationBusy || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
         recordingCard?.bindPermission(granted, pending, message)
@@ -105,6 +106,7 @@ class NativeMainScreen(
         scope.close()
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
+        localModelsView?.close(); localModelsView = null
         recordingCard?.close(); recordingCard = null
         dialog?.setOnDismissListener(null)
         dialog?.dismiss(); dialog = null
@@ -163,6 +165,7 @@ class NativeMainScreen(
         overlayStatus = null
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
+        localModelsView?.close(); localModelsView = null
         val route = settingsRoute
         if (destination == MainDestination.SETTINGS && route != null) {
             content.addView(MainUiViews.subpageHeader(activity, settingsTitle(route.page), theme) { openSettingsPage(route.parent) },
@@ -666,6 +669,8 @@ class NativeMainScreen(
         Page.DIAGNOSTICS -> t("高级诊断", "Advanced diagnostics")
         Page.ASR_EDITOR -> t("语音渠道配置", "Speech provider configuration")
         Page.LLM_EDITOR -> t("大模型渠道配置", "Language model configuration")
+        Page.OMNI_EDITOR -> t("多模态音频模型", "Multimodal audio model")
+        Page.LOCAL_MODELS -> t("本地语音模型", "Local speech models")
     }
     private fun settings() {
         fun group(zh: String, en: String) = MainSettingsGroup(activity, t(zh, en), theme).also {
@@ -701,9 +706,13 @@ class NativeMainScreen(
             accountView = NativeAccountSettingsView(activity, gateway, capabilities, requireNotNull(accountFlow), theme).also { content.addView(it) }
             return
         }
-        if (page == Page.ASR_EDITOR || page == Page.LLM_EDITOR) {
-            channelForm = NativeChannelEditorView(activity, gateway, capabilities,
-                if (page == Page.ASR_EDITOR) "asr" else "llm", settingsRoute?.channelId, theme) {
+        if (page == Page.LOCAL_MODELS) {
+            localModelsView = NativeLocalModelsView(activity, gateway, capabilities, theme).also { content.addView(it) }
+            return
+        }
+        if (page == Page.ASR_EDITOR || page == Page.LLM_EDITOR || page == Page.OMNI_EDITOR) {
+            val kind = when (page) { Page.ASR_EDITOR -> "asr"; Page.OMNI_EDITOR -> "omni"; else -> "llm" }
+            channelForm = NativeChannelEditorView(activity, gateway, capabilities, kind, settingsRoute?.channelId, theme) {
                 openSettingsPage(NativeSettingsRoute(Page.CHANNELS))
             }.also { content.addView(it) }
             return
@@ -727,6 +736,48 @@ class NativeMainScreen(
             return
         }
         if (page == Page.CHANNELS) {
+            if ("get_native_omni_status" in capabilities.commands) {
+                val pipeline = group("处理方式", "Pipeline mode")
+                load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot, target = pipeline.rows) { snapshot ->
+                    val omni = snapshot.preferences.pipelineMode == "multimodal" && snapshot.preferences.multimodalEnabled
+                    val selector = NativeSegmentedControl(activity,
+                        listOf(t("转写＋润色", "Transcribe + polish"), t("多模态音频", "Multimodal audio")), theme) { index ->
+                        if (mutationBusy || disposed) return@NativeSegmentedControl
+                        val next = index == 1
+                        if (next == omni) return@NativeSegmentedControl
+                        mutationBusy = true
+                        // Freeze the visible controls until the acknowledgement is reconciled.
+                        pipeline.rows.getChildAt(0).let { (it as? NativeSegmentedControl)?.setControlsEnabled(false) }
+                        gateway.invoke(scope, "update_setting_fields", NativeScreenData.pipelinePatch(snapshot, next),
+                            NativeScreenData::settingsSnapshot) { result ->
+                            if (disposed) return@invoke
+                            mutationBusy = false
+                            val saved = result.getOrNull()
+                            if (saved == null || saved.revision <= snapshot.revision || saved.preferences.multimodalEnabled != next ||
+                                saved.preferences.pipelineMode != (if (next) "multimodal" else "traditional")) {
+                                NativeToast.show(activity, t("未确认管线模式已保存，正在重新读取。", "Pipeline save could not be confirmed. Reloading settings."), theme)
+                            }
+                            render()
+                        }
+                    }.apply {
+                        select(if (omni) 1 else 0, animate = false)
+                        setControlsEnabled("update_setting_fields" in capabilities.commands)
+                    }
+                    pipeline.rows.addView(selector, LinearLayout.LayoutParams(-1, -2))
+                    if (snapshot.preferences.pipelineMode !in setOf("traditional", "multimodal"))
+                        note(pipeline, t("已保存的旧模式：${snapshot.preferences.pipelineMode}", "Saved legacy mode: ${snapshot.preferences.pipelineMode}"))
+                }
+                val omniGroup = group("多模态音频模型", "Multimodal audio models")
+                load("get_native_omni_status", decode = { (it as JSONObject).getString("activeOmniProvider") }, target = omniGroup.rows) { active ->
+                    load("list_provider_descriptors", JSONObject().put("kind", "omni"), NativeScreenData::providerDescriptors, target = omniGroup.rows) { providers ->
+                        providers.forEach { provider ->
+                            row(omniGroup, provider.providerType, if (active == provider.providerType) t("当前使用", "Current") else "") {
+                                openSettingsPage(NativeSettingsRoute(Page.OMNI_EDITOR, provider.providerType))
+                            }
+                        }
+                    }
+                }
+            }
             val speech = group("语音识别", "Speech recognition")
             val language = group("文字处理", "Text processing")
             for (kind in listOf("asr", "llm")) {
@@ -747,6 +798,10 @@ class NativeMainScreen(
                 }
             }
             val models = group("本地模型", "Local models")
+            if ("get_native_local_models" in capabilities.commands) {
+                row(models, t("管理 Sherpa 模型", "Manage Sherpa models")) { openSettingsPage(NativeSettingsRoute(Page.LOCAL_MODELS)) }
+                return
+            }
             load("list_local_models", decode = NativeScreenData::localModels, target = models.rows) { items ->
                 if (items.isEmpty()) note(models, t("暂无模型目录条目", "No model catalog entries"))
                 items.forEach { model ->

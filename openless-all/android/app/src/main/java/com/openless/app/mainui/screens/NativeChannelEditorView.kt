@@ -22,6 +22,8 @@ internal class NativeChannelEditorView(
     private val secrets = mutableListOf<NativeTextField>()
     private val buttons = mutableListOf<View>()
     private var closed = false
+    private val omni get() = kind == "omni"
+    private var activeOmni: String? = null
     private var dialog: NativeSheetDialog? = null
     private var unconfirmed = false
     var busy = false
@@ -61,7 +63,17 @@ internal class NativeChannelEditorView(
         status.text = t("正在读取渠道…", "Loading channels…")
         request("list_provider_descriptors", kindArgs(), NativeScreenData::providerDescriptors) { response ->
             val providers = response.getOrNull() ?: return@request readFailure()
-            if (channelId == null) showForm(providers.filter(::canCreate), null, null)
+            if (omni) {
+                val provider = providers.firstOrNull { it.providerType == channelId } ?: return@request readFailure()
+                request("get_native_omni_status", JSONObject(), { (it as JSONObject).getString("activeOmniProvider") }) { current ->
+                    activeOmni = current.getOrNull() ?: return@request readFailure()
+                    request("get_native_channel_fields", idArgs(provider.providerType), { it as JSONObject }) { fields ->
+                        val values = fields.getOrNull()
+                        if (values == null) readFailure()
+                        else showForm(providers, NativeChannel(provider.providerType, provider.providerType, provider.providerType, true), values)
+                    }
+                }
+            } else if (channelId == null) showForm(providers.filter(::canCreate), null, null)
             else request("list_channels", kindArgs(), NativeScreenData::channels) channels@{ list ->
                 val channel = list.getOrNull()?.items?.firstOrNull { it.id == channelId }
                     ?: return@channels readFailure()
@@ -119,13 +131,28 @@ internal class NativeChannelEditorView(
         var descriptor = channel?.let { c -> providers.firstOrNull { it.providerType == c.provider } } ?: providers.firstOrNull()
         var providerId = channel?.provider ?: descriptor?.providerType.orEmpty()
         var fields = emptyList<Pair<NativeCredentialField, NativeTextField>>()
+        fun chooseModel(field: NativeTextField, options: List<String>) {
+            if (options.isEmpty()) {
+                status.text = t("没有可选模型，可以手动输入。", "No models returned. You can enter a model manually.")
+                return
+            }
+            var selected = options.indexOf(field.text.toString())
+            dialog = NativeSheetDialog.Builder(activity, theme).setTitle(t("选择模型", "Choose model"))
+                .setSingleChoiceItems(options.toTypedArray(), selected) { _, index -> selected = index }
+                .setNegativeButton(t("取消", "Cancel"), null)
+                .setPositiveButton(t("完成", "Done")) { _, _ ->
+                    if (!closed && selected in options.indices) field.setText(options[selected])
+                }.show()
+        }
+        val modelActions = mutableListOf<View>()
         fun bindFields() {
+            buttons.removeAll(modelActions.toSet()); modelActions.clear()
             secrets.forEach { it.text.clear() }; secrets.clear()
             fieldsBody.removeAllViews()
             val candidate = channel ?: NativeChannel("draft", "", providerId, false)
             fields = NativeScreenData.editorCredentialFields(kind, candidate).map { field ->
                 val endpoint = field.account.endsWith(".endpoint")
-                val model = field.account in setOf("asr.model", "ark.model_id")
+                val model = field.account in setOf("asr.model", "ark.model_id", "omni.model")
                 val hint = when {
                     field.secret && channel != null -> t("${field.label}（留空保留）", "${field.label} (leave blank to keep)")
                     endpoint -> descriptor?.defaultEndpoint.orEmpty()
@@ -141,6 +168,24 @@ internal class NativeChannelEditorView(
                 fieldsBody.addView(fieldView)
                 field to fieldView
             }
+            val field = fields.firstOrNull { it.first.account in setOf("asr.model", "ark.model_id", "omni.model") }?.second
+            if (field != null) {
+                val presets = (listOfNotNull(descriptor?.defaultModel) + descriptor?.staticModels.orEmpty()).distinct()
+                val before = buttons.size
+                if (presets.isNotEmpty()) button(fieldsBody, t("模型预设", "Model presets")) { chooseModel(field, presets) }
+                if (channel != null && (!omni || activeOmni == channel.id) && "list_provider_models" in caps.commands) {
+                    button(fieldsBody, t("获取模型", "Fetch models")) {
+                        busy(true); status.text = t("正在读取已保存渠道的模型…", "Loading models from saved configuration…")
+                        request("list_provider_models", idArgs(channel.id), NativeScreenData::listModels) { result ->
+                            busy(false); status.text = ""
+                            result.fold({ chooseModel(field, it) }, {
+                                status.text = t("无法获取模型。请检查已保存的地址与密钥，或手动输入。", "Could not fetch models. Check saved URL and token, or enter a model manually.")
+                            })
+                        }
+                    }
+                }
+                modelActions += buttons.drop(before)
+            }
         }
         if (channel == null) {
             val picker = NativeOptionPicker(activity, t("提供商类型", "Provider type"), providers.map { it.providerType }, theme) { position ->
@@ -152,7 +197,7 @@ internal class NativeChannelEditorView(
             }.also { buttons += it }
             providerCard.addView(picker)
         } else providerCard.addView(MainUiViews.text(activity, providerId, 16f, theme.secondaryText))
-        providerCard.addView(name)
+        if (!omni) providerCard.addView(name)
         form.addView(fieldsCard)
         bindFields()
         button(form, t("保存配置", "Save configuration")) {
@@ -192,7 +237,18 @@ internal class NativeChannelEditorView(
             } else saveFields(channel.id)
         }
         if (channel != null) {
-            if ("validate_native_channel" in caps.commands) button(form, t("测试已保存配置", "Test saved configuration")) {
+            if (omni && activeOmni != channel.id && "set_native_omni_provider" in caps.commands) {
+                button(form, t("设为当前使用", "Use this Omni provider")) {
+                    busy(true)
+                    request("set_native_omni_provider", idArgs(channel.id), { check((it as JSONObject).getString("activeOmniProvider") == channel.id) }) { reply ->
+                        if (reply.isSuccess) { busy(false); goBack() } else uncertainSave()
+                    }
+                }
+                form.addView(MainUiViews.text(activity, t("设为当前使用后可测试已保存配置及获取远程模型。", "Select this provider to test saved settings and fetch its remote model list."), 14f, theme.secondaryText))
+            }
+            if (omni && activeOmni == channel.id) form.addView(MainUiViews.text(activity,
+                t("当前使用", "Current Omni provider"), 14f, theme.accent, true))
+            if ((!omni || activeOmni == channel.id) && "validate_native_channel" in caps.commands) button(form, t("测试已保存配置", "Test saved configuration")) {
                 busy(true); status.text = t("正在连接提供商…", "Connecting to provider…")
                 request("validate_native_channel", idArgs(channel.id), { it as JSONObject }) { reply ->
                     busy(false)
@@ -201,14 +257,14 @@ internal class NativeChannelEditorView(
                     else t("连接失败或无法确认。请检查已保存的地址、模型与凭据。", "Connection failed or could not be confirmed. Check the saved URL, model and credentials.")
                 }
             }
-            if (channel.enabled && "reorder_channels" in caps.commands) button(form, t("设为首选渠道", "Use as preferred channel")) {
+            if (!omni && channel.enabled && "reorder_channels" in caps.commands) button(form, t("设为首选渠道", "Use as preferred channel")) {
                 val command = NativeScreenData.channelCommand(kind, channel, NativeChannelAction.PREFER)
                 mutate(command.command, command.args)
             }
-            if ("set_channel_enabled" in caps.commands) button(form, if (channel.enabled) t("停用渠道", "Disable channel") else t("启用渠道", "Enable channel")) {
+            if (!omni && "set_channel_enabled" in caps.commands) button(form, if (channel.enabled) t("停用渠道", "Disable channel") else t("启用渠道", "Enable channel")) {
                 mutate("set_channel_enabled", idArgs(channel.id).put("enabled", !channel.enabled))
             }
-            if ("delete_channel" in caps.commands) button(form, t("删除渠道", "Delete channel")) {
+            if (!omni && "delete_channel" in caps.commands) button(form, t("删除渠道", "Delete channel")) {
                 dialog = NativeSheetDialog.Builder(activity, theme).setMessage(t("删除该渠道及保存的凭据？", "Delete this channel and its saved credentials?"))
                     .setNegativeButton(t("取消", "Cancel"), null)
                     .setPositiveButton(t("删除", "Delete")) { _, _ -> mutate("delete_channel", idArgs(channel.id)) }.show()

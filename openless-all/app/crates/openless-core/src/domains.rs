@@ -76,6 +76,14 @@ pub trait ProviderApi: Send + Sync {
         &self,
         request: ProviderRequest,
     ) -> BoxFuture<'static, Result<ProviderModelsResult, BackendError>>;
+
+    /// Explicit remote discovery; do not return a static preset as a network result.
+    fn list_remote_models(
+        &self,
+        _request: ProviderRequest,
+    ) -> BoxFuture<'static, Result<ProviderModelsResult, BackendError>> {
+        unsupported("remote provider model discovery")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

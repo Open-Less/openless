@@ -122,6 +122,71 @@ impl Fixture {
     }
 }
 #[test]
+fn android_omni_uses_vault_selection_and_keeps_provider_credentials_separate() {
+    let f = Fixture::new("omni-route");
+    f.put("custom", "omni.endpoint", "https://omni.example.invalid/v1").unwrap();
+    f.put("custom", "omni.model", "audio-model").unwrap();
+    f.put("custom", "omni.api_key", "private-omni-key").unwrap();
+    assert!(f.put("invented", "omni.model", "other").is_err());
+    assert!(f.call("set_native_omni_provider", json!({"id":"invented"})).is_err());
+    assert_eq!(f.call("set_native_omni_provider", json!({"id":"openai"})).unwrap()["activeOmniProvider"], "openai");
+    assert!(f.call("list_provider_models", json!({"kind":"omni","id":"custom"})).is_err());
+    let independent = f.call("get_native_channel_fields", json!({"kind":"omni","id":"openai"})).unwrap();
+    assert_eq!(independent, json!({"endpoint":null,"model":null}));
+    f.call("set_native_omni_provider", json!({"id":"custom"})).unwrap();
+    let status = f.call("get_native_omni_status", json!({})).unwrap();
+    assert_eq!(status["activeOmniProvider"], "custom");
+    let fields = f.call("get_native_channel_fields", json!({"kind":"omni","id":"custom"})).unwrap();
+    assert_eq!(fields, json!({"endpoint":"https://omni.example.invalid/v1","model":"audio-model"}));
+    assert!(!f.bytes().windows(b"private-omni-key".len()).any(|b|b==b"private-omni-key"));
+    let revision = f.call("get_settings_snapshot", json!({})).unwrap()["revision"].as_u64().unwrap();
+    let reply = f.call("update_setting_fields", json!({"expectedRevision":revision,"edits":{"/pipelineMode":"multimodal","/multimodalPipelineEnabled":true}})).unwrap();
+    assert_eq!(reply["preferences"]["pipelineMode"], "multimodal");
+    assert_eq!(reply["preferences"]["multimodalPipelineEnabled"], true);
+    assert_eq!(f.call("get_credentials", json!({})).unwrap()["pipelineMode"], "multimodal");
+    assert!(f.call("update_setting_fields", json!({"expectedRevision":revision,"edits":{"/pipelineMode":"traditional"}})).is_err());
+}
+
+#[test]
+fn omni_remote_discovery_uses_saved_endpoint_and_native_vault_key() {
+    use std::io::{Read, Write};
+    let f = Fixture::new("omni-model-list");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1", server.local_addr().unwrap());
+    f.put("custom", "omni.endpoint", &endpoint).unwrap();
+    f.put("custom", "omni.api_key", "fixture-bearer").unwrap();
+    f.call("set_native_omni_provider", json!({"id":"custom"})).unwrap();
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut request = Vec::new();
+        while request.len() < 8192 && !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap(); request.push(byte[0]);
+        }
+        let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /v1/models "));
+        assert!(request.contains("authorization: bearer fixture-bearer\r\n"));
+        let body = r#"{"data":[{"id":"remote-audio-fixture"}]}"#;
+        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+    });
+    let result = f.call("list_provider_models", json!({"kind":"omni","id":"custom"})).unwrap();
+    assert_eq!(result, json!({"models":["remote-audio-fixture"]}));
+    worker.join().unwrap();
+}
+
+#[test]
+fn unavailable_sherpa_does_not_claim_install_or_activation() {
+    if cfg!(all(target_os = "android", target_arch = "aarch64")) { return; }
+    let f = Fixture::new("sherpa-unsupported");
+    for command in super::super::local_models::COMMANDS {
+        assert!(f.call(command, json!({"modelId":"sense-voice-small-zh"})).is_err());
+    }
+    let revision = f.call("get_settings_snapshot", json!({})).unwrap()["revision"].as_u64().unwrap();
+    assert!(f.call("update_setting_fields", json!({"expectedRevision":revision,"edits":{"/localAsrFallbackEnabled":true}})).is_err());
+}
+
+#[test]
 fn public_channel_endpoint_and_model_never_return_api_key() {
     let f = Fixture::new("public-channel");
     let id = f.create("llm", "custom");

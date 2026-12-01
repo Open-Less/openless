@@ -334,6 +334,7 @@ impl ProviderService {
         &self,
         request: ProviderRequest,
         cancellation: ProviderCancellation,
+        allow_presets: bool,
     ) -> Result<ProviderModelsResult, BackendError> {
         let resolved = self.resolve(request).await?;
         ensure_supported_kind(&resolved)?;
@@ -347,7 +348,7 @@ impl ProviderService {
                 result = service.list_models(&resolved.provider_id) => result.map(|models| ProviderModelsResult { models: models.into_iter().map(|m| m.slug).collect() }).map_err(crate::siwc::SiwcError::into_backend),
             };
         }
-        if let Some(models) = static_models(&resolved) {
+        if let Some(models) = allow_presets.then(|| static_models(&resolved)).flatten() {
             if cancellation.is_cancelled() {
                 return Err(cancelled_request());
             }
@@ -368,7 +369,7 @@ impl ProviderService {
         cancellation: ProviderCancellation,
     ) -> BoxFuture<'static, Result<ProviderModelsResult, BackendError>> {
         let service = self.clone();
-        Box::pin(async move { service.list_models_inner(request, cancellation).await })
+        Box::pin(async move { service.list_models_inner(request, cancellation, true).await })
     }
 
     pub fn validate_with_cancellation(
@@ -401,8 +402,18 @@ impl ProviderApi for ProviderService {
         let service = self.clone();
         Box::pin(async move {
             service
-                .list_models_inner(request, ProviderCancellation::new())
+                .list_models_inner(request, ProviderCancellation::new(), true)
                 .await
+        })
+    }
+
+    fn list_remote_models(
+        &self,
+        request: ProviderRequest,
+    ) -> BoxFuture<'static, Result<ProviderModelsResult, BackendError>> {
+        let service = self.clone();
+        Box::pin(async move {
+            service.list_models_inner(request, ProviderCancellation::new(), false).await
         })
     }
 }

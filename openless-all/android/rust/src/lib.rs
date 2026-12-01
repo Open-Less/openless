@@ -7,6 +7,7 @@ pub mod capture_lease;
 mod context;
 mod credentials;
 mod host_graph;
+mod local_models;
 pub mod insertion;
 use futures_util::future::BoxFuture;
 use jni::{
@@ -31,6 +32,9 @@ struct Host {
     // future Core API that returns an atomic preference/revision pair).
     preferences_command_gate: Mutex<()>,
     capture: Arc<capture_host::CaptureHost>,
+    models: Arc<openless_core::ModelStore>,
+    model_operations: local_models::ModelOperations,
+    omni_operations: tokio::sync::Mutex<()>,
 }
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 static INITIALIZING: Mutex<()> = Mutex::new(());
@@ -83,6 +87,7 @@ fn capabilities() -> openless_core::PlatformCapabilities {
     caps.platform = "android".into();
     caps.supports_in_app_dictation = true;
     caps.supports_overlay = cfg!(target_os = "android");
+    caps.supports_local_asr = cfg!(all(target_os = "android", target_arch = "aarch64"));
     caps
 }
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
@@ -131,6 +136,9 @@ fn build_with_credentials_and_models(
         backend: graph.backend,
         data,
         capture: graph.capture,
+        models: graph.models,
+        model_operations: Default::default(),
+        omni_operations: Default::default(),
         preferences_command_gate: Mutex::new(()),
     }))
 }
@@ -245,6 +253,9 @@ const SUPPORTED: &[&str] = &[
     "reorder_channels",
     "record_channel_test",
     "validate_native_channel",
+    "get_native_omni_status",
+    "set_native_omni_provider",
+    "list_provider_models",
     "get_native_channel_fields",
     "cloud_sync_e2ee_status",
     "cloud_sync_e2ee_begin_sign_in",
@@ -270,7 +281,10 @@ fn port_status() -> Value {
 }
 fn native_capabilities() -> Value {
     let mut status = host_metadata();
-    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":capabilities(),"supportedCommands":SUPPORTED,"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug","/androidOverlayTrigger","/androidOverlayActivationMode","/androidOverlaySizeDp","/translationTargetLanguage"],"portStatus":port_status()});
+    let platform = capabilities();
+    let mut commands = SUPPORTED.to_vec();
+    if platform.supports_local_asr { commands.extend_from_slice(local_models::COMMANDS); }
+    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":platform,"supportedCommands":commands,"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug","/androidOverlayTrigger","/androidOverlayActivationMode","/androidOverlaySizeDp","/translationTargetLanguage","/pipelineMode","/multimodalPipelineEnabled","/localAsrFallbackEnabled"],"portStatus":port_status()});
     status.as_object_mut().expect("metadata object").extend(
         capabilities
             .as_object()
@@ -462,6 +476,7 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                     !matches!(
                         key.as_str(),
                         "/themeMode" | "/historyRetentionDays" | "/recordAudioForDebug" | "/androidOverlayTrigger" | "/androidOverlayActivationMode" | "/androidOverlaySizeDp" | "/translationTargetLanguage"
+                            | "/pipelineMode" | "/multimodalPipelineEnabled" | "/localAsrFallbackEnabled"
                     )
                 })
             {
@@ -478,6 +493,12 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             if edits.get("/androidOverlaySizeDp").is_some_and(|size| !size.as_u64().is_some_and(|n| (48..=120).contains(&n))) {
                 return Err("Invalid overlay size".into());
             }
+            if edits.get("/pipelineMode").is_some_and(|mode| !matches!(mode.as_str(), Some("traditional" | "multimodal"))) {
+                return Err("Unsupported Android pipeline mode".into());
+            }
+            for key in ["/multimodalPipelineEnabled", "/localAsrFallbackEnabled"] {
+                if edits.get(key).is_some_and(|value| !value.is_boolean()) { return Err("Expected a boolean setting".into()); }
+            }
             let revision = args["expectedRevision"]
                 .as_u64()
                 .ok_or("expectedRevision is required")?;
@@ -489,6 +510,13 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .lock()
                 .map_err(|_| "preferences command gate poisoned")?;
             let current = b.get_preferences();
+            if edits.get("/localAsrFallbackEnabled").and_then(Value::as_bool) == Some(true) {
+                let runtime = openless_core::LocalAsrRuntime::SherpaOnnx;
+                let target = openless_core::LocalAsrTarget::parse(runtime, &current.sherpa_onnx_model).map_err(|e| e.to_string())?;
+                if !b.services().local_asr.engine_available(runtime) || !host.models.is_installed(&target).map_err(|e| e.to_string())? {
+                    return Err("Install the selected Sherpa model before enabling cloud ASR fallback".into());
+                }
+            }
             if let Some(target) = edits.get("/translationTargetLanguage") {
                 let target = target.as_str().ok_or("Invalid translation target")?;
                 if !target.is_empty() && target != current.translation_target_language
@@ -612,16 +640,34 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             Value::Null
         }
-        "get_native_channel_fields" => host.runtime.block_on(async {
-            let kind = channel_kind(&args)?;
+        command if local_models::COMMANDS.contains(&command) => return local_models::dispatch(host, command, &args),
+        "get_native_omni_status" => host.runtime.block_on(async {
+            let active = b.active_provider(openless_core::ProviderSlot::Omni).await.map_err(|_| "Could not read active Omni provider")?;
+            Ok::<_, String>(json!({"activeOmniProvider":active}))
+        })?,
+        "set_native_omni_provider" => host.runtime.block_on(async {
             let id = required(&args, "id")?;
-            let fields = match kind {
-                openless_core::ChannelKind::Asr => (openless_core::CredentialNamespace::Asr, "asr.endpoint", "asr.model"),
-                openless_core::ChannelKind::Llm => (openless_core::CredentialNamespace::Llm, "ark.endpoint", "ark.model_id"),
+            if !credentials::supported_omni(id) { return Err("Unknown Omni provider".into()); }
+            // The vault is authoritative for session routing. Do not mutate the legacy preference fallback independently.
+            let _guard = host.omni_operations.lock().await;
+            b.set_active_provider(openless_core::ProviderSlot::Omni, id.into()).await.map_err(|_| "Could not select Omni provider")?;
+            Ok::<_, String>(json!({"activeOmniProvider":id}))
+        })?,
+        "get_native_channel_fields" => host.runtime.block_on(async {
+            let id = required(&args, "id")?;
+            let fields = if args["kind"] == "omni" {
+                if !credentials::supported_omni(id) { return Err("Unknown Omni provider".into()); }
+                (openless_core::CredentialNamespace::Omni, "omni.endpoint", "omni.model")
+            } else {
+                let kind = channel_kind(&args)?;
+                let channel = b.list_channels(kind).await.map_err(|_| "Could not read channel")?.into_iter()
+                    .find(|item| item.id == id).ok_or("Unknown channel")?;
+                if matches!(channel.provider_type.as_str(), "chatgpt_siwc" | "codex_oauth") { return Err("Login-bound channel".into()); }
+                match kind {
+                    openless_core::ChannelKind::Asr => (openless_core::CredentialNamespace::Asr, "asr.endpoint", "asr.model"),
+                    openless_core::ChannelKind::Llm => (openless_core::CredentialNamespace::Llm, "ark.endpoint", "ark.model_id"),
+                }
             };
-            let channel = b.list_channels(kind).await.map_err(|_| "Could not read channel")?.into_iter()
-                .find(|item| item.id == id).ok_or("Unknown channel")?;
-            if matches!(channel.provider_type.as_str(), "chatgpt_siwc" | "codex_oauth") { return Err("Login-bound channel".into()); }
             let read = |account| openless_core::CredentialKey::new(fields.0, Some(id.into()), account).map_err(|_| "Invalid channel key");
             let endpoint = b.read_credential(read(fields.1)?).await.map_err(|_| "Could not read channel endpoint")?;
             let model = b.read_credential(read(fields.2)?).await.map_err(|_| "Could not read channel model")?;
@@ -630,6 +676,29 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 !v.contains(['@', '?', '#', '\r', '\n'])
             });
             Ok::<_, String>(json!({"endpoint":safe_endpoint,"model":model.as_ref().map(|v|v.expose_secret())}))
+        })?,
+        "list_provider_models" | "validate_native_channel" if command == "list_provider_models" || args["kind"] == "omni" => host.runtime.block_on(async {
+            let id = required(&args, "id")?;
+            let kind = match required(&args, "kind")? {
+                "asr" => openless_core::ProviderKind::Asr,
+                "llm" => openless_core::ProviderKind::Llm,
+                "omni" => openless_core::ProviderKind::Omni,
+                _ => return Err("Invalid provider kind".into()),
+            };
+            let omni = kind == openless_core::ProviderKind::Omni;
+            let _guard = if omni { Some(host.omni_operations.lock().await) } else { None };
+            if omni && (!credentials::supported_omni(id) || b.active_provider(openless_core::ProviderSlot::Omni).await.map_err(|_| "Could not read active Omni provider")? != id) {
+                return Err("Select this Omni provider before listing or testing its models".into());
+            }
+            let request = openless_core::domains::ProviderRequest { kind, channel_id: (!omni).then(|| id.to_owned()), thinking_enabled: false };
+            if command == "list_provider_models" {
+                let result = tokio::time::timeout(std::time::Duration::from_secs(45), b.services().provider.list_remote_models(request))
+                    .await.map_err(|_| "Model lookup timed out")?.map_err(|_| "Provider model lookup failed")?;
+                return Ok::<_, String>(json!({"models":result.models.into_iter().take(500).collect::<Vec<_>>()}));
+            }
+            let start = std::time::Instant::now();
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(45), b.services().provider.validate(request)).await;
+            Ok(json!({"ok": matches!(reply, Ok(Ok(ref check)) if check.ok), "latencyMs":start.elapsed().as_millis() as u64}))
         })?,
         "validate_native_channel" => host.runtime.block_on(async {
             let kind = channel_kind(&args)?;
@@ -1081,7 +1150,7 @@ mod tests {
         assert_eq!(caps.supports_overlay, cfg!(target_os = "android"));
         assert!(caps.supports_in_app_dictation);
         assert_eq!(host_metadata()["readyForDistribution"], false);
-        assert!(!caps.supports_local_asr);
+        assert_eq!(caps.supports_local_asr, cfg!(all(target_os = "android", target_arch = "aarch64")));
     }
     fn preferences_fixture(label: &str) -> Arc<Host> {
         let path = std::env::temp_dir().join(format!(

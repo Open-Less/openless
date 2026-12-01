@@ -66,6 +66,12 @@ class UiFixtureGateway : NativeUiGateway {
     var settingsSupported = false
     var batchAPorts = false
     var batchBPorts = false
+    var omniModelPorts = false
+    var activeOmni = "custom"
+    var modelPhase: String? = null
+    var modelBytes = 0L
+    var modelInstalled = false
+    var localActive = false
     var translationWritable = true
     private var preferences = JSONObject().put("themeMode", "system").put("historyRetentionDays", 30)
         .put("recordAudioForDebug", false).put("androidOverlayTrigger", "background").put("translationTargetLanguage", "English")
@@ -122,6 +128,22 @@ class UiFixtureGateway : NativeUiGateway {
                 for (key in edits.keys()) preferences.put(key.removePrefix("/"), edits.get(key))
                 JSONObject().put("revision", ++revision).put("preferences", preferences)
             }
+            "get_native_omni_status" -> JSONObject().put("activeOmniProvider", activeOmni)
+            "set_native_omni_provider" -> { activeOmni = args.getString("id"); JSONObject().put("activeOmniProvider", activeOmni) }
+            "list_provider_models" -> JSONObject().put("models", JSONArray(listOf("remote-audio")))
+            "get_native_local_models" -> JSONObject()
+                .put("models", JSONArray().put(JSONObject().put("target", JSONObject().put("runtime", "sherpa_onnx").put("modelId", "sense-voice-small-zh"))
+                    .put("displayName", "SenseVoice").put("family", "sense_voice").put("installed", modelInstalled).put("downloadedBytes", modelBytes)))
+                .put("activeModel", if (localActive) "sense-voice-small-zh" else JSONObject.NULL)
+                .put("fallbackModel", "sense-voice-small-zh").put("fallbackEnabled", preferences.optBoolean("localAsrFallbackEnabled"))
+                .put("download", modelPhase?.let { JSONObject().put("modelId", "sense-voice-small-zh").put("phase", it)
+                    .put("bytesDownloaded", modelBytes).put("bytesTotal", 4L * 1024 * 1024) } ?: JSONObject.NULL)
+            "start_native_model_download" -> { modelPhase = "downloading"; JSONObject.NULL }
+            "cancel_native_model_download" -> { modelPhase = "cancelled"; JSONObject.NULL }
+            "cleanup_native_model" -> { modelPhase = null; modelBytes = 0; JSONObject.NULL }
+            "activate_native_model" -> { check(modelInstalled); localActive = true; JSONObject() }
+            "disable_native_model" -> { localActive = false; JSONObject.NULL }
+            "delete_native_model" -> { check(!localActive); modelInstalled = false; modelBytes = 0; modelPhase = null; JSONObject.NULL }
             "get_native_channel_fields" -> JSONObject().put("endpoint", "https://fixture.example/v1").put("model", "fixture-model")
             "validate_native_channel" -> JSONObject().put("ok", true).put("latencyMs", 34)
             "create_channel" -> "new-fixture-channel"
@@ -137,7 +159,9 @@ class UiFixtureGateway : NativeUiGateway {
                 .put("name", "Actual market pack").put("description", "Market description")
             "get_credentials" -> JSONObject().put("activeAsrProvider", "whisper").put("activeLlmProvider", "openai")
                 .put("pipelineMode", "traditional").put("asrConfigured", true).put("llmConfigured", false).put("omniConfigured", false)
-            "list_provider_descriptors" -> JSONArray().put(JSONObject().put("providerType", "fixture-provider")
+            "list_provider_descriptors" -> if (args.getString("kind") == "omni") JSONArray().put(JSONObject().put("providerType", "custom")
+                .put("labelKey", "custom").put("authRequirement", "api_key").put("staticModels", JSONArray(listOf("preset-audio"))))
+            else JSONArray().put(JSONObject().put("providerType", "fixture-provider")
                 .put("labelKey", "fixture.provider").put("authRequirement", "api_key"))
             "list_local_models" -> JSONArray()
             "get_host_port_status" -> JSONObject().put("recorder", "fixture-recorder").put("textInsertion", "fixture-insertion").put("overlayControl", "not-implemented")
@@ -168,7 +192,10 @@ class UiFixtureGateway : NativeUiGateway {
             (if (batchAPorts) listOf("get_native_channel_fields", "validate_native_channel", "create_channel", "set_credential", "rename_channel",
                 "set_channel_enabled", "reorder_channels", "delete_channel", "cloud_sync_e2ee_status", "list_native_marketplace",
                 "get_native_marketplace_detail", "install_native_marketplace_pack") else emptyList()) +
-            (if (batchBPorts) listOf("get_native_translation_config", "get_native_vocabulary_page") else emptyList())))
+            (if (batchBPorts) listOf("get_native_translation_config", "get_native_vocabulary_page") else emptyList()) +
+            (if (omniModelPorts) listOf("get_native_omni_status", "set_native_omni_provider", "list_provider_models", "get_native_local_models",
+                "start_native_model_download", "cancel_native_model_download", "cleanup_native_model", "activate_native_model",
+                "disable_native_model", "delete_native_model") else emptyList())))
         .put("portStatus", JSONObject().put("readyForDistribution", false))
 
     override fun openScope(): NativeCommandQueue.Scope = queue.openScope()
@@ -622,6 +649,51 @@ class NativeMainActivityTest {
         assertTrue(texts(card).any { it.contains("Polishing incomplete; original retained") })
         openRecord(activity)
         assertTrue(texts(detail(activity)).contains("Original 0"))
+    }
+    @Test fun omniPipelineAndModelSelectionUseRealCommandsWithoutEchoingCredentials() {
+        host.settingsSupported = true; host.batchAPorts = true; host.omniModelPorts = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Speech and language models")
+        button(root(activity), "Multimodal audio").performClick(); settle()
+        assertEquals("multimodal", host.mutationArguments.single().getJSONObject("edits").getString("/pipelineMode"))
+        assertTrue(host.mutationArguments.single().getJSONObject("edits").getBoolean("/multimodalPipelineEnabled"))
+        tapSettingsRow(activity, "custom")
+        val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
+        val fields = all(form).filterIsInstance<EditText>()
+        assertTrue(fields.single { it.contentDescription == "API Key" }.text.isEmpty())
+        button(form, "Fetch models").performClick(); settle()
+        assertEquals("omni", host.requests.single { it.first == "list_provider_models" }.second.getString("kind"))
+        val dialog = latestDialog()
+        dialog.listView.performItemClick(dialog.listView.getChildAt(0), 0, 0)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        assertEquals("remote-audio", fields.single { it.contentDescription == "Model" }.text.toString())
+        button(form, "Save configuration").performClick(); settle()
+        assertTrue(host.mutationArguments.any { it.optString("account") == "omni.model" && it.optString("value") == "remote-audio" })
+        assertFalse(host.mutationArguments.any { it.optString("account") == "omni.api_key" })
+    }
+    @Test fun sherpaPagePollsRealProgressAndManagesInstalledModelWithConfirmation() {
+        host.settingsSupported = true; host.omniModelPorts = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Manage Sherpa models")
+        val page = all(root(activity)).filterIsInstance<NativeLocalModelsView>().single()
+        button(page, "Download").performClick(); settle()
+        host.modelBytes = 1024L * 1024
+        mainLooper().idleFor(java.time.Duration.ofMillis(1250)); settle()
+        assertEquals(25, all(page).filterIsInstance<com.openless.app.mainui.components.NativeLevelMeter>().single().progress)
+        button(page, "Cancel download").performClick(); settle()
+        assertTrue(texts(page).contains("Download cancelled"))
+        assertTrue(button(page, "Resume download").isEnabled)
+        host.modelInstalled = true; host.modelPhase = "finished"
+        button(page, "Refresh status").performClick(); settle()
+        button(page, "Use this model").performClick(); settle()
+        assertTrue(texts(page).contains("Current model"))
+        button(page, "Disable local model").performClick(); settle()
+        button(page, "Delete model").performClick(); settle()
+        assertFalse(host.commands.contains("delete_native_model"))
+        latestDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        assertTrue(host.commands.contains("delete_native_model"))
+        assertTrue(button(page, "Download").isEnabled)
     }
     @Test fun fiveDestinationsLoadRealGatewayResultsAndUseNativeDockSelection() {
         val activity = start()
