@@ -369,7 +369,8 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                     Ok(status) => json!({"available": true, "status": status}),
                     Err(error) => json!({"available": false, "errorCode": format!("{:?}", error.code)}),
                 },
-                "sessionBusAvailable": std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some(),
+                "sessionBusAvailable": std::env::var("DBUS_SESSION_BUS_ADDRESS")
+                    .is_ok_and(|val| !val.trim().is_empty()),
                 "dictationPhase": format!("{:?}", snap.dictation.phase),
                 "activeSessionId": snap.dictation.session_id.map(|id| id.to_string()),
                 "activeStylePackId": prefs.active_style_pack_id,

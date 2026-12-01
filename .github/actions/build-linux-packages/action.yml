@@ -6,7 +6,7 @@ description: >
 
 inputs:
   revision-file:
-    description: File holding the release revision used in the package version.
+    description: Workspace-relative file holding the release revision used in the package version.
     required: false
     default: openless-all/linux/host/package-revision
 
@@ -37,7 +37,7 @@ runs:
       shell: bash
       working-directory: openless-all/app
       env:
-        REVISION_FILE: ${{ inputs.revision-file }}
+        REVISION_FILE: ${{ github.workspace }}/${{ inputs.revision-file }}
       run: |
         set -euo pipefail
         VERSION=$(node -p "require('./package.json').version")
