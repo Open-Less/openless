@@ -34,7 +34,7 @@ object NativeCoreEvents {
 
     @JvmStatic
     fun onCoreEvent(kind: String, payloadJson: String) {
-        if (kind !in setOf("backend:event", "backend:resync", "backend:bootstrap", "capture:event")) return
+        if (kind !in setOf("backend:event", "backend:resync", "backend:bootstrap", "capture:event", "android:overlay-state")) return
         if (payloadJson.length > 1_048_576) return
         // Only data is captured by the posted work. Look up live receivers at
         // delivery, so unsubscribe clears a destroyed screen immediately.

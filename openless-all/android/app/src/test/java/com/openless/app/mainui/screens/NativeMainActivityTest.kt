@@ -25,6 +25,7 @@ import com.openless.app.mainui.components.MainUiTheme
 import com.openless.app.mainui.components.dp
 import com.openless.app.mainui.capture.MainRecordingCard
 import com.openless.app.mainui.core.NativeCommandQueue
+import com.openless.app.mainui.core.NativeCoreEvents
 import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.core.NativeUiGatewayOwner
 import com.openless.app.mainui.navigation.NativeEntryPoints
@@ -78,6 +79,10 @@ class UiFixtureGateway : NativeUiGateway {
     var localActive = false
     var translationWritable = true
     var marketInstalled = false
+    var failStyleList = false
+    var failActivationAck = false
+    var legacyModels = JSONArray()
+    var duringVocabularyRead: (() -> Unit)? = null
     var failMarketDetail = false
     var styleEnabled = true
     var styleActive = false
@@ -129,9 +134,11 @@ class UiFixtureGateway : NativeUiGateway {
                     JSONObject().put("id", "term-$index").put("phrase", "Phrase $index").put("source", source)
                         .put("enabled", index != 58)
                 }.filter { args.getString("source").let { source -> source == "all" || source == it.getString("source") } }
-                JSONObject().put("total", rows.size).put("items", JSONArray(rows.drop(args.getInt("offset")).take(args.getInt("limit"))))
+                duringVocabularyRead?.invoke()
+                val filtered=rows.filter{args.optString("query").let{query->query.isBlank()||it.getString("phrase").contains(query,true)}}
+                JSONObject().put("total", filtered.size).put("items", JSONArray(filtered.drop(args.getInt("offset")).take(args.getInt("limit"))))
             }
-            "list_style_packs" -> JSONArray().put(JSONObject().put("id", "style1").put("name", "Actual style").put("description", "Stored description").put("enabled", styleEnabled).put("active",styleActive)).apply {
+            "list_style_packs" -> if (failStyleList) error("fixture style list unavailable") else JSONArray().put(JSONObject().put("id", "style1").put("name", "Actual style").put("description", "Stored description").put("enabled", styleEnabled).put("active",styleActive)).apply {
                 if (marketInstalled) put(JSONObject().put("id", "installed-fixture").put("originPackId", "fixture-market").put("name", "Actual market pack")
                     .put("description", "Market description").put("enabled", true).put("active", marketActive))
             }
@@ -178,10 +185,11 @@ class UiFixtureGateway : NativeUiGateway {
                 .put("version", "1.0").put("baseMode", "light").put("prompt", "Actual prompt") }
             "activate_native_style" -> if(args.getString("id")=="style1") {
                 styleEnabled=true;styleActive=true
-                JSONObject().put("id","style1").put("name","Actual style").put("enabled",true).put("active",true)
+                JSONObject().put("id","style1").put("name","Actual style").put("description","Stored description").put("enabled",true).put("active",true)
             } else {
                 check(args.getString("id")=="installed-fixture");marketActive=true
-                JSONObject().put("id","installed-fixture").put("originPackId","fixture-market").put("name","Actual market pack").put("enabled",true).put("active",true)
+                if(failActivationAck)error("fixture activation acknowledgement lost")
+                JSONObject().put("id","installed-fixture").put("originPackId","fixture-market").put("name","Actual market pack").put("description","Market description").put("enabled",true).put("active",true)
             }
             "install_native_marketplace_pack" -> {
                 marketInstalled = true
@@ -196,7 +204,7 @@ class UiFixtureGateway : NativeUiGateway {
                 .put("labelKey", "custom").put("authRequirement", "api_key").put("staticModels", JSONArray(listOf("preset-audio"))))
             else JSONArray().put(JSONObject().put("providerType", "fixture-provider")
                 .put("labelKey", "fixture.provider").put("authRequirement", "api_key"))
-            "list_local_models" -> JSONArray()
+            "list_local_models" -> legacyModels
             "get_host_port_status" -> JSONObject().put("schemaVersion", 1).put("readyForDistribution", false).put("recorder", "fixture-recorder").put("textInsertion", "fixture-insertion").put("overlayControl", "not-implemented")
             "get_settings" -> JSONObject().put("themeMode", "system").put("historyRetentionDays", 30).put("recordAudioForDebug", false)
             "list_channels" -> JSONArray().put(JSONObject().put("id", "channel1").put("name", "Added channel").put("providerType", "openai").put("enabled", true))
@@ -492,7 +500,7 @@ class NativeMainActivityTest {
         assertEquals(Intent.ACTION_SEND, share.action)
         assertEquals("text/plain", share.type)
         assertEquals("Result\n$result\n\nOriginal\n$raw", share.getStringExtra(Intent.EXTRA_TEXT))
-        assertEquals("OpenLess 2026-11-28T00:00:00Z", share.getStringExtra(Intent.EXTRA_SUBJECT))
+        assertEquals("OpenLess ${NativeHistoryFormatting().date("2026-11-28T00:00:00Z")}", share.getStringExtra(Intent.EXTRA_SUBJECT))
         assertSame(page, detail(activity))
         assertEquals(View.GONE, dock(activity).visibility)
         assertTrue(all(page).filterIsInstance<Button>().all { it.minimumHeight >= activity.dp(48) })
@@ -693,9 +701,9 @@ class NativeMainActivityTest {
         assertEquals("v1", edit.getString("id"))
         assertEquals("Changed note", edit.getString("note"))
         val search = all(root(activity)).filterIsInstance<EditText>().single()
-        search.setText("missing"); settle()
+        search.setText("missing"); mainLooper().idleFor(java.time.Duration.ofMillis(250)); settle()
         assertTrue(all(root(activity)).none { it is NativeVocabularyRow })
-        search.setText("actual note"); settle()
+        search.setText("actual note"); mainLooper().idleFor(java.time.Duration.ofMillis(250)); settle()
         assertEquals(1, all(root(activity)).filterIsInstance<NativeVocabularyRow>().size)
     }
     @Test fun shizukuRecoveryHasExplicitConfirmationAndCancelDoesNotLaunchOrWrite() {
@@ -751,6 +759,109 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).any { it.contains("read-only target") })
         assertTrue(host.mutationArguments.isEmpty())
     }
+    @Test fun vocabularyDebouncesInputCancelsObsoleteQueuedQueriesAndCancelsOnNavigation() {
+        host.batchBPorts=true
+        val activity=start("vocabulary")
+        val field=all(root(activity)).filterIsInstance<EditText>().single()
+        val initial=host.requests.count{it.first=="get_native_vocabulary_page"}
+        field.setText("P");mainLooper().idleFor(java.time.Duration.ofMillis(100))
+        field.setText("Ph");mainLooper().idleFor(java.time.Duration.ofMillis(100))
+        field.setText("Phrase 1");mainLooper().idleFor(java.time.Duration.ofMillis(249))
+        assertEquals(initial,host.requests.count{it.first=="get_native_vocabulary_page"})
+        mainLooper().idleFor(java.time.Duration.ofMillis(1)) // First query is queued, not dispatched.
+        field.setText("Phrase 2")
+        mainLooper().idleFor(java.time.Duration.ofMillis(250));settle()
+        assertEquals(initial+1,host.requests.count{it.first=="get_native_vocabulary_page"})
+        assertEquals("Phrase 2",host.requests.last{it.first=="get_native_vocabulary_page"}.second.getString("query"))
+        assertTrue(host.requests.none{it.first=="get_native_vocabulary_page"&&it.second.getString("query")=="Phrase 1"})
+        assertTrue(all(root(activity)).filterIsInstance<NativeVocabularyRow>().all{it.contentDescription.toString().startsWith("Phrase 2")})
+        field.setText("never dispatched");tapDock(activity,"History")
+        field.setText("late detached input")
+        mainLooper().idleFor(java.time.Duration.ofMillis(300));settle()
+        assertTrue(host.requests.none{it.first=="get_native_vocabulary_page"&&it.second.getString("query") in listOf("never dispatched","late detached input")})
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun detachedSearchCallbacksCannotCancelTheQueryOwnedByANewRenderOfTheSameScreen() {
+        host.batchBPorts=true
+        val activity=start("vocabulary")
+        val previous=all(root(activity)).filterIsInstance<EditText>().single()
+        val screen=ReflectionHelpers.getField<NativeMainScreen>(activity,"screen")
+        ReflectionHelpers.callInstanceMethod<Unit>(screen,"render");settle()
+        val current=all(root(activity)).filterIsInstance<EditText>().single()
+        assertNotSame(previous,current)
+        current.setText("Phrase 58")
+        previous.setText("stale composing text")
+        mainLooper().idleFor(java.time.Duration.ofMillis(250));settle()
+        assertEquals("Phrase 58",host.requests.last{it.first=="get_native_vocabulary_page"}.second.getString("query"))
+        assertTrue(host.requests.none{it.first=="get_native_vocabulary_page"&&it.second.getString("query")=="stale composing text"})
+        assertEquals(1,all(root(activity)).filterIsInstance<NativeVocabularyRow>().size)
+    }
+    @Test fun dispatchedVocabularyResultIsSuppressedWhenTypingReplacesItsScope() {
+        host.batchBPorts=true
+        val activity=start("vocabulary")
+        val field=all(root(activity)).filterIsInstance<EditText>().single()
+        field.setText("Phrase 1");mainLooper().idleFor(java.time.Duration.ofMillis(250))
+        host.duringVocabularyRead={host.duringVocabularyRead=null;field.setText("Phrase 58")}
+        settle()
+        assertTrue(all(root(activity)).filterIsInstance<NativeVocabularyRow>().isEmpty())
+        mainLooper().idleFor(java.time.Duration.ofMillis(250));settle()
+        assertEquals(listOf("Phrase 58, Manual, Disabled"),all(root(activity)).filterIsInstance<NativeVocabularyRow>().map{it.contentDescription.toString()})
+    }
+    @Test fun overlayStateEventRefreshesTheLivePageButNeverTheDisposedPage() {
+        host.settingsSupported=true
+        val activity=start("settings");tapSettingsRow(activity,"Keyboard and floating overlay")
+        val screen=ReflectionHelpers.getField<NativeMainScreen>(activity,"screen")
+        val status=ReflectionHelpers.getField<TextView>(screen,"overlayStatus")
+        status.text="stale overlay sentinel"
+        val requests=host.requests.size
+        NativeCoreEvents.onCoreEvent("android:overlay-state","{}");mainLooper().idle()
+        assertNotEquals("stale overlay sentinel",status.text.toString())
+        assertEquals(requests,host.requests.size)
+        controller!!.pause().stop();status.text="disposed overlay sentinel"
+        NativeCoreEvents.onCoreEvent("android:overlay-state","{}");mainLooper().idle()
+        assertEquals("disposed overlay sentinel",status.text.toString())
+    }
+    @Test fun legacyModelCatalogIsReachableFromAdvancedAndUsesTheSameCorrectSizesAsChannels() {
+        host.settingsSupported=true
+        fun model(id:String,size:Long)=JSONObject().put("target",JSONObject().put("runtime","sherpa_onnx").put("modelId",id))
+            .put("displayName",id).put("family","sense_voice").put("installed",false).put("downloadedBytes",0).put("sizeBytes",size)
+        host.legacyModels=JSONArray().put(model("Small legacy",1024)).put(model("Large legacy",1048576))
+        val activity=start("settings");tapSettingsRow(activity,"Advanced settings")
+        assertTrue(texts(root(activity)).contains("View model catalog"))
+        tapSettingsRow(activity,"Local speech models")
+        assertTrue(all(root(activity)).any{it is NativeLocalModelsView})
+        assertTrue(texts(root(activity)).contains("Small legacy"))
+        assertTrue(texts(root(activity)).any{it.contains("1.0 KiB")})
+        assertTrue(texts(root(activity)).any{it.contains("1.0 MiB")})
+        assertTrue(texts(root(activity)).any{it.contains("read-only catalog")})
+        assertFalse(host.commands.contains("get_native_local_models"))
+        activity.onBackPressedDispatcher.onBackPressed();settle()
+        assertTrue(texts(root(activity)).contains("Speech and language models"))
+        assertTrue(texts(root(activity)).any{it.contains("1.0 KiB")})
+        assertTrue(texts(root(activity)).any{it.contains("1.0 MiB")})
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun installationStatusRetryAndMutationReconciliationClearOnlyObsoleteStatusNotices() {
+        host.batchAPorts=true;host.marketInstalled=true
+        val activity=start()
+        host.failStyleList=true
+        val view=NativeStyleDetailView(activity,host,NativeMarketState(),"fixture-market",null,
+            setOf("get_native_marketplace_detail","list_style_packs","activate_native_style"),MainUiTheme.light(),{})
+        settle()
+        assertTrue(texts(view).contains("Could not confirm installation status. Reload to check."))
+        host.failStyleList=false
+        button(view,"Reload installation status").performClick();settle()
+        assertFalse(texts(view).any{it.contains("Could not confirm installation")})
+        assertTrue(button(view,"Use this style").isEnabled)
+        host.failActivationAck=true
+        button(view,"Use this style").performClick();settle()
+        assertTrue(host.marketActive)
+        assertFalse(button(view,"Current style").isEnabled)
+        assertFalse(texts(view).any{it.contains("Checking installation status")||it.contains("Could not confirm installation")})
+        assertTrue(texts(view).contains("Actual prompt"))
+        view.dispose()
+    }
+
     @Test fun vocabularyFiltersQueryNativeSourceAcrossPagesWithoutWriting() {
         host.batchBPorts = true
         val activity = start("vocabulary")

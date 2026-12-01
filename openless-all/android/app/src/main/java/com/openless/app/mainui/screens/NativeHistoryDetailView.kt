@@ -61,9 +61,9 @@ class NativeHistoryDetailView(
             }
         }
     }
-    private fun text(value: String, heading: Boolean = false) {
+    private fun text(value: String, heading: Boolean = false, color: Int = theme.text) {
         content.addView(MainUiViews.text(context, value, if (heading) 20f else 16f,
-            theme.text, heading).apply {
+            color, heading).apply {
             if (heading && android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
             if (!heading) setTextIsSelectable(true)
         }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
@@ -84,11 +84,15 @@ class NativeHistoryDetailView(
     fun bind(record: NativeHistoryRecord) {
         if (disposed) return
         content.removeAllViews()
-        text(record.createdAt)
+        val formatting = NativeHistoryFormatting()
+        val date = formatting.date(record.createdAt) ?: t("时间未知", "Time unknown")
+        val original = record.original
+        text(date)
+        record.errorCode?.let { text(formatting.error(it, copy), color = theme.danger) }
         text(t("结果", "Result"), true)
         text(record.finalText)
         text(t("原文", "Original"), true)
-        text(record.raw)
+        text(original)
         text(when (record.hasAudio) {
             true -> t("该记录含录音；播放、导出及重新处理端口仍在迁移。", "This record has audio; playback, export and reprocessing are still being ported.")
             false -> t("此记录没有录音。", "This record has no recording.")
@@ -108,20 +112,20 @@ class NativeHistoryDetailView(
         action(t("复制结果", "Copy result"), result.isNotEmpty()) {
             copyText("OpenLess", result, t("已复制", "Copied"))
         }
-        action(t("复制原文", "Copy original"), record.raw.isNotEmpty()) {
-            copyText("OpenLess original", record.raw, t("原文已复制", "Original copied"))
+        action(t("复制原文", "Copy original"), original.isNotEmpty()) {
+            copyText("OpenLess original", original, t("原文已复制", "Original copied"))
         }
         val shareText = buildString {
             if (record.finalText.isNotBlank()) append(t("结果", "Result")).append("\n").append(record.finalText)
-            if (record.raw.isNotBlank()) {
+            if (original.isNotBlank()) {
                 if (isNotEmpty()) append("\n\n")
-                append(t("原文", "Original")).append("\n").append(record.raw)
+                append(t("原文", "Original")).append("\n").append(original)
             }
         }
         action(t("分享文本", "Share text"), shareText.isNotEmpty()) {
             val share = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "OpenLess ${record.createdAt}")
+                putExtra(Intent.EXTRA_SUBJECT, "OpenLess $date")
                 putExtra(Intent.EXTRA_TEXT, shareText)
             }
             context.startActivity(Intent.createChooser(share, t("分享到…", "Share via…")))

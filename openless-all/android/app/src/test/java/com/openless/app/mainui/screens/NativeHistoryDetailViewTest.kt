@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import org.robolectric.Shadows.shadowOf
 import android.content.res.Configuration
 import android.view.View
 import android.view.ViewGroup
@@ -76,6 +78,59 @@ class NativeHistoryDetailViewTest {
         copyResult.performClick()
         assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
         assertFalse(page.closeButton.isEnabled)
+    }
+
+    @Test fun trueAsrOriginalIsDisplayedCopiedAndSharedWithoutCorrectedRawOrPreviewTruncation() {
+        val activity=controller.get();val page=NativeHistoryDetailView(activity,{})
+        activity.setContentView(page)
+        val original="10粒😀\n".repeat(250)
+        page.bind(record(false).copy(raw="10例",finalText="润色结果",asrTranscript=original))
+        assertTrue(all(page).filterIsInstance<TextView>().any{it.text.toString()==original})
+        assertFalse(all(page).filterIsInstance<TextView>().any{it.text.toString()=="10例"})
+        button(page,"Copy original").performClick()
+        val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(original,clipboard.primaryClip!!.getItemAt(0).text.toString())
+        button(page,"Share text").performClick()
+        val chooser=shadowOf(activity).nextStartedActivity
+        val share=chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        assertEquals("Result\n润色结果\n\nOriginal\n$original",share.getStringExtra(Intent.EXTRA_TEXT))
+        page.bind(record(false).copy(raw="10例",asrTranscript=""))
+        assertFalse(button(page,"Copy original").isEnabled)
+        page.bind(record(false).copy(raw="10例",asrTranscript=null))
+        button(page,"Copy original").performClick()
+        assertEquals("10例",clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+    @Test fun failureAndCancellationReasonsRemainVisibleAndUnknownCodesAreSanitized() {
+        val page=NativeHistoryDetailView(controller.get(),{})
+        for((code,label) in listOf("transcribeFailed" to "Transcription incomplete", "polishFailed" to "Polishing incomplete; original retained",
+            "cancelled" to "Cancelled", "secret-provider-error" to "Incomplete")) {
+            page.bind(record(false).copy(errorCode=code,raw="",finalText=""))
+            val texts=all(page).filterIsInstance<TextView>().map{it.text.toString()}
+            assertTrue(texts.contains(label));assertFalse(texts.contains(code))
+        }
+        page.bind(record(false))
+        assertFalse(all(page).filterIsInstance<TextView>().any{it.text.toString()=="Incomplete"})
+    }
+    @Test fun detailUsesTheSameLocalizedTimeZoneFormattingAsTheListAndNeverEchoesInvalidTime() {
+        val before=java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+            val activity=controller.get();val page=NativeHistoryDetailView(activity,{})
+            val timestamp="2026-01-01T23:45:00Z"
+            val value=record(false).copy(createdAt=timestamp)
+            val formatted=NativeHistoryFormatting().date(timestamp)!!
+            page.bind(value)
+            val card=NativeHistoryCard(activity,value,NativeHistoryFormatting(),com.openless.app.mainui.components.MainUiTheme.light(),MainUiCopy(),{})
+            assertTrue(all(page).filterIsInstance<TextView>().any{it.text.toString()==formatted})
+            assertTrue(all(card).filterIsInstance<TextView>().any{it.text.toString()==formatted})
+            assertFalse(all(page).filterIsInstance<TextView>().any{it.text.toString()==timestamp})
+            button(page,"Share text").performClick()
+            val share=shadowOf(activity).nextStartedActivity.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+            assertEquals("OpenLess $formatted",share.getStringExtra(Intent.EXTRA_SUBJECT))
+            page.bind(value.copy(createdAt="invalid-private-timestamp"))
+            assertTrue(all(page).filterIsInstance<TextView>().any{it.text.toString()=="Time unknown"})
+            assertFalse(all(page).filterIsInstance<TextView>().any{it.text.toString()=="invalid-private-timestamp"})
+        } finally { java.util.TimeZone.setDefault(before) }
     }
 
     @Test fun largeFontFullPageKeepsCloseOutsideTheScrollableLongBody() {

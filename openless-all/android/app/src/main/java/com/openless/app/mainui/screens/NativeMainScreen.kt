@@ -21,7 +21,6 @@ import com.openless.app.mainui.navigation.NativeSettingsRoute
 import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
 import org.json.JSONObject
 import java.time.LocalDate
-import java.util.Locale
 
 /** One visible route's Views/requests. dispose closes only its scope, never the process host. */
 class NativeMainScreen(
@@ -69,6 +68,25 @@ class NativeMainScreen(
     private var vocabularyQuery = ""
     private var shizukuStatusView: android.widget.TextView? = null
     private var shizukuWorking = false
+    private var shizukuAnnounce = false
+    private val shizukuDiagnostics = NativeShizukuDiagnostics(activity) { reply ->
+        if (!disposed) {
+            val value = reply.getOrNull()?.let { settingsWords.shizuku(it.state, it.operational) }
+                ?: t("无法读取 Shizuku 状态，请重试", "Could not read Shizuku status; retry")
+            shizukuStatusView?.text = value
+            if (shizukuAnnounce && shizukuStatusView != null) NativeToast.show(activity, value, theme)
+            shizukuAnnounce = false
+        }
+    }
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var vocabularyScope: NativeCommandQueue.Scope? = null
+    private var vocabularySearch: Runnable? = null
+    private var vocabularyPending = false
+    private fun cancelVocabularyRead() {
+        vocabularySearch?.let(main::removeCallbacks); vocabularySearch = null
+        vocabularyScope?.close(); vocabularyScope = null
+        vocabularyPending = false
+    }
     var historyItemsShown: Int = 0
         private set
     val hasModal: Boolean get() = dialog != null
@@ -96,7 +114,7 @@ class NativeMainScreen(
         applyScrollRestore()
     }
     private fun applyScrollRestore() {
-        if (pendingReads != 0) return
+        if (pendingReads != 0 || vocabularyPending) return
         val y = restoreY ?: return
         scroll.post {
             if (!disposed && restoreY == y && !scroll.isLayoutRequested && !content.isLayoutRequested && scroll.height > 0) {
@@ -111,6 +129,8 @@ class NativeMainScreen(
     }
     fun dispose() {
         disposed = true
+        cancelVocabularyRead()
+        shizukuDiagnostics.close()
         scope.close()
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
@@ -136,13 +156,6 @@ class NativeMainScreen(
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
     }
     private fun unavailable(zh: String, en: String) { line(t(zh, en)) }
-    private fun formatBytes(bytes:Long):String {
-        require(bytes>=0)
-        if(bytes<1024) return "$bytes B"
-        val units=arrayOf("KiB","MiB","GiB"); var value=bytes.toDouble(); var index=0
-        while(value>=1024 && index<units.lastIndex){ value/=1024; index++ }
-        return String.format(Locale.US,"%.1f %s",value,units[index])
-    }
     private fun <T> load(command: String, args: JSONObject = JSONObject(), decode: (Any) -> T,
                          target: LinearLayout = content, result: (T) -> Unit) {
         if (command !in capabilities.commands) {
@@ -168,11 +181,13 @@ class NativeMainScreen(
         if (disposed || hasModal) return
         // Reject results from previous retries, not only results from previous routes.
         viewEpoch++
+        cancelVocabularyRead()
         mutationUncertain = false
         pendingReads = 0
         recordingCard?.close(); recordingCard = null
         content.removeAllViews()
         overlayStatus = null
+        shizukuStatusView = null; shizukuAnnounce = false
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
         localModelsView?.close(); localModelsView = null
@@ -267,16 +282,29 @@ class NativeMainScreen(
         if (!disposed && !hasModal && !mutationBusy) openHistoryDetail(row)
     }
     private fun vocabulary() {
+        val epoch = viewEpoch
         val results = MainUiViews.column(activity)
         lateinit var showCurrent: () -> Unit
         content.addView(NativeSearchBar(activity, t("搜索词条与备注", "Search phrases and notes"), vocabularyQuery, theme) {
+            if (disposed || epoch != viewEpoch) return@NativeSearchBar
             vocabularyQuery = it
-            showCurrent()
+            // Cancel queued work immediately; only the newest settled query gets
+            // a fresh scope. A dispatched JNI read may finish but cannot publish.
+            cancelVocabularyRead()
+            results.removeAllViews()
+            results.addView(MainUiViews.text(activity, t("正在搜索…", "Searching…"), 14f, theme.secondaryText))
+            vocabularyPending = true
+            vocabularySearch = Runnable { vocabularySearch = null; if (!disposed) showCurrent() }
+                .also { main.postDelayed(it, 250L) }
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
         val paged = "get_native_vocabulary_page" in capabilities.commands
         var legacy: NativeListPage<NativeVocabulary>? = null
         val filters = listOf("all", "learned", "manual")
         fun showFilter(index: Int) {
+            if (disposed || epoch != viewEpoch) return
+            cancelVocabularyRead()
+            val queryScope = gateway.openScope().also { vocabularyScope = it }
+            val query = vocabularyQuery.trim().take(160)
             val panel = MainUiViews.column(activity)
             results.removeAllViews()
             results.addView(panel)
@@ -286,9 +314,29 @@ class NativeMainScreen(
             }
             panel.addView(group)
             var more: View? = null
+            fun read(command: String, args: JSONObject = JSONObject(), decode: (Any) -> NativeListPage<NativeVocabulary>,
+                     done: (NativeListPage<NativeVocabulary>) -> Unit) {
+                if (queryScope.isClosed || disposed) return
+                if (command !in capabilities.commands) {
+                    panel.addView(MainUiViews.text(activity, t("此版本暂不支持词典读取。", "Vocabulary reads are not available in this version."), 14f, theme.secondaryText))
+                    return
+                }
+                val loading = MainUiViews.text(activity, t("正在读取…", "Loading…"), 14f, theme.secondaryText)
+                panel.addView(loading); vocabularyPending = true
+                gateway.invoke(queryScope, command, args, decode) { reply ->
+                    if (disposed || queryScope !== vocabularyScope || panel.parent !== results) return@invoke
+                    panel.removeView(loading); vocabularyPending = false
+                    reply.fold(done) {
+                        panel.addView(MainUiViews.text(activity, t("读取失败，请重试。", "Could not load. Please retry."), 14f, theme.secondaryText))
+                        panel.addView(MainUiViews.action(activity, t("重新读取", "Retry"), theme, false) {
+                            if (!queryScope.isClosed && !disposed) showCurrent()
+                        })
+                    }
+                    applyScrollRestore()
+                }
+            }
             fun append(page: NativeListPage<NativeVocabulary>, offset: Int) {
                 if (panel.parent !== results) return // a newer selection owns the visible results
-                val query = vocabularyQuery.trim()
                 val items = if (paged) page.items else page.items.filter {
                     (index == 0 || it.source == if (index == 1) NativeVocabularySource.LEARNED else NativeVocabularySource.MANUAL) &&
                         (query.isEmpty() || it.phrase.contains(query, true) || it.note.contains(query, true))
@@ -312,8 +360,8 @@ class NativeMainScreen(
                 if (disposed || panel.parent !== results) return
                 more?.let { it.isEnabled = false; panel.removeView(it) }
                 more = null
-                load("get_native_vocabulary_page", JSONObject().put("source", filters[index]).put("offset", offset).put("limit", 50).put("query", vocabularyQuery.trim().take(160)),
-                    NativeScreenData::vocabularyPage, target = panel) { page ->
+                read("get_native_vocabulary_page", JSONObject().put("source", filters[index]).put("offset", offset).put("limit", 50).put("query", query),
+                    NativeScreenData::vocabularyPage) { page ->
                     append(page, offset)
                     val next = offset + page.items.size
                     if (panel.parent === results && page.items.isNotEmpty() && next < page.total) {
@@ -323,12 +371,13 @@ class NativeMainScreen(
                 }
             }
             if (paged) request(0)
-            else legacy?.let { append(it, 0) } ?: load("list_vocab", decode = NativeScreenData::vocabulary, target = panel) {
+            else legacy?.let { append(it, 0); applyScrollRestore() } ?: read("list_vocab", decode = NativeScreenData::vocabulary) {
                 legacy = it; append(it, 0)
             }
         }
         showCurrent = { showFilter(vocabularySelected) }
         val control = NativeSegmentedControl(activity, listOf(t("所有", "All"), t("自动添加", "Learned"), t("手动添加", "Manual")), theme) { index ->
+            if (disposed || epoch != viewEpoch) return@NativeSegmentedControl
             vocabularySelected = index
             showFilter(index)
         }.apply { select(vocabularySelected, animate = false) }
@@ -587,10 +636,10 @@ class NativeMainScreen(
     fun refreshPlatformStatus() {
         if (disposed) return
         advancedView?.refreshPlatformStatus()
-        shizukuStatusView?.text = runCatching {
-            val status = JSONObject(OpenLessShizukuBridge.getStatusJson(activity))
-            settingsWords.shizuku(status.optString("state"), status.optJSONObject("accessibility")?.optBoolean("operational") == true)
-        }.getOrDefault(t("无法读取 Shizuku 状态", "Could not read Shizuku status"))
+        shizukuStatusView?.let {
+            it.text = t("正在检查 Shizuku 状态…", "Checking Shizuku status…")
+            shizukuDiagnostics.refresh()
+        }
         overlayStatus?.text = when {
             !android.provider.Settings.canDrawOverlays(activity) -> t("需要在系统设置允许显示在其他应用上层", "Allow display over other apps in system settings")
             !NativeRuntime.canRunOverlay() -> t("此构建或宿主尚未开放悬浮球", "Overlay is not enabled by this build or host")
@@ -854,7 +903,7 @@ class NativeMainScreen(
                 if (items.isEmpty()) note(models, t("暂无模型目录条目", "No model catalog entries"))
                 items.forEach { model ->
                     val state = if (model.installed) t("已安装", "Installed") else if (model.downloadedBytes > 0) t("下载未完成", "Partial download") else t("未安装", "Not installed")
-                    row(models, model.displayName, state, listOfNotNull(settingsWords.runtime(model.runtime), model.sizeBytes?.let(::formatBytes)).joinToString(" · "))
+                    row(models, model.displayName, state, listOfNotNull(settingsWords.runtime(model.runtime), model.sizeBytes?.let(NativeModelFormatting::bytes)).joinToString(" · "))
                 }
             }
             return
@@ -928,7 +977,7 @@ class NativeMainScreen(
             showDialog(NativeSheetDialog.Builder(activity, theme).setTitle(t("Shizuku", "Shizuku"))
                 .setItems(options) { _, index ->
                     when (index) {
-                        0 -> { refreshPlatformStatus(); NativeToast.show(activity, shizukuStatusView?.text ?: "", theme) }
+                        0 -> { shizukuAnnounce = true; refreshPlatformStatus() }
                         1 -> {
                             val accepted = runCatching { OpenLessShizukuBridge.requestPermission(activity) }.getOrDefault(false)
                             NativeToast.show(activity, if (accepted) t("已发起权限请求，请在系统界面确认。", "Permission request sent. Confirm in the system UI.")

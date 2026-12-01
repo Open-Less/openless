@@ -8,7 +8,11 @@ import java.time.LocalDate
 data class NativeMainCapabilities(val commands: Set<String>, val voice: Boolean, val overlay: Boolean,
                                   val readyForDistribution: Boolean)
 data class NativeHistoryRecord(val id: String, val createdAt: String, val raw: String, val finalText: String,
-                               val hasAudio: Boolean?, val durationMs: Long? = null, val errorCode: String? = null)
+                               val hasAudio: Boolean?, val durationMs: Long? = null, val errorCode: String? = null,
+                               val asrTranscript: String? = null) {
+    /** Null means an older record; an explicitly empty ASR result remains empty. */
+    val original: String get() = asrTranscript ?: raw
+}
 enum class NativeVocabularySource { LEARNED, MANUAL, UNKNOWN }
 data class NativeVocabulary(val id: String, val phrase: String, val note: String, val enabled: Boolean,
                             val source: NativeVocabularySource = NativeVocabularySource.UNKNOWN)
@@ -36,7 +40,8 @@ data class NativeSettings(val theme: String, val retentionDays: Int, val debugAu
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
 data class NativeCredentialsStatus(val activeAsrProvider:String,val activeLlmProvider:String,val pipelineMode:String,val asrConfigured:Boolean,val llmConfigured:Boolean,val omniConfigured:Boolean)
 data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?, val defaultModel: String? = null, val staticModels: List<String> = emptyList())
-data class NativeLocalModel(val runtime:String,val modelId:String,val displayName:String,val family:String,val mode:String?,val installed:Boolean,val downloadedBytes:Long,val sizeBytes:Long?)
+data class NativeLocalModel(val runtime:String,val modelId:String,val displayName:String,val family:String,val mode:String?,val installed:Boolean,val downloadedBytes:Long,val sizeBytes:Long?,
+                            val supportedMirrors: List<String> = listOf("huggingface", "hf-mirror"))
 data class NativeCredentialField(val account:String,val label:String,val secret:Boolean=true)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
 
@@ -74,7 +79,8 @@ object NativeScreenData {
         NativeHistoryRecord(o.getString("id"), o.getString("createdAt"), o.getString("rawTranscript"),
             o.getString("finalText"), if (o.isNull("hasAudioRecording")) null else o.getBoolean("hasAudioRecording"),
             if (o.isNull("durationMs")) null else o.getLong("durationMs").takeIf { it >= 0 },
-            optional(o, "errorCode").takeIf { it.isNotBlank() })
+            optional(o, "errorCode").takeIf { it.isNotBlank() },
+            if (o.isNull("asrTranscript")) null else o.getString("asrTranscript"))
     }
     /** Identity lookup for restoring details on older hosts, beyond the 100-row UI preview. */
     fun historyRecord(value: Any, id: String): NativeHistoryRecord? {
@@ -266,7 +272,10 @@ object NativeScreenData {
         val a=value as? JSONArray ?: error("Invalid local models")
         return (0 until a.length()).map { index ->
             val o=a.getJSONObject(index); val target=o.getJSONObject("target")
-            NativeLocalModel(target.getString("runtime"),target.getString("modelId"),o.getString("displayName"),o.getString("family"),if(o.isNull("mode"))null else o.getString("mode"),o.getBoolean("installed"),o.getLong("downloadedBytes"),if(o.isNull("sizeBytes"))null else o.getLong("sizeBytes"))
+            NativeLocalModel(target.getString("runtime"),target.getString("modelId"),o.getString("displayName"),o.getString("family"),if(o.isNull("mode"))null else o.getString("mode"),o.getBoolean("installed"),o.getLong("downloadedBytes"),if(o.isNull("sizeBytes"))null else o.getLong("sizeBytes"),
+                o.optJSONArray("supportedMirrors")?.let { mirrors -> (0 until mirrors.length()).map { mirrors.getString(it) }
+                    .filter { it in setOf("huggingface", "hf-mirror", "modelscope", "github-release") }.distinct() }
+                    ?: listOf("huggingface", "hf-mirror"))
         }
     }
     fun settingsSnapshot(value:Any):NativeSettingsSnapshot {

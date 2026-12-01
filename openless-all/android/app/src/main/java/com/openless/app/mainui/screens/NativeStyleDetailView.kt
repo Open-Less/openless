@@ -24,6 +24,7 @@ internal class NativeStyleDetailView(context: Context, private val gateway: Nati
     private var detailFailed = false
     private var installedKnown = false
     private var uncertain = false
+    private var installationNotice = false
     private val content = MainUiViews.column(context, MainUiSpace.PAGE)
     private val footer = MainUiViews.column(context, 16)
     private val status = MainUiViews.text(context, "", 14f, theme.secondaryText)
@@ -58,8 +59,10 @@ internal class NativeStyleDetailView(context: Context, private val gateway: Nati
             reply.fold({ installed ->
                 state.installed = installed; installedKnown = true; state.installedKnown = true
                 uncertain = false
+                if (installationNotice) { status.text = ""; installationNotice = false }
             }, {
                 installedKnown = false; state.installedKnown = false
+                installationNotice = true
                 status.text = t("无法确认安装状态，请重新读取。", "Could not confirm installation status. Reload to check.")
             })
             updateFooter()
@@ -124,7 +127,7 @@ internal class NativeStyleDetailView(context: Context, private val gateway: Nati
     private fun operate(command: String, target: String) {
         busy = true
         state.installationEpoch++ // Pre-mutation status reads cannot overwrite the post-install/activate result.
-        status.text = ""
+        status.text = ""; installationNotice = false
         updateFooter()
         gateway.invoke(scope, command, JSONObject().put("id", target), decode = { value ->
             val response = value as JSONObject
@@ -139,7 +142,7 @@ internal class NativeStyleDetailView(context: Context, private val gateway: Nati
                 state.installed = state.installed.filterNot { it.id == pack.id } + pack
                 status.text = if (command == "install_native_marketplace_pack") t("已安装", "Installed") else t("已切换风格", "Style selected")
             }, {
-                uncertain = true; installedKnown = false
+                uncertain = true; installedKnown = false; installationNotice = true
                 status.text = t("未确认操作结果，正在核对安装状态。", "Operation not confirmed. Checking installation status.")
             })
             updateFooter()

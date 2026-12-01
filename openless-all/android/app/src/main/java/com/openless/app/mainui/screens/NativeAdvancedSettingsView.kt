@@ -74,7 +74,8 @@ internal class NativeAdvancedSettingsView(private val activity: Activity, privat
             omni.bindValue(configured(status?.omniConfigured))
         } else listOf(pipeline, asr, llm, omni).forEach { it.bindValue(unsupported) }
         if ("get_native_local_models" in caps.commands || "list_local_models" in caps.commands)
-            row(models, t("本地语音模型", "Local speech models"), t("管理模型", "Manage models"),
+            row(models, t("本地语音模型", "Local speech models"), if ("get_native_local_models" in caps.commands)
+                t("管理模型", "Manage models") else t("查看模型目录", "View model catalog"),
                 glyph = SettingsGlyph.WAVE, action = destination(Page.LOCAL_MODELS))
         models.footer(t("仅检查配置是否齐全，不会发送录音或测试网络。连接测试请进入对应提供商；未使用的处理方式无需配置。",
             "These checks do not send audio or test the network. Test connections in the provider editor. Unused processing modes do not need configuration."))

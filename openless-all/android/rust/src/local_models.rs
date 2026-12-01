@@ -1,6 +1,7 @@
 //! Process-owned download operation; Core owns catalog, requests, integrity and file commits.
 use super::{required, Host};
-use openless_core::{BackendEventKind, EventRecvError, LocalAsrRuntime, LocalAsrTarget};
+use openless_core::{BackendEventKind, EventRecvError, LocalAsrMirror, LocalAsrRuntime, LocalAsrTarget};
+use openless_core::model_store::{ModelCatalog, ModelFileSelector};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +41,29 @@ fn is_sherpa(provider: &str) -> bool {
     matches!(provider, "sherpa-onnx-local" | "sherpa-onnx")
 }
 
+fn supported_mirrors(catalog: &ModelCatalog, target: &LocalAsrTarget) -> Vec<LocalAsrMirror> {
+    let Some(entry) = catalog.find(target.runtime, target.model_id()) else { return vec![]; };
+    match &entry.selector {
+        ModelFileSelector::Archive { url, .. } if url.starts_with("https://github.com/") => vec![LocalAsrMirror::GithubRelease],
+        ModelFileSelector::Exact(_) | ModelFileSelector::QwenRepository => {
+            let mut mirrors = vec![LocalAsrMirror::Huggingface, LocalAsrMirror::HfMirror];
+            if entry.modelscope_repository.is_some() { mirrors.push(LocalAsrMirror::Modelscope); }
+            mirrors
+        },
+        // Fixed artifacts have no interchangeable repository mirror.
+        _ => vec![],
+    }
+}
+fn download_mirror(catalog: &ModelCatalog, target: &LocalAsrTarget, requested: Option<LocalAsrMirror>, saved: &str) -> Result<Option<LocalAsrMirror>, String> {
+    let allowed = supported_mirrors(catalog, target);
+    if let Some(mirror) = requested {
+        if !allowed.contains(&mirror) { return Err("Download source is unsupported for this model".into()); }
+        return Ok(Some(mirror));
+    }
+    let saved = LocalAsrMirror::from_legacy(saved);
+    Ok(if allowed.contains(&saved) { Some(saved) } else { allowed.first().copied() })
+}
+
 pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value, String> {
     let b = &host.backend;
     let service = &b.services().local_asr;
@@ -49,7 +73,12 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
     let state = &host.model_operations;
     if command == "get_native_local_models" {
         return host.runtime.block_on(async {
-            let models = service.list_models(SHERPA).await.map_err(|e| e.to_string())?;
+            let models = service.list_models(SHERPA).await.map_err(|e| e.to_string())?.into_iter().map(|model| {
+                let mirrors = supported_mirrors(host.models.catalog(), &model.target);
+                let mut value = json!(model);
+                value["supportedMirrors"] = json!(mirrors);
+                value
+            }).collect::<Vec<_>>();
             let prefs = b.get_preferences();
             let selected = b.active_provider(openless_core::ProviderSlot::Asr).await.map_err(|e| e.to_string())?;
             let local = b.list_channels(openless_core::ChannelKind::Asr).await.map_err(|e| e.to_string())?.into_iter()
@@ -106,6 +135,7 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
             } else {
                 Some(serde_json::from_value(args["mirror"].clone()).map_err(|_| "Invalid mirror")?)
             };
+            let mirror = download_mirror(host.models.catalog(), &target, mirror, &b.get_preferences().local_asr_mirror)?;
             let mut events = b.subscribe();
             let operation = service.start_download(target.clone(), mirror);
             let models = host.models.clone();
@@ -214,3 +244,6 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
         _ => Err("Unknown local model operation".into()),
     }
 }
+
+#[cfg(test)]
+mod tests;

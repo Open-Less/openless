@@ -10,6 +10,16 @@ class NativeScreenDataTest {
     private fun history() = JSONObject().put("id", "fixture-id").put("createdAt", "2026-01-01T00:00:00Z")
         .put("rawTranscript", "原文").put("finalText", "结果")
 
+    @Test fun historyOriginalPreservesAsrAndFallsBackOnlyForMissingOrNullAsr() {
+        val rows=JSONArray().put(history().put("rawTranscript","10例").put("asrTranscript","10粒"))
+            .put(history().put("asrTranscript",JSONObject.NULL)).put(history()).put(history().put("asrTranscript",""))
+        val items=NativeScreenData.history(rows).items
+        assertEquals(listOf("10粒","原文","原文",""),items.map{it.original})
+        assertEquals("10例",items.first().raw)
+        val page=NativeScreenData.historyPage(JSONObject().put("total",4).put("items",rows))
+        assertEquals("10粒",page.items.first().original)
+        assertEquals("10粒",NativeScreenData.historyRecord(rows,"fixture-id")!!.original)
+    }
     @Test fun historyKeepsTrueFalseAndUnknownAudioDistinct() {
         val rows = JSONArray().put(history().put("hasAudioRecording", true))
             .put(history().put("hasAudioRecording", false))
@@ -55,6 +65,16 @@ class NativeScreenDataTest {
     @Test fun localModelsDecodeInstalledAndPartialStatesWithoutMutation() {
         val models=NativeScreenData.localModels(JSONArray().put(JSONObject().put("target",JSONObject().put("runtime","sherpa_onnx").put("modelId","sense-voice-small-zh")).put("displayName","SenseVoice").put("family","sense_voice").put("mode","offline").put("installed",true).put("downloadedBytes",12).put("sizeBytes",100)))
         assertEquals(1,models.size);assertTrue(models.single().installed);assertEquals("sense-voice-small-zh",models.single().modelId);assertEquals(100L,models.single().sizeBytes)
+    }
+    @Test fun modelDownloadSourcesAreExplicitPerModelAndLegacyFallbackNeverInventsGithubSupport() {
+        fun model()=JSONObject().put("target",JSONObject().put("runtime","sherpa_onnx").put("modelId","sense-voice-small-zh"))
+            .put("displayName","SenseVoice").put("family","sense_voice").put("installed",false).put("downloadedBytes",0)
+        val items=NativeScreenData.localModels(JSONArray().put(model())
+            .put(model().put("supportedMirrors",JSONArray(listOf("github-release","unknown-source","github-release"))))
+            .put(model().put("supportedMirrors",JSONArray())))
+        assertEquals(listOf("huggingface","hf-mirror"),items[0].supportedMirrors)
+        assertEquals(listOf("github-release"),items[1].supportedMirrors)
+        assertTrue(items[2].supportedMirrors.isEmpty())
     }
     @Test fun providerDescriptorsRemainMetadataOnlyAndDecodeNullableEndpoint() {
         val descriptors=NativeScreenData.providerDescriptors(JSONArray().put(JSONObject().put("providerType","openai").put("labelKey","OpenAI").put("authRequirement","apiKey").put("defaultEndpoint",JSONObject.NULL)))

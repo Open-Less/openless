@@ -21,7 +21,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
     private var closed = false
     private var reading = false
     private var dialog: NativeSheetDialog? = null
-    private var mirror: String? = null
+    private val mirrors = mutableMapOf<String, String?>()
     private var displayedProgress: Pair<android.widget.TextView, NativeLevelMeter>? = null
     var busy = false
         private set
@@ -42,7 +42,8 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
     private fun refresh() {
         if (closed || reading || busy) return
         if ("get_native_local_models" !in caps.commands) {
-            notice.text = t("此版本暂不支持本地语音模型管理。", "Local speech model management is not available in this version.")
+            if ("list_local_models" in caps.commands) readLegacyCatalog()
+            else notice.text = t("此版本暂不支持本地语音模型管理。", "Local speech model management is not available in this version.")
             return
         }
         reading = true
@@ -82,6 +83,28 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
             schedule()
         }
     }
+    private fun readLegacyCatalog() {
+        reading = true
+        notice.text = t("正在读取模型目录…", "Loading model catalog…")
+        gateway.invoke(scope, "list_local_models", decode = NativeScreenData::localModels) { reply ->
+            if (closed) return@invoke
+            reading = false; list.removeAllViews()
+            reply.fold({ models ->
+                notice.text = ""
+                val group = MainSettingsGroup(activity, t("本地模型目录", "Local model catalog"), theme)
+                list.addView(group, LayoutParams(-1, -2))
+                if (models.isEmpty()) group.rows.addView(MainUiViews.text(activity, t("暂无模型目录条目", "No model catalog entries"), 14f, theme.secondaryText))
+                for (model in models) group.addRow(MainSettingsRow(activity, model.displayName,
+                    when { model.installed -> t("已安装", "Installed"); model.downloadedBytes > 0 -> t("下载未完成", "Partial download"); else -> t("未安装", "Not installed") },
+                    listOfNotNull(NativeSettingsCopy(copy).runtime(model.runtime), model.sizeBytes?.let(NativeModelFormatting::bytes)).joinToString(" · "),
+                    theme = theme, glyph = SettingsGlyph.WAVE))
+                group.footer(t("当前版本仅提供只读模型目录，暂不支持下载、删除或切换模型。", "This version provides a read-only catalog; downloading, deleting and switching models are unavailable."))
+            }, {
+                notice.text = t("无法读取模型目录，请刷新重试。", "Could not read model catalog; refresh to retry.")
+            })
+            action(list, t("刷新状态", "Refresh status")) { refresh() }
+        }
+    }
     private fun schedule() {
         main.removeCallbacks(poll)
         if (!closed && snapshot?.download?.active == true) main.postDelayed(poll, 1200L)
@@ -99,10 +122,6 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
         list.removeAllViews()
         displayedProgress = null
         val options = card(list, t("下载与识别偏好", "Download and recognition preferences"))
-        val mirrors = listOf(null, "huggingface", "hf-mirror", "modelscope", "github-release")
-        options.addView(NativeOptionPicker(activity, t("下载源", "Download source"), listOf(t("使用已保存的默认源", "Use saved default"),
-            "Hugging Face", "HF Mirror", "ModelScope", "GitHub Releases"), theme, initial = mirrors.indexOf(mirror)) { mirror = mirrors[it] }
-            .apply { isEnabled = data.download?.active != true })
         val toggle = NativeSwitch(activity, theme).apply {
             text = t("云端识别失败时使用本地模型", "Use local model if cloud ASR fails")
             isChecked = data.fallback
@@ -142,6 +161,17 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
             }
             val available = data.download?.active != true
             if (!model.installed) {
+                val sources = listOf(null) + model.supportedMirrors
+                val selectedMirror = mirrors[model.modelId]?.takeIf { it in model.supportedMirrors }
+                mirrors[model.modelId] = selectedMirror
+                if (sources.size > 1) item.addView(NativeOptionPicker(activity, t("下载源", "Download source"), sources.map { source -> when (source) {
+                    null -> t("推荐下载源", "Recommended source")
+                    "huggingface" -> "Hugging Face"
+                    "hf-mirror" -> "HF Mirror"
+                    "modelscope" -> "ModelScope"
+                    else -> "GitHub Releases"
+                } }, theme, initial = sources.indexOf(selectedMirror)) { index -> mirrors[model.modelId] = sources[index] }
+                    .apply { isEnabled = available })
                 if (selected) action(item, t("停止使用本地模型", "Disable local model"), available) { operate("disable_native_model", model) }
                 action(item, if (model.downloadedBytes > 0) t("继续下载", "Resume download") else t("下载", "Download"), available) { operate("start_native_model_download", model) }
                 if (model.downloadedBytes > 0) action(item, t("清理未完成缓存", "Clear partial download"), available) {
@@ -165,7 +195,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
         }
         meter.progress = if (state.total > 0) (state.bytes.toDouble() / state.total * 100).toInt() else 0
     }
-    private fun bytes(value: Long) = String.format(java.util.Locale.getDefault(), "%.1f MiB", value / 1048576.0)
+    private fun bytes(value: Long) = NativeModelFormatting.bytes(value)
     private fun confirm(label: String, done: () -> Unit) {
         val sheet = NativeSheetDialog.Builder(activity, theme).setTitle(label)
             .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("确认", "Confirm")) { _, _ -> if (!closed) done() }.create()
@@ -186,7 +216,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
         setBusy(true)
         notice.text = t("正在处理…", "Working…")
         val args = JSONObject().put("modelId", model.modelId)
-        if (command == "start_native_model_download") mirror?.let { args.put("mirror", it) }
+        if (command == "start_native_model_download") mirrors[model.modelId]?.takeIf { it in model.supportedMirrors }?.let { args.put("mirror", it) }
         gateway.invoke(scope, command, args, { it }) { finish(it.isSuccess) }
     }
     private fun saveFallback(enabled: Boolean) {
