@@ -624,16 +624,41 @@ jobs:
           $mainObj = Join-Path $wixRoot 'main.wixobj'
           $imeObj  = Join-Path $wixRoot 'openless-ime.wixobj'
           $locale  = Join-Path $wixRoot 'locale.wxl'
-          foreach ($p in @($mainObj, $imeObj, $locale)) {
+          $version = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
+          foreach ($p in @($mainObj, $locale)) {
             if (-not (Test-Path $p)) {
               throw "Required WiX object missing: $p — tauri build aborted before candle ran. Check the Build (Windows) step log."
             }
+          }
+          if (-not (Test-Path $imeObj)) {
+            $wxs = if (Test-Path -LiteralPath '..\windows\wix\openless-ime.wxs' -PathType Leaf) {
+              (Resolve-Path '..\windows\wix\openless-ime.wxs').Path
+            } elseif (Test-Path -LiteralPath 'src-tauri\wix\openless-ime.wxs' -PathType Leaf) {
+              (Resolve-Path 'src-tauri\wix\openless-ime.wxs').Path
+            } else {
+              throw "Required WiX fragment missing: ..\windows\wix\openless-ime.wxs"
+            }
+            $candle = Get-ChildItem "$env:LOCALAPPDATA\tauri\WixTools*\candle.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName |
+              Select-Object -Last 1 -ExpandProperty FullName
+            if (-not $candle) { throw "WiX candle.exe not found under $env:LOCALAPPDATA\tauri\WixTools*" }
+            # Tauri's WiX bundler clears custom environment variables before invoking candle.exe,
+            # causing $(env.OPENLESS_IME_DLL_X64/_X86) to fail with CNDL0150. Compile the fragment
+            # directly here where PowerShell retains GITHUB_ENV, and render {{version}}.
+            $renderedWxs = Join-Path $wixRoot 'openless-ime.rendered.wxs'
+            $wxsContent = (Get-Content -LiteralPath $wxs -Raw).Replace('{{version}}', $version)
+            Set-Content -LiteralPath $renderedWxs -Value $wxsContent -Encoding utf8
+            Write-Warning "openless-ime.wixobj missing; compiling WiX fragment directly with candle.exe."
+            & $candle -nologo -arch x64 -ext WixUIExtension -ext WixUtilExtension -out $imeObj $renderedWxs
+            if ($LASTEXITCODE -ne 0) { throw "candle.exe failed with exit $LASTEXITCODE" }
+          }
+          if (-not (Test-Path $imeObj)) {
+            throw "Required WiX object missing: $imeObj"
           }
           $light = Get-ChildItem "$env:LOCALAPPDATA\tauri\WixTools*\light.exe" -ErrorAction SilentlyContinue |
             Sort-Object FullName |
             Select-Object -Last 1 -ExpandProperty FullName
           if (-not $light) { throw "WiX light.exe not found under $env:LOCALAPPDATA\tauri\WixTools*" }
-          $version = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
           $bundleDir = Join-Path $appRoot 'src-tauri\target\release\bundle\msi'
           New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
           $msiPath = Join-Path $bundleDir "OpenLess_${version}_x64_en-US.msi"
