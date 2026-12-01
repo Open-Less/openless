@@ -17,6 +17,7 @@ mod audio_cue;
 mod audio_mute;
 mod audio_player;
 mod backend;
+pub mod local_asr;
 mod capabilities;
 mod credentials;
 #[cfg(target_os = "linux")]
@@ -40,7 +41,7 @@ mod global_shortcuts;
 #[cfg(target_os = "linux")]
 mod x11_hotkeys;
 #[cfg(target_os = "linux")]
-pub use active_window::{detect_active_input_app, detect_active_program};
+pub use active_window::{active_app_metadata, detect_active_input_app, detect_active_program, ActiveApp};
 #[cfg(target_os = "linux")]
 pub use clipboard_fallback::{
     clipboard_candidates, clipboard_tool_present, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,

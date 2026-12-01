@@ -164,6 +164,10 @@ fn run_clipboard_tool_with_budget(
                 child.1 = true;
                 return if status.success() {
                     Ok(())
+                } else if sent != 0 || text.is_empty() {
+                    // Once a payload (including empty EOF) reached the tool,
+                    // a nonzero exit does not prove the clipboard was untouched.
+                    Err(unknown())
                 } else {
                     Err(BackendError::new(
                         BackendErrorCode::Platform,
@@ -358,6 +362,10 @@ mod tests {
             Duration::from_millis(80),
         )
         .unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
+        let error = run_clipboard_tool_with_budget(
+            "/bin/sh", &["-c", "cat >/dev/null; exit 1"], "copied but not confirmed", Duration::from_secs(1),
+        ).unwrap_err();
         assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
         assert!(read_tool_stdout("/bin/sh", &["-c", "exit 1"])
             .unwrap()

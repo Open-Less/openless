@@ -45,10 +45,10 @@ export async function invokeHttp<T>(command: string, args?: Record<string, unkno
       body: JSON.stringify({ id, command, args: args ?? {} }),
     })
       .then((response) => response.json())
-      .then((reply: { ok: boolean; value?: unknown; error?: string }) => {
+      .then((reply: { ok: boolean; value?: unknown; error?: string; errorCode?: string; retryable?: boolean }) => {
         pending.delete(id);
         if (!reply.ok) {
-          reject(new Error(reply.error ?? '命令失败'));
+          reject(Object.assign(new Error(reply.error ?? '命令失败'), { code: reply.errorCode, retryable: reply.retryable }));
           return;
         }
         resolve(JSON.stringify(reply.value ?? null));

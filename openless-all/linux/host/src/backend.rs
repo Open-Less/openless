@@ -65,6 +65,7 @@ pub struct LinuxBackendBuilder {
     settings_runtime: Option<Arc<dyn SettingsRuntime>>,
     polish_failure_policy: PolishFailurePolicy,
     task_spawner: Option<Arc<dyn openless_core::TaskSpawner>>,
+    local_asr_runtime: Option<Arc<crate::local_asr::LinuxLocalAsrRuntime>>,
 }
 
 impl LinuxBackendBuilder {
@@ -80,11 +81,13 @@ impl LinuxBackendBuilder {
     }
 
     pub fn from_shared_providers_with_usage_listener(
-        config: BackendConfig,
+        mut config: BackendConfig,
         on_usage_changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, BackendError> {
         let task_spawner: Arc<dyn openless_core::TaskSpawner> =
             Arc::new(LinuxTaskSpawner::capture_current()?);
+        config.platform.supports_local_asr = crate::local_asr::AVAILABLE;
+        config.platform.supports_local_qwen3_mlx = false;
         let usage_recorder = match openless_core::usage_ledger::UsageLedger::open(
             config.data_dir.join("service-usage.json"),
         ).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
@@ -126,8 +129,14 @@ impl LinuxBackendBuilder {
         for provider_type in SHARED_CLOUD_ASR_PROVIDER_TYPES {
             transcription.register(*provider_type, Arc::clone(&cloud_transcription))?;
         }
-        // Linux has no local inference runtime: only shared cloud ASR providers
-        // are registered above, and local-ASR requests stay unsupported in Core.
+        let local_asr = Arc::new(crate::local_asr::LinuxLocalAsrRuntime::new(
+            config.data_dir.clone(), config.data_dir.join("models"),
+        ));
+        if crate::local_asr::AVAILABLE {
+            for provider in ["sherpa-onnx", "sherpa-onnx-local"] {
+                transcription.register(provider, local_asr.clone())?;
+            }
+        }
         let polisher = Arc::new(TextPolisherRouter::default());
         let production_polisher = SharedCloudTextPolisher::new(Arc::clone(&credential_store));
         let cloud_polisher: Arc<dyn TextPolisher> = Arc::new(match &usage_recorder {
@@ -157,6 +166,7 @@ impl LinuxBackendBuilder {
             Arc::new(crate::host_context::LinuxEditObservationAdapter::default());
 
         Ok(Self::new(config, transcription, polisher)
+            .with_local_asr_runtime(local_asr)
             .with_task_spawner(task_spawner)
             .with_auxiliary_polisher(auxiliary_polisher)
             .with_credential_store(credential_store)
@@ -198,7 +208,13 @@ impl LinuxBackendBuilder {
             settings_runtime: None,
             polish_failure_policy: PolishFailurePolicy::UseRawText,
             task_spawner: None,
+            local_asr_runtime: None,
         }
+    }
+
+    fn with_local_asr_runtime(mut self, runtime: Arc<crate::local_asr::LinuxLocalAsrRuntime>) -> Self {
+        self.local_asr_runtime = Some(runtime);
+        self
     }
 
     /// Custom hosts built outside Tokio must supply an executor that accepts
@@ -294,7 +310,8 @@ impl LinuxBackendBuilder {
         services.configure_auxiliary_runtime(auxiliary_polisher, Arc::clone(&self.transcription));
         let traditional: Arc<dyn DictationEngine> = Arc::new(
             PipelineDictationEngine::new(Arc::clone(&recorder), self.transcription, self.polisher)
-                .with_polish_failure_policy(self.polish_failure_policy),
+                .with_polish_failure_policy(self.polish_failure_policy)
+                .with_local_startup_spawner(Arc::clone(&task_spawner)),
         );
         let dictation_engine = Arc::new(DictationEngineRouter::new(traditional));
         let omni: Arc<dyn DictationEngine> =
@@ -321,6 +338,22 @@ impl LinuxBackendBuilder {
             8443,
             crate::remote_input::remote_input_locale(&self.config.locale),
         )?);
+        let local_asr_runtime = self.local_asr_runtime.unwrap_or_else(|| Arc::new(
+            crate::local_asr::LinuxLocalAsrRuntime::new(
+                self.config.data_dir.clone(), self.config.data_dir.join("models"),
+            ),
+        ));
+        let base = repositories.preferences.get().local_asr_models_base_dir;
+        let root = std::path::Path::new(&base);
+        let models_root = if root.is_absolute() {
+            root.join("OpenLess").join("models")
+        } else {
+            self.config.data_dir.join("models")
+        };
+        local_asr_runtime.set_initial_models_root(models_root.clone());
+        services.configure_model_store(Arc::new(openless_core::ModelStore::new(
+            openless_core::ModelStoreConfig::new(models_root)?,
+        )?));
         let backend = Arc::new(OpenLessBackend::new_with_repositories(
             self.config,
             BackendDependencies {
@@ -331,10 +364,7 @@ impl LinuxBackendBuilder {
                 credential_store,
                 voice_activation_runtime: None,
                 services,
-                // Linux ships no local inference runtime. Leaving this unset
-                // makes every local-ASR call resolve to Core's unsupported
-                // adapter instead of fabricating a local capability.
-                local_asr_runtime: None,
+                local_asr_runtime: Some(local_asr_runtime),
                 marketplace_config: self.marketplace_config,
                 selection_runtime: Some(Arc::new(LinuxSelectionRuntime::new())),
                 selection_polisher: Some(selection_polisher),
@@ -696,7 +726,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_provider_build_reports_local_asr_unsupported() {
+    async fn shared_provider_build_wires_local_model_service_and_runtime() {
         let data_dir = std::env::temp_dir().join(format!(
             "openless-linux-local-asr-unsupported-{}-{}",
             std::process::id(),
@@ -710,16 +740,24 @@ mod tests {
         .build()
         .unwrap();
 
-        // Linux ships no local inference runtime: Core must answer Unsupported
-        // rather than fabricate a Generic/Qwen capability.
-        let error = runtime
-            .backend
-            .services()
-            .local_asr
-            .runtime_status(openless_core::LocalAsrRuntime::Generic)
-            .await
-            .expect_err("Linux must not advertise a local ASR engine");
-        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        let services = runtime.backend.services();
+        let capabilities = services.platform.capabilities().await.unwrap();
+        assert_eq!(capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
+        assert!(!capabilities.supports_local_qwen3_mlx);
+        let api = &services.local_asr;
+        for (engine, available) in [
+            (openless_core::LocalAsrRuntime::Generic, false),
+            (openless_core::LocalAsrRuntime::Foundry, false),
+            (openless_core::LocalAsrRuntime::SherpaOnnx, crate::local_asr::AVAILABLE),
+        ] {
+            let status = api.runtime_status(engine).await.unwrap();
+            assert_eq!(status.available, available);
+            assert!(!status.loaded);
+            let models = api.list_models(engine).await.unwrap();
+            if available { assert!(!models.is_empty()); }
+        }
+        assert!(api.storage_settings().await.unwrap().models_root_dir.is_absolute());
+        runtime.backend.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(data_dir);
     }
 }

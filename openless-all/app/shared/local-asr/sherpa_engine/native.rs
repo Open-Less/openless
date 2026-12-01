@@ -5,7 +5,7 @@ use libloading::Library;
 use openless_core::SherpaModelFamily;
 use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -48,7 +48,7 @@ pub(super) fn load(dir: &Path) -> Result<()> {
             )
             .map(Into::into)
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let library = unsafe {
             use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
             Library::open(Some(path), RTLD_LOCAL | RTLD_NOW).map(Into::into)
@@ -60,6 +60,8 @@ pub(super) fn load(dir: &Path) -> Result<()> {
     let (onnx, sherpa) = ("libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib");
     #[cfg(target_os = "windows")]
     let (onnx, sherpa) = ("onnxruntime.dll", "sherpa-onnx-c-api.dll");
+    #[cfg(target_os = "linux")]
+    let (onnx, sherpa) = ("libonnxruntime.so", "libsherpa-onnx-c-api.so");
     let onnx = open(&dir.join(onnx))?;
     let api = ffi::Api::resolve(open(&dir.join(sherpa))?, onnx)?;
     let version = unsafe { (api.SherpaOnnxGetVersionStr)() };
@@ -87,6 +89,9 @@ struct Paths<'a> {
 impl Paths<'_> {
     fn file(&mut self, name: &str) -> Result<*const c_char> {
         let path = self.dir.join(name);
+        #[cfg(target_os = "linux")]
+        ensure!(if name == "tokenizer" { path.is_dir() } else { path.is_file() },
+            "Missing Sherpa model component: {}", path.display());
         let value = CString::new(path.to_str().context("Non-UTF-8 Sherpa model path")?)?;
         let ptr = value.as_ptr();
         self.values.push(value);
@@ -220,13 +225,13 @@ impl OfflineStream<'_> {
             )
         }
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn has_option(&self, key: &str) -> bool {
         CString::new(key).is_ok_and(|key| unsafe {
             (self.owner.api.SherpaOnnxOfflineStreamHasOption)(self.ptr, key.as_ptr()) != 0
         })
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn set_option(&self, key: &str, value: &str) {
         if let (Ok(key), Ok(value)) = (CString::new(key), CString::new(value)) {
             unsafe {
@@ -240,9 +245,9 @@ impl OfflineStream<'_> {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) use online::*;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod online {
     use super::*;
     pub(crate) struct OnlineRecognizer {

@@ -23,7 +23,7 @@ import { EmptyState } from '../../ui/feedback/EmptyState';
 import './voice-edit-panel.css';
 
 const isTerminal = (phase: VoiceEditSnapshot['phase']) =>
-  phase === 'completed' || phase === 'cancelled';
+  phase === 'completed' || phase === 'cancelled' || phase === 'outcome_unknown';
 const errorDetail = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
@@ -206,7 +206,7 @@ export function VoiceEditPanel({
           <>
             <div className="ol-voice-edit-status">
               <span aria-live="polite">
-                {t('voiceEdit.status', { phase: t(`voiceEdit.phase.${snapshot.phase}`) })}
+                {t('voiceEdit.status', { phase: t(`voiceEdit.phase.${snapshot.phase}`, { defaultValue: 'Write outcome unknown' }) })}
               </span>
               <span>{t('voiceEdit.turns', { count: context?.turns.length ?? 0 })}</span>
             </div>

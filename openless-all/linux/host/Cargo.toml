@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 openless-core = { path = "../../app/crates/openless-core" }
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 fs2 = "0.4"
 futures-util = "0.3"
 log = "0.4"
@@ -21,9 +21,16 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
+anyhow = "1"
+libloading = { version = "0.8", optional = true }
+parking_lot = { version = "0.12", optional = true }
+bzip2 = { version = "0.6", optional = true }
+tar = { version = "0.4", optional = true }
 
 [features]
-default = ["x11-clipboard"]
+default = ["x11-clipboard", "local-asr"]
+# Dynamic CPU inference; no GUI, GPU SDK or link-time ONNX dependency.
+local-asr = ["dep:libloading", "dep:parking_lot", "dep:bzip2", "dep:tar"]
 x11-clipboard = ["dep:x11rb"]
 
 [target.'cfg(target_os = "linux")'.dependencies]

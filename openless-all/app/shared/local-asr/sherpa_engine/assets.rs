@@ -70,6 +70,36 @@ pub(super) fn current() -> Result<&'static Asset> {
                 ),
             ],
         }),
+        ("linux", "x86_64") => Ok(&Asset {
+            stem: "sherpa-onnx-v1.13.8-linux-x64-shared-no-tts-lib",
+            bytes: 9249201,
+            sha256: "bf2d998c8b07012cd5098f3b92673bc1333fd9b927767d7cb664be8190d8bc0b",
+            libraries: &[
+                (
+                    "libsherpa-onnx-c-api.so",
+                    "c067b18cd746e49eb5016ee428196d21e1df14c14a3c54f128c1ac95f6aaed50",
+                ),
+                (
+                    "libonnxruntime.so",
+                    "4b3607aebd1784b26b6f9b20e4bd974c7ab8287043e4d095cb7d2cb40b5e566e",
+                ),
+            ],
+        }),
+        ("linux", "aarch64") => Ok(&Asset {
+            stem: "sherpa-onnx-v1.13.8-linux-aarch64-shared-cpu-lib",
+            bytes: 12595068,
+            sha256: "fb98b80628a383909bf83626daca2e0d0ffc93bf1f7d222eaaa4282b388f072f",
+            libraries: &[
+                (
+                    "libsherpa-onnx-c-api.so",
+                    "11378e1aea169aecb59a4d41ca8da6f5ee4f3614c34a4b908dd78de7646a518d",
+                ),
+                (
+                    "libonnxruntime.so",
+                    "cfc800d4438f15e8d9017521326776ca7117d8783cb847ccccc2fc61ac4d540f",
+                ),
+            ],
+        }),
         _ => anyhow::bail!("Sherpa runtime is unavailable for this architecture"),
     }
 }

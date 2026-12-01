@@ -16,7 +16,10 @@ pub fn capsule_payload(state: &DictationStateSnapshot, style: CapsuleStyle) -> s
         Cancelled => "cancelled",
         Failed => "error",
     };
-    let references = state.session_id.map(openless_linux_host::dictation_references::feedback).unwrap_or_default();
+    let references = state
+        .session_id
+        .map(openless_linux_host::dictation_references::feedback)
+        .unwrap_or_default();
     serde_json::json!({
         "referenceCount": references.count,
         "referenceNotice": references.notice,
@@ -87,6 +90,29 @@ pub fn map_event(event: &BackendEvent) -> Option<(&'static str, serde_json::Valu
             "cloud-sync-e2ee:restored",
             serde_json::to_value(event).unwrap_or(serde_json::Value::Null),
         ),
+        BackendEventKind::LocalAsrPrepareProgress(p) => {
+            use openless_core::LocalAsrRuntimeKind::*;
+            (
+                match p.runtime {
+                    Foundry => "foundry-local-asr-prepare-progress",
+                    SherpaOnnx => "sherpa-onnx-asr-prepare-progress",
+                    Generic => "local-asr-prepare-progress",
+                },
+                serde_json::json!({"phase":p.phase,"modelAlias":p.model_alias,"label":p.label,"percent":p.percent,"error":p.error}),
+            )
+        }
+        BackendEventKind::LocalAsrDownloadProgress(p) => (
+            if p.runtime == openless_core::LocalAsrRuntimeKind::SherpaOnnx {
+                "sherpa-onnx-asr-download-progress"
+            } else {
+                "local-asr-download-progress"
+            },
+            serde_json::json!({"modelId":p.model_id,"file":p.file,"fileIndex":p.file_index,"fileCount":p.file_count,
+                    "bytesDownloaded":p.bytes_downloaded,"bytesTotal":p.bytes_total,"phase":p.phase,"error":p.error}),
+        ),
+        BackendEventKind::LocalAsrEngineChanged(status) => {
+            ("local-asr:engine-changed", serde_json::json!(status))
+        }
         BackendEventKind::RemoteInputStatusChanged(status) => {
             ("remote-input:running", serde_json::json!(status))
         }
@@ -100,6 +126,59 @@ pub fn map_event(event: &BackendEvent) -> Option<(&'static str, serde_json::Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_asr_progress_keeps_tauri_names_and_payloads() {
+        use openless_core::{
+            LocalAsrPreparePhase, LocalAsrPrepareProgress, LocalAsrRuntimeKind as Runtime,
+        };
+        for (runtime, name) in [
+            (Runtime::Generic, "local-asr-prepare-progress"),
+            (Runtime::SherpaOnnx, "sherpa-onnx-asr-prepare-progress"),
+            (Runtime::Foundry, "foundry-local-asr-prepare-progress"),
+        ] {
+            let event = BackendEvent {
+                sequence: 1,
+                session_id: None,
+                kind: BackendEventKind::LocalAsrPrepareProgress(LocalAsrPrepareProgress {
+                    runtime,
+                    phase: LocalAsrPreparePhase::Load,
+                    model_alias: "test".into(),
+                    label: "Loading".into(),
+                    percent: None,
+                    error: None,
+                }),
+            };
+            let (actual, payload) = map_event(&event).unwrap();
+            assert_eq!(actual, name);
+            assert_eq!(
+                payload,
+                serde_json::json!({"phase":"load","modelAlias":"test","label":"Loading","percent":null,"error":null})
+            );
+        }
+        let event = BackendEvent {
+            sequence: 2,
+            session_id: None,
+            kind: BackendEventKind::LocalAsrDownloadProgress(
+                openless_core::LocalAsrDownloadProgress {
+                    runtime: Runtime::SherpaOnnx,
+                    model_id: "test".into(),
+                    file: "model.onnx".into(),
+                    file_index: 1,
+                    file_count: 2,
+                    bytes_downloaded: 3,
+                    bytes_total: 4,
+                    phase: openless_core::LocalAsrDownloadPhase::Cancelled,
+                    error: None,
+                },
+            ),
+        };
+        let (name, payload) = map_event(&event).unwrap();
+        assert_eq!(name, "sherpa-onnx-asr-download-progress");
+        assert_eq!(payload["phase"], "cancelled");
+        assert_eq!(payload["bytesDownloaded"], 3);
+        assert!(payload.get("runtime").is_none());
+    }
 
     #[test]
     fn capsule_reports_warming_until_first_recording_frame() {

@@ -465,23 +465,45 @@ public:
     }
 
     bool captureDictationTarget(const std::string &ticket) {
-        if (ticket.empty() || !savedIc_ || retiredDictationTickets_.count(ticket) ||
+        return captureDictationContext(ticket, savedIc_);
+    }
+
+    bool captureDictationContext(const std::string &ticket, InputContext *ic) {
+        if (ticket.empty() || !ic || retiredDictationTickets_.count(ticket) ||
             dictationTargets_.size() >= 256 ||
-            savedIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+            ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return false;
         }
         // A session keeps its own native target even when later key events
         // update savedIc_. Destruction invalidates the ticket instead of
         // redirecting the remaining transcript to a different application.
-        if (!dictationTargets_.emplace(ticket, savedIc_).second) return false;
-        dictationInitial_[ticket] = materialPosition(savedIc_);
+        if (!dictationTargets_.emplace(ticket, ic).second) return false;
+        dictationInitial_[ticket] = materialPosition(ic);
         return true;
     }
 
     bool captureFocusedDictationTarget(const std::string &ticket) {
-        return savedIc_ && savedIc_->hasFocus() &&
-               !savedIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) &&
-               captureDictationTarget(ticket);
+        return captureDictationContext(ticket, focusedInputContext());
+    }
+
+    InputContext *focusedInputContext() {
+        // Don't report the last hotkey context as the current app. A passive
+        // query also works if no OpenLess hotkey has been used in this session.
+        InputContext *result = nullptr;
+        instance_->inputContextManager().foreachFocused([&](InputContext *ic) {
+            if (result) { result = nullptr; return false; } // Multiple seats/contexts.
+            result = ic;
+            return true;
+        });
+        if (result && result->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+            return nullptr;
+        }
+        return result;
+    }
+
+    std::string focusedInputProgram() {
+        auto *ic = focusedInputContext();
+        return ic ? ic->program() : std::string();
     }
 
     std::string dictationTargetProgram(const std::string &ticket) {
@@ -1021,6 +1043,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(captureDictationTarget, "CaptureDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(captureFocusedDictationTarget, "CaptureFocusedDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetProgram, "DictationTargetProgram", "s", "s");
+    FCITX_OBJECT_VTABLE_METHOD(focusedInputProgram, "GetFocusedInputProgram", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");

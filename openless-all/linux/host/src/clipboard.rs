@@ -76,29 +76,24 @@ mod lifecycle_tests {
         assert!(!service.supported());
     }
 }
-pub(crate) fn write_text(text: &str) -> bool {
-    write_text_receipt(text).is_some()
+pub(crate) fn write_text_receipt(text: &str) -> Result<Option<Receipt>, openless_core::BackendError> {
+    write_offer(|reply| Request::Write(text.into(), reply))
 }
-pub(crate) fn write_text_receipt(text: &str) -> Option<Receipt> {
-    let (tx, rx) = mpsc::channel();
-    let service = service()?;
-    if !service.live.load(Ordering::Acquire) { return None; }
-    service.tx.send(Request::Write(text.into(), tx)).ok()?;
-    rx.recv_timeout(std::time::Duration::from_millis(1000)).ok().flatten()
+pub(crate) fn write_image(path: &std::path::Path) -> Result<Option<Receipt>, openless_core::BackendError> {
+    write_offer(|reply| Request::Image(path.into(), reply))
 }
-pub(crate) fn write_image(path: &std::path::Path) -> Option<Receipt> {
-    let (tx, rx) = mpsc::channel();
-    let service = service()?;
-    if !service.live.load(Ordering::Acquire) { return None; }
-    service.tx.send(Request::Image(path.into(), tx)).ok()?;
-    rx.recv_timeout(std::time::Duration::from_millis(1000)).ok().flatten()
+pub(crate) fn write_text_if_owned(text: &str, expected: &Receipt) -> Result<Option<Receipt>, openless_core::BackendError> {
+    write_offer(|reply| Request::WriteIfOwned(text.into(), expected.clone(), reply))
 }
-pub(crate) fn write_text_if_owned(text: &str, expected: &Receipt) -> Option<Receipt> {
+fn write_offer(request: impl FnOnce(mpsc::Sender<Option<Receipt>>) -> Request) -> Result<Option<Receipt>, openless_core::BackendError> {
+    let Some(service) = service().filter(|service| service.live.load(Ordering::Acquire)) else { return Ok(None); };
     let (tx, rx) = mpsc::channel();
-    let service = service()?;
-    if !service.live.load(Ordering::Acquire) { return None; }
-    service.tx.send(Request::WriteIfOwned(text.into(), expected.clone(), tx)).ok()?;
-    rx.recv_timeout(std::time::Duration::from_millis(1000)).ok().flatten()
+    if service.tx.send(request(tx)).is_err() { return Ok(None); }
+    // The worker may already own the selection even if the receipt was lost.
+    rx.recv_timeout(std::time::Duration::from_secs(1)).map_err(|_| openless_core::BackendError::new(
+        openless_core::BackendErrorCode::OutcomeUnknown,
+        "Clipboard ownership could not be confirmed; inspect the clipboard before retrying",
+    ))
 }
 pub(crate) fn owns(receipt: &Receipt) -> bool {
     let (tx, rx) = mpsc::channel();

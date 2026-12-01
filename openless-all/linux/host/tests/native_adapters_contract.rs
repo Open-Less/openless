@@ -6,14 +6,18 @@ use std::{io::BufRead, process::{Command, Stdio}, sync::{Arc, Mutex, atomic::{At
 const PATH: &str = "/org/openless/Field";
 const CONTROL: &str = "org.openless.Test";
 fn props(values: &[(&str,&str)]) -> PropMap { values.iter().map(|(k,v)| (k.to_string(),Variant(Box::new(v.to_string()) as Box<dyn dbus::arg::RefArg>))).collect() }
-struct Field { text:String, caret:i32, role:u32, reads:u32, writes:u32, session:dbus::Path<'static> }
+struct Field { text:String, caret:i32, role:u32, reads:u32, writes:u32, session:dbus::Path<'static>, focused:bool, selection:Option<(i32,i32)>, lost_reply:bool }
+fn offset(text: &str, index: i32) -> usize {
+    if index < 0 { return text.len(); }
+    text.char_indices().map(|(index,_)|index).chain([text.len()]).nth(index as usize).unwrap()
+}
 
 #[test]
 fn service_child() {
     if std::env::var_os("OPENLESS_NATIVE_SERVER").is_none() { return; }
     let connection=SyncConnection::new_session().unwrap();
     for name in [CONTROL,"org.freedesktop.portal.Desktop","org.a11y.Bus","org.a11y.atspi.Registry"] { connection.request_name(name,false,true,false).unwrap(); }
-    let field=Arc::new(Mutex::new(Field { text:"原始 text".into(),caret:7,role:79,reads:0,writes:0,session:dbus::Path::new("/empty").unwrap() }));
+    let field=Arc::new(Mutex::new(Field { text:"原始 text".into(),caret:7,role:79,reads:0,writes:0,session:dbus::Path::new("/empty").unwrap(),focused:false,selection:None,lost_reply:false }));
     let run=Arc::new(AtomicBool::new(true)); let running=run.clone();
     connection.start_receive(MatchRule::new_method_call(),Box::new(move |message,connection| {
         let interface=message.interface().unwrap().to_string(); let method=message.member().unwrap().to_string();
@@ -50,19 +54,35 @@ fn service_child() {
             ("org.a11y.Bus","GetAddress") => message.method_return().append1(std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap()),
             ("org.a11y.atspi.Registry","RegisterEvent") => message.method_return(),
             ("org.a11y.atspi.Accessible","GetRole") => message.method_return().append1(field.role),
-            ("org.a11y.atspi.Accessible","GetState") => message.method_return().append1(vec![(1u32<<7)|(1u32<<8)|(1u32<<12),0]),
+            ("org.a11y.atspi.Accessible","GetState") => message.method_return().append1(vec![(1u32<<7)|(1u32<<8)|(u32::from(field.focused)<<12),0]),
             ("org.a11y.atspi.Accessible","GetInterfaces") => message.method_return().append1(vec!["org.a11y.atspi.Text","org.a11y.atspi.EditableText"]),
-            ("org.a11y.atspi.Text","GetNSelections") => message.method_return().append1(0i32),
-            ("org.a11y.atspi.Text","GetText") => { field.reads+=1; message.method_return().append1(field.text.clone()) }
+            ("org.a11y.atspi.Text","GetNSelections") => message.method_return().append1(i32::from(field.selection.is_some())),
+            ("org.a11y.atspi.Text","GetSelection") => {
+                let (start, end) = field.selection.unwrap(); message.method_return().append2(start, end)
+            }
+            ("org.a11y.atspi.Text","GetText") => {
+                let (start,end):(i32,i32)=message.read2().unwrap(); field.reads+=1;
+                message.method_return().append1(field.text[offset(&field.text,start)..offset(&field.text,end)].to_owned())
+            }
             ("org.a11y.atspi.EditableText","SetTextContents") => { field.text=message.read1().unwrap(); field.writes+=1; field.caret=field.text.chars().count() as i32; message.method_return().append1(true) }
             ("org.a11y.atspi.EditableText","InsertText") => {
                 let (position,text,length):(i32,String,i32)=message.read3().unwrap(); assert_eq!(length,text.len() as i32);
-                let offset=field.text.char_indices().map(|(index,_)|index).chain([field.text.len()]).nth(position as usize).unwrap();
-                field.text.insert_str(offset,&text); field.caret+=text.chars().count() as i32; field.writes+=1; message.method_return().append1(true)
+                let at=offset(&field.text,position);
+                field.text.insert_str(at,&text); field.caret=position+text.chars().count() as i32; field.writes+=1;
+                if std::mem::take(&mut field.lost_reply) { return true; }
+                message.method_return().append1(true)
             }
-            (CONTROL,"Focus") => {
-                connection.send(dbus::Message::new_signal(PATH,"org.a11y.atspi.Event.Object","StateChanged").unwrap().append3("focused",1i32,0i32).append2(Variant(0i32),PropMap::new())).unwrap(); message.method_return()
+            ("org.a11y.atspi.EditableText","DeleteText") => {
+                let (start,end):(i32,i32)=message.read2().unwrap();
+                let range=offset(&field.text,start)..offset(&field.text,end); field.text.replace_range(range, "");
+                field.caret = start; field.selection=None; field.writes+=1; message.method_return().append1(true)
             }
+            (CONTROL,"Focus" | "Blur") => {
+                field.focused = method == "Focus";
+                connection.send(dbus::Message::new_signal(PATH,"org.a11y.atspi.Event.Object","StateChanged").unwrap().append3("focused",i32::from(field.focused),0i32).append2(Variant(0i32),PropMap::new())).unwrap(); message.method_return()
+            }
+            (CONTROL,"SetSelection") => { field.selection=Some(message.read2().unwrap()); message.method_return() }
+            (CONTROL,"LoseReply") => { field.lost_reply=true; message.method_return() }
             (CONTROL,"Trigger") => {
                 let pressed:bool=message.read1().unwrap();
                 connection.send(dbus::Message::new_signal("/org/freedesktop/portal/desktop","org.freedesktop.portal.GlobalShortcuts",if pressed {"Activated"} else {"Deactivated"}).unwrap().append3(field.session.clone(),"dictation",1u64).append1(PropMap::new())).unwrap(); message.method_return()
@@ -121,7 +141,20 @@ async fn client_child() {
     let (_,writes,text):(u32,u32,String)=proxy.method_call(CONTROL,"Stats",()).unwrap(); assert_eq!(writes,1); assert_eq!(text,"externally modified");
     let field=access.capture_field().unwrap(); field.replace(field.original(),"完整替换").unwrap();
     let (_,writes,text):(u32,u32,String)=proxy.method_call(CONTROL,"Stats",()).unwrap(); assert_eq!(writes,2); assert_eq!(text,"完整替换");
-    let revoked=access.capture_field().unwrap(); access.disable(); assert!(revoked.replace(revoked.original(),"revoked").is_err());
+    let _:()=proxy.method_call(CONTROL,"SetSelection",(1i32,3i32)).unwrap();
+    let stale=access.capture_selection().unwrap();
+    let _:()=proxy.method_call(CONTROL,"SetSelection",(0i32,2i32)).unwrap();
+    assert_eq!(stale.replace(stale.original(),"not written").unwrap_err().code,openless_core::BackendErrorCode::InvalidState);
+    let selection=access.capture_selection().unwrap();
+    let _:()=proxy.method_call(CONTROL,"LoseReply",()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(selection.replace(selection.original(),"🙂").unwrap_err().code,openless_core::BackendErrorCode::OutcomeUnknown);
+    }
+    let (_,writes,text):(u32,u32,String)=proxy.method_call(CONTROL,"Stats",()).unwrap(); assert_eq!(writes,4); assert_eq!(text,"🙂替换");
+    let revoked=access.capture_field().unwrap();
+    let _:()=proxy.method_call(CONTROL,"Blur",()).unwrap();
+    assert!(revoked.replace(revoked.original(),"revoked").is_err());
+    access.disable();
     access.enable().unwrap(); let _:()=proxy.method_call(CONTROL,"SetRole",(40u32,)).unwrap(); let _:()=proxy.method_call(CONTROL,"Focus",()).unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(access.capture_field().is_err(),"password controls must be excluded"); access.disable();

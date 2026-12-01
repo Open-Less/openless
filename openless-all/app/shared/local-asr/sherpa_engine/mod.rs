@@ -109,17 +109,25 @@ pub(crate) fn cancel() {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) async fn remove() -> Result<()> {
+    remove_in(crate::persistence::data_dir()?).await
+}
+
+pub(crate) async fn remove_in(data_dir: PathBuf) -> Result<()> {
     cancel();
     let active_done = STATE.lock().job.as_ref().map(|job| job.done.clone());
     if let Some(mut done) = active_done {
         let _ = done.wait_for(Option::is_some).await;
     }
-    let root = crate::persistence::data_dir()?.join("runtimes/sherpa-onnx");
+    let root = data_dir.join("runtimes/sherpa-onnx");
     tokio::task::spawn_blocking(move || -> Result<()> {
         if root.try_exists()? {
             fs::remove_dir_all(&root).with_context(|| {
-                format!("Failed to delete Sherpa support library at {}", root.display())
+                format!(
+                    "Failed to delete Sherpa support library at {}",
+                    root.display()
+                )
             })?;
         }
         Ok(())
@@ -131,6 +139,7 @@ pub(crate) async fn remove() -> Result<()> {
 
 /// All UI windows and backend model requests await the same job and terminal result.
 /// Dropping an IPC future does not cancel the installation for another consumer.
+#[cfg(not(target_os = "linux"))]
 pub(crate) async fn prepare() -> Result<()> {
     prepare_in(crate::persistence::data_dir()?, true).await
 }
@@ -206,8 +215,21 @@ fn begin_load(cancel: &watch::Receiver<bool>, bytes: u64) -> Result<()> {
 
 fn digest(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
-    io::copy(&mut fs::File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+    use io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 fn verify_libraries(dir: &Path, asset: &Asset) -> Result<()> {
     ensure!(
@@ -278,12 +300,11 @@ async fn install(
     let download = async {
         update_status(Phase::Downloading, 0, None);
         let url = asset.url();
-        let mut response = crate::polish::http_client_builder(&url, 300)
-            .build()?
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?;
+        #[cfg(not(target_os = "linux"))]
+        let builder = crate::polish::http_client_builder(&url, 300);
+        #[cfg(target_os = "linux")]
+        let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(300));
+        let mut response = builder.build()?.get(url).send().await?.error_for_status()?;
         let mut file = tokio::fs::File::create(&part).await?;
         let mut bytes = 0;
         let mut last_event = std::time::Instant::now();

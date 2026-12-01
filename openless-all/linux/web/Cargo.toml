@@ -14,4 +14,9 @@ futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "signal"] }
 openless-core = { path = "../../app/crates/openless-core" }
-openless-linux-host = { path = "../host" }
+openless-linux-host = { path = "../host", default-features = false }
+
+[features]
+default = ["x11-clipboard", "local-asr"]
+x11-clipboard = ["openless-linux-host/x11-clipboard"]
+local-asr = ["openless-linux-host/local-asr"]

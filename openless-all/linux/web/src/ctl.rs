@@ -321,9 +321,9 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
             if !arguments.is_object() {
                 return json!({"ok": false, "error": "arguments must be an object"});
             }
-            match crate::dispatch(host, command, &arguments) {
+            match crate::dispatch_control(host, command, &arguments) {
                 Ok(value) => json!({"ok": true, "result": value}),
-                Err(error) => json!({"ok": false, "error": error}),
+                Err(error) => crate::control_error(error),
             }
         }
         "config_get" => match crate::dispatch(host, "get_settings_snapshot", &json!({})) {
@@ -404,7 +404,7 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
             };
             match result {
                 Ok(value) => value,
-                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+                Err(error) => crate::control_error(error),
             }
         }
         "start" => {
@@ -421,7 +421,7 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 "rawText": result.raw_text,
                 "polishedText": result.polished_text,
             }),
-            Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            Err(error) => crate::control_error(error),
         },
         "cancel" => {
             let session = request
@@ -476,9 +476,15 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 Ok(result) => {
                     let text = preferred_text(&result);
                     let copied_via = if copy && !text.is_empty() {
-                        openless_linux_host::copy_to_system_clipboard(&text)
-                            .ok()
-                            .map(openless_linux_host::ClipboardBackend::as_str)
+                        match openless_linux_host::copy_to_system_clipboard(&text) {
+                            Ok(backend) => Some(backend.as_str()),
+                            Err(error) if error.code == openless_core::BackendErrorCode::OutcomeUnknown => {
+                                let mut reply = crate::control_error(error);
+                                reply["text"] = json!(text);
+                                return reply;
+                            }
+                            Err(_) => None,
+                        }
                     } else {
                         None
                     };
@@ -490,7 +496,7 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                         "copiedVia": copied_via,
                     })
                 }
-                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+                Err(error) => crate::control_error(error),
             }
         }
         "qa_start_voice" => {

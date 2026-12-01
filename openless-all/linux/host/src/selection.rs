@@ -187,6 +187,7 @@ struct LinuxSelectionTarget {
     // Retained only after an acknowledged apply, so revert cannot delete text
     // for a preview that was never committed.
     replacement_text: Option<String>,
+    uncertain_write: Option<BackendError>,
 }
 
 pub struct LinuxSelectionRuntime {
@@ -295,6 +296,7 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                     session_id,
                     source_text: text.clone(),
                     replacement_text: None,
+                    uncertain_write: None,
                 });
                 // Honest `source_app`: fcitx5 exposes the surrounding text via
                 // DBus but gives the host no reliable foreground-application
@@ -345,15 +347,20 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                         "the Linux selection changed before replacement",
                     ));
                 }
-                let outcome = bridge.apply_target(session_id, &source_text, &replacement_text)?;
-                active.replacement_text = Some(replacement_text);
-                Ok(outcome)
+                if let Some(error) = &active.uncertain_write { return Err(error.clone()); }
+                match bridge.apply_target(session_id, &source_text, &replacement_text) {
+                    Ok(outcome) => { active.replacement_text = Some(replacement_text); Ok(outcome) }
+                    Err(error) => {
+                        if error.code == BackendErrorCode::OutcomeUnknown { active.uncertain_write = Some(error.clone()); }
+                        Err(error)
+                    }
+                }
             })
             .await
             .map_err(|error| {
                 BackendError::new(
-                    BackendErrorCode::Platform,
-                    format!("Linux selection apply task failed: {error}"),
+                    BackendErrorCode::OutcomeUnknown,
+                    format!("Linux selection write result is unknown: {error}"),
                 )
             })?
         })
@@ -401,21 +408,26 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                         "the Linux selection revert ticket is stale",
                     ));
                 }
+                if let Some(error) = &active.uncertain_write { return Err(error.clone()); }
                 active.replacement_text.as_deref().ok_or_else(|| {
                     BackendError::new(
                         BackendErrorCode::InvalidState,
                         "the Linux selection has not been applied",
                     )
                 })?;
-                bridge.revert_target(session_id)?;
+                let result = bridge.revert_target(session_id);
+                if result.as_ref().is_err_and(|error| error.code == BackendErrorCode::OutcomeUnknown) {
+                    target.as_mut().unwrap().uncertain_write = result.as_ref().err().cloned();
+                }
+                result?;
                 *target = None;
                 Ok(InsertOutcome::Inserted)
             })
             .await
             .map_err(|error| {
                 BackendError::new(
-                    BackendErrorCode::Platform,
-                    format!("Linux selection revert task failed: {error}"),
+                    BackendErrorCode::OutcomeUnknown,
+                    format!("Linux selection revert result is unknown: {error}"),
                 )
             })?
         })

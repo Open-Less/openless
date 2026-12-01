@@ -9,6 +9,7 @@
 //! file:// 下的 ES module / fetch）。
 mod ctl;
 mod events;
+mod local_asr;
 mod recording_events;
 mod voice_edit;
 mod host;
@@ -551,6 +552,10 @@ fn read_json(path: &Path) -> Option<Value> {
 
 fn init_host(headless: bool) -> Host {
     let (host_events, _) = tokio::sync::broadcast::channel::<(String, String)>(64);
+    let engine_events = host_events.clone();
+    openless_linux_host::local_asr::listen_engine_progress(move |payload| {
+        let _ = engine_events.send(("sherpa-engine-progress".into(), payload.to_string()));
+    });
     let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
     let mut host = Host {
         headless,
@@ -928,9 +933,66 @@ fn channel_kind(kind: Option<&str>) -> Option<openless_core::ChannelKind> {
 
 mod siwc_api;
 
+fn control_error(error: openless_core::BackendError) -> Value {
+    json!({"ok":false,"error":error.message,"errorCode":error.code,"retryable":error.retryable})
+}
+
+/// Commands with native write effects retain Core's error classification across
+/// both transports. In particular, an unknown outcome is never a retry hint.
+fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, openless_core::BackendError> {
+    use openless_core::{BackendError, BackendErrorCode};
+    let invalid = |message: &str| BackendError::new(BackendErrorCode::InvalidState, message);
+    if host.shutdown.is_requested() { return Err(invalid("Backend is shutting down")); }
+    let backend = || host.backend.as_deref().ok_or_else(|| invalid("Backend unavailable"));
+    let runtime = || host.runtime.as_ref().ok_or_else(|| invalid("Runtime unavailable"));
+    match command {
+        "copy_text_to_clipboard" => {
+            let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
+            if !text.is_empty() {
+                let destination = openless_linux_host::copy_to_system_clipboard(text)?;
+                log::info!("Copied {} characters to {}", text.chars().count(), destination.as_str());
+            }
+            Ok(json!({"copied":!text.is_empty()}))
+        }
+        "stop_dictation" => {
+            runtime()?.block_on(backend()?.stop_dictation())?;
+            Ok(json!({"stopped":true}))
+        }
+        "finalize_voice_edit_dictation" | "start_voice_edit_instruction" | "stop_voice_edit_instruction"
+        | "finalize_voice_edit_instruction" | "commit_voice_edit" | "commit_voice_edit_session" | "cancel_voice_edit_session" => {
+            let runtime = runtime()?;
+            let Some(id) = args.get("sessionId").and_then(Value::as_str) else {
+                if command == "cancel_voice_edit_session" && runtime.block_on(host.voice_edit.snapshot()).is_none() {
+                    return Ok(Value::Null);
+                }
+                return Err(BackendError::new(BackendErrorCode::InvalidArgument, "Missing voice edit session ID"));
+            };
+            if command == "start_voice_edit_instruction" { hotkeys::stop_monitor(&host.mic_monitor); }
+            runtime.block_on(host.voice_edit.action(backend()?, command, id)).map(json_value)
+        }
+        "confirm_selection_polish_preview" | "revert_selection_voice_preview" => {
+            let runtime = runtime()?;
+            let selection = &backend()?.services().selection;
+            let session_id = runtime.block_on(selection.snapshot())?.session_id
+                .ok_or_else(|| invalid("selection preview is not active"))?;
+            if command == "confirm_selection_polish_preview" {
+                host.selection_preview_pending.store(false, std::sync::atomic::Ordering::SeqCst);
+                let text = required_str(args, "text").map_err(|message| BackendError::new(BackendErrorCode::InvalidArgument, message))?;
+                runtime.block_on(selection.confirm(session_id, Some(text.to_owned())))?;
+                Ok(json!({"confirmed":true}))
+            } else {
+                runtime.block_on(selection.revert(session_id))?;
+                Ok(json!({"reverted":true}))
+            }
+        }
+        _ => dispatch(host, command, args).map_err(|message| BackendError::new(BackendErrorCode::Platform, message)),
+    }
+}
+
 fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> {
     if host.shutdown.is_requested() { return Err("Backend is shutting down; no new operation was accepted".into()); }
     if let Some(result) = siwc_api::dispatch(host, command, _args) { return result; }
+    if let Some(result) = local_asr::dispatch(host, command, _args) { return result; }
     let dir = data_dir();
     let backend = host.backend.as_deref();
     if let Some(result) = system::dispatch(host, command, _args) { return result; }
@@ -939,6 +1001,16 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             "contractVersion": "2.0.0",
             "backend": { "running": backend.is_some() }
         })),
+        "get_active_app" => Ok(if host.headless { Value::Null } else {
+            json_value(openless_linux_host::active_app_metadata(&host.text_access))
+        }),
+        "get_platform_capabilities" => {
+            let backend = backend.ok_or("Backend is not ready")?;
+            let runtime = host.runtime.as_ref().ok_or("Backend runtime is not ready")?;
+            let capabilities = runtime.block_on(backend.services().platform.capabilities())
+                .map_err(|error| error.to_string())?;
+            serde_json::to_value(capabilities).map_err(|error| error.to_string())
+        }
         "get_settings" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             Ok(serde_json::to_value(backend.get_preferences()).unwrap_or(Value::Null))
@@ -1551,14 +1623,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .map_err(|error| error.to_string())?;
             Ok(json!({ "started": true }))
         }
-        "stop_dictation" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            runtime
-                .block_on(backend.stop_dictation())
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "stopped": true }))
-        }
         "cancel_dictation" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
@@ -1886,22 +1950,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             ))
         }
         // ── 杂项：剪贴板 / 网络 / 本地 IP / 日志 / 重启 ────────────────
-        "copy_text_to_clipboard" => {
-            let text = _args
-                .get("text")
-                .and_then(|value| value.as_str())
-                .unwrap_or_default();
-            if !text.is_empty() {
-                let backend = openless_linux_host::copy_to_system_clipboard(text)
-                    .map_err(|error| error.to_string())?;
-                println!(
-                    "[linux-web] 已复制到剪贴板（{} 字符，{}）",
-                    text.chars().count(),
-                    backend.as_str()
-                );
-            }
-            Ok(json!({ "copied": !text.is_empty() }))
-        }
         "check_network" => {
             let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
             let (state, latency) =
@@ -2574,21 +2622,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
             Ok(json_value(snapshot))
         }
-        "finalize_voice_edit_dictation" | "start_voice_edit_instruction" | "stop_voice_edit_instruction" | "finalize_voice_edit_instruction"
-        | "commit_voice_edit" | "commit_voice_edit_session" | "cancel_voice_edit_session" => {
-            let backend = backend.ok_or("Backend unavailable")?;
-            let runtime = host.runtime.as_ref().ok_or("Runtime unavailable")?;
-            let Some(id) = _args.get("sessionId").and_then(Value::as_str) else {
-                if command == "cancel_voice_edit_session"
-                    && runtime.block_on(host.voice_edit.snapshot()).is_none()
-                {
-                    return Ok(Value::Null);
-                }
-                return Err("Missing voice edit session ID".into());
-            };
-            if command == "start_voice_edit_instruction" { hotkeys::stop_monitor(&host.mic_monitor); }
-            runtime.block_on(host.voice_edit.action(backend, command, id)).map(json_value)
-        }
         "get_selection_polish_preview" => {
             if !host
                 .selection_preview_pending
@@ -2609,23 +2642,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 _ => Ok(Value::Null),
             }
         }
-        "confirm_selection_polish_preview" => {
-            host.selection_preview_pending
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let text = required_str(_args, "text")?.to_string();
-            let snapshot = runtime
-                .block_on(backend.services().selection.snapshot())
-                .map_err(|error| error.to_string())?;
-            let session_id = snapshot
-                .session_id
-                .ok_or_else(|| "selection preview is not active".to_string())?;
-            runtime
-                .block_on(backend.services().selection.confirm(session_id, Some(text)))
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "confirmed": true }))
-        }
         "cancel_selection_polish_preview" => {
             host.selection_preview_pending
                 .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -2635,21 +2651,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .block_on(backend.services().selection.cancel(None))
                 .map_err(|error| error.to_string())?;
             Ok(json!({ "cancelled": true }))
-        }
-        "revert_selection_voice_preview" => {
-            // 撤销上一次选区替换（语音编辑与润色共用同一个 selection session）。
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            let snapshot = runtime
-                .block_on(backend.services().selection.snapshot())
-                .map_err(|error| error.to_string())?;
-            let session_id = snapshot
-                .session_id
-                .ok_or_else(|| "selection preview is not active".to_string())?;
-            runtime
-                .block_on(backend.services().selection.revert(session_id))
-                .map_err(|error| error.to_string())?;
-            Ok(json!({ "reverted": true }))
         }
         "apply_quick_note_repolish" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
@@ -3277,15 +3278,16 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
     if path == "/api/invoke" && method == "POST" {
         let mut body = vec![0u8; content_length];
         reader.read_exact(&mut body)?;
-        let reply = (|| -> Result<Value, String> {
+        let reply = (|| -> Result<Value, openless_core::BackendError> {
+            let invalid = |message| openless_core::BackendError::new(openless_core::BackendErrorCode::InvalidArgument, message);
             let message: Value = serde_json::from_slice(&body)
-                .map_err(|error| format!("请求体不是 JSON：{error}"))?;
+                .map_err(|error| invalid(format!("请求体不是 JSON：{error}")))?;
             let command = message
                 .get("command")
                 .and_then(|value| value.as_str())
-                .ok_or_else(|| "缺少 command".to_string())?;
+                .ok_or_else(|| invalid("缺少 command".into()))?;
             let args = message.get("args").cloned().unwrap_or_else(|| json!({}));
-            dispatch(host, command, &args)
+            dispatch_control(host, command, &args)
         })();
         // 全量命令日志：前端只显示友好文案，排障必须能看到到底调了什么。
         println!("[cmd] {}", message_command(&body));
@@ -3298,7 +3300,7 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
                     message_command(&body),
                     error
                 );
-                json!({ "ok": false, "error": error })
+                control_error(error)
             }
         };
         let bytes = serde_json::to_vec(&payload).unwrap_or_default();

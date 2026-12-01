@@ -50,10 +50,9 @@ impl LinuxCapabilitySnapshot {
                 supports_tray: desktop && tray_available,
                 supports_overlay: session == LinuxDesktopSession::X11,
                 supports_ime_input: desktop && fcitx5_ready,
-                // Linux ships no local inference engine (Generic/Qwen, MLX or
-                // Foundry). Report false on every desktop session so the UI and
-                // downstream gate on the honest answer.
-                supports_local_asr: false,
+                // CPU inference also works in the headless host. Native libraries
+                // are checked lazily when explicitly preparing a model.
+                supports_local_asr: crate::local_asr::AVAILABLE,
                 supports_local_qwen3_mlx: false,
                 supports_in_app_dictation: false,
                 // Linux ships deb/rpm only (no AppImage, no updater manifest),
@@ -628,7 +627,7 @@ mod tests {
         let x11 = LinuxCapabilitySnapshot::from_environment(None, Some(":0"), true, true);
         assert_eq!(x11.session, LinuxDesktopSession::X11);
         assert!(x11.capabilities.supports_overlay);
-        assert!(!x11.capabilities.supports_local_asr);
+        assert_eq!(x11.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
         // deb/rpm 是本平台唯一的发布格式：宿主永远不能替换自己。
         assert!(!x11.capabilities.supports_auto_update);
 
@@ -644,7 +643,7 @@ mod tests {
     fn headless_session_does_not_claim_desktop_or_microphone_support() {
         let snapshot = LinuxCapabilitySnapshot::from_environment(None, None, false, false);
         assert_eq!(snapshot.session, LinuxDesktopSession::Headless);
-        assert!(!snapshot.capabilities.supports_local_asr);
+        assert_eq!(snapshot.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
         assert_eq!(
             snapshot.permissions.microphone,
             PermissionState::Unsupported

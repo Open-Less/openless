@@ -2091,6 +2091,8 @@ struct ActiveTextInsertion {
 #[derive(Default)]
 struct ActiveTextInsertionState {
     stream: crate::streaming_insert::StreamingInsertState,
+    /// A native write may have landed. No reconciliation or clipboard fallback is safe.
+    uncertain_write: Option<BackendError>,
     scheduled: bool,
     /// Newest transcript partial not yet sent as a composition update.
     partial_pending: Option<String>,
@@ -2293,7 +2295,12 @@ impl ActiveTextInsertion {
                         "host inserted only {written}/{expected} characters"
                     ));
                 }
-                Err(error) => state.stream.failed = Some(error.to_string()),
+                Err(error) => {
+                    state.stream.failed = Some(error.to_string());
+                    if error.code == BackendErrorCode::OutcomeUnknown {
+                        state.uncertain_write = Some(error);
+                    }
+                }
             }
             if state.stream.failed.is_some() || state.stream.pending.is_empty() {
                 state.scheduled = false;
@@ -2362,6 +2369,9 @@ impl ActiveTextInsertion {
                 log::warn!("[insertion] composition update stopped chars={chars}: {error}");
                 let mut state = self.state.lock().expect("text insertion lock poisoned");
                 state.partial_failed = true;
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    state.uncertain_write = Some(error);
+                }
                 state.partial_pending = None;
                 state.partial_running = false;
                 self.drained.notify_waiters();
@@ -2455,40 +2465,50 @@ impl ActiveTextInsertion {
     }
 
     async fn finish_committed(&self, final_text: String) -> Result<InsertOutcome, BackendError> {
-        let reconciliation = self
-            .state
-            .lock()
-            .expect("text insertion lock poisoned")
-            .stream
-            .reconcile_final(&final_text);
+        let (uncertain_write, reconciliation) = {
+            let state = self.state.lock().expect("text insertion lock poisoned");
+            (state.uncertain_write.clone(), state.stream.reconcile_final(&final_text))
+        };
+        if let Some(error) = uncertain_write {
+            // Cancel only releases the native session; never send text or copy here.
+            let _ = self.platform.cancel().await;
+            return Err(error);
+        }
         use crate::streaming_insert::FinalReconciliation;
         match reconciliation {
             FinalReconciliation::InsertFinal(text) => self.finish_platform(text).await,
             FinalReconciliation::WriteTail(tail) => {
                 let expected = tail.chars().count();
                 let written = self.write_text(tail, "tail").await;
+                if let Err(error) = &written {
+                    if error.code == BackendErrorCode::OutcomeUnknown {
+                        let _ = self.platform.cancel().await;
+                        return Err(error.clone());
+                    }
+                }
                 let complete = matches!(written, Ok(result) if result.written_chars >= expected);
                 if complete {
-                    if self.save_streamed_text_to_clipboard {
-                        if let Err(error) = self.platform.copy(final_text).await {
-                            log::warn!("failed to preserve streamed text on clipboard: {error}");
-                        }
-                    }
-                    self.finish_platform(String::new()).await
+                    self.finish_streamed(final_text).await
                 } else {
                     self.finish_with_fallback(final_text).await
                 }
             }
-            FinalReconciliation::Complete => {
-                if self.save_streamed_text_to_clipboard {
-                    if let Err(error) = self.platform.copy(final_text).await {
-                        log::warn!("failed to preserve streamed text on clipboard: {error}");
-                    }
-                }
-                self.finish_platform(String::new()).await
-            }
+            FinalReconciliation::Complete => self.finish_streamed(final_text).await,
             FinalReconciliation::CopyFallback(text) => self.finish_with_fallback(text).await,
         }
+    }
+
+    async fn finish_streamed(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        if self.save_streamed_text_to_clipboard {
+            if let Err(error) = self.platform.copy(text).await {
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    let _ = self.platform.cancel().await;
+                    return Err(error);
+                }
+                log::warn!("failed to preserve streamed text on clipboard: {error}");
+            }
+        }
+        self.finish_platform(String::new()).await
     }
 
     async fn finish_with_fallback(&self, text: String) -> Result<InsertOutcome, BackendError> {
@@ -2498,6 +2518,12 @@ impl ActiveTextInsertion {
             self.session_id,
             copied.as_ref().map_err(|error| error.code),
         );
+        if let Err(error) = &copied {
+            if error.code == BackendErrorCode::OutcomeUnknown {
+                let _ = self.platform.cancel().await;
+                return Err(error.clone());
+            }
+        }
         let closed = self.finish_platform(String::new()).await;
         copied?;
         closed?;
@@ -20653,6 +20679,46 @@ mod tests {
             .expect("native cleanup must release the prior voice session");
             let next = backend.start_dictation().await.unwrap();
             backend.cancel_dictation(Some(next)).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn uncertain_stream_or_tail_never_copies_or_recommits() {
+        struct LostReply(Arc<Mutex<Vec<&'static str>>>);
+        impl TextInsertionSession for LostReply {
+            fn supports_streaming(&self) -> bool { true }
+            fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+                self.0.lock().unwrap().push("write");
+                boxed(async { Err(BackendError::new(BackendErrorCode::OutcomeUnknown, "native reply lost")) })
+            }
+            fn copy(&self, _: String) -> BoxFuture<'static, Result<(), BackendError>> {
+                self.0.lock().unwrap().push("copy");
+                boxed(async { Ok(()) })
+            }
+            fn finish(&self, _: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+                self.0.lock().unwrap().push("finish");
+                boxed(async { Ok(InsertOutcome::Inserted) })
+            }
+            fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                self.0.lock().unwrap().push("cancel");
+                boxed(async { Ok(()) })
+            }
+        }
+        for streaming_chunk in [false, true] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let gate = Arc::new(crate::voice_session::VoiceSessionGate::default());
+            let id = SessionId::new();
+            gate.acquire(id, crate::voice_session::VoiceSessionKind::Dictation).unwrap();
+            let insertion = ActiveTextInsertion::new(id, Arc::new(LostReply(log.clone())),
+                &DictationContext::default(), Arc::new(TokioTaskSpawner), gate.hold_resources(id).unwrap());
+            if streaming_chunk {
+                insertion.state.lock().unwrap().stream.push_delta(0, "first");
+                insertion.clone().flush_loop().await;
+            } else {
+                insertion.state.lock().unwrap().stream.typed_text = "first".into();
+            }
+            assert_eq!(insertion.finish("first and last".into()).await.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+            assert_eq!(*log.lock().unwrap(), ["write", "cancel"]);
         }
     }
 

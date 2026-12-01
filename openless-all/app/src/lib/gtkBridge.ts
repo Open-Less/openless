@@ -70,7 +70,7 @@ export async function invokeGtk<T>(command: string, args?: Record<string, unknow
     // 先 JSON.stringify 再发；原生侧再解析一次。
     handler.postMessage(JSON.stringify({ id, command, args: JSON.stringify(args ?? {}) }));
   });
-  const result = JSON.parse(wire) as { ok: boolean; value?: T; error?: string };
-  if (!result.ok) throw new Error(result.error ?? `GTK 命令失败：${command}`);
+  const result = JSON.parse(wire) as { ok: boolean; value?: T; error?: string; errorCode?: string; retryable?: boolean };
+  if (!result.ok) throw Object.assign(new Error(result.error ?? `GTK 命令失败：${command}`), { code: result.errorCode, retryable: result.retryable });
   return result.value as T;
 }

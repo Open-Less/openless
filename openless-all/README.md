@@ -68,6 +68,19 @@ bash ../linux/scripts/verify-linux-egui-packages.sh
 
 > Linux CI and automated release workflows remain paused while device/packaging acceptance is pending. Local scripts still produce verified `.deb` / `.rpm` packages and the Fcitx5 addon (AppImage is retired). See [`RELEASING.md`](../RELEASING.md) before distributing Linux packages.
 
+### Linux local speech recognition
+
+The Linux web host and headless daemon enable Sherpa-ONNX CPU inference by default on x86-64 and AArch64. Preparing the engine or activating a Sherpa model installs pinned, SHA-256-verified Sherpa-ONNX 1.13.8 and ONNX Runtime libraries on demand. Startup does not download or link those libraries, and there is no CUDA, Candle, whisper.cpp, or Tauri dependency. Whisper models in the Sherpa catalog use ONNX; Foundry and Apple/MLX engines remain platform-specific.
+
+In the UI, use **Local Models** and add a **Sherpa-ONNX** ASR channel in Traditional mode. In a headless daemon, the same command arguments and results are available through `openless ctl config call`, for example:
+
+```bash
+printf '{}\n' | openless ctl config call sherpa_onnx_asr_catalog
+printf '{}\n' | openless ctl config call sherpa_engine_prepare
+```
+
+Build `openless-linux-web` with `--no-default-features` to omit native local inference and the X11 clipboard adapter, or enable `x11-clipboard` separately.
+
 ## macOS Build
 
 Use the repository build script rather than invoking `tauri build` directly:
