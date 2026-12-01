@@ -1,8 +1,8 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 208,
+  "total": 210,
   "wired": 108,
-  "missing": 100,
+  "missing": 102,
   "commands": [
     {
       "name": "accept_history_learning",
