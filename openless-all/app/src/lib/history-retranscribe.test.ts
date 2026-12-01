@@ -60,9 +60,9 @@ assert(
   'empty ASR must retain its reason',
 );
 assert(
-  retranscriptionErrorKey('historyRetranscribeSilentAudio') ===
-    'history.retranscribeErrors.SilentAudio',
-  'silent audio must surface a distinct reason instead of blaming ASR',
+  retranscriptionErrorKey('historyRetranscribeCaptureFiltered') ===
+    'history.retranscribeErrors.CaptureFiltered',
+  'upstream capture suppression must surface a distinct reason instead of blaming ASR',
 );
 assert(
   retranscriptionErrorKey('raw body with a secret') === 'history.retranscribeErrors.Provider',

@@ -2988,6 +2988,24 @@ fn start_native_config(
         config.channels,
         supported.sample_format()
     );
+    #[cfg(target_os = "macos")]
+    {
+        let mic_mode = crate::macos_mic_mode::snapshot();
+        log::info!(
+            "[recorder] capture={} macos_mic_mode active={} preferred={}",
+            state.capture_id,
+            mic_mode.active.label(),
+            mic_mode.preferred.label(),
+        );
+        if mic_mode.voice_isolation_active {
+            log::warn!(
+                "[recorder] capture={} macOS Voice Isolation is active (active={} preferred={}); short or rapid captures may be gated before entering OpenLess",
+                state.capture_id,
+                mic_mode.active.label(),
+                mic_mode.preferred.label(),
+            );
+        }
+    }
     Ok((stream, Arc::clone(state)))
 }
 
@@ -3356,13 +3374,32 @@ impl WorkerAudioSummary {
             pk_in,
             pk_out
         );
-        if samples > 0 && peak_abs_i16 <= 96 {
+        let mostly_zero = samples > 0 && nonzero.saturating_mul(4) < samples;
+        let upstream_suppressed = samples > 0
+            && (nonzero == 0
+                || (peak_abs_i16 <= 96 && nonzero.saturating_mul(5) < samples)
+                || (peak_abs_i16 < 800 && mostly_zero));
+        if upstream_suppressed {
+            #[cfg(target_os = "macos")]
+            {
+                let mic_mode = crate::macos_mic_mode::snapshot();
+                log::warn!(
+                    "[recorder] capture={} upstream audio gated/suppressed before pipeline (nonzero={}/{} peak_i16={} macos_mic_mode={} preferred={})",
+                    state.capture_id,
+                    nonzero,
+                    samples,
+                    peak_abs_i16,
+                    mic_mode.active.label(),
+                    mic_mode.preferred.label(),
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
             log::warn!(
-                "[recorder] capture={} captured effectively silent audio (peak_i16={} nonzero={}/{})",
+                "[recorder] capture={} upstream audio gated/suppressed before pipeline (nonzero={}/{} peak_i16={})",
                 state.capture_id,
-                peak_abs_i16,
                 nonzero,
-                samples
+                samples,
+                peak_abs_i16,
             );
         }
     }

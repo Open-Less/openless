@@ -17,7 +17,7 @@ export function canRetranscribeHistoryEntry(
 
 const retranscriptionReasons = new Set([
   'NoSpeech',
-  'SilentAudio',
+  'CaptureFiltered',
   'Missing',
   'InvalidAudio',
   'Permission',

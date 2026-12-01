@@ -181,14 +181,17 @@ export const de: typeof zhCN = {
       'Nach der Wiederherstellung {{count}} Geräteeinstellungen prüfen, etwa Tastenkürzel, Modellpfade, Mikrofone und Systemrechte.',
     restoreMode: 'Wiederherstellungsart',
     keepLocal: 'Lokale Daten behalten und verschlüsselt in die Cloud hochladen',
-    keepLocalHint: 'Behält die Daten dieses Geräts, verschlüsselt und ersetzt die Cloud-Kopie und bewahrt Tastenbelegungen anderer Plattformen.',
+    keepLocalHint:
+      'Behält die Daten dieses Geräts, verschlüsselt und ersetzt die Cloud-Kopie und bewahrt Tastenbelegungen anderer Plattformen.',
     latestTag: 'Aktuellste',
-    platformKeysPreserved: 'Plattformspezifische Tastenkürzel und Tastenbelegungen dieses Geräts bleiben automatisch erhalten.',
+    platformKeysPreserved:
+      'Plattformspezifische Tastenkürzel und Tastenbelegungen dieses Geräts bleiben automatisch erhalten.',
     merge: 'Zusammenführen und Konflikte lösen',
     replace: 'Synchronisierte lokale Daten durch Cloud-Daten ersetzen',
     replaceWarning:
       'Lokale Daten im Sync-Umfang werden ersetzt. Zum Behalten lokaler Änderungen Zusammenführen wählen.',
-    mergeOverwriteDirection: 'Bei einem Konflikt überschreibt die lokale Version beim Synchronisieren den Cloud-Eintrag. Die Cloud-Version überschreibt den lokalen Eintrag.',
+    mergeOverwriteDirection:
+      'Bei einem Konflikt überschreibt die lokale Version beim Synchronisieren den Cloud-Eintrag. Die Cloud-Version überschreibt den lokalen Eintrag.',
     restoreCheck: 'Ich habe Wiederherstellungsart und Konfliktentscheidungen geprüft.',
     applyRestore: 'Wiederherstellung bestätigen',
     conflictProgress: '{{selected}} von {{total}} Konflikten gelöst',
@@ -842,8 +845,8 @@ export const de: typeof zhCN = {
     retranscribeFailed: 'Erneute Transkription fehlgeschlagen: {{err}}',
     retranscribeErrors: {
       NoSpeech: 'Der Erkennungsdienst hat keinen Text zurückgegeben; die Aufnahme bleibt erhalten',
-      SilentAudio:
-        'In der Aufnahme wurde kein hörbarer Ton erfasst (Stille oder zu leise); die Aufnahme bleibt erhalten',
+      CaptureFiltered:
+        'Eingabe-Audio wurde vor der Erkennungspipeline gefiltert oder stummgeschaltet; die Aufnahme bleibt erhalten',
       Missing: 'Die ursprüngliche Aufnahme fehlt',
       InvalidAudio: 'Die Aufnahme ist leer oder beschädigt',
       Permission: 'Aufnahme nicht lesbar; Dateiberechtigungen prüfen',
@@ -1258,7 +1261,8 @@ export const de: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: 'App-Namen mit Ask teilen',
-      description: 'Beim Öffnen von Ask die Namen der aktiven und geöffneten Apps erfassen und beim Senden einer Frage an das Modell weitergeben. Fensterinhalte werden nicht gelesen.',
+      description:
+        'Beim Öffnen von Ask die Namen der aktiven und geöffneten Apps erfassen und beim Senden einer Frage an das Modell weitergeben. Fensterinhalte werden nicht gelesen.',
       saveFailed: 'Die Berechtigung zum Teilen des Desktop-Kontexts konnte nicht geändert werden.',
     },
     title: 'Alles fragen',
@@ -1321,7 +1325,8 @@ export const de: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Beim Diktieren Anhänge einfügen',
-      enabledDesc: 'Sammelt beim Aufnehmen Material aus der Zwischenablage. Text wird dem Schreibmodell übergeben, das die Position nach Bedeutung und Aufnahmezeit wählt.',
+      enabledDesc:
+        'Sammelt beim Aufnehmen Material aus der Zwischenablage. Text wird dem Schreibmodell übergeben, das die Position nach Bedeutung und Aufnahmezeit wählt.',
     },
     advancedPages: {
       polishStrategyTitle: 'Überarbeitungsstrategie',
@@ -1333,8 +1338,7 @@ export const de: typeof zhCN = {
       dictationReferencesTitle: 'Diktatanhänge',
       cursorContextTitle: 'Wahrnehmung',
       startupDiagnosticsTitle: 'Startdiagnose',
-      cursorContextHint:
-        'Standardmäßig aktiviert.',
+      cursorContextHint: 'Standardmäßig aktiviert.',
     },
     advancedGroups: {
       recording: 'Aufnahme',
@@ -1448,8 +1452,7 @@ export const de: typeof zhCN = {
       title: 'Datenspeicherung',
       desc: 'Gesprächsverlauf und Kontext, die auf diesem Gerät gespeichert werden.',
       cursorContextLabel: 'Cursorkontext (experimentell)',
-      cursorContextDesc:
-        'Text am Cursor dem Modell als Referenz für die Textüberarbeitung senden.',
+      cursorContextDesc: 'Text am Cursor dem Modell als Referenz für die Textüberarbeitung senden.',
     },
     localMigration: {
       title: 'Lokale Konfigurationsmigration',
@@ -1519,6 +1522,9 @@ export const de: typeof zhCN = {
       microphoneDialogTitle: 'Mikrofon',
       microphoneDialogDesc: 'Wähle ein Mikrofon, das deine Stimme aufnehmen kann.',
       microphoneMonitorError: 'Eingangspegel konnte nicht überwacht werden: {{message}}',
+      macosVoiceIsolationTitle:
+        'macOS-Stimmisolation ist aktiv und kann Sprache herausfiltern; zu Standard wechseln',
+      macosVoiceIsolationAction: 'Mikrofonmodus ändern',
       capsuleLabel: 'Aufnahmekapsel',
       capsuleDesc:
         'Zeigt während der Aufnahme eine halbtransparente Kapsel am unteren Bildschirmrand.',
@@ -1554,8 +1560,7 @@ export const de: typeof zhCN = {
           'Echounterdrückung, Rauschunterdrückung und automatische Verstärkung des Geräts nutzen.',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
-        spectrumHint:
-          'Das Aufnahmespektrum vor und nach der Verarbeitung vergleichen.',
+        spectrumHint: 'Das Aufnahmespektrum vor und nach der Verarbeitung vergleichen.',
         spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: 'Warten auf Aufnahme',
         presets: 'Equalizer presets',
@@ -1570,10 +1575,8 @@ export const de: typeof zhCN = {
         aecOff: 'Aus',
         aecLight: 'Leicht (wenig CPU)',
         aecModel: 'Modell (stärker)',
-        aecModelHint:
-          'Stärkere Echounterdrückung mit höherer CPU-Auslastung.',
-        aecHint:
-          'Vom Mikrofon erfasste Lautsprecherwiedergabe unterdrücken.',
+        aecModelHint: 'Stärkere Echounterdrückung mit höherer CPU-Auslastung.',
+        aecHint: 'Vom Mikrofon erfasste Lautsprecherwiedergabe unterdrücken.',
         buffer: 'Ausgabepuffer',
         noise: 'Noise reduction',
         dereverb: 'Comb filter',
@@ -1582,20 +1585,17 @@ export const de: typeof zhCN = {
         agc: 'Automatic gain',
         vad: 'Speech gate',
         title: 'Speech enhancement settings',
-        description:
-          'Rauschunterdrückung, Echounterdrückung, Lautstärke und Equalizer einstellen.',
+        description: 'Rauschunterdrückung, Echounterdrückung, Lautstärke und Equalizer einstellen.',
         off: 'Off',
         spectral: 'Spectral subtraction',
         strength: 'Noise reduction strength',
         target: 'Target level',
         attack: 'Attack speed',
         decay: 'Release speed',
-        vadHint:
-          'Die Lautstärke leiser Passagen absenken.',
+        vadHint: 'Die Lautstärke leiser Passagen absenken.',
         threshold: 'Speech gate threshold',
         tone: 'Tone and room adjustments',
-        combHint:
-          'Resonanz und Stimmklang anpassen.',
+        combHint: 'Resonanz und Stimmklang anpassen.',
         preamp: 'Equalizer preamp',
         order: 'Processing order',
         up: 'Move up',
@@ -2459,8 +2459,7 @@ export const de: typeof zhCN = {
       startError: 'Der Ferneingabedienst konnte nicht gestartet werden: {{reason}}',
       securityHint:
         'Nur im selben lokalen Netzwerk erreichbar und durch den Kopplungscode geschützt. Bei Nichtgebrauch ausschalten.',
-      certHint:
-        'Prüfe beim ersten Mal den Fingerabdruck des Zertifikats, bevor du ihm vertraust.',
+      certHint: 'Prüfe beim ersten Mal den Fingerabdruck des Zertifikats, bevor du ihm vertraust.',
       certFingerprintLabel: 'Root-CA-SHA-256 dieses Computers',
       certFingerprintCopy: 'Vollständigen Fingerabdruck kopieren',
       certFingerprintCopied: 'Fingerabdruck kopiert',
@@ -2468,8 +2467,7 @@ export const de: typeof zhCN = {
         'Der vollständige Fingerabdruck ist nicht verfügbar. Installiere oder vertraue kein heruntergeladenes Zertifikat.',
       certVerifyHint:
         'Vergleiche den SHA-256 in den Zertifikatdetails des Telefons mit den 64 Zeichen oben, bevor du vertraust. Weicht er ab oder ist er nicht vollständig sichtbar, brich ab und entferne das Zertifikat.',
-      certProfileHint:
-        'Das Profil sollte nur dieses eine Stammzertifikat enthalten.',
+      certProfileHint: 'Das Profil sollte nur dieses eine Stammzertifikat enthalten.',
       certTrustWarning:
         'Nur in einem vertrauenswürdigen privaten Netzwerk installieren und vom Telefon entfernen, wenn es nicht mehr gebraucht wird.',
       certSetupLink: 'iPhone-Zertifikatslink kopieren',
@@ -2614,8 +2612,7 @@ export const de: typeof zhCN = {
       debug: 'Diagnoseaufnahmen speichern, Cursorkontext prüfen und Protokolle exportieren.',
       voiceEnhancement:
         'Erweiterte Audioverarbeitung, Rauschunterdrückung und Unterdrückung von Wiedergabehall festlegen.',
-      cursorContext:
-        'Cursor-Kontext, Korrekturlernen und Ausdrucksgewohnheiten verwalten.',
+      cursorContext: 'Cursor-Kontext, Korrekturlernen und Ausdrucksgewohnheiten verwalten.',
       startupDiagnostics: 'Startzeiten, Backend-Verbindungen und verzögerte Prüfungen ansehen.',
     },
     descriptions: {

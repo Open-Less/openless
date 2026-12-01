@@ -182,14 +182,17 @@ export const fr: typeof zhCN = {
       'Après restauration, vérifiez {{count}} réglages de l’appareil : raccourcis, chemins des modèles, microphones et autorisations système.',
     restoreMode: 'Mode de restauration',
     keepLocal: 'Conserver les données locales et chiffrer vers le cloud',
-    keepLocalHint: 'Conserve les données de cet appareil, les chiffre pour remplacer le cloud et préserve les raccourcis des autres plateformes.',
+    keepLocalHint:
+      'Conserve les données de cet appareil, les chiffre pour remplacer le cloud et préserve les raccourcis des autres plateformes.',
     latestTag: 'Plus récent',
-    platformKeysPreserved: 'Les raccourcis et boutons propres à cette plateforme sont conservés automatiquement.',
+    platformKeysPreserved:
+      'Les raccourcis et boutons propres à cette plateforme sont conservés automatiquement.',
     merge: 'Fusionner et résoudre les conflits',
     replace: 'Remplacer les données locales synchronisées par le cloud',
     replaceWarning:
       'Les données locales du périmètre seront remplacées. Choisissez la fusion pour conserver vos modifications locales.',
-    mergeOverwriteDirection: 'En cas de conflit, la version locale remplace la donnée cloud lors de la synchronisation. La version cloud remplace la donnée locale.',
+    mergeOverwriteDirection:
+      'En cas de conflit, la version locale remplace la donnée cloud lors de la synchronisation. La version cloud remplace la donnée locale.',
     restoreCheck: 'J’ai vérifié le mode et mes choix pour les conflits.',
     applyRestore: 'Confirmer la restauration',
     conflictProgress: '{{selected}} conflits résolus sur {{total}}',
@@ -849,8 +852,8 @@ export const fr: typeof zhCN = {
     retranscribeFailed: 'Échec de la nouvelle transcription : {{err}}',
     retranscribeErrors: {
       NoSpeech: 'Le service n’a renvoyé aucun texte ; l’enregistrement original est conservé',
-      SilentAudio:
-        'Aucun son audible n’a été capté dans cet enregistrement (silence ou volume trop faible) ; l’enregistrement original est conservé',
+      CaptureFiltered:
+        'L’audio d’entrée a été filtré ou coupé avant d’atteindre le pipeline de reconnaissance ; l’enregistrement original est conservé',
       Missing: 'L’enregistrement original est introuvable',
       InvalidAudio: 'L’enregistrement est vide ou endommagé',
       Permission: 'Lecture impossible ; vérifiez les autorisations du fichier',
@@ -1266,7 +1269,8 @@ export const fr: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: 'Partager les noms des applications avec Ask',
-      description: 'À l’ouverture d’Ask, relever le nom de l’application active et des applications ouvertes, puis les transmettre au modèle avec la question. Le contenu des fenêtres n’est pas lu.',
+      description:
+        'À l’ouverture d’Ask, relever le nom de l’application active et des applications ouvertes, puis les transmettre au modèle avec la question. Le contenu des fenêtres n’est pas lu.',
       saveFailed: 'Impossible de mettre à jour l’autorisation de partage du contexte du bureau.',
     },
     title: 'Poser une question',
@@ -1331,7 +1335,8 @@ export const fr: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: 'Joindre des éléments pendant la dictée',
-      enabledDesc: 'Collecte les copies pendant l’enregistrement. Le texte est transmis au modèle de reformulation, qui choisit la position selon le sens et le moment de capture.',
+      enabledDesc:
+        'Collecte les copies pendant l’enregistrement. Le texte est transmis au modèle de reformulation, qui choisit la position selon le sens et le moment de capture.',
     },
     advancedPages: {
       polishStrategyTitle: 'Stratégie de reformulation',
@@ -1343,8 +1348,7 @@ export const fr: typeof zhCN = {
       dictationReferencesTitle: 'Pièces jointes de dictée',
       cursorContextTitle: 'Perception',
       startupDiagnosticsTitle: 'Diagnostic de démarrage',
-      cursorContextHint:
-        'Activé par défaut.',
+      cursorContextHint: 'Activé par défaut.',
     },
     advancedGroups: {
       recording: 'Enregistrement',
@@ -1529,6 +1533,9 @@ export const fr: typeof zhCN = {
       microphoneDialogTitle: 'Microphone',
       microphoneDialogDesc: 'Choisissez un microphone capable de capter votre voix.',
       microphoneMonitorError: 'Impossible de surveiller le niveau d’entrée : {{message}}',
+      macosVoiceIsolationTitle:
+        'L’isolation vocale macOS est active et peut couper la parole ; passez en mode Standard',
+      macosVoiceIsolationAction: 'Changer de mode micro',
       capsuleLabel: 'Capsule d’enregistrement',
       capsuleDesc: 'Affiche une capsule en bas de l’écran pendant l’enregistrement.',
       capsuleTranscriptLabel: 'Afficher la transcription en direct',
@@ -1563,8 +1570,7 @@ export const fr: typeof zhCN = {
           'Utilise l’annulation d’écho, la réduction du bruit et le gain automatique de l’appareil.',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
-        spectrumHint:
-          'Compare le spectre de l’enregistrement avant et après traitement.',
+        spectrumHint: 'Compare le spectre de l’enregistrement avant et après traitement.',
         spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: 'En attente d’enregistrement',
         presets: 'Equalizer presets',
@@ -1579,10 +1585,8 @@ export const fr: typeof zhCN = {
         aecOff: 'Désactivé',
         aecLight: 'Léger (CPU réduit)',
         aecModel: 'Modèle (plus fort)',
-        aecModelHint:
-          'Annulation d’écho renforcée avec une utilisation CPU plus élevée.',
-        aecHint:
-          'Réduit le son des haut-parleurs capté par le microphone.',
+        aecModelHint: 'Annulation d’écho renforcée avec une utilisation CPU plus élevée.',
+        aecHint: 'Réduit le son des haut-parleurs capté par le microphone.',
         buffer: 'Tampon de sortie',
         noise: 'Noise reduction',
         dereverb: 'Comb filter',
@@ -1591,20 +1595,17 @@ export const fr: typeof zhCN = {
         agc: 'Automatic gain',
         vad: 'Speech gate',
         title: 'Speech enhancement settings',
-        description:
-          'Règle la réduction du bruit, l’annulation d’écho, le volume et l’égaliseur.',
+        description: 'Règle la réduction du bruit, l’annulation d’écho, le volume et l’égaliseur.',
         off: 'Off',
         spectral: 'Spectral subtraction',
         strength: 'Noise reduction strength',
         target: 'Target level',
         attack: 'Attack speed',
         decay: 'Release speed',
-        vadHint:
-          'Réduit le volume des passages faibles.',
+        vadHint: 'Réduit le volume des passages faibles.',
         threshold: 'Speech gate threshold',
         tone: 'Tone and room adjustments',
-        combHint:
-          'Ajuste la résonance et le timbre de la voix.',
+        combHint: 'Ajuste la résonance et le timbre de la voix.',
         preamp: 'Equalizer preamp',
         order: 'Processing order',
         up: 'Move up',
@@ -2467,8 +2468,7 @@ export const fr: typeof zhCN = {
       startError: 'Impossible de démarrer la saisie à distance : {{reason}}',
       securityHint:
         'Accessible uniquement sur le même réseau local, avec le code d’association. Désactivez-la lorsque vous ne l’utilisez pas.',
-      certHint:
-        'Vérifiez l’empreinte du certificat avant de lui faire confiance la première fois.',
+      certHint: 'Vérifiez l’empreinte du certificat avant de lui faire confiance la première fois.',
       certFingerprintLabel: 'SHA-256 de la CA racine de cet ordinateur',
       certFingerprintCopy: 'Copier l’empreinte complète',
       certFingerprintCopied: 'Empreinte copiée',
@@ -2476,8 +2476,7 @@ export const fr: typeof zhCN = {
         'L’empreinte complète n’est pas disponible. N’installez et n’approuvez aucun certificat téléchargé.',
       certVerifyHint:
         'Comparez le SHA-256 des détails du certificat du téléphone avec les 64 caractères ci-dessus avant d’accorder votre confiance. En cas de différence ou si l’empreinte n’est pas affichée en entier, arrêtez et supprimez le certificat.',
-      certProfileHint:
-        'Le profil ne doit contenir que ce certificat racine.',
+      certProfileHint: 'Le profil ne doit contenir que ce certificat racine.',
       certTrustWarning:
         'Installez-le uniquement sur un réseau privé de confiance et supprimez-le du téléphone quand vous n’en avez plus besoin.',
       certSetupLink: 'Copier le lien du certificat iPhone',

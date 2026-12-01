@@ -120,89 +120,145 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
         }
     }
 
-    // Effectively silent PCM (digital zeros / noise floor) must short-circuit
-    // before contacting ASR and report `historyRetranscribeSilentAudio`.
-    let silent_dir = root.join("silent");
-    let silent_transcription = Arc::new(FixtureTranscriptionEngine::successful("should not run", 100));
-    let silent_polisher = Arc::new(FixtureTextPolisher::successful("must not polish"));
-    let mut silent_deps = BackendDependencies::unsupported();
-    silent_deps.credential_store = Arc::new(InMemoryCredentialStore::default());
-    silent_deps.services.configure_auxiliary_runtime(
-        silent_polisher.clone(),
-        silent_transcription.clone(),
+    // Pure digital zeros (no input signal entered the pipeline) short-circuit
+    // before ASR and report `historyRetranscribeCaptureFiltered`.
+    let zero_dir = root.join("all_zeros");
+    let zero_transcription = Arc::new(FixtureTranscriptionEngine::successful("should not run", 100));
+    let zero_polisher = Arc::new(FixtureTextPolisher::successful("must not polish"));
+    let mut zero_deps = BackendDependencies::unsupported();
+    zero_deps.credential_store = Arc::new(InMemoryCredentialStore::default());
+    zero_deps.services.configure_auxiliary_runtime(
+        zero_polisher.clone(),
+        zero_transcription.clone(),
     );
-    let silent_backend = OpenLessBackend::new(
+    let zero_backend = OpenLessBackend::new(
         BackendConfig {
-            data_dir: silent_dir.clone(),
+            data_dir: zero_dir.clone(),
             ..Default::default()
         },
-        silent_deps,
+        zero_deps,
     )
     .unwrap();
-    let silent_id = uuid::Uuid::new_v4().to_string();
-    let silent_entry: DictationSession = serde_json::from_value(serde_json::json!({
-        "id": silent_id, "createdAt": "2026-11-23T04:28:16Z", "rawTranscript": "",
+    let zero_id = uuid::Uuid::new_v4().to_string();
+    let zero_entry: DictationSession = serde_json::from_value(serde_json::json!({
+        "id": zero_id, "createdAt": "2026-11-23T04:28:16Z", "rawTranscript": "",
         "finalText": "", "mode": "structured", "insertStatus": "failed",
         "errorCode": "emptyTranscript", "durationMs": 1400, "hasAudioRecording": true,
         "asrProvider": "volcengine", "pipelineMode": "traditional"
     }))
     .unwrap();
-    silent_backend.append_history(silent_entry.clone(), 0, None).unwrap();
-    let mut silent_pcm = vec![0u8; 3200];
-    silent_pcm[0..2].copy_from_slice(&47i16.to_le_bytes());
-    let silent_wav = openless_core::audio::encode_dictation_wav(&silent_pcm).unwrap();
-    let silent_path = silent_dir.join("silent.wav");
-    std::fs::write(&silent_path, &silent_wav).unwrap();
-    let silent_result = command::retranscribe_recording_with_path(
-        &silent_backend,
-        silent_id,
-        |_| Ok(silent_path.clone()),
+    zero_backend.append_history(zero_entry.clone(), 0, None).unwrap();
+    let zero_pcm = vec![0u8; 3200];
+    let zero_wav = openless_core::audio::encode_dictation_wav(&zero_pcm).unwrap();
+    let zero_path = zero_dir.join("zeros.wav");
+    std::fs::write(&zero_path, &zero_wav).unwrap();
+    let zero_result = command::retranscribe_recording_with_path(
+        &zero_backend,
+        zero_id,
+        |_| Ok(zero_path.clone()),
     )
     .await;
-    assert_eq!(silent_result.err().unwrap(), "historyRetranscribeSilentAudio");
-    assert!(silent_transcription.pcm().is_empty());
-    assert_eq!(silent_backend.list_history().unwrap(), [silent_entry]);
+    assert_eq!(
+        zero_result.err().unwrap(),
+        "historyRetranscribeCaptureFiltered"
+    );
+    assert!(zero_transcription.pcm().is_empty());
+    assert_eq!(zero_backend.list_history().unwrap(), [zero_entry]);
 
-    // Low-energy ambient clicks still let ASR attempt recovery, and classify an
-    // empty result as silent audio rather than blaming the ASR provider.
-    let noise_dir = root.join("low_noise");
-    let noise_transcription = Arc::new(FixtureTranscriptionEngine::successful("", 100));
-    let mut noise_deps = BackendDependencies::unsupported();
-    noise_deps.credential_store = Arc::new(InMemoryCredentialStore::default());
-    noise_deps.services.configure_auxiliary_runtime(
-        silent_polisher.clone(),
-        noise_transcription.clone(),
+    // Heavily gated non-zero captures (e.g. macOS Voice Isolation crushing speech
+    // to small fragments surrounded by zeros) still reach ASR and, if empty,
+    // surface `historyRetranscribeCaptureFiltered` instead of blaming user silence.
+    let gated_dir = root.join("gated");
+    let gated_transcription = Arc::new(FixtureTranscriptionEngine::successful("", 100));
+    let mut gated_deps = BackendDependencies::unsupported();
+    gated_deps.credential_store = Arc::new(InMemoryCredentialStore::default());
+    gated_deps.services.configure_auxiliary_runtime(
+        zero_polisher.clone(),
+        gated_transcription.clone(),
     );
-    let noise_backend = OpenLessBackend::new(
+    let gated_backend = OpenLessBackend::new(
         BackendConfig {
-            data_dir: noise_dir.clone(),
+            data_dir: gated_dir.clone(),
             ..Default::default()
         },
-        noise_deps,
+        gated_deps,
     )
     .unwrap();
-    let noise_id = uuid::Uuid::new_v4().to_string();
-    let noise_entry: DictationSession = serde_json::from_value(serde_json::json!({
-        "id": noise_id, "createdAt": "2026-11-23T04:28:16Z", "rawTranscript": "",
+    let gated_id = uuid::Uuid::new_v4().to_string();
+    let gated_entry: DictationSession = serde_json::from_value(serde_json::json!({
+        "id": gated_id, "createdAt": "2026-11-23T04:28:16Z", "rawTranscript": "",
         "finalText": "", "mode": "structured", "insertStatus": "failed",
         "errorCode": "emptyTranscript", "durationMs": 1400, "hasAudioRecording": true,
         "asrProvider": "volcengine", "pipelineMode": "traditional"
     }))
     .unwrap();
-    noise_backend.append_history(noise_entry.clone(), 0, None).unwrap();
-    let mut noise_pcm = vec![0u8; 3200];
-    noise_pcm[0..2].copy_from_slice(&500i16.to_le_bytes());
-    let noise_wav = openless_core::audio::encode_dictation_wav(&noise_pcm).unwrap();
-    let noise_path = noise_dir.join("noise.wav");
-    std::fs::write(&noise_path, &noise_wav).unwrap();
-    let noise_result = command::retranscribe_recording_with_path(
-        &noise_backend,
-        noise_id,
-        |_| Ok(noise_path.clone()),
+    gated_backend.append_history(gated_entry.clone(), 0, None).unwrap();
+    let mut gated_pcm = vec![0u8; 3200];
+    gated_pcm[0..2].copy_from_slice(&500i16.to_le_bytes());
+    let gated_wav = openless_core::audio::encode_dictation_wav(&gated_pcm).unwrap();
+    let gated_path = gated_dir.join("gated.wav");
+    std::fs::write(&gated_path, &gated_wav).unwrap();
+    let gated_result = command::retranscribe_recording_with_path(
+        &gated_backend,
+        gated_id,
+        |_| Ok(gated_path.clone()),
     )
     .await;
-    assert_eq!(noise_result.err().unwrap(), "historyRetranscribeSilentAudio");
-    assert_eq!(noise_transcription.pcm(), noise_pcm);
+    assert_eq!(
+        gated_result.err().unwrap(),
+        "historyRetranscribeCaptureFiltered"
+    );
+    assert_eq!(gated_transcription.pcm(), gated_pcm);
+
+    // Long attenuated speech bursts (>=250ms, >=5% non-zero, low peak) receive
+    // bounded adaptive gain on ASR retry while preserving the WAV file on disk.
+    let boosted_dir = root.join("boosted");
+    let boosted_transcription = Arc::new(FixtureTranscriptionEngine::successful("restored speech", 100));
+    let mut boosted_deps = BackendDependencies::unsupported();
+    boosted_deps.credential_store = Arc::new(InMemoryCredentialStore::default());
+    boosted_deps.services.configure_auxiliary_runtime(
+        zero_polisher.clone(),
+        boosted_transcription.clone(),
+    );
+    let boosted_backend = OpenLessBackend::new(
+        BackendConfig {
+            data_dir: boosted_dir.clone(),
+            ..Default::default()
+        },
+        boosted_deps,
+    )
+    .unwrap();
+    let boosted_id = uuid::Uuid::new_v4().to_string();
+    let boosted_entry: DictationSession = serde_json::from_value(serde_json::json!({
+        "id": boosted_id, "createdAt": "2026-11-23T04:28:16Z", "rawTranscript": "",
+        "finalText": "", "mode": "structured", "insertStatus": "failed",
+        "errorCode": "emptyTranscript", "durationMs": 500, "hasAudioRecording": true,
+        "asrProvider": "volcengine", "pipelineMode": "traditional"
+    }))
+    .unwrap();
+    boosted_backend.append_history(boosted_entry, 0, None).unwrap();
+    let mut boosted_pcm = vec![0u8; 8_000];
+    for i in 0..400 {
+        boosted_pcm[i * 2..i * 2 + 2].copy_from_slice(&500i16.to_le_bytes());
+    }
+    let boosted_wav = openless_core::audio::encode_dictation_wav(&boosted_pcm).unwrap();
+    let boosted_path = boosted_dir.join("boosted.wav");
+    std::fs::write(&boosted_path, &boosted_wav).unwrap();
+    let boosted_result = command::retranscribe_recording_with_path(
+        &boosted_backend,
+        boosted_id,
+        |_| Ok(boosted_path.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(boosted_result.text, "restored speech");
+    let sent_samples: Vec<i16> = boosted_transcription
+        .pcm()
+        .chunks_exact(2)
+        .map(|p| i16::from_le_bytes([p[0], p[1]]))
+        .collect();
+    assert_eq!(sent_samples[0], 12_000);
+    assert_eq!(std::fs::read(&boosted_path).unwrap(), boosted_wav);
 
     std::fs::remove_dir_all(root).unwrap();
 }
