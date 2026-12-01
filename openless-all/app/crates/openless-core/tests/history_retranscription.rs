@@ -149,7 +149,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     let zero_wav = openless_core::audio::encode_dictation_wav(&zero_pcm).unwrap();
     let zero_path = zero_dir.join("zeros.wav");
     std::fs::write(&zero_path, &zero_wav).unwrap();
-    let zero_result = command::retranscribe_recording_with_path(
+    let zero_result = retranscribe_recording_with_path(
         &zero_backend,
         zero_id,
         |_| Ok(zero_path.clone()),
@@ -195,7 +195,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     let gated_wav = openless_core::audio::encode_dictation_wav(&gated_pcm).unwrap();
     let gated_path = gated_dir.join("gated.wav");
     std::fs::write(&gated_path, &gated_wav).unwrap();
-    let gated_result = command::retranscribe_recording_with_path(
+    let gated_result = retranscribe_recording_with_path(
         &gated_backend,
         gated_id,
         |_| Ok(gated_path.clone()),
@@ -241,7 +241,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     let boosted_wav = openless_core::audio::encode_dictation_wav(&boosted_pcm).unwrap();
     let boosted_path = boosted_dir.join("boosted.wav");
     std::fs::write(&boosted_path, &boosted_wav).unwrap();
-    let boosted_result = command::retranscribe_recording_with_path(
+    let boosted_result = retranscribe_recording_with_path(
         &boosted_backend,
         boosted_id,
         |_| Ok(boosted_path.clone()),

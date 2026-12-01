@@ -955,6 +955,7 @@ impl TauriCapsuleWindow {
             style_tag,
             translation_active,
             transcript_visible,
+            0,
             primary_rect,
             &monitors,
         );

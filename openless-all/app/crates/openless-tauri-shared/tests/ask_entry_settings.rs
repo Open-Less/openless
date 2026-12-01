@@ -15,7 +15,7 @@ fn missing_file_and_missing_keys_use_the_canonical_defaults() {
             .unwrap(),
         AskEntrySettings {
             auto_voice_on_open: true,
-            intent_mode: AskEntryIntentMode::SeparateModel,
+            intent_mode: AskEntryIntentMode::SemanticHybrid,
         }
     );
     fs::write(&path, br#"{"autoVoiceOnOpen":false}"#).unwrap();
@@ -25,7 +25,7 @@ fn missing_file_and_missing_keys_use_the_canonical_defaults() {
             .unwrap(),
         AskEntrySettings {
             auto_voice_on_open: false,
-            intent_mode: AskEntryIntentMode::SeparateModel,
+            intent_mode: AskEntryIntentMode::SemanticHybrid,
         }
     );
     fs::write(&path, br#"{"intentMode":"mainModelTool"}"#).unwrap();
@@ -47,10 +47,10 @@ fn writes_replace_the_full_value_and_reload_with_the_canonical_wire_names() {
     for (settings, mode) in [
         (
             AskEntrySettings {
-                intent_mode: AskEntryIntentMode::SemanticHybrid,
+                intent_mode: AskEntryIntentMode::MainModelTool,
                 ..AskEntrySettings::default()
             },
-            "semanticHybrid",
+            "mainModelTool",
         ),
         (
             AskEntrySettings {
@@ -62,9 +62,9 @@ fn writes_replace_the_full_value_and_reload_with_the_canonical_wire_names() {
         (
             AskEntrySettings {
                 auto_voice_on_open: true,
-                intent_mode: AskEntryIntentMode::MainModelTool,
+                intent_mode: AskEntryIntentMode::SemanticHybrid,
             },
-            "mainModelTool",
+            "semanticHybrid",
         ),
     ] {
         assert_eq!(store.write(full(settings)).unwrap(), settings);

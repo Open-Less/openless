@@ -23,7 +23,7 @@ pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
 
 pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
     #[cfg(target_os = "macos")]
-    let profile = openless_core::PlatformProfile::macos(cfg!(feature = "dev-build"));
+    let profile = openless_core::PlatformProfile::macos(false);
     #[cfg(target_os = "windows")]
     let profile = openless_core::PlatformProfile::windows();
     #[cfg(target_os = "android")]

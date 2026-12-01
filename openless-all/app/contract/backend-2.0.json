@@ -383,7 +383,12 @@
               "localGeneration": "1",
               "counts": {},
               "deviceSettingsToReview": [],
-              "conflicts": []
+              "conflicts": [],
+              "localUpdatedAt": null,
+              "remoteUpdatedAt": null,
+              "localDeviceOs": null,
+              "remoteDeviceOs": null,
+              "recommendedMode": null
             }
           }
         }

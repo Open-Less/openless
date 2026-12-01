@@ -10,9 +10,7 @@ assert.deepEqual(
 assert.equal(overlay.bundle.macOS.files, undefined, 'do not stage unsigned binaries as files');
 for (const config of [
   overlay,
-  ...['dev', 'trial'].map((flavor) =>
-    JSON.parse(read(`../macos/src-tauri/tauri.${flavor}.conf.json`)),
-  ),
+  JSON.parse(read('../macos/src-tauri/tauri.trial.conf.json')),
 ]) {
   assert.match(
     config.build.beforeBuildCommand.script,

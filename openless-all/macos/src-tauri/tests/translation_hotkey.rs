@@ -40,8 +40,14 @@ mod host_document {
     }
 }
 use openless_macos_lib::combo_hotkey;
-#[path = "../src/build_identity.rs"]
-mod build_identity;
+mod build_identity {
+    // Exercise the Ask keyboard route in this harness while Ask Anything is
+    // temporarily held back in production builds; tests without an active
+    // Desktop runtime still revert to the stock route via `RUNTIME.get()`.
+    pub(crate) fn ask_anything_available() -> bool {
+        true
+    }
+}
 #[path = "../src/hotkey.rs"]
 mod hotkey;
 #[path = "../src/side_aware_combo.rs"]

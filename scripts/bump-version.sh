@@ -34,7 +34,6 @@ for (const path of ['app/package.json', 'app/package-lock.json']) {
 for (const [platform, name] of [['macos', 'openless-macos'], ['windows', 'openless-windows'], ['app', 'openless']]) {
   const host = `${platform}/src-tauri`;
   const configs = ['tauri.conf.json'];
-  if (platform === 'macos') configs.push('tauri.dev.conf.json', 'tauri.trial.conf.json');
   for (const filename of configs) {
     const config = `${host}/${filename}`;
     update(config, (text) => replaceOne(text, /^(  "version": )"[^"]+"/gm, `$1"${version}"`, config));

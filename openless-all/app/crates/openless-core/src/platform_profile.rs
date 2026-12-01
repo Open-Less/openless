@@ -323,7 +323,7 @@ impl PlatformProfile {
     #[doc(hidden)]
     pub fn current_host_transitional() -> Self {
         if cfg!(target_os = "macos") {
-            Self::macos(cfg!(feature = "dev-build"))
+            Self::macos(false)
         } else if cfg!(target_os = "windows") {
             Self::windows()
         } else if cfg!(target_os = "android") {
