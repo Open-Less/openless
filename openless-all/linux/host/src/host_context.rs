@@ -56,12 +56,17 @@ const SENSITIVE_PROGRAMS: &[&str] = &[
     "putty",
     "tmux",
     "screen",
+    "kgx",
+    "foot",
+    "urxvt",
+    "contour",
+    "suckless.st",
 ];
 
 /// `program` 是否是敏感应用（大小写不敏感的子串匹配）。
 pub fn is_sensitive_program(program: &str) -> bool {
     let lowered = program.to_lowercase();
-    SENSITIVE_PROGRAMS
+    lowered.rsplit('/').next() == Some("st") || SENSITIVE_PROGRAMS
         .iter()
         .any(|blocked| lowered.contains(blocked))
 }
@@ -135,12 +140,20 @@ impl HostContextAdapter for LinuxHostContextAdapter {
         include_cursor: bool,
     ) -> BoxFuture<'static, Result<openless_core::HostContextCapture, BackendError>> {
         let reader = Arc::clone(&self.reader);
-        let front_app = self.input_app.as_ref().map(|app| app.name.clone());
+        let input_app = self.input_app.clone();
         Box::pin(async move {
+            let front_app = input_app.as_ref().map(|app| app.name.clone());
             if !include_cursor {
                 // 明确不读文档：连 surrounding text 都不问；若尚未拿到前台应用则回退窗口探测。
                 #[cfg(target_os = "linux")]
                 let front_app = front_app.or_else(crate::active_window::detect_active_program);
+                return Ok(openless_core::HostContextCapture { front_app, cursor_context: None });
+            }
+            // Resolve metadata without reading the document. Unknown targets fail
+            // closed; checking the program returned by read() alone is too late.
+            #[cfg(target_os = "linux")]
+            let front_app = front_app.or_else(crate::active_window::detect_active_program);
+            if !cursor_read_allowed(front_app.as_deref(), input_app.as_ref().map(|app| app.id.as_str())) {
                 return Ok(openless_core::HostContextCapture { front_app, cursor_context: None });
             }
             // DBus 调用是阻塞的，放到阻塞线程池，别占着 tokio worker。
@@ -186,6 +199,11 @@ impl HostContextAdapter for LinuxHostContextAdapter {
             })
         })
     }
+}
+
+fn cursor_read_allowed(program: Option<&str>, app_id: Option<&str>) -> bool {
+    program.is_some_and(|program| !program.trim().is_empty() && !is_sensitive_program(program))
+        && !app_id.is_some_and(is_sensitive_program)
 }
 
 /// 自动学词的观察适配器。
@@ -334,6 +352,32 @@ mod tests {
             cursor,
             anchor: cursor,
         }
+    }
+
+    #[tokio::test]
+    async fn sensitive_and_unknown_targets_never_read_documents() {
+        struct ForbiddenReader;
+        impl SurroundingReader for ForbiddenReader {
+            fn read(&self) -> Result<Option<SurroundingText>, BackendError> {
+                panic!("policy must reject the target before reader.read()");
+            }
+        }
+        for (name, id) in [
+            ("KeePassXC", "linux:keepassxc"),
+            ("org.gnome.Terminal", "linux:terminal"),
+            ("editor", "linux:bitwarden"),
+            ("foot", "linux:foot"),
+            ("", ""),
+        ] {
+            let app = openless_core::app_style_routing::InputApp {
+                name: name.into(), id: id.into(),
+            };
+            let adapter = LinuxHostContextAdapter::for_target(Arc::new(ForbiddenReader), Some(app));
+            let capture = adapter.capture(true).await.unwrap();
+            assert!(capture.cursor_context.is_none());
+            assert_eq!(capture.front_app.as_deref(), Some(name));
+        }
+        assert!(!cursor_read_allowed(None, None));
     }
 
     #[test]

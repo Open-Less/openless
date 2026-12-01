@@ -9,6 +9,7 @@
 //! file:// 下的 ES module / fetch）。
 mod ctl;
 mod events;
+mod recording_events;
 mod voice_edit;
 mod host;
 mod hotkeys;
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 struct Host {
+    headless: bool,
     shutdown: std::sync::Arc<lifecycle::Shutdown>,
     backend: Option<std::sync::Arc<openless_core::OpenLessBackend>>,
     runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
@@ -96,7 +98,8 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--ctl") {
         std::process::exit(ctl::run_cli(&args[2..]));
     }
-    let cli_headless = args.iter().skip(1).any(|arg| arg == "--headless");
+    let cli_headless = host::headless_mode(&args, std::env::var("OPENLESS_EDITION").ok().as_deref()
+        .or(option_env!("OPENLESS_EDITION")));
 
     static LOGGER: StderrLogger = StderrLogger;
     let _ = log::set_logger(&LOGGER);
@@ -109,7 +112,7 @@ fn main() {
             std::process::exit(if error.kind() == std::io::ErrorKind::AddrInUse { 0 } else { 1 });
         }
     };
-    let host = std::sync::Arc::new(init_host());
+    let host = std::sync::Arc::new(init_host(cli_headless));
     let lifecycle_runtime = host.runtime.clone().unwrap_or_else(|| std::sync::Arc::new(tokio::runtime::Runtime::new().expect("lifecycle runtime")));
     let signals = {
         let _entered = lifecycle_runtime.enter();
@@ -156,7 +159,7 @@ fn main() {
     let control_lease = ctl::spawn_server(host.clone());
     // 自动接入已运行的 AT-SPI2 辅助功能总线（仅监听焦点元数据，不弹窗、不读文档、不激活服务），
     // 让非 Fcitx5 插入与全字段语音编辑开箱即用，无需用户手动到设置页找开关。
-    {
+    if !cli_headless {
         let text_access = host.text_access.clone();
         let shutdown = host.shutdown.clone();
         std::thread::Builder::new()
@@ -186,7 +189,7 @@ fn main() {
     // 托盘由这里负责（StatusNotifierItem），而不是渲染宿主：菜单项、本地化
     // （8 种语言）与命令语义因此与 macOS/Windows 完全一致。
     // 纯无头终端模式且无 D-Bus 会话时跳过托盘注册。
-    if !cli_headless || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+    if !cli_headless {
         spawn_tray(host.clone());
     }
     if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.as_ref()) {
@@ -215,8 +218,10 @@ fn main() {
         .lock()
         .expect("action wake lock poisoned")
         .take();
-    if let Some(wake_rx) = wake_rx {
-        spawn_host_actions(host.clone(), wake_rx);
+    if !cli_headless {
+        if let Some(wake_rx) = wake_rx {
+            spawn_host_actions(host.clone(), wake_rx);
+        }
     }
     spawn_device_watcher(host.clone());
     let clean = lifecycle_runtime.block_on(lifecycle::wait_and_shutdown(host.clone(), signals));
@@ -544,10 +549,11 @@ fn read_json(path: &Path) -> Option<Value> {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok())
 }
 
-fn init_host() -> Host {
+fn init_host(headless: bool) -> Host {
     let (host_events, _) = tokio::sync::broadcast::channel::<(String, String)>(64);
     let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
     let mut host = Host {
+        headless,
         shutdown: Default::default(),
         backend: None,
         runtime: None,
@@ -586,11 +592,13 @@ fn init_host() -> Host {
     // 通过 channel 叫醒 pump 线程，不需要轮询。
     let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
     host.action_wake_rx = std::sync::Mutex::new(Some(wake_rx));
-    let host_actions = std::sync::Arc::new(openless_linux_host::LinuxHostActions::new(Some(
-        std::sync::Arc::new(move || {
+    let host_actions = std::sync::Arc::new(if headless {
+        openless_linux_host::LinuxHostActions::headless()
+    } else {
+        openless_linux_host::LinuxHostActions::new(Some(std::sync::Arc::new(move || {
             let _ = wake_tx.send(());
-        }),
-    )));
+        })))
+    });
     let _guard = runtime.enter();
     let usage_events = host.host_events.clone();
     match openless_linux_host::LinuxBackendBuilder::from_shared_providers_with_usage_listener(config, move || {
@@ -3095,10 +3103,15 @@ fn serve_dir(root: PathBuf, host: std::sync::Arc<Host>) -> std::io::Result<u16> 
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     std::thread::spawn(move || {
+        let slots = std::sync::Arc::new(HttpClientSlots::new(MAX_HTTP_CLIENTS));
         for stream in listener.incoming().flatten() {
+            // No waiting queue or extra thread for rejected clients. SSE clients
+            // retain their slot for the entire lifetime of their connection.
+            let Some(slot) = slots.try_acquire() else { continue; };
             let root = root.clone();
             let host = host.clone();
-            std::thread::spawn(move || {
+            let _ = std::thread::Builder::new().name("legacy-http-client".into()).spawn(move || {
+                let _slot = slot;
                 let _ = handle_request(stream, &root, &host);
             });
         }
@@ -3115,12 +3128,43 @@ fn serve_dir(root: PathBuf, host: std::sync::Arc<Host>) -> std::io::Result<u16> 
 /// - `GET  /api/events`  SSE，推 `{name,payload}`（映射与 GTK 宿主同一份）
 mod request_origin;
 
+const MAX_HTTP_CLIENTS: usize = 32;
+
+struct HttpClientSlots {
+    active: std::sync::atomic::AtomicUsize,
+    limit: usize,
+}
+
+impl HttpClientSlots {
+    fn new(limit: usize) -> Self {
+        Self { active: std::sync::atomic::AtomicUsize::new(0), limit }
+    }
+
+    fn try_acquire(self: &std::sync::Arc<Self>) -> Option<HttpClientSlot> {
+        use std::sync::atomic::Ordering;
+        self.active.fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            (active < self.limit).then_some(active + 1)
+        }).ok()?;
+        Some(HttpClientSlot(self.clone()))
+    }
+}
+
+struct HttpClientSlot(std::sync::Arc<HttpClientSlots>);
+
+impl Drop for HttpClientSlot {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 const MAX_HTTP_LINE_BYTES: usize = 16 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 
-fn read_http_line(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<String>> {
+fn read_http_line(reader: &mut impl BufRead) -> std::io::Result<Option<String>> {
     let mut bytes = Vec::new();
-    let count = reader.read_until(b'\n', &mut bytes)?;
+    // Limit the read itself, not just the resulting allocation. The extra
+    // byte distinguishes an exactly-at-limit line from an oversized one.
+    let count = reader.take((MAX_HTTP_LINE_BYTES + 1) as u64).read_until(b'\n', &mut bytes)?;
     if count == 0 {
         return Ok(None);
     }
@@ -3130,7 +3174,63 @@ fn read_http_line(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<S
             "HTTP request line or header is too large",
         ));
     }
+    if !bytes.ends_with(b"\n") {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "unterminated HTTP line"));
+    }
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+#[cfg(test)]
+mod http_resource_tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn oversized_unterminated_headers_and_request_lines_are_bounded() {
+        // An infinite unterminated header must stop after limit + 1 bytes,
+        // without waiting for EOF or allocating in proportion to peer input.
+        let mut reader = BufReader::new(std::io::repeat(b'x'));
+        assert_eq!(read_http_line(&mut reader).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        let mut reader = Cursor::new(vec![b'x'; MAX_HTTP_LINE_BYTES * 8]);
+        assert!(read_http_line(&mut reader).is_err());
+        assert_eq!(reader.position(), (MAX_HTTP_LINE_BYTES + 1) as u64);
+    }
+
+    #[test]
+    fn http_line_boundaries_and_pipelining() {
+        let mut line = vec![b'x'; MAX_HTTP_LINE_BYTES - 1];
+        line.extend_from_slice(b"\nNext: header\r\n");
+        let mut reader = Cursor::new(line);
+        assert_eq!(read_http_line(&mut reader).unwrap().unwrap().len(), MAX_HTTP_LINE_BYTES);
+        assert_eq!(read_http_line(&mut reader).unwrap().as_deref(), Some("Next: header\r\n"));
+        assert!(read_http_line(&mut reader).unwrap().is_none());
+        assert_eq!(read_http_line(&mut Cursor::new(b"short but unfinished")).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn client_slots_bound_concurrent_admission_and_release() {
+        let slots = Arc::new(HttpClientSlots::new(4));
+        let start = Arc::new(Barrier::new(17));
+        let admitted = Arc::new(Barrier::new(17));
+        let threads: Vec<_> = (0..16).map(|_| {
+            let (slots, start, admitted) = (slots.clone(), start.clone(), admitted.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                let slot = slots.try_acquire();
+                admitted.wait(); // Keep every admitted slot alive until inspection.
+                slot.is_some()
+            })
+        }).collect();
+        start.wait();
+        // Main also joins the barrier so all attempts finish before release.
+        admitted.wait();
+        assert_eq!(threads.into_iter().map(|thread| thread.join().unwrap() as usize).sum::<usize>(), 4);
+        let held: Vec<_> = (0..4).map(|_| slots.try_acquire().unwrap()).collect();
+        assert!(slots.try_acquire().is_none());
+        drop(held);
+        assert!(slots.try_acquire().is_some());
+    }
 }
 
 fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, host: &Host) -> std::io::Result<()> {

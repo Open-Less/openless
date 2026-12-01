@@ -21,13 +21,23 @@ while (($#)); do
     --headless) headless=1; shift ;;
     --version) cat "$share/version"; exit 0 ;;
     --help|-h)
-      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|tui|dictate|config|wallet|toggle|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt; gtk is an optional WebKitGTK shell.\n'
+      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|events|tui|dictate|config|wallet|toggle|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt; gtk is an optional WebKitGTK shell.\nCLI-only edition (no UI shells): defaults to foreground headless mode.\n'
       exit 0 ;;
     --minimized) args+=("$1"); shift ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
 if ((headless)); then
+  exec "$lib/openless-linux-web" --headless
+fi
+case "$frontend" in
+  qt|gtk|auto) ;;
+  *) echo "Unknown frontend: $frontend (choose qt, gtk, or auto)" >&2; exit 2 ;;
+esac
+# The CLI edition deliberately contains neither shell. Do not probe/build a GUI
+# or require a display just because the user launched the common entry point.
+if [[ ! -x "$lib/openless-qt" && ! -x "$lib/openless-gtk" ]]; then
+  echo 'OpenLess CLI-only mode: running headless in foreground; use openless ctl daemon start for background operation.' >&2
   exec "$lib/openless-linux-web" --headless
 fi
 case "$frontend" in

@@ -14,7 +14,21 @@ set -euo pipefail
 APP_ROOT=$(cd "$(dirname "$0")/../../app" && pwd)
 cd "$APP_ROOT"
 
-PKG_NAME=openless
+EDITION=ui
+while (($#)); do
+  case "$1" in
+    --edition)
+      [ "$#" -ge 2 ] || { echo '--edition requires cli, ui, or all' >&2; exit 2; }
+      EDITION=$2; shift 2 ;;
+    --edition=*) EDITION=${1#*=}; shift ;;
+    --help|-h)
+      echo 'Usage: package-linux-qt.sh [--edition cli|ui|all] (default: ui)'
+      echo 'Existing OPENLESS_* build, binary, version and output overrides remain supported.'
+      exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+case "$EDITION" in cli|ui|all) ;; *) echo "Invalid edition: $EDITION" >&2; exit 2 ;; esac
 VERSION=${OPENLESS_LINUX_VERSION:?set OPENLESS_LINUX_VERSION (e.g. 2.0.2-Beta.3-172)}
 # 包序号与 ../linux/host/package-revision 交叉校验：CI 用它算版本号，
 # 两边不一致会打出同名不同内容的包。
@@ -35,7 +49,7 @@ if [ -z "${OPENLESS_HOST_BINARY:-}" ]; then
 fi
 QT_BIN=${OPENLESS_QT_BINARY:-$APP_ROOT/../linux/qt/openless-qt}
 DIST_DIR=${OPENLESS_WEB_DIST:-$APP_ROOT/../linux/web/dist}
-PLUGIN_ROOT="$APP_ROOT/../linux/fcitx5-plugin/build"
+PLUGIN_ROOT=${OPENLESS_FCITX5_PLUGIN_ROOT:-"$APP_ROOT/../linux/fcitx5-plugin/build"}
 PACKAGING="$APP_ROOT/../linux/host/packaging"
 ICON_DIR="$APP_ROOT/../linux/host/packaging/icons"
 OUTPUT=${OPENLESS_PACKAGE_OUTPUT:-${CARGO_TARGET_DIR:-$APP_ROOT/target}/linux-host-packages}
@@ -44,6 +58,8 @@ require_file() {
   [ -s "$1" ] || { echo "missing or empty $1" >&2; exit 1; }
 }
 
+require_file "$HOST_BIN"
+if [ "$EDITION" != cli ]; then
 # 窗口层是构建产物：源码比二进制新就重新编译，绝不把旧二进制打进包
 # （踩过：改了 main.cpp 但 package 脚本直接用仓库里的旧 openless-qt）。
 QT_HOST_SRC="$APP_ROOT/../linux/qt/src/main.cpp"
@@ -88,7 +104,6 @@ fi
 require_file "$GTK_BIN"
 require_file "$QT_BIN"
 require_file "$HOST_BIN"
-require_file "$QT_HOST_BIN"
 require_file "$DIST_DIR/index.html"
 
 # 前端包必须比源码新：之前打过一版包，Rust 改了、dist 还是 11 号的旧构建，
@@ -111,6 +126,7 @@ if [ "${OPENLESS_SKIP_FCITX5_PLUGIN:-0}" != "1" ]; then
 fi
 require_file "$PLUGIN_ROOT/libopenless.so"
 require_file "$PLUGIN_ROOT/openless.conf"
+fi # UI-only build inputs; CLI packaging never invokes Qt/GTK/Fcitx5 tools.
 
 rm -rf "$OUTPUT"
 mkdir -p "$OUTPUT"
@@ -129,9 +145,14 @@ chmod 0755 "$POST_INSTALL"
 
 stage_common() {
   local root=$1
+  install -Dm755 "$HOST_BIN" "$root/usr/lib/openless/openless-linux-web"
+  install -Dm755 "$APP_ROOT/../linux/scripts/openless" "$root/usr/bin/openless"
+  install -d "$root/usr/share/openless"
+  printf 'OpenLess %s\n' "$VERSION" > "$root/usr/share/openless/version"
+  printf '%s\n' "$edition" > "$root/usr/share/openless/edition"
+  [ "$edition" != cli ] || return 0
   install -Dm755 "$QT_BIN" "$root/usr/lib/openless/openless-qt"
   install -Dm755 "$GTK_BIN" "$root/usr/lib/openless/openless-gtk"
-  install -Dm755 "$HOST_BIN" "$root/usr/lib/openless/openless-linux-web"
   # Do not silently regress to the legacy 127.0.0.1:PORT handshake: it leaves
   # the Qt host waiting forever (and can therefore hide a stale binary in a new deb).
   grep -aq 'OPENLESS_READY=' "$HOST_BIN" || {
@@ -140,9 +161,6 @@ stage_common() {
   }
   mkdir -p "$root/usr/lib/openless/web/dist"
   cp -a "$DIST_DIR/." "$root/usr/lib/openless/web/dist/"
-  install -Dm755 "$APP_ROOT/../linux/scripts/openless" "$root/usr/bin/openless"
-  install -d "$root/usr/share/openless"
-  printf 'OpenLess %s\n' "$VERSION" > "$root/usr/share/openless/version"
   install -Dm644 "$PACKAGING/openless.desktop" "$root/usr/share/applications/openless.desktop"
   [ -f "$PACKAGING/top.openless.OpenLess.metainfo.xml" ] && \
     install -Dm644 "$PACKAGING/top.openless.OpenLess.metainfo.xml" \
@@ -163,8 +181,29 @@ stage_common() {
   done
 }
 
-DEB_ROOT="$WORK/deb-root"
+editions=("$EDITION")
+[ "$EDITION" != all ] || editions=(ui cli)
+for edition in "${editions[@]}"; do
+PKG_NAME=openless
+ARTIFACT_NAME=OpenLess-Linux
+CONFLICTS=openless-cli
+DEB_DEPENDS='fcitx5, fcitx5-module-dbus, fcitx5-frontend-qt6, libc6, libgcc-s1, libstdc++6, libasound2t64 | libasound2, libdbus-1-3, libpipewire-0.3-0, libqt6core6, libqt6gui6, libqt6widgets6, libqt6network6, libqt6webenginecore6, libqt6webenginewidgets6, liblayershellqtinterface6, qt6-wayland, libfcitx5core7, libfcitx5config6, libfcitx5utils2'
+DEB_RECOMMENDS='Recommends: pavucontrol, mesa-vulkan-drivers, libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4, libgtk4-layer-shell0, libsoup-3.0-0'
+RPM_DEPENDS='fcitx5, fcitx5-frontend-qt6, qt6-qtwebengine, qt6-qtwayland, LayerShellQt, alsa-lib, dbus-libs, pipewire-libs'
+RPM_RECOMMENDS='Recommends: gtk4, webkitgtk6.0, gtk4-layer-shell, libsoup3'
+if [ "$edition" = cli ]; then
+  PKG_NAME=openless-cli
+  ARTIFACT_NAME=OpenLess-CLI-Linux
+  CONFLICTS=openless
+  DEB_DEPENDS='libc6, libgcc-s1, libasound2t64 | libasound2, libdbus-1-3, libpipewire-0.3-0'
+  DEB_RECOMMENDS=
+  RPM_DEPENDS='alsa-lib, dbus-libs, pipewire-libs'
+  RPM_RECOMMENDS=
+fi
+DEB_ROOT="$WORK/$edition/deb-root"
+mkdir -p "$WORK/$edition"
 stage_common "$DEB_ROOT"
+if [ "$edition" = ui ]; then
 install -Dm755 "$PLUGIN_ROOT/libopenless.so" \
   "$DEB_ROOT/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so"
 install -Dm644 "$PLUGIN_ROOT/openless.conf" "$DEB_ROOT/usr/share/fcitx5/addon/openless.conf"
@@ -173,8 +212,9 @@ install -d "$DEB_ROOT/usr/share/openless"
 printf 'openless %s fcitx5-addon-sha256 %s\n' "$VERSION" \
   "$(sha256sum "$DEB_ROOT/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so" | cut -d' ' -f1)" \
   > "$DEB_ROOT/usr/share/openless/fcitx5-addon.sha256"
+fi
 install -d "$DEB_ROOT/DEBIAN"
-cat > "$DEB_ROOT/DEBIAN/control" << EOF
+grep -v '^$' > "$DEB_ROOT/DEBIAN/control" << EOF
 Package: $PKG_NAME
 Version: $VERSION
 Section: utils
@@ -182,26 +222,31 @@ Priority: optional
 Architecture: amd64
 Maintainer: OpenLess Contributors
 Description: OpenLess for Linux - voice dictation and writing assistant
-Depends: fcitx5, fcitx5-module-dbus, fcitx5-frontend-qt6, libc6, libgcc-s1, libstdc++6, libqt6core6, libqt6gui6, libqt6widgets6, libqt6network6, libqt6webenginecore6, libqt6webenginewidgets6, liblayershellqtinterface6, qt6-wayland, libfcitx5core7, libfcitx5config6, libfcitx5utils2
-Recommends: pavucontrol, mesa-vulkan-drivers, libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4, libgtk4-layer-shell0, libsoup-3.0-0
+Depends: $DEB_DEPENDS
+$DEB_RECOMMENDS
+Conflicts: $CONFLICTS
 Homepage: https://github.com/Open-Less/openless
 EOF
-install -m755 "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postinst"
-cp "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postrm"
+if [ "$edition" = ui ]; then
+  install -m755 "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postinst"
+  cp "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postrm"
+fi
 dpkg-deb --build --root-owner-group "$DEB_ROOT" \
-  "$OUTPUT/OpenLess-Linux-${VERSION}-x86_64.deb"
+  "$OUTPUT/${ARTIFACT_NAME}-${VERSION}-x86_64.deb"
 
 # ── rpm ─────────────────────────────────────────────────────────────────────
 if command -v rpmbuild >/dev/null; then
-  RPM_ROOT="$WORK/rpm-root"
+  RPM_ROOT="$WORK/$edition/rpm-root"
   rm -rf "$RPM_ROOT"
   cp -a "$DEB_ROOT" "$RPM_ROOT"
   rm -rf "$RPM_ROOT/DEBIAN"
   # RPM 系发行版把 fcitx5 插件放在 /usr/lib64
+  if [ "$edition" = ui ]; then
   mkdir -p "$RPM_ROOT/usr/lib64/fcitx5"
   mv "$RPM_ROOT/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so" \
     "$RPM_ROOT/usr/lib64/fcitx5/libopenless.so"
-  cat > "$WORK/openless.spec" << EOF
+  fi
+  cat > "$WORK/$edition/openless.spec" << EOF
 Name: $PKG_NAME
 Version: ${VERSION%%-*}
 Release: ${VERSION##*-}
@@ -213,10 +258,11 @@ BuildArch: x86_64
 %global debug_package %{nil}
 %global __strip /bin/true
 %global __os_install_post %{nil}
-Requires: fcitx5, fcitx5-frontend-qt6, qt6-qtwebengine, qt6-qtwayland, LayerShellQt
-Recommends: gtk4, webkitgtk6.0, gtk4-layer-shell, libsoup3
+Requires: $RPM_DEPENDS
+$RPM_RECOMMENDS
+Conflicts: $CONFLICTS
 %description
-OpenLess Linux host rendering the official React UI through Qt6 WebEngine.
+OpenLess Linux $edition edition: voice dictation and writing assistant.
 %prep
 %build
 %install
@@ -226,27 +272,34 @@ cp -a $RPM_ROOT/. %{buildroot}/
 %files
 /usr/bin/openless
 /usr/lib/openless
+/usr/share/openless/version
+/usr/share/openless/edition
+EOF
+  if [ "$edition" = ui ]; then
+    cat >> "$WORK/$edition/openless.spec" << EOF
 /usr/share/applications/openless.desktop
 /usr/share/icons/hicolor/*/apps/openless.png
 /usr/share/fcitx5/addon/openless.conf
 /usr/lib64/fcitx5/libopenless.so
 /usr/share/doc/openless
 /usr/share/metainfo/top.openless.OpenLess.metainfo.xml
-/usr/share/openless/version
 /usr/share/openless/fcitx5-addon.sha256
 EOF
-  if rpmbuild --define "_topdir $WORK/rpmtop" --define "_rpmdir $WORK/rpmout" -bb \
-      "$WORK/openless.spec" >"$WORK/rpmbuild.log" 2>&1; then
-    dest="$OUTPUT/OpenLess-Linux-$VERSION-x86_64.rpm"
+  fi
+  if rpmbuild --define "_topdir $WORK/$edition/rpmtop" --define "_rpmdir $WORK/$edition/rpmout" -bb \
+      "$WORK/$edition/openless.spec" >"$WORK/$edition/rpmbuild.log" 2>&1; then
+    dest="$OUTPUT/${ARTIFACT_NAME}-$VERSION-x86_64.rpm"
     while IFS= read -r built; do
       [ "$built" = "$dest" ] || mv -f "$built" "$dest"
-    done < <(find "$WORK/rpmout" -name '*.rpm')
+    done < <(find "$WORK/$edition/rpmout" -name '*.rpm')
   else
-    echo "rpmbuild 失败，日志：$WORK/rpmbuild.log（deb 已产出）" >&2
+    echo "rpmbuild 失败，日志：$WORK/$edition/rpmbuild.log（deb 已产出）" >&2
   fi
 else
   echo "跳过 rpm：没有 rpmbuild" >&2
 fi
+
+done # editions
 
 (cd "$OUTPUT" && sha256sum ./*.deb ./*.rpm > SHA256SUMS 2>/dev/null || sha256sum ./*.deb > SHA256SUMS)
 echo "done: $OUTPUT"

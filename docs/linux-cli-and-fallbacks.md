@@ -24,7 +24,52 @@ OpenLess on Linux no longer depends on a single input method or compositor proto
 
 ---
 
-## 2. Dual GUI Frontends (Qt6 & GTK4)
+## 2. Linux release editions and GUI frontends
+
+Linux has two mutually exclusive package editions (they share the `openless`
+command and the same user data):
+
+| Edition | Package name | Contents |
+| --- | --- | --- |
+| **CLI-only** | `openless-cli` | Rust backend/CLI, launcher, version and edition metadata. No Qt, GTK, WebEngine, React assets, Fcitx5 addon, desktop entry or icons. No mandatory GUI/Fcitx5 package dependencies. |
+| **UI** | `openless` | The same backend/CLI plus Qt6 and GTK4 shells, React assets, Fcitx5 addon and desktop integration. Qt is the default; GTK is the optional alternative. |
+
+The CLI edition still needs native audio and D-Bus **libraries** (ALSA, PipeWire,
+libdbus), not a running desktop, session bus, Secret Service, Fcitx5, or AT-SPI.
+Missing session services are nonfatal; their capabilities are unavailable, not
+silently emulated. Cloud credentials still require an available credential vault;
+headless operation does not bypass that requirement. Headless startup disables
+tray registration and GUI presentation even if a desktop session bus is inherited.
+`ctl status --json` reports `headless`, presentation, adapter and credential state.
+
+With neither UI shell installed, `openless` (including `--frontend=auto`) starts
+headless in the **foreground**, rather than failing on a missing Qt/GTK executable.
+Use `openless ctl daemon start` for detached operation, `openless ctl --help` for
+CLI commands, or `openless --help` for launcher help. Both editions support
+`openless --headless` and every `openless ctl ...` command. Installing a UI shell
+restores the normal graphical default.
+
+### Building packages
+
+```sh
+# Set OPENLESS_LINUX_VERSION to the release version with the current
+# openless-all/linux/host/package-revision suffix first.
+bash openless-all/linux/scripts/package-linux-qt.sh --edition cli
+bash openless-all/linux/scripts/package-linux-qt.sh --edition ui   # default, backward compatible
+bash openless-all/linux/scripts/package-linux-qt.sh --edition all  # both in one output directory
+bash openless-all/linux/scripts/verify-linux-host-packages.sh     # detects one or both editions
+```
+
+Existing `OPENLESS_*` binary/build overrides and `OPENLESS_PACKAGE_OUTPUT` remain
+supported. CLI packaging never builds or requires the GUI shells, React dist or
+Fcitx5 addon. UI artifact names retain `OpenLess-Linux-...`; CLI artifacts use
+`OpenLess-CLI-Linux-...`, in deb/rpm format. `all` writes both pairs with a shared
+`SHA256SUMS`; the verifier checks metadata, payloads and dependencies, including a
+strict CLI payload allowlist. RPM creation requires `rpmbuild`; full verification
+requires both deb and rpm artifacts. The editions conflict rather than overwrite
+each other's shared files.
+
+### Dual GUI frontends (UI edition)
 
 ```sh
 openless                  # Default: Qt6 WebEngine (auto-falls back to GTK if Qt binary is absent)
@@ -75,6 +120,76 @@ terminal stop is handled only for the owned generation, with no uncertain replay
 The tmux snippet no longer draws a popup or automatically pastes into a potentially
 changed program: it records into a named `openless-<pane-id>` buffer for explicit
 paste. Fully verified automatic tmux delivery remains follow-up work.
+
+### External recording-state hooks (`openless ctl events --json`)
+
+**OpenLess does not ship built-in terminal recording-indicator UI.** Quiet terminal
+capture remains quiet; users may build an indicator in their own shell, tmux status
+line, bar or notification service using this opt-in stream. The separately opened
+management TUI is not an automatic terminal recording indicator.
+
+```sh
+openless ctl events --json
+# Example first line (actual IDs, sequence and time vary):
+# {"schema_version":1,"event":"snapshot","seq":17,"timestamp_ms":1790000000000,"session_id":null,"phase":"idle"}
+```
+
+The command connects to the private same-user Unix control socket and emits
+**NDJSON**: one JSON object per line, flushed immediately, until disconnect or
+backend shutdown. The first line is a snapshot; subsequent transition objects
+have the following schema:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | Integer `1`. |
+| `event` | `snapshot`, or the new phase: `starting`, `recording`, `processing`, `completed`, `cancelled`, `failed`, `idle`. Also `lagged` as described below. |
+| `seq` | Backend-instance event sequence/watermark, not a persistent ID. Transition sequences increase but need not be consecutive; unrelated backend events also consume sequence numbers. Snapshot/lag notices may repeat a watermark. Resets on daemon restart. |
+| `timestamp_ms` | Unix wall-clock milliseconds when the hook object is emitted; not a monotonic clock. |
+| `session_id` | Session UUID string, or JSON `null` when no session is associated. |
+| `phase` | One of the seven phases above. Transcribing, polishing and inserting are coalesced into `processing`; repeated phase/identity updates are suppressed. |
+| `error` | Optional sanitized error classification; clients must tolerate its absence, including on `failed`. Raw provider errors are not forwarded. |
+
+Objects are built from an explicit field allowlist: **no transcript text,
+credentials, document content, snapshot messages or raw provider error text**.
+This is a recording-state hook, not a transcript/history/credential export.
+
+Each connection consumes a bounded backend broadcast channel and has a bounded
+socket-write timeout. A slow/dead subscriber cannot stall the recorder or listener.
+If events are dropped, a notice with `event: "lagged"` and a positive `dropped`
+count is emitted, followed by a fresh `snapshot` resynchronization. The count
+covers dropped backend events, not only recording transitions; a lag notice's
+phase may be stale. Consumers should adopt the following snapshot, not infer
+missing transitions. A subscriber stalled beyond the write timeout is disconnected
+and must reconnect for a new initial snapshot. There is no durable replay promise.
+The normal same-user socket protections and concurrent-client limit still apply.
+
+Example **user-owned** Bash/tmux indicator (requires `jq`, tmux and a running
+backend). Save as `~/.local/bin/my-openless-indicator`, run it inside tmux, and
+add `#{@openless_recording}` to your existing `status-right` configuration:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+trap 'tmux set-option -gu @openless_recording 2>/dev/null || true' EXIT
+# --unbuffered keeps jq from delaying updates when its output is piped.
+openless ctl events --json |
+  jq --unbuffered -r 'select(.schema_version == 1) | if .event == "lagged" then "unknown" else .phase end' |
+  while IFS= read -r phase; do
+    case "$phase" in
+      starting|recording) label='[MIC]' ;;
+      processing)         label='[processing]' ;;
+      failed)             label='[failed]' ;;
+      unknown)            label='[resync]' ;;
+      *)                  label='' ;;
+    esac
+    tmux set-option -g @openless_recording "$label"
+  done
+```
+
+This changes only a user-defined tmux status variable; it does not inject text,
+consume recording keys, draw popups or modify OpenLess recording behavior. It
+clears the variable on exit. Restart the script after a daemon restart/disconnect;
+add your own supervised reconnect policy if desired. Never `eval` event data.
 
 ### Shell compatibility and generated bindings
 

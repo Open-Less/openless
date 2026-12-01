@@ -82,14 +82,14 @@ pub(crate) fn spawn_server(host: Arc<crate::Host>) -> Option<Arc<transport::Sock
     }
 }
 
-fn write_json_line(stream: &mut UnixStream, value: &Value) -> std::io::Result<()> {
+pub(super) fn write_json_line(stream: &mut UnixStream, value: &Value) -> std::io::Result<()> {
     let mut bytes = serde_json::to_vec(value).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
     bytes.push(b'\n');
     stream.write_all(&bytes)?;
     stream.flush()
 }
 
-fn handle_client(
+pub(super) fn handle_client(
     mut stream: UnixStream,
     host: Arc<crate::Host>,
     _lease: Arc<transport::SocketLease>,
@@ -134,6 +134,12 @@ fn handle_client(
             &mut stream,
             &json!({"ok":false,"error":"Backend is shutting down"}),
         );
+        return;
+    }
+    if cmd == "events" {
+        if let Err(error) = crate::recording_events::serve(&mut stream, &host) {
+            log::debug!("control event subscriber closed: {error}");
+        }
         return;
     }
     if cmd == "tty_dictate" {
@@ -357,6 +363,13 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 "ok": true,
                 "version": openless_linux_host::update_check::app_version(),
                 "session": session_kind(),
+                "headless": host.headless,
+                "presentation": {"tray": !host.headless, "gui": !host.headless},
+                "credentials": match runtime.block_on(backend.get_credentials_status()) {
+                    Ok(status) => json!({"available": true, "status": status}),
+                    Err(error) => json!({"available": false, "errorCode": format!("{:?}", error.code)}),
+                },
+                "sessionBusAvailable": std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some(),
                 "dictationPhase": format!("{:?}", snap.dictation.phase),
                 "activeSessionId": snap.dictation.session_id.map(|id| id.to_string()),
                 "activeStylePackId": prefs.active_style_pack_id,
@@ -859,9 +872,46 @@ fn print_human_status(reply: &Value) {
     );
 }
 
+fn stream_cli_events() -> std::io::Result<()> {
+    let mut stream = UnixStream::connect(ctl_socket_path())?;
+    transport::same_user(&stream)?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    write_json_line(&mut stream, &json!({"cmd": "events"}))?;
+    copy_event_lines(stream, &mut std::io::stdout().lock())
+}
+
+fn copy_event_lines(stream: impl Read, out: &mut impl Write) -> std::io::Result<()> {
+    let mut reader = std::io::BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        let count = reader.by_ref().take(16 * 1024).read_line(&mut line)?;
+        if count == 0 { return Ok(()); }
+        if !line.ends_with('\n') {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Incomplete or oversized event"));
+        }
+        let value: Value = serde_json::from_str(&line)?;
+        if value["schema_version"] != 1 || !value["event"].is_string() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid event response"));
+        }
+        out.write_all(line.as_bytes())?;
+        out.flush()?;
+    }
+}
+
 pub fn run_cli(args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("help");
     match sub {
+        "events" => {
+            if args.len() != 2 || args[1] != "--json" {
+                eprintln!("Usage: openless ctl events --json");
+                return 2;
+            }
+            match stream_cli_events() {
+                Ok(()) => 0,
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
+                Err(error) => { eprintln!("Event stream failed: {error}"); 1 }
+            }
+        }
         "tui" => tty_ui::run(&args[1..]),
         "wallet" => {
             let command = match args.get(1).map(String::as_str) {
@@ -967,6 +1017,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                  Usage:\n\
                  \x20 openless ctl daemon <start|stop|status>  Manage background headless daemon\n\
                  \x20 openless ctl status [--json]             Show backend, keyring and adapter status\n\
+                 \x20 openless ctl events --json               Stream privacy-safe recording hooks (NDJSON)\n\
                  \x20 openless ctl tui                         Low-memory interactive terminal dashboard\n\
                  \x20 openless ctl config get|set|call         Preferences/config APIs; set/call read JSON stdin\n\
                  \x20 openless ctl wallet status|unlock        Passive status or explicit system unlock request\n\
@@ -1458,6 +1509,26 @@ fn history_entry_text(entry: &Value) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn event_cli_preserves_ndjson_and_flushes_every_line() {
+        #[derive(Default)]
+        struct Output { bytes: Vec<u8>, flushes: usize }
+        impl std::io::Write for Output {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.bytes.extend_from_slice(bytes); Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { self.flushes += 1; Ok(()) }
+        }
+        let input = b"{\"schema_version\":1,\"event\":\"snapshot\"}\n{\"schema_version\":1,\"event\":\"recording\"}\n";
+        let mut output = Output::default();
+        super::copy_event_lines(&input[..], &mut output).unwrap();
+        assert_eq!(output.bytes, input);
+        assert_eq!(output.flushes, 2);
+        assert!(super::copy_event_lines(&b"{}\n"[..], &mut output).is_err());
+        assert!(super::copy_event_lines(&b"{\"schema_version\":1,\"event\":\"idle\"}"[..], &mut output).is_err());
+        assert_eq!(super::run_cli(&["events".into()]), 2);
+    }
+
     use super::*;
 
     #[test]

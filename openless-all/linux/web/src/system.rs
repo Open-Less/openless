@@ -392,6 +392,7 @@ mod tests {
         );
         let (events, _) = tokio::sync::broadcast::channel(16);
         let host = Host {
+            headless: true,
             shutdown: Default::default(),
             backend: Some(backend),
             runtime: Some(Arc::new(tokio::runtime::Runtime::new().unwrap())),

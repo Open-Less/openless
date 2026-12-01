@@ -56,6 +56,16 @@ try {
   rmSync(join(temporary, 'usr/lib/openless/openless-qt'));
   assert.equal(run().stdout.trim(), 'gtk <>');
   assert.equal(run(['--frontend=auto']).stdout.trim(), 'gtk <>');
+  // CLI-only release: no installed UI shell, and no display/session required.
+  rmSync(join(temporary, 'usr/lib/openless/openless-gtk'));
+  for (const args of [[], ['--frontend=auto'], ['--frontend=qt'], ['--frontend=gtk']]) {
+    const result = run(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'web <--headless>');
+    assert.match(result.stderr, /CLI-only mode/);
+  }
+  assert.equal(run(['ctl', 'events', '--json']).stdout.trim(), 'web <--ctl> <events> <--json>');
+  assert.equal(run(['--frontend=other']).status, 2);
 
   // Exercise the shared injected bridge itself, including a read-only browser
   // Clipboard object. Direct native copy must survive a failed optional shim.

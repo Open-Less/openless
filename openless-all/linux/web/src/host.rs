@@ -7,6 +7,13 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Edition selection is independent of display/bus availability. A headless
+/// daemon may inherit a desktop environment but must still never register UI.
+pub fn headless_mode(args: &[String], edition: Option<&str>) -> bool {
+    args.iter().skip(1).any(|arg| arg == "--headless")
+        || matches!(edition, Some("cli" | "cli-only" | "headless"))
+}
+
 pub struct InstanceGuard {
     _listener: UnixListener,
     _lease: Arc<crate::ctl::transport::SocketLease>,
@@ -182,6 +189,16 @@ pub fn claim_single_instance(directory: &Path) -> io::Result<InstanceGuard> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_headless_and_cli_editions_disable_presentation() {
+        let args = vec!["openless".into()];
+        assert!(!super::headless_mode(&args, None));
+        for edition in ["cli", "cli-only", "headless"] {
+            assert!(super::headless_mode(&args, Some(edition)));
+        }
+        assert!(super::headless_mode(&["openless".into(), "--headless".into()], Some("desktop")));
+    }
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     #[test]

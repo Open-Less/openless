@@ -56,6 +56,16 @@ struct OpenLessInputTargetContract {
 }
 
 int main() {
+    assert(!fcitx::OpenLess::syntheticCopyAllowed("gedit", nullptr));
+    assert(!fcitx::OpenLess::syntheticCopyAllowed("gedit", "0"));
+    assert(!fcitx::OpenLess::syntheticCopyAllowed("gedit", "true"));
+    assert(fcitx::OpenLess::syntheticCopyAllowed("gedit", "1"));
+    assert(!fcitx::OpenLess::syntheticCopyAllowed("", "1"));
+    for (const auto *program : {"konsole", "org.gnome.Terminal", "Alacritty",
+                                "/usr/bin/st", "org.wezfurlong.wezterm", "foot",
+                                "KGX", "org.keepassxc.KeePassXC"}) {
+        assert(!fcitx::OpenLess::syntheticCopyAllowed(program, "1"));
+    }
     const auto config = std::filesystem::temp_directory_path() /
         ("openless-fcitx-contract-" + std::to_string(getpid()));
     std::filesystem::create_directory(config);

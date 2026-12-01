@@ -409,8 +409,12 @@ public:
             // clipboard fallback policy; fcitx5 remains alive either way.
             return false;
         }
-        FCITX_LOGC(openless, Debug) << "CommitText: " << text;
+        if (ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+            return false;
+        }
         ic->commitString(text);
+        FCITX_LOGC(openless, Debug)
+            << "CommitText: success bytes=" << text.size();
         return true;
     }
 
@@ -864,10 +868,8 @@ public:
     /// 1. 客户端通过 `text-input-v3` / GTK / Qt 上报的 surrounding text 里，
     ///    `anchor != cursor` 就是选区（键盘选中也有，且带精确偏移）——
     ///    Chrome / Electron / VS Code / LibreOffice / GTK-Qt 应用都属这一类。
-    /// 2. 客户端根本不支持 surrounding（XIM 老应用、部分终端）时，用输入法的
-    ///    特权反过来「让应用自己复制」：向焦点客户端转发一次复制快捷键，再读
-    ///    clipboard addon 拿到的内容。终端类程序用 Ctrl+Shift+C，避免 Ctrl+C
-    ///    变成 SIGINT。
+    /// 2. 无 surrounding 时，合成复制快捷键默认禁用；必须显式 opt-in，
+    ///    且绝不向终端或敏感输入框发送快捷键。
     std::string readSelectionText(const fcitx::SurroundingText &surrounding) {
         if (surrounding.isValid()) {
             const std::string selected = surrounding.selectedText();
@@ -885,26 +887,39 @@ public:
     ///
     /// 只在 surrounding text 不可用时调用；读回后尽力恢复原剪贴板（Wayland 下
     /// 只有拥有键盘焦点的客户端能真正写选区，所以恢复是 best-effort）。
+    static bool syntheticCopyAllowed(const std::string &program, const char *optIn) {
+        if (!optIn || std::string(optIn) != "1" || program.empty()) {
+            return false;
+        }
+        std::string lowered = program;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        static const std::vector<std::string> blocked = {
+            "terminal", "konsole", "alacritty", "kitty", "kgx", "wezterm",
+            "foot", "xterm", "urxvt", "tilix", "terminator", "contour", "rio",
+            "guake", "yakuake", "putty", "tmux", "screen",
+            "keepass", "1password", "bitwarden", "lastpass", "dashlane",
+        };
+        const auto basename = lowered.substr(lowered.find_last_of('/') + 1);
+        if (basename == "st" || basename == "org.suckless.st") {
+            return false;
+        }
+        return std::none_of(blocked.begin(), blocked.end(), [&](const auto &name) {
+            return lowered.find(name) != std::string::npos;
+        });
+    }
+
     std::string copySelectionFromClient(const std::string &program) {
-        if (copyInFlight_ || !selectionIc_) {
+        if (copyInFlight_ || !selectionIc_ ||
+            selectionIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
+            !syntheticCopyAllowed(program, std::getenv("OPENLESS_ALLOW_SYNTHETIC_COPY"))) {
             return std::string();
         }
         auto *clipboard = instance_->addonManager().addon("clipboard");
         if (!clipboard) {
             return std::string();
         }
-        // 终端里 Ctrl+C 是 SIGINT：改用终端自己的复制键。
-        static const std::set<std::string> terminals = {
-            "konsole",  "alacritty", "kitty",  "gnome-terminal", "kgx",
-            "wezterm",  "foot",      "xterm",  "urxvt",          "tilix",
-            "terminator", "st",      "contour", "rio",
-        };
-        const bool term = terminals.count(program) > 0;
-        fcitx::KeyStates states = fcitx::KeyState::Ctrl;
-        if (term) {
-            states = states | fcitx::KeyState::Shift;
-        }
-        const fcitx::Key key(term ? FcitxKey_C : FcitxKey_c, states);
+        const fcitx::Key key(FcitxKey_c, fcitx::KeyState::Ctrl);
 
         const std::string before = clipboard->call<IClipboard::clipboard>(selectionIc_);
         copyInFlight_ = true;
@@ -929,8 +944,7 @@ public:
         }
         copyInFlight_ = false;
         FCITX_LOGC(openless, Debug)
-            << "CopySelection: program=" << program << " chars=" << copied.size()
-            << (term ? " (terminal shortcut)" : "");
+            << "CopySelection: program=" << program << " bytes=" << copied.size();
         return copied;
     }
 
