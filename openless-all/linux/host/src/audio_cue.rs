@@ -138,6 +138,31 @@ pub fn play_cue_start() {
     play_cue(start_cue_tones(), generation);
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum TerminalCue { Stop, Complete, Error, Cancel }
+
+/// Terminal feedback never emits ANSI/BEL or writes to a terminal device.
+pub fn play_terminal_cue(event: TerminalCue) {
+    let frequencies: &[f32] = match event {
+        TerminalCue::Stop => &[1108.73, 880.0],
+        TerminalCue::Complete => &[1320.0],
+        TerminalCue::Error => &[330.0, 330.0],
+        TerminalCue::Cancel => &[440.0],
+    };
+    let tones = frequencies.iter().enumerate().map(|(index, frequency)| CueTone {
+        freq_hz: *frequency, start_ms: index as f32 * 110.0, duration_ms: 90.0, peak_gain: 0.12,
+    }).collect();
+    let generation = CUE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    play_cue(tones, generation);
+}
+
+/// Finish the pre-capture cue before microphone capture, so it cannot count as
+/// speech or be included in ASR. Call on a worker, not the audio/UI callback.
+pub fn terminal_start_cue() -> Result<(), String> {
+    let generation = CUE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    play_cue_blocking(&start_cue_tones(), generation)
+}
+
 /// 停止当前提示音。对应 Tauri `stopAudioCue()` —— **只停不发声**：
 /// Tauri 在录音结束时调用的就是它，并没有“结束提示音”。
 /// 正在播放的提示音会被静音（代次作废），未播放的不再开始。

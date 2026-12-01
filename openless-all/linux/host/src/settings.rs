@@ -197,6 +197,13 @@ fn production_autostart() -> Result<crate::AutostartManager, String> {
 
 impl LinuxSettingsEffects for Fcitx5SettingsEffects {
     fn apply_hotkeys(&self, target: &HotkeyRuntimeTarget) -> Result<(), BackendError> {
+        if !crate::fcitx5::available() {
+            // Saving desired settings in a TTY must not require or activate an
+            // IME. X11/Portal adapters own their own registration; readiness is
+            // reported separately from persisted preferences.
+            log::info!("[fcitx] addon unavailable; desired hotkeys saved without Fcitx registration");
+            return Ok(());
+        }
         // 一行摘要，用户可据此确认「到底注册了哪些键」；修饰键触发显示为
         // modifier(LeftControl) 这样的形态。
         log::info!(

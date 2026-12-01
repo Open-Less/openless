@@ -12,6 +12,7 @@ mod events;
 mod voice_edit;
 mod host;
 mod hotkeys;
+mod lifecycle;
 mod system;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,6 +21,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 struct Host {
+    shutdown: std::sync::Arc<lifecycle::Shutdown>,
     backend: Option<std::sync::Arc<openless_core::OpenLessBackend>>,
     runtime: Option<std::sync::Arc<tokio::runtime::Runtime>>,
     settings_runtime: Option<std::sync::Arc<dyn openless_core::SettingsRuntime>>,
@@ -100,11 +102,23 @@ fn main() {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
     // 单实例必须在读数据目录之前抢到：两个后端同时跑会互相覆盖历史/凭据。
-    let Some(_instance_guard) = host::claim_single_instance() else {
-        std::process::exit(0);
+    let _instance_guard = match host::claim_single_instance(&data_dir()) {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("[linux-web] backend ownership refused: {error}");
+            std::process::exit(if error.kind() == std::io::ErrorKind::AddrInUse { 0 } else { 1 });
+        }
     };
     let host = std::sync::Arc::new(init_host());
+    let lifecycle_runtime = host.runtime.clone().unwrap_or_else(|| std::sync::Arc::new(tokio::runtime::Runtime::new().expect("lifecycle runtime")));
+    let signals = {
+        let _entered = lifecycle_runtime.enter();
+        lifecycle::Signals::install().ok()
+    };
     let dist = resolve_dist();
+    if cli_headless {
+        println!("[linux-web] CLI-only mode: HTTP listener disabled; use the private same-user control socket");
+    } else {
     match serve_dir(dist.clone(), host.clone()) {
         Ok(port) => {
             let mut url = format!("http://127.0.0.1:{port}/index.html");
@@ -129,27 +143,29 @@ fn main() {
             println!("OPENLESS_READY={port}");
             println!("[linux-web] serving {} at {}", dist.display(), url);
         }
-        Err(error) if cli_headless => {
-            eprintln!("[linux-web] headless mode running without static web assets ({}): {error}", dist.display());
-        }
         Err(error) => {
             eprintln!("[linux-web] 静态资源目录不可用（{}）：{error}", dist.display());
             std::process::exit(1);
         }
     }
 
+    }
+    // CLI-only startup exposes no loopback HTTP API to other login users.
     // 再无头 GUI 分支：窗口渲染由 Qt/GTK 宿主负责，这里只提供 /api、ctl 控制面与静态资源。
     println!("[linux-web] 后端就绪，等待宿主或终端连接");
-    ctl::spawn_server(host.clone());
+    let control_lease = ctl::spawn_server(host.clone());
     // 自动接入已运行的 AT-SPI2 辅助功能总线（仅监听焦点元数据，不弹窗、不读文档、不激活服务），
     // 让非 Fcitx5 插入与全字段语音编辑开箱即用，无需用户手动到设置页找开关。
     {
         let text_access = host.text_access.clone();
+        let shutdown = host.shutdown.clone();
         std::thread::Builder::new()
             .name("openless-atspi-auto".into())
             .spawn(move || {
+                if shutdown.is_requested() { return; }
                 if text_access.enable().is_ok() {
-                    println!("[linux-web] AT-SPI2 文本目标已自动启用");
+                    if shutdown.is_requested() { text_access.disable(); }
+                    else { println!("[linux-web] AT-SPI2 文本目标已自动启用"); }
                 }
             })
             .ok();
@@ -203,9 +219,10 @@ fn main() {
         spawn_host_actions(host.clone(), wake_rx);
     }
     spawn_device_watcher(host.clone());
-    loop {
-        std::thread::park();
-    }
+    let clean = lifecycle_runtime.block_on(lifecycle::wait_and_shutdown(host.clone(), signals));
+    if let Some(lease) = control_lease { lease.cleanup(); }
+    drop(_instance_guard);
+    if !clean { std::process::exit(1); }
 }
 
 fn resolve_dist() -> PathBuf {
@@ -313,7 +330,7 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
                         let _ = host.host_events.send(("tray:command".into(), "\"show\"".into()));
                     }
                     openless_linux_host::TrayCommand::Quit => {
-                        let _ = host.host_events.send(("tray:command".into(), "\"quit\"".into()));
+                        host.shutdown.request();
                     }
                     openless_linux_host::TrayCommand::ActivatePreviousStyle => {
                         let _ = backend.activate_previous_style_pack();
@@ -531,6 +548,7 @@ fn init_host() -> Host {
     let (host_events, _) = tokio::sync::broadcast::channel::<(String, String)>(64);
     let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
     let mut host = Host {
+        shutdown: Default::default(),
         backend: None,
         runtime: None,
         settings_runtime: None,
@@ -903,6 +921,7 @@ fn channel_kind(kind: Option<&str>) -> Option<openless_core::ChannelKind> {
 mod siwc_api;
 
 fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> {
+    if host.shutdown.is_requested() { return Err("Backend is shutting down; no new operation was accepted".into()); }
     if let Some(result) = siwc_api::dispatch(host, command, _args) { return result; }
     let dir = data_dir();
     let backend = host.backend.as_deref();

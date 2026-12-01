@@ -41,7 +41,7 @@ impl Drop for SocketLease {
 }
 
 /// A saturated old listener must not block a new instance during stale checks.
-fn socket_is_active(path: &Path) -> io::Result<bool> {
+pub(crate) fn socket_is_active(path: &Path) -> io::Result<bool> {
     let bytes = path.as_os_str().as_bytes();
     let mut address = unsafe { std::mem::zeroed::<libc::sockaddr_un>() };
     if bytes.len() >= address.sun_path.len() || bytes.contains(&0) {

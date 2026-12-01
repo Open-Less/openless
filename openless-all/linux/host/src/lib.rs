@@ -17,6 +17,8 @@ mod audio_player;
 mod backend;
 mod capabilities;
 mod credentials;
+#[cfg(target_os = "linux")]
+mod passive_secret;
 mod desktop;
 mod fcitx5;
 #[cfg(target_os = "linux")]
@@ -72,7 +74,7 @@ pub mod update_check;
 pub use audio::LinuxCpalRecorder;
 #[cfg(target_os = "linux")]
 pub use audio::{list_loopback_devices, start_reference_capture, MicrophoneMonitor, ReferenceCapture};
-pub use audio_cue::{play_cue_start, play_cue_stop, CueTone};
+pub use audio_cue::{play_cue_start, play_cue_stop, play_terminal_cue, terminal_start_cue, TerminalCue, CueTone};
 pub use audio_mute::AudioMuteGuard;
 pub use audio_player::ClipPlayer;
 pub use backend::{LinuxBackendBuilder, LinuxBackendRuntime};

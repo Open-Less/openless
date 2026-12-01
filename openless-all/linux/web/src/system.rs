@@ -392,8 +392,9 @@ mod tests {
         );
         let (events, _) = tokio::sync::broadcast::channel(16);
         let host = Host {
+            shutdown: Default::default(),
             backend: Some(backend),
-            runtime: None,
+            runtime: Some(Arc::new(tokio::runtime::Runtime::new().unwrap())),
             settings_runtime: None,
             qa_expanded: Mutex::new(false),
             cloud_sync_status_cache: Mutex::new(None),
@@ -410,6 +411,14 @@ mod tests {
             host_actions: None,
             action_wake_rx: Mutex::new(None),
         };
+        let config = crate::ctl::handle_request(&host, &json!({"cmd": "config_get"}));
+        assert_eq!(config["ok"], true);
+        assert!(config["result"]["preferences"].is_object());
+        assert!(config["result"]["revision"].is_number());
+        let called = crate::ctl::handle_request(&host, &json!({"cmd": "config_call", "command": "get_settings_snapshot", "arguments": {}}));
+        assert_eq!(called["result"], config["result"]);
+        assert_eq!(crate::ctl::handle_request(&host, &json!({"cmd": "config_set", "edits": []}))["ok"], false);
+        assert_eq!(crate::ctl::handle_request(&host, &json!({"cmd": "config_call", "command": "get_settings", "arguments": []}))["ok"], false);
         let state = dispatch(&host, "get_app_style_routing", &json!({}))
             .unwrap()
             .unwrap();
@@ -442,6 +451,9 @@ mod tests {
         .unwrap()
         .is_err());
         assert!(dispatch(&host, "unrecognized_command", &json!({})).is_none());
+        assert!(host.shutdown.request());
+        assert!(crate::dispatch(&host, "get_settings", &json!({})).is_err());
+        assert_eq!(crate::ctl::handle_request(&host, &json!({"cmd":"config_get"}))["ok"], false);
         drop(host);
         let _ = std::fs::remove_dir_all(directory);
     }

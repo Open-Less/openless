@@ -21,7 +21,7 @@ while (($#)); do
     --headless) headless=1; shift ;;
     --version) cat "$share/version"; exit 0 ;;
     --help|-h)
-      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|dictate|toggle|ask|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt; gtk is an optional WebKitGTK shell.\n'
+      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|tui|dictate|config|wallet|toggle|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt; gtk is an optional WebKitGTK shell.\n'
       exit 0 ;;
     --minimized) args+=("$1"); shift ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;

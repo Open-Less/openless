@@ -8839,10 +8839,38 @@ impl OpenLessBackend {
         self.start_reserved_dictation(reservation, options).await
     }
 
+    /// Terminal-only policy: no persistent preference mutation and no effect on
+    /// desktop, remote-input, QA, or wake-word recordings.
+    pub async fn start_terminal_dictation(&self, options: DictationStartOptions) -> Result<SessionId, BackendError> {
+        self.start_terminal_dictation_with_feedback(options, || async { Ok(()) }).await
+    }
+
+    /// Reserve capture ownership before pre-capture feedback, preventing a
+    /// second start chime from leaking into another session's microphone.
+    pub async fn start_terminal_dictation_with_feedback<F, Fut>(&self, mut options: DictationStartOptions, feedback: F) -> Result<SessionId, BackendError>
+    where F: FnOnce() -> Fut, Fut: std::future::Future<Output = Result<(), BackendError>> {
+        options.insert_text = false;
+        let reservation = self.reserve_dictation_session(&options, None)?;
+        if let Err(error) = feedback().await {
+            let _ = self.cancel_dictation(Some(reservation.session_id)).await;
+            return Err(error);
+        }
+        self.start_reserved_dictation_policy(reservation, options, true).await
+    }
+
     async fn start_reserved_dictation(
         &self,
         reservation: DictationReservation,
         options: DictationStartOptions,
+    ) -> Result<SessionId, BackendError> {
+        self.start_reserved_dictation_policy(reservation, options, false).await
+    }
+
+    async fn start_reserved_dictation_policy(
+        &self,
+        reservation: DictationReservation,
+        options: DictationStartOptions,
+        terminal_silence_stop: bool,
     ) -> Result<SessionId, BackendError> {
         let DictationReservation {
             session_id,
@@ -8871,7 +8899,12 @@ impl OpenLessBackend {
             )
             .await
         {
-            Ok(context) => Arc::new(context),
+            Ok(mut context) => {
+                if terminal_silence_stop {
+                    context.recording.silence_after_ms = Some(15_000);
+                }
+                Arc::new(context)
+            }
             Err(error) => {
                 self.schedule_pending_audio_capture_discard(pending_capture.take());
                 self.mark_dictation_failed(session_id, &error);
@@ -16625,6 +16658,58 @@ mod tests {
                 requested
             );
         }
+        backend.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_silence_stop_uses_volume_and_does_not_change_desktop_preferences() {
+        let (backend, _) = backend();
+        backend.start().await.unwrap();
+        let preferences = backend.get_preferences();
+        assert!(!preferences.silence_auto_stop_enabled);
+        let id = backend.start_terminal_dictation(DictationStartOptions::default()).await.unwrap();
+        let context = backend.state.read().unwrap().dictation_context.clone().unwrap();
+        assert_eq!(context.recording.silence_after_ms, Some(15_000));
+        let mut events = backend.subscribe();
+        let progress = backend.engine_progress_sink();
+        progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms: 9_000, level: 0.0 }).unwrap();
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event.kind, BackendEventKind::RecordingControlRequested(_)));
+        }
+        progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms: 10_000, level: 0.0 }).unwrap();
+        let mut cancelled = false;
+        while let Ok(event) = events.try_recv() {
+            if let BackendEventKind::RecordingControlRequested(control) = event.kind {
+                assert_eq!(control.action, crate::RecordingControlAction::Cancel);
+                cancelled = true;
+            }
+        }
+        assert!(cancelled);
+        backend.cancel_dictation(Some(id)).await.unwrap();
+        let id = backend.start_terminal_dictation(DictationStartOptions::default()).await.unwrap();
+        let mut events = backend.subscribe();
+        for elapsed_ms in [100, 200, 300] {
+            progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms, level: 0.1 }).unwrap();
+        }
+        progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms: 15_299, level: 0.0 }).unwrap();
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event.kind, BackendEventKind::RecordingControlRequested(_)));
+        }
+        progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms: 15_300, level: 0.0 }).unwrap();
+        let mut stopped = false;
+        while let Ok(event) = events.try_recv() {
+            if let BackendEventKind::RecordingControlRequested(control) = event.kind {
+                assert_eq!(control.action, crate::RecordingControlAction::Stop);
+                stopped = true;
+            }
+        }
+        assert!(stopped);
+        backend.cancel_dictation(Some(id)).await.unwrap();
+        assert_eq!(backend.get_preferences().silence_auto_stop_enabled, preferences.silence_auto_stop_enabled);
+        backend.start_dictation_with_options(DictationStartOptions { insert_text: false, ..Default::default() }).await.unwrap();
+        let context = backend.state.read().unwrap().dictation_context.clone().unwrap();
+        assert_eq!(context.recording.silence_after_ms, None);
+        backend.cancel_dictation(None).await.unwrap();
         backend.shutdown().await.unwrap();
     }
 

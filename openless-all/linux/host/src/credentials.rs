@@ -1200,17 +1200,9 @@ fn keyring_entry(key: &CredentialKey) -> Result<keyring::Entry, BackendError> {
 
 #[cfg(target_os = "linux")]
 fn read_legacy_secret(account: &str) -> Result<Option<SecretValue>, BackendError> {
-    crate::linux_access::ensure_persistent_vault()?;
-    let entry = keyring::Entry::new(
-        openless_core::credentials_legacy::LEGACY_CREDENTIAL_SERVICE,
-        account,
-    )
-    .map_err(keyring_error)?;
-    run_with_vault_timeout("legacy-read", move || match entry.get_password() {
-        Ok(value) => Ok(Some(SecretValue::new(value))),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(keyring_error(error)),
-    })
+    let account = account.to_owned();
+    run_with_vault_timeout("legacy-read", move || crate::passive_secret::read(
+        openless_core::credentials_legacy::LEGACY_CREDENTIAL_SERVICE, &account))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -1228,12 +1220,8 @@ fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError
 
 #[cfg(target_os = "linux")]
 fn read_secret(key: &CredentialKey) -> Result<Option<SecretValue>, BackendError> {
-    let entry = keyring_entry(key)?;
-    run_with_vault_timeout("read", move || match entry.get_password() {
-        Ok(value) => Ok(Some(SecretValue::new(value))),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(keyring_error(error)),
-    })
+    let account = serde_json::to_string(key).map_err(|_| BackendError::new(BackendErrorCode::Internal, "failed to encode credential key"))?;
+    run_with_vault_timeout("read", move || crate::passive_secret::read(KEYRING_SERVICE, &account))
 }
 
 #[cfg(target_os = "linux")]
@@ -1282,12 +1270,8 @@ fn sync_secret_entry(
 fn read_sync_secret_value(
     account: &openless_core::credentials::SyncSecretAccount,
 ) -> Result<Option<SecretValue>, BackendError> {
-    let entry = sync_secret_entry(account)?;
-    run_with_vault_timeout("sync-read", move || match entry.get_password() {
-        Ok(value) => Ok(Some(SecretValue::new(value))),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(keyring_error(error)),
-    })
+    let account = account.as_str().to_owned();
+    run_with_vault_timeout("sync-read", move || crate::passive_secret::read(KEYRING_SERVICE, &account))
 }
 
 #[cfg(target_os = "linux")]

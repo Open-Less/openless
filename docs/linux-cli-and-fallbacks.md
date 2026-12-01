@@ -14,7 +14,7 @@ OpenLess on Linux no longer depends on a single input method or compositor proto
 1. **XDG GlobalShortcuts Portal** (Wayland/KDE/GNOME/wlroots, explicitly authorized; uses Freedesktop Shortcuts Spec XKB keysym triggers).
 2. **Pure X11 `XGrabKey`** (automatically enabled on pure X11 sessions when Fcitx5 is unavailable; runtime `dlopen("libX11.so.6")` with zero compile-time X11 dependency).
 3. **Fcitx5 Plugin** (within connected Fcitx5 input contexts).
-4. **CLI / Unix Control Socket** (`openless ctl toggle|dictate|ask`) — works in any window manager (Sway, Hyprland, i3, KDE, GNOME) and over TTY/SSH.
+4. **CLI / Unix Control Socket** (`openless ctl toggle|dictate`) — works in any window manager (Sway, Hyprland, i3, KDE, GNOME) and over TTY/SSH.
 
 ### Active Window Identity, Selection, Picker & Audio Fallbacks
 - **Front App Detection (`active_window.rs`)**: `Fcitx5` -> `AT-SPI2` -> `Hyprland (hyprctl)` -> `Sway (swaymsg)` -> `X11 (_NET_ACTIVE_WINDOW / _NET_WM_PID / WM_CLASS via dlopen libX11)` — metadata only, never reads window titles; feeds automatic per-app style routing even without Fcitx5/AT-SPI.
@@ -48,6 +48,63 @@ openless ctl status --json      # Machine-readable JSON status
 openless ctl daemon stop        # Stop cleanly (alias: openless ctl quit)
 ```
 
+### Quiet terminal recording and volume-based automatic stop
+
+`openless ctl dictate --tty` uses the existing local volume-threshold detector,
+not WebRTC/Silero VAD and not a cloud request. No new classifier, model download,
+or VAD runtime dependency is needed. The policy is frozen for this terminal
+session: ten seconds without crossing the threshold cancels; after sustained
+above-threshold audio, fifteen seconds below the threshold requests stop and
+processing. Noise can count as activity; this is not a claim of human-speech
+recognition. Desktop/remote defaults and saved preferences are not changed.
+
+The quiet capture path does not print recording/status prompts, change termios,
+or consume terminal keys. It returns only the explicit result on stdout, for a
+shell widget to insert. A pre-capture tone completes before the microphone starts;
+completion/cancel/error have best-effort tones. If the start tone cannot play,
+recording does not start unless `--no-cues` was explicitly selected. The existing
+native CPAL audio path is reused. `--manual` selects the old interactive path;
+TTY detection defaults to quiet mode when stdin is a terminal and neither DISPLAY
+nor WAYLAND_DISPLAY is set. Generated shell/editor bindings explicitly use
+`--tty`. The management dashboard below is a separate, explicitly opened view.
+
+Client disconnect cancels its owned session. Five seconds without capture
+progress cancels as an audio fault, not silence; a thirty-minute session deadline
+also cancels. Text is never injected into an arbitrary terminal. Automatic
+terminal stop is handled only for the owned generation, with no uncertain replay.
+The tmux snippet no longer draws a popup or automatically pastes into a potentially
+changed program: it records into a named `openless-<pane-id>` buffer for explicit
+paste. Fully verified automatic tmux delivery remains follow-up work.
+
+### Shell compatibility and generated bindings
+
+Bash 5+ reports Readline cursor positions in characters; older Bash reports byte
+offsets. Generated bindings use the matching slicing/counting behavior, preserve
+the caller's locale, and append text literally, never `eval` it. A nonzero
+dictation exit leaves the original command buffer unchanged. Real interactive
+Bash 5 and private-tmux tests cover Chinese, emoji and multiline results; legacy
+Bash, Fish and Zsh still need their own installed-version acceptance tests.
+Custom binding notation is validated before generating shell/Lua configuration:
+quoting, command substitutions, control characters and tmux/Fish command or
+redirection injection are rejected. This is not support for arbitrary shell code
+in `--key`.
+
+### Backend exit and cancellation
+
+SIGTERM, SIGINT (Ctrl+C), SIGHUP, the tray quit action and `ctl daemon stop` share
+one bounded shutdown path. New control/HTTP dispatcher operations are refused,
+accessibility targets are revoked, and Core shuts down recording/processing rather
+than finishing/transcribing it. Microphone monitoring and authorized shortcut
+sessions are released. Cleanup has a ten-second budget; a failure/timeout exits
+nonzero, never retries or replays uncertain text. Signals are registered before
+readiness is published. Normal completion removes only the owned runtime socket
+inodes and releases the data writer lock, so the same profile can restart.
+
+`ctl daemon stop` acknowledges a **shutdown request**, not proof that cleanup has
+already completed. A signal cannot retract a write or remote request completed
+before shutdown. SIGKILL cannot perform graceful cleanup; the next start still
+uses the existing safe stale-socket checks. These paths do not require systemd.
+
 ### Low-memory interactive TTY dashboard
 
 ```sh
@@ -73,7 +130,7 @@ commands instead of `tui`.
 ### Local control transport safeguards
 
 The control socket parent must be a non-symlink directory owned by the current
-user with private permissions (normally `$XDG_RUNTIME_DIR`, mode `0700`). A new
+user with private permissions (normally `$XDG_RUNTIME_DIR/openless`, mode `0700`). A new
 fallback directory is created private; an existing public directory is rejected
 rather than silently changing administrator/user-selected permissions. If an
 older headless installation created `/tmp/openless-<uid>` as `0755`, inspect its
@@ -91,6 +148,75 @@ whole-request deadline, and at most 32 clients are served concurrently. Normal
 CLI replies are capped at 4 MiB; status/ping replies have a three-second deadline.
 Existing Ask streaming has its separate transport path and is not covered by
 that single-reply cap. This is local same-user IPC, not a remote API.
+
+### User/profile isolation and simultaneous login sessions
+
+The backend singleton uses `$XDG_RUNTIME_DIR/openless/openless-web.sock`, or a private
+`/tmp/openless-<uid>/openless-web.sock` fallback, never a global `/tmp` socket.
+It uses the same secure bind/lease mechanism as the control transport. An owned
+runtime parent such as mode `0711` is allowed if other users cannot write it;
+OpenLess creates only its own `0700` child and never chmods the shared runtime
+parent. A live older backend at the former socket path is detected and refused,
+not killed or unlinked. Separate
+Linux users normally have separate HOME/XDG data directories and runtime sockets.
+Data defaults to `$XDG_DATA_HOME/OpenLess` (`~/.local/share/OpenLess`).
+
+Before Core opens data, the backend rejects a foreign, symlink, relative or
+non-private data root and acquires `.backend.lock` there. New directories are
+created `0700`; existing directories must be reviewed and made private explicitly.
+The lock is `0600`, no-follow, user-owned, and held for the backend lifetime.
+Different profiles can run concurrently; even with different runtime directories,
+two login sessions cannot write the same data directory concurrently. The second
+fails clearly rather than corrupting history or credentials. This is not yet
+support for two independent desktop sessions sharing one profile live.
+
+CLI-only `--headless` startup does not create an HTTP listener: all CLI management
+uses the same-UID Unix socket. Graphical mode still has its HTTP surface; the UID
+checks on the control socket must **not** be described as authenticating that
+separate surface. Full cross-user graphical HTTP isolation remains follow-up work.
+No claim is made that audio devices support concurrent capture by multiple users.
+
+### Configuration and Wallet management without a GUI
+
+```sh
+openless ctl config get
+printf '%s' '{"/autoUpdateCheck":false}' | openless ctl config set
+printf '%s' '{"kind":"asr"}' | openless ctl config call list_channels
+openless ctl wallet status       # passive; never asks to unlock
+openless ctl wallet unlock       # explicit consent: may open a system dialog
+```
+
+`config set` accepts a JSON object mapping **JSON pointers** to edited values,
+using the exact preference names returned by `config get`. Core validates the
+result and applies its existing settings transaction/runtime effects. `config
+call COMMAND` is a same-user administrative API escape hatch for channels,
+credentials, vocabularies, styles, sync and other backend configuration commands;
+it deliberately reuses the existing dispatcher and validation, not a separate
+configuration implementation. Both read at most 48 KiB of JSON from stdin.
+Never put secrets/passwords in shell command arguments or a shell-history literal;
+use a protected input source or a future dedicated hidden prompt. Advanced calls
+can expose sensitive output and perform destructive operations: they are not a
+read-only status interface, and their output must not be logged casually.
+
+Credential reads now use bounded Secret Service `SearchItems`/`OpenSession`/
+`GetSecrets` calls without `Unlock`, `Prompt`, collection creation or implicit
+keyring-library unlock. Locked collections/items, including an item locking
+between search and read, return an error. `plain` is the standard authenticated
+local-bus session algorithm, not a plaintext-disk fallback. Explicit unlock
+remains a separate user action; writes/removals retain their existing keyring
+adapter and passive persistent-vault guard.
+
+Cloud-password fallback is **not implemented yet**. The current sync service also
+needs authentication and a Wallet-protected local key; a sync password alone does
+not bypass those dependencies. No plaintext fallback, silent cloud restore,
+automatic migration, or false successful cloud save has been added. An opt-in
+memory-only credential mode, encrypted cloud write/receipt handling and explicit
+Wallet-return migration remain required before enabling that feature.
+
+Fcitx hotkey configuration does not auto-activate an absent IME. When the addon is
+unavailable, desired settings can still be persisted; this does not mean those
+hotkeys are registered. Automatic replay after a later service restart remains a
+separate recovery concern.
 
 ### Bounded compositor metadata probes
 
@@ -135,7 +261,7 @@ iced integration; these changes do not require maintaining Qt/GTK UI code.
   failure do not open a second dialog. Explicit cancellation remains distinct
   from a timed-out request, which is closed and reported as failure.
 
-### Dictation & Terminal Q&A
+### Dictation (CLI chat excluded; help-me-write deferred)
 ```sh
 openless ctl dictate                      # Press Enter/Space to finish, Esc/Ctrl+C to cancel; prints text to stdout
 openless ctl dictate --copy               # Also copy result to system clipboard
@@ -144,8 +270,6 @@ openless ctl dictate --translate          # Dictate with translation enabled
 openless ctl dictate --note               # Save directly as a quick note
 openless ctl dictate --json --auto-start  # Auto-start daemon & output JSON
 openless ctl toggle                       # Toggle recording (ideal for WM/DE shortcuts)
-openless ctl ask "解释一下 systemd user"    # Stream answer directly to stdout
-openless ctl ask                          # Voice Q&A in terminal, stream answer to stdout
 ```
 
 ### Headless Management (No GUI Required)
