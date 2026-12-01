@@ -411,8 +411,8 @@ assertMatch(
 
 assertMatch(
   coordinatorRs,
-  /capsule_control_hit_rect[\s\S]*?WM_NCHITTEST[\s\S]*?HTTRANSPARENT/,
-  'capsule hit testing should cover X/Y and use a real native input region',
+  /capsule_control_regions[\s\S]*?references_visible[\s\S]*?WM_NCHITTEST[\s\S]*?HTTRANSPARENT/,
+  'capsule hit testing should cover X/Y, references/badges and use a real native input region',
 );
 assertMatch(
   capsuleHitTestRs,
@@ -421,8 +421,8 @@ assertMatch(
 );
 assertMatch(
   coordinatorRs,
-  /CreateRoundRectRgn[\s\S]*?SetWindowRgn/,
-  'capsule input region should be native',
+  /CreateRoundRectRgn[\s\S]*?CombineRgn[\s\S]*?SetWindowRgn/,
+  'capsule input region should union rounded native regions',
 );
 assertMatch(
   capsuleHitTestRs,

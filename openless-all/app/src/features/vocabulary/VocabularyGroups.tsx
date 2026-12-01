@@ -531,17 +531,19 @@ function CustomGroupVocabulary({
             label={t('vocab.searchPlaceholder')}
             expandTo="right"
           />
-          <button
-            type="button"
+          <Button
+            variant="blue"
+            size="sm"
             data-ol-round=""
-            className="ol-field ol-field-icon-action ol-pressable ol-vocab-add"
-            aria-label={t('vocab.newWord')}
+            iconOnly
+            className="ol-vocab-add"
+            ariaLabel={t('vocab.newWord')}
             title={t('vocab.newWord')}
             disabled={isBusy}
             onClick={() => onOpenAddWord()}
           >
-            <KubaiLineIcon name="plus" size={16} className="ol-vocab-add-icon" />
-          </button>
+            <KubaiLineIcon name="plus" size={16} />
+          </Button>
         </div>
         {groupStrip}
         <div className="ol-vocab-filter-actions">

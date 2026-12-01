@@ -135,16 +135,18 @@ function DefaultVocabulary({
             label={t('vocab.searchPlaceholder')}
             expandTo="right"
           />
-          <button
-            type="button"
+          <Btn
+            variant="blue"
+            size="sm"
             data-ol-round=""
-            className="ol-field ol-field-icon-action ol-pressable ol-vocab-add"
-            aria-label={t('vocab.newWord')}
+            iconOnly
+            className="ol-vocab-add"
+            ariaLabel={t('vocab.newWord')}
             title={t('vocab.newWord')}
             onClick={() => openAddModal()}
           >
-            <KubaiLineIcon name="plus" size={16} className="ol-vocab-add-icon" />
-          </button>
+            <KubaiLineIcon name="plus" size={16} />
+          </Btn>
         </div>
         {groupStrip}
         <div className="ol-vocab-filter-actions">
