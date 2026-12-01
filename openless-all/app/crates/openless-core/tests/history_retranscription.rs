@@ -254,8 +254,10 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     assert_eq!(boosted_result.text, "restored speech");
     let sent_samples: Vec<i16> = boosted_transcription
         .pcm()
-        .chunks_exact(2)
-        .map(|p| i16::from_le_bytes([p[0], p[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| i16::from_le_bytes(*p))
         .collect();
     assert_eq!(sent_samples[0], 12_000);
     assert_eq!(std::fs::read(&boosted_path).unwrap(), boosted_wav);

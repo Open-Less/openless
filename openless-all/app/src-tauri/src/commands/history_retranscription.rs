@@ -294,8 +294,8 @@ impl HistoryWavArchive {
             }
             file.read_exact(&mut buf[..to_read])
                 .map_err(|_| "historyRetranscribeStorage".to_string())?;
-            for pair in buf[..to_read].chunks_exact(2) {
-                let sample = i16::from_le_bytes([pair[0], pair[1]]);
+            for pair in buf[..to_read].as_chunks::<2>().0 {
+                let sample = i16::from_le_bytes(*pair);
                 total_samples += 1;
                 if sample != 0 {
                     nonzero_samples += 1;
@@ -371,13 +371,13 @@ impl openless_core::RecordingArchive for HistoryWavArchive {
                 let mut pcm = vec![0; len];
                 file.read_exact(&mut pcm)?;
                 if let Some(gain) = pcm_gain {
-                    for pair in pcm.chunks_exact_mut(2) {
-                        let sample = i16::from_le_bytes([pair[0], pair[1]]);
+                    for pair in pcm.as_chunks_mut::<2>().0 {
+                        let sample = i16::from_le_bytes(*pair);
                         let scaled = (f64::from(sample) * gain)
                             .round()
                             .clamp(f64::from(i16::MIN), f64::from(i16::MAX))
                             as i16;
-                        pair.copy_from_slice(&scaled.to_le_bytes());
+                        *pair = scaled.to_le_bytes();
                     }
                 }
                 Ok(pcm)

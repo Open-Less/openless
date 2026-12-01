@@ -3357,8 +3357,8 @@ impl WorkerAudioSummary {
         let mut samples = self.samples.get();
         let mut nonzero = self.nonzero.get();
         let mut peak = self.peak_abs_i16.get();
-        for pair in pcm_i16_le.chunks_exact(2) {
-            let sample = i16::from_le_bytes([pair[0], pair[1]]);
+        for pair in pcm_i16_le.as_chunks::<2>().0 {
+            let sample = i16::from_le_bytes(*pair);
             samples += 1;
             if sample != 0 {
                 nonzero += 1;
