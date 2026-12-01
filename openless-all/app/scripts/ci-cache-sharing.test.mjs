@@ -89,9 +89,20 @@ assert.ok(sharedKeys(androidApk).some((key) => key.startsWith('android-')));
 // gate and save only from beta, so a run costs ~40 s and the common PR pays no
 // runner for them at all.
 {
-  // 原生胶囊渲染器已删除，CI 里不再有它的作业；这里只锁住「没有回来」。
-  assert.doesNotMatch(ci, /\n  native-capsule:/, 'the native capsule job is gone');
-  assert.doesNotMatch(ci, /outputs\.capsule/, 'the capsule area gate is gone with the crate');
+  // beta still builds the native capsule crates for macOS and Windows. The
+  // Linux web capsule is separate and must not change their cache policy.
+  const capsuleJob = ci.match(/^  native-capsule:\n(?:^    .*\n|^\n)*/m)?.[0] ?? '';
+  assert.ok(capsuleJob, 'ci.yml must run the native capsule crates');
+  assert.match(capsuleJob, /shared-key: native-capsule\b/);
+  assert.match(
+    capsuleJob,
+    /save-if: \$\{\{ github\.ref == 'refs\/heads\/beta' && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\) \}\}/,
+  );
+  assert.match(
+    capsuleJob,
+    /if: needs\.changes\.outputs\.capsule != 'false'/,
+    'the native capsule job must stay gated on its own area',
+  );
   assert.ok(
     !existsSync(join(root, '.github/workflows/native-capsule.yml')),
     'native-capsule.yml must stay removed',

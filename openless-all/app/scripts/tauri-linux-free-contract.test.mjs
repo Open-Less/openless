@@ -1,20 +1,11 @@
-import { readdir, readFile } from 'node:fs/promises';
-import { access, constants } from 'node:fs/promises';
+import { access, constants, readdir, readFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
-// The Tauri shell no longer ships a Linux desktop target: Linux runs the host
-// host in `openless-all/linux/host`. This contract keeps that split from
-// drifting back — a Linux-only cfg block, a Linux-only dependency, or a Linux
-// branch in the React frontend would silently re-grow an unsupported target.
-//
-// Kept on purpose (so the checks below stay narrow):
-//   - `src-tauri/src/lib.rs` keeps a `#[cfg(target_os = "linux")] compile_error!`
-//     guard so an accidental Linux build fails with an actionable message.
-//   - i18n platform descriptions may legitimately say "Windows / Linux"
-//     because Linux users still run the product through the host host.
-
-const appRoot = new URL('..', import.meta.url);
+// Tauri no longer ships a Linux desktop target. Its compile_error! guard in
+// src-tauri/src/lib.rs intentionally rejects accidental Linux builds.
+// The separate Linux web host runs the shared React UI through Qt or GTK.
+// Shared UI may use host and capability helpers; i18n can name Linux directly.
 const tauriSrc = fileURLToPath(new URL('../src-tauri/src', import.meta.url));
 const reactSrc = fileURLToPath(new URL('../src', import.meta.url));
 const failures = [];
@@ -83,9 +74,9 @@ try {
 }
 
 // ── 3. React: Linux branches must go through the capability layer ───────────
-// Linux 现在和 macOS/Windows 共用同一份 React 界面：允许的能力判断只有
-// `PlatformCapabilities`（`linuxHost` / `supports*`）与 `detectOS() === 'linux'`。
-// 不允许再出现旧的 Linux 专属实现（自定义标题栏常量、`ol-linux-*` 类名）。
+// Keep Linux literals in the host/capability layer and existing platform
+// selectors. Shared components use the helpers rather than repeating checks.
+// No file may revive the old custom Linux title bar.
 const ALLOWED_LINUX_FILES = new Set([
   'runtime/environment.ts', // 宿主检测
   'runtime/platform.ts', // 平台能力
@@ -107,7 +98,7 @@ for (const file of reactFiles) {
   if (!ALLOWED_LINUX_FILES.has(relative)) patterns.push(/['"]linux['"]/);
   for (const pattern of patterns) {
     const match = source.match(pattern);
-    if (match) failures.push(`${file}: React still branches on Linux (${match[0]})`);
+    if (match) failures.push(`${relative}: unexpected Linux-specific code (${match[0]})`);
   }
 }
 

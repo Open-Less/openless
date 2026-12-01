@@ -17,8 +17,9 @@ const required = [
   'android/aidl',
   'harmony/entry/src/main/cpp/CMakeLists.txt',
   'harmony/rust/Cargo.toml',
-  'linux/egui/Cargo.toml',
-  'linux/egui/package-revision',
+  'linux/host/Cargo.toml',
+  'linux/host/package-revision',
+  'linux/web/Cargo.toml',
   'linux/fcitx5-plugin/CMakeLists.txt',
   'windows/ime/OpenLessIme.sln',
   'windows/nsis/openless-ime-hooks.nsh',
@@ -47,7 +48,7 @@ for (const path of [
 ]) {
   assert.ok(existsSync(resolve(app, 'src-tauri', path)), `Tauri asset: ${path}`);
 }
-for (const member of ['linux/egui', 'harmony/rust']) {
+for (const member of ['linux/host', 'linux/web', 'harmony/rust']) {
   assert.match(read(`${member}/Cargo.toml`), /workspace = "\.\.\/\.\.\/app"/);
   assert.match(read(`${member}/Cargo.toml`), /path = "\.\.\/\.\.\/app\/crates\/openless-core"/);
   assert.ok(read('app/Cargo.toml').includes(`"../${member}"`));
@@ -164,11 +165,16 @@ function validateWorkflow(source, name = 'fixture.yml') {
       // guard, and a missing-both branch must fail explicitly.
       const guardedOldPaths = new Set();
       for (const match of step.run.matchAll(
-        /if \[ -f (\.\.\/(?:harmony|macos|linux)\/[^\s]+) \]; then\n\s+(\w+)=\1\n\s*elif \[ -f ((?:scripts|linux-egui)\/[^\s]+) \]; then\n\s+\2=\3\n\s*else\n\s+echo "::error::Missing source input:[^\n]+\n\s+exit 1\n\s*fi/g,
+        /if \[ -f (\.\.\/(?:harmony|macos|linux)\/[^\s]+) \]; then\n\s+(\w+)=\1\n(?:\s*elif \[ -f (\.\.\/linux\/egui\/package-revision) \]; then\n\s+\2=\3\n)?\s*elif \[ -f ((?:scripts|linux-egui)\/[^\s]+) \]; then\n\s+\2=\4\n\s*else\n\s+echo "::error::Missing source input:[^\n]+\n\s+exit 1\n\s*fi/g,
       )) {
         assert.ok(name.startsWith('release-'), `historical fallback outside a release: ${context}`);
         check(match[1]);
-        guardedOldPaths.add(match[3]);
+        if (match[3]) {
+          assert.equal(name, 'release-harmony.yml');
+          assert.equal(match[1], '../linux/host/package-revision');
+          assert.equal(match[4], 'linux-egui/package-revision');
+        }
+        guardedOldPaths.add(match[4]);
       }
       for (const match of step.run.matchAll(
         /if \(Test-Path -LiteralPath '(\.\.\/windows\/scripts\/[^']+)' -PathType Leaf\) \{\n\s+\$(\w+) = '\1'\n\s*\} elseif \(Test-Path -LiteralPath '(scripts\/[^']+)' -PathType Leaf\) \{\n\s+\$\2 = '\3'\n\s*\} else \{\n\s+throw "Missing source input:[^\n]+\n\s*\}/g,

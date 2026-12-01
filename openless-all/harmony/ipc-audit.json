@@ -1,8 +1,8 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 206,
+  "total": 208,
   "wired": 108,
-  "missing": 98,
+  "missing": 100,
   "commands": [
     {
       "name": "accept_history_learning",
@@ -885,6 +885,13 @@
         "src/lib/ipc/permissions.ts"
       ],
       "implementation": "arkts"
+    },
+    {
+      "name": "pick_directory",
+      "calledFrom": [
+        "src/runtime/files.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "pick_style_pack_zip",

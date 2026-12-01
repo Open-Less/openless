@@ -19,23 +19,27 @@ try {
         // Execute the actual resolver, not a reimplementation, in both source
         // layouts. The both-present case proves new paths take precedence.
         for (const match of run.matchAll(
-          /if \[ -f ([^\s]+) \]; then\n\s+(\w+)=\1\n\s*elif \[ -f ([^\s]+) \]; then\n\s+\2=\3\n\s*else\n\s+echo "::error::Missing source input:[^\n]+\n\s+exit 1\n\s*fi/g,
+          /if \[ -f ([^\s]+) \]; then\n\s+(\w+)=\1\n(?:\s*elif \[ -f ([^\s]+) \]; then\n\s+\2=\3\n)?\s*elif \[ -f ([^\s]+) \]; then\n\s+\2=\4\n\s*else\n\s+echo "::error::Missing source input:[^\n]+\n\s+exit 1\n\s*fi/g,
         )) {
-          const [block, current, variable, legacy] = match;
+          const [block, current, variable, intermediate, legacy] = match;
+          if (variable === 'revision_file') {
+            assert.deepEqual([current, intermediate, legacy], [
+              '../linux/host/package-revision',
+              '../linux/egui/package-revision',
+              'linux-egui/package-revision',
+            ]);
+          }
+          const paths = [current, intermediate, legacy].filter(Boolean);
           bashCount++;
-          for (const mode of ['new', 'old', 'both', 'missing']) {
-            const root = join(scratch, `bash-${bashCount}-${mode}`);
-            const cwd = join(root, 'app');
+          // Exercise all subsets of the source layouts, including precedence.
+          for (let mask = 0; mask < 2 ** paths.length; mask++) {
+            const cwd = join(scratch, `bash-${bashCount}-${mask}`, 'app');
             mkdirSync(cwd, { recursive: true });
-            for (const [path, layout] of [
-              [current, 'new'],
-              [legacy, 'old'],
-            ]) {
-              if (mode !== layout && mode !== 'both') continue;
+            const present = paths.filter((_, index) => mask & (1 << index));
+            for (const path of present) {
               const destination = join(cwd, path);
               mkdirSync(dirname(destination), { recursive: true });
-              // Revision and operational scripts are both selected as files.
-              writeFileSync(destination, layout + '\n');
+              writeFileSync(destination, path + '\n');
             }
             const result = spawnSync('bash', ['-eu', '-c', block + `\ncat "$${variable}"`], {
               cwd,
@@ -43,12 +47,12 @@ try {
               timeout: 5000,
             });
             assert.ifError(result.error);
-            if (mode === 'missing') {
+            if (present.length === 0) {
               assert.notEqual(result.status, 0);
               assert.match(result.stderr, /Missing source input/);
             } else {
               assert.equal(result.status, 0, result.stderr);
-              assert.equal(result.stdout.trim(), mode === 'old' ? 'old' : 'new');
+              assert.equal(result.stdout.trim(), present[0]);
             }
           }
           // A resolver is useful only if the actual invocation consumes it.

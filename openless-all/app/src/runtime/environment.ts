@@ -102,8 +102,16 @@ export function isTauriHost(): boolean {
   return getRuntimeEnvironment().host === 'tauri';
 }
 
-export function isLinuxHost(): boolean {
-  return getRuntimeEnvironment().host === 'linux';
+export function isLinuxHost(environment = getRuntimeEnvironment()): boolean {
+  return environment.host === 'linux';
+}
+
+export function isDesktopOS(os: OS): boolean {
+  return os === 'mac' || os === 'win' || os === 'linux';
+}
+
+export function supportsCapsuleInputRegions(os: OS): boolean {
+  return os === 'mac' || os === 'linux';
 }
 
 export function isNativeDesktopHost(): boolean {
