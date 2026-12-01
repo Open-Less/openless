@@ -2335,15 +2335,7 @@ impl TauriCapsuleWindow {
         if hwnd.0.is_null() {
             return;
         }
-        let _ = install_capsule_hit_test_proc(
-            hwnd,
-            CapsuleHitTestRect {
-                left: 0,
-                right: 0,
-                top: 0,
-                bottom: 0,
-            },
-        );
+        let _ = install_capsule_hit_test_rects(hwnd, Vec::new());
     }
 
     fn refresh_style(&self) {
