@@ -140,20 +140,36 @@ jobs:
 
   prepare-release:
     name: Prepare shared draft
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref_name, '-tauri')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref_name, '-tauri')) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      repair_target_draft: ${{ steps.verify-repair-draft.outputs.draft }}
     steps:
+      - name: Verify targeted Stable draft release exists
+        id: verify-repair-draft
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '(.isDraft and (.isPrerelease | not))')
+          [ "$draft" = true ] || { echo "::error::Only an existing Stable draft may be repaired"; exit 1; }
+          echo "draft=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: inputs.release_tag == ''
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: inputs.release_tag == ''
         with:
           node-version: '22'
       - name: Prepare the shared release without modifying published versions
+        if: inputs.release_tag == ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
@@ -198,13 +214,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_PLATFORM: ${{ inputs.platform }}
+          REPAIR_TARGET_DRAFT: ${{ needs.prepare-release.outputs.repair_target_draft }}
         run: |
           set -euo pipefail
           [ "$INPUT_PLATFORM" = windows ] || { echo "::error::Repair dispatch is Windows-only"; exit 1; }
           [[ "$OPENLESS_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-tauri$ ]] || { echo "::error::Expected an existing Stable Tauri tag"; exit 1; }
           permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
           [ "$permission" = admin ] || { echo "::error::Release repair requires an administrator"; exit 1; }
-          draft=$(gh release view "$OPENLESS_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '(.isDraft and (.isPrerelease | not))')
+          draft=$(gh release view "$OPENLESS_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '(.isDraft and (.isPrerelease | not))' 2>/dev/null || echo "$REPAIR_TARGET_DRAFT")
           [ "$draft" = true ] || { echo "::error::Only an existing Stable draft may be repaired"; exit 1; }
 
       - name: Verify requested macOS smoke commit
