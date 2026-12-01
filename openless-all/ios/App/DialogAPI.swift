@@ -96,6 +96,8 @@ final class DialogAPI: ObservableObject {
     let id: UUID
     let message: String
     let actionTitle: String
+    /// Commit window; the undo pill draws it as a countdown ring.
+    var duration: TimeInterval = 4.5
   }
 
   struct TopToastState: Identifiable, Equatable {
@@ -126,7 +128,9 @@ final class DialogAPI: ObservableObject {
   @Published var activeLiftedContext: LiftedContextState?
   @Published var liftedHiddenCardID: String?
   @Published var activeSheet: SheetState?
-  @Published var activeUndoToast: UndoToastState?
+  @Published var activeUndoToast: UndoToastState? {
+    didSet { if oldValue?.id != activeUndoToast?.id { updateTopOverlayWindowVisibility() } }
+  }
   @Published var activeTopToast: TopToastState?
   @Published var activeProgressNotification: ProgressNotificationState?
   @Published private(set) var optimisticDeletedIDs: Set<String> = []
@@ -172,11 +176,13 @@ final class DialogAPI: ObservableObject {
     let hasPrompt = activePrompt != nil
     let hasProgress = activeProgressNotification != nil
     let hasToast = activeTopToast != nil
-    let hasTopOverlay = hasPrompt || hasProgress || hasToast
+    let hasUndo = activeUndoToast != nil
+    let hasTopOverlay = hasPrompt || hasProgress || hasToast || hasUndo
     if hasTopOverlay {
       overlayWindowHost?.attachIfNeeded()
     }
-    overlayWindowHost?.update(visible: hasTopOverlay, interactivePrompt: hasPrompt, interactiveProgress: hasProgress)
+    overlayWindowHost?.update(
+      visible: hasTopOverlay, interactivePrompt: hasPrompt, interactiveProgress: hasProgress, interactiveUndo: hasUndo)
   }
 
   // MARK: - Confirm / Alert API
@@ -398,7 +404,7 @@ final class DialogAPI: ObservableObject {
     pendingCommitToken = token
     pendingCommitWork = commit
     pendingUndoRollback = onRollback
-    activeUndoToast = UndoToastState(id: token, message: message, actionTitle: actionTitle)
+    activeUndoToast = UndoToastState(id: token, message: message, actionTitle: actionTitle, duration: duration)
 
     pendingCommitTask = Task { @MainActor [weak self] in
       do {
@@ -545,6 +551,11 @@ final class DialogAPI: ObservableObject {
     overlayWindowHost?.setProgressCardFrame(frame)
   }
 
+  /// Window-space frame of the undo toast; only this rect intercepts touches.
+  func reportUndoToastFrame(_ frame: CGRect) {
+    overlayWindowHost?.setUndoToastFrame(frame)
+  }
+
   func dismissProgressNotification(id: UUID? = nil) {
     if let id, activeProgressNotification?.id != id {
       // Still pending its show delay: cancel it so a stale card never appears later.
@@ -645,14 +656,18 @@ final class DialogAPI: ObservableObject {
 private final class PassthroughOverlayWindow: UIWindow {
   var capturesFullScreen = false
   var capturesTopProgress = false
+  var capturesUndo = false
   var progressCardFrame: CGRect = .null
+  var undoToastFrame: CGRect = .null
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     if !capturesFullScreen {
-      // Only the card itself takes touches; everything around it passes through.
-      guard capturesTopProgress, !progressCardFrame.isNull,
-        progressCardFrame.insetBy(dx: -4, dy: -4).contains(point)
-      else { return nil }
+      // Only the cards themselves take touches; everything around them passes through.
+      let onProgress = capturesTopProgress && !progressCardFrame.isNull
+        && progressCardFrame.insetBy(dx: -4, dy: -4).contains(point)
+      let onUndo = capturesUndo && !undoToastFrame.isNull
+        && undoToastFrame.insetBy(dx: -4, dy: -4).contains(point)
+      guard onProgress || onUndo else { return nil }
     }
     guard let hit = super.hitTest(point, with: event) else { return nil }
     if !capturesFullScreen && (hit === self || hit === rootViewController?.view) {
@@ -703,17 +718,23 @@ private final class TopOverlayWindowHost {
     self.window = overlayWindow
   }
 
-  func update(visible: Bool, interactivePrompt: Bool, interactiveProgress: Bool) {
+  func update(visible: Bool, interactivePrompt: Bool, interactiveProgress: Bool, interactiveUndo: Bool) {
     guard let window else { return }
     window.capturesFullScreen = interactivePrompt
     window.capturesTopProgress = interactiveProgress
+    window.capturesUndo = interactiveUndo
     if !interactiveProgress { window.progressCardFrame = .null }
-    window.isUserInteractionEnabled = interactivePrompt || interactiveProgress
+    if !interactiveUndo { window.undoToastFrame = .null }
+    window.isUserInteractionEnabled = interactivePrompt || interactiveProgress || interactiveUndo
     window.isHidden = !visible
   }
 
   func setProgressCardFrame(_ frame: CGRect) {
     window?.progressCardFrame = frame
+  }
+
+  func setUndoToastFrame(_ frame: CGRect) {
+    window?.undoToastFrame = frame
   }
 }
 
@@ -733,10 +754,25 @@ private struct TopMostDialogOverlayView: View {
       }
 
       VStack(spacing: 8) {
+        if let undo = dialogAPI.activeUndoToast {
+          LiquidGlassUndoBar(state: undo) {
+            dialogAPI.triggerUndo()
+          }
+          .background {
+            GeometryReader { geo in
+              Color.clear
+                .onAppear { dialogAPI.reportUndoToastFrame(geo.frame(in: .global)) }
+                .onChange(of: geo.frame(in: .global)) { dialogAPI.reportUndoToastFrame($0) }
+            }
+          }
+          .padding(.horizontal, AppDesign.Space.page)
+          .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        }
         if let toast = dialogAPI.activeTopToast {
           TopConfirmationToastView(state: toast)
             .id(toast.id)
             .allowsHitTesting(false)
+            .padding(.horizontal, AppDesign.Space.page)
             .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         }
         if let progress = dialogAPI.activeProgressNotification {
@@ -768,6 +804,10 @@ private struct TopMostDialogOverlayView: View {
       .animation(
         ProductMotion.resolve(dialogAPI.activeTopToast != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
         value: dialogAPI.activeTopToast
+      )
+      .animation(
+        ProductMotion.resolve(dialogAPI.activeUndoToast != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
+        value: dialogAPI.activeUndoToast
       )
       .animation(
         ProductMotion.resolve(dialogAPI.activeProgressNotification != nil ? ProductMotion.enterPanel : ProductMotion.exitPanel, reduce: reduceMotion),

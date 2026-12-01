@@ -427,6 +427,7 @@ struct KubaiIconView: View {
   @State private var pulseActive = false
   @State private var pulsePhase: Int = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.pageEnterPulse) private var pageEnterPulse
 
   init(
     _ name: KubaiIconName,
@@ -461,6 +462,7 @@ struct KubaiIconView: View {
     .rotationEffect(wholeIconRotation)
     .offset(wholeIconOffset)
     .onChange(of: trigger) { _ in playPulse() }
+    .onChange(of: pageEnterPulse) { _ in playPulse() }
     .accessibilityHidden(true)
   }
 

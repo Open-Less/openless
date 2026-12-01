@@ -185,11 +185,21 @@ private struct ProductDockClearanceKey: EnvironmentKey {
   static let defaultValue: CGFloat = 0
 }
 
+private struct PageEnterPulseKey: EnvironmentKey {
+  static let defaultValue = 0
+}
+
 extension EnvironmentValues {
   /// Bottom clearance reserved for the floating official UITabBar dock on root tab screens only.
   var productDockClearance: CGFloat {
     get { self[ProductDockClearanceKey.self] }
     set { self[ProductDockClearanceKey.self] = newValue }
+  }
+
+  /// Bumped when a tab page is entered; Kubai icons on that page replay their motion once.
+  var pageEnterPulse: Int {
+    get { self[PageEnterPulseKey.self] }
+    set { self[PageEnterPulseKey.self] = newValue }
   }
 }
 

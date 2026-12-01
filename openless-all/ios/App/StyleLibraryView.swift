@@ -57,6 +57,7 @@ struct StyleLibraryView: View {
   @State private var configurationRefreshPending = false
   @State private var selectedInstalledDetailID: String?
   @State private var selectedMarketItem: MarketStyle?
+  @State private var detailOpenID = UUID()
   @State private var detailClosedAt = Date.distantPast
   @State private var pendingDetailOpen: Task<Void, Never>?
   @State private var marketRetrying = false
@@ -99,13 +100,22 @@ struct StyleLibraryView: View {
   /// animating left an empty page behind.
   private func openDetail(_ push: @escaping () -> Void) {
     pendingDetailOpen?.cancel()
+    let present = {
+      detailOpenID = UUID()
+      push()
+    }
     let wait = 0.45 - Date().timeIntervalSince(detailClosedAt)
-    guard wait > 0 else { push(); return }
+    guard wait > 0 else { present(); return }
     pendingDetailOpen = Task { @MainActor in
       try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
       guard !Task.isCancelled, !hasDetailOpen else { return }
-      push()
+      present()
     }
+  }
+
+  private func closeDetail() {
+    selectedInstalledDetailID = nil
+    selectedMarketItem = nil
   }
 
   private var hasDetailOpen: Bool {
@@ -169,8 +179,9 @@ struct StyleLibraryView: View {
               library: library,
               styleID: id,
               hapticsEnabled: hapticsEnabled,
-              onRemoved: { selectedInstalledDetailID = nil }
+              onClose: closeDetail
             )
+            .id(detailOpenID)
             .cardZoomNavigationTransition(sourceID: "style-\(id)", in: styleZoomNS)
           }
       }
@@ -196,7 +207,8 @@ struct StyleLibraryView: View {
             )
           }
           .navigationDestinationCompat(item: $selectedMarketItem) { item in
-            MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled)
+            MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled, onClose: closeDetail)
+              .id(detailOpenID)
               .cardZoomNavigationTransition(sourceID: "market-\(item.id)", in: styleZoomNS)
           }
       }
@@ -238,6 +250,12 @@ struct StyleLibraryView: View {
       if !open { detailClosedAt = Date() }
       onDetailActiveChanged(open)
     }
+    .onChange(of: selectedInstalledDetailID) { id in
+      if id == nil { closeDetail() }
+    }
+    .onChange(of: selectedMarketItem) { item in
+      if item == nil { closeDetail() }
+    }
     .onChange(of: section) { next in
       stylesEditing = false
       pendingInlineDeleteStyleID = nil
@@ -266,6 +284,8 @@ struct StyleLibraryView: View {
       marketLoadGate.update(loading: isMarketInitialLoading)
     }
     .onDisappear {
+      pendingDetailOpen?.cancel()
+      closeDetail()
       stylesEditing = false
       pendingInlineDeleteStyleID = nil
       translationEditing = false
@@ -404,7 +424,7 @@ struct StyleLibraryView: View {
                 showingInlineDelete: stylesEditing && pendingInlineDeleteStyleID == style.id,
                 hapticsEnabled: hapticsEnabled,
                 onTapDetail: {
-                  guard !library.blocked else { return }
+                  guard !library.blocked, dialogAPI.liftedHiddenCardID != "style-\(style.id)" else { return }
                   searchOpen = false
                   openDetail { selectedInstalledDetailID = style.id }
                 },
@@ -911,6 +931,7 @@ private struct StyleCardRow: View {
   var onFrameUpdated: ((CGRect) -> Void)? = nil
 
   @State private var frameBox = ViewFrameBox()
+  @State private var pressed = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -948,6 +969,10 @@ private struct StyleCardRow: View {
       )
       .background(FrameCaptureAnchor(box: frameBox))
       .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
+      // Same pressed look as PressFeedbackStyle; the card keeps its own tap and long press.
+      .scaleEffect(pressed && !reduceMotion ? 0.965 : 1)
+      .opacity(pressed ? 0.84 : 1)
+      .animation(ProductMotion.resolve(pressed ? ProductMotion.press : ProductMotion.spring, reduce: reduceMotion), value: pressed)
       .onTapGesture {
         if editing {
           onDismissInlineDelete()
@@ -955,12 +980,12 @@ private struct StyleCardRow: View {
           onTapDetail()
         }
       }
-      .onLongPressGesture(minimumDuration: 0.36) {
+      .onLongPressGesture(minimumDuration: 0.36, perform: {
         guard !editing else { return }
         let rect = frameBox.globalFrame
         onFrameUpdated?(rect)
         onLongPress(rect)
-      }
+      }, onPressingChanged: { pressed = $0 })
       .accessibilityIdentifier("styleDetail-\(style.id)")
 
       if editing && style.canRemove && showingInlineDelete {
@@ -1056,12 +1081,11 @@ private struct InstalledStyleDetailView: View {
   @ObservedObject var library: StyleLibrary
   let styleID: String
   let hapticsEnabled: Bool
-  let onRemoved: () -> Void
+  let onClose: () -> Void
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @StateObject private var loadGate = DelayedLoadingGate()
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
-  @Environment(\.dismiss) private var dismiss
   @State private var detail: StyleDetail?
   @State private var error: String?
   @State private var loading = false
@@ -1082,7 +1106,7 @@ private struct InstalledStyleDetailView: View {
   var body: some View {
     VStack(spacing: 0) {
       LiquidGlassCardExpandNavBar(title: "风格详情") {
-        dismiss()
+        onClose()
       }
 
       ScrollView {
@@ -1267,7 +1291,7 @@ private struct InstalledStyleDetailView: View {
         destructive: true
       )
       guard confirmed else { return }
-      onRemoved()
+      onClose()
       dialogAPI.scheduleUndoableDeletion(
         ids: ["style-\(style.id)"],
         message: "已移除风格"
@@ -1415,11 +1439,11 @@ private struct MarketStyleDetailView: View {
   @ObservedObject var library: StyleLibrary
   let item: MarketStyle
   let hapticsEnabled: Bool
+  let onClose: () -> Void
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @StateObject private var loadGate = DelayedLoadingGate()
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
-  @Environment(\.dismiss) private var dismiss
   @State private var detail: MarketStyleDetail?
   @State private var error: String?
   @State private var loading = false
@@ -1437,7 +1461,7 @@ private struct MarketStyleDetailView: View {
   var body: some View {
     VStack(spacing: 0) {
       LiquidGlassCardExpandNavBar(title: "市场详情") {
-        dismiss()
+        onClose()
       }
 
       ScrollView {

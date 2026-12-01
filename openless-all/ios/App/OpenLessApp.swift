@@ -61,6 +61,8 @@ struct RootView: View {
   @ObservedObject var dialogAPI: DialogAPI
   @Binding var tab: Int
   @State private var installationVisible = false
+  /// Per-tab counters bumped on each tab entry; pages replay their icon motion once.
+  @State private var pageEnterTriggers: [Int: Int] = [:]
   @State private var installationDragOffset: CGFloat = 0
   @State private var historyPath: [CoreHistoryEntry] = []
   @State private var styleSection = StyleLibrarySection.library
@@ -136,6 +138,7 @@ struct RootView: View {
             onOpenHistory: { tab = 1 },
             onOpenInstallation: openKeyboardInstallation
           )
+          .environment(\.pageEnterPulse, pageEnterTriggers[0, default: 0])
         }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("概览", systemImage: "chart.bar.xaxis") }.tag(0)
@@ -147,6 +150,7 @@ struct RootView: View {
             detailPath: $historyPath,
             onSearchActiveChanged: { searchDockHidden = $0 }
           )
+          .environment(\.pageEnterPulse, pageEnterTriggers[1, default: 0])
         }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("历史", systemImage: "clock") }.tag(1)
@@ -157,6 +161,7 @@ struct RootView: View {
             controller: controller,
             onSearchActiveChanged: { searchDockHidden = $0 }
           )
+          .environment(\.pageEnterPulse, pageEnterTriggers[3, default: 0])
         }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("词典", systemImage: "character.book.closed") }.tag(3)
@@ -175,7 +180,8 @@ struct RootView: View {
             controller: controller,
             onOpenStyles: { tab = 4 },
             onOpenKeyboardInstallation: openKeyboardInstallation,
-            onSearchActiveChanged: { searchDockHidden = $0 }
+            onSearchActiveChanged: { searchDockHidden = $0 },
+            pageEnterTrigger: pageEnterTriggers[2, default: 0]
           )
         }
         .toolbar(.hidden, for: .tabBar)
@@ -197,23 +203,8 @@ struct RootView: View {
         .allowsHitTesting(dockVisible)
         .accessibilityHidden(!dockVisible)
 
-        if let undo = dialogAPI.activeUndoToast {
-          LiquidGlassUndoBar(state: undo) {
-            dialogAPI.triggerUndo()
-          }
-          .padding(.bottom, AppDesign.dockClearance + 12)
-          .transition(
-            reduceMotion
-              ? .opacity
-              : .scale(scale: 0.88).combined(with: .opacity)
-          )
-        }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-      .animation(
-        ProductMotion.resolve(dialogAPI.activeUndoToast != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
-        value: dialogAPI.activeUndoToast
-      )
       .animation(
         ProductMotion.resolve(dockVisible ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion),
         value: dockVisible
@@ -222,6 +213,13 @@ struct RootView: View {
 
       // Layer 2.5: Keyboard installation page, opaque and above the dock.
       if installationVisible {
+        // Dims the tab content exposed by the swipe-back and keeps taps from reaching it.
+        Color.black
+          .opacity(0.12 * Double(max(0, 1 - installationDragOffset / max(1, UIScreen.main.bounds.width))))
+          .ignoresSafeArea()
+          .contentShape(Rectangle())
+          .transition(.opacity)
+          .zIndex(29)
         KeyboardInstallationView(controller: controller, onBack: closeKeyboardInstallation)
           .background { AppDesign.canvas.ignoresSafeArea() }
           .shadow(color: .black.opacity(installationDragOffset > 0 ? 0.18 : 0), radius: 12, x: -4)
@@ -266,7 +264,8 @@ struct RootView: View {
     .onDisappear {
       dialogAPI.cancelAllConfirmations()
     }
-    .onChange(of: tab) { _ in
+    .onChange(of: tab) { next in
+      pageEnterTriggers[next, default: 0] &+= 1
       if installationVisible { closeKeyboardInstallation() }
       searchDockHidden = false
       dialogAPI.dismissOverlays()

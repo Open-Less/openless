@@ -7,6 +7,8 @@ struct SettingsView: View {
   var onOpenStyles: (() -> Void)? = nil
   var onOpenKeyboardInstallation: () -> Void
   var onSearchActiveChanged: (Bool) -> Void = { _ in }
+  /// Bumped by the root each time the Settings tab is entered; row icons then play once, top to bottom.
+  var pageEnterTrigger: Int = 0
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @State private var query = ""
@@ -22,12 +24,14 @@ struct SettingsView: View {
     controller: AppController,
     onOpenStyles: (() -> Void)? = nil,
     onOpenKeyboardInstallation: @escaping () -> Void,
-    onSearchActiveChanged: @escaping (Bool) -> Void = { _ in }
+    onSearchActiveChanged: @escaping (Bool) -> Void = { _ in },
+    pageEnterTrigger: Int = 0
   ) {
     self.controller = controller
     self.onOpenStyles = onOpenStyles
     self.onOpenKeyboardInstallation = onOpenKeyboardInstallation
     self.onSearchActiveChanged = onSearchActiveChanged
+    self.pageEnterTrigger = pageEnterTrigger
     _profile = StateObject(wrappedValue: AccountSettings(core: controller.styleLibraryCore))
   }
 
@@ -312,9 +316,25 @@ struct SettingsView: View {
         }
       }
     }
+    .onChange(of: pageEnterTrigger) { _ in playPageEnterCascade() }
     .task(id: controller.styleLibraryCore.map(ObjectIdentifier.init)) {
       profile.connect(controller.styleLibraryCore)
       await profile.load()
+    }
+  }
+
+  /// Row ids in on-screen order, so the page-enter cascade runs top to bottom.
+  private static let rowOrder = [
+    "appearance", "speech", "keyboardInstall", "keyboardPrefs",
+    "help", "releaseNotes", "privacy", "license", "developer",
+  ]
+
+  private func playPageEnterCascade() {
+    guard !reduceMotion, trimmedQuery.isEmpty else { return }
+    for (index, id) in Self.rowOrder.enumerated() {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.06 * Double(index)) {
+        rowEnterTriggers[id, default: 0] &+= 1
+      }
     }
   }
 

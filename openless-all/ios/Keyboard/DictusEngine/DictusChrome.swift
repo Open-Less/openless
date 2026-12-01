@@ -784,8 +784,14 @@ struct OpenLessToolbarView: View {
           .contentShape(Rectangle())
       }
       .buttonStyle(DictusGlassPressStyle())
-      .padding(.trailing, -8)
     }
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 8).onEnded { value in
+        let dx = value.translation.width, dy = value.translation.height
+        guard abs(dy) > abs(dx) else { return }
+        if model.areaMode == .candidatesExpanded ? dy > 24 : dy < -24 { model.onToggleCandidatesExpanded() }
+      }
+    )
   }
 }
 

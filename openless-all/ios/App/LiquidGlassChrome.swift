@@ -1251,44 +1251,77 @@ struct LiquidGlassUndoBar: View {
   let state: DialogAPI.UndoToastState
   let onUndo: () -> Void
   @State private var undoTrigger = 0
+  @State private var remaining: CGFloat = 1
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  /// Same shape as `TopConfirmationToastView` (icon, short text), plus the undo action
+  /// with a countdown ring showing when the change commits.
   var body: some View {
-    if !state.actionTitle.isEmpty {
-      // Compact solid royal-blue pill containing ONLY white undo icon + "撤销",
-      // horizontally centered on the exact centerline of bottom + & Q circles (zero overlap).
-      Button {
-        undoTrigger &+= 1
-        InterfaceFeedback.selectionChanged(enabled: true)
-        onUndo()
-      } label: {
-        HStack(spacing: 6) {
-          KubaiIconView(.undo, size: 16, strokeWidth: 2.2, color: .white, trigger: undoTrigger)
-          Text(LocalizedStringKey(state.actionTitle))
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .lineLimit(1)
-        }
-        .padding(.horizontal, 20)
-        .frame(minWidth: 102, minHeight: 46)
-        .background(AppDesign.accent, in: Capsule())
-        .shadow(color: AppDesign.accent.opacity(0.34), radius: 12, x: 0, y: 5)
+    HStack(spacing: 8) {
+      ZStack {
+        RoundedRectangle(cornerRadius: AppDesign.Radius.icon, style: .continuous)
+          .fill(AppDesign.success.opacity(0.14))
+        KubaiIconView(.check, size: 13, strokeWidth: 2.3, color: AppDesign.success)
       }
-      .buttonStyle(PressFeedbackStyle(scale: 0.93))
-      .accessibilityLabel(LocalizedStringKey(state.actionTitle))
-      .accessibilityHint(LocalizedStringKey(state.message))
-      .accessibilityIdentifier("undoToastAction")
-    } else {
-      // Compact non-action status toast (e.g. "已复制").
+      .frame(width: 24, height: 24)
+
       Text(LocalizedStringKey(state.message))
         .font(.subheadline.weight(.medium))
         .foregroundStyle(.primary)
-        .lineLimit(2)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .frame(minHeight: 42)
-        .liquidGlass(in: Capsule(), interactive: false)
-        .accessibilityIdentifier("undoToastBar")
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .layoutPriority(1)
+
+      if !state.actionTitle.isEmpty {
+        Button {
+          undoTrigger &+= 1
+          InterfaceFeedback.selectionChanged(enabled: true)
+          onUndo()
+        } label: {
+          HStack(spacing: 5) {
+            KubaiIconView(.undo, size: 13, strokeWidth: 2.2, color: AppDesign.accent, trigger: undoTrigger)
+              .padding(3)
+              .overlay {
+                Circle()
+                  .trim(from: 0, to: remaining)
+                  .stroke(AppDesign.accent.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                  .rotationEffect(.degrees(-90))
+                  .opacity(reduceMotion ? 0 : 1)
+              }
+            Text(LocalizedStringKey(state.actionTitle))
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(AppDesign.accent)
+              .lineLimit(1)
+              .fixedSize()
+          }
+          .padding(.horizontal, 10)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(PressFeedbackStyle(scale: 0.93))
+        .padding(.trailing, -6)
+        .accessibilityLabel(LocalizedStringKey(state.actionTitle))
+        .accessibilityHint(LocalizedStringKey(state.message))
+        .accessibilityIdentifier("undoToastAction")
+      }
     }
+    .padding(.leading, 8)
+    .padding(.trailing, 14)
+    .frame(minHeight: 40)
+    .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 4)
+    .accessibilityIdentifier("undoToastBar")
+    .onAppear { startCountdown() }
+    .onChange(of: state.id) { _ in startCountdown() }
+  }
+
+  private func startCountdown() {
+    var reset = Transaction()
+    reset.disablesAnimations = true
+    withTransaction(reset) { remaining = 1 }
+    guard !reduceMotion else { return }
+    // Linear: the ring measures time; it is not moving anything.
+    withAnimation(.linear(duration: state.duration)) { remaining = 0 }
   }
 }
 

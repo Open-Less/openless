@@ -605,6 +605,10 @@ final class AppController: ObservableObject {
       if active == nil && activeHostActivation == nil {
         ensureBackgroundKeepAliveArmed()
       }
+      // Re-read the provider configuration silently on return; Settings shows it without a loader.
+      if developerMode, coreReady, !restarting {
+        Task { [weak self] in await self?.developer.refresh() }
+      }
       if let request = silentHostActivation, request.phase == .failed { scheduleReturnToSource(request.id) }
       // The first PCM callback can arrive during scene activation. Recheck on
       // activation as well, so return does not depend on another level event.

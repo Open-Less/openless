@@ -109,7 +109,7 @@ nonisolated final class KeyboardPredictionEngine {
       let input = entry.input
       let reading = chinese ? entry.reading : nil
       if input == key || reading == key { exact.append(entry.text) }
-      else if key.count >= 2 && (input.hasPrefix(key) || reading?.hasPrefix(key) == true) {
+      else if input.hasPrefix(key) || reading?.hasPrefix(key) == true {
         partial.append(entry.text)
       }
     }
@@ -130,7 +130,7 @@ nonisolated final class KeyboardPredictionEngine {
   deinit { sqlite3_close(database) }
 
   func englishCandidates(
-    for input: EnglishInput, corrections: [String] = [], completions: [String] = [], limit: Int = 16
+    for input: EnglishInput, corrections: [String] = [], completions: [String] = [], limit: Int = 24
   ) -> [String] {
     let prefix = Self.normalized(input.prefix)
     guard limit > 0, prefix.count <= 32 else { return [] }
@@ -149,7 +149,7 @@ nonisolated final class KeyboardPredictionEngine {
     }
     if !prefix.isEmpty {
       words += query(
-        "SELECT word FROM english WHERE word>=? AND word<? ORDER BY frequency DESC LIMIT 12",
+        "SELECT word FROM english WHERE word>=? AND word<? ORDER BY frequency DESC LIMIT 20",
         [prefix, prefix + "{"])
       words += completions
     }
@@ -177,7 +177,7 @@ nonisolated final class KeyboardPredictionEngine {
 
   /// Returns only the untyped suffix, not the whole phrase. Prefer the longest
   /// matching context; back off to shorter Han suffixes when needed.
-  func chineseCandidates(before context: String, limit: Int = 16) -> [String] {
+  func chineseCandidates(before context: String, limit: Int = 24) -> [String] {
     guard limit > 0 else { return [] }
     let tail = String(context.reversed().prefix(while: { character in
       character.unicodeScalars.count == 1 &&

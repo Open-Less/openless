@@ -662,7 +662,11 @@ private struct VocabularyEntryRow: View {
         VocabularyEntryContent(entry: entry, effectiveEnabled: effectiveEnabled)
           .background(FrameCaptureAnchor(box: frameBox))
           .contentShape(Rectangle())
-          .onLongPressGesture(minimumDuration: 0.36, perform: showActions)
+          .gesture(
+            LongPressGesture(minimumDuration: 0.36)
+              .exclusively(before: TapGesture())
+              .onEnded { _ in showActions() }
+          )
           .accessibilityElement(children: .ignore)
           .accessibilityAction { showActions() }
           .accessibilityAddTraits(.isButton)

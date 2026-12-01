@@ -724,17 +724,16 @@ final class KeyboardViewController: UIInputViewController {
       lastDocumentID = nil
       _ = rime?.clearComposition()
       preedit = ""; rawInput = ""; candidates = []; hasMarkedText = false; hasNextPage = false
-      voiceInsertedText = false
       syncChromeState()
       return
     }
     revision &+= 1
     let newlyAttached = lastDocumentID != documentID
     if newlyAttached {
+      if lastDocumentID != nil { voiceInsertedText = false }
       lastDocumentID = documentID
       _ = rime?.clearComposition()
       preedit = ""; rawInput = ""; candidates = []; hasMarkedText = false; hasNextPage = false
-      voiceInsertedText = false
       if chromeModel.areaMode == .candidatesExpanded { setAreaMode(.keys) }
     }
     if newlyAttached, keyboardIsVisible, pendingStart == nil, needsIdleHostSync { ping() }
@@ -2201,15 +2200,15 @@ final class KeyboardViewController: UIInputViewController {
       dictusStatus = usesLLM ? .processing : .transcribing
     }
 
-    chromeModel.hasFullAccess = hasFullAccess
-    chromeModel.dictationStatus = dictusStatus
-    chromeModel.isHoldRecording = holdVoiceActive
-    chromeModel.voiceButtonPlacement = preferences.voiceButtonPlacement
-    chromeModel.candidates = candidates
-    chromeModel.isComposingPinyin = !preedit.isEmpty
-    chromeModel.hasNextCandidatePage = hasNextPage
-    chromeModel.selectedStyleID = selectedStyleID
-    chromeModel.selectedTranslationID = activeTranslationModeID
+    if chromeModel.hasFullAccess != hasFullAccess { chromeModel.hasFullAccess = hasFullAccess }
+    if chromeModel.dictationStatus != dictusStatus { chromeModel.dictationStatus = dictusStatus }
+    if chromeModel.isHoldRecording != holdVoiceActive { chromeModel.isHoldRecording = holdVoiceActive }
+    if chromeModel.voiceButtonPlacement != preferences.voiceButtonPlacement { chromeModel.voiceButtonPlacement = preferences.voiceButtonPlacement }
+    if chromeModel.candidates != candidates { chromeModel.candidates = candidates }
+    if chromeModel.isComposingPinyin != !preedit.isEmpty { chromeModel.isComposingPinyin = !preedit.isEmpty }
+    if chromeModel.hasNextCandidatePage != hasNextPage { chromeModel.hasNextCandidatePage = hasNextPage }
+    if chromeModel.selectedStyleID != selectedStyleID { chromeModel.selectedStyleID = selectedStyleID }
+    if chromeModel.selectedTranslationID != activeTranslationModeID { chromeModel.selectedTranslationID = activeTranslationModeID }
 
     let caps = configuredCapabilities
     let catalog = caps?.styleCatalog ?? caps?.styles ?? []
