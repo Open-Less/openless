@@ -3316,6 +3316,58 @@ impl AudioProcessingSender {
     }
 }
 
+#[derive(Default)]
+struct WorkerAudioSummary {
+    samples: std::cell::Cell<u64>,
+    nonzero: std::cell::Cell<u64>,
+    peak_abs_i16: std::cell::Cell<u16>,
+}
+
+impl WorkerAudioSummary {
+    fn record_output(&self, pcm_i16_le: &[u8]) {
+        let mut samples = self.samples.get();
+        let mut nonzero = self.nonzero.get();
+        let mut peak = self.peak_abs_i16.get();
+        for pair in pcm_i16_le.chunks_exact(2) {
+            let sample = i16::from_le_bytes([pair[0], pair[1]]);
+            samples += 1;
+            if sample != 0 {
+                nonzero += 1;
+            }
+            peak = peak.max(sample.unsigned_abs());
+        }
+        self.samples.set(samples);
+        self.nonzero.set(nonzero);
+        self.peak_abs_i16.set(peak);
+    }
+
+    fn log_and_reset(&self, state: &StreamState) {
+        let samples = self.samples.replace(0);
+        let nonzero = self.nonzero.replace(0);
+        let peak_abs_i16 = self.peak_abs_i16.replace(0);
+        let pk_in = state.peak_input_rms_milli.swap(0, Ordering::Relaxed) as f32 / 1000.0;
+        let pk_out = state.peak_output_rms_milli.swap(0, Ordering::Relaxed) as f32 / 1000.0;
+        log::info!(
+            "[recorder] capture={} audio summary samples={} nonzero={} peak_i16={} peakIn={:.5} peakOut={:.5}",
+            state.capture_id,
+            samples,
+            nonzero,
+            peak_abs_i16,
+            pk_in,
+            pk_out
+        );
+        if samples > 0 && peak_abs_i16 <= 96 {
+            log::warn!(
+                "[recorder] capture={} captured effectively silent audio (peak_i16={} nonzero={}/{})",
+                state.capture_id,
+                peak_abs_i16,
+                nonzero,
+                samples
+            );
+        }
+    }
+}
+
 struct AudioProcessingWorker {
     join_handle: Option<JoinHandle<()>>,
     shutdown: AudioProcessingSender,
@@ -3374,8 +3426,10 @@ impl AudioProcessingWorker {
                     processor.attach_far_end(queue);
                 }
                 let mut enhancement_enabled = processing.enhancement_enabled;
+                let summary = WorkerAudioSummary::default();
                 let deliver = |chunk: openless_core::audio::NormalizedPcmChunk| {
                     state.note_first_pcm(true);
+                    summary.record_output(&chunk.pcm_i16_le);
                     consumer.consume_pcm_chunk(&chunk.pcm_i16_le);
                     if write_processed {
                         if let Some(archiver) = &archiver {
@@ -3390,6 +3444,7 @@ impl AudioProcessingWorker {
                     let QueuedAudioProcessingMessage { message, _reservation } = queued;
                     match message {
                         AudioProcessingMessage::Frame(frame) => {
+                            update_peak(&state.peak_input_rms_milli, rms(&frame.samples));
                             #[cfg(target_os = "android")]
                             processor.set_monitoring_enabled(android_capture::monitoring_enabled());
                             // Raw means before enhancement, still canonical 16 kHz mono PCM.
@@ -3435,6 +3490,7 @@ impl AudioProcessingWorker {
                             if let Some(chunk) = processor.finish() {
                                 deliver(chunk);
                             }
+                            summary.log_and_reset(&state);
                             // A warm microphone reuses this worker across recording segments.
                             processor = openless_core::AudioProcessor::new(processing);
                             raw_normalizer = openless_core::audio::PcmNormalizer::default();
@@ -3445,6 +3501,7 @@ impl AudioProcessingWorker {
                             if let Some(chunk) = processor.finish() {
                                 deliver(chunk);
                             }
+                            summary.log_and_reset(&state);
                             break;
                         }
                     }

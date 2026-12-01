@@ -838,6 +838,8 @@ export const es: typeof zhCN = {
     retranscribeFailed: 'No se pudo volver a transcribir: {{err}}',
     retranscribeErrors: {
       NoSpeech: 'El servicio no devolvió texto; se conserva la grabación original',
+      SilentAudio:
+        'No se detectó sonido audible en la grabación (silencio o volumen muy bajo); se conserva la grabación original',
       Missing: 'Falta la grabación original',
       InvalidAudio: 'La grabación está vacía o dañada',
       Permission: 'No se puede leer la grabación; revisa los permisos',

@@ -829,6 +829,8 @@ export const en: typeof zhCN = {
     retranscribeFailed: 'Retranscribe failed: {{err}}',
     retranscribeErrors: {
       NoSpeech: 'The recognition service returned no text; the original recording is preserved',
+      SilentAudio:
+        'No audible sound was captured in this recording (silent or too quiet); the original recording is preserved',
       Missing: 'The original recording file is missing',
       InvalidAudio: 'The recording is empty or has an invalid audio format',
       Permission: 'Cannot read the recording; check file permissions',

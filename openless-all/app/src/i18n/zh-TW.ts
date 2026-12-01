@@ -789,6 +789,7 @@ export const zhTW: typeof zhCN = {
     retranscribeFailed: '重新轉錄失敗：{{err}}',
     retranscribeErrors: {
       NoSpeech: '辨識服務未傳回文字；原錄音已保留',
+      SilentAudio: '錄音中未偵測到有效聲音（靜音或音量過低）；原錄音已保留',
       Missing: '原錄音檔案不存在',
       InvalidAudio: '錄音為空或格式損壞',
       Permission: '無法讀取錄音，請檢查檔案權限',

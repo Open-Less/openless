@@ -7,6 +7,35 @@ pub struct HistoryRetranscriptionResult {
     pub updated_entry: Option<DictationSession>,
 }
 
+/// Thresholds distinguishing digital silence / mic noise floor from audible speech.
+/// Matches canonical 16-bit signed PCM (`i16`, range `-32768..=32767`).
+const SILENT_AUDIO_PEAK_THRESHOLD: u16 = 96;
+const SILENT_AUDIO_RMS_THRESHOLD: f64 = 8.0;
+const LOW_ENERGY_AUDIO_PEAK_THRESHOLD: u16 = 800;
+const LOW_ENERGY_AUDIO_RMS_THRESHOLD: f64 = 35.0;
+
+#[derive(Debug, Clone, Copy)]
+struct PcmSignalStats {
+    total_samples: u64,
+    nonzero_samples: u64,
+    peak_abs: u16,
+    rms: f64,
+}
+
+impl PcmSignalStats {
+    fn is_effectively_silent(self) -> bool {
+        self.total_samples == 0
+            || (self.peak_abs <= SILENT_AUDIO_PEAK_THRESHOLD
+                && self.rms <= SILENT_AUDIO_RMS_THRESHOLD)
+    }
+
+    fn is_low_energy_noise(self) -> bool {
+        self.is_effectively_silent()
+            || (self.peak_abs < LOW_ENERGY_AUDIO_PEAK_THRESHOLD
+                && self.rms < LOW_ENERGY_AUDIO_RMS_THRESHOLD)
+    }
+}
+
 pub(super) async fn retranscribe_recording_with_path(
     core: &openless_core::OpenLessBackend,
     session_id: String,
@@ -35,10 +64,26 @@ pub(super) async fn retranscribe_recording_with_path(
         return Err("historyRetranscribeUnsupported".into());
     }
     let path = recording_path(&session_id).map_err(|_| "historyRetranscribeMissing".to_string())?;
-    let archive = tokio::task::spawn_blocking(move || HistoryWavArchive::open(&path))
-        .await
-        .map_err(|_| "historyRetranscribeStorage".to_string())??;
+    let (archive, signal_stats) = tokio::task::spawn_blocking(move || {
+        let archive = HistoryWavArchive::open(&path)?;
+        let stats = archive.signal_stats()?;
+        Ok::<_, String>((archive, stats))
+    })
+    .await
+    .map_err(|_| "historyRetranscribeStorage".to_string())??;
     let pcm_bytes = archive.len;
+    if signal_stats.is_effectively_silent() {
+        log::info!(
+            "[history] retranscribe id={} bytes={} result=silent_audio peak_abs={} rms={:.2} nonzero={}/{}",
+            session_id,
+            pcm_bytes,
+            signal_stats.peak_abs,
+            signal_stats.rms,
+            signal_stats.nonzero_samples,
+            signal_stats.total_samples
+        );
+        return Err("historyRetranscribeSilentAudio".into());
+    }
 
     let retranscribe_started = std::time::Instant::now();
     let retranscription = core
@@ -61,10 +106,24 @@ pub(super) async fn retranscribe_recording_with_path(
     let text = retranscription.text;
     let asr_call_label = retranscription.asr;
     if text.trim().is_empty() {
+        if signal_stats.is_low_energy_noise() {
+            log::info!(
+                "[history] retranscribe id={} bytes={} result=silent_audio peak_abs={} rms={:.2} nonzero={}/{}",
+                session_id,
+                pcm_bytes,
+                signal_stats.peak_abs,
+                signal_stats.rms,
+                signal_stats.nonzero_samples,
+                signal_stats.total_samples
+            );
+            return Err("historyRetranscribeSilentAudio".into());
+        }
         log::info!(
-            "[history] retranscribe id={} bytes={} result=empty_transcript",
+            "[history] retranscribe id={} bytes={} result=empty_transcript peak_abs={} rms={:.2}",
             session_id,
-            pcm_bytes
+            pcm_bytes,
+            signal_stats.peak_abs,
+            signal_stats.rms
         );
         return Err("historyRetranscribeNoSpeech".into());
     }
@@ -178,6 +237,58 @@ impl HistoryWavArchive {
             file: std::sync::Arc::new(std::sync::Mutex::new(file)),
             offset,
             len,
+        })
+    }
+
+    /// Streams the canonical 16-bit PCM payload in bounded 64 KiB chunks to measure
+    /// peak amplitude and RMS without buffering large archives in memory.
+    fn signal_stats(&self) -> Result<PcmSignalStats, String> {
+        use std::io::{Read, Seek, SeekFrom};
+        const CHUNK_BYTES: usize = 64 * 1024;
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "historyRetranscribeStorage".to_string())?;
+        file.seek(SeekFrom::Start(self.offset))
+            .map_err(|_| "historyRetranscribeStorage".to_string())?;
+
+        let mut remaining = self.len;
+        let mut buf = vec![0u8; CHUNK_BYTES.min(self.len as usize)];
+        let mut total_samples = 0u64;
+        let mut nonzero_samples = 0u64;
+        let mut peak_abs = 0u16;
+        let mut sum_sq = 0.0f64;
+
+        while remaining > 0 {
+            let to_read = (remaining as usize).min(buf.len()) & !1;
+            if to_read == 0 {
+                break;
+            }
+            file.read_exact(&mut buf[..to_read])
+                .map_err(|_| "historyRetranscribeStorage".to_string())?;
+            for pair in buf[..to_read].chunks_exact(2) {
+                let sample = i16::from_le_bytes([pair[0], pair[1]]);
+                total_samples += 1;
+                if sample != 0 {
+                    nonzero_samples += 1;
+                }
+                peak_abs = peak_abs.max(sample.unsigned_abs());
+                let v = f64::from(sample);
+                sum_sq += v * v;
+            }
+            remaining -= to_read as u64;
+        }
+
+        let rms = if total_samples > 0 {
+            (sum_sq / total_samples as f64).sqrt()
+        } else {
+            0.0
+        };
+        Ok(PcmSignalStats {
+            total_samples,
+            nonzero_samples,
+            peak_abs,
+            rms,
         })
     }
 }

@@ -842,6 +842,8 @@ export const de: typeof zhCN = {
     retranscribeFailed: 'Erneute Transkription fehlgeschlagen: {{err}}',
     retranscribeErrors: {
       NoSpeech: 'Der Erkennungsdienst hat keinen Text zurückgegeben; die Aufnahme bleibt erhalten',
+      SilentAudio:
+        'In der Aufnahme wurde kein hörbarer Ton erfasst (Stille oder zu leise); die Aufnahme bleibt erhalten',
       Missing: 'Die ursprüngliche Aufnahme fehlt',
       InvalidAudio: 'Die Aufnahme ist leer oder beschädigt',
       Permission: 'Aufnahme nicht lesbar; Dateiberechtigungen prüfen',

@@ -816,6 +816,8 @@ export const ja: typeof zhCN = {
     retranscribeFailed: '再認識に失敗：{{err}}',
     retranscribeErrors: {
       NoSpeech: '認識サービスからテキストが返されませんでした。元の録音は保存されています',
+      SilentAudio:
+        '録音内に有効な音声が検出されませんでした（無音または音量が低すぎます）。元の録音は保存されています',
       Missing: '元の録音ファイルが見つかりません',
       InvalidAudio: '録音が空か破損しています',
       Permission: '録音を読み取れません。ファイルの権限を確認してください',

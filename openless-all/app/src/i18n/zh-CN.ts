@@ -788,6 +788,7 @@ export const zhCN = {
     retranscribeFailed: '重新转录失败：{{err}}',
     retranscribeErrors: {
       NoSpeech: '识别服务未返回文字；原录音已保留',
+      SilentAudio: '录音中未检测到有效声音（静音或音量过低）；原录音已保留',
       Missing: '原录音文件不存在',
       InvalidAudio: '录音为空或格式损坏',
       Permission: '无法读取录音，请检查文件权限',

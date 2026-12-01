@@ -809,6 +809,8 @@ export const ko: typeof zhCN = {
     retranscribeFailed: '다시 인식 실패: {{err}}',
     retranscribeErrors: {
       NoSpeech: '인식 서비스가 텍스트를 반환하지 않았습니다. 원본 녹음은 보존됩니다',
+      SilentAudio:
+        '녹음에서 유효한 소리가 감지되지 않았습니다(무음 또는 너무 작음). 원본 녹음은 보존됩니다',
       Missing: '원본 녹음 파일이 없습니다',
       InvalidAudio: '녹음이 비어 있거나 손상되었습니다',
       Permission: '녹음을 읽을 수 없습니다. 파일 권한을 확인하세요',

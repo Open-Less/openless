@@ -849,6 +849,8 @@ export const fr: typeof zhCN = {
     retranscribeFailed: 'Échec de la nouvelle transcription : {{err}}',
     retranscribeErrors: {
       NoSpeech: 'Le service n’a renvoyé aucun texte ; l’enregistrement original est conservé',
+      SilentAudio:
+        'Aucun son audible n’a été capté dans cet enregistrement (silence ou volume trop faible) ; l’enregistrement original est conservé',
       Missing: 'L’enregistrement original est introuvable',
       InvalidAudio: 'L’enregistrement est vide ou endommagé',
       Permission: 'Lecture impossible ; vérifiez les autorisations du fichier',
