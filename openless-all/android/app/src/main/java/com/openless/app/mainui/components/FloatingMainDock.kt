@@ -1,13 +1,11 @@
 package com.openless.app.mainui.components
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
-import android.os.Build
-import android.view.animation.PathInterpolator
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import kotlin.math.exp
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
@@ -17,23 +15,18 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.widget.Button
-import android.widget.LinearLayout
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import kotlin.math.exp
+import kotlin.math.roundToInt
 
-/**
- * Native compound control following the two iOS ProductDock platters (62dp + 10dp gap).
- * Buttons own touch/keyboard/TalkBack; Canvas drawables are decorative original geometry.
- * No timer, network, storage or business state; bind() never dispatches a user action.
- * Place as an overlay and reserve MainUiSpace.DOCK_CLEARANCE in scroll tails, not a blank slab.
- */
+/** Steady-state buttons are laid out once per group. Animators draw only independent chrome/content layers. */
 class FloatingMainDock(
-    context: Context,
-    labels: DockLabels,
-    onDestination: (MainDestination) -> Unit,
-    onStyleSection: (StyleSection) -> Unit,
-    private var theme: MainUiTheme = MainUiTheme.from(context)
-) : LinearLayout(context) {
+    context: Context, labels: DockLabels, onDestination: (MainDestination) -> Unit,
+    onStyleSection: (StyleSection) -> Unit, private var theme: MainUiTheme = MainUiTheme.from(context)
+) : FrameLayout(context) {
     private var copy = labels
     private var destinationAction = onDestination
     private var sectionAction = onStyleSection
@@ -41,302 +34,269 @@ class FloatingMainDock(
     private var section = StyleSection.MY_STYLES
     private var dockEnabled = true
     private var expanded = false
-    private val primary = platter()
-    private val styles = platter()
-    private val buttons = mutableListOf<Item>()
-    private val groups = mutableMapOf<Pair<FrameLayout, Boolean>, LinearLayout>()
-    private data class Item(val button: Button, val destination: MainDestination?, val section: StyleSection?, val expanded: Boolean)
-    private var morph: ValueAnimator? = null
-    private val outgoing = mutableListOf<Pair<FrameLayout, BitmapDrawable>>()
+    private val heightPx = context.dp(MainUiSpace.DOCK_HEIGHT)
+    private val gap = context.dp(MainUiSpace.DOCK_GAP)
+    private var shell = dockGlass(context, theme, heightPx / 2f)
+    private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var groups: Map<Boolean, List<Platter>> = emptyMap()
+    private var lensRect: RectF? = null
+    private var lensTarget: RectF? = null
     private var lens: ValueAnimator? = null
-    private var selectionX = 0f
-    private var selectionWidth = 0f
-    private var selectionSide = -1
-    private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (Color.red(theme.canvas) < 64) 0x44787880 else 0x24787880
-    }
-    private var selectionKey: MainDockEntry? = null
-    private var visibilityKnown = false
+    private data class Item(val entry: MainDockEntry, val button: Button, val icon: DockIcon)
+    private data class Platter(val row: LinearLayout, val items: List<Item>)
+    private data class Snapshot(val bitmap: Bitmap, val width: Int)
+    private data class Morph(val outgoing: Snapshot?, val width: Int, val from: Int, var to: Int = from,
+                             var incoming: Snapshot? = null, var fraction: Float = 0f, var phase: Float = 0f)
+    private var transition: Morph? = null
+    private var morph: ValueAnimator? = null
+    private var lastWidth = 0
 
     init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
         clipChildren = false
-        clipToPadding = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        addView(primary)
-        addView(View(context), LayoutParams(context.dp(MainUiSpace.DOCK_GAP), 1))
-        addView(styles)
-        for (group in listOf(false, true)) {
+        groups = listOf(false, true).associateWith { group ->
             val plan = MainDockModel.plan(if (group) MainDestination.STYLE else MainDestination.OVERVIEW)
-            plan.primary.forEach { addItem(primary, it.destination, it.section, group) }
-            plan.styles.forEach { addItem(styles, it.destination, it.section, group) }
+            listOf(makePlatter(plan.primary, group), makePlatter(plan.styles, group))
         }
-        applySplit(false)
-        attachCurrentGroup()
-        updateSelection()
+        updateLensColor()
+        attachGroup()
+        updateSelection(false)
     }
 
-    private fun platter(): FrameLayout = object : FrameLayout(context) {
-        override fun dispatchDraw(canvas: Canvas) {
-            if ((if (this === primary) 0 else 1) == selectionSide && selectionWidth > 0f) {
-                val y = context.dp(4f)
-                canvas.drawRoundRect(selectionX, y, selectionX + selectionWidth, height - y,
-                    context.dp(28f), context.dp(28f), lensPaint)
+    private fun current() = groups[expanded].orEmpty()
+    private fun motionAllowed() = isShown && isLaidOut && nativeMotionEnabled()
+    private fun makePlatter(entries: List<MainDockEntry>, group: Boolean): Platter {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            // Preserve the 4+1 ordering even for RTL labels; TextView still shapes its own text.
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dp(4), 0, context.dp(4), 0)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        return Platter(row, entries.map { entry ->
+            val icon = DockIcon(entry.destination, entry.section, theme.text).apply { setBounds(0, 0, context.dp(22), context.dp(22)) }
+            val button = Button(context).apply {
+                isAllCaps = false
+                textSize = 10f
+                typeface = mediumTypeface
+                gravity = Gravity.CENTER
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                setPadding(context.dp(2), 0, context.dp(2), 0)
+                setSingleLine(true)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setHorizontallyScrolling(false)
+                includeFontPadding = false
+                compoundDrawablePadding = context.dp(3)
+                setCompoundDrawables(null, icon, null, null)
+                background = ripple(Color.TRANSPARENT, context.dp(31f), null, theme.accent)
+                setOnClickListener {
+                    if (!isEnabled || group != expanded || !isShown || transition != null) return@setOnClickListener
+                    if (motionAllowed()) icon.bounce()
+                    entry.section?.let { if (section != it) sectionAction(it) }
+                    entry.destination?.let { if (destination != it) destinationAction(it) }
+                }
+            }
+            row.addView(button, LinearLayout.LayoutParams(0, -1, 1f))
+            Item(entry, button, icon)
+        })
+    }
+    private fun attachGroup() {
+        groups[!expanded].orEmpty().forEach { if (it.row.parent === this) removeView(it.row) }
+        current().forEach { if (it.row.parent == null) addView(it.row) }
+    }
+    private fun split(w: Int): Int {
+        val remaining = (w - gap).coerceAtLeast(0)
+        val narrow = heightPx.coerceAtMost(remaining / 2)
+        return if (expanded) narrow else remaining - narrow
+    }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = resolveSize(context.dp(360), widthMeasureSpec)
+        setMeasuredDimension(w, heightPx)
+        val left = split(w)
+        current().forEachIndexed { index, group ->
+            val part = if (index == 0) left else (w - gap - left).coerceAtLeast(0)
+            group.row.measure(MeasureSpec.makeMeasureSpec(part, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(heightPx, MeasureSpec.EXACTLY))
+        }
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val left = split(width)
+        current().forEachIndexed { index, group ->
+            val x = if (index == 0) 0 else (left + gap).coerceAtMost(width)
+            group.row.layout(x, 0, x + group.row.measuredWidth, heightPx)
+        }
+        if (lastWidth != 0 && lastWidth != width) finishMorph()
+        lastWidth = width
+        val next = transition
+        if (next != null && morph == null) startMorph(next, left)
+        else if (transition == null && lens?.isRunning != true) syncLens(false)
+    }
+
+    private fun snapshot(): Snapshot? {
+        if (width <= 0 || height <= 0 || current().any { it.row.width <= 0 }) return null
+        val bitmap = Bitmap.createBitmap(width, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        current().forEach { platter ->
+            val save = canvas.save()
+            canvas.translate(platter.row.left.toFloat(), 0f)
+            platter.row.draw(canvas)
+            canvas.restoreToCount(save)
+        }
+        return Snapshot(bitmap, width)
+    }
+    private fun startMorph(next: Morph, left: Int) {
+        next.to = left
+        next.incoming = snapshot()
+        if (!motionAllowed() || next.width != width || next.from == left || next.incoming == null) { finishMorph(); return }
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220L
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                next.phase = it.animatedValue as Float
+                val z = 7.0 * next.phase
+                next.fraction = ((1.0 - (1.0 + z) * exp(-z)) / (1.0 - 8.0 * exp(-7.0))).toFloat()
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) { if (morph === animation) finishMorph() }
+            })
+        }
+        morph = animator
+        animator.start()
+    }
+    private fun finishMorph() {
+        val running = morph
+        morph = null; transition = null
+        running?.cancel()
+        updateSelection(false)
+        syncLens(false)
+        invalidate()
+    }
+    override fun dispatchDraw(canvas: Canvas) {
+        val next = transition
+        val left = if (next == null) split(width) else (next.from + (next.to - next.from) * next.fraction).roundToInt()
+        drawShell(canvas, 0, left)
+        drawShell(canvas, left + gap, width)
+        if (next == null) {
+            lensRect?.let {
+                val radius = minOf(it.width(), it.height()) / 2f
+                canvas.drawRoundRect(it, radius, radius, lensPaint)
             }
             super.dispatchDraw(canvas)
-        }
-    }.apply {
-        background = dockGlass(context, theme)
-        elevation = context.dp(4f)
-        clipToOutline = true
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
-
-    private fun motionAllowed() = isShown && isLaidOut && (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled())
-
-    private fun applySplit(expanded: Boolean, left: Int? = null) {
-        val narrow = context.dp(MainUiSpace.DOCK_HEIGHT)
-        val h = narrow
-        primary.layoutParams = if (left != null) LayoutParams(left, h)
-            else LayoutParams(if (expanded) narrow else 0, h, if (expanded) 0f else 1f)
-        styles.layoutParams = if (left != null) LayoutParams(0, h, 1f)
-            else LayoutParams(if (expanded) 0 else narrow, h, if (expanded) 1f else 0f)
-    }
-
-    private fun clearOutgoing() {
-        outgoing.forEach { (parent, image) -> parent.overlay.remove(image) }
-        outgoing.clear()
-    }
-    private fun captureOutgoing() {
-        clearOutgoing()
-        if (!motionAllowed()) return
-        for (parent in listOf(primary, styles)) {
-            val old = groups.getValue(parent to !expanded)
-            if (old.parent !== parent || old.width <= 0 || old.height <= 0) continue
-            val bitmap = Bitmap.createBitmap(old.width, old.height, Bitmap.Config.ARGB_8888)
-            old.draw(Canvas(bitmap))
-            val drawable = BitmapDrawable(resources, bitmap).apply { setBounds(0, 0, old.width, old.height) }
-            parent.overlay.add(drawable)
-            outgoing += parent to drawable
-        }
-    }
-    private fun morphToGroup() {
-        val from = primary.width
-        val narrow = context.dp(MainUiSpace.DOCK_HEIGHT)
-        val end = if (expanded) narrow else (width - narrow - context.dp(MainUiSpace.DOCK_GAP)).coerceAtLeast(narrow)
-        if (!motionAllowed() || from <= 0 || from == end) {
-            applySplit(expanded); clearOutgoing(); resetGroupAlpha(); return
-        }
-        val incoming = listOf(primary, styles).map { groups.getValue(it to expanded) }
-        incoming.forEach { it.alpha = 0f }
-        morph = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 220
-            // Critically damped spring response, normalized to reach the exact measured end at 220 ms.
-            interpolator = android.animation.TimeInterpolator { t ->
-                val z = 7.0 * t
-                ((1.0 - (1.0 + z) * exp(-z)) / (1.0 - 8.0 * exp(-7.0))).toFloat()
+        } else {
+            // Both snapshots stay at their own final size/position; never stretch glyphs or clip them to a moving shell.
+            next.outgoing?.takeIf { it.width == width }?.let {
+                imagePaint.alpha = ((1f - next.phase) * 255).roundToInt()
+                canvas.drawBitmap(it.bitmap, 0f, 0f, imagePaint)
             }
+            next.incoming?.let {
+                imagePaint.alpha = (next.phase * 255).roundToInt()
+                canvas.drawBitmap(it.bitmap, 0f, 0f, imagePaint)
+            }
+        }
+    }
+    private fun drawShell(canvas: Canvas, start: Int, end: Int) {
+        if (end <= start) return
+        shell.setBounds(start, 0, end, heightPx)
+        shell.draw(canvas)
+    }
+    fun bind(destination: MainDestination, section: StyleSection = StyleSection.MY_STYLES, enabled: Boolean = true) {
+        val group = destination == MainDestination.STYLE
+        val change = group != expanded
+        val outgoing = if (change && motionAllowed() && transition == null) snapshot() else null
+        val previousSplit = transition?.let { (it.from + (it.to - it.from) * it.fraction).roundToInt() } ?: split(width)
+        if (change) {
+            val old = morph; morph = null; old?.cancel()
+            cancelLens(); lensTarget = null; lensRect = null
+            transition = if (motionAllowed()) Morph(outgoing, width, previousSplit) else null
+        }
+        this.destination = destination; this.section = section; dockEnabled = enabled
+        if (change) { expanded = group; attachGroup() }
+        updateSelection(!change)
+        invalidate()
+    }
+    private fun updateSelection(animate: Boolean) {
+        for ((group, platters) in groups) for (platter in platters) for ((entry, button, icon) in platter.items) {
+            val shown = group == expanded
+            val label = MainDockModel.label(entry, copy)
+            if (button.text != label) button.text = label
+            if (button.contentDescription != label) button.contentDescription = label
+            val selected = shown && MainDockModel.selected(entry, destination, section)
+            button.isSelected = selected
+            val usable = shown && dockEnabled && isEnabled && visibility == VISIBLE
+            val interactive = usable && transition == null
+            button.isEnabled = interactive
+            button.isFocusable = interactive
+            button.importantForAccessibility = if (interactive) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            button.alpha = if (usable) 1f else 0.45f
+            val tint = if (selected) theme.accent else theme.text
+            if (button.currentTextColor != tint) button.setTextColor(tint)
+            icon.tint(tint, if (selected && entry.destination == MainDestination.OVERVIEW) 0xff30b0c7.toInt() else tint)
+        }
+        if (transition == null) syncLens(animate)
+    }
+    private fun syncLens(animate: Boolean) {
+        if (transition != null) return
+        val target = current().firstNotNullOfOrNull { platter ->
+            val button = platter.items.firstOrNull { it.button.isSelected }?.button ?: return@firstNotNullOfOrNull null
+            if (button.width <= 0) return@firstNotNullOfOrNull null
+            val x = platter.row.left + button.left
+            RectF(x + context.dp(2f), context.dp(4f), x + button.width - context.dp(2f), heightPx - context.dp(4f))
+        } ?: return
+        if (target == lensTarget && (animate || lens?.isRunning == true || lensRect == target)) return
+        val from = lensRect?.let(::RectF)
+        cancelLens()
+        lensTarget = target
+        if (!animate || from == null || !motionAllowed()) { lensRect = target; invalidate(); return }
+        val frame = RectF()
+        lens = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 180L
+            interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
             addUpdateListener {
-                val p = it.animatedValue as Float
-                val phase = (it.currentPlayTime / 220f).coerceIn(0f, 1f)
-                applySplit(expanded, (from + (end - from) * p).toInt())
-                outgoing.forEach { (_, image) -> image.alpha = (255 * (1f - phase / 0.32f).coerceIn(0f, 1f)).toInt() }
-                incoming.forEach { it.alpha = ((phase - 0.30f) / 0.70f).coerceIn(0f, 1f) }
+                val f = it.animatedValue as Float
+                frame.set(from.left + (target.left - from.left) * f, target.top, from.right + (target.right - from.right) * f, target.bottom)
+                lensRect = frame; invalidate()
             }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (morph !== animation) return
-                    morph = null
-                    applySplit(expanded)
-                    clearOutgoing()
-                    resetGroupAlpha()
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (lens === animation) {
+                        lens = null
+                        syncLens(false) // Reconcile a genuine resize only after the slide settles.
+                    }
                 }
             })
             start()
         }
     }
-
-    private fun resetGroupAlpha() {
-        for (parent in listOf(primary, styles)) for (i in 0 until parent.childCount) parent.getChildAt(i).alpha = 1f
-    }
-
+    private fun cancelLens() { val running = lens; lens = null; running?.cancel() }
+    private fun updateLensColor() { lensPaint.color = if (Color.red(theme.canvas) < 64) 0x44787880 else 0x24787880 }
     fun updateTheme(theme: MainUiTheme) {
         if (this.theme == theme) return
         this.theme = theme
-        primary.background = dockGlass(context, theme)
-        styles.background = dockGlass(context, theme)
-        lensPaint.color = if (Color.red(theme.canvas) < 64) 0x44787880 else 0x24787880
-        buttons.forEach { it.button.background = ripple(Color.TRANSPARENT, context.dp(30f), null, theme.accent) }
-        updateSelection()
-        primary.invalidate(); styles.invalidate()
+        shell = dockGlass(context, theme, heightPx / 2f)
+        updateLensColor(); updateSelection(false); invalidate()
     }
-
-    /** Parent can rebind localization and handlers without recreating the control. */
-    fun bindLabels(labels: DockLabels) {
-        if (copy == labels) return
-        copy = labels
-        updateSelection()
-    }
-
+    fun bindLabels(labels: DockLabels) { if (copy != labels) { copy = labels; updateSelection(false) } }
     fun bindCallbacks(onDestination: (MainDestination) -> Unit, onStyleSection: (StyleSection) -> Unit) {
-        destinationAction = onDestination
-        sectionAction = onStyleSection
+        destinationAction = onDestination; sectionAction = onStyleSection
     }
-
-    fun bind(destination: MainDestination, section: StyleSection = StyleSection.MY_STYLES,
-             enabled: Boolean = true) {
-        val needsRebuild = expanded != (destination == MainDestination.STYLE)
-        this.destination = destination
-        this.section = section
-        this.dockEnabled = enabled
-        this.expanded = destination == MainDestination.STYLE
-        if (needsRebuild) {
-            val previous = morph
-            morph = null
-            previous?.cancel()
-            captureOutgoing()
-            attachCurrentGroup()
-            morphToGroup()
-        }
-        updateSelection()
-    }
-
-    /** Hidden means no pointer, keyboard or accessibility targets, not merely transparent. */
     fun setDockVisible(visible: Boolean) {
-        if (!visible && morph != null) {
-            val previous = morph; morph = null; previous?.cancel()
-            clearOutgoing(); applySplit(expanded); resetGroupAlpha()
-        }
         visibility = if (visible) VISIBLE else GONE
-        importantForAccessibility = if (visible) IMPORTANT_FOR_ACCESSIBILITY_NO
-            else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        updateSelection()
+        importantForAccessibility = if (visible) IMPORTANT_FOR_ACCESSIBILITY_NO else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        if (!visible && transition != null) finishMorph() else updateSelection(false)
     }
-
     override fun setEnabled(enabled: Boolean) {
-        super.setEnabled(enabled)
-        dockEnabled = enabled
-        // setEnabled can run from View construction before Kotlin fields initialize.
-        if (childCount > 0) updateSelection()
-    }
-
-    private fun addItem(platter: FrameLayout, destination: MainDestination?, section: StyleSection?, group: Boolean) {
-        val button = Button(context).apply {
-            isAllCaps = false
-            textSize = 10f
-            typeface = mediumTypeface
-            gravity = Gravity.CENTER
-            minimumWidth = context.dp(48)
-            minWidth = context.dp(48)
-            minimumHeight = context.dp(54)
-            minHeight = context.dp(54)
-            setPadding(context.dp(2), context.dp(3), context.dp(2), context.dp(3))
-            setSingleLine(false)
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            compoundDrawablePadding = context.dp(2)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        }
-        val item = Item(button, destination, section, group)
-        button.setOnClickListener {
-            if (!dockEnabled || !isEnabled || visibility != VISIBLE || !button.isEnabled || group != expanded) return@setOnClickListener
-            if (motionAllowed()) (button.compoundDrawables[1] as? DockIcon)?.bounce()
-            if (item.section != null) {
-                if (this.destination != MainDestination.STYLE || this.section != item.section)
-                    sectionAction(item.section)
-            } else if (item.destination != null && this.destination != item.destination) {
-                destinationAction(item.destination)
-            }
-        }
-        buttons.add(item)
-        val parent = groups.getOrPut(platter to group) { LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(context.dp(3), 0, context.dp(3), 0)
-        } }
-        parent.addView(button, LayoutParams(0, -1, 1f))
-        button.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (group == expanded && button.isSelected) positionLens(item, false)
-        }
-        button.background = ripple(Color.TRANSPARENT, context.dp(30f), null, theme.accent)
-    }
-
-    private fun attachCurrentGroup() {
-        for (platter in listOf(primary, styles)) {
-            val outgoing = groups.getValue(platter to !expanded)
-            if (outgoing.parent === platter) platter.removeView(outgoing)
-            val incoming = groups.getValue(platter to expanded)
-            incoming.alpha = 1f
-            if (incoming.parent == null) platter.addView(incoming, FrameLayout.LayoutParams(-1, -1))
-        }
-    }
-
-    private fun label(item: Item): String =
-        MainDockModel.label(MainDockEntry(item.destination, item.section), copy)
-
-    private fun updateSelection() {
-        var selectedItem: Item? = null
-        for (item in buttons) {
-            val shown = item.expanded == expanded
-            (item.button.parent as View).visibility = if (shown) VISIBLE else GONE
-            val selected = shown && MainDockModel.selected(MainDockEntry(item.destination, item.section), destination, section)
-            if (selected) selectedItem = item
-            item.button.text = label(item)
-            item.button.contentDescription = label(item)
-            item.button.isSelected = selected
-            item.button.isEnabled = shown && dockEnabled && isEnabled && visibility == VISIBLE
-            item.button.importantForAccessibility = if (shown) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            item.button.isFocusable = item.button.isEnabled
-            val tint = if (selected) theme.accent else theme.text
-            item.button.setTextColor(tint)
-            item.button.alpha = if (item.button.isEnabled) 1f else 0.45f
-            val drawable = item.button.compoundDrawables[1] as? DockIcon
-                ?: DockIcon(item.destination, item.section, tint).apply {
-                    setBounds(0, 0, context.dp(22), context.dp(22))
-                    item.button.setCompoundDrawables(null, this, null, null)
-                }
-            drawable.tint(tint, if (selected && item.destination == MainDestination.OVERVIEW) 0xff30b0c7.toInt() else tint)
-        }
-        selectedItem?.let {
-            val key = MainDockEntry(it.destination, it.section)
-            if (key != selectionKey || !visibilityKnown) positionLens(it, selectionKey != null)
-            selectionKey = key
-            visibilityKnown = true
-        }
-    }
-    private fun positionLens(item: Item, animate: Boolean) {
-        val b = item.button
-        if (b.width == 0) return
-        val side = if (b.parent.parent === primary) 0 else 1
-        val x = b.left.toFloat() + context.dp(2f)
-        val w = (b.width - context.dp(4f)).coerceAtLeast(0f)
-        if (side == selectionSide && x == selectionX && w == selectionWidth) return
-        lens?.cancel()
-        if (animate && side == selectionSide && motionAllowed()) {
-            val start = selectionX
-            val startWidth = selectionWidth
-            lens = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 180
-                interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
-                addUpdateListener { val p = it.animatedValue as Float; drawLens(side, start + (x - start) * p, startWidth + (w - startWidth) * p) }
-                start()
-            }
-        } else drawLens(side, x, w)
-    }
-    private fun drawLens(side: Int, x: Float, w: Float) {
-        selectionSide = side; selectionX = x; selectionWidth = w
-        primary.invalidate(); styles.invalidate()
+        super.setEnabled(enabled); dockEnabled = enabled
+        if (childCount > 0) updateSelection(false)
     }
     override fun onDetachedFromWindow() {
-        val previous = morph; morph = null; previous?.cancel()
-        clearOutgoing(); applySplit(expanded); resetGroupAlpha()
-        lens?.cancel(); lens = null
-        buttons.forEach { (it.button.compoundDrawables[1] as? DockIcon)?.stopMotion() }
+        finishMorph(); cancelLens()
+        groups.values.flatten().flatMap { it.items }.forEach { it.icon.stopMotion() }
         super.onDetachedFromWindow()
     }
 }
-
 /** Original 24-unit line drawings. No SF Symbols, external font or copied asset. */
 private class DockIcon(private val destination: MainDestination?, private val section: StyleSection?,
                        color: Int) : Drawable() {

@@ -1,12 +1,10 @@
 package com.openless.app.mainui.screens
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.DialogInterface
 import android.content.Intent
 import android.view.View
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.openless.app.mainui.components.*
@@ -50,7 +48,7 @@ class NativeMainScreen(
     private val scope = gateway.openScope()
     val scroll = ScrollView(activity).apply { isFillViewport = true; clipToPadding = false }
     private val content = MainUiViews.column(activity, MainUiSpace.PAGE)
-    private var dialog: AlertDialog? = null
+    private var dialog: NativeSheetDialog? = null
     private var mutationBusy = false
     private var mutationUncertain = false
     private var disposed = false
@@ -321,7 +319,7 @@ class NativeMainScreen(
     }
     private fun vocabularyMenu(row: NativeVocabulary) {
         val actions = arrayOf(t("编辑", "Edit"), if (row.enabled) t("停用", "Disable") else t("启用", "Enable"), t("删除", "Delete"))
-        val menu = AlertDialog.Builder(activity).setTitle(row.phrase).setItems(actions) { _, which ->
+        val menu = NativeSheetDialog.Builder(activity, theme).setTitle(row.phrase).setItems(actions) { _, which ->
             when (which) {
                 0 -> { dialog = null; vocabularyEditor(row) }
                 1 -> { dialog = null; confirmMutation(t("更改词条状态？", "Change phrase status?"), "set_vocab_enabled", JSONObject().put("id", row.id).put("enabled", !row.enabled)) }
@@ -332,13 +330,13 @@ class NativeMainScreen(
     }
     private fun vocabularyEditor(row: NativeVocabulary?) {
         val fields = MainUiViews.column(activity, 20)
-        val phrase = EditText(activity).apply { hint = t("词条", "Phrase"); setText(row?.phrase ?: ""); minHeight = activity.dp(48); contentDescription = hint }
+        val phrase = NativeTextField(activity, theme).apply { hint = t("词条", "Phrase"); setText(row?.phrase ?: ""); minHeight = activity.dp(48); contentDescription = hint }
         fields.addView(phrase)
-        val note = EditText(activity).apply { hint = t("备注（可选）", "Note (optional)"); minHeight = activity.dp(48); contentDescription = hint }
+        val note = NativeTextField(activity, theme).apply { hint = t("备注（可选）", "Note (optional)"); minHeight = activity.dp(48); contentDescription = hint }
         if (row == null) fields.addView(note)
         val status = MainUiViews.text(activity, "", 14f, theme.danger)
         fields.addView(status)
-        val editor = AlertDialog.Builder(activity).setTitle(if (row == null) t("添加词条", "Add phrase") else t("编辑词条", "Edit phrase"))
+        val editor = NativeSheetDialog.Builder(activity, theme).setTitle(if (row == null) t("添加词条", "Add phrase") else t("编辑词条", "Edit phrase"))
             .setView(fields).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
         showDialog(editor)
         editor.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
@@ -353,14 +351,14 @@ class NativeMainScreen(
     }
     private fun confirmMutation(title: String, command: String, args: JSONObject) {
         val status = MainUiViews.text(activity, "", 14f, theme.danger).apply { setPadding(activity.dp(20), activity.dp(12), activity.dp(20), 0) }
-        val confirm = AlertDialog.Builder(activity).setTitle(title).setView(status)
+        val confirm = NativeSheetDialog.Builder(activity, theme).setTitle(title).setView(status)
             .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("确认", "Confirm"), null).create()
         showDialog(confirm)
         confirm.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             mutate(confirm, status, command, args, NativeScreenData::completedMutation)
         }
     }
-    private fun mutate(owner: AlertDialog, status: android.widget.TextView, command: String, args: JSONObject,
+    private fun mutate(owner: NativeSheetDialog, status: android.widget.TextView, command: String, args: JSONObject,
                        decode: (Any) -> Boolean, afterSuccess: () -> Unit = {}) {
         if (mutationBusy || mutationUncertain || disposed || dialog !== owner || !owner.isShowing) return
         if (command !in capabilities.commands) { status.text = t("此操作尚未迁移，未保存任何更改。", "This operation is not ported; nothing was saved."); return }
@@ -386,7 +384,7 @@ class NativeMainScreen(
             })
         }
     }
-    private fun dismissOwnedDialog(owner: AlertDialog) {
+    private fun dismissOwnedDialog(owner: NativeSheetDialog) {
         // Android posts the dismiss listener. Drop modal ownership before a synchronous render.
         if (dialog === owner) {
             dialog = null
@@ -394,7 +392,7 @@ class NativeMainScreen(
         }
         owner.dismiss()
     }
-    private fun showDialog(next: AlertDialog) {
+    private fun showDialog(next: NativeSheetDialog) {
         dialog?.dismiss()
         dialog = next
         modalChanged(true)
@@ -452,7 +450,7 @@ class NativeMainScreen(
         val status = MainUiViews.text(activity, "", 14f, theme.danger).apply {
             setPadding(activity.dp(16), activity.dp(8), activity.dp(16), 0)
         }
-        val picker = AlertDialog.Builder(activity).setTitle(t("选择目标语言", "Choose target language"))
+        val picker = NativeSheetDialog.Builder(activity, theme).setTitle(t("选择目标语言", "Choose target language"))
             .setSingleChoiceItems(labels, selected) { _, index -> selected = index }
             .setView(status).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
         showDialog(picker)
@@ -491,7 +489,7 @@ class NativeMainScreen(
         }
     }
     private fun marketplace() {
-        val query = EditText(activity).apply { hint = t("搜索风格", "Search styles"); setSingleLine() }
+        val query = NativeTextField(activity, theme).apply { hint = t("搜索风格", "Search styles"); setSingleLine() }
         content.addView(query)
         val results = MainUiViews.column(activity)
         lateinit var refresh: (String) -> Unit
@@ -527,7 +525,7 @@ class NativeMainScreen(
     private fun confirmStyle(title: String, description: String, command: String, id: String) {
         val status = MainUiViews.text(activity, "", 14f, theme.secondaryText)
         val supported = command in capabilities.commands
-        val dialog = AlertDialog.Builder(activity).setTitle(title).setMessage(description).setView(status)
+        val dialog = NativeSheetDialog.Builder(activity, theme).setTitle(title).setMessage(description).setView(status)
             .setNegativeButton(t("关闭", "Close"), null).apply {
                 if (supported) setPositiveButton(if (command == "activate_native_style") t("使用", "Use") else t("安装", "Install"), null)
             }.create()
@@ -542,7 +540,7 @@ class NativeMainScreen(
         val labels=values.map{when(it){"system"->t("跟随系统","System");"light"->t("浅色","Light");else->t("深色","Dark")}}.toTypedArray()
         var selected=values.indexOf(snapshot.preferences.theme).coerceAtLeast(0)
         val status=MainUiViews.text(activity,"",14f,theme.danger)
-        val dialog=AlertDialog.Builder(activity).setTitle(t("外观主题","Appearance theme"))
+        val dialog=NativeSheetDialog.Builder(activity, theme).setTitle(t("外观主题","Appearance theme"))
             .setSingleChoiceItems(labels,selected){_,which->selected=which}
             .setView(status).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("保存","Save"),null).create()
         showDialog(dialog)
@@ -559,17 +557,17 @@ class NativeMainScreen(
         if(disposed||hasModal||mutationBusy)return
         val body=MainUiViews.column(activity,20)
         body.addView(MainUiViews.text(activity,t("按Core保留策略处理记录；缩短保留期限可能移除旧记录。调试录音包含声音，仅在明确需要时开启。", "Core retention policy applies; shortening retention may remove old records. Debug recordings contain audio. Enable only when needed."),14f,theme.secondaryText))
-        val days=EditText(activity).apply{
+        val days=NativeTextField(activity, theme).apply{
             inputType=android.text.InputType.TYPE_CLASS_NUMBER
             hint=t("保留天数", "Retention days");setText(snapshot.preferences.retentionDays.toString())
         }
         body.addView(days)
-        val debug=android.widget.Switch(activity).apply{
+        val debug=NativeSwitch(activity, theme).apply{
             text=t("保留调试录音", "Retain debug audio");isChecked=snapshot.preferences.debugAudio
         }
         body.addView(debug)
         val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)
-        val editor=AlertDialog.Builder(activity).setTitle(t("记录与录音保留", "History and audio retention"))
+        val editor=NativeSheetDialog.Builder(activity, theme).setTitle(t("记录与录音保留", "History and audio retention"))
             .setView(body).setNegativeButton(t("取消", "Cancel"),null).setPositiveButton(t("确认保存", "Confirm save"),null).create()
         showDialog(editor)
         editor.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
@@ -599,7 +597,7 @@ class NativeMainScreen(
         val modes = arrayOf("always", "background", "never")
         val status = MainUiViews.text(activity, "", 14f, theme.danger)
         var selected = modes.indexOf(snapshot.preferences.overlayMode).coerceAtLeast(0)
-        val editor = AlertDialog.Builder(activity).setTitle(t("悬浮球显示模式", "Overlay display mode"))
+        val editor = NativeSheetDialog.Builder(activity, theme).setTitle(t("悬浮球显示模式", "Overlay display mode"))
             .setSingleChoiceItems(modes.map(::overlayModeLabel).toTypedArray(), selected) { _, index -> selected = index }
             .setView(status).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
         showDialog(editor)
@@ -615,7 +613,7 @@ class NativeMainScreen(
         val modes = arrayOf("tap", "long_press")
         var selected = modes.indexOf(snapshot.preferences.overlayActivation).coerceAtLeast(0)
         val status = MainUiViews.text(activity, "", 14f, theme.danger)
-        val dialog = AlertDialog.Builder(activity).setTitle(t("启动录音手势", "Recording gesture"))
+        val dialog = NativeSheetDialog.Builder(activity, theme).setTitle(t("启动录音手势", "Recording gesture"))
             .setSingleChoiceItems(arrayOf(t("点按", "Tap"), t("长按", "Long press")), selected) { _, index -> selected = index }
             .setView(status).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
         showDialog(dialog)
@@ -631,7 +629,7 @@ class NativeMainScreen(
     private fun editOverlaySize(snapshot: NativeSettingsSnapshot) {
         val form = MainUiViews.column(activity, 16)
         val status = MainUiViews.text(activity, "${snapshot.preferences.overlaySize} dp", 16f, theme.secondaryText)
-        val scale = android.widget.SeekBar(activity).apply {
+        val scale = NativeSlider(activity, theme).apply {
             max = 72; progress = snapshot.preferences.overlaySize - 48
             contentDescription = t("悬浮球尺寸", "Overlay size")
             minimumHeight = activity.dp(48)
@@ -642,7 +640,7 @@ class NativeMainScreen(
             })
         }
         form.addView(status); form.addView(scale)
-        val dialog = AlertDialog.Builder(activity).setTitle(t("悬浮球尺寸", "Overlay size"))
+        val dialog = NativeSheetDialog.Builder(activity, theme).setTitle(t("悬浮球尺寸", "Overlay size"))
             .setView(form).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
         showDialog(dialog)
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
@@ -788,10 +786,8 @@ class NativeMainScreen(
         refreshPlatformStatus()
         load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot, target = overlay.rows) { snapshot ->
             val enabled = snapshot.preferences.overlayMode != "never"
-            val toggle = android.widget.Switch(activity).apply {
+            val toggle = NativeSwitch(activity, theme).apply {
                 text = t("启用悬浮球", "Enable floating overlay")
-                minimumHeight = activity.dp(52)
-                setPadding(activity.dp(16), 0, activity.dp(16), 0)
                 isChecked = enabled
                 isEnabled = "update_setting_fields" in capabilities.commands
             }
@@ -809,7 +805,7 @@ class NativeMainScreen(
                     if (disposed) return@invoke
                     mutationBusy = false
                     if (reply.isSuccess) (activity.application as? OpenLessApplication)?.reconcileOverlay()
-                    else android.widget.Toast.makeText(activity, t("未能确认保存，正在重新读取。", "Save was not confirmed. Reloading status."), android.widget.Toast.LENGTH_SHORT).show()
+                    else NativeToast.show(activity, t("未能确认保存，正在重新读取。", "Save was not confirmed. Reloading status."), theme)
                     render()
                 }
             }
@@ -839,7 +835,7 @@ class NativeMainScreen(
             val operational=shizukuStatus.optJSONObject("accessibility")?.optBoolean("operational",false)==true
             row(permissions, t("Shizuku 状态", "Shizuku status"), listOf(state,if(operational)t("插入诊断可用","Insertion diagnostics available") else t("未就绪","Not ready")).joinToString(" · ")) {
                 val labels=arrayOf(t("请求 Shizuku 权限","Request Shizuku permission"),t("打开 Shizuku 管理器","Open Shizuku manager"))
-                showDialog(AlertDialog.Builder(activity).setTitle(t("Shizuku 操作","Shizuku actions")).setItems(labels){_,which ->
+                showDialog(NativeSheetDialog.Builder(activity, theme).setTitle(t("Shizuku 操作","Shizuku actions")).setItems(labels){_,which ->
                     if(which==0) OpenLessShizukuBridge.requestPermission(activity) else OpenLessShizukuBridge.openShizukuApp(activity)
                 }.setNegativeButton(t("取消","Cancel"),null).create())
             }

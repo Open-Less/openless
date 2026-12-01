@@ -9,7 +9,6 @@ import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.screens.MainUiCopy
 
@@ -37,11 +36,7 @@ class MainRecordingCard(
     private val title = MainUiViews.text(context, t("语音输入", "Voice input"), 20f, theme.text, true)
     private val status = MainUiViews.text(context, "", 14f, theme.secondaryText)
     private val permission = MainUiViews.text(context, "", 13f, theme.secondaryText)
-    private val level = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-        max = 100
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        isIndeterminate = false
-    }
+    private val level = NativeLevelMeter(context, theme)
     private val startStop = MainUiViews.action(context, "", theme, true) { primaryGesture() }
     private val cancel = MainUiViews.action(context, t("取消本次录音", "Cancel recording"), theme, false) {
         dispatchControl { port?.cancelFromUserGesture() }

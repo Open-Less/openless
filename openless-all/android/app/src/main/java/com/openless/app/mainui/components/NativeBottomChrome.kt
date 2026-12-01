@@ -22,9 +22,8 @@ class NativeBottomChrome(context: Context, theme: MainUiTheme) : View(context) {
 }
 
 /** Frosted-look same-window backing, not a blur of the foreground glyphs. */
-internal fun dockGlass(context: Context, theme: MainUiTheme): LayerDrawable {
+internal fun dockGlass(context: Context, theme: MainUiTheme, radius: Float = context.dp(31f)): LayerDrawable {
     val dark = Color.red(theme.canvas) < 64
-    val radius = context.dp(31f)
     val material = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, if (dark)
         intArrayOf(0xbb3d3e47.toInt(), 0xd12a2b32.toInt()) else
         intArrayOf(0xd9ffffff.toInt(), 0xb3f8f8ff.toInt())).apply { cornerRadius = radius }

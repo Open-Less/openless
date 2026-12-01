@@ -1,12 +1,10 @@
 package com.openless.app.mainui.screens
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.text.InputType
-import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.lifecycle.ViewModel
 import com.openless.app.mainui.components.*
@@ -32,7 +30,7 @@ internal class NativeAccountSettingsView(
     private val copy = MainUiCopy()
     private var status: JSONObject? = null
     private var closed = false
-    private var configDialog: AlertDialog? = null
+    private var configDialog: NativeSheetDialog? = null
     var busy = false
         private set
     private fun t(zh: String, en: String) = copy.text(zh, en)
@@ -156,7 +154,7 @@ internal class NativeAccountSettingsView(
                 send("cloud_sync_e2ee_refresh_backup_metadata") { status = it as JSONObject }
             }
             action(t("退出账户", "Sign out"), "cloud_sync_e2ee_sign_out") {
-                configDialog = AlertDialog.Builder(activity).setMessage(t("退出当前账户？", "Sign out of this account?"))
+                configDialog = NativeSheetDialog.Builder(activity, theme).setMessage(t("退出当前账户？", "Sign out of this account?"))
                     .setNegativeButton(t("取消", "Cancel"), null)
                     .setPositiveButton(t("退出", "Sign out")) { _, _ -> send("cloud_sync_e2ee_sign_out") { status = it as JSONObject } }.show()
             }
@@ -171,22 +169,22 @@ internal class NativeAccountSettingsView(
     }
     private fun configureServer() {
         val form = MainUiViews.column(activity, 16)
-        val origin = EditText(activity).apply {
+        val origin = NativeTextField(activity, theme).apply {
             hint = t("自建 HTTPS 地址（留空恢复官方）", "Custom HTTPS URL (blank for official)")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
-        val token = EditText(activity).apply {
+        val token = NativeTextField(activity, theme).apply {
             hint = t("自建服务 Token（不回显旧值）", "Custom server token (saved value is not shown)")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
         }
         form.addView(origin); form.addView(token)
-        val dialog = AlertDialog.Builder(activity).setTitle(t("同步服务器", "Sync server")).setView(form)
+        val dialog = NativeSheetDialog.Builder(activity, theme).setTitle(t("同步服务器", "Sync server")).setView(form)
             .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
         configDialog = dialog
         dialog.setOnDismissListener { token.text.clear(); if (configDialog === dialog) configDialog = null }
         dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val address = origin.text.toString().trim()
             val secret = token.text.toString().trim()
             if (address.isNotEmpty() && (!NativeScreenData.validProviderEndpoint(address) || !address.startsWith("https://"))) {

@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var active = false
     private var uncertainMutation = false
     private var voiceEditNotice = false
-    private var noticeDialog: android.app.AlertDialog? = null
+    private var noticeDialog: NativeSheetDialog? = null
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
@@ -365,7 +365,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (voiceEditNotice && detailId == null) {
             voiceEditNotice = false
             modalVisible = true
-            noticeDialog = android.app.AlertDialog.Builder(this)
+            noticeDialog = NativeSheetDialog.Builder(this, currentTheme)
                 .setTitle(t("选区语音编辑迁移中", "Voice edit is being migrated"))
                 .setMessage(t("原生编辑端口尚未接入。不会读取、覆盖或写入外部输入框。", "The native editor port is not connected. No external text will be read, replaced or inserted."))
                 .setPositiveButton(t("知道了", "OK"), null).create().also { dialog ->
@@ -472,7 +472,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
         if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
             modalVisible = true
-            noticeDialog = android.app.AlertDialog.Builder(this)
+            noticeDialog = NativeSheetDialog.Builder(this, currentTheme)
                 .setTitle(t("麦克风权限", "Microphone permission"))
                 .setMessage(t("仅在你点按录音时采集声音。授权后不会自动录音，需要再次点按开始。", "Audio is captured only when you start recording. Allowing permission does not automatically start capture; tap Start again."))
                 .setNegativeButton(t("暂不", "Not now"), null)

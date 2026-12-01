@@ -8,7 +8,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Toast
 import com.openless.app.mainui.components.*
 
 /** Read-only full-page history content. No fake audio controls, host writes or permission effects. */
@@ -102,7 +101,7 @@ class NativeHistoryDetailView(
         fun copyText(label: String, value: String, message: String) {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            NativeToast.show(context, message, theme)
         }
         val result = record.finalText.ifBlank { record.raw }
         action(t("复制结果", "Copy result"), result.isNotEmpty()) {

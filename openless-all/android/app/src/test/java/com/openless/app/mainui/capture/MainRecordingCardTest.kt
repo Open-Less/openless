@@ -6,7 +6,7 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.ProgressBar
+import com.openless.app.mainui.components.NativeLevelMeter
 import android.widget.TextView
 import org.junit.After
 import org.junit.Assert.*
@@ -116,7 +116,7 @@ class MainRecordingCardTest {
     @Test fun observerRebindShowsActualStateWithoutRecordingOrCancellingOnClose() {
         val port = FakeMainRecordingPort(MainRecordingState(MainRecordingPhase.RECORDING, true, "existing", 0.35f))
         val first = build(port)
-        assertEquals(35, all(first).filterIsInstance<ProgressBar>().single().progress)
+        assertEquals(35, all(first).filterIsInstance<NativeLevelMeter>().single().progress)
         first.close()
         assertTrue(port.listeners.isEmpty())
         assertEquals(0, port.cancels)
@@ -132,7 +132,7 @@ class MainRecordingCardTest {
     @Test fun onlyRealFiniteRecordingLevelsAreDisplayedAndResultsDoNotAutoCopy() {
         val port = FakeMainRecordingPort()
         val view = build(port)
-        val meter = all(view).filterIsInstance<ProgressBar>().single()
+        val meter = all(view).filterIsInstance<NativeLevelMeter>().single()
         assertEquals(View.GONE, meter.visibility)
         port.emit(MainRecordingState(MainRecordingPhase.RECORDING, true, "one", Float.NaN))
         assertEquals(0, meter.progress)

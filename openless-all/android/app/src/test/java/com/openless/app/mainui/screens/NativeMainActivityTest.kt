@@ -1,6 +1,6 @@
 package com.openless.app.mainui.screens
 
-import android.app.AlertDialog
+import com.openless.app.mainui.components.NativeSheetDialog
 import android.app.Application
 import android.content.Context
 import android.content.DialogInterface
@@ -39,7 +39,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
-import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.util.ReflectionHelpers
 import java.util.ArrayDeque
@@ -228,14 +228,15 @@ class NativeMainActivityTest {
         val button = all(dock(activity)).filterIsInstance<Button>().single { it.text.toString() == label }
         assertTrue("Native dock button must be enabled", button.isEnabled)
         assertTrue(button.performClick()); settle()
+        mainLooper().idleFor(java.time.Duration.ofMillis(240)); settle()
     }
     private fun tapSettingsRow(activity: MainActivity, label: String) {
         val row = all(root(activity)).filterIsInstance<MainSettingsRow>().first { it.contentDescription.toString().substringBefore(',') == label }
         assertTrue(row.performClick()); settle()
     }
     private fun button(view: View, label: String): Button = all(view).filterIsInstance<Button>().single { it.text.toString() == label }
-    private fun latestDialog(): AlertDialog = ShadowAlertDialog.getLatestAlertDialog().also { assertTrue(it.isShowing) }
-    private fun addEditor(activity: MainActivity): AlertDialog {
+    private fun latestDialog(): NativeSheetDialog = (ShadowDialog.getLatestDialog() as NativeSheetDialog).also { assertTrue(it.isShowing) }
+    private fun addEditor(activity: MainActivity): NativeSheetDialog {
         tapDock(activity, "Words")
         assertTrue(button(root(activity), "Add phrase").performClick())
         val dialog = latestDialog()
@@ -284,7 +285,7 @@ class NativeMainActivityTest {
         assertTrue(texts(detail).contains("Original 0"))
         assertTrue(texts(detail).contains("Copy original"))
         assertEquals(View.GONE, dock(activity).visibility)
-        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertNull(ShadowDialog.getLatestDialog())
         controller!!.recreate(); settle()
         val recreated = controller!!.get()
         assertTrue(texts(detail(recreated)).contains("Original 0"))
@@ -311,7 +312,7 @@ class NativeMainActivityTest {
         assertTrue(all(dock(activity)).filterIsInstance<Button>().none { it.isEnabled })
         val body = detail(activity).parent as View
         assertEquals(body.height - body.paddingTop - body.paddingBottom, detail(activity).height)
-        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        assertNull(ShadowDialog.getLatestDialog())
         val reads = host.commands.toList()
         detail(activity).closeButton.performClick(); settle()
         assertEquals(View.VISIBLE, source.visibility)

@@ -1,14 +1,9 @@
 package com.openless.app.mainui.screens
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.text.InputType
 import android.view.View
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.Spinner
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
@@ -24,10 +19,10 @@ internal class NativeChannelEditorView(
     private val form = MainUiViews.column(activity)
     private val status = MainUiViews.text(activity, "", 14f, theme.secondaryText)
     private val copy = MainUiCopy()
-    private val secrets = mutableListOf<EditText>()
+    private val secrets = mutableListOf<NativeTextField>()
     private val buttons = mutableListOf<View>()
     private var closed = false
-    private var dialog: AlertDialog? = null
+    private var dialog: NativeSheetDialog? = null
     private var unconfirmed = false
     var busy = false
         private set
@@ -44,6 +39,7 @@ internal class NativeChannelEditorView(
         closed = true
         scope.close()
         dialog?.dismiss(); dialog = null
+        buttons.filterIsInstance<NativeOptionPicker>().forEach { it.closeSheet() }
         secrets.forEach { it.text.clear() }; secrets.clear()
     }
     private fun busy(value: Boolean) {
@@ -87,8 +83,8 @@ internal class NativeChannelEditorView(
         !p.providerType.startsWith("local-") && !p.providerType.startsWith("experimental-") &&
         !p.providerType.startsWith("foundry-") && p.providerType != "sherpa-onnx-local"
 
-    private fun input(label: String, hintText: String = "", secret: Boolean = false, url: Boolean = false): EditText =
-        EditText(activity).apply {
+    private fun input(label: String, hintText: String = "", secret: Boolean = false, url: Boolean = false): NativeTextField =
+        NativeTextField(activity, theme).apply {
             hint = hintText.ifBlank { label }; contentDescription = label
             minimumHeight = activity.dp(48)
             isSaveEnabled = false
@@ -122,7 +118,7 @@ internal class NativeChannelEditorView(
         fieldsCard.addView(fieldsBody)
         var descriptor = channel?.let { c -> providers.firstOrNull { it.providerType == c.provider } } ?: providers.firstOrNull()
         var providerId = channel?.provider ?: descriptor?.providerType.orEmpty()
-        var fields = emptyList<Pair<NativeCredentialField, EditText>>()
+        var fields = emptyList<Pair<NativeCredentialField, NativeTextField>>()
         fun bindFields() {
             secrets.forEach { it.text.clear() }; secrets.clear()
             fieldsBody.removeAllViews()
@@ -147,20 +143,13 @@ internal class NativeChannelEditorView(
             }
         }
         if (channel == null) {
-            val picker = Spinner(activity).apply {
-                minimumHeight = activity.dp(48)
-                contentDescription = t("提供商类型", "Provider type")
-                adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, providers.map { it.providerType })
-                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-                    override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                        if (busy || closed || providerId == providers[position].providerType) return
-                        descriptor = providers[position]
-                        providerId = providers[position].providerType
-                        bindFields()
-                    }
+            val picker = NativeOptionPicker(activity, t("提供商类型", "Provider type"), providers.map { it.providerType }, theme) { position ->
+                if (!busy && !closed && providerId != providers[position].providerType) {
+                    descriptor = providers[position]
+                    providerId = providers[position].providerType
+                    bindFields()
                 }
-            }
+            }.also { buttons += it }
             providerCard.addView(picker)
         } else providerCard.addView(MainUiViews.text(activity, providerId, 16f, theme.secondaryText))
         providerCard.addView(name)
@@ -220,7 +209,7 @@ internal class NativeChannelEditorView(
                 mutate("set_channel_enabled", idArgs(channel.id).put("enabled", !channel.enabled))
             }
             if ("delete_channel" in caps.commands) button(form, t("删除渠道", "Delete channel")) {
-                dialog = AlertDialog.Builder(activity).setMessage(t("删除该渠道及保存的凭据？", "Delete this channel and its saved credentials?"))
+                dialog = NativeSheetDialog.Builder(activity, theme).setMessage(t("删除该渠道及保存的凭据？", "Delete this channel and its saved credentials?"))
                     .setNegativeButton(t("取消", "Cancel"), null)
                     .setPositiveButton(t("删除", "Delete")) { _, _ -> mutate("delete_channel", idArgs(channel.id)) }.show()
             }
