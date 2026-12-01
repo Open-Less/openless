@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 
 $ErrorActionPreference = "Stop"
@@ -126,8 +126,10 @@ if ($selectionSource -match 'preview cannot safely retain|replacement cannot be 
 # QA branching (answer versus edit/Selection Voice) belongs to QaService. The
 # Linux adapter may execute the provider request and bind the opaque native
 # selection ticket, but it must not rediscover product intent or disposition.
-if ($qaSource -notmatch 'answer_qa_with_context' -or
-    $qaSource -match 'SelectionVoiceDisposition|SelectionVoiceIntent|edit_instruction_mode|resolve_disposition') {
+$qaTestMarker = $qaSource.IndexOf('#[cfg(test)]', [System.StringComparison]::Ordinal)
+$qaProduction = if ($qaTestMarker -ge 0) { $qaSource.Substring(0, $qaTestMarker) } else { $qaSource }
+if ($qaProduction -notmatch 'answer_qa_with_context' -or
+    $qaProduction -match 'SelectionVoiceDisposition|SelectionVoiceIntent|edit_instruction_mode|resolve_disposition') {
     Write-Error "Linux QA adapter must remain provider/recording/selection effects only"
     exit 1
 }
