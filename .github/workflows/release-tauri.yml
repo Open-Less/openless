@@ -566,6 +566,58 @@ jobs:
           MSI_CONFIG
           msi_config_exit=$?
           if [ "$msi_config_exit" -ne 0 ]; then exit "$msi_config_exit"; fi
+          # Tauri's WiX bundler invokes candle.exe without forwarding custom env vars,
+          # so $(env.OPENLESS_IME_DLL_X64/_X86) in openless-ime.wxs fails with CNDL0150
+          # before locale.wxl is generated. Pre-resolve the fragment into target/ and
+          # override bundle.windows.wix.fragmentPaths in tauri.msi-version.json.
+          if [ "${OPENLESS_RELEASE_CHANNEL:-stable}" != "beta" ] && [ "$msi_supported" -eq 1 ]; then
+            node <<'MSI_FRAGMENT'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const conf = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+          const overlay = JSON.parse(fs.readFileSync('src-tauri/tauri.msi-version.json', 'utf8'));
+          const baseFragments = conf.bundle?.windows?.wix?.fragmentPaths ?? [];
+          const fragmentIndex = baseFragments.findIndex((entry) =>
+            entry.replace(/\\/g, '/').endsWith('/openless-ime.wxs') || entry === 'openless-ime.wxs',
+          );
+          const fragmentSource = fragmentIndex >= 0
+            ? path.resolve('src-tauri', baseFragments[fragmentIndex])
+            : path.resolve('../windows/wix/openless-ime.wxs');
+          if (fs.existsSync(fragmentSource)) {
+            const escapeXml = (v) =>
+              String(v)
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+            let xml = fs.readFileSync(fragmentSource, 'utf8');
+            if (xml.includes('$(env.OPENLESS_IME_DLL_X64)')) {
+              if (!process.env.OPENLESS_IME_DLL_X64) throw new Error('OPENLESS_IME_DLL_X64 is not set');
+              xml = xml.split('$(env.OPENLESS_IME_DLL_X64)').join(escapeXml(process.env.OPENLESS_IME_DLL_X64));
+            }
+            if (xml.includes('$(env.OPENLESS_IME_DLL_X86)')) {
+              if (!process.env.OPENLESS_IME_DLL_X86) throw new Error('OPENLESS_IME_DLL_X86 is not set');
+              xml = xml.split('$(env.OPENLESS_IME_DLL_X86)').join(escapeXml(process.env.OPENLESS_IME_DLL_X86));
+            }
+            if (xml.includes('{{version}}')) {
+              xml = xml.split('{{version}}').join(escapeXml(conf.version));
+            }
+            const resolvedRelFromSrcTauri = 'target/openless-ime.wxs';
+            const resolvedPath = path.join('src-tauri', resolvedRelFromSrcTauri);
+            fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+            fs.writeFileSync(resolvedPath, xml, 'utf8');
+            const nextFragments = baseFragments.map((entry, idx) =>
+              idx === fragmentIndex ? resolvedRelFromSrcTauri : entry,
+            );
+            overlay.bundle.windows.wix.fragmentPaths = nextFragments.length
+              ? nextFragments
+              : [resolvedRelFromSrcTauri];
+            fs.writeFileSync('src-tauri/tauri.msi-version.json', JSON.stringify(overlay));
+          }
+          MSI_FRAGMENT
+            msi_fragment_exit=$?
+            if [ "$msi_fragment_exit" -ne 0 ]; then exit "$msi_fragment_exit"; fi
+          fi
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             npm run tauri -- build "${diagnostic_args[@]}" --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked --timings
             nsis_exit=$?
@@ -648,10 +700,10 @@ jobs:
             }
           }
           if (-not (Test-Path $imeObj)) {
-            $wxs = if (Test-Path -LiteralPath '..\windows\wix\openless-ime.wxs' -PathType Leaf) {
+            $wxs = if (Test-Path -LiteralPath 'src-tauri\target\openless-ime.wxs' -PathType Leaf) {
+              (Resolve-Path 'src-tauri\target\openless-ime.wxs').Path
+            } elseif (Test-Path -LiteralPath '..\windows\wix\openless-ime.wxs' -PathType Leaf) {
               (Resolve-Path '..\windows\wix\openless-ime.wxs').Path
-            } elseif (Test-Path -LiteralPath 'src-tauri\wix\openless-ime.wxs' -PathType Leaf) {
-              (Resolve-Path 'src-tauri\wix\openless-ime.wxs').Path
             } else {
               throw "Required WiX fragment missing: ..\windows\wix\openless-ime.wxs"
             }
