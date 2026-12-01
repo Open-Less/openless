@@ -555,10 +555,10 @@ class NativeMainScreen(
     private fun editRetention(snapshot:NativeSettingsSnapshot) {
         if(disposed||hasModal||mutationBusy)return
         val body=MainUiViews.column(activity,20)
-        body.addView(MainUiViews.text(activity,t("按Core保留策略处理记录；缩短保留期限可能移除旧记录。调试录音包含声音，仅在明确需要时开启。", "Core retention policy applies; shortening retention may remove old records. Debug recordings contain audio. Enable only when needed."),14f,theme.secondaryText))
+        body.addView(MainUiViews.text(activity,t("缩短保留期限可能移除旧记录。调试录音包含你的声音，仅在排查问题时开启。", "Shortening retention may remove older records. Debug recordings contain your voice; enable only for troubleshooting."),14f,theme.secondaryText))
         val days=NativeTextField(activity, theme).apply{
             inputType=android.text.InputType.TYPE_CLASS_NUMBER
-            hint=t("保留天数", "Retention days");setText(snapshot.preferences.retentionDays.toString())
+            hint=t("保留天数（0 表示不限天数）", "Retention days (0 for no time limit)");setText(snapshot.preferences.retentionDays.toString())
         }
         body.addView(days)
         val debug=NativeSwitch(activity, theme).apply{
@@ -707,14 +707,17 @@ class NativeMainScreen(
             content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(MainUiSpace.SECTION) })
         }
         fun row(group: MainSettingsGroup, title: String, value: String = "", subtitle: String = "",
-                icon: Int = android.R.drawable.ic_menu_preferences, onTap: (() -> Unit)? = null) {
+                icon: Int = android.R.drawable.ic_menu_preferences, requiresSave: Boolean = false,
+                onTap: (() -> Unit)? = null) {
             val glyph = when (settingsRoute?.page) {
                 Page.APPEARANCE -> SettingsGlyph.APPEARANCE
                 Page.PRIVACY -> SettingsGlyph.SHIELD
                 Page.INPUT -> SettingsGlyph.KEYBOARD
                 else -> SettingsGlyph.WAVE
             }
-            group.addRow(MainSettingsRow(activity, title, value, subtitle, icon, theme, glyph = glyph, onClick = onTap))
+            val writable = !requiresSave || "update_setting_fields" in capabilities.commands
+            val detail = if (writable) subtitle else listOf(subtitle, t("此版本仅支持查看", "Read-only in this version")).filter { it.isNotEmpty() }.joinToString(" · ")
+            group.addRow(MainSettingsRow(activity, title, value, detail, icon, theme, glyph = glyph, onClick = onTap?.takeIf { writable }))
         }
         fun note(group: MainSettingsGroup, value: String) {
             group.rows.addView(MainUiViews.text(activity, value, 14f, theme.secondaryText).apply {
@@ -734,7 +737,7 @@ class NativeMainScreen(
             link(general, Page.APPEARANCE, SettingsGlyph.APPEARANCE, 0xff5757d6.toInt())
             link(general, Page.CHANNELS, SettingsGlyph.WAVE, 0xff2b5eed.toInt())
             link(group("键盘设置", "Keyboard settings"), Page.INPUT, SettingsGlyph.KEYBOARD, 0xff2eb861.toInt())
-            link(group("帮助与关于", "Help and about"), Page.PRIVACY, SettingsGlyph.SHIELD, 0xff169fae.toInt())
+            link(group("隐私与数据", "Data and privacy"), Page.PRIVACY, SettingsGlyph.SHIELD, 0xff169fae.toInt())
             link(group("高级", "Advanced"), Page.DIAGNOSTICS, SettingsGlyph.SLIDERS, 0xff5757d6.toInt())
             return
         }
@@ -763,10 +766,10 @@ class NativeMainScreen(
                     "dark" -> t("深色", "Dark")
                     else -> t("未确认", "Not confirmed")
                 }
-                if (page == Page.APPEARANCE) row(section, t("外观主题", "Appearance theme"), themeName) { editTheme(snapshot) }
+                if (page == Page.APPEARANCE) row(section, t("外观主题", "Appearance theme"), themeName, requiresSave = true) { editTheme(snapshot) }
                 else {
-                    row(section, t("历史保留天数", "History retention days"), t("${prefs.retentionDays} 天", "${prefs.retentionDays} days"), icon = android.R.drawable.ic_menu_recent_history) { editRetention(snapshot) }
-                    row(section, t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off"), icon = android.R.drawable.ic_lock_lock) { editRetention(snapshot) }
+                    row(section, t("历史保留天数", "History retention days"), settingsWords.retention(prefs.retentionDays), icon = android.R.drawable.ic_menu_recent_history, requiresSave = true) { editRetention(snapshot) }
+                    row(section, t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off"), icon = android.R.drawable.ic_lock_lock, requiresSave = true) { editRetention(snapshot) }
                 }
             }
             section.footer(if (page == Page.APPEARANCE)
@@ -889,10 +892,10 @@ class NativeMainScreen(
                     render()
                 }
             }
-            row(overlay, t("显示模式", "Display mode"), overlayModeLabel(snapshot.preferences.overlayMode)) { editOverlayMode(snapshot) }
+            row(overlay, t("显示模式", "Display mode"), overlayModeLabel(snapshot.preferences.overlayMode), requiresSave = true) { editOverlayMode(snapshot) }
             row(overlay, t("启动录音手势", "Recording gesture"),
-                if (snapshot.preferences.overlayActivation == "long_press") t("长按", "Long press") else t("点按", "Tap")) { editOverlayActivation(snapshot) }
-            row(overlay, t("悬浮球尺寸", "Overlay size"), "${snapshot.preferences.overlaySize} dp") { editOverlaySize(snapshot) }
+                if (snapshot.preferences.overlayActivation == "long_press") t("长按", "Long press") else t("点按", "Tap"), requiresSave = true) { editOverlayActivation(snapshot) }
+            row(overlay, t("悬浮球尺寸", "Overlay size"), "${snapshot.preferences.overlaySize} dp", requiresSave = true) { editOverlaySize(snapshot) }
         }
         row(permissions, t("悬浮窗权限", "Overlay permission"), t("系统设置", "System settings")) {
             if (!runCatching {

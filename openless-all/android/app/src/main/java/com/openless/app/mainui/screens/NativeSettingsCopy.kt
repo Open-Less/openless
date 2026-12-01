@@ -53,6 +53,8 @@ internal class NativeSettingsCopy(private val copy: MainUiCopy = MainUiCopy()) {
         "generic" -> copy.text("本地模型", "Local model")
         else -> copy.text("模型类型未确认", "Model type not confirmed")
     }
+    fun retention(days: Int) = if (days == 0) copy.text("不限天数", "No time limit")
+        else copy.text("$days 天", "$days days")
     fun pipeline(id: String) = when (id) {
         "traditional" -> copy.text("语音转写与文字处理", "Transcription and text processing")
         "multimodal" -> copy.text("多模态音频模型", "Multimodal audio model")

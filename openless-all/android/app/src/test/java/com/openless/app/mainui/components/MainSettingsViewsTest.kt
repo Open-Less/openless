@@ -13,6 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, qualifiers = "w320dp-h800dp-mdpi")
@@ -57,6 +58,31 @@ class MainSettingsViewsTest {
         row.performClick()
         assertEquals(1, clicks)
         info.recycle()
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun asynchronousLongValuesStackWithoutCrushingTitlesAtNormalFontSize() {
+        val row = MainSettingsRow(context, "Processing mode", "Loading…", onClick = {})
+        val summary = "Transcription and text processing"
+        row.bindValue(summary)
+        row.measure(View.MeasureSpec.makeMeasureSpec(context.dp(288), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        row.layout(0, 0, row.measuredWidth, row.measuredHeight)
+        val labels = all(row).filterIsInstance<TextView>()
+        val title = labels.single { it.text == "Processing mode" }
+        val value = labels.single { it.text == summary }
+        assertSame(title.parent, value.parent)
+        assertTrue(value.top >= title.bottom)
+        assertTrue(title.width >= context.dp(160))
+        assertEquals("Processing mode, $summary", row.contentDescription)
+        for (label in labels) {
+            assertTrue(label.right <= (label.parent as View).width)
+            assertTrue(label.bottom <= (label.parent as View).height)
+            assertEquals(0, label.layout.getEllipsisCount(label.lineCount - 1))
+        }
+        row.bindValue("Off")
+        assertNotSame(title.parent, value.parent)
+        assertEquals("Processing mode, Off", row.contentDescription)
     }
 
     @Test fun largeFontsStackValuesAndGrowWithoutClippingAtPhoneWidth() {

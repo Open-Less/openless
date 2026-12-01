@@ -64,6 +64,7 @@ class UiFixtureGateway : NativeUiGateway {
     var failMutation = false
     var failNextHistory = false
     var settingsSupported = false
+    var settingsWritable = true
     var batchAPorts = false
     var batchBPorts = false
     var omniModelPorts = false
@@ -201,7 +202,8 @@ class UiFixtureGateway : NativeUiGateway {
         .put("platform", JSONObject().put("supportsInAppDictation", voiceSupported).put("supportsOverlay", false))
         .put("supportedCommands", JSONArray(listOf("get_history_count", "get_activity_stats", "get_history", "list_vocab",
             "list_style_packs", "get_settings", "list_channels", "add_vocab", "update_vocab", "remove_vocab", "set_vocab_enabled") +
-            (if (settingsSupported) listOf("get_settings_snapshot", "update_setting_fields", "get_credentials", "list_provider_descriptors", "list_local_models", "get_host_port_status") else emptyList()) +
+            (if (settingsSupported) listOf("get_settings_snapshot", "get_credentials", "list_provider_descriptors", "list_local_models", "get_host_port_status") else emptyList()) +
+            (if (settingsSupported && settingsWritable) listOf("update_setting_fields") else emptyList()) +
             (if (pagedHistorySupported) listOf("get_history_page") else emptyList()) +
             (if (batchAPorts) listOf("get_native_channel_fields", "validate_native_channel", "create_channel", "set_credential", "rename_channel",
                 "set_channel_enabled", "reorder_channels", "delete_channel", "cloud_sync_e2ee_status", "list_native_marketplace",
@@ -508,7 +510,7 @@ class NativeMainActivityTest {
         host.settingsSupported = true
         val activity = start("settings")
         val groups = all(root(activity)).filterIsInstance<MainSettingsGroup>()
-        assertEquals(listOf("Account", "General", "Keyboard settings", "Help and about", "Advanced"),
+        assertEquals(listOf("Account", "General", "Keyboard settings", "Data and privacy", "Advanced"),
             groups.map { (it.getChildAt(0) as TextView).text.toString() })
         assertFalse(texts(root(activity)).contains("fixture-provider"))
         assertFalse(host.commands.contains("get_credentials"))
@@ -528,6 +530,33 @@ class NativeMainActivityTest {
         assertTrue(host.mutationArguments.isEmpty())
         assertNull(shadowOf(activity).nextStartedActivity)
     }
+    @Test fun settingsWithoutSaveCapabilityHaveNoPretendEditorsButKeepSystemActions() {
+        host.settingsSupported = true; host.settingsWritable = false
+        val activity = start("settings")
+        fun assertReadOnly(title: String) {
+            val row = all(root(activity)).filterIsInstance<MainSettingsRow>().single {
+                it.contentDescription.toString().startsWith("$title,")
+            }
+            assertFalse(row.isClickable)
+            assertTrue(row.contentDescription.toString().contains("Read-only in this version"))
+            assertFalse(row.performClick())
+        }
+        tapSettingsRow(activity, "Appearance")
+        assertReadOnly("Appearance theme")
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        tapSettingsRow(activity, "History and privacy")
+        assertReadOnly("History retention days"); assertReadOnly("Retain debug audio")
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        tapSettingsRow(activity, "Keyboard and floating overlay")
+        assertReadOnly("Display mode"); assertReadOnly("Recording gesture"); assertReadOnly("Overlay size")
+        assertTrue(all(root(activity)).filterIsInstance<MainSettingsRow>().single {
+            it.contentDescription.toString().startsWith("Microphone permission,")
+        }.isClickable)
+        assertTrue(host.mutationArguments.isEmpty())
+        assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
     @Test fun groupedAppearanceEditorStillSavesWithTheReadRevision() {
         host.settingsSupported = true
         val activity = start("settings")

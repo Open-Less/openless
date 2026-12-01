@@ -116,10 +116,17 @@ class FloatingMainDock(
             val x = if (index == 0) 0 else (left + gap).coerceAtMost(width)
             group.row.layout(x, 0, x + group.row.measuredWidth, heightPx)
         }
-        if (lastWidth != 0 && lastWidth != width) finishMorph()
+        if (lastWidth != 0 && lastWidth != width) {
+            // A slide's captured target belongs to the old row widths. Reconcile in this
+            // layout, not in onAnimationEnd (which otherwise leaves chrome behind).
+            cancelLens()
+            lensTarget = null
+            if (transition != null) finishMorph()
+        }
         lastWidth = width
         val next = transition
         if (next != null && morph == null) startMorph(next, left)
+        else if (next != null) next.toLens = selectedBounds()
         else if (transition == null && lens?.isRunning != true) syncLens(false)
     }
 
@@ -218,6 +225,10 @@ class FloatingMainDock(
         this.destination = destination; this.section = section; dockEnabled = enabled
         if (change) { expanded = group; attachGroup() }
         updateSelection(!change)
+        // A programmatic section change can arrive while the group is still morphing.
+        // Keep its lens target bound to the current selection rather than the first one.
+        if (!change) transition?.toLens = selectedBounds()
+        if (change) requestLayout()
         invalidate()
     }
     private fun updateSelection(animate: Boolean) {

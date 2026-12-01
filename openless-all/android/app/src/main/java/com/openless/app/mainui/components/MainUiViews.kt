@@ -123,10 +123,40 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
     private val valueView = MainUiViews.text(context, value, 17f, theme.secondaryText)
     private val accessibleTitle = title
     private val accessibleSubtitle = subtitle
+    private val labels = MainUiViews.column(context)
+    private val titleView = MainUiViews.text(context, title, if (featured) 20f else 17f, theme.text, featured)
+    private val large = context.resources.configuration.fontScale >= 1.3f
+    private val chromeWidth = context.dp((if (featured) 60 + 14 else 30 + 12) + if (onClick != null) 15 + 8 else 0)
+    private var stackedValue = large
+    private fun arrangeValue(value: CharSequence, rowWidth: Int = width) {
+        // Use rendered text widths, not character counts: CJK, narrow phones and
+        // asynchronous status updates must not consume the title's entire column.
+        val available = rowWidth - paddingLeft - paddingRight - chromeWidth
+        val required = titleView.paint.measureText(accessibleTitle.toString()) +
+            valueView.paint.measureText(value.toString()) + context.dp(12)
+        val stack = large || accessibleSubtitle.isNotEmpty() || (rowWidth > 0 && required > available)
+        if (valueView.parent == null || stack == stackedValue) return
+        (valueView.parent as android.view.ViewGroup).removeView(valueView)
+        stackedValue = stack
+        if (stack) {
+            valueView.maxWidth = Int.MAX_VALUE
+            valueView.gravity = Gravity.START
+            labels.addView(valueView, LayoutParams(-1, -2))
+        } else {
+            valueView.maxWidth = context.dp(160)
+            valueView.gravity = Gravity.END
+            addView(valueView, indexOfChild(labels) + 1, LayoutParams(-2, -2).apply { marginStart = context.dp(12) })
+        }
+    }
     fun bindValue(value: CharSequence) {
         valueView.text = value
+        arrangeValue(value)
         valueView.visibility = if (value.isEmpty()) GONE else VISIBLE
         contentDescription = listOf(accessibleTitle, value, accessibleSubtitle).filter { it.isNotEmpty() }.joinToString(", ")
+    }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        arrangeValue(valueView.text, MeasureSpec.getSize(widthMeasureSpec))
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
     init {
         orientation = HORIZONTAL
@@ -147,9 +177,7 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
         }
         val iconSize = context.dp(if (featured) 60 else 30)
         addView(icon, LayoutParams(iconSize, iconSize).apply { marginEnd = context.dp(if (featured) 14 else 12) })
-        val large = context.resources.configuration.fontScale >= 1.3f
-        val labels = MainUiViews.column(context)
-        labels.addView(MainUiViews.text(context, title, if (featured) 20f else 17f, theme.text, featured))
+        labels.addView(titleView)
         if (subtitle.isNotEmpty()) labels.addView(MainUiViews.text(context, subtitle, 14f, theme.secondaryText))
         valueView.visibility = if (value.isEmpty()) GONE else VISIBLE
         if (large) labels.addView(valueView)
@@ -166,6 +194,7 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
             if (view is android.view.ViewGroup) for (i in 0 until view.childCount) decorative(view.getChildAt(i))
         }
         for (i in 0 until childCount) decorative(getChildAt(i))
+        arrangeValue(value)
         contentDescription = listOf(title, value, subtitle).filter { it.isNotEmpty() }.joinToString(", ")
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         isClickable = onClick != null
