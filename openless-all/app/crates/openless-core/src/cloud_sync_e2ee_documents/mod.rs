@@ -31,10 +31,26 @@ pub use restore::{
 pub use types::*;
 pub(crate) use validate::validate_scope;
 pub use validate::{validate_credential_set, validate_icon, validate_sync_documents};
+pub(crate) use validate::validate_sync_documents_with_budget;
 
 pub fn parse_redacted_sync_documents(
     bytes: &[u8],
     observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,
+) -> DocumentResult<ValidatedSyncDocuments> {
+    let mut regex_compile_attempts = 0;
+    parse_redacted_sync_documents_with_budget(
+        bytes,
+        observed_revision,
+        &mut regex_compile_attempts,
+        true,
+    )
+}
+
+pub(crate) fn parse_redacted_sync_documents_with_budget(
+    bytes: &[u8],
+    observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,
+    regex_compile_attempts: &mut usize,
+    validate_regex_syntax: bool,
 ) -> DocumentResult<ValidatedSyncDocuments> {
     let mut set = crate::cloud_sync_e2ee_protocol::types::DocumentSet::from_json_bytes(bytes)
         .map_err(|_| DocumentError::InvalidDocument)?;
@@ -63,7 +79,12 @@ pub fn parse_redacted_sync_documents(
                 }),
             });
     }
-    let mut validated = validate_sync_documents(set, observed_revision)?;
+    let mut validated = validate_sync_documents_with_budget(
+        set,
+        observed_revision,
+        regex_compile_attempts,
+        validate_regex_syntax,
+    )?;
     validated
         .set
         .documents
@@ -87,9 +108,24 @@ pub fn parse_sync_documents(
     bytes: &[u8],
     observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,
 ) -> DocumentResult<ValidatedSyncDocuments> {
+    let mut regex_compile_attempts = 0;
+    parse_sync_documents_with_budget(bytes, observed_revision, &mut regex_compile_attempts, true)
+}
+
+pub(crate) fn parse_sync_documents_with_budget(
+    bytes: &[u8],
+    observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,
+    regex_compile_attempts: &mut usize,
+    validate_regex_syntax: bool,
+) -> DocumentResult<ValidatedSyncDocuments> {
     let set = crate::cloud_sync_e2ee_protocol::types::DocumentSet::from_json_bytes(bytes)
         .map_err(|_| DocumentError::InvalidDocument)?;
-    validate_sync_documents(set, observed_revision)
+    validate_sync_documents_with_budget(
+        set,
+        observed_revision,
+        regex_compile_attempts,
+        validate_regex_syntax,
+    )
 }
 
 /// Serialize a validated logical document set without exposing its internal

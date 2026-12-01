@@ -90,8 +90,21 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                     },
                 );
             });
-            let pattern = vm.vocab_pattern.trim().to_string();
-            let replacement = vm.vocab_replacement.trim().to_string();
+            let mode = if vm.vocab_rule_regex {
+                openless_core::CorrectionRuleMode::Regex
+            } else {
+                openless_core::CorrectionRuleMode::Literal
+            };
+            let pattern = if matches!(mode, openless_core::CorrectionRuleMode::Regex) {
+                vm.vocab_pattern.clone()
+            } else {
+                vm.vocab_pattern.trim().to_string()
+            };
+            let replacement = if matches!(mode, openless_core::CorrectionRuleMode::Regex) {
+                vm.vocab_replacement.clone()
+            } else {
+                vm.vocab_replacement.trim().to_string()
+            };
             if ui
                 .add_enabled(
                     !vm.vocab_rule_write_pending,
@@ -112,11 +125,7 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                 actions.push(FrontendAction::VocabAddRule {
                     pattern,
                     replacement,
-                    mode: if vm.vocab_rule_regex {
-                        openless_core::CorrectionRuleMode::Regex
-                    } else {
-                        openless_core::CorrectionRuleMode::Literal
-                    },
+                    mode,
                 });
             }
         });

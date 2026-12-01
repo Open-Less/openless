@@ -319,10 +319,8 @@ impl CloudSyncService {
     }
 
     fn restore_local_unchecked(&self, payload: &CloudSyncPayload) -> Result<(), BackendError> {
-        // The legacy protocol is still constrained by the same registered write barrier as
-        // encrypted sync and local migration. Validation and transaction logic below run inside
-        // the permit acquired by restore_local.
-        validate_payload(payload).map_err(|_| invalid_remote())?;
+        // `restore` validates the immutable snapshot before entering this write transaction.
+        // This function only performs the side-effecting conversion and commit.
         let mut next_packs = validated_native_packs(payload)?;
         let dictionary: Vec<DictionaryEntry> = payload
             .dictionary
@@ -349,14 +347,6 @@ impl CloudSyncService {
                 mode: rule.mode,
             })
             .collect();
-        for rule in &corrections {
-            crate::correction::validate_correction_rule_syntax_with_mode(
-                &rule.mode,
-                &rule.pattern,
-                &rule.replacement,
-            )
-                .map_err(|_| invalid_remote())?;
-        }
         let _settings = self
             .settings_gate
             .lock()
@@ -443,8 +433,10 @@ async fn read_response(response: reqwest::Response, limit: usize) -> Result<Vec<
 }
 
 fn validate_snapshot(snapshot: &CloudSyncSnapshot) -> Result<(), BackendError> {
-    if snapshot.schema_version != SYNC_SCHEMA_VERSION
-        || snapshot.revision > SYNC_MAX_REVISION
+    if !matches!(
+        snapshot.schema_version,
+        SYNC_LEGACY_SCHEMA_VERSION | SYNC_SCHEMA_VERSION
+    ) || snapshot.revision > SYNC_MAX_REVISION
         || (snapshot.revision == 0 && (snapshot.payload.is_some() || snapshot.updated_at.is_some()))
         || (snapshot.revision > 0
             && snapshot
@@ -455,6 +447,14 @@ fn validate_snapshot(snapshot: &CloudSyncSnapshot) -> Result<(), BackendError> {
         return Err(invalid_remote());
     }
     if let Some(payload) = &snapshot.payload {
+        if snapshot.schema_version == SYNC_LEGACY_SCHEMA_VERSION
+            && payload
+                .corrections
+                .iter()
+                .any(|rule| matches!(rule.mode, crate::CorrectionRuleMode::Regex))
+        {
+            return Err(invalid_remote());
+        }
         validate_payload(payload).map_err(|_| invalid_remote())?;
     }
     Ok(())

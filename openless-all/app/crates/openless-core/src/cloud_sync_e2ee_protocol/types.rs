@@ -23,6 +23,8 @@ pub(crate) const MAX_CIPHERTEXT_BYTES: usize = MAX_PADDED_BYTES + 16;
 pub(crate) const PAD_BLOCK_BYTES: usize = 65_536;
 pub(crate) const MAX_DOCUMENTS: usize = 100_000;
 pub(crate) const MAX_JSON_DEPTH: usize = 64;
+pub(crate) const CURRENT_DOCUMENT_SCHEMA_VERSION: u32 = 2;
+pub(crate) const LEGACY_DOCUMENT_SCHEMA_VERSION: u32 = 1;
 
 pub(crate) trait Validate {
     fn validate(&self) -> Result<()>;
@@ -455,7 +457,10 @@ impl fmt::Debug for SnapshotUpload {
 impl SnapshotUpload {
     pub(crate) fn validate_header(&self) -> Result<()> {
         if self.protocol_version != PROTOCOL_VERSION
-            || self.payload_schema_version != 1
+            || !matches!(
+                self.payload_schema_version,
+                LEGACY_DOCUMENT_SCHEMA_VERSION | CURRENT_DOCUMENT_SCHEMA_VERSION
+            )
             || self.crypto_profile != CRYPTO_PROFILE
             || self.aead != AEAD_NAME
             || self.codec != CODEC_NAME
@@ -629,7 +634,12 @@ impl VaultMetadata {
                     && self.vault_id.is_some()
                     && self.key_id.is_some()
                     && self.updated_at.is_some()
-                    && self.payload_schema_version == Some(1)
+                    && self.payload_schema_version.is_some_and(|version| {
+                        matches!(
+                            version,
+                            LEGACY_DOCUMENT_SCHEMA_VERSION | CURRENT_DOCUMENT_SCHEMA_VERSION
+                        )
+                    })
                     && self.ciphertext_bytes >= 65_552
                     && self.ciphertext_bytes <= MAX_CIPHERTEXT_BYTES as u64
                     && (self.ciphertext_bytes - 16).is_multiple_of(PAD_BLOCK_BYTES as u64)
@@ -878,7 +888,15 @@ impl Drop for DocumentSet {
 }
 impl DocumentSet {
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.schema_version != 1 || self.documents.iter().any(|d| d.schema_version != 1) {
+        if !matches!(
+            self.schema_version,
+            LEGACY_DOCUMENT_SCHEMA_VERSION | CURRENT_DOCUMENT_SCHEMA_VERSION
+        ) || self.documents.iter().any(|d| {
+            !matches!(
+                d.schema_version,
+                LEGACY_DOCUMENT_SCHEMA_VERSION | CURRENT_DOCUMENT_SCHEMA_VERSION
+            )
+        }) {
             return Err(Error::UnsupportedDocumentVersion);
         }
         if self.documents.len().saturating_add(self.tombstones.len()) > MAX_DOCUMENTS {
@@ -919,7 +937,10 @@ impl DocumentSet {
             .0
             .get("schemaVersion")
             .and_then(Value::as_u64)
-            .is_some_and(|v| v != 1)
+            .is_some_and(|v| {
+                v != LEGACY_DOCUMENT_SCHEMA_VERSION as u64
+                    && v != CURRENT_DOCUMENT_SCHEMA_VERSION as u64
+            })
         {
             return Err(Error::UnsupportedDocumentVersion);
         }
@@ -939,7 +960,10 @@ impl DocumentSet {
                     if item
                         .get("schemaVersion")
                         .and_then(Value::as_u64)
-                        .is_some_and(|v| v != 1)
+                        .is_some_and(|v| {
+                            v != LEGACY_DOCUMENT_SCHEMA_VERSION as u64
+                                && v != CURRENT_DOCUMENT_SCHEMA_VERSION as u64
+                        })
                     {
                         return Err(Error::UnsupportedDocumentVersion);
                     }
@@ -1168,6 +1192,12 @@ fn parse_strict_json(bytes: &[u8], limit: usize) -> Result<StrictValue> {
         .map_err(|_| Error::InvalidWire("json trailing data"))?;
     Ok(value)
 }
+
+pub(crate) fn parse_strict_json_value(bytes: &[u8], limit: usize) -> Result<Value> {
+    let mut value = parse_strict_json(bytes, limit)?;
+    Ok(std::mem::take(&mut value.0))
+}
+
 pub(crate) fn validate_secret_json(bytes: &[u8], limit: usize) -> Result<()> {
     // StrictValue erases the validation tree on every return path.
     parse_strict_json(bytes, limit).map(|_| ())

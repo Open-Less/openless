@@ -137,6 +137,7 @@ pub enum FrontendAction {
     VocabAddRule {
         pattern: String,
         replacement: String,
+        #[serde(default)]
         mode: openless_core::CorrectionRuleMode,
     },
     /// Correction rule removed.
@@ -645,6 +646,7 @@ pub struct VocabEntry {
 pub struct CorrectionRule {
     pub pattern: String,
     pub replacement: String,
+    #[serde(default)]
     pub mode: openless_core::CorrectionRuleMode,
     pub enabled: bool,
     pub learned: bool,
@@ -846,11 +848,15 @@ pub struct FrontendViewModel {
     pub vocab_input: String,
     pub vocab_pattern: String,
     pub vocab_replacement: String,
+    #[serde(default)]
     pub vocab_rule_regex: bool,
+    #[serde(default)]
     pub vocab_rule_write_pending: bool,
     /// Monotonic host/UI acknowledgement identity for async correction writes.
+    #[serde(default)]
     pub vocab_rule_write_sequence: u64,
     /// `Some(true)` = saved, `Some(false)` = rejected for the current sequence.
+    #[serde(default)]
     pub vocab_rule_write_succeeded: Option<bool>,
     pub vocab_preset_name: String,
     pub vocab_preset_phrases: String,

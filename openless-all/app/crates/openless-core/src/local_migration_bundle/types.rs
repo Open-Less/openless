@@ -7,7 +7,12 @@ use crate::cloud_sync_e2ee_documents::{DocumentError, ValidatedSyncDocuments};
 
 pub const BUNDLE_FORMAT: &str = "openless.android.migration-bundle";
 pub const BUNDLE_FORMAT_VERSION: u32 = 1;
-pub const BUNDLE_DOCUMENT_SCHEMA_VERSION: u32 = 1;
+/// Current document schema. Version 2 adds the correction-rule mode.
+pub const BUNDLE_DOCUMENT_SCHEMA_VERSION: u32 =
+    crate::cloud_sync_e2ee_documents::DOCUMENT_SCHEMA_VERSION;
+/// Existing migration bundles remain readable during migration.
+pub const LEGACY_BUNDLE_DOCUMENT_SCHEMA_VERSION: u32 =
+    crate::cloud_sync_e2ee_documents::LEGACY_DOCUMENT_SCHEMA_VERSION;
 pub const MAX_BUNDLE_COMPRESSED_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_BUNDLE_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_BUNDLE_ENTRY_BYTES: usize = 32 * 1024 * 1024;

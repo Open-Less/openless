@@ -109,9 +109,11 @@ export function useCorrectionRules() {
   const onAddCorrectionRule = () => {
     const patternDraftAtSubmit = rulePatternDraft;
     const replacementDraftAtSubmit = ruleReplacementDraft;
-    const pattern = patternDraftAtSubmit.trim();
-    const replacement = replacementDraftAtSubmit.trim();
     const mode = ruleMode;
+    const pattern = mode === 'regex' ? patternDraftAtSubmit : patternDraftAtSubmit.trim();
+    const replacement = mode === 'regex'
+      ? replacementDraftAtSubmit
+      : replacementDraftAtSubmit.trim();
     if (!pattern) return;
     if (!supportedRule(pattern, replacement, mode)) {
       setError(t('vocab.corrections.invalid'));

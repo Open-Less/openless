@@ -12,7 +12,12 @@ use crate::cloud_sync_e2ee_protocol::types::{
     DocumentKind, DocumentSet, LogicalDocument, Revision, SourceDevice, Tombstone,
 };
 
-pub const DOCUMENT_SCHEMA_VERSION: u32 = 1;
+/// Current logical-document schema. Version 2 adds the correction-rule mode.
+pub const DOCUMENT_SCHEMA_VERSION: u32 =
+    crate::cloud_sync_e2ee_protocol::types::CURRENT_DOCUMENT_SCHEMA_VERSION;
+/// Existing encrypted document sets remain readable during migration.
+pub const LEGACY_DOCUMENT_SCHEMA_VERSION: u32 =
+    crate::cloud_sync_e2ee_protocol::types::LEGACY_DOCUMENT_SCHEMA_VERSION;
 pub const MAX_JSON_BYTES: usize = 15 * 1024 * 1024;
 pub const MAX_DOCUMENTS: usize = 100_000;
 pub const MAX_DEPTH: usize = 64;

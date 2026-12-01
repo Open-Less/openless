@@ -7,9 +7,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::cloud_sync_e2ee_documents::{
-    export_sync_documents, parse_redacted_sync_documents, parse_sync_documents,
-    revalidate_sync_documents, serialize_sync_documents, DocumentKind, Revision,
-    SyncDocumentSource, ValidatedSyncDocuments,
+    export_sync_documents, parse_redacted_sync_documents_with_budget,
+    parse_sync_documents_with_budget, revalidate_sync_documents, serialize_sync_documents,
+    DocumentKind, Revision, SyncDocumentSource, ValidatedSyncDocuments,
 };
 use crate::cloud_sync_e2ee_protocol::types::LogicalDocument;
 
@@ -72,13 +72,6 @@ struct CredentialPayload<'a> {
     documents: &'a [Value],
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DecodedCredentialPayload {
-    schema_version: u32,
-    documents: Vec<Value>,
-}
-
 pub async fn export_bundle(
     source: &dyn SyncDocumentSource,
     options: BundleExportOptions,
@@ -121,18 +114,21 @@ pub fn export_validated_bundle(
 pub fn inspect_bundle(bytes: &[u8]) -> BundleResult<BundleInspection> {
     let entries = read_entries(bytes)?;
     let manifest = decode_manifest(&entries)?;
-    let documents = validate_document_entry(&manifest, &entries)?;
+    let mut regex_compile_attempts = 0;
+    let documents = validate_document_entry(&manifest, &entries, &mut regex_compile_attempts)?;
     Ok(inspection(&manifest, &documents, false))
 }
 
 pub fn decode_bundle(
     bytes: &[u8],
     password: Option<&BundlePassword>,
-    observed_revision: Revision,
+    _observed_revision: Revision,
 ) -> BundleResult<DecodedBundle> {
     let entries = read_entries(bytes)?;
     let manifest = decode_manifest(&entries)?;
-    let mut root = validate_document_entry(&manifest, &entries)?;
+    let mut regex_compile_attempts = 0;
+    let mut root = validate_document_entry(&manifest, &entries, &mut regex_compile_attempts)?;
+    let bundle_revision = bundle_observed_revision(&root)?;
     let mut credentials_unlocked = false;
     if let Some(credentials) = &manifest.credentials {
         let password = password.ok_or(BundleError::PasswordRequired)?;
@@ -145,28 +141,54 @@ pub fn decode_bundle(
             &credentials.entry,
         );
         let plaintext = crypto::decrypt(password, ciphertext, &aad)?;
-        let payload: DecodedCredentialPayload =
-            serde_json::from_slice(&plaintext).map_err(|_| BundleError::InvalidPassword)?;
-        if payload.schema_version != BUNDLE_FORMAT_VERSION {
+        let payload = crate::cloud_sync_e2ee_protocol::types::parse_strict_json_value(
+            &plaintext,
+            MAX_CREDENTIAL_BYTES,
+        )
+        .map_err(|_| BundleError::InvalidPassword)?;
+        let payload_object = payload.as_object().ok_or(BundleError::InvalidSchema)?;
+        if payload_object.len() != 2
+            || !payload_object.contains_key("schemaVersion")
+            || !payload_object.contains_key("documents")
+        {
+            return Err(BundleError::InvalidSchema);
+        }
+        if payload.get("schemaVersion").and_then(Value::as_u64)
+            != Some(BUNDLE_FORMAT_VERSION as u64)
+        {
             return Err(BundleError::UnsupportedVersion);
         }
+        let credential_documents = payload
+            .get("documents")
+            .and_then(Value::as_array)
+            .ok_or(BundleError::InvalidSchema)?;
         let documents = root
             .get_mut("documents")
             .and_then(Value::as_array_mut)
             .ok_or(BundleError::InvalidSchema)?;
-        for document in payload.documents {
+        for document in credential_documents {
             if document.get("kind").and_then(Value::as_str) != Some("provider_credentials") {
                 return Err(BundleError::InvalidSchema);
             }
-            documents.push(document);
+            documents.push(document.clone());
         }
         credentials_unlocked = true;
     }
     let bytes = serde_json::to_vec(&root).map_err(|_| BundleError::InvalidSchema)?;
     let mut documents = if manifest.credentials.is_none() {
-        parse_redacted_sync_documents(&bytes, observed_revision)
+        parse_redacted_sync_documents_with_budget(
+            &bytes,
+            bundle_revision,
+            &mut regex_compile_attempts,
+            false,
+        )
     } else {
-        parse_sync_documents(&bytes, observed_revision)
+        parse_sync_documents_with_budget(
+            &bytes,
+            bundle_revision,
+            &mut regex_compile_attempts,
+            false,
+        )
     }
     .map_err(BundleError::from)?;
     let inspection = inspection(&manifest, &root, credentials_unlocked);
@@ -295,7 +317,7 @@ fn assemble_bundle(
             if let Some(object) = tombstone.as_object_mut() {
                 // Bundle tombstones are portable deletion markers, not cloud
                 // revision assertions from the source device.
-                object.insert("baseRevision".into(), json!(0));
+                object.insert("baseRevision".into(), json!("0"));
             }
         }
     }
@@ -431,7 +453,10 @@ fn decode_manifest(entries: &BTreeMap<String, Vec<u8>>) -> BundleResult<Manifest
         serde_json::from_slice(bytes).map_err(|_| BundleError::InvalidSchema)?;
     if manifest.format != BUNDLE_FORMAT
         || manifest.format_version != BUNDLE_FORMAT_VERSION
-        || manifest.document_schema_version != BUNDLE_DOCUMENT_SCHEMA_VERSION
+        || !matches!(
+            manifest.document_schema_version,
+            LEGACY_BUNDLE_DOCUMENT_SCHEMA_VERSION | BUNDLE_DOCUMENT_SCHEMA_VERSION
+        )
         || manifest.platform != PLATFORM
         || manifest.permissions_migrated
         || manifest.device_profile_migrated
@@ -460,6 +485,7 @@ fn decode_manifest(entries: &BTreeMap<String, Vec<u8>>) -> BundleResult<Manifest
 fn validate_document_entry(
     manifest: &Manifest,
     entries: &BTreeMap<String, Vec<u8>>,
+    regex_compile_attempts: &mut usize,
 ) -> BundleResult<Value> {
     let documents = entries
         .get(&manifest.documents.entry)
@@ -469,9 +495,21 @@ fn validate_document_entry(
     {
         return Err(BundleError::DigestMismatch);
     }
-    let root: Value = serde_json::from_slice(documents).map_err(|_| BundleError::InvalidSchema)?;
-    if root.get("schemaVersion").and_then(Value::as_u64)
-        != Some(BUNDLE_DOCUMENT_SCHEMA_VERSION as u64)
+    let mut root = crate::cloud_sync_e2ee_protocol::types::parse_strict_json_value(
+        documents,
+        MAX_BUNDLE_ENTRY_BYTES,
+    )
+    .map_err(|_| BundleError::InvalidSchema)?;
+    let root_schema_version = root
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(BundleError::InvalidSchema)?;
+    if !matches!(
+        root_schema_version,
+        version
+            if version == LEGACY_BUNDLE_DOCUMENT_SCHEMA_VERSION as u64
+                || version == BUNDLE_DOCUMENT_SCHEMA_VERSION as u64
+    ) || root_schema_version != manifest.document_schema_version as u64
     {
         return Err(BundleError::UnsupportedVersion);
     }
@@ -481,6 +519,16 @@ fn validate_document_entry(
     {
         return Err(BundleError::InvalidSchema);
     }
+    normalize_bundle_revision_encoding(&mut root)?;
+    let normalized_documents =
+        serde_json::to_vec(&root).map_err(|_| BundleError::InvalidSchema)?;
+    parse_redacted_sync_documents_with_budget(
+        &normalized_documents,
+        bundle_observed_revision(&root)?,
+        regex_compile_attempts,
+        true,
+    )
+        .map_err(|_| BundleError::InvalidSchema)?;
     section_counts(&root, false)?;
     for document in root["documents"]
         .as_array()
@@ -501,6 +549,57 @@ fn validate_document_entry(
         return Err(BundleError::MalformedContainer);
     }
     Ok(root)
+}
+
+fn normalize_bundle_revision_encoding(root: &mut Value) -> BundleResult<()> {
+    for tombstone in root
+        .get_mut("tombstones")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let object = tombstone.as_object_mut().ok_or(BundleError::InvalidSchema)?;
+        let value = object
+            .get("baseRevision")
+            .ok_or(BundleError::InvalidSchema)?;
+        if let Some(revision) = value.as_u64() {
+            object.insert("baseRevision".into(), Value::String(revision.to_string()));
+        } else if let Some(revision) = value.as_str() {
+            revision
+                .parse::<u64>()
+                .map_err(|_| BundleError::InvalidSchema)?;
+        } else {
+            return Err(BundleError::InvalidSchema);
+        }
+    }
+    Ok(())
+}
+
+fn bundle_observed_revision(root: &Value) -> BundleResult<Revision> {
+    let revision = root
+        .get("tombstones")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|tombstone| {
+            let value = tombstone
+                .get("baseRevision")
+                .ok_or(BundleError::InvalidSchema)?;
+            if let Some(value) = value.as_u64() {
+                Ok(value)
+            } else {
+                value
+                    .as_str()
+                    .ok_or(BundleError::InvalidSchema)?
+                    .parse::<u64>()
+                    .map_err(|_| BundleError::InvalidSchema)
+            }
+        })
+        .collect::<BundleResult<Vec<_>>>()?
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+    Ok(Revision::new(revision))
 }
 
 fn section_counts(root: &Value, credentials_unlocked: bool) -> BundleResult<SectionCounts> {

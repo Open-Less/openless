@@ -489,9 +489,13 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             Value::Null
         }
         "add_correction_rule" => {
-            let mode = match args["mode"].as_str() {
-                None | Some("literal") => openless_core::CorrectionRuleMode::Literal,
-                Some("regex") => openless_core::CorrectionRuleMode::Regex,
+            let mode = match args.get("mode") {
+                None => openless_core::CorrectionRuleMode::Literal,
+                Some(Value::String(value)) => match value.as_str() {
+                    "literal" => openless_core::CorrectionRuleMode::Literal,
+                    "regex" => openless_core::CorrectionRuleMode::Regex,
+                    _ => return Err("invalid correction rule mode".into()),
+                },
                 Some(_) => return Err("invalid correction rule mode".into()),
             };
             json!(b

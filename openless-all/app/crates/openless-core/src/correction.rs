@@ -22,6 +22,7 @@ const MAX_REGEX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REGEX_MATCHES_PER_RULE: usize = 100_000;
 const MAX_REGEX_MATCHES_TOTAL: usize = 100_000;
 const MAX_REGEX_RULES_TOTAL: usize = 64;
+const MAX_REGEX_COMPILE_ATTEMPTS_TOTAL: usize = 256;
 const MAX_REGEX_CANDIDATE_REPLACEMENT_BYTES: usize = MAX_REGEX_OUTPUT_BYTES;
 const MAX_REGEX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 const REGEX_OUTPUT_INITIAL_CAPACITY: usize = 64 * 1024;
@@ -113,8 +114,16 @@ impl CorrectionRuleStore {
             &self.path,
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
-                let pattern = pattern.trim().to_string();
-                let replacement = replacement.trim().to_string();
+                let pattern = if matches!(mode, CorrectionRuleMode::Regex) {
+                    pattern
+                } else {
+                    pattern.trim().to_string()
+                };
+                let replacement = if matches!(mode, CorrectionRuleMode::Regex) {
+                    replacement
+                } else {
+                    replacement.trim().to_string()
+                };
                 validate_correction_rule_syntax_with_mode(&mode, &pattern, &replacement)?;
                 let _guard = self.lock_store()?;
                 let mut rules = self.read_locked()?;
@@ -217,6 +226,24 @@ pub fn validate_correction_rule_syntax_with_mode(
         CorrectionRuleMode::Literal => validate_literal_rule_syntax(pattern, replacement),
         CorrectionRuleMode::Regex => build_validated_regex(pattern, replacement).map(|_| ()),
     }
+}
+
+pub(crate) fn validate_correction_rule_syntax_with_mode_budget(
+    mode: &CorrectionRuleMode,
+    pattern: &str,
+    replacement: &str,
+    compile_attempts: &mut usize,
+) -> Result<(), BackendError> {
+    if matches!(mode, CorrectionRuleMode::Regex) {
+        if *compile_attempts >= MAX_REGEX_COMPILE_ATTEMPTS_TOTAL {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "too many regex correction rules",
+            ));
+        }
+        *compile_attempts += 1;
+    }
+    validate_correction_rule_syntax_with_mode(mode, pattern, replacement)
 }
 
 fn build_validated_regex(pattern: &str, replacement: &str) -> Result<Regex, BackendError> {
@@ -393,9 +420,6 @@ pub fn apply_correction_rules(text: &str, rules: &[CorrectionRule]) -> String {
     let mut regex_budget = RegexApplicationBudget::default();
     let mut index = 0;
     while index < rules.len() {
-        if regex_budget.exhausted {
-            break;
-        }
         if !rules[index].enabled {
             index += 1;
             continue;
@@ -413,10 +437,14 @@ pub fn apply_correction_rules(text: &str, rules: &[CorrectionRule]) -> String {
                 }
                 index += 1;
             }
+            if regex_budget.exhausted {
+                continue;
+            }
             current = apply_regex_rules_longest_match_wins(
                 current,
                 &rules[start..index],
                 &mut regex_budget,
+                false,
             );
             continue;
         }
@@ -450,7 +478,19 @@ pub fn apply_rule_with_mode(
 ) -> String {
     match mode {
         CorrectionRuleMode::Literal => apply_literal_rule(text, pattern, replacement),
-        CorrectionRuleMode::Regex => apply_regex_rule_owned(text.to_string(), pattern, replacement),
+        CorrectionRuleMode::Regex => {
+            let rule = CorrectionRule {
+                id: "direct-application".to_string(),
+                pattern: pattern.to_string(),
+                replacement: replacement.to_string(),
+                enabled: true,
+                created_at: String::new(),
+                source: RuleSource::Manual,
+                mode: CorrectionRuleMode::Regex,
+            };
+            let mut budget = RegexApplicationBudget::default();
+            apply_regex_rules_longest_match_wins(text.to_string(), &[rule], &mut budget, false)
+        }
     }
 }
 
@@ -466,39 +506,6 @@ fn apply_literal_rule(text: &str, pattern: &str, replacement: &str) -> String {
         return text.to_string();
     }
     apply_num_rule(text, pattern, replacement)
-}
-
-fn apply_regex_rule_owned(text: String, pattern: &str, replacement: &str) -> String {
-    let Ok(regex) = build_validated_regex(pattern, replacement) else {
-        return text;
-    };
-
-    let mut output = BoundedRegexOutput::with_capacity(text.len());
-    let mut cursor = 0;
-    let mut aborted = false;
-    let mut match_count = 0;
-    for captures in regex.captures_iter(&text) {
-        match_count += 1;
-        if match_count > MAX_REGEX_MATCHES_PER_RULE {
-            aborted = true;
-            break;
-        }
-        let Some(whole) = captures.get(0) else {
-            aborted = true;
-            break;
-        };
-        if !output.append(&text[cursor..whole.start()])
-            || !expand_replacement(&regex, &captures, replacement, &mut output)
-        {
-            aborted = true;
-            break;
-        }
-        cursor = whole.end();
-    }
-    if aborted || !output.append(&text[cursor..]) {
-        return text;
-    }
-    output.finish()
 }
 
 struct RegexMatchCandidate {
@@ -517,32 +524,58 @@ struct PreparedRegexRule<'a> {
 #[derive(Default)]
 struct RegexApplicationBudget {
     rules: usize,
+    compile_attempts: usize,
     matches: usize,
     candidate_replacement_bytes: usize,
     scan_bytes: usize,
     exhausted: bool,
 }
 
+impl RegexApplicationBudget {
+    fn reserve_scan(&mut self, bytes: usize) -> bool {
+        let Some(new_scan_bytes) = self.scan_bytes.checked_add(bytes) else {
+            self.exhausted = true;
+            return false;
+        };
+        if new_scan_bytes > MAX_REGEX_SCAN_BYTES {
+            self.exhausted = true;
+            return false;
+        }
+        self.scan_bytes = new_scan_bytes;
+        true
+    }
+}
+
 fn apply_regex_rules_longest_match_wins(
     text: String,
     rules: &[CorrectionRule],
     budget: &mut RegexApplicationBudget,
+    trim_patterns: bool,
 ) -> String {
     let mut prepared_rules = Vec::new();
     for (rule_order, rule) in rules.iter().enumerate() {
         if !rule.enabled || !matches!(rule.mode, CorrectionRuleMode::Regex) {
             continue;
         }
-        let pattern = rule.pattern.trim();
+        let pattern = if trim_patterns {
+            rule.pattern.trim()
+        } else {
+            rule.pattern.as_str()
+        };
         if pattern.is_empty() {
             continue;
         }
+        if budget.compile_attempts >= MAX_REGEX_COMPILE_ATTEMPTS_TOTAL {
+            budget.exhausted = true;
+            break;
+        }
+        budget.compile_attempts += 1;
         let Ok(regex) = build_validated_regex(pattern, &rule.replacement) else {
             continue;
         };
         if budget.rules >= MAX_REGEX_RULES_TOTAL {
             budget.exhausted = true;
-            return text;
+            break;
         }
         budget.rules += 1;
         prepared_rules.push(PreparedRegexRule {
@@ -558,17 +591,14 @@ fn apply_regex_rules_longest_match_wins(
 
     let mut candidates = Vec::new();
     for (prepared_rule, rule) in prepared_rules.iter().enumerate() {
-        let Some(new_scan_bytes) = budget.scan_bytes.checked_add(text.len()) else {
-            budget.exhausted = true;
-            return text;
-        };
-        if new_scan_bytes > MAX_REGEX_SCAN_BYTES {
-            budget.exhausted = true;
+        if !budget.reserve_scan(text.len()) {
             return text;
         }
-        budget.scan_bytes = new_scan_bytes;
 
+        let rule_candidate_start = candidates.len();
+        let rule_replacement_start = budget.candidate_replacement_bytes;
         let mut rule_aborted = false;
+        let mut invalid_zero_width_rule = false;
         let mut match_count = 0;
         for captures in rule.regex.captures_iter(&text) {
             let Some(whole) = captures.get(0) else {
@@ -576,7 +606,12 @@ fn apply_regex_rules_longest_match_wins(
                 break;
             };
             if whole.start() == whole.end() {
-                continue;
+                invalid_zero_width_rule = true;
+                break;
+            }
+            if !budget.reserve_scan(text.len()) {
+                rule_aborted = true;
+                break;
             }
             match_count += 1;
             if match_count > MAX_REGEX_MATCHES_PER_RULE {
@@ -613,6 +648,11 @@ fn apply_regex_rules_longest_match_wins(
                 replacement,
             });
         }
+        if invalid_zero_width_rule {
+            candidates.truncate(rule_candidate_start);
+            budget.candidate_replacement_bytes = rule_replacement_start;
+            continue;
+        }
         if rule_aborted {
             budget.exhausted = true;
             return text;
@@ -636,7 +676,7 @@ fn apply_regex_rules_longest_match_wins(
             .then_with(|| left.start.cmp(&right.start))
     });
 
-    let mut selected = BTreeMap::new();
+    let mut selected: BTreeMap<usize, RegexMatchCandidate> = BTreeMap::new();
     for candidate in candidates {
         let overlaps_previous = selected
             .range(..=candidate.start)
@@ -1000,6 +1040,17 @@ mod tests {
             ),
             "expression"
         );
+        assert_eq!(
+            apply_rule_with_mode("a b", " ", "_", CorrectionRuleMode::Regex),
+            "a_b"
+        );
+        let spaced = vec![rule_with_mode(
+            r"(foo) ",
+            "X",
+            CorrectionRuleMode::Regex,
+        )];
+        assert_eq!(apply_correction_rules("foobar", &spaced), "foobar");
+        assert_eq!(apply_correction_rules("foo ", &spaced), "X");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::cloud_sync_e2ee_protocol::types::{
     DocumentKind, DocumentSet, LogicalDocument, Revision, SourceDevice,
 };
-use crate::correction::validate_correction_rule_syntax_with_mode;
+use crate::correction::validate_correction_rule_syntax_with_mode_budget;
 
 use super::registry::{
     credential_accounts, excluded_extension_key, is_device_channel, preference_field,
@@ -21,15 +21,28 @@ use super::types::*;
 
 /// Input must come from the protocol's duplicate-key/UTF-8/depth checked AEAD decoder.
 pub fn validate_sync_documents(
-    mut set: DocumentSet,
+    set: DocumentSet,
     observed_revision: Revision,
 ) -> DocumentResult<ValidatedSyncDocuments> {
-    if set.schema_version != DOCUMENT_SCHEMA_VERSION
-        || set
-            .documents
-            .iter()
-            .any(|doc| doc.schema_version != DOCUMENT_SCHEMA_VERSION)
-    {
+    let mut regex_compile_attempts = 0;
+    validate_sync_documents_with_budget(set, observed_revision, &mut regex_compile_attempts, true)
+}
+
+pub(crate) fn validate_sync_documents_with_budget(
+    mut set: DocumentSet,
+    observed_revision: Revision,
+    regex_compile_attempts: &mut usize,
+    validate_regex_syntax: bool,
+) -> DocumentResult<ValidatedSyncDocuments> {
+    if !matches!(
+        set.schema_version,
+        LEGACY_DOCUMENT_SCHEMA_VERSION | DOCUMENT_SCHEMA_VERSION
+    ) || set.documents.iter().any(|doc| {
+        !matches!(
+            doc.schema_version,
+            LEGACY_DOCUMENT_SCHEMA_VERSION | DOCUMENT_SCHEMA_VERSION
+        )
+    }) {
         return Err(DocumentError::Unsupported);
     }
     if set.documents.len().saturating_add(set.tombstones.len()) > MAX_DOCUMENTS {
@@ -37,6 +50,7 @@ pub fn validate_sync_documents(
     }
     timestamp(&set.exported_at)?;
     source_device(&set.source_device)?;
+    let set_schema_version = set.schema_version;
     let mut seen = BTreeSet::new();
     for doc in &set.documents {
         identifier(&doc.id)?;
@@ -44,8 +58,22 @@ pub fn validate_sync_documents(
             return Err(DocumentError::DuplicateId);
         }
         value_depth(&doc.value)?;
-        validate_document(doc)?;
+        validate_document(
+            doc,
+            set_schema_version,
+            regex_compile_attempts,
+            validate_regex_syntax,
+        )?;
     }
+    if set.schema_version == LEGACY_DOCUMENT_SCHEMA_VERSION {
+        set.schema_version = DOCUMENT_SCHEMA_VERSION;
+    }
+    for doc in &mut set.documents {
+        if doc.schema_version == LEGACY_DOCUMENT_SCHEMA_VERSION {
+            doc.schema_version = DOCUMENT_SCHEMA_VERSION;
+        }
+    }
+    normalize_correction_modes(&mut set)?;
     for tombstone in &set.tombstones {
         identifier(&tombstone.id)?;
         timestamp(&tombstone.deleted_at)?;
@@ -72,6 +100,22 @@ pub fn validate_sync_documents(
         set,
         revision: observed_revision,
     })
+}
+
+fn normalize_correction_modes(set: &mut DocumentSet) -> DocumentResult<()> {
+    for doc in &mut set.documents {
+        if doc.kind != DocumentKind::Corrections {
+            continue;
+        }
+        let rule: crate::types::CorrectionRule = deserialize(&doc.value)?;
+        if matches!(rule.mode, crate::CorrectionRuleMode::Literal) {
+            doc.value
+                .as_object_mut()
+                .ok_or(DocumentError::InvalidDocument)?
+                .remove("mode");
+        }
+    }
+    Ok(())
 }
 
 fn normalize_capsule_display_mode(set: &mut DocumentSet) -> DocumentResult<()> {
@@ -254,7 +298,12 @@ fn choice(value: &str, choices: &[&str]) -> DocumentResult<()> {
     }
 }
 
-fn validate_document(doc: &LogicalDocument) -> DocumentResult<()> {
+fn validate_document(
+    doc: &LogicalDocument,
+    set_schema_version: u32,
+    regex_compile_attempts: &mut usize,
+    validate_regex_syntax: bool,
+) -> DocumentResult<()> {
     match doc.kind {
         DocumentKind::Preferences => {
             if let Some(field) = preference_field(&doc.id) {
@@ -364,12 +413,21 @@ fn validate_document(doc: &LogicalDocument) -> DocumentResult<()> {
                 )?;
             }
             let rule: crate::types::CorrectionRule = deserialize(&doc.value)?;
-            validate_correction_rule_syntax_with_mode(
-                &rule.mode,
-                &rule.pattern,
-                &rule.replacement,
-            )
-            .map_err(|_| DocumentError::InvalidDocument)?;
+            if matches!(rule.mode, crate::CorrectionRuleMode::Regex)
+                && (set_schema_version != DOCUMENT_SCHEMA_VERSION
+                    || doc.schema_version != DOCUMENT_SCHEMA_VERSION)
+            {
+                return Err(DocumentError::Unsupported);
+            }
+            if validate_regex_syntax {
+                validate_correction_rule_syntax_with_mode_budget(
+                    &rule.mode,
+                    &rule.pattern,
+                    &rule.replacement,
+                    regex_compile_attempts,
+                )
+                .map_err(|_| DocumentError::InvalidDocument)?;
+            }
         }
         DocumentKind::StylePacks => validate_style(doc)?,
         DocumentKind::History => validate_history(doc)?,

@@ -1,7 +1,7 @@
 //! Input limits for portable cloud snapshots. Validation never opens client-supplied paths or URLs.
 
 use crate::cloud_sync_types::{CloudSyncPayload, SyncPreferences, SYNC_MAX_REVISION};
-use crate::correction::validate_correction_rule_syntax_with_mode;
+use crate::correction::validate_correction_rule_syntax_with_mode_budget;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashSet;
 
@@ -29,12 +29,22 @@ pub(crate) fn validate_payload(payload: &CloudSyncPayload) -> Result<(), &'stati
             return Err("dictionary hit count exceeds the supported range");
         }
     }
+    let mut regex_compile_attempts = 0;
     for rule in &payload.corrections {
-        text(&rule.pattern, 4096, true)?;
+        text(
+            &rule.pattern,
+            4096,
+            !matches!(rule.mode, crate::CorrectionRuleMode::Regex),
+        )?;
         text(&rule.replacement, 16 * 1024, false)?;
         text(&rule.created_at, 64, false)?;
-        if validate_correction_rule_syntax_with_mode(&rule.mode, &rule.pattern, &rule.replacement)
-            .is_err()
+        if validate_correction_rule_syntax_with_mode_budget(
+            &rule.mode,
+            &rule.pattern,
+            &rule.replacement,
+            &mut regex_compile_attempts,
+        )
+        .is_err()
         {
             return Err("correction rule syntax is invalid");
         }

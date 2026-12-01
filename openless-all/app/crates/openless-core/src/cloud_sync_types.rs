@@ -19,7 +19,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const SYNC_SCHEMA_VERSION: u32 = 1;
+/// Current wire schema. Version 2 adds the explicit correction-rule mode.
+pub const SYNC_SCHEMA_VERSION: u32 = 2;
+/// Legacy snapshots remain readable when they contain only literal rules.
+pub const SYNC_LEGACY_SCHEMA_VERSION: u32 = 1;
 pub const SYNC_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Revisions stay exact in JavaScript clients as well as in SQLite.
 pub const SYNC_MAX_REVISION: u64 = 9_007_199_254_740_991;

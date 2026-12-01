@@ -163,11 +163,17 @@ impl EncryptContext {
         self.kdf.validate()?;
         self.base_revision.checked_next().map(|_| ())
     }
-    fn header(&self, nonce: Nonce) -> Result<SnapshotUpload> {
+    fn header(&self, nonce: Nonce, payload_schema_version: u32) -> Result<SnapshotUpload> {
         self.validate()?;
+        if !matches!(
+            payload_schema_version,
+            LEGACY_DOCUMENT_SCHEMA_VERSION | CURRENT_DOCUMENT_SCHEMA_VERSION
+        ) {
+            return Err(Error::UnsupportedDocumentVersion);
+        }
         Ok(SnapshotUpload {
             protocol_version: PROTOCOL_VERSION,
-            payload_schema_version: 1,
+            payload_schema_version,
             owner_github_id: self.owner_github_id.clone(),
             vault_id: self.vault_id.clone(),
             key_id: self.key_id.clone(),
@@ -190,7 +196,10 @@ impl EncryptContext {
 pub(crate) fn aad(snapshot: &SnapshotUpload) -> Result<Vec<u8>> {
     snapshot.kdf.validate()?;
     if snapshot.protocol_version != PROTOCOL_VERSION
-        || snapshot.payload_schema_version != 1
+        || !matches!(
+            snapshot.payload_schema_version,
+            LEGACY_DOCUMENT_SCHEMA_VERSION | CURRENT_DOCUMENT_SCHEMA_VERSION
+        )
         || snapshot.crypto_profile != CRYPTO_PROFILE
         || snapshot.aead != AEAD_NAME
         || snapshot.codec != CODEC_NAME
@@ -208,7 +217,7 @@ pub(crate) fn aad(snapshot: &SnapshotUpload) -> Result<Vec<u8>> {
         snapshot.revision.as_str(),
         snapshot.operation_id.as_str(),
         snapshot.kind.as_str(),
-        1,
+        snapshot.payload_schema_version,
         CRYPTO_PROFILE,
         "argon2id",
         19,
@@ -247,7 +256,7 @@ pub(crate) fn encrypt_snapshot(
     plaintext[..4].copy_from_slice(&(json.len() as u32).to_be_bytes());
     plaintext[4..4 + json.len()].copy_from_slice(&json);
     getrandom::fill(&mut plaintext[4 + json.len()..]).map_err(|_| Error::RandomUnavailable)?;
-    seal_frame(context, key, nonce, plaintext)
+    seal_frame(context, key, nonce, plaintext, documents.schema_version)
 }
 
 fn seal_frame(
@@ -255,8 +264,9 @@ fn seal_frame(
     key: &DerivedKey,
     nonce: Nonce,
     mut frame: Zeroizing<Vec<u8>>,
+    payload_schema_version: u32,
 ) -> Result<SnapshotUpload> {
-    let mut snapshot = context.header(nonce)?;
+    let mut snapshot = context.header(nonce, payload_schema_version)?;
     let cipher = XChaCha20Poly1305::new(key.expose_bytes().into());
     let associated = aad(&snapshot)?;
     cipher
@@ -282,7 +292,11 @@ pub(crate) fn decrypt_snapshot(
     cipher
         .decrypt_in_place(snapshot.nonce.bytes().into(), &aad(snapshot)?, &mut *frame)
         .map_err(|_| Error::InvalidPasswordOrCiphertext)?;
-    decode_frame(&frame)
+    let documents = decode_frame(&frame)?;
+    if documents.schema_version != snapshot.payload_schema_version {
+        return Err(Error::UnsupportedDocumentVersion);
+    }
+    Ok(documents)
 }
 
 pub(crate) fn decrypt_snapshot_with_password(

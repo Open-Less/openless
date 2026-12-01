@@ -111,7 +111,7 @@ impl Server {
                         }
                         (
                             200,
-                            json!({"schemaVersion":1,"revision":state.revision,"updatedAt":if state.revision == 0 { None } else { Some("2026-09-08T10:00:00Z") },"payload":state.payload}),
+                            json!({"schemaVersion":2,"revision":state.revision,"updatedAt":if state.revision == 0 { None } else { Some("2026-09-08T10:00:00Z") },"payload":state.payload}),
                         )
                     }
                 };

@@ -413,7 +413,7 @@ fn set_doc(set: &mut DocumentSet, kind: DocumentKind, id: &str, value: Value) {
         set.documents.push(LogicalDocument {
             id: id.into(),
             kind,
-            schema_version: 1,
+            schema_version: DOCUMENT_SCHEMA_VERSION,
             value,
         });
     }
