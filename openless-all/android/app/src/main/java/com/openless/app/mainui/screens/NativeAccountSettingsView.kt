@@ -28,6 +28,8 @@ internal class NativeAccountSettingsView(
     private val actions = MainUiViews.column(activity)
     private val message = MainUiViews.text(activity, "", 14f, theme.secondaryText)
     private val copy = MainUiCopy()
+    private val words = NativeSettingsCopy(copy)
+    private val actionGroups = linkedMapOf<String, MainSettingsGroup>()
     private var status: JSONObject? = null
     private var closed = false
     private var configDialog: NativeSheetDialog? = null
@@ -71,11 +73,21 @@ internal class NativeAccountSettingsView(
     }
     private fun action(label: String, command: String? = null, run: () -> Unit) {
         if (command != null && command !in capabilities.commands) return
-        actions.addView(MainUiViews.action(activity, label, theme, false, run).apply { isEnabled = !busy },
-            LayoutParams(-1, -2).apply { bottomMargin = activity.dp(8) })
+        val title = when (command) {
+            "cloud_sync_e2ee_refresh_backup_metadata" -> t("云端备份状态", "Cloud backup status")
+            "cloud_sync_e2ee_configure_server", "cloud_sync_e2ee_sign_in_with_token" -> t("同步连接", "Sync connection")
+            "cloud_sync_e2ee_sign_out" -> t("账户管理", "Account management")
+            else -> t("账户与授权", "Account and authorization")
+        }
+        val group = actionGroups.getOrPut(title) { MainSettingsGroup(activity, title, theme).also {
+            actions.addView(it, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(20) })
+        } }
+        group.addRow(MainSettingsRow(activity, label, theme = theme, onClick = {
+            if (!closed && !busy) run()
+        }).apply { isEnabled = !busy; alpha = if (busy) 0.45f else 1f })
     }
     private fun render() {
-        state.removeAllViews(); actions.removeAllViews()
+        state.removeAllViews(); actions.removeAllViews(); actionGroups.clear()
         val s = status
         val auth = s?.optString("authState")
         val user = s?.optJSONObject("account")?.optString("login").orEmpty()
@@ -83,7 +95,7 @@ internal class NativeAccountSettingsView(
             "signed_in" -> user.ifBlank { t("已连接", "Connected") }
             "signed_out" -> t("未登录", "Signed out")
             "expired" -> t("登录已过期", "Sign-in expired")
-            else -> t("账户状态未知", "Account status unknown")
+            else -> if (busy) t("正在读取账户", "Loading account") else t("账户状态暂不可用，请刷新", "Account status unavailable; refresh to retry")
         }
         state.addView(MainUiViews.text(activity, authLabel, 17f, theme.text))
         if (s != null) {
@@ -101,9 +113,13 @@ internal class NativeAccountSettingsView(
                 else -> t("未知", "Unknown")
             }
             state.addView(MainUiViews.text(activity, t("加密云同步：$syncLabel", "Encrypted sync: $syncLabel"), 14f, theme.secondaryText))
-            if (!s.isNull("lastSuccessfulSyncAt")) state.addView(MainUiViews.text(activity,
-                t("上次成功同步：", "Last successful sync: ") + s.optString("lastSuccessfulSyncAt"), 14f, theme.secondaryText))
-            if (s.optString("serviceOrigin").isNotBlank()) state.addView(MainUiViews.text(activity, s.optString("serviceOrigin"), 13f, theme.secondaryText))
+            if (!s.isNull("lastSuccessfulSyncAt")) {
+                val time = NativeHistoryFormatting().date(s.optString("lastSuccessfulSyncAt"))
+                if (time != null) state.addView(MainUiViews.text(activity,
+                    t("上次成功同步：", "Last successful sync: ") + time, 14f, theme.secondaryText))
+            }
+            if (s.optString("serviceOrigin").isNotBlank()) state.addView(MainUiViews.text(activity,
+                words.server(s.optString("serviceOrigin")), 13f, theme.secondaryText))
         }
         action(t("刷新账户状态", "Refresh account status"), STATUS, ::refresh)
         val ticket = flow.ticket
@@ -165,16 +181,18 @@ internal class NativeAccountSettingsView(
             }
         }
         if (s != null) action(t("配置同步服务器", "Configure sync server"), "cloud_sync_e2ee_configure_server") { configureServer() }
-        actions.addView(MainUiViews.text(activity, t("当前原生版支持账户连接和状态查询。备份、同步写入与恢复尚未开放。", "This native build supports account connection and status. Backup, sync writes and restore are not enabled yet."), 14f, theme.secondaryText))
+        actions.addView(MainUiViews.text(activity, t("此版本可登录账户并检查备份状态；创建加密备份、同步写入和恢复功能尚不可用。不会在检查状态时修改云端内容。", "This version supports account sign-in and backup status checks. Creating backups, sync writes and restore are not available. Checking status never changes cloud content."), 14f, theme.secondaryText))
     }
     private fun configureServer() {
         val form = MainUiViews.column(activity, 16)
         val origin = NativeTextField(activity, theme).apply {
-            hint = t("自建 HTTPS 地址（留空恢复官方）", "Custom HTTPS URL (blank for official)")
+            hint = t("自建服务器地址，留空恢复官方服务", "Custom HTTPS URL (blank for official)")
+            val current = status?.optString("serviceOrigin").orEmpty()
+            if (current.isNotEmpty() && current != "https://apic.openless.top:9443" && NativeScreenData.validProviderEndpoint(current)) setText(current)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
         val token = NativeTextField(activity, theme).apply {
-            hint = t("自建服务 Token（不回显旧值）", "Custom server token (saved value is not shown)")
+            hint = t("访问令牌，重新配置时需输入", "Access token (enter again to reconfigure)")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
         }
@@ -191,7 +209,7 @@ internal class NativeAccountSettingsView(
                 origin.error = t("请输入 HTTPS 地址", "Enter an HTTPS URL"); return@setOnClickListener
             }
             if (address.isNotEmpty() && secret.isEmpty()) {
-                token.error = t("请输入 Token", "Enter a token"); return@setOnClickListener
+                token.error = t("请输入访问令牌", "Enter an access token"); return@setOnClickListener
             }
             dialog.dismiss()
             send("cloud_sync_e2ee_configure_server", JSONObject().put("origin", address.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)

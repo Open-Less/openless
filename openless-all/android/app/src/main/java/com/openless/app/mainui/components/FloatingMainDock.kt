@@ -16,7 +16,6 @@ import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.View
 import android.view.animation.PathInterpolator
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import kotlin.math.exp
@@ -43,11 +42,12 @@ class FloatingMainDock(
     private var lensRect: RectF? = null
     private var lensTarget: RectF? = null
     private var lens: ValueAnimator? = null
-    private data class Item(val entry: MainDockEntry, val button: Button, val icon: DockIcon)
+    private data class Item(val entry: MainDockEntry, val button: NativeDockItem, val icon: DockIcon)
     private data class Platter(val row: LinearLayout, val items: List<Item>)
     private data class Snapshot(val bitmap: Bitmap, val width: Int)
-    private data class Morph(val outgoing: Snapshot?, val width: Int, val from: Int, var to: Int = from,
-                             var incoming: Snapshot? = null, var fraction: Float = 0f, var phase: Float = 0f)
+    private data class Morph(val outgoing: Snapshot?, val width: Int, val from: Int, val fromLens: RectF?, var to: Int = from,
+                             var incoming: Snapshot? = null, var toLens: RectF? = null, var fraction: Float = 0f, var phase: Float = 0f)
+    private val movingLens = RectF()
     private var transition: Morph? = null
     private var morph: ValueAnimator? = null
     private var lastWidth = 0
@@ -72,25 +72,14 @@ class FloatingMainDock(
             // Preserve the 4+1 ordering even for RTL labels; TextView still shapes its own text.
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(context.dp(4), 0, context.dp(4), 0)
+            val inset = if (entries.size == 1) 0 else context.dp(4)
+            setPadding(inset, 0, inset, 0)
+            setBaselineAligned(false)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         return Platter(row, entries.map { entry ->
             val icon = DockIcon(entry.destination, entry.section, theme.text).apply { setBounds(0, 0, context.dp(22), context.dp(22)) }
-            val button = Button(context).apply {
-                isAllCaps = false
-                textSize = 10f
-                typeface = mediumTypeface
-                gravity = Gravity.CENTER
-                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-                setPadding(context.dp(2), 0, context.dp(2), 0)
-                setSingleLine(true)
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setHorizontallyScrolling(false)
-                includeFontPadding = false
-                compoundDrawablePadding = context.dp(3)
-                setCompoundDrawables(null, icon, null, null)
+            val button = NativeDockItem(context, icon, iconOnly = entries.size == 1).apply {
                 background = ripple(Color.TRANSPARENT, context.dp(31f), null, theme.accent)
                 setOnClickListener {
                     if (!isEnabled || group != expanded || !isShown || transition != null) return@setOnClickListener
@@ -138,7 +127,8 @@ class FloatingMainDock(
         if (width <= 0 || height <= 0 || current().any { it.row.width <= 0 }) return null
         val bitmap = Bitmap.createBitmap(width, heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        current().forEach { platter ->
+        if (transition != null) drawMorphContents(canvas, checkNotNull(transition))
+        else current().forEach { platter ->
             val save = canvas.save()
             canvas.translate(platter.row.left.toFloat(), 0f)
             platter.row.draw(canvas)
@@ -148,7 +138,12 @@ class FloatingMainDock(
     }
     private fun startMorph(next: Morph, left: Int) {
         next.to = left
+        next.toLens = selectedBounds()
+        // Capture the newly laid-out real items, not the old transition's composite.
+        val previous = transition
+        transition = null
         next.incoming = snapshot()
+        transition = previous
         if (!motionAllowed() || next.width != width || next.from == left || next.incoming == null) { finishMorph(); return }
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 220L
@@ -179,23 +174,30 @@ class FloatingMainDock(
         val left = if (next == null) split(width) else (next.from + (next.to - next.from) * next.fraction).roundToInt()
         drawShell(canvas, 0, left)
         drawShell(canvas, left + gap, width)
-        if (next == null) {
-            lensRect?.let {
-                val radius = minOf(it.width(), it.height()) / 2f
-                canvas.drawRoundRect(it, radius, radius, lensPaint)
-            }
-            super.dispatchDraw(canvas)
-        } else {
-            // Both snapshots stay at their own final size/position; never stretch glyphs or clip them to a moving shell.
-            next.outgoing?.takeIf { it.width == width }?.let {
-                imagePaint.alpha = ((1f - next.phase) * 255).roundToInt()
-                canvas.drawBitmap(it.bitmap, 0f, 0f, imagePaint)
-            }
-            next.incoming?.let {
-                imagePaint.alpha = (next.phase * 255).roundToInt()
-                canvas.drawBitmap(it.bitmap, 0f, 0f, imagePaint)
-            }
+        displayedLens()?.let {
+            val radius = it.height() / 2f
+            canvas.drawRoundRect(it, radius, radius, lensPaint)
         }
+        if (next == null) super.dispatchDraw(canvas) else drawMorphContents(canvas, next)
+    }
+    private fun drawMorphContents(canvas: Canvas, next: Morph) {
+        next.outgoing?.takeIf { it.width == width }?.let {
+            imagePaint.alpha = ((1f - next.phase) * 255).roundToInt()
+            canvas.drawBitmap(it.bitmap, 0f, 0f, imagePaint)
+        }
+        next.incoming?.let {
+            imagePaint.alpha = (next.phase * 255).roundToInt()
+            canvas.drawBitmap(it.bitmap, 0f, 0f, imagePaint)
+        }
+    }
+    internal fun displayedLens(): RectF? {
+        val next = transition ?: return lensRect
+        val from = next.fromLens ?: next.toLens ?: return null
+        val to = next.toLens ?: from
+        val f = next.fraction
+        movingLens.set(from.left + (to.left - from.left) * f, from.top + (to.top - from.top) * f,
+            from.right + (to.right - from.right) * f, from.bottom + (to.bottom - from.bottom) * f)
+        return movingLens
     }
     private fun drawShell(canvas: Canvas, start: Int, end: Int) {
         if (end <= start) return
@@ -205,12 +207,13 @@ class FloatingMainDock(
     fun bind(destination: MainDestination, section: StyleSection = StyleSection.MY_STYLES, enabled: Boolean = true) {
         val group = destination == MainDestination.STYLE
         val change = group != expanded
-        val outgoing = if (change && motionAllowed() && transition == null) snapshot() else null
+        val outgoing = if (change && motionAllowed()) snapshot() else null
+        val fromLens = displayedLens()?.let(::RectF)
         val previousSplit = transition?.let { (it.from + (it.to - it.from) * it.fraction).roundToInt() } ?: split(width)
         if (change) {
             val old = morph; morph = null; old?.cancel()
-            cancelLens(); lensTarget = null; lensRect = null
-            transition = if (motionAllowed()) Morph(outgoing, width, previousSplit) else null
+            cancelLens(); lensTarget = null
+            transition = if (motionAllowed()) Morph(outgoing, width, previousSplit, fromLens) else null
         }
         this.destination = destination; this.section = section; dockEnabled = enabled
         if (change) { expanded = group; attachGroup() }
@@ -237,14 +240,17 @@ class FloatingMainDock(
         }
         if (transition == null) syncLens(animate)
     }
+    private fun selectedBounds(): RectF? = current().firstNotNullOfOrNull { platter ->
+        val button = platter.items.firstOrNull { it.button.isSelected }?.button ?: return@firstNotNullOfOrNull null
+        if (button.width <= 0) return@firstNotNullOfOrNull null
+        val x = platter.row.left + button.left
+        // Shared coordinate space: multi-item rows already provide the shell's 4dp horizontal inset.
+        val inset = if (platter.items.size == 1) context.dp(4f) else 0f
+        RectF(x + inset, context.dp(4f), x + button.width - inset, heightPx - context.dp(4f))
+    }
     private fun syncLens(animate: Boolean) {
         if (transition != null) return
-        val target = current().firstNotNullOfOrNull { platter ->
-            val button = platter.items.firstOrNull { it.button.isSelected }?.button ?: return@firstNotNullOfOrNull null
-            if (button.width <= 0) return@firstNotNullOfOrNull null
-            val x = platter.row.left + button.left
-            RectF(x + context.dp(2f), context.dp(4f), x + button.width - context.dp(2f), heightPx - context.dp(4f))
-        } ?: return
+        val target = selectedBounds() ?: return
         if (target == lensTarget && (animate || lens?.isRunning == true || lensRect == target)) return
         val from = lensRect?.let(::RectF)
         cancelLens()

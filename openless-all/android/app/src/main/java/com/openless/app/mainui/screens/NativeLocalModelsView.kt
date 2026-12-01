@@ -42,7 +42,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
     private fun refresh() {
         if (closed || reading || busy) return
         if ("get_native_local_models" !in caps.commands) {
-            notice.text = t("此构建未提供 Sherpa 模型管理。", "Sherpa model management is not available in this build.")
+            notice.text = t("此版本暂不支持本地语音模型管理。", "Local speech model management is not available in this version.")
             return
         }
         reading = true
@@ -110,7 +110,10 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
             setOnCheckedChangeListener { _, enabled -> if (!busy && !closed) saveFallback(enabled) }
         }
         options.addView(toggle)
-        options.addView(MainUiViews.text(activity, t("兜底模型：${data.fallbackModel}", "Fallback model: ${data.fallbackModel}"), 13f, theme.secondaryText))
+        val fallbackName = data.models.firstOrNull { it.modelId == data.fallbackModel }?.displayName
+            ?: t("尚未选择可用模型", "No available model selected")
+        options.addView(MainUiViews.text(activity, t("备用模型：$fallbackName", "Fallback model: $fallbackName"), 13f, theme.secondaryText))
+        options.addView(MainUiViews.text(activity, t("备用模型需要先下载。正在使用或作为备用的模型，须停用后才能删除。", "Download the fallback model first. Disable an active or reserved fallback model before deleting it."), 13f, theme.secondaryText))
         action(list, t("刷新状态", "Refresh status")) { snapshot = null; refresh() }
         for (model in data.models) {
             val item = card(list, model.displayName)

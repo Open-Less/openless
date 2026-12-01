@@ -178,7 +178,7 @@ class UiFixtureGateway : NativeUiGateway {
             else JSONArray().put(JSONObject().put("providerType", "fixture-provider")
                 .put("labelKey", "fixture.provider").put("authRequirement", "api_key"))
             "list_local_models" -> JSONArray()
-            "get_host_port_status" -> JSONObject().put("recorder", "fixture-recorder").put("textInsertion", "fixture-insertion").put("overlayControl", "not-implemented")
+            "get_host_port_status" -> JSONObject().put("schemaVersion", 1).put("readyForDistribution", false).put("recorder", "fixture-recorder").put("textInsertion", "fixture-insertion").put("overlayControl", "not-implemented")
             "get_settings" -> JSONObject().put("themeMode", "system").put("historyRetentionDays", 30).put("recordAudioForDebug", false)
             "list_channels" -> JSONArray().put(JSONObject().put("id", "channel1").put("name", "Added channel").put("providerType", "openai").put("enabled", true))
             "add_vocab", "update_vocab", "update_native_vocabulary_entry", "remove_vocab", "set_vocab_enabled" -> {
@@ -266,7 +266,7 @@ class NativeMainActivityTest {
     private fun texts(view: View): List<String> = all(view).filterIsInstance<TextView>().map { it.text.toString() }
     private fun dock(activity: MainActivity) = all(root(activity)).filterIsInstance<FloatingMainDock>().single()
     private fun tapDock(activity: MainActivity, label: String) {
-        val button = all(dock(activity)).filterIsInstance<Button>().single { it.text.toString() == label }
+        val button = all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == label }
         assertTrue("Native dock button must be enabled", button.isEnabled)
         assertTrue(button.performClick()); settle()
         mainLooper().idleFor(java.time.Duration.ofMillis(240)); settle()
@@ -312,7 +312,7 @@ class NativeMainActivityTest {
         assertEquals(1, all(root(activity)).filterIsInstance<MainRecordingCard>().size)
         assertNull(shadowOf(activity).lastRequestedPermission)
         button(dashboard, "View all history").performClick(); settle()
-        assertEquals("History", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        assertEquals("History", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
         assertEquals(50, host.requests.last { it.first == "get_history_page" }.second.getInt("limit"))
     }
     @Test fun overviewLegacyFallbackPreviewsThreeAndRecentTapKeepsExistingDetailActions() {
@@ -332,7 +332,7 @@ class NativeMainActivityTest {
         assertTrue(texts(detail(recreated)).contains("Original 0"))
         detail(recreated).closeButton.performClick(); settle()
         assertEquals(View.VISIBLE, dock(recreated).visibility)
-        assertEquals("Home", all(dock(recreated)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        assertEquals("Home", all(dock(recreated)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
     private fun detail(activity: MainActivity) = all(root(activity)).filterIsInstance<NativeHistoryDetailView>().single()
     private fun openRecord(activity: MainActivity, index: Int = 0) {
@@ -350,7 +350,7 @@ class NativeMainActivityTest {
         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, source.importantForAccessibility)
         assertEquals(clearance, source.paddingBottom)
         assertEquals(View.GONE, dock(activity).visibility)
-        assertTrue(all(dock(activity)).filterIsInstance<Button>().none { it.isEnabled })
+        assertTrue(all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().none { it.isEnabled })
         val body = detail(activity).parent as View
         assertEquals(body.height - body.paddingTop - body.paddingBottom, detail(activity).height)
         assertNull(ShadowDialog.getLatestDialog())
@@ -365,9 +365,9 @@ class NativeMainActivityTest {
         assertTrue(all(root(activity)).none { it is NativeHistoryDetailView })
         assertEquals(View.VISIBLE, dock(activity).visibility)
         assertEquals(300, source.scrollY)
-        assertEquals("History", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        assertEquals("History", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
         activity.onBackPressedDispatcher.onBackPressed(); settle()
-        assertEquals("Home", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        assertEquals("Home", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
     @Test fun recreationRestoresDetailIdentityScrollAndLoadedSourcePagesWithoutBundlingText() {
         host.pagedHistorySupported = true
@@ -512,10 +512,13 @@ class NativeMainActivityTest {
             groups.map { (it.getChildAt(0) as TextView).text.toString() })
         assertFalse(texts(root(activity)).contains("fixture-provider"))
         assertFalse(host.commands.contains("get_credentials"))
-        tapSettingsRow(activity, "Advanced diagnostics")
-        assertTrue(texts(root(activity)).contains("fixture-provider"))
-        assertTrue(texts(root(activity)).any { it.contains("fixture-recorder") })
-        assertTrue(texts(root(activity)).contains("Overlay runtime status"))
+        tapSettingsRow(activity, "Advanced settings")
+        assertFalse(texts(root(activity)).contains("fixture-provider"))
+        assertFalse(texts(root(activity)).any { it.contains("fixture-recorder") || it.contains("not-implemented") || it.contains("fixture.provider") })
+        assertTrue(texts(root(activity)).contains("Data service"))
+        assertTrue(texts(root(activity)).contains("Connected"))
+        assertTrue(texts(root(activity)).contains("Speech configuration"))
+        assertFalse(host.commands.contains("list_provider_descriptors"))
         assertEquals(View.GONE, dock(activity).visibility)
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertEquals(View.VISIBLE, dock(activity).visibility)
@@ -737,7 +740,7 @@ class NativeMainActivityTest {
         button(root(activity), "Multimodal audio").performClick(); settle()
         assertEquals("multimodal", host.mutationArguments.single().getJSONObject("edits").getString("/pipelineMode"))
         assertTrue(host.mutationArguments.single().getJSONObject("edits").getBoolean("/multimodalPipelineEnabled"))
-        tapSettingsRow(activity, "custom")
+        tapSettingsRow(activity, "Custom compatible API")
         val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
         val fields = all(form).filterIsInstance<EditText>()
         assertTrue(fields.single { it.contentDescription == "API Key" }.text.isEmpty())
@@ -788,8 +791,8 @@ class NativeMainActivityTest {
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         tapDock(activity, "Style"); assertTrue(texts(root(activity)).contains("Actual style"))
         assertEquals(listOf("Words", "My styles", "Market", "Translate"),
-            all(dock(activity)).filterIsInstance<Button>().map { it.text.toString() })
-        assertEquals("My styles", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+            all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().map { it.text.toString() })
+        assertEquals("My styles", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
     @Test fun incompleteHostCapabilitiesNeverTriggerRecordingOverlayOrPermissionEffects() {
         val activity = start()
@@ -809,14 +812,14 @@ class NativeMainActivityTest {
     }
     @Test fun bindAndGroupReplacementMakeOldDockButtonsInert() {
         val activity = start()
-        val oldHistory = all(dock(activity)).filterIsInstance<Button>().single { it.text.toString() == "History" }
+        val oldHistory = all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == "History" }
         tapDock(activity, "Style")
         assertFalse(oldHistory.isEnabled)
         oldHistory.performClick(); settle()
         assertTrue(texts(root(activity)).contains("Actual style"))
         tapDock(activity, "Market")
         assertTrue(texts(root(activity)).any { it.contains("still being migrated") })
-        assertEquals("Market", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        assertEquals("Market", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
     @Test fun vocabularySaveIsRealSingleMutationAndBusyModalCannotEscapeThroughBackOrDock() {
         val activity = start()
@@ -870,7 +873,7 @@ class NativeMainActivityTest {
         assertTrue(texts(root(recreated)).contains("Record 0"))
         val restored = all(root(recreated)).filterIsInstance<ScrollView>().single()
         assertEquals(300, restored.scrollY)
-        assertEquals("History", all(dock(recreated)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        assertEquals("History", all(dock(recreated)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
     @Test fun keyboardInsetsHideDockAndClearScrollTailThenRestoreMeasuredOverlayClearance() {
         val activity = start("history")
@@ -924,6 +927,6 @@ class NativeMainActivityTest {
         tapDock(activity, "History"); tapDock(activity, "Settings")
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertFalse(activity.isFinishing)
-        assertEquals("History", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        assertEquals("History", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
 }

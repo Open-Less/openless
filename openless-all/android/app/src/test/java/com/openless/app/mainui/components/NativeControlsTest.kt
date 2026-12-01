@@ -39,7 +39,7 @@ class NativeControlsTest {
             val dock = FloatingMainDock(scaled, labels(), {}, {})
             activity.setContentView(FrameLayout(activity).apply { addView(dock, FrameLayout.LayoutParams(288, 62)) })
             fun buttons(side: Int) = (dock.getChildAt(side) as LinearLayout).let { row ->
-                List(row.childCount) { row.getChildAt(it) as Button }
+                List(row.childCount) { row.getChildAt(it) as NativeDockItem }
             }
             layout(dock, 288, 62)
             val old = buttons(0)
@@ -47,7 +47,7 @@ class NativeControlsTest {
             assertEquals(62, dock.getChildAt(1).width)
             assertEquals(10, dock.getChildAt(1).left - dock.getChildAt(0).right)
             assertEquals(4, dock.getChildAt(0).paddingLeft)
-            assertTrue(old.all { it.maxLines == 1 && it.ellipsize == TextUtils.TruncateAt.END && it.height == 62 })
+            assertTrue(old.all { it.caption.maxLines == 1 && it.caption.ellipsize == TextUtils.TruncateAt.END && it.height == 62 })
             dock.bind(MainDestination.STYLE, StyleSection.MY_STYLES)
             layout(dock, 288, 62)
             val incoming = buttons(1)
@@ -58,7 +58,7 @@ class NativeControlsTest {
             assertEquals(widths, incoming.map { it.width })
             assertEquals(62, dock.getChildAt(0).width)
             idle(160)
-            assertTrue(incoming.all { it.isEnabled && it.maxLines == 1 && it.height == 62 })
+            assertTrue(incoming.all { it.isEnabled && it.caption.maxLines == 1 && it.height == 62 })
             assertEquals("My style library", incoming.single { it.isSelected }.text.toString())
             dock.bind(MainDestination.OVERVIEW)
             layout(dock, 288, 62); idle(260)

@@ -99,6 +99,12 @@ class MainSettingsGroup(context: Context, title: CharSequence,
         addView(rows, LayoutParams(-1, -2))
     }
 
+    fun footer(value: CharSequence) {
+        addView(MainUiViews.text(context, value, 13f, theme.secondaryText).apply {
+            setPadding(context.dp(8), context.dp(8), context.dp(8), 0)
+        }, LayoutParams(-1, -2))
+    }
+
     fun addRow(row: MainSettingsRow) {
         if ((0 until rows.childCount).any { rows.getChildAt(it) is MainSettingsRow }) rows.addView(View(context).apply {
             setBackgroundColor(theme.outline)
@@ -114,6 +120,14 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
                       theme: MainUiTheme = MainUiTheme.from(context), glyph: SettingsGlyph? = null,
                       glyphColor: Int = theme.accent, featured: Boolean = false,
                       onClick: (() -> Unit)? = null) : LinearLayout(context) {
+    private val valueView = MainUiViews.text(context, value, 17f, theme.secondaryText)
+    private val accessibleTitle = title
+    private val accessibleSubtitle = subtitle
+    fun bindValue(value: CharSequence) {
+        valueView.text = value
+        valueView.visibility = if (value.isEmpty()) GONE else VISIBLE
+        contentDescription = listOf(accessibleTitle, value, accessibleSubtitle).filter { it.isNotEmpty() }.joinToString(", ")
+    }
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -137,14 +151,16 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
         val labels = MainUiViews.column(context)
         labels.addView(MainUiViews.text(context, title, if (featured) 20f else 17f, theme.text, featured))
         if (subtitle.isNotEmpty()) labels.addView(MainUiViews.text(context, subtitle, 14f, theme.secondaryText))
-        if (large && value.isNotEmpty()) labels.addView(MainUiViews.text(context, value, 17f, theme.secondaryText))
+        valueView.visibility = if (value.isEmpty()) GONE else VISIBLE
+        if (large) labels.addView(valueView)
         addView(labels, LayoutParams(0, -2, 1f))
-        if (!large && value.isNotEmpty()) addView(MainUiViews.text(context, value, 17f, theme.secondaryText).apply {
+        if (!large) addView(valueView.apply {
             maxWidth = context.dp(160)
             gravity = Gravity.END
         }, LayoutParams(-2, -2).apply { marginStart = context.dp(12) })
-        if (onClick != null) addView(MainUiViews.text(context, "›", 24f, theme.secondaryText, true),
-            LayoutParams(-2, -2).apply { marginStart = context.dp(8) })
+        if (onClick != null) addView(ImageView(context).apply {
+            setImageDrawable(SettingsGlyphDrawable(SettingsGlyph.CHEVRON, theme.secondaryText))
+        }, LayoutParams(context.dp(15), context.dp(15)).apply { marginStart = context.dp(8) })
         fun decorative(view: View) {
             view.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             if (view is android.view.ViewGroup) for (i in 0 until view.childCount) decorative(view.getChildAt(i))

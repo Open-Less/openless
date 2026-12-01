@@ -63,6 +63,8 @@ class NativeMainScreen(
     private var accountView: NativeAccountSettingsView? = null
     private var channelForm: NativeChannelEditorView? = null
     private var localModelsView: NativeLocalModelsView? = null
+    private var advancedView: NativeAdvancedSettingsView? = null
+    private val settingsWords = NativeSettingsCopy()
     private var marketView: NativeStyleMarketView? = null
     private var vocabularyQuery = ""
     private var shizukuStatusView: android.widget.TextView? = null
@@ -113,6 +115,7 @@ class NativeMainScreen(
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
         localModelsView?.close(); localModelsView = null
+        advancedView?.close(); advancedView = null
         marketView?.close(); marketView = null
         recordingCard?.close(); recordingCard = null
         dialog?.setOnDismissListener(null)
@@ -173,6 +176,7 @@ class NativeMainScreen(
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
         localModelsView?.close(); localModelsView = null
+        advancedView?.close(); advancedView = null
         marketView?.close(); marketView = null
         val route = settingsRoute
         if (destination == MainDestination.SETTINGS && route != null) {
@@ -577,11 +581,10 @@ class NativeMainScreen(
     }
     fun refreshPlatformStatus() {
         if (disposed) return
+        advancedView?.refreshPlatformStatus()
         shizukuStatusView?.text = runCatching {
             val status = JSONObject(OpenLessShizukuBridge.getStatusJson(activity))
-            listOf(status.optString("state"), if (status.optJSONObject("accessibility")?.optBoolean("operational") == true)
-                t("无障碍连接可用", "Accessibility connection available") else t("无障碍连接未就绪", "Accessibility connection not ready"),
-                status.optString("lastPermissionMessageKey").takeIf { it.isNotBlank() }).filterNotNull().joinToString(" · ")
+            settingsWords.shizuku(status.optString("state"), status.optJSONObject("accessibility")?.optBoolean("operational") == true)
         }.getOrDefault(t("无法读取 Shizuku 状态", "Could not read Shizuku status"))
         overlayStatus?.text = when {
             !android.provider.Settings.canDrawOverlays(activity) -> t("需要在系统设置允许显示在其他应用上层", "Allow display over other apps in system settings")
@@ -693,7 +696,7 @@ class NativeMainScreen(
         Page.CHANNELS -> t("语音与大模型", "Speech and language models")
         Page.INPUT -> t("输入法与悬浮球", "Keyboard and floating overlay")
         Page.ACCOUNT -> t("账户与云同步", "Account and cloud sync")
-        Page.DIAGNOSTICS -> t("高级诊断", "Advanced diagnostics")
+        Page.DIAGNOSTICS -> t("高级设置", "Advanced settings")
         Page.ASR_EDITOR -> t("语音渠道配置", "Speech provider configuration")
         Page.LLM_EDITOR -> t("大模型渠道配置", "Language model configuration")
         Page.OMNI_EDITOR -> t("多模态音频模型", "Multimodal audio model")
@@ -705,7 +708,13 @@ class NativeMainScreen(
         }
         fun row(group: MainSettingsGroup, title: String, value: String = "", subtitle: String = "",
                 icon: Int = android.R.drawable.ic_menu_preferences, onTap: (() -> Unit)? = null) {
-            group.addRow(MainSettingsRow(activity, title, value, subtitle, icon, theme, onClick = onTap))
+            val glyph = when (settingsRoute?.page) {
+                Page.APPEARANCE -> SettingsGlyph.APPEARANCE
+                Page.PRIVACY -> SettingsGlyph.SHIELD
+                Page.INPUT -> SettingsGlyph.KEYBOARD
+                else -> SettingsGlyph.WAVE
+            }
+            group.addRow(MainSettingsRow(activity, title, value, subtitle, icon, theme, glyph = glyph, onClick = onTap))
         }
         fun note(group: MainSettingsGroup, value: String) {
             group.rows.addView(MainUiViews.text(activity, value, 14f, theme.secondaryText).apply {
@@ -752,14 +761,17 @@ class NativeMainScreen(
                     "system" -> t("跟随系统", "System")
                     "light" -> t("浅色", "Light")
                     "dark" -> t("深色", "Dark")
-                    else -> prefs.theme
+                    else -> t("未确认", "Not confirmed")
                 }
                 if (page == Page.APPEARANCE) row(section, t("外观主题", "Appearance theme"), themeName) { editTheme(snapshot) }
                 else {
-                    row(section, t("历史保留天数", "History retention days"), prefs.retentionDays.toString(), icon = android.R.drawable.ic_menu_recent_history) { editRetention(snapshot) }
+                    row(section, t("历史保留天数", "History retention days"), t("${prefs.retentionDays} 天", "${prefs.retentionDays} days"), icon = android.R.drawable.ic_menu_recent_history) { editRetention(snapshot) }
                     row(section, t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off"), icon = android.R.drawable.ic_lock_lock) { editRetention(snapshot) }
                 }
             }
+            section.footer(if (page == Page.APPEARANCE)
+                t("选择应用界面的颜色。选择跟随系统后，外观将随系统主题变化。", "Choose the app's colors, or follow the system theme.")
+                else t("缩短保留期限可能清理旧记录。调试录音包含声音，仅在排查问题时开启。", "Shorter retention may remove older records. Debug recordings contain audio; enable them only for troubleshooting."))
             return
         }
         if (page == Page.CHANNELS) {
@@ -792,13 +804,14 @@ class NativeMainScreen(
                     }
                     pipeline.rows.addView(selector, LinearLayout.LayoutParams(-1, -2))
                     if (snapshot.preferences.pipelineMode !in setOf("traditional", "multimodal"))
-                        note(pipeline, t("已保存的旧模式：${snapshot.preferences.pipelineMode}", "Saved legacy mode: ${snapshot.preferences.pipelineMode}"))
+                        note(pipeline, t("已保存的模式：${settingsWords.pipeline(snapshot.preferences.pipelineMode)}", "Saved mode: ${settingsWords.pipeline(snapshot.preferences.pipelineMode)}"))
                 }
+                pipeline.footer(t("切换处理方式不会删除其他模式的渠道或密钥。", "Switching pipelines does not delete the other mode's providers or keys."))
                 val omniGroup = group("多模态音频模型", "Multimodal audio models")
                 load("get_native_omni_status", decode = { (it as JSONObject).getString("activeOmniProvider") }, target = omniGroup.rows) { active ->
                     load("list_provider_descriptors", JSONObject().put("kind", "omni"), NativeScreenData::providerDescriptors, target = omniGroup.rows) { providers ->
                         providers.forEach { provider ->
-                            row(omniGroup, provider.providerType, if (active == provider.providerType) t("当前使用", "Current") else "") {
+                            row(omniGroup, settingsWords.provider(provider.providerType), if (active == provider.providerType) t("当前使用", "Current") else "") {
                                 openSettingsPage(NativeSettingsRoute(Page.OMNI_EDITOR, provider.providerType))
                             }
                         }
@@ -815,7 +828,7 @@ class NativeMainScreen(
                     val preferred = page.items.firstOrNull { it.enabled }?.id
                     page.items.forEach { channel ->
                         val state = if (!channel.enabled) t("已停用", "Disabled") else if (channel.id == preferred) t("首选", "Preferred") else t("已启用", "Enabled")
-                        row(section, channel.name, state, channel.provider, android.R.drawable.ic_menu_manage) {
+                        row(section, channel.name, state, settingsWords.provider(channel.provider), android.R.drawable.ic_menu_manage) {
                             openSettingsPage(NativeSettingsRoute(editor, channel.id))
                         }
                     }
@@ -826,37 +839,22 @@ class NativeMainScreen(
             }
             val models = group("本地模型", "Local models")
             if ("get_native_local_models" in capabilities.commands) {
-                row(models, t("管理 Sherpa 模型", "Manage Sherpa models")) { openSettingsPage(NativeSettingsRoute(Page.LOCAL_MODELS)) }
+                row(models, t("管理本地语音模型", "Manage Sherpa models")) { openSettingsPage(NativeSettingsRoute(Page.LOCAL_MODELS)) }
                 return
             }
             load("list_local_models", decode = NativeScreenData::localModels, target = models.rows) { items ->
                 if (items.isEmpty()) note(models, t("暂无模型目录条目", "No model catalog entries"))
                 items.forEach { model ->
                     val state = if (model.installed) t("已安装", "Installed") else if (model.downloadedBytes > 0) t("下载未完成", "Partial download") else t("未安装", "Not installed")
-                    row(models, model.displayName, state, listOfNotNull(model.runtime, model.sizeBytes?.let(::formatBytes)).joinToString(" · "))
+                    row(models, model.displayName, state, listOfNotNull(settingsWords.runtime(model.runtime), model.sizeBytes?.let(::formatBytes)).joinToString(" · "))
                 }
             }
             return
         }
         if (page == Page.DIAGNOSTICS) {
-            val diagnostics = group("宿主与凭据", "Host and credentials")
-            load("get_credentials", decode = NativeScreenData::credentials, target = diagnostics.rows) { status ->
-            note(diagnostics, t("凭据状态（仅显示是否已配置，不读取密钥）", "Credential status (configured state only; secret values are never read)"))
-            row(diagnostics, t("转写渠道", "ASR channel"), subtitle = listOf(status.activeAsrProvider.ifBlank { t("未选择", "Not selected") }, if(status.asrConfigured)t("已配置", "Configured") else t("未配置", "Not configured")).joinToString(" · "))
-            row(diagnostics, t("润色渠道", "LLM channel"), subtitle = listOf(status.activeLlmProvider.ifBlank { t("未选择", "Not selected") }, if(status.llmConfigured)t("已配置", "Configured") else t("未配置", "Not configured")).joinToString(" · "))
-            if(status.pipelineMode=="multimodal") row(diagnostics, t("多模态渠道", "Omni channel"), if(status.omniConfigured)t("已配置", "Configured") else t("未配置", "Not configured"))
-        }
-        for(kind in listOf("asr","llm")) load("list_provider_descriptors",JSONObject().put("kind",kind),NativeScreenData::providerDescriptors, target = diagnostics.rows) { descriptors ->
-            note(diagnostics, if(kind=="asr")t("可用转写渠道类型", "Available ASR channel types") else t("可用润色渠道类型", "Available LLM channel types"))
-            descriptors.take(20).forEach { descriptor -> row(diagnostics, descriptor.providerType, subtitle = descriptor.labelKey+" · "+descriptor.authRequirement) }
-        }
-            load("get_host_port_status", decode = { it as JSONObject }, target = diagnostics.rows) { status ->
-                row(diagnostics, t("原生端口状态", "Native port status"), subtitle = listOf("recorder", "textInsertion", "overlayControl").map { status.optString(it) }.filter { it.isNotBlank() }.joinToString(" · "))
-            }
-            val overlay = OpenLessOverlayService.overlayDiagnostics()
-            row(diagnostics, t("悬浮窗运行状态", "Overlay runtime status"), subtitle = if (overlay.visible)
-                "${overlay.rootCount} · (${overlay.x}, ${overlay.y}) · ${overlay.widthDp.toInt()}×${overlay.heightDp.toInt()}dp"
-                else t("未附着悬浮球", "No attached overlay root"))
+            advancedView = NativeAdvancedSettingsView(activity, gateway, capabilities, theme) { target ->
+                openSettingsPage(NativeSettingsRoute(target))
+            }.also { content.addView(it) }
             return
         }
         val permissions = group("输入法与权限", "Keyboard and permissions")
@@ -908,7 +906,7 @@ class NativeMainScreen(
                 info.resolveInfo?.serviceInfo?.packageName==activity.packageName && info.resolveInfo?.serviceInfo?.name==OpenLessAccessibilityService::class.java.name
             }
         }.getOrDefault(false)
-        row(permissions, t("无障碍服务", "Accessibility service"), subtitle = listOf(if(accessibilityEnabled)t("已启用","Enabled") else t("未启用","Not enabled"),t("用于严格绑定外部编辑器目标；不会自动启用。", "Used for strict external-editor targeting; never enabled automatically.")).joinToString(" · ")) {
+        row(permissions, t("无障碍服务", "Accessibility service"), subtitle = listOf(if(accessibilityEnabled)t("已启用","Enabled") else t("未启用","Not enabled"),t("用于向其他应用输入语音结果，需在系统设置中手动开启。", "Used to enter results in other apps; enable it manually in system settings.")).joinToString(" · ")) {
             runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         shizukuStatusView = MainUiViews.text(activity, "", 14f, theme.secondaryText).apply {
@@ -947,22 +945,21 @@ class NativeMainScreen(
         }
         val microphoneGranted=androidx.core.content.ContextCompat.checkSelfPermission(activity,android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED
         row(permissions, t("麦克风权限", "Microphone permission"), if(microphoneGranted)t("已允许","Allowed") else t("未允许","Not allowed")) {
-            if(!microphoneGranted){
-                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:${activity.packageName}"))) }
-            }
+            runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:${activity.packageName}"))) }
+                .onFailure { NativeToast.show(activity, t("无法打开应用设置", "Could not open app settings"), theme) }
         }
         val powerManager=activity.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         val batteryExempt=runCatching{powerManager.isIgnoringBatteryOptimizations(activity.packageName)}.getOrDefault(true)
         row(permissions, t("后台电池限制", "Background battery restriction"), if(batteryExempt)t("已豁免","Exempt") else t("受限制","Restricted")) {
-            if(!batteryExempt){
-                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.net.Uri.parse("package:${activity.packageName}"))) }
-            }
+            runCatching {
+                activity.startActivity(if (batteryExempt) Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    else Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.net.Uri.parse("package:${activity.packageName}")))
+            }.onFailure { NativeToast.show(activity, t("无法打开电池设置", "Could not open battery settings"), theme) }
         }
         val notificationsEnabled=runCatching{(activity.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).areNotificationsEnabled()}.getOrDefault(true)
         row(permissions, t("通知权限", "Notification permission"), if(notificationsEnabled)t("已允许","Allowed") else t("未允许","Not allowed")) {
-            if(!notificationsEnabled){
-                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,activity.packageName)) }
-            }
+            runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,activity.packageName)) }
+                .onFailure { NativeToast.show(activity, t("无法打开通知设置", "Could not open notification settings"), theme) }
         }
 
     }

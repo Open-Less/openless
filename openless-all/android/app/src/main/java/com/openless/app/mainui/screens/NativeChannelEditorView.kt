@@ -19,6 +19,7 @@ internal class NativeChannelEditorView(
     private val form = MainUiViews.column(activity)
     private val status = MainUiViews.text(activity, "", 14f, theme.secondaryText)
     private val copy = MainUiCopy()
+    private val words = NativeSettingsCopy(copy)
     private val secrets = mutableListOf<NativeTextField>()
     private val buttons = mutableListOf<View>()
     private var closed = false
@@ -151,16 +152,17 @@ internal class NativeChannelEditorView(
             fieldsBody.removeAllViews()
             val candidate = channel ?: NativeChannel("draft", "", providerId, false)
             fields = NativeScreenData.editorCredentialFields(kind, candidate).map { field ->
+                val fieldLabel = words.field(field.account, field.label)
                 val endpoint = field.account.endsWith(".endpoint")
                 val model = field.account in setOf("asr.model", "ark.model_id", "omni.model")
                 val hint = when {
-                    field.secret && channel != null -> t("${field.label}（留空保留）", "${field.label} (leave blank to keep)")
+                    field.secret && channel != null -> t("${fieldLabel}（留空保留）", "${fieldLabel} (leave blank to keep)")
                     endpoint -> descriptor?.defaultEndpoint.orEmpty()
                     model -> descriptor?.defaultModel.orEmpty()
                     else -> ""
                 }
-                fieldsBody.addView(MainUiViews.text(activity, field.label, 13f, theme.secondaryText))
-                val fieldView = input(field.label, hint, field.secret, endpoint)
+                fieldsBody.addView(MainUiViews.text(activity, fieldLabel, 13f, theme.secondaryText))
+                val fieldView = input(fieldLabel, hint, field.secret, endpoint)
                 if (!field.secret && values != null) {
                     val key = if (endpoint) "endpoint" else "model"
                     if (!values.isNull(key)) fieldView.setText(values.optString(key))
@@ -188,7 +190,7 @@ internal class NativeChannelEditorView(
             }
         }
         if (channel == null) {
-            val picker = NativeOptionPicker(activity, t("提供商类型", "Provider type"), providers.map { it.providerType }, theme) { position ->
+            val picker = NativeOptionPicker(activity, t("提供商类型", "Provider type"), providers.map { words.provider(it.providerType) }, theme) { position ->
                 if (!busy && !closed && providerId != providers[position].providerType) {
                     descriptor = providers[position]
                     providerId = providers[position].providerType
@@ -196,9 +198,11 @@ internal class NativeChannelEditorView(
                 }
             }.also { buttons += it }
             providerCard.addView(picker)
-        } else providerCard.addView(MainUiViews.text(activity, providerId, 16f, theme.secondaryText))
+        } else providerCard.addView(MainUiViews.text(activity, words.provider(providerId), 16f, theme.secondaryText))
         if (!omni) providerCard.addView(name)
         form.addView(fieldsCard)
+        form.addView(MainUiViews.text(activity, t("密钥不会回显，留空可保留。获取模型和连接测试使用已保存的配置；修改后请先保存。", "Saved keys are never displayed; leave blank to keep them. Model lookup and connection tests use saved settings. Save edits first."), 13f, theme.secondaryText),
+            LayoutParams(-1, -2).apply { topMargin = activity.dp(10); bottomMargin = activity.dp(6) })
         bindFields()
         button(form, t("保存配置", "Save configuration")) {
             val label = name.text.toString().trim()

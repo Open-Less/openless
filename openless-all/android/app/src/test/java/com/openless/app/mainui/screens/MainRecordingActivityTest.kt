@@ -76,7 +76,7 @@ class MainRecordingActivityTest {
     private fun button(activity: MainActivity, label: String) = all(root(activity)).filterIsInstance<Button>().single { it.text.toString() == label }
     private fun dock(activity: MainActivity) = all(root(activity)).filterIsInstance<FloatingMainDock>().single()
     private fun tapDock(activity: MainActivity, label: String) {
-        all(dock(activity)).filterIsInstance<Button>().single { it.text.toString() == label }.performClick()
+        all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == label }.performClick()
         settle()
     }
     private fun grantPermissionResult(activity: MainActivity, allowed: Boolean) {
