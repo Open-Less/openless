@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import type { DictationSession, PolishMode, StylePack } from '../../api/contracts';
 import { formatLocaleDecimal, formatLocaleNumber } from '../../lib/localeFormat';
 import { packDisplayName } from '../../lib/history-repolish';
+import { formatHistoryTextWithReferences } from './copiedMaterials';
 
 export function useModeLabel(): Record<PolishMode, string> {
   const { t } = useTranslation();
@@ -53,8 +54,10 @@ export function styleLabelFor(
 export function historyTitle(
   session: DictationSession,
   t: ReturnType<typeof useTranslation>['t'],
+  locale = 'zh-CN',
 ): string {
-  const text = (session.finalText || session.rawTranscript).trim();
+  const raw = (session.finalText || session.rawTranscript).trim();
+  const text = formatHistoryTextWithReferences(raw, session.references, locale, t);
   if (text) return text.split(/\r?\n/, 1)[0];
   if (session.errorCode === 'recording') return t('quickNote.recording', 'Recording…');
   if (session.errorCode === 'cancelled') {

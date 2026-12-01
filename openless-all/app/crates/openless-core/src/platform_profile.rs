@@ -120,10 +120,14 @@ impl HotkeyPlatformProfile {
                 explicit_fallback_available: false,
                 status_hint: Some(hint.into()),
             },
-            default_legacy_trigger: if windows { RightControl } else { RightOption },
+            default_legacy_trigger: match adapter {
+                WindowsLowLevel => RightControl,
+                MacEventTap => Fn,
+                _ => RightOption,
+            },
             default_selection_polish_hotkey: windows.then(|| single("RightAlt")),
             default_skip_auto_style_hotkey: match adapter {
-                MacEventTap => single("LeftCommand"),
+                MacEventTap => single("LeftOption"),
                 WindowsLowLevel => ShortcutBinding::unassigned(),
                 _ => single("LeftAlt"),
             },
@@ -440,10 +444,10 @@ mod tests {
             );
             assert_eq!(
                 profile.hotkeys.default_legacy_trigger,
-                if windows {
-                    HotkeyTrigger::RightControl
-                } else {
-                    HotkeyTrigger::RightOption
+                match adapter {
+                    WindowsLowLevel => HotkeyTrigger::RightControl,
+                    MacEventTap => HotkeyTrigger::Fn,
+                    _ => HotkeyTrigger::RightOption,
                 }
             );
             assert_eq!(
@@ -458,7 +462,7 @@ mod tests {
                 profile.hotkeys.default_skip_auto_style_hotkey.primary,
                 match adapter {
                     WindowsLowLevel => "",
-                    MacEventTap => "LeftCommand",
+                    MacEventTap => "LeftOption",
                     _ => "LeftAlt",
                 }
             );

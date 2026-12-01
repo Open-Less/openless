@@ -59,6 +59,7 @@ import {
   syncPasswordMeetsBasicRequirements,
   type EncryptedSyncStatus,
   type EnablePreparation,
+  type RestoreMode,
   type RestorePreview,
   type EncryptedSyncEvent,
   type EncryptedSyncConflictEvent,
@@ -782,7 +783,7 @@ export function CloudSyncSection() {
       }
     });
   };
-  const applyRestore = (mode: 'replace' | 'merge', conflictChoices: SyncConflictChoice[]) => {
+  const applyRestore = (mode: RestoreMode, conflictChoices: SyncConflictChoice[]) => {
     if (dialog?.kind !== 'restore') return;
     if (activeAction.current !== null || current.current?.syncState === 'syncing') return;
     const { preview, enableAfter, scope } = dialog;
@@ -906,8 +907,21 @@ export function CloudSyncSection() {
       : `cloudSyncE2ee.step${focus[0].toUpperCase()}${focus.slice(1)}Title`;
   const focusDetail =
     focus === 'state'
-      ? 'cloudSyncE2ee.stepFollowDetail'
+      ? status?.syncState === 'failed' && lastError
+        ? `cloudSyncE2ee.errors.${lastError}`
+        : 'cloudSyncE2ee.stepFollowDetail'
       : `cloudSyncE2ee.step${focus[0].toUpperCase()}${focus.slice(1)}Detail`;
+  const retrySync = () => {
+    if (status?.enabled && unlocked) {
+      simple(cloudSyncE2eeSyncNow, false, true);
+      return;
+    }
+    if (identityAvailable) {
+      begin('enable');
+      return;
+    }
+    void load();
+  };
   const canSync =
     !working &&
     status?.consentVersion === CONSENT_VERSION &&
@@ -1177,7 +1191,7 @@ export function CloudSyncSection() {
                 size="sm"
                 variant="blue"
                 disabled={loading || working}
-                onClick={() => void load()}
+                onClick={retrySync}
               >
                 {t('common.retry')}
               </Btn>

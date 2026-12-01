@@ -1,7 +1,7 @@
 {
   "name": "openless-app",
   "private": true,
-  "version": "2.0.3-Dev.1",
+  "version": "2.0.3",
   "type": "module",
   "scripts": {
     "pretest": "npm run build",
@@ -47,6 +47,7 @@
     "budoux": "^0.10.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "csv-parse": "^7.0.3",
     "dompurify": "^3.4.8",
     "figma-squircle": "^1.1.0",
     "framer-motion": "^12.39.0",
@@ -59,6 +60,7 @@
     "react-dom": "^18.3.1",
     "react-i18next": "^17.0.6",
     "react-use-measure": "2.1.7",
+    "read-excel-file": "^9.3.20",
     "tailwind-merge": "^3.6.0",
     "tailwindcss": "^4.3.2"
   },

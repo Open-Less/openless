@@ -130,7 +130,6 @@ for (const [name, area] of Object.entries({
   'linux-validation': 'linux',
   'android-check': 'android',
   'harmony-check': 'harmony',
-  'ui-motion-browsers': 'frontend',
 })) {
   assert.ok(jobs[name].needs.includes('changes'));
   assert.ok(jobs[name].if.includes(`needs.changes.outputs.${area} != 'false'`));

@@ -35,6 +35,31 @@ fn negation_signature(value: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Pre-P6 (`48aed29d~1`) live edit-observation gate: refuses suggestions when
+/// the observed edit alters a number, negation, or sensitive content without
+/// requiring full-document `reconstruct_insertion`.
+pub(crate) fn permits_live_vocabulary_suggestion(inserted: &str, edit: &EditPair) -> bool {
+    if crate::expression_observation::contains_sensitive_text(inserted) {
+        return false;
+    }
+    let before = normalized(&format!("{}{}{}", edit.before, edit.source, edit.after));
+    let after = normalized(&format!("{}{}{}", edit.before, edit.target, edit.after));
+    if crate::expression_observation::contains_sensitive_text(&before)
+        || crate::expression_observation::contains_sensitive_text(&after)
+    {
+        return false;
+    }
+    let source = normalized(&edit.source);
+    let target = normalized(&edit.target);
+    if [&source, &target].iter().any(|changed| {
+        !number_signature(changed).is_empty() || !negation_signature(changed).is_empty()
+    }) {
+        return false;
+    }
+    number_signature(&before) == number_signature(&after)
+        && negation_signature(&before) == negation_signature(&after)
+}
+
 /// Refuse suggestions when the observed edit could alter a number, negation,
 /// or sensitive content. The caller still requires explicit user confirmation.
 pub(crate) fn permits_vocabulary_suggestion(inserted: &str, edit: &EditPair) -> bool {

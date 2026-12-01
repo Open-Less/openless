@@ -3,7 +3,6 @@ import { HeadingText } from '../../ui/layout/HeadingText';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Fragment, useDeferredValue, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
 import { Kbd } from '../../components/Kbd';
 import { SelectLite } from '../../components/ui/SelectLite';
@@ -40,6 +39,49 @@ import { useHotkeySettings } from '../../data/preferences';
 import { supportsSkipAutoStyleHotkey } from './skipAutoStyleSettings';
 import { Button } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
+import { useInteraction } from '../../ui/overlays';
+import type { DialogActions } from '../../api/interaction';
+
+type PackOption = { value: string; label: string; disabled?: boolean };
+
+function StylePackShortcutDialog({
+  options,
+  actions,
+  onSave,
+}: {
+  options: PackOption[];
+  actions: DialogActions<boolean>;
+  onSave: (packId: string, binding: ShortcutBinding) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [packId, setPackId] = useState('');
+  return (
+    <div className="ol-shortcut-pack-dialog">
+      <SelectLite
+        value={packId}
+        options={options}
+        onChange={setPackId}
+        placeholder={t('settings.shortcuts.stylePackSelect')}
+        ariaLabel={t('settings.shortcuts.stylePackSelect')}
+      />
+      <div className="ol-shortcut-pack-dialog-recorder">
+        <ShortcutRecorder
+          value={null}
+          disabled={!packId}
+          onSave={async (binding) => {
+            await onSave(packId, binding);
+            actions.resolve(true);
+          }}
+        />
+      </div>
+      <div className="ol-shortcut-pack-dialog-footer">
+        <Button variant="ghost" size="md" onClick={actions.cancel}>
+          {t('common.cancel')}
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 export function ShortcutsSection({ platform }: { platform: PlatformCapabilities }) {
   const { t } = useTranslation();
@@ -50,8 +92,7 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
   const search = useDeferredValue(query.trim().toLocaleLowerCase());
   const [category, setCategory] = useState('all');
   const [status, setStatus] = useState('all');
-  const [draftOpen, setDraftOpen] = useState(false);
-  const [draftPackId, setDraftPackId] = useState('');
+  const { openDialog } = useInteraction('shortcuts-style-pack');
   const [error, setError] = useState('');
   const tr = (key: string) => t(`uiRefinement.${key}`);
   const stylePickerLabel = t('settings.shortcuts.skipAutoStylePicker');
@@ -352,20 +393,23 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
           ))}
           {visiblePacks.map((entry) => (
             <div className="ol-shortcut-row ol-shortcut-pack" key={entry.packId}>
-              <SelectLite
-                value={entry.packId}
-                options={packOptions(entry.packId)}
-                ariaLabel={t('settings.shortcuts.stylePackSelect')}
-                onChange={(packId) =>
-                  void savePacks(
-                    packHotkeys.map((item) =>
-                      item.packId === entry.packId ? { ...item, packId } : item,
-                    ),
-                  ).catch(() => {})
-                }
-              />
+              <div className="ol-shortcut-pack-select">
+                <SelectLite
+                  value={entry.packId}
+                  options={packOptions(entry.packId)}
+                  ariaLabel={t('settings.shortcuts.stylePackSelect')}
+                  onChange={(packId) =>
+                    void savePacks(
+                      packHotkeys.map((item) =>
+                        item.packId === entry.packId ? { ...item, packId } : item,
+                      ),
+                    ).catch(() => {})
+                  }
+                />
+              </div>
               <ShortcutRecorder
                 value={entry.binding}
+                disableLabel={t('settings.shortcuts.stylePackRemove')}
                 onDisable={() =>
                   savePacks(packHotkeys.filter((item) => item.packId !== entry.packId))
                 }
@@ -377,20 +421,6 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                   )
                 }
               />
-              <Button
-                variant="ghost"
-                size="sm"
-                iconOnly
-                className="ol-shortcut-remove"
-                aria-label={t('settings.shortcuts.stylePackRemove')}
-                onClick={() =>
-                  void savePacks(packHotkeys.filter((item) => item.packId !== entry.packId)).catch(
-                    () => {},
-                  )
-                }
-              >
-                <Icon name="close" size={16} />
-              </Button>
             </div>
           ))}
           {!count && (
@@ -412,40 +442,28 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
           )}
           {showPacks && !search && (
             <div className="ol-shortcut-pack-add">
-              {draftOpen ? (
-                <div className="ol-shortcut-row ol-shortcut-pack">
-                  <SelectLite
-                    value={draftPackId}
-                    options={packOptions(draftPackId)}
-                    onChange={setDraftPackId}
-                    placeholder={t('settings.shortcuts.stylePackSelect')}
-                    ariaLabel={t('settings.shortcuts.stylePackSelect')}
-                  />
-                  <ShortcutRecorder
-                    value={null}
-                    disabled={!draftPackId}
-                    onSave={async (binding) => {
-                      await savePacks([...packHotkeys, { packId: draftPackId, binding }]);
-                      setDraftOpen(false);
-                      setDraftPackId('');
-                    }}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    iconOnly
-                    className="ol-shortcut-remove"
-                    onClick={() => setDraftOpen(false)}
-                    aria-label={t('common.cancel')}
-                  >
-                    <Icon name="close" size={16} />
-                  </Button>
-                </div>
-              ) : (
-                <Button variant="ghost" size="sm" className="ol-text-action" onClick={() => setDraftOpen(true)}>
-                  + {t('settings.shortcuts.stylePackAdd')}
-                </Button>
-              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ol-text-action"
+                onClick={() =>
+                  void openDialog<boolean>({
+                    title: t('settings.shortcuts.stylePackAdd'),
+                    width: 'min(440px, 100%)',
+                    render: (actions) => (
+                      <StylePackShortcutDialog
+                        options={packOptions('')}
+                        actions={actions}
+                        onSave={(packId, binding) =>
+                          savePacks([...packHotkeys, { packId, binding }])
+                        }
+                      />
+                    ),
+                  })
+                }
+              >
+                + {t('settings.shortcuts.stylePackAdd')}
+              </Button>
             </div>
           )}
           {error && <p role="alert">{error}</p>}

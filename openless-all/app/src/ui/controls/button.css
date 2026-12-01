@@ -60,6 +60,13 @@
   --ol-button-press-bg: color-mix(in srgb, var(--ol-primary-solid-bg) 80%, black);
 }
 
+.ol-button[data-button-variant='primary'][data-button-accent='blue'] {
+  --ol-button-bg: var(--ol-accent-solid-bg);
+  --ol-button-ink: var(--ol-accent-solid-ink);
+  --ol-button-hover-bg: var(--ol-accent-solid-bg-hover);
+  --ol-button-press-bg: color-mix(in srgb, var(--ol-accent-solid-bg) 82%, black);
+}
+
 .ol-button[data-button-variant='secondary'] {
   --ol-button-bg: var(--ol-surface);
   --ol-button-edge: var(--ol-line-strong);
@@ -75,6 +82,10 @@
 
 [data-ol-theme='dark'] .ol-button[data-button-variant='primary'] {
   --ol-button-hover-bg: color-mix(in srgb, var(--ol-primary-solid-bg) 92%, black);
+}
+
+[data-ol-theme='dark'] .ol-button[data-button-variant='primary'][data-button-accent='blue'] {
+  --ol-button-hover-bg: var(--ol-accent-solid-bg-hover);
 }
 
 [data-ol-theme='dark'] .ol-button[data-button-variant='secondary'] {

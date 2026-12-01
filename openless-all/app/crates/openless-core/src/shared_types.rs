@@ -259,7 +259,7 @@ pub fn split_front_app_opt_with_profile(
 /// cap truncates (heavy users push last week out within days).
 pub use crate::activity::ActivityDay;
 
-pub use crate::types::DictationSession;
+pub use crate::types::{DictationSession, HistoryReference, HistoryReferenceKind};
 
 pub use crate::types::DictionaryEntry;
 
@@ -411,6 +411,7 @@ pub struct UserPreferences {
     pub style_system_prompts: StyleSystemPrompts,
     #[serde(default)]
     pub custom_style_prompts: CustomStylePrompts,
+    #[serde(default = "default_true")]
     pub launch_at_login: bool,
     pub show_capsule: bool,
     /// Recording capsule appearance. Preference events sync it to all windows; recording state carries the current style.
@@ -796,7 +797,7 @@ pub struct UserPreferences {
     /// want the tray rather than a popped-up window. When on, every launch
     /// path skips the window (manual clicks included); users reach the main
     /// window via the tray menu. Default false, matching history.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub start_minimized: bool,
     /// UI theme: follow OS, force light, or force dark. Frontend applies via data-ol-theme.
     #[serde(default)]
@@ -863,10 +864,10 @@ pub struct UserPreferences {
     #[serde(default = "default_true")]
     pub cursor_context_enabled: bool,
     /// Observe corrections locally after insertion; independent of LLM context.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub vocabulary_learning_enabled: bool,
     /// Local consent for observing formatting edits as abstract expression evidence.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub expression_learning_enabled: bool,
     #[serde(default)]
     pub vocabulary_learning_settings: VocabularyLearningSettings,
@@ -897,12 +898,11 @@ pub struct UserPreferences {
     /// `recordings/` for diagnosing ASR misrecognition / mic sensitivity.
     /// Default false. When on it consumes disk and follows the same cleanup
     /// policy as `history_retention_days`.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub record_audio_for_debug: bool,
     /// 调试录音里保留「处理后」的音频（降噪/增益/AGC 之后）。占用现有档案名
-    /// `<session>.wav`，quick note 播放与本地 ASR 回退都用它。默认 false：
-    /// 只有显式选择才会落盘。
-    #[serde(default)]
+    /// `<session>.wav`，quick note 播放与本地 ASR 回退都用它。
+    #[serde(default = "default_true")]
     pub debug_archive_processed: bool,
     /// 调试录音里额外保留「处理前」的原始音频，写成同目录的
     /// `<session>.raw.wav`，用于和 `debug_archive_processed` 的那份做 A/B 对照。
@@ -1130,7 +1130,7 @@ impl UserPreferences {
             active_style_pack_id: default_active_style_pack_id(),
             style_system_prompts: StyleSystemPrompts::default(),
             custom_style_prompts: CustomStylePrompts::default(),
-            launch_at_login: false,
+            launch_at_login: true,
             show_capsule: true,
             capsule_style: CapsuleStyle::Classic,
             capsule_display_mode: CapsuleDisplayMode::CursorScreen,
@@ -1235,7 +1235,7 @@ impl UserPreferences {
             polish_skip_max_chars: default_polish_skip_max_chars(),
             polish_strategy_enabled: false,
             polish_strategy_script: String::new(),
-            start_minimized: false,
+            start_minimized: true,
             theme_mode: ThemeMode::default(),
             streaming_insert: true,
             streaming_insert_default_migrated: true,
@@ -1243,16 +1243,16 @@ impl UserPreferences {
             windows_composition_input: false,
             macos_composition_input: false,
             cursor_context_enabled: true,
-            vocabulary_learning_enabled: false,
-            expression_learning_enabled: false,
+            vocabulary_learning_enabled: true,
+            expression_learning_enabled: true,
             vocabulary_learning_settings: VocabularyLearningSettings::default(),
             show_overview_activity_heatmap: true,
             stacked_row_layout: false,
             conservative_layout: false,
             auto_update_check: true,
             history_max_entries: None,
-            record_audio_for_debug: false,
-            debug_archive_processed: false,
+            record_audio_for_debug: true,
+            debug_archive_processed: true,
             debug_archive_raw: false,
             aec_reference_device_name: String::new(),
             audio_recording_max_entries: None,
@@ -3088,6 +3088,7 @@ mod tests {
             pipeline_mode: None,
             asr_ms: Some(230),
             polish_ms: Some(1450),
+            references: Vec::new(),
         };
         let json = serde_json::to_value(&session).expect("serialize");
         assert_eq!(json["source"], "selection_polish");
@@ -3136,5 +3137,51 @@ mod capsule_transcript_preferences_tests {
                 .capsule_transcript_font_size,
             12
         );
+    }
+
+    #[test]
+    fn default_preferences_and_missing_fields_preserve_explicit_user_values() {
+        let fresh = UserPreferences::default();
+        assert!(fresh.cursor_context_enabled);
+        assert!(fresh.vocabulary_learning_enabled);
+        assert!(fresh.expression_learning_enabled);
+        assert!(fresh.dictation_references_enabled);
+        assert!(fresh.record_audio_for_debug);
+        assert!(fresh.debug_archive_processed);
+        assert!(fresh.launch_at_login);
+        assert!(fresh.start_minimized);
+        assert!(fresh.auto_update_check);
+        assert!(fresh.restore_clipboard_after_paste);
+        assert!(fresh.streaming_insert);
+        assert!(fresh.streaming_insert_save_clipboard);
+        assert!(!fresh.audio_enhancement_enabled);
+        assert!(!fresh.echo_cancellation_enabled);
+        assert!(!fresh.polish_strategy_enabled);
+        assert!(!fresh.mute_during_recording);
+        assert!(!fresh.remote_input_enabled);
+        assert_eq!(fresh.history_retention_days, 7);
+        assert_eq!(fresh.polish_context_window_minutes, 5);
+        assert_eq!(fresh.capsule_transcript_font_size, 14);
+        assert_eq!(fresh.translation_shift_tap_count(), 1);
+        let mac = UserPreferences::default_for_profile(&PlatformProfile::macos(false));
+        assert_eq!(mac.dictation_hotkey.primary, "Fn");
+        assert_eq!(mac.skip_auto_style_hotkey.primary, "LeftOption");
+
+        // Old config missing newly-default-on fields receives the new defaults,
+        // while explicit user opt-outs are always preserved.
+        let partial: UserPreferences = serde_json::from_str(
+            r#"{
+                "startMinimized": false,
+                "recordAudioForDebug": false,
+                "launchAtLogin": false
+            }"#,
+        )
+        .unwrap();
+        assert!(!partial.start_minimized);
+        assert!(!partial.record_audio_for_debug);
+        assert!(!partial.launch_at_login);
+        assert!(partial.vocabulary_learning_enabled);
+        assert!(partial.expression_learning_enabled);
+        assert!(partial.cursor_context_enabled);
     }
 }

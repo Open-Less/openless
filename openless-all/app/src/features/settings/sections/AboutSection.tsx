@@ -1,4 +1,4 @@
-// About → version info / check updates / font size / doc links.
+// About → version info / check updates / website, docs and community links.
 // "Personalization" was once its own tab but was left with only font size, so it merged into "About".
 // "Join the Beta channel" moved to the bottom of the Advanced page (see BetaChannelSection); here the
 // icon area keeps only the stable-channel "check updates" button.
@@ -9,15 +9,12 @@ import { Row } from '../../../components/ui/Row';
 import { getPlatformCapabilities } from '../../../runtime/platform';
 import { openExternal } from '../../../api/files';
 import type { PlatformCapabilities } from '../../../api/contracts';
-import { APP_VERSION_LABEL, IS_DEV_BUILD } from '../../../lib/appVersion';
+import { APP_VERSION_LABEL } from '../../../lib/appVersion';
 import { Card } from '../../../ui/layout/Card';
 import { useConservativeLayout, useLayoutStack } from '../../../lib/useMobileLayout';
-import { SectionTitle } from '../../../ui/layout/SectionTitle';
 import { officialLinks } from '../../../lib/officialLinks';
 import { CheckUpdateButton } from './CheckUpdateButton';
 import { Button } from '../../../ui/controls/Button';
-
-const RELEASE_NOTES_URL = 'https://github.com/Open-Less/openless/releases';
 
 export function AboutSection() {
   const { t, i18n } = useTranslation();
@@ -75,7 +72,7 @@ export function AboutSection() {
                 whiteSpace: 'nowrap',
               }}
             >
-              {IS_DEV_BUILD ? 'OpenLess Dev' : 'OpenLess'}
+              OpenLess
             </div>
             <div
               style={{
@@ -97,11 +94,22 @@ export function AboutSection() {
         </div>
       </Card>
 
-      {/* Personalization (font size) removed as requested (page slimming). */}
-
-      {/* ─── Documentation links ─────────────────────────────────────── */}
+      {/* ─── Official website and docs ──────────────────────────────────── */}
       <Card>
-        <SectionTitle>{t('settings.about.linksTitle')}</SectionTitle>
+        <Row label={t('aboutResources.website')}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(links.home)}>
+            openless.top ↗
+          </Button>
+        </Row>
+        <Row label={t('aboutResources.docs')}>
+          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
+            {t('modal.about.docs')} ↗
+          </Button>
+        </Row>
+      </Card>
+
+      {/* ─── Source, feedback, community, credits ───────────────────────── */}
+      <Card>
         <Row label={t('modal.about.source')}>
           <Button
             variant="secondary"
@@ -111,19 +119,18 @@ export function AboutSection() {
             GitHub
           </Button>
         </Row>
-        <Row label={t('modal.about.docs')}>
-          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
-            {t('modal.about.docs')}
+        <Row label={t('modal.about.feedback')}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => openExternal('https://github.com/Open-Less/openless/issues')}
+          >
+            {t('modal.about.feedbackBtn')}
           </Button>
         </Row>
-        <Row label={t('modal.sections.helpCenter')}>
-          <Button variant="secondary" size="sm" onClick={() => openExternal(links.docs)}>
-            {t('modal.sections.helpCenter')}
-          </Button>
-        </Row>
-        <Row label={t('modal.sections.releaseNotes')}>
-          <Button variant="secondary" size="sm" onClick={() => openExternal(RELEASE_NOTES_URL)}>
-            {t('modal.sections.releaseNotes')}
+        <Row label={t('modal.about.qq')}>
+          <Button variant="secondary" size="sm" onClick={() => void openExternal(links.community)}>
+            {t('modal.about.qq')} ↗
           </Button>
         </Row>
         <Row label={t('shell.footer.helpPopover.credits')}>
@@ -160,21 +167,15 @@ export function AboutSection() {
             >
               Rare UI · Prompt Box
             </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              title="Kubai Icons — MIT License"
+              onClick={() => void openExternal('https://icons.kubai.design/')}
+            >
+              Kubai Icons
+            </Button>
           </div>
-        </Row>
-        <Row label={t('modal.about.feedback')}>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => openExternal('https://github.com/Open-Less/openless/issues')}
-          >
-            {t('modal.about.feedbackBtn')}
-          </Button>
-        </Row>
-        <Row label={t('modal.about.qq')}>
-          <Button variant="secondary" size="sm" onClick={() => void openExternal(links.community)}>
-            {t('modal.about.qq')} ↗
-          </Button>
         </Row>
       </Card>
     </>

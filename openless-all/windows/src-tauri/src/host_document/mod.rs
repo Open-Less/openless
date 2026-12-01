@@ -434,13 +434,14 @@ where
     E: Fn() + Send + Sync + 'static,
 {
     {
-        // UIA's Native units are not UTF-16. The legacy unique-string/full-
-        // field diff is not a delivery receipt for a frozen inserted range.
-        // Preserve ordinary insertion/manual confirmation until that host can
-        // hand off an owned native range; never guess a range from text.
-        let _ = (typed_text, lifetime, target, on_edit);
-        on_end();
-        None
+        windows::spawn_edit_watcher(
+            typed_text,
+            lifetime,
+            target?,
+            Box::new(on_edit),
+            Box::new(on_end),
+        )
+        .map(|stop| EditWatcher { stop })
     }
 }
 

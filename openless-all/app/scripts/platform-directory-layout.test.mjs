@@ -208,7 +208,17 @@ function validateWorkflow(source, name = 'fixture.yml') {
           name === 'release-tauri.yml',
           `historical fallback outside desktop release: ${context}`,
         );
-        check(match[1]);
+        if (match[1] === '../windows/scripts/prepare-windows-sherpa.ps1') {
+          // Both paths are historical now. Current sources skip the step entirely.
+          assert.equal(match[3], 'scripts/prepare-windows-sherpa.ps1');
+          assert.ok(
+            step.if.includes(
+              `hashFiles('openless-all/windows/scripts/prepare-windows-sherpa.ps1', 'openless-all/app/scripts/prepare-windows-sherpa.ps1') != ''`,
+            ),
+          );
+        } else {
+          check(match[1]);
+        }
         guardedOldPaths.add(match[3]);
       }
       for (const line of step.run.replace(/\\\r?\n/g, ' ').split('\n')) {

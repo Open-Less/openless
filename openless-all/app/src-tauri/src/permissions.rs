@@ -166,7 +166,7 @@ mod platform {
     extern "C" {
         // Take the NSString static symbol exported by AVFoundation directly; don't build an
         // NSString from a Rust string.
-        static AVMediaTypeAudio: *const c_void;
+        static AVMediaTypeAudio: *const objc2_foundation::NSString;
     }
 
     // AVAudioApplication lives in the AVFAudio framework (macOS 14+). A non-granted
@@ -376,6 +376,13 @@ mod platform {
         };
         log::info!("[mic] AVCaptureDevice.requestAccess → {:?}", mapped);
         mapped
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn capture_device_accepts_the_audio_media_type() {
+        // This status query exercises objc2's debug signature check without prompting.
+        let _ = check_microphone_via_avcapture_device();
     }
 }
 

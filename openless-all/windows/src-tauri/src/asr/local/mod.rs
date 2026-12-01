@@ -6,6 +6,7 @@ pub mod foundry_provider;
 pub mod foundry_runtime;
 use openless_tauri_shared::asr_local::native_model_receipt;
 pub use openless_tauri_shared::asr_local::sherpa;
+pub(crate) mod sherpa_engine;
 pub mod sherpa_provider;
 pub mod sherpa_runtime;
 pub use openless_tauri_shared::asr_local::test_run;

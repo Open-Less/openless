@@ -1,4 +1,5 @@
 import { selectDirectory } from '../../api/files';
+import { SherpaEngineStatus } from './SherpaEngineStatus';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { toUserFacingError } from '../../lib/userFacingError';
@@ -1799,6 +1800,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
 
   return (
     <LocalAsrContentWrapper embedded={embedded}>
+      {IS_WINDOWS && <SherpaEngineStatus />}
       {!embedded && (
         <PageHeader
           kicker={t('localAsr.kicker')}

@@ -292,6 +292,7 @@ const MAX_ARCHIVE_QUEUE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Default)]
 pub(crate) struct WavArchiveStatus {
     error: Arc<Mutex<Option<String>>>,
+    written_bytes: Arc<AtomicU64>,
 }
 
 impl WavArchiveStatus {
@@ -300,6 +301,15 @@ impl WavArchiveStatus {
         if slot.is_none() {
             *slot = Some(message.into());
         }
+    }
+
+    pub(crate) fn record_written(&self, bytes: usize) {
+        self.written_bytes
+            .fetch_add(bytes as u64, Ordering::AcqRel);
+    }
+
+    pub(crate) fn written_bytes(&self) -> u64 {
+        self.written_bytes.load(Ordering::Acquire)
     }
 
     pub(crate) fn error(&self) -> Option<String> {
@@ -1895,8 +1905,9 @@ fn run_wav_archive_writer(
         match message {
             WavArchiveMessage::Pcm(pcm_bytes) => {
                 queued_bytes.fetch_sub(pcm_bytes.len(), Ordering::AcqRel);
-                if let Err(error) = archiver.append(&pcm_bytes) {
-                    status.record_error(error);
+                match archiver.append(&pcm_bytes) {
+                    Ok(()) => status.record_written(pcm_bytes.len()),
+                    Err(error) => status.record_error(error),
                 }
             }
             WavArchiveMessage::Finish => break,
@@ -2844,6 +2855,23 @@ fn start_native_config(
         config.channels,
         supported.sample_format()
     );
+    {
+        let mic_mode = crate::macos_mic_mode::snapshot();
+        log::info!(
+            "[recorder] capture={} macos_mic_mode active={} preferred={}",
+            state.capture_id,
+            mic_mode.active.label(),
+            mic_mode.preferred.label(),
+        );
+        if mic_mode.voice_isolation_active {
+            log::warn!(
+                "[recorder] capture={} macOS Voice Isolation is active (active={} preferred={}); short or rapid captures may be gated before entering OpenLess",
+                state.capture_id,
+                mic_mode.active.label(),
+                mic_mode.preferred.label(),
+            );
+        }
+    }
     Ok((stream, Arc::clone(state)))
 }
 
@@ -3172,6 +3200,66 @@ impl AudioProcessingSender {
     }
 }
 
+#[derive(Default)]
+struct WorkerAudioSummary {
+    samples: std::cell::Cell<u64>,
+    nonzero: std::cell::Cell<u64>,
+    peak_abs_i16: std::cell::Cell<u16>,
+}
+
+impl WorkerAudioSummary {
+    fn record_output(&self, pcm_i16_le: &[u8]) {
+        let mut samples = self.samples.get();
+        let mut nonzero = self.nonzero.get();
+        let mut peak = self.peak_abs_i16.get();
+        for pair in pcm_i16_le.as_chunks::<2>().0 {
+            let sample = i16::from_le_bytes(*pair);
+            samples += 1;
+            if sample != 0 {
+                nonzero += 1;
+            }
+            peak = peak.max(sample.unsigned_abs());
+        }
+        self.samples.set(samples);
+        self.nonzero.set(nonzero);
+        self.peak_abs_i16.set(peak);
+    }
+
+    fn log_and_reset(&self, state: &StreamState) {
+        let samples = self.samples.replace(0);
+        let nonzero = self.nonzero.replace(0);
+        let peak_abs_i16 = self.peak_abs_i16.replace(0);
+        let pk_in = state.peak_input_rms_milli.swap(0, Ordering::Relaxed) as f32 / 1000.0;
+        let pk_out = state.peak_output_rms_milli.swap(0, Ordering::Relaxed) as f32 / 1000.0;
+        log::info!(
+            "[recorder] capture={} audio summary samples={} nonzero={} peak_i16={} peakIn={:.5} peakOut={:.5}",
+            state.capture_id,
+            samples,
+            nonzero,
+            peak_abs_i16,
+            pk_in,
+            pk_out
+        );
+        let mostly_zero = samples > 0 && nonzero.saturating_mul(4) < samples;
+        let upstream_suppressed = samples > 0
+            && (nonzero == 0
+                || (peak_abs_i16 <= 96 && nonzero.saturating_mul(5) < samples)
+                || (peak_abs_i16 < 800 && mostly_zero));
+        if upstream_suppressed {
+            let mic_mode = crate::macos_mic_mode::snapshot();
+            log::warn!(
+                "[recorder] capture={} upstream audio gated/suppressed before pipeline (nonzero={}/{} peak_i16={} macos_mic_mode={} preferred={})",
+                state.capture_id,
+                nonzero,
+                samples,
+                peak_abs_i16,
+                mic_mode.active.label(),
+                mic_mode.preferred.label(),
+            );
+        }
+    }
+}
+
 struct AudioProcessingWorker {
     join_handle: Option<JoinHandle<()>>,
     shutdown: AudioProcessingSender,
@@ -3229,8 +3317,10 @@ impl AudioProcessingWorker {
                     processor.attach_far_end(queue);
                 }
                 let mut enhancement_enabled = processing.enhancement_enabled;
+                let summary = WorkerAudioSummary::default();
                 let deliver = |chunk: openless_core::audio::NormalizedPcmChunk| {
                     state.note_first_pcm(true);
+                    summary.record_output(&chunk.pcm_i16_le);
                     consumer.consume_pcm_chunk(&chunk.pcm_i16_le);
                     if write_processed {
                         if let Some(archiver) = &archiver {
@@ -3245,7 +3335,7 @@ impl AudioProcessingWorker {
                     let QueuedAudioProcessingMessage { message, _reservation } = queued;
                     match message {
                         AudioProcessingMessage::Frame(frame) => {
-
+                            update_peak(&state.peak_input_rms_milli, rms(&frame.samples));
                             // Raw means before enhancement, still canonical 16 kHz mono PCM.
                             // Hold promotion ownership across raw and processed delivery so a
                             // single frame cannot straddle the staged/live archive transition.
@@ -3288,6 +3378,7 @@ impl AudioProcessingWorker {
                             if let Some(chunk) = processor.finish() {
                                 deliver(chunk);
                             }
+                            summary.log_and_reset(&state);
                             // A warm microphone reuses this worker across recording segments.
                             processor = openless_core::AudioProcessor::new(processing);
                             raw_normalizer = openless_core::audio::PcmNormalizer::default();
@@ -3298,6 +3389,7 @@ impl AudioProcessingWorker {
                             if let Some(chunk) = processor.finish() {
                                 deliver(chunk);
                             }
+                            summary.log_and_reset(&state);
                             break;
                         }
                     }

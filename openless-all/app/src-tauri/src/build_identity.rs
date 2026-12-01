@@ -1,17 +1,7 @@
 //! Installation namespaces are fixed in the binary, independent of launch environment.
-pub(crate) const DEV: bool = cfg!(all(feature = "dev-build", target_os = "macos"));
-pub(crate) const DIRECTORY: &str = if DEV { "OpenLess Dev" } else { "OpenLess" };
-pub(crate) const BUNDLE_ID: &str = if DEV {
-    "com.openless.app.dev"
-} else {
-    "com.openless.app"
-};
-pub(crate) const SIWC_SERVICE: &str = if DEV {
-    "com.openless.app.dev.siwc"
-} else {
-    "com.openless.app.siwc"
-};
-pub(crate) const UPDATES_ENABLED: bool = !DEV;
+pub(crate) const DIRECTORY: &str = "OpenLess";
+pub(crate) const BUNDLE_ID: &str = "com.openless.app";
+pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
 
 // Temporary product hold. Keep native window, shortcut and request gates aligned.
 pub(crate) fn ask_anything_available() -> bool {
@@ -28,9 +18,7 @@ pub(crate) fn ask_anything_available_for_version(_prerelease: &str, _build: &str
 }
 
 pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
-    let mut capabilities = openless_core::PlatformCapabilities::current();
-    capabilities.supports_auto_update &= UPDATES_ENABLED;
-    capabilities
+    openless_core::PlatformCapabilities::current()
 }
 
 pub(crate) fn platform_profile() -> openless_core::PlatformProfile {

@@ -64,13 +64,7 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
 /// Android: empty path → memory-only (writes refused); never `/data/local/tmp`.
 fn fallback_store_path(file_name: &str) -> PathBuf {
     {
-        if crate::build_identity::DEV {
-            std::env::temp_dir()
-                .join(crate::build_identity::DIRECTORY)
-                .join(file_name)
-        } else {
-            std::env::temp_dir().join(file_name)
-        }
+        std::env::temp_dir().join(file_name)
     }
 }
 

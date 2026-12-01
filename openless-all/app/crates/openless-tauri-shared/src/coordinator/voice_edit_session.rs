@@ -588,6 +588,7 @@ fn persist_history(
         pipeline_mode: None,
         asr_ms: None,
         polish_ms: None,
+        references: Vec::new(),
     };
     backend
         .upsert_history(

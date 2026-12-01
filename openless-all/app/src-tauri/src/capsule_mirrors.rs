@@ -349,6 +349,7 @@ pub(crate) fn mirror_fingerprint(
     style_tag: u8,
     translation_active: bool,
     transcript_visible: bool,
+    clip_signature: u8,
     primary: MonitorRect,
     monitors: &[MonitorRect],
 ) -> u64 {
@@ -359,6 +360,7 @@ pub(crate) fn mirror_fingerprint(
         style_tag,
         translation_active,
         transcript_visible,
+        clip_signature,
     )
         .hash(&mut hasher);
     topology_signature(&[primary]).hash(&mut hasher);
@@ -696,15 +698,17 @@ mod tests {
         let external = monitor(1920, 0, 1920, 1080, 40, 1.0);
         let layout = [primary, external];
 
-        let shown = mirror_fingerprint(true, false, 1, false, false, primary, &layout);
-        let hidden = mirror_fingerprint(false, false, 1, false, false, primary, &layout);
-        let unplugged = mirror_fingerprint(true, false, 1, false, false, primary, &[primary]);
+        let shown = mirror_fingerprint(true, false, 1, false, false, 0, primary, &layout);
+        let with_badges = mirror_fingerprint(true, false, 1, false, false, 2, primary, &layout);
+        let hidden = mirror_fingerprint(false, false, 1, false, false, 0, primary, &layout);
+        let unplugged = mirror_fingerprint(true, false, 1, false, false, 0, primary, &[primary]);
 
+        assert_ne!(shown, with_badges);
         assert_ne!(shown, hidden);
         assert_ne!(shown, unplugged);
         assert_eq!(
             shown,
-            mirror_fingerprint(true, false, 1, false, false, primary, &layout)
+            mirror_fingerprint(true, false, 1, false, false, 0, primary, &layout)
         );
     }
 

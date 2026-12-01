@@ -274,7 +274,7 @@ const HistoryRow = memo(function HistoryRow({
           overflow: 'hidden',
         }}
       >
-        {historyTitle(session, t)}
+        {historyTitle(session, t, locale)}
       </div>
       {/* Keep the base-mode color and use the style pack's name as the label. */}
       <div style={{ display: 'flex', minWidth: 0 }}>

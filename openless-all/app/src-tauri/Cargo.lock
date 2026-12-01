@@ -4511,7 +4511,7 @@ dependencies = [
 
 [[package]]
 name = "openless"
-version = "2.0.3-Dev.1"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4540,6 +4540,7 @@ dependencies = [
  "jni 0.21.1",
  "keyring",
  "libc",
+ "libloading 0.8.9",
  "local-ip-address",
  "log",
  "md-5 0.10.6",

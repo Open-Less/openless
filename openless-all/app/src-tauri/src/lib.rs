@@ -78,6 +78,7 @@ mod issue1266_debug;
 mod llm_gemini;
 #[cfg(target_os = "macos")]
 mod macos_capsule_input;
+mod macos_mic_mode;
 #[cfg(mobile)]
 mod mobile_runtime;
 #[cfg(not(mobile))]
@@ -275,10 +276,13 @@ macro_rules! app_invoke_handler_desktop {
             commands::take_splash_playback,
             commands::get_desktop_onboarding_state,
             commands::set_desktop_onboarding_finished,
+            commands::mark_tutorial_seen,
             commands::get_hotkey_status,
             commands::get_hotkey_capability,
             commands::set_shortcut_recording_active,
             commands::get_windows_ime_status,
+            commands::get_macos_microphone_mode,
+            commands::open_macos_microphone_mode_picker,
             commands::get_platform_capabilities,
             #[cfg(not(mobile))]
             commands::get_dictation_references_status,
@@ -309,6 +313,8 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_activity_apps,
             commands::get_activity_app_icons,
             commands::read_audio_recording,
+            commands::read_history_reference_image,
+            commands::delete_history_reference_image,
             commands::export_audio_recording,
             commands::retranscribe_recording,
             commands::apply_quick_note_repolish,
@@ -368,6 +374,10 @@ macro_rules! app_invoke_handler_desktop {
             commands::set_correction_rule_enabled,
             commands::list_vocab_presets,
             commands::save_vocab_presets,
+            commands::list_vocab_groups,
+            commands::set_active_vocab_group,
+            commands::write_vocab_group,
+            commands::append_vocab_phrases,
             commands::start_dictation,
             commands::get_dictation_style_target,
             commands::update_dictation_style,
@@ -488,6 +498,14 @@ macro_rules! app_invoke_handler_desktop {
             commands::siwc_models,
             commands::siwc_action,
             commands::experimental_asr_status,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_status,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_prepare,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_cancel,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_delete,
             commands::experimental_asr_set_enabled,
             commands::experimental_asr_delete,
             commands::experimental_asr_acknowledge,
@@ -590,6 +608,7 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::take_splash_playback,
             $crate::commands::get_desktop_onboarding_state,
             $crate::commands::set_desktop_onboarding_finished,
+            $crate::commands::mark_tutorial_seen,
             $crate::commands::get_platform_capabilities,
             $crate::commands::get_android_overlay_status,
             $crate::commands::request_android_overlay_permission,
@@ -638,6 +657,8 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::get_activity_apps,
             $crate::commands::get_activity_app_icons,
             $crate::commands::read_audio_recording,
+            $crate::commands::read_history_reference_image,
+            $crate::commands::delete_history_reference_image,
             $crate::commands::export_audio_recording,
             $crate::commands::retranscribe_recording,
             $crate::commands::apply_quick_note_repolish,
@@ -698,6 +719,10 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::set_correction_rule_enabled,
             $crate::commands::list_vocab_presets,
             $crate::commands::save_vocab_presets,
+            $crate::commands::list_vocab_groups,
+            $crate::commands::set_active_vocab_group,
+            $crate::commands::write_vocab_group,
+            $crate::commands::append_vocab_phrases,
             $crate::commands::start_dictation,
             $crate::commands::stop_dictation,
             $crate::commands::cancel_dictation,
@@ -905,11 +930,7 @@ fn run_desktop() {
     // Keep one instance across installed and development copies sharing the same app identifier.
     let builder = builder.plugin(tauri_plugin_single_instance::init(single_instance_callback));
     let builder = builder.plugin(tauri_plugin_shell::init());
-    let builder = if build_identity::UPDATES_ENABLED {
-        builder.plugin(tauri_plugin_updater::Builder::new().build())
-    } else {
-        builder
-    };
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .plugin(tauri_plugin_dialog::init())
         // 桌面开机自启：mac 写 LaunchAgent plist，windows 写
@@ -928,6 +949,13 @@ fn run_desktop() {
         .manage(commands::TrayMicrophoneMenuState::new(Vec::new()))
         .manage(TrayMicrophoneDeviceCache(parking_lot::Mutex::new(Vec::new())))
         .setup(move |app| {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                let handle = app.handle().clone();
+                asr::local::sherpa_engine::listen(move |status| {
+                    let _ = handle.emit("sherpa-engine-progress", status);
+                });
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             dictation_references::cleanup();
             log::info!("=== OpenLess 启动 ===");
@@ -1005,6 +1033,26 @@ fn run_desktop() {
                 types::ThemeMode::Light => Some(tauri::Theme::Light),
                 types::ThemeMode::Dark => Some(tauri::Theme::Dark),
             });
+            let onboarding_state = persistence::desktop_onboarding_state().ok();
+            let onboarding_finished = onboarding_state.as_ref().is_some_and(|state| state.finished);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let Some(state) = onboarding_state.as_ref() {
+                if !state.autostart_initialized {
+                    if coordinator.backend().get_preferences().launch_at_login {
+                        use tauri_plugin_autostart::ManagerExt;
+                        let autolaunch = app.autolaunch();
+                        if !autolaunch.is_enabled().unwrap_or(false) {
+                            if let Err(err) = autolaunch.enable() {
+                                log::warn!("[autostart] default enable failed: {err}");
+                            }
+                        }
+                    }
+                    if let Err(err) = persistence::mark_autostart_initialized() {
+                        log::warn!("[autostart] failed to persist init marker: {err}");
+                    }
+                }
+            }
+
             if let Some(main) = app.get_webview_window("main") {
                 desktop_resources::initialize_main(&main);
                 #[cfg(target_os = "macos")]
@@ -1022,13 +1070,16 @@ fn run_desktop() {
                 // Silent-start switch: prefs.start_minimized = true → don't pop the main
                 // window; the user reaches it from the menu bar / tray. Especially useful
                 // with autostart to avoid the main window on every login.
+                // First launch / unfinished onboarding still shows the main window so new
+                // users can complete setup before silent start takes effect.
                 // OPENLESS_SHOW_MAIN_ON_START=1 still forces the old show path (manual
                 // dispatch testing / dev) and takes priority over prefs.
                 let force_show =
                     std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
                 let suppress_show = !force_show && coordinator.startup_error().is_none()
                     && coordinator.backend().get_preferences().start_minimized
-                    && !permission_recovery_required;
+                    && !permission_recovery_required
+                    && onboarding_finished;
                 if suppress_show {
                     log::info!("[main] start_minimized=true → 跳过初始 show，等用户点托盘");
                 } else {
@@ -1043,7 +1094,10 @@ fn run_desktop() {
 
             if desktop_resources::active() {
                 let force_show = std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
-                if force_show || coordinator.startup_error().is_some() || !coordinator.backend().get_preferences().start_minimized {
+                if force_show || coordinator.startup_error().is_some()
+                    || !coordinator.backend().get_preferences().start_minimized
+                    || !onboarding_finished
+                {
                     show_main_window(app.handle());
                 }
             }

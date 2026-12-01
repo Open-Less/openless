@@ -19,7 +19,8 @@ import {
   shouldShowHotkeyModeMigrationPrompt,
 } from '../../lib/hotkeyMigration';
 import { useExitMount } from '../../lib/useExitMount';
-import { SETTINGS_EXIT_MS, useOverlayMotion } from '../../lib/motion';
+import { SETTINGS_EXIT_MS } from '../../lib/motion';
+import { Modal } from '../../ui/overlays/Modal';
 import { TransitionViewport } from '../../ui/layout/TransitionViewport';
 import { getCredentials } from '../../api/providers';
 import {
@@ -637,39 +638,16 @@ function ProviderSetupPrompt({
   onRestore: () => void;
 }) {
   const { t } = useTranslation();
-  const overlayRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  useOverlayMotion(overlayRef, closing, 'backdrop');
-  useOverlayMotion(cardRef, closing);
   return (
-    <div
-      ref={overlayRef}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 70,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 28,
-        background: 'var(--ol-dialog-backdrop)',
-        backdropFilter: 'blur(6px) saturate(140%)',
-        WebkitBackdropFilter: 'blur(6px) saturate(140%)',
-        pointerEvents: closing ? 'none' : undefined,
-      }}
+    <Modal
+      onClose={onLater}
+      closing={closing}
+      zIndex={70}
+      width="360px"
+      motionVariant="pop"
+      style={{ padding: 20 }}
     >
-      <div
-        ref={cardRef}
-        style={{
-          width: 360,
-          borderRadius: 'var(--ol-dialog-radius)',
-          background: 'var(--ol-surface)',
-          border: '1px solid var(--ol-dialog-border)',
-          boxShadow: 'var(--ol-dialog-shadow)',
-          padding: 20,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
           <div
             style={{
               width: 34,
@@ -723,8 +701,7 @@ function ProviderSetupPrompt({
             {t('shell.providerPrompt.openSettings')}
           </Button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -738,39 +715,16 @@ function HotkeyModeMigrationPrompt({
   onOpenSettings: () => void;
 }) {
   const { t } = useTranslation();
-  const overlayRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  useOverlayMotion(overlayRef, closing, 'backdrop');
-  useOverlayMotion(cardRef, closing);
   return (
-    <div
-      ref={overlayRef}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 70,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 28,
-        background: 'var(--ol-dialog-backdrop)',
-        backdropFilter: 'blur(6px) saturate(140%)',
-        WebkitBackdropFilter: 'blur(6px) saturate(140%)',
-        pointerEvents: closing ? 'none' : undefined,
-      }}
+    <Modal
+      onClose={onLater}
+      closing={closing}
+      zIndex={70}
+      width="380px"
+      motionVariant="pop"
+      style={{ padding: 20 }}
     >
-      <div
-        ref={cardRef}
-        style={{
-          width: 380,
-          borderRadius: 'var(--ol-dialog-radius)',
-          background: 'var(--ol-surface)',
-          border: '1px solid var(--ol-dialog-border)',
-          boxShadow: 'var(--ol-dialog-shadow)',
-          padding: 20,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
           <div
             style={{
               width: 34,
@@ -815,7 +769,6 @@ function HotkeyModeMigrationPrompt({
             {t('shell.hotkeyModePrompt.openSettings')}
           </Button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

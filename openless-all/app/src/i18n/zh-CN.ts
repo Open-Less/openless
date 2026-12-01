@@ -168,10 +168,15 @@ export const zhCN = {
     restoreDescription: '请检查下列资料类别，敏感值不会展示。确认之前不会恢复任何内容。',
     deviceReview: '恢复后请核对 {{count}} 项设备配置，包括快捷键、模型目录、麦克风及系统授权。',
     restoreMode: '恢复方式',
+    keepLocal: '保留本机资料并加密上传覆盖云端',
+    keepLocalHint: '保留本机当前配置与数据，加密打包上传覆盖云端，同时保留其他平台的按键设置。',
+    latestTag: '最新',
+    platformKeysPreserved: '跨平台同步会自动保留本机平台的快捷键与按键设置。',
     merge: '合并，并逐项处理冲突',
     replace: '使用云端资料替换本机同步资料',
     replaceWarning: '此操作会覆盖本机同步范围内的数据。若要保留本机修改，请选择‘合并’。',
-    mergeOverwriteDirection: '发生冲突时，选择本机版本会在合并同步时覆盖对应的云端条目，选择云端版本会覆盖对应的本机条目。',
+    mergeOverwriteDirection:
+      '发生冲突时，选择本机版本会在合并同步时覆盖对应的云端条目，选择云端版本会覆盖对应的本机条目。',
     restoreCheck: '我已检查恢复方式和冲突处理选择。',
     applyRestore: '确认恢复',
     conflictProgress: '已处理 {{selected}} / {{total}} 项冲突',
@@ -779,10 +784,12 @@ export const zhCN = {
     defaultSaveDirectory: '每次导出时选择',
     saveDirectoryFailed: '保存位置更新失败：{{err}}',
     retranscribe: '重新转录',
+    retranscribeTab: '转录',
     retranscribing: '转录中…',
     retranscribeFailed: '重新转录失败：{{err}}',
     retranscribeErrors: {
       NoSpeech: '识别服务未返回文字；原录音已保留',
+      CaptureFiltered: '录音输入被系统静音门限或语音隔离过滤，未能完整进入识别管线；原录音已保留',
       Missing: '原录音文件不存在',
       InvalidAudio: '录音为空或格式损坏',
       Permission: '无法读取录音，请检查文件权限',
@@ -794,9 +801,24 @@ export const zhCN = {
       Provider: '识别服务请求失败，请检查渠道或网络后重试',
       InvalidId: '这条记录的录音标识无效',
     },
+    failedStatus: {
+      recordingFailed: '录音中断',
+      emptyTranscript: '未识别到语音',
+      transcribeFailed: '识别失败',
+      polishFailed: '处理失败',
+      insertFailed: '插入失败',
+    },
+    audioRetranscribeHint: '已保留原录音，可回放或重新转录。',
+    audioPlayableHint: '已保留原录音。',
+    audioUnavailableHint: '未保留可用录音，无法重新转录。',
     showRaw: '查看原文',
     hideRaw: '隐藏原文',
     rawLabel: '原文',
+    copiedContent: '复制的内容',
+    copiedImageLabel: '图片{{index}}',
+    deleteCopiedImage: '删除图片',
+    confirmDeleteCopiedImage: '删除「{{label}}」？记录中将仅保留编号占位。',
+    previewCopiedImage: '查看{{label}}',
     copyOriginal: '复制原文',
     selectOriginals: '选择原文',
     selectAllOriginals: '全选原文',
@@ -820,6 +842,7 @@ export const zhCN = {
     backToList: '返回列表',
     repolish: {
       title: '重新润色',
+      pendingTab: '待确定',
       hint: '基于上面的原文再跑一次润色。结果只在本次查看时显示，不写回这条记录。原风格包已删除或旧记录时，重试将使用当前风格。',
       retry: '用原风格重试',
       retrying: '重试中…',
@@ -976,7 +999,7 @@ export const zhCN = {
       uploadIcon: '为「{{name}}」上传 SVG 图标',
       resetIcon: '恢复默认图标',
       iconSaved: '图标已保存',
-      iconInvalid: '请选择不含外部资源的有效 SVG 图标（最大 256 KB）。',
+      iconInvalid: '请选择不含外部资源的有效 SVG 图标（最大 256 KB）。',
       iconSaveFailed: '图标保存失败，请重试。',
 
       selectionListTitle: '选区书面润色风格',
@@ -1170,7 +1193,8 @@ export const zhCN = {
   selectionAsk: {
     desktopContext: {
       title: '向「随便问」提供应用名称',
-      description: '唤起「随便问」时，记录前台和已打开应用的名称，并在发送问题时提供给模型。不读取窗口内容。',
+      description:
+        '唤起「随便问」时，记录前台和已打开应用的名称，并在发送问题时提供给模型。不读取窗口内容。',
       saveFailed: '无法更新「随便问」的桌面上下文权限。',
     },
     title: '随便问',
@@ -1317,8 +1341,7 @@ export const zhCN = {
 
       title: '表达习惯',
       enabled: '学习表达习惯',
-      description:
-        '学习分行和标点习惯，用于后续润色。',
+      description: '学习分行和标点习惯，用于后续润色。',
       status: '已形成 {{count}} 项稳定偏好',
       clear: '清除表达习惯',
       error: '无法读取或保存表达习惯，请重试。',
@@ -1341,15 +1364,13 @@ export const zhCN = {
       characters: '{{count}} 个字符',
       reset: '恢复默认参数',
       saveError: '保存失败，请重试。',
-      description:
-        '从听写后的手动改词中学习，确认后加入词典。',
+      description: '从听写后的手动改词中学习，确认后加入词典。',
     },
     dataStorage: {
       title: '数据存储',
       desc: '本机保留的历史会话与对话上下文。',
       cursorContextLabel: '光标上下文（实验）',
-      cursorContextDesc:
-        '润色时将光标附近的文字提供给模型作参考。',
+      cursorContextDesc: '润色时将光标附近的文字提供给模型作参考。',
     },
     localMigration: {
       title: '本地配置迁移',
@@ -1413,6 +1434,8 @@ export const zhCN = {
       microphoneDialogTitle: '麦克风',
       microphoneDialogDesc: '选择能捕捉到您声音的麦克风。',
       microphoneMonitorError: '输入电平监听失败：{{message}}',
+      macosVoiceIsolationTitle: '系统「语音隔离」已开启，可能过滤人声导致无声；建议切为标准模式',
+      macosVoiceIsolationAction: '更改麦克风模式',
       capsuleLabel: '录音胶囊',
       capsuleDesc: '录音 / 转写时显示屏幕底部胶囊。',
       capsuleTranscriptLabel: '显示流式原文',
@@ -1442,13 +1465,12 @@ export const zhCN = {
         systemNoise: '系统降噪',
         systemAgc: '系统自动增益',
         unavailable: '当前设备不支持',
-        androidEffectsHint:
-          '使用设备提供的回声消除、降噪和自动增益。',
+        androidEffectsHint: '使用设备提供的回声消除、降噪和自动增益。',
         effectsActive: '本次录音已启用系统音效。',
         spectrum: '输入／处理后频谱',
         spectrumHint:
           '对比录音处理前后的频谱。',
-        spectrumLegend: '灰色：输入 · 彩色：处理后 · 20 Hz–24 kHz',
+        spectrumLegend: '灰色：输入 · 彩色：处理后 · 20 Hz–24 kHz',
         spectrumWaiting: '等待录音',
         presets: '均衡器预设',
         choosePreset: '选择预设',
@@ -1490,11 +1512,9 @@ export const zhCN = {
         reset: '恢复增强默认设置',
       },
       echoCancellationLabel: '播放回声抑制',
-      echoCancellationDesc:
-        '使用本机播放参考，抑制录音中的系统声音回声。下次录音生效。',
+      echoCancellationDesc: '使用本机播放参考，抑制录音中的系统声音回声。下次录音生效。',
       audioEnhancementLabel: '语音增强',
-      audioEnhancementDesc:
-        '降低背景噪声，并自动调整音量。下次录音生效。',
+      audioEnhancementDesc: '降低背景噪声，并自动调整音量。下次录音生效。',
       voiceActivationLabel: '语音唤醒听写',
       voiceActivationDesc:
         '仅在 Windows 桌面端启用本地语音命令唤醒听写。待机音频只在内存中处理，不会上传或保存；会增加功耗并保持麦克风指示灯亮起。',
@@ -2237,8 +2257,7 @@ export const zhCN = {
     remoteInput: {
       title: '远程输入',
       enableLabel: '启用远程输入',
-      enableDesc:
-        '手机/平板浏览器连到电脑录音，语音实时落到电脑光标处（需 HTTPS，首次访问要信任证书）',
+      enableDesc: '手机或平板通过浏览器远程录音，文字输入到电脑光标处。',
       portLabel: '监听端口',
       defaultModeLabel: '默认录音方式',
       modeToggle: '点击切换',
@@ -2249,17 +2268,15 @@ export const zhCN = {
       portInUse: '端口 {{port}} 被占用，请更换',
       startError: '远程输入服务启动失败：{{reason}}',
       securityHint: '仅同一局域网可访问，需输入配对码；不用时建议关闭。',
-      certHint:
-        '首次连接需核对根证书指纹后再信任。升级旧版需设置一次；以后重启和换 IP 会保留信任。',
+      certHint: '首次连接需先核对证书指纹，再选择信任。',
       certFingerprintLabel: '本机根证书 SHA-256',
       certFingerprintCopy: '复制完整指纹',
       certFingerprintCopied: '指纹已复制',
       certFingerprintUnavailable: '完整指纹不可用。请勿安装或信任下载的证书。',
       certVerifyHint:
-        '在手机系统的证书详情中找到 SHA-256，与这里的全部 64 个字符逐一核对（忽略空格和冒号）。必须在开启完全信任前完成。网页、描述文件名称和标识不能证明证书身份；若不一致或无法查看完整指纹，请停止并移除已下载或安装的描述文件。',
-      certProfileHint: '描述文件应只包含一张根证书。若有其他证书、VPN 或设备管理配置，请勿安装。',
-      certTrustWarning:
-        '首次证书下载无法验证电脑身份，恶意局域网设备可能通过中间人攻击替换根证书。仅在可信的家庭或私人网络中安装，勿在公共或共享网络操作。根证书具备签发能力，私钥保存在这台电脑；不再使用时请从手机移除。',
+        '在手机的证书详情中核对 SHA-256，与上方 64 个字符完全一致后再信任；不一致或无法查看完整指纹时，请停止并移除证书。',
+      certProfileHint: '描述文件只应包含这一张根证书。',
+      certTrustWarning: '仅在可信的私人网络中安装；不再使用时，请从手机移除证书。',
       certSetupLink: '复制 iPhone 证书链接',
       waitingStart: '服务尚未启动。请关闭开关再打开一次，不要重启软件。',
       starting: '正在启动远程输入服务…',
@@ -2502,6 +2519,11 @@ export const zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: '本地推理引擎',
+    sherpaEnginePreparing: '正在加载准备…',
+    sherpaEngineVerifying: '正在校验下载文件…',
+    sherpaEngineExtracting: '正在解压运行库…',
+    sherpaEngineReady: '已就绪',
     kicker: '本地 ASR',
     title: '模型设置',
     desc: '管理本机语音识别模型。',
@@ -2565,7 +2587,7 @@ export const zhCN = {
     foundryPrepareModelSkipped: '模型已下载，跳过下载阶段',
     foundryPrepareDone: '已完成',
     foundryPrepareWaiting: '等待中',
-    foundryApproxSizeMb: '约 {{mb}} MB',
+    foundryApproxSizeMb: '约 {{mb}} MB',
     foundryLanguageLabel: '识别语言',
     foundryLanguageAuto: '自动',
     foundryLanguageZh: '中文 zh',

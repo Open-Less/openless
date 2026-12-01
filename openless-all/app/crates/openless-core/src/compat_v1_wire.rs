@@ -28,7 +28,7 @@ struct UserPreferencesWire {
     style_system_prompts: StyleSystemPrompts,
     #[serde(default)]
     custom_style_prompts: CustomStylePrompts,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     launch_at_login: bool,
     #[serde(default = "default_true")]
     show_capsule: bool,
@@ -239,7 +239,7 @@ struct UserPreferencesWire {
     polish_strategy_enabled: bool,
     #[serde(default)]
     polish_strategy_script: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     start_minimized: bool,
     #[serde(default)]
     theme_mode: ThemeMode,
@@ -255,9 +255,9 @@ struct UserPreferencesWire {
     macos_composition_input: bool,
     #[serde(default = "default_true")]
     cursor_context_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     vocabulary_learning_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     expression_learning_enabled: bool,
     #[serde(default)]
     vocabulary_learning_settings: VocabularyLearningSettings,
@@ -271,9 +271,9 @@ struct UserPreferencesWire {
     auto_update_check: bool,
     #[serde(default)]
     history_max_entries: Option<u32>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     record_audio_for_debug: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     debug_archive_processed: bool,
     #[serde(default)]
     debug_archive_raw: bool,

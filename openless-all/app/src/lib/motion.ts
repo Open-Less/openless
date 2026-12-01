@@ -198,15 +198,30 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
 }
 
 /** A shared highlight moves between selected controls without animating their layout. */
+const SELECTION_MEMORY_TTL_MS = 1500;
+const selectionMemory = new Map<
+  string,
+  { selection: string | null; at: number; geometry: { x: number; y: number; width: number } }
+>();
+
+/**
+ * `persistKey` lets a control that is remounted by a parent (for example a page that swaps
+ * its whole subtree when the selection changes) keep sliding from the previously painted chip
+ * position instead of snapping to the new one.
+ */
 export function useSelectionMotion(
   groupRef: RefObject<HTMLElement>,
   indicatorRef: RefObject<HTMLElement>,
   selection: string | null,
   underline = false,
+  layoutKey?: string,
+  persistKey?: string,
 ) {
   const reduced = useReducedMotion();
   const previous = useRef<string | null>(null);
   const interrupted = useRef<{ x: number; y: number; width: number } | null>(null);
+  // True while a move is running; an effect re-run (layout change, StrictMode) resumes it.
+  const inFlight = useRef(false);
   useLayoutEffect(() => {
     const group = groupRef.current;
     const indicator = indicatorRef.current;
@@ -249,10 +264,10 @@ export function useSelectionMotion(
             (parseFloat(style.borderBottomWidth) || 0));
       const scaleX = outer.width / boxWidth || 1;
       const scaleY = outer.height / boxHeight || 1;
-      const x = (inner.left - outer.left) / scaleX - borderX;
+      const x = (inner.left - outer.left) / scaleX + group.scrollLeft - borderX;
       const y = underline
         ? boxHeight - borderY - (parseFloat(style.borderBottomWidth) || 0) - 2
-        : (inner.top - outer.top) / scaleY - borderY;
+        : (inner.top - outer.top) / scaleY + group.scrollTop - borderY;
       const height = underline ? 2 : inner.height / scaleY;
       const target = `translate3d(${x}px, ${y}px, 0)`;
       const width = `${inner.width / scaleX}px`;
@@ -267,6 +282,7 @@ export function useSelectionMotion(
       indicator.style.height = `${height}px`;
       indicator.style.visibility = 'visible';
       lastTarget = targetKey;
+      inFlight.current = false;
       if (moving && !reduced && !keyboardInteraction() && typeof indicator.animate === 'function') {
         motion = animate(
           indicator,
@@ -277,10 +293,33 @@ export function useSelectionMotion(
           motionEasing('move'),
         );
         motion.animation.id = 'ol-selection-move';
-        void motion.animation.finished.then(motion.cancel).catch(() => {});
+        inFlight.current = true;
+        void motion.animation.finished
+          .then(() => {
+            inFlight.current = false;
+            motion?.cancel();
+          })
+          .catch(() => {});
       }
     };
-    position(selection !== null && previous.current !== null && previous.current !== selection);
+    let continuing = false;
+    if (persistKey && previous.current === null) {
+      const remembered = selectionMemory.get(persistKey);
+      selectionMemory.delete(persistKey);
+      if (
+        remembered &&
+        selection !== null &&
+        performance.now() - remembered.at < SELECTION_MEMORY_TTL_MS
+      ) {
+        interrupted.current = remembered.geometry;
+        continuing = true;
+      }
+    }
+    position(
+      continuing ||
+        inFlight.current ||
+        (selection !== null && previous.current !== null && previous.current !== selection),
+    );
     previous.current = selection;
     let resizeFrame = 0;
     const observer = new ResizeObserver(() => {
@@ -291,11 +330,15 @@ export function useSelectionMotion(
       });
     });
     observer.observe(group);
+    const activeButton = group.querySelector<HTMLElement>(':scope > button[aria-pressed="true"]');
+    if (activeButton) observer.observe(activeButton);
     return () => {
-      interrupted.current = paintedIndicator();
+      const painted = paintedIndicator();
+      interrupted.current = painted;
+      if (persistKey) selectionMemory.set(persistKey, { selection, at: performance.now(), geometry: painted });
       observer.disconnect();
       cancelAnimationFrame(resizeFrame);
       motion?.cancel();
     };
-  }, [groupRef, indicatorRef, selection, underline, reduced]);
+  }, [groupRef, indicatorRef, selection, underline, reduced, layoutKey, persistKey]);
 }

@@ -2,9 +2,13 @@ import { officialLinks } from '../../../lib/officialLinks';
 import { HeadingText } from '../../../ui/layout/HeadingText';
 import { TextField } from '../../../ui/controls/TextField';
 // Settings categories reuse the existing consumers; complex experiments open in the right pane.
-import { useId, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { KubaiLineIcon } from '../../../components/KubaiLineIcon';
+import { sherpaEngine } from '../../../api/local-asr';
+import type { SherpaEngineStatus } from '../../../lib/sherpaEngine';
+import { useInteraction } from '../../../ui/overlays/InteractionProvider';
 import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { openExternal } from '../../../api/files';
 import { useMobileLayout, useConservativeLayout } from '../../../lib/useMobileLayout';
@@ -63,7 +67,10 @@ export function SettingsModal({
   onPaintedChange,
 }: SettingsModalProps) {
   const { t } = useTranslation();
+  const { confirm, notify } = useInteraction();
   const resultDescriptionId = useId();
+  const [sherpaStatus, setSherpaStatus] = useState<SherpaEngineStatus | null>(null);
+  const [deletingSupportLib, setDeletingSupportLib] = useState(false);
   // The provider form's writes settle before close/section switch (async saves don't
   // lose drafts); the revision counter excludes credential content.
   const providerForm = useProviderForm();
@@ -98,6 +105,7 @@ export function SettingsModal({
     jumpToAsr,
     openAdvancedPage,
     openLocalModels,
+    openSearchResult,
     platformCaps,
     query,
     requestedServiceView,
@@ -115,6 +123,57 @@ export function SettingsModal({
     setVoiceSettingsOpen,
   } = nav;
   const experimentalAsr = useExperimentalAsr(platformCaps?.platform === 'desktop' && os === 'mac');
+  const showingLocalModelsHeader = activeAdvancedPage?.id === 'localModels';
+
+  useEffect(() => {
+    if (!showingLocalModelsHeader) return;
+    let active = true;
+    let stop: (() => void) | undefined;
+    void sherpaEngine
+      .listen((next) => {
+        if (active) setSherpaStatus(next);
+      })
+      .then((unlisten) => {
+        if (active) stop = unlisten;
+        else unlisten();
+      })
+      .catch(() => {});
+    void sherpaEngine
+      .status()
+      .then((status) => {
+        if (active) setSherpaStatus(status);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, [showingLocalModelsHeader]);
+
+  const canDeleteSupportLibrary =
+    showingLocalModelsHeader && sherpaStatus?.phase === 'ready';
+
+  const onDeleteSupportLibrary = async () => {
+    if (deletingSupportLib) return;
+    await confirm({
+      title: t('experimentalAsr.deleteSupportLibrary'),
+      description: t('experimentalAsr.deleteSupportLibraryConfirm'),
+      confirmLabel: t('common.delete'),
+      tone: 'danger',
+      icon: 'trash',
+      errorMessage: t('common.operationFailed'),
+      onConfirm: async () => {
+        setDeletingSupportLib(true);
+        try {
+          const next = await sherpaEngine.remove();
+          setSherpaStatus(next);
+          notify({ state: 'deleted', message: t('common.deleted') });
+        } finally {
+          setDeletingSupportLib(false);
+        }
+      },
+    });
+  };
   const openExperimentalAsrChannels = async () => {
     const navigated = await providerForm.finish(async () => {
       await updatePrefs((current) => ({ ...current, pipelineMode: 'traditional' }));
@@ -351,7 +410,7 @@ export function SettingsModal({
                         position: 'relative',
                       }}
                     >
-                      {!mobile && (
+                      {!mobile && !canDeleteSupportLibrary && (
                         <span
                           className="ol-settings-auto-save ol-settings-auto-save--pinned"
                           style={{
@@ -398,14 +457,26 @@ export function SettingsModal({
                                       )}
                                   </h2>
                                 </div>
-                                {!mobile && (
+                                {canDeleteSupportLibrary ? (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    tone="danger"
+                                    className="ol-settings-delete-support-btn"
+                                    disabled={deletingSupportLib}
+                                    onClick={() => void onDeleteSupportLibrary()}
+                                  >
+                                    <KubaiLineIcon name="trash" size={14} />
+                                    <span>{t('experimentalAsr.deleteSupportLibrary')}</span>
+                                  </Button>
+                                ) : !mobile ? (
                                   <span
                                     className="ol-settings-auto-save ol-settings-auto-save--spacer"
                                     aria-hidden="true"
                                   >
                                     {t('modal.autoSaveHint')}
                                   </span>
-                                )}
+                                ) : null}
                               </div>
                             )}
                             <div
@@ -465,11 +536,11 @@ export function SettingsModal({
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                               {results.map((item) => (
                                 <button
-                                  key={item.id}
+                                  key={item.key}
                                   type="button"
                                   aria-label={item.title}
-                                  aria-describedby={`${resultDescriptionId}-${item.id}`}
-                                  onClick={() => selectSection(item.id, true)}
+                                  aria-describedby={`${resultDescriptionId}-${item.key}`}
+                                  onClick={() => openSearchResult(item)}
                                   style={{
                                     ...navButtonStyle,
                                     border: '0.5px solid var(--ol-line)',
@@ -482,15 +553,24 @@ export function SettingsModal({
                                   <span style={{ flex: 1, minWidth: 0 }}>
                                     <span
                                       style={{
-                                        display: 'block',
-                                        fontWeight: 'var(--ol-font-weight-semibold)',
+                                        display: 'flex',
+                                        alignItems: 'baseline',
+                                        flexWrap: 'wrap',
+                                        gap: '4px 8px',
                                         marginBottom: 5,
                                       }}
                                     >
-                                      {item.title}
+                                      <span style={{ fontWeight: 'var(--ol-font-weight-semibold)' }}>
+                                        {item.title}
+                                      </span>
+                                      {item.parentTitle && (
+                                        <span style={{ fontSize: 11.5, color: 'var(--ol-ink-4)' }}>
+                                          {item.parentTitle}
+                                        </span>
+                                      )}
                                     </span>
                                     <span
-                                      id={`${resultDescriptionId}-${item.id}`}
+                                      id={`${resultDescriptionId}-${item.key}`}
                                       style={{
                                         fontSize: 12,
                                         color: 'var(--ol-ink-3)',
@@ -564,7 +644,9 @@ export function SettingsModal({
                                 onOpenAsr={openExperimentalAsrChannels}
                               />
                             )}
-                            {section === 'about' && <AboutTab />}
+                            {section === 'about' && (
+                              <AboutTab />
+                            )}
                           </div>
                           {mobile && !searching && <HelpLinks />}
                         </VoiceEnhancementDepthContext.Provider>

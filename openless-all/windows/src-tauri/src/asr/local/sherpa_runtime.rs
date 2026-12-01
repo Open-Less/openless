@@ -34,11 +34,7 @@ pub struct SherpaTokenEmission {
 
 const QWEN3_ASR_MAX_NEW_TOKENS: i32 = 256;
 
-use sherpa_onnx::{
-    OfflineParaformerModelConfig, OfflineQwen3ASRModelConfig, OfflineRecognizer,
-    OfflineRecognizerConfig, OfflineSenseVoiceModelConfig, OfflineWhisperModelConfig,
-    OnlineRecognizer, OnlineRecognizerConfig,
-};
+use super::sherpa_engine::native::{OfflineRecognizer, OnlineRecognizer, OnlineStream};
 
 /// Offline model load state. Windows holds the native `OfflineRecognizer`; other platforms keep
 /// only the alias to preserve cross-platform compilation and the status-query shape.
@@ -189,6 +185,10 @@ impl SherpaOnnxRuntime {
             return Ok(loaded_alias);
         }
         self.check_prepare_cancelled()?;
+        {
+            super::sherpa_engine::prepare().await?;
+            self.check_prepare_cancelled()?;
+        }
         progress(SherpaPrepareProgressPayload::new(
             SherpaPreparePhase::Model,
             alias,
@@ -510,104 +510,18 @@ async fn load_model(alias: &str, dir: &Path) -> Result<LoadedModel> {
 }
 
 fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognizer> {
-    let mut config = OfflineRecognizerConfig::default();
-    let default_num_threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 4) as i32)
-        .unwrap_or(2);
-    config.model_config.num_threads = default_num_threads;
-    {
-        // Keep Windows offline decode on one ONNX worker until native multi-threaded decode is proven stable.
-        config.model_config.num_threads = 1;
-    }
-    config.model_config.provider = Some("cpu".into());
-    match sherpa_target(alias)?.sherpa_family() {
-        Some(openless_core::SherpaModelFamily::SenseVoice) => {
-            config.model_config.tokens = Some(path_to_string(&dir.join("tokens.txt"))?);
-            config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
-                model: Some(path_to_string(&dir.join("model.int8.onnx"))?),
-                language: Some("auto".into()),
-                use_itn: true,
-            };
-        }
-        Some(openless_core::SherpaModelFamily::Paraformer) => {
-            config.model_config.tokens = Some(path_to_string(&dir.join("tokens.txt"))?);
-            config.model_config.paraformer = OfflineParaformerModelConfig {
-                model: Some(path_to_string(&dir.join("model.int8.onnx"))?),
-            };
-        }
-        Some(openless_core::SherpaModelFamily::Whisper) => {
-            config.model_config.tokens = Some(path_to_string(&dir.join("tokens.txt"))?);
-            config.model_config.whisper = OfflineWhisperModelConfig {
-                encoder: Some(path_to_string(&dir.join("encoder.int8.onnx"))?),
-                decoder: Some(path_to_string(&dir.join("decoder.int8.onnx"))?),
-                language: Some("auto".into()),
-                task: Some("transcribe".into()),
-                tail_paddings: 0,
-                enable_token_timestamps: false,
-                enable_segment_timestamps: false,
-            };
-        }
-        Some(openless_core::SherpaModelFamily::Qwen3Asr) => {
-            config.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
-                conv_frontend: Some(path_to_string(&dir.join("conv_frontend.onnx"))?),
-                encoder: Some(path_to_string(&dir.join("encoder.int8.onnx"))?),
-                decoder: Some(path_to_string(&dir.join("decoder.int8.onnx"))?),
-                tokenizer: Some(path_to_string(&dir.join("tokenizer"))?),
-                max_new_tokens: QWEN3_ASR_MAX_NEW_TOKENS,
-                ..Default::default()
-            };
-            {
-                config.model_config.num_threads = 1;
-            }
-        }
-        Some(openless_core::SherpaModelFamily::Zipformer) => {
-            anyhow::bail!("zipformer is not supported by offline batch M2")
-        }
-        None => anyhow::bail!("unknown sherpa-onnx model family: {alias}"),
-    }
-    log::info!(
-        "[sherpa-asr] create offline recognizer model={} threads={}",
-        alias,
-        config.model_config.num_threads
-    );
-    OfflineRecognizer::create(&config)
-        .ok_or_else(|| anyhow::anyhow!("create sherpa-onnx offline recognizer failed"))
+    let family = sherpa_target(alias)?
+        .sherpa_family()
+        .context("Unknown Sherpa model family")?;
+    OfflineRecognizer::create(family, dir)
 }
 
 fn create_online_recognizer(alias: &str, dir: &Path) -> Result<OnlineRecognizer> {
-    let mut config = OnlineRecognizerConfig::default();
-    config.model_config.num_threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 4) as i32)
-        .unwrap_or(2);
-    config.model_config.provider = Some("cpu".into());
-    config.enable_endpoint = true;
-    config.rule1_min_trailing_silence = 2.4;
-    config.rule2_min_trailing_silence = 1.2;
-    config.rule3_min_utterance_length = 20.0;
-    config.decoding_method = Some("greedy_search".into());
-    match sherpa_target(alias)?.sherpa_family() {
-        Some(openless_core::SherpaModelFamily::Zipformer) => {
-            config.model_config.tokens = Some(path_to_string(&dir.join("tokens.txt"))?);
-            config.model_config.transducer.encoder = Some(path_to_string(
-                &dir.join("encoder-epoch-99-avg-1.int8.onnx"),
-            )?);
-            config.model_config.transducer.decoder =
-                Some(path_to_string(&dir.join("decoder-epoch-99-avg-1.onnx"))?);
-            config.model_config.transducer.joiner = Some(path_to_string(
-                &dir.join("joiner-epoch-99-avg-1.int8.onnx"),
-            )?);
-        }
-        family => anyhow::bail!("sherpa-onnx family {family:?} is not supported by online ASR"),
-    }
-    OnlineRecognizer::create(&config)
-        .ok_or_else(|| anyhow::anyhow!("create sherpa-onnx online recognizer failed"))
-}
-
-fn path_to_string(path: &Path) -> Result<String> {
-    Ok(path
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", path.display()))?
-        .to_string())
+    anyhow::ensure!(
+        sherpa_target(alias)?.sherpa_family() == Some(openless_core::SherpaModelFamily::Zipformer),
+        "Unsupported online ASR family"
+    );
+    OnlineRecognizer::create(dir)
 }
 
 async fn transcribe_loaded_model(
@@ -651,6 +565,7 @@ async fn transcribe_loaded_model(
                     samples.len()
                 );
                 let stream = loaded.recognizer.create_stream();
+                let stream = stream?;
                 log::info!(
                     "[sherpa-asr] native decode chunk model={} chunk={}/{} stage=stream_created",
                     decode_model_alias,
@@ -719,7 +634,7 @@ pub struct SherpaOnlineSession {
     diagnostic_active: Arc<std::sync::atomic::AtomicUsize>,
     alias: String,
     recognizer: Arc<OnlineRecognizer>,
-    stream: Option<sherpa_onnx::OnlineStream>,
+    stream: Option<OnlineStream>,
     committed_text: String,
     last_partial_text: String,
     last_emitted_text: String,
@@ -774,7 +689,7 @@ impl Drop for SherpaOnlineSession {
 }
 
 impl SherpaOnlineSession {
-    fn stream(&self) -> &sherpa_onnx::OnlineStream {
+    fn stream(&self) -> &OnlineStream {
         self.stream.as_ref().expect("online stream lives until session drop")
     }
 
@@ -871,7 +786,7 @@ impl SherpaOnlineSession {
         {
             // EOF also closes feature extraction; recognizer reset only resets decoding.
             let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "new_stream");
-            self.stream = Some(self.recognizer.create_stream());
+            self.stream = Some(create_online_stream(&self.recognizer)?);
         }
         Ok(())
     }
@@ -992,9 +907,13 @@ fn append_segment(text: &mut String, segment: &str) {
     text.push_str(segment);
 }
 
+fn create_online_stream(recognizer: &Arc<OnlineRecognizer>) -> Result<OnlineStream> {
+    recognizer.create_stream()
+}
+
 fn create_online_session_from_loaded(loaded: LoadedOnlineModel) -> Result<SherpaOnlineSession> {
     let _execution = loaded.execution.lock();
-    let stream = loaded.recognizer.create_stream();
+    let stream = create_online_stream(&loaded.recognizer)?;
     crate::recorder::voice_diagnostic(
         "P5",
         &["H4"],
@@ -1232,6 +1151,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires explicit OPENLESS_SHERPA_TEST_MODEL_DIR and OPENLESS_SHERPA_TEST_WAV; never downloads"]
     async fn voice_activation_decodes_a_second_segment_after_eof() {
+        super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
+            .await
+            .unwrap();
         let model_dir = std::env::var_os("OPENLESS_SHERPA_TEST_MODEL_DIR")
             .expect("explicit Zipformer test model directory");
         let wav_path = std::env::var_os("OPENLESS_SHERPA_TEST_WAV")
@@ -1273,21 +1195,5 @@ mod tests {
         assert_eq!(text, "你好 world");
     }
 
-    #[test]
-    fn sherpa_onnx_crate_exposes_online_recognizer_api_for_streaming_phase() {
-        let mut config = sherpa_onnx::OnlineRecognizerConfig::default();
-        config.model_config.transducer.encoder = Some("encoder.onnx".into());
-        config.model_config.transducer.decoder = Some("decoder.onnx".into());
-        config.model_config.transducer.joiner = Some("joiner.onnx".into());
-        config.model_config.tokens = Some("tokens.txt".into());
-        config.enable_endpoint = true;
-        config.decoding_method = Some("greedy_search".into());
 
-        assert_eq!(
-            config.model_config.transducer.encoder.as_deref(),
-            Some("encoder.onnx")
-        );
-        assert!(config.enable_endpoint);
-        assert_eq!(config.decoding_method.as_deref(), Some("greedy_search"));
-    }
 }

@@ -5,6 +5,7 @@ import { getRuntimeOS } from '../../runtime/environment';
 import type { UserPreferences } from '../../api/contracts';
 import { useHotkeySettings } from '../../data/preferences';
 import { Card } from '../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { ExperimentalSectionTitle } from '../../ui/layout/ExperimentalSectionTitle';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
 import { Button } from '../../ui/controls/Button';
@@ -41,7 +42,13 @@ export function VocabularyLearningSection() {
       setBusy(false);
     }
   };
-  if (!prefs) return <Card>{t('common.loading')}</Card>;
+  if (!prefs) {
+    return (
+      <Card>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} />
+      </Card>
+    );
+  }
   const settings = prefs.vocabularyLearningSettings ?? defaults;
   return (
     <Card>

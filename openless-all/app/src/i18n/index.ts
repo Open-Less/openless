@@ -11,6 +11,8 @@ import { modelDownloadMessages } from './modelDownloads';
 import { historyLearningMessages } from './historyLearning';
 import { askTurnReferenceMessages } from './askTurnReference';
 import { emptyStateMessages } from './emptyStates';
+import { vocabularyGroupMessages } from './vocabularyGroups';
+import { aboutResourceMessages } from './aboutResources';
 import { setRemoteLocale } from '../lib/ipc';
 
 export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de'] as const;
@@ -66,6 +68,8 @@ function localeResources(messages: typeof zhCN, lng: SupportedLocale) {
     historyLearning: historyLearningMessages[lng],
     askTurnReference: askTurnReferenceMessages[lng],
     emptyStates: emptyStateMessages[lng],
+    vocabGroups: vocabularyGroupMessages[lng],
+    aboutResources: aboutResourceMessages[lng],
   };
 }
 

@@ -14,7 +14,7 @@ assert.match(history, /selectedId=\{item\?\.id\}\s+onSelect=\{selectRecord\}/);
 assert.match(list, /type="checkbox"[\s\S]*?toggleOriginal\(session\.id\)/);
 assert.match(list, /onClick=\{\(\) => onSelect\(session\.id\)\}/);
 assert.match(detail, /showingRaw && hasSelectionOriginal\(item\)/);
-assert.match(detail, /onClick=\{\(\) => void onCopy\(showingRaw\)\}/);
+assert.match(detail, /onClick=\{\(\) => void onCopy\(activeView, activeCustomCopyText\)\}/);
 assert.match(history, /styleLabelFor\(entry, allPacks, modeLabel, t\)/);
 assert.match(list, /styleLabel=\{styleLabel\(session\)\}/);
 assert.match(list, /style=\{TRUNCATED_PILL_STYLE\}[\s\S]*?\{styleLabel\}/);

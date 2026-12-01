@@ -427,11 +427,7 @@ fn shared_backend_from_stores(
 ) -> Arc<openless_core::OpenLessBackend> {
     let data_dir = crate::persistence::data_dir().unwrap_or_else(|error| {
         log::warn!("[core] data directory unavailable, using fallback config path: {error}");
-        std::env::temp_dir().join(if crate::build_identity::DEV {
-            "openless-dev-core-fallback"
-        } else {
-            "openless-core-fallback"
-        })
+        std::env::temp_dir().join("openless-core-fallback")
     });
     let locale = std::env::var("LANG")
         .ok()
@@ -961,6 +957,17 @@ impl Coordinator {
     pub(crate) async fn dispatch_ask_passthrough(&self, edge: openless_core::DictationHotkeyEdge) {
         if let Err(error) = dictation::dispatch(&self.inner, edge).await {
             log::warn!("[ask] ordinary shortcut dispatch failed: {error}");
+        }
+    }
+
+    pub(crate) async fn dispatch_ask_arbitrated_press(
+        &self,
+        edge: openless_core::DictationHotkeyEdge,
+        still_held: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        if let Err(error) = dictation::dispatch_arbitrated_press(&self.inner, edge, still_held).await
+        {
+            log::warn!("[ask] ordinary Fn dispatch failed: {error}");
         }
     }
 

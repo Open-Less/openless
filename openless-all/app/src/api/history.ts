@@ -7,7 +7,16 @@ import { historyStore } from '../data/history';
 import * as commands from '../lib/ipc/history';
 
 export { getActivityApps, type YearlyActivityApps } from '../data/history';
-export { getActivityAppIcons, readAudioRecording, type HistoryRetranscriptionResult } from '../lib/ipc/history';
+export {
+  getActivityAppIcons,
+  readAudioRecording,
+  readHistoryReferenceImage,
+  type HistoryRetranscriptionResult,
+} from '../lib/ipc/history';
+
+export function deleteHistoryReferenceImage(sessionId: string, sequence: number) {
+  return historyStore.mutate(() => commands.deleteHistoryReferenceImage(sessionId, sequence));
+}
 
 export function deleteHistoryEntry(id: string): Promise<void> {
   return historyStore.mutate(() => commands.deleteHistoryEntry(id));

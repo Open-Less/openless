@@ -379,7 +379,16 @@ impl CoreSyncStore {
                     u32::try_from(record.count).map_err(|_| DocumentError::Unsupported)?;
                     activity.push(record);
                 }
-                DocumentKind::VocabularyPresets => preset_records.push(typed(&doc.value)?),
+                DocumentKind::VocabularyPresets => {
+                    let record: VocabularyPresetRecord = typed(&doc.value)?;
+                    if record.origin == PresetOrigin::BuiltinState && record.id == "ai-research" {
+                        // This preset was merged into programmer. Keep the old state for clients
+                        // that still expose it, without changing the receiver's programmer setting.
+                        retained.push(doc.clone());
+                    } else {
+                        preset_records.push(record);
+                    }
+                }
                 DocumentKind::Dictionary | DocumentKind::Corrections | DocumentKind::History => {}
             }
         }

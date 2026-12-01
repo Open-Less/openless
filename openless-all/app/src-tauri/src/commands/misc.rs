@@ -63,6 +63,29 @@ pub fn set_desktop_onboarding_finished(finished: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn mark_tutorial_seen(
+    id: String,
+    revision: u32,
+    app_version: String,
+    skipped: bool,
+    completed_at: String,
+) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64 {
+        return Err("invalid tutorial id".into());
+    }
+    crate::persistence::mark_tutorial_seen(
+        id,
+        crate::persistence::TutorialRecord {
+            revision,
+            completed_at,
+            app_version,
+            skipped,
+        },
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn get_hotkey_status(core: CoreState<'_>) -> Result<HotkeyStatus, String> {
     Ok(core
         .services()
@@ -106,6 +129,18 @@ pub fn set_shortcut_recording_active(coord: CoordinatorState<'_>, active: bool) 
 #[cfg(not(mobile))]
 pub fn get_windows_ime_status() -> WindowsImeStatus {
     crate::windows_ime_profile::get_windows_ime_status()
+}
+
+#[tauri::command]
+#[cfg(not(mobile))]
+pub fn get_macos_microphone_mode() -> crate::macos_mic_mode::MacosMicrophoneModeSnapshot {
+    crate::macos_mic_mode::snapshot()
+}
+
+#[tauri::command]
+#[cfg(not(mobile))]
+pub fn open_macos_microphone_mode_picker() -> Result<(), String> {
+    crate::macos_mic_mode::open_picker()
 }
 
 #[tauri::command]

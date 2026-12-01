@@ -182,11 +182,18 @@ export const ja: typeof zhCN = {
     deviceReview:
       '復元後は、ショートカット、モデルの場所、マイク、システム権限など {{count}} 件の端末設定を確認してください。',
     restoreMode: '復元方法',
+    keepLocal: 'ローカルデータを保持して暗号化アップロードでクラウドを上書き',
+    keepLocalHint:
+      'この端末の設定とデータを保持し、暗号化してクラウドを上書きします。他プラットフォームのキー設定は維持されます。',
+    latestTag: '最新',
+    platformKeysPreserved:
+      '異なるプラットフォーム間の同期では、この端末のショートカットとボタン設定が自動的に保持されます。',
     merge: 'マージして競合を解決',
     replace: '同期対象のローカルデータをクラウドの内容で置換',
     replaceWarning:
       '同期範囲のローカルデータを置き換えます。ローカルの変更を残すにはマージを選んでください。',
-    mergeOverwriteDirection: '競合時に端末の項目を選ぶと、同期時にクラウドの項目を上書きします。クラウドを選ぶと端末の項目を上書きします。',
+    mergeOverwriteDirection:
+      '競合時に端末の項目を選ぶと、同期時にクラウドの項目を上書きします。クラウドを選ぶと端末の項目を上書きします。',
     restoreCheck: '復元方法と競合の選択を確認しました。',
     applyRestore: '復元を確認',
     conflictProgress: '競合を {{selected}} / {{total}} 件解決済み',
@@ -807,10 +814,13 @@ export const ja: typeof zhCN = {
     defaultSaveDirectory: 'エクスポート時に毎回選択',
     saveDirectoryFailed: '保存場所の更新に失敗：{{err}}',
     retranscribe: '再認識',
+    retranscribeTab: '再認識',
     retranscribing: '認識中…',
     retranscribeFailed: '再認識に失敗：{{err}}',
     retranscribeErrors: {
       NoSpeech: '認識サービスからテキストが返されませんでした。元の録音は保存されています',
+      CaptureFiltered:
+        '入力音声が認識パイプラインに届く前にシステム等で遮断・減衰されました。元の録音は保存されています',
       Missing: '元の録音ファイルが見つかりません',
       InvalidAudio: '録音が空か破損しています',
       Permission: '録音を読み取れません。ファイルの権限を確認してください',
@@ -822,9 +832,24 @@ export const ja: typeof zhCN = {
       Provider: '認識リクエストに失敗しました。チャンネルまたは接続を確認してください',
       InvalidId: '録音の識別子が無効です',
     },
+    failedStatus: {
+      recordingFailed: '録音が中断されました',
+      emptyTranscript: '音声が認識されませんでした',
+      transcribeFailed: '文字起こしに失敗しました',
+      polishFailed: '処理に失敗しました',
+      insertFailed: '挿入に失敗しました',
+    },
+    audioRetranscribeHint: '元の録音は保存されています。再生または再認識できます。',
+    audioPlayableHint: '元の録音は保存されています。',
+    audioUnavailableHint: '利用可能な録音が保存されていないため、再認識できません。',
     showRaw: '原文を表示',
     hideRaw: '原文を隠す',
     rawLabel: '原文',
+    copiedContent: 'コピーした内容',
+    copiedImageLabel: '画像 {{index}}',
+    deleteCopiedImage: '画像を削除',
+    confirmDeleteCopiedImage: '「{{label}}」を削除しますか？履歴には番号のみ残ります。',
+    previewCopiedImage: '{{label}}を表示',
     copyOriginal: '原文をコピー',
     selectOriginals: '原文を選択',
     selectAllOriginals: 'すべての原文を選択',
@@ -849,6 +874,7 @@ export const ja: typeof zhCN = {
     backToList: '一覧に戻る',
     repolish: {
       title: '再整文',
+      pendingTab: '未確定',
       hint: '上の原文でもう一度整文を実行します。結果は今回の表示のみで、この記録には書き戻しません。元のスタイルパックが削除されているか、古い記録の場合は、再試行では現在のスタイルを使用します。',
       retry: '同じスタイルで再試行',
       retrying: '再試行中…',
@@ -1010,7 +1036,7 @@ export const ja: typeof zhCN = {
       uploadIcon: '{{name}} の SVG アイコンをアップロード',
       resetIcon: '既定のアイコンに戻す',
       iconSaved: 'アイコンを保存しました',
-      iconInvalid: '外部リソースを含まない有効な SVG を選択してください（最大 256 KB）。',
+      iconInvalid: '外部リソースを含まない有効な SVG を選択してください（最大 256 KB）。',
       iconSaveFailed: 'アイコンを保存できませんでした。もう一度お試しください。',
 
       selectionListTitle: '選択範囲の推敲スタイル',
@@ -1209,7 +1235,8 @@ export const ja: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: 'アプリ名を「Ask」と共有',
-      description: '「Ask」を開いたときに使用中と起動中のアプリ名を記録し、質問を送信するときにモデルへ渡します。ウィンドウの内容は読み取りません。',
+      description:
+        '「Ask」を開いたときに使用中と起動中のアプリ名を記録し、質問を送信するときにモデルへ渡します。ウィンドウの内容は読み取りません。',
       saveFailed: '「Ask」のデスクトップ情報の共有設定を更新できませんでした。',
     },
     title: '何でも質問',
@@ -1270,7 +1297,8 @@ export const ja: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: '音声入力中に添付',
-      enabledDesc: '録音中にクリップボードの素材を収集します。文字素材を推敲モデルに送り、意味と取得時点から挿入位置を判断します。',
+      enabledDesc:
+        '録音中にクリップボードの素材を収集します。文字素材を推敲モデルに送り、意味と取得時点から挿入位置を判断します。',
     },
     advancedPages: {
       polishStrategyTitle: '推敲ルール',
@@ -1282,8 +1310,7 @@ export const ja: typeof zhCN = {
       dictationReferencesTitle: '音声入力の添付',
       cursorContextTitle: '認識',
       startupDiagnosticsTitle: '起動診断',
-      cursorContextHint:
-        '初期設定で有効です。',
+      cursorContextHint: '初期設定で有効です。',
     },
     advancedGroups: {
       recording: '録音',
@@ -1361,8 +1388,7 @@ export const ja: typeof zhCN = {
 
       title: '表現の習慣',
       enabled: '表現の習慣を学習',
-      description:
-        '改行や句読点の好みを学習し、次回以降の文章調整に使います。',
+      description: '改行や句読点の好みを学習し、次回以降の文章調整に使います。',
       status: '安定した好み {{count}} 件',
       clear: '表現の習慣を消去',
       error: '表現の習慣を読み書きできませんでした。',
@@ -1386,15 +1412,13 @@ export const ja: typeof zhCN = {
       characters: '{{count}} 文字',
       reset: '設定値をリセット',
       saveError: '保存できませんでした。再試行してください。',
-      description:
-        '音声入力後の手動修正を学習し、確認した単語を辞書に追加します。',
+      description: '音声入力後の手動修正を学習し、確認した単語を辞書に追加します。',
     },
     dataStorage: {
       title: 'データ保存',
       desc: 'この端末に保存される会話履歴とコンテキスト。',
       cursorContextLabel: 'カーソル文脈（実験的）',
-      cursorContextDesc:
-        '文章調整の際に、カーソル付近のテキストを参考としてモデルに送信します。',
+      cursorContextDesc: '文章調整の際に、カーソル付近のテキストを参考としてモデルに送信します。',
     },
     localMigration: {
       title: 'ローカル設定の移行',
@@ -1463,6 +1487,9 @@ export const ja: typeof zhCN = {
       microphoneDialogDesc:
         '声を拾えるマイクを選択してください。メーターが動かない場合は別のマイクを試してください。',
       microphoneMonitorError: '入力レベルの監視に失敗：{{message}}',
+      macosVoiceIsolationTitle:
+        'macOS の「声を分離」が有効なため音声が遮断される場合があります。「標準」に切り替えてください',
+      macosVoiceIsolationAction: 'マイクモードを変更',
       capsuleLabel: '録音カプセル',
       capsuleDesc: '録音 / 転写中、画面下部に半透明のカプセルを表示。',
       capsuleTranscriptLabel: '文字起こしをリアルタイム表示',
@@ -1493,13 +1520,12 @@ export const ja: typeof zhCN = {
         systemNoise: 'System noise suppression',
         systemAgc: 'System automatic gain',
         unavailable: 'Unavailable on this device',
-        androidEffectsHint:
-          '端末のエコー除去、ノイズ抑制、自動ゲインを使います。',
+        androidEffectsHint: '端末のエコー除去、ノイズ抑制、自動ゲインを使います。',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
         spectrumHint:
           '処理前後の録音スペクトルを比較します。',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: '録音待ち',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1513,10 +1539,8 @@ export const ja: typeof zhCN = {
         aecOff: 'オフ',
         aecLight: '軽量（低 CPU）',
         aecModel: 'モデル（高精度）',
-        aecModelHint:
-          'エコー抑制を強化し、CPU 使用量が増えます。',
-        aecHint:
-          'スピーカーの再生音がマイクに入ることで生じるエコーを抑えます。',
+        aecModelHint: 'エコー抑制を強化し、CPU 使用量が増えます。',
+        aecHint: 'スピーカーの再生音がマイクに入ることで生じるエコーを抑えます。',
         buffer: '出力バッファ',
         noise: 'Noise reduction',
         dereverb: 'Comb filter',
@@ -1525,20 +1549,17 @@ export const ja: typeof zhCN = {
         agc: 'Automatic gain',
         vad: 'Speech gate',
         title: 'Speech enhancement settings',
-        description:
-          'ノイズ除去、エコー抑制、音量、イコライザーを調整します。',
+        description: 'ノイズ除去、エコー抑制、音量、イコライザーを調整します。',
         off: 'Off',
         spectral: 'Spectral subtraction',
         strength: 'Noise reduction strength',
         target: 'Target level',
         attack: 'Attack speed',
         decay: 'Release speed',
-        vadHint:
-          '小さい音の区間の音量を下げます。',
+        vadHint: '小さい音の区間の音量を下げます。',
         threshold: 'Speech gate threshold',
         tone: 'Tone and room adjustments',
-        combHint:
-          '声の響きと音色を調整します。',
+        combHint: '声の響きと音色を調整します。',
         preamp: 'Equalizer preamp',
         order: 'Processing order',
         up: 'Move up',
@@ -1549,8 +1570,7 @@ export const ja: typeof zhCN = {
       echoCancellationDesc:
         '本機の再生音を参照して録音のエコーを抑えます。次の録音から適用します。',
       audioEnhancementLabel: '音声強調',
-      audioEnhancementDesc:
-        '背景ノイズを減らし、音量を自動調整します。次の録音から適用します。',
+      audioEnhancementDesc: '背景ノイズを減らし、音量を自動調整します。次の録音から適用します。',
       muteDuringRecordingLabel: '録音中はミュート',
       muteDuringRecordingDesc:
         '録音中にシステム出力を一時的にミュートし、スピーカーのエコーを防ぎます。',
@@ -2335,8 +2355,7 @@ export const ja: typeof zhCN = {
     remoteInput: {
       title: 'リモート入力',
       enableLabel: 'リモート入力を有効化',
-      enableDesc:
-        'スマホ/タブレットのブラウザから PC に接続して録音し、音声を PC のカーソル位置にリアルタイムで入力します（HTTPS が必要。初回アクセス時は証明書を信頼してください）',
+      enableDesc: 'スマホやタブレットのブラウザから録音し、文字を PC のカーソル位置に入力します。',
       portLabel: '待ち受けポート',
       defaultModeLabel: '既定の録音方式',
       modeToggle: 'タップで切替',
@@ -2348,19 +2367,17 @@ export const ja: typeof zhCN = {
       startError: 'リモート入力サービスの起動に失敗しました：{{reason}}',
       securityHint:
         '同一 LAN からのみアクセス可能で、ペアリングコードの入力が必要です。使わないときはオフにすることを推奨します。',
-      certHint:
-        '初回接続ではルート証明書の指紋を確認してから信頼してください。旧バージョンからは一度設定が必要ですが、その後は再起動や IP 変更でも信頼が保持されます。',
+      certHint: '初回接続では、証明書の指紋を確認してから信頼してください。',
       certFingerprintLabel: 'このコンピューターのルート CA SHA-256',
       certFingerprintCopy: '指紋全体をコピー',
       certFingerprintCopied: '指紋をコピーしました',
       certFingerprintUnavailable:
         '完全な指紋を取得できません。ダウンロードした証明書をインストールしたり信頼したりしないでください。',
       certVerifyHint:
-        'スマートフォンのシステム証明書詳細にある SHA-256 の全 64 文字を、空白とコロンを除いてこの値と照合し、完全に信頼する前に確認してください。Web ページ、プロファイル名や識別子は身元の証明にはなりません。一致しない場合や全体を表示できない場合は中止し、ダウンロード済みまたはインストール済みのプロファイルを削除してください。',
-      certProfileHint:
-        'プロファイルにはルート証明書が 1 枚だけ含まれるはずです。追加の証明書、VPN、デバイス管理の設定がある場合はインストールしないでください。',
+        'スマホの証明書詳細にある SHA-256 が上の 64 文字と完全に一致することを確認してから信頼してください。一致しない場合や全体を確認できない場合は中止し、証明書を削除してください。',
+      certProfileHint: 'プロファイルには、このルート証明書 1 枚だけが含まれるはずです。',
       certTrustWarning:
-        '初回の証明書ダウンロードではコンピューターの身元を確認できず、LAN 上の悪意あるデバイスが中間者攻撃でルート証明書を置き換える可能性があります。信頼できる家庭内またはプライベートネットワークでのみインストールし、公共または共有ネットワークでは操作しないでください。ルート CA は証明書を発行でき、秘密鍵はこのコンピューターに保存されます。不要になったらスマートフォンから削除してください。',
+        '信頼できるプライベートネットワークでのみインストールし、不要になったらスマホから削除してください。',
       certSetupLink: 'iPhone 証明書リンクをコピー',
       waitingStart:
         'サービスはまだ起動していません。スイッチを一度オフにしてからオンにしてください。アプリを再起動しないでください。',
@@ -2610,6 +2627,11 @@ export const ja: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'ローカル推論エンジン',
+    sherpaEnginePreparing: '準備中…',
+    sherpaEngineVerifying: 'ダウンロードを検証中…',
+    sherpaEngineExtracting: 'ライブラリを展開中…',
+    sherpaEngineReady: '準備完了',
     kicker: 'ローカル ASR',
     title: 'モデル設定',
     desc: 'デバイス上の音声認識モデルを管理。',
@@ -2677,7 +2699,7 @@ export const ja: typeof zhCN = {
     foundryPrepareModelSkipped: 'モデルはダウンロード済みのため、ダウンロードをスキップ',
     foundryPrepareDone: '完了',
     foundryPrepareWaiting: '待機中',
-    foundryApproxSizeMb: '約 {{mb}} MB',
+    foundryApproxSizeMb: '約 {{mb}} MB',
     foundryLanguageLabel: '認識言語',
     foundryLanguageAuto: '自動',
     foundryLanguageZh: '中国語 zh',
@@ -2762,7 +2784,7 @@ export const ja: typeof zhCN = {
       '音声長 {{audio}}s · ロード {{load}}s · 推論 {{transcribe}}s · バックエンド {{backend}}',
     testFailed: 'テスト失敗',
     engineStatusLabel: 'メモリ上のエンジン',
-    engineLoaded: 'ロード済み：{{model}}（約 1.2-3.4 GB のメモリを使用）',
+    engineLoaded: 'ロード済み：{{model}}（約 1.2-3.4 GB のメモリを使用）',
     engineUnloaded: '未ロード（初回ディクテーション時に約 3-5 秒のロードが必要）',
     loadNow: '今すぐロード',
     releaseNow: '今すぐ解放',

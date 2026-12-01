@@ -1,7 +1,7 @@
 [package]
 name = "openless-macos"
 default-run = "openless"
-version = "2.0.3-Dev.1"
+version = "2.0.3"
 license = "AGPL-3.0-only"
 description = "OpenLess — local voice input that types where your cursor is"
 authors = ["OpenLess"]
@@ -82,7 +82,6 @@ hyper = { version = "^1", features = ["server", "http1"] }
 hyper-util = { version = "^0.1", features = ["tokio", "server-auto", "server", "http1"] }
 tower = { version = "^0.5", features = ["util"] }
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
-sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["static"] }
 security-framework = "=3.7.0"
 block2 = "0.5"
 core-foundation = "0.10"
@@ -94,6 +93,7 @@ objc2-foundation = "0.2"
 objc2-app-kit = { version = "0.2", features = ["NSPanel", "NSResponder", "NSWindow"] }
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2" }
 libc = "0.2"
+libloading = "0.8.9"
 window-vibrancy = "0.7"
 openless-tauri-shared = { path = "../../app/crates/openless-tauri-shared" }
 micyou-dsp = { path = "../../app/crates/micyou-dsp" }
@@ -103,7 +103,6 @@ micyou-infer = { path = "../../app/crates/micyou-infer" }
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 issue-1266-diagnostics = []
-dev-build = ["openless-core/dev-build"]
 
 [profile.release]
 opt-level = 3

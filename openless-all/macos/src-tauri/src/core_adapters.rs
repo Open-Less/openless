@@ -96,7 +96,7 @@ pub(crate) fn backend_dependencies(
 
     {
         // File-only, idempotent retirement. Do this before Core migrates old roots.
-        if let Some(store) = model_store.as_ref().filter(|_| !crate::build_identity::DEV) {
+        if let Some(store) = model_store.as_ref() {
             let mut roots = vec![store.models_root_dir()];
             if let Ok(root) = crate::persistence::default_models_root() {
                 roots.push(root);
@@ -232,7 +232,8 @@ pub(crate) fn backend_dependencies(
             transcription,
             Arc::clone(&polisher),
         )
-        .with_local_startup_spawner(Arc::clone(&task_spawner)),
+        .with_local_startup_spawner(Arc::clone(&task_spawner))
+        .with_async_startup_spawner(Arc::clone(&task_spawner)),
     );
     let dictation = Arc::new(openless_core::DictationEngineRouter::new(traditional));
     let production_omni: Arc<dyn DictationEngine> =
@@ -1650,12 +1651,15 @@ impl PendingAudioCapture for TauriPendingAudioCapture {
                     reservation.disarm();
                 }
                 if recording_plan.archive_enabled {
-                    if let Err(error) = crate::persistence::prune_recordings(
-                        recording_plan.retention_days,
-                        recording_plan.max_entries,
-                    ) {
-                        log::warn!("[recordings] prune after promoted capture failed: {error:#}");
-                    }
+                    let retention_days = recording_plan.retention_days;
+                    let max_entries = recording_plan.max_entries;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(error) =
+                            crate::persistence::prune_recordings(retention_days, max_entries)
+                        {
+                            log::warn!("[recordings] prune after promoted capture failed: {error:#}");
+                        }
+                    });
                 }
                 let recording = Box::new(TauriActiveRecording {
                     reference_lease,
@@ -1771,6 +1775,23 @@ impl TauriRecordingArchive {
             available: Arc::new(AtomicBool::new(available)),
             status,
             lease: Arc::new(Mutex::new(Some(lease))),
+        }
+    }
+
+    fn invalidate_if_empty(&self) {
+        if !self.available.load(Ordering::Acquire) {
+            return;
+        }
+        let empty = self
+            .status
+            .as_ref()
+            .is_some_and(|status| status.written_bytes() == 0);
+        if empty {
+            let path = self.path.lock().clone();
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("raw.wav"));
+            self.available.store(false, Ordering::Release);
+            *self.lease.lock() = None;
         }
     }
 
@@ -1996,6 +2017,7 @@ impl ActiveRecording for TauriActiveRecording {
             );
             let recorder = self.recorder.take();
             let warm_capture = self.warm_capture.take();
+            let archive = self.archive.clone();
             let cold_capture_hub = self.cold_capture_hub.take();
             let resume_warm_hub = self.resume_warm_hub.take();
             let backend = Arc::clone(&self.backend);
@@ -2014,6 +2036,9 @@ impl ActiveRecording for TauriActiveRecording {
                 let has_warm_capture = warm_capture.is_some();
                 if let Some(warm_capture) = warm_capture {
                     warm_capture.stop();
+                }
+                if let Some(archive) = archive {
+                    archive.invalidate_if_empty();
                 }
                 if let Some(cold_capture_hub) = cold_capture_hub {
                     cold_capture_hub.end_cold_capture();
@@ -2043,11 +2068,13 @@ impl ActiveRecording for TauriActiveRecording {
                     slot.as_ref().and_then(std::sync::Weak::upgrade)
                 };
                 if let Some(backend) = backend {
-                    if let Err(error) = backend.configure_voice_activation().await {
-                        log::warn!(
-                            "[voice-activation] reconfigure after warm fallback release failed: {error}"
-                        );
-                    }
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = backend.configure_voice_activation().await {
+                            log::warn!(
+                                "[voice-activation] reconfigure after warm fallback release failed: {error}"
+                            );
+                        }
+                    });
                 }
             }
             stop_result
@@ -2085,27 +2112,6 @@ impl TauriAudioRecorder {
         request: CaptureStartRequest,
     ) -> Result<Box<dyn PendingAudioCapture>, BackendError> {
         self.warm_hub.end_preview();
-        if request.low_latency {
-            if let Ok(staged) = self.warm_hub.arm(
-                request.press_id,
-                request.microphone_device_name.clone(),
-                request.audio_processing,
-            ) {
-                log::info!(
-                    "[audio-startup] press={} mode=warm_hub arm_done_us={}",
-                    request.press_id,
-                    request.pressed_at.elapsed().as_micros()
-                );
-                return Ok(Box::new(TauriPendingAudioCapture {
-                    app: Arc::clone(&self.app),
-                    backend: Arc::clone(&self.backend),
-                    warm_hub: Arc::clone(&self.warm_hub),
-                    staged: Some(TauriStagedCapture::Warm(staged)),
-                    cold_capture_reservation: None,
-                }));
-            }
-            log::warn!("[recorder] warm capture unavailable; falling back to press-time staging");
-        }
         if !request.low_latency {
             self.warm_hub
                 .begin_cold_capture_and_suspend()
@@ -2117,7 +2123,7 @@ impl TauriAudioRecorder {
         }
         let max_buffer_bytes = (request.pre_roll_ms as usize)
             .saturating_mul(32)
-            .clamp(2, 16_000);
+            .clamp(64_000, 128_000);
         let staged = match Recorder::start_staged_with_processing(
             request.microphone_device_name,
             max_buffer_bytes,
@@ -2153,13 +2159,16 @@ impl AudioRecorder for TauriAudioRecorder {
         &self,
         request: CaptureStartRequest,
     ) -> Result<Box<dyn PendingAudioCapture>, BackendError> {
-        {
-            let _ = request;
-            return Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "provisional native capture is only enabled for Windows desktop",
-            ));
+        if let Some(app) = self.app.lock().clone() {
+            let state = app.state::<crate::commands::MicrophoneMonitorState>();
+            let _operation = state.operation.lock();
+            let preview = state.recorder.lock().take();
+            if let Some(preview) = preview {
+                preview.stop();
+            }
+            return self.arm_capture_after_preview(request);
         }
+        self.arm_capture_after_preview(request)
     }
 
     fn start(
@@ -2217,14 +2226,6 @@ impl AudioRecorder for TauriAudioRecorder {
             let worker_resume_warm_hub = Arc::clone(&resume_warm_hub);
             let backend_for_recording = Arc::clone(&backend);
             let joined = tauri::async_runtime::spawn_blocking(move || {
-                if prune_recordings_before_capture {
-                    if let Err(error) = crate::persistence::prune_recordings(
-                        recording_plan.retention_days,
-                        recording_plan.max_entries,
-                    ) {
-                        log::warn!("[recordings] prune before capture failed: {error:#}");
-                    }
-                }
                 let (archive_path, mute) = prepare_recording_options(
                     archive_path,
                     recording_plan.mute_during_recording,
@@ -2260,21 +2261,27 @@ impl AudioRecorder for TauriAudioRecorder {
                 });
                 let consumer: Arc<dyn LegacyAudioConsumer> =
                     Arc::new(AudioConsumerBridge { inner: consumer });
-                let recorder_archive_path = archive_path.clone();
-                let reference_lease = backend_for_recording
-                    .lock()
-                    .as_ref()
-                    .and_then(std::sync::Weak::upgrade)
-                    .filter(|_| {
-                        context.output_target == openless_core::DictationOutputTarget::ForegroundApp
-                    })
+                let archives = crate::recorder::ArchiveTargets {
+                    processed: archive_path.clone(),
+                    raw: (recording_plan.archive_raw && archive_path.is_some())
+                        .then(|| {
+                            archive_path
+                                .as_ref()
+                                .map(|path| path.with_extension("raw.wav"))
+                        })
+                        .flatten(),
+                    write_processed: recording_plan.archive_processed,
+                };
+                let reference_lease = backend_for_recording.lock().as_ref().and_then(std::sync::Weak::upgrade)
+                    .filter(|_| context.output_target == openless_core::DictationOutputTarget::ForegroundApp)
                     .and_then(|backend| crate::dictation_references::start(session_id, &backend));
-                let start_result = Recorder::start_with_processing(
+                let start_result = Recorder::start_with_archive_targets(
                     microphone,
                     consumer,
                     level_handler,
-                    recorder_archive_path,
+                    archives,
                     recording_plan.audio_processing,
+                    None,
                 );
                 let (recorder, runtime_errors, archive_active) = match start_result {
                     Ok(started) => started,
@@ -2304,6 +2311,14 @@ impl AudioRecorder for TauriAudioRecorder {
                 }
                 let archive_status = recorder.archive_status();
                 *archive_status_slot.lock() = archive_status.clone();
+                if prune_recordings_before_capture {
+                    if let Err(error) = crate::persistence::prune_recordings(
+                        recording_plan.retention_days,
+                        recording_plan.max_entries,
+                    ) {
+                        log::warn!("[recordings] prune after capture failed: {error:#}");
+                    }
+                }
                 let recording = Box::new(TauriActiveRecording {
                     reference_lease,
                     recorder: Some(recorder),
@@ -2440,12 +2455,6 @@ pub(crate) struct TauriTextInserter {
 
 #[derive(Default)]
 pub(crate) struct VocabPlacementState {
-    deliveries: Mutex<
-        crate::vocab_card_placement::TargetHandoff<
-            SessionId,
-            crate::host_document::DeliveredInsertion,
-        >,
-    >,
     targets: Mutex<
         crate::vocab_card_placement::TargetHandoff<
             SessionId,
@@ -2456,23 +2465,7 @@ pub(crate) struct VocabPlacementState {
     observed_targets: Mutex<Vec<(u64, crate::selection::SelectionInsertionTarget)>>,
 }
 
-fn learning_is_enabled(backend: &BackendSlot) -> bool {
-    let backend = backend.lock().as_ref().and_then(std::sync::Weak::upgrade);
-    backend.is_some_and(|backend| {
-        let preferences = backend.get_preferences();
-        preferences.vocabulary_learning_enabled
-    })
-}
-
 impl VocabPlacementState {
-    fn remember_target(
-        &self,
-        session: SessionId,
-        target: crate::selection::SelectionInsertionTarget,
-    ) {
-        self.targets.lock().remember(session, target);
-    }
-
     fn take_target(
         &self,
         session: SessionId,
@@ -2492,17 +2485,7 @@ impl VocabPlacementState {
         self.anchors.lock().begin(id);
     }
 
-    pub(crate) fn source_is_current(&self, id: u64) -> bool {
-        self.observed_targets
-            .lock()
-            .iter()
-            .find(|(key, _)| *key == id)
-            .is_some_and(|(_, target)| {
-                {
-                    crate::host_document::macos::with_frozen_target_read(target, |_| Ok(())).is_ok()
-                }
-            })
-    }
+
 
     pub(crate) fn snapshot(&self, id: u64) -> Option<crate::vocab_card_placement::AnchorSnapshot> {
         self.anchors.lock().get(id)
@@ -2524,38 +2507,46 @@ impl EditObservationAdapter for TauriEditObservationAdapter {
         typed_text: String,
         sink: Arc<dyn EditObservationSink>,
     ) -> Result<(), BackendError> {
-        {
-            let app = self.app.lock().clone();
-            let state = app
-                .as_ref()
-                .and_then(|app| app.try_state::<VocabPlacementState>());
-            let delivery = sink
-                .session_id()
-                .and_then(|session| state.as_ref()?.deliveries.lock().take(session))
-                .filter(|delivery| delivery.matches(&typed_text));
-            let id = sink.observation_id();
-            if let (Some(state), Some(id), Some(delivery)) = (state.as_ref(), id, delivery.as_ref())
-            {
-                state.begin(id, Some(&delivery.target));
-            }
-            drop(state);
-            *self.watcher.lock() = delivery.and_then(|delivery| {
-                crate::host_document::watch_delivered_edits(
-                    delivery,
-                    sink.observation_duration(),
-                    move |edit| sink.publish_vocabulary_only(edit),
-                    move || {
-                        if let (Some(app), Some(id)) = (app.as_ref(), id) {
-                            if let Some(state) = app.try_state::<VocabPlacementState>() {
-                                state.anchors.lock().invalidate(id);
-                                state.observed_targets.lock().retain(|(key, _)| *key != id);
-                            }
-                        }
-                    },
-                )
-            });
-            return Ok(());
+        let app = self.app.lock().clone();
+        let state = app
+            .as_ref()
+            .and_then(|app| app.try_state::<VocabPlacementState>());
+        let observation_id = sink.observation_id();
+        let target = sink
+            .session_id()
+            .and_then(|session| state.as_ref()?.take_target(session));
+        if let (Some(state), Some(id)) = (state.as_ref(), observation_id) {
+            state.begin(id, target.as_ref());
         }
+        drop(state);
+        let update_app = app.clone();
+        *self.watcher.lock() = crate::host_document::watch_for_edits(
+            typed_text,
+            sink.observation_duration(),
+            target,
+            move |edit, snapshot| {
+                if let (Some(app), Some(id)) = (update_app.as_ref(), observation_id) {
+                    if let Some(state) = app.try_state::<VocabPlacementState>() {
+                        let mut anchors = state.anchors.lock();
+                        match snapshot {
+                            Some(snapshot) => {
+                                anchors.update(id, snapshot);
+                            }
+                            None => anchors.invalidate(id),
+                        }
+                    }
+                }
+                sink.publish(edit)
+            },
+            move || {
+                if let (Some(app), Some(id)) = (app.as_ref(), observation_id) {
+                    if let Some(state) = app.try_state::<VocabPlacementState>() {
+                        state.anchors.lock().invalidate(id);
+                    }
+                }
+            },
+        );
+        Ok(())
     }
 
     fn disarm(&self) {
@@ -2937,30 +2928,6 @@ impl CoreTextInserter for TauriTextInserter {
             // only when this session owns Core's ordered finalization.
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
-
-            let learning_start = if context.insertion.enabled && context.insertion.observe_edits {
-                let target = insertion_target.clone();
-                let backend = backend.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if !learning_is_enabled(&backend) {
-                        return None;
-                    }
-                    let start = crate::host_document::macos::prepare_edit_delivery(&target);
-                    if learning_is_enabled(&backend) {
-                        start
-                    } else {
-                        None
-                    }
-                })
-                .await
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
-
-            let learning_posted = learning_start.as_ref().map(|_| String::new());
-
             let (app_handle, mut previous_input_source, streaming_ready) = {
                 let app_handle = app.lock().clone().ok_or_else(|| {
                     BackendError::new(
@@ -3038,11 +3005,6 @@ impl CoreTextInserter for TauriTextInserter {
                 insertion_target,
                 frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
-
-                learning_start: Arc::new(Mutex::new(learning_start)),
-
-                learning_posted: Arc::new(Mutex::new(learning_posted)),
-
                 app: app_handle,
 
                 previous_input_source: Arc::new(Mutex::new(previous_input_source)),
@@ -3071,10 +3033,6 @@ struct TauriTextInsertionSession {
     insertion_target: crate::selection::SelectionInsertionTarget,
     frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
-
-    learning_start: Arc<Mutex<Option<crate::host_document::LearningStart>>>,
-
-    learning_posted: Arc<Mutex<Option<String>>>,
 
     app: AppHandle,
 
@@ -3138,21 +3096,7 @@ impl TauriTextInsertionSession {
                     "macOS streaming insertion is unavailable",
                 )
             })?;
-            let result = worker.write(text.clone()).await;
-            if let Ok(result) = &result {
-                let mut posted = self.learning_posted.lock();
-                if let Some(body) = posted.as_mut() {
-                    body.extend(text.chars().take(result.written_chars));
-                    if body.encode_utf16().count()
-                        > openless_core::host_document::RangeObservation::MAX_INSERTION_UTF16
-                    {
-                        *posted = None;
-                    }
-                }
-            } else {
-                *self.learning_posted.lock() = None;
-            }
-            result
+            worker.write(text).await
         }
     }
 
@@ -3258,41 +3202,6 @@ impl TauriTextInsertionSession {
         Ok(())
     }
 
-    async fn publish_learning_delivery(&self, suffix: &str) {
-        let start = self.learning_start.lock().take();
-        let posted = self.learning_posted.lock().take();
-        let (Some(start), Some(mut posted)) = (start, posted) else {
-            return;
-        };
-        if self.cancel_requested.load(Ordering::Acquire) || !learning_is_enabled(&self.backend) {
-            return;
-        }
-        posted.push_str(suffix);
-        let target = self.insertion_target.clone();
-        let backend = self.backend.clone();
-        let cancelled = self.cancel_requested.clone();
-        let delivered = tauri::async_runtime::spawn_blocking(move || {
-            if cancelled.load(Ordering::Acquire) || !learning_is_enabled(&backend) {
-                return None;
-            }
-            let delivery =
-                crate::host_document::macos::complete_edit_delivery(target, start, posted);
-            if cancelled.load(Ordering::Acquire) || !learning_is_enabled(&backend) {
-                None
-            } else {
-                delivery
-            }
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(delivery) = delivered {
-            if let Some(state) = self.app.try_state::<VocabPlacementState>() {
-                state.deliveries.lock().remember(self.session_id, delivery);
-            }
-        }
-    }
-
     async fn finalize_mac(
         self,
         final_text: Option<String>,
@@ -3309,8 +3218,7 @@ impl TauriTextInsertionSession {
                 move || async move {
                     let worker = self.streaming_worker.clone();
                     let session = &self;
-                    let learning_suffix = final_text.clone();
-                    let result = finish_mac_insertion_after_barrier(
+                    finish_mac_insertion_after_barrier(
                         async move {
                             match worker {
                                 Some(worker) => worker.finish().await,
@@ -3326,16 +3234,7 @@ impl TauriTextInsertionSession {
                         },
                         || session.restore_platform_state(),
                     )
-                    .await;
-                    if matches!(
-                        &result,
-                        Ok(MacInsertionCompletion::Finished(InsertOutcome::Inserted))
-                    ) {
-                        if let Some(suffix) = learning_suffix {
-                            session.publish_learning_delivery(&suffix).await;
-                        }
-                    }
-                    result
+                    .await
                 },
                 |task| {
                     tauri::async_runtime::spawn(task);
@@ -3805,8 +3704,7 @@ impl openless_core::HostContextAdapter for TauriHostContextAdapter {
         let backend = self.backend.clone();
         Box::pin(async move {
             let (target, range) = (target?, range?);
-            tokio::time::timeout(
-                std::time::Duration::from_millis(900),
+            tokio::time::timeout(std::time::Duration::from_millis(250),
                 tauri::async_runtime::spawn_blocking(move || {
                     let allowed = || {
                         let backend = backend.lock().as_ref().and_then(std::sync::Weak::upgrade);

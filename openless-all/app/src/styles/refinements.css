@@ -266,16 +266,13 @@ button:disabled {
 .ol-shortcut-row > kbd {
   justify-self: end;
 }
-.ol-shortcut-pack > :first-child {
-  grid-column: span 7;
+.ol-shortcut-pack-select {
+  min-width: 0;
+  width: 100%;
+  max-width: 360px;
 }
-.ol-shortcut-pack > :nth-child(2) {
-  grid-column: span 4;
-  justify-self: stretch;
-}
-.ol-shortcut-pack > :nth-child(3) {
-  grid-column: span 1;
-  justify-self: end;
+.ol-shortcut-pack-select .ol-select-trigger {
+  width: 100%;
 }
 .ol-shortcut-recorder {
   min-width: 0;
@@ -322,7 +319,21 @@ button:disabled {
   color: var(--ol-ink-3);
 }
 .ol-shortcut-pack-add {
+  display: flex;
+  justify-content: flex-end;
   margin-top: 12px;
+}
+.ol-shortcut-pack-dialog {
+  display: grid;
+  gap: 14px;
+}
+.ol-shortcut-pack-dialog-recorder {
+  display: flex;
+  justify-content: flex-end;
+}
+.ol-shortcut-pack-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .ol-collapse {
@@ -567,8 +578,16 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  width: 72px;
-  min-width: 72px;
+  min-width: 36px;
+}
+.ol-experimental-model-delete {
+  color: var(--ol-err) !important;
+}
+.ol-settings-delete-support-btn {
+  margin-inline-start: auto;
+  color: var(--ol-err) !important;
+  gap: 6px;
+  white-space: nowrap;
 }
 .ol-model-state {
   position: relative;
@@ -808,15 +827,8 @@ button:disabled {
   .ol-shortcut-row > kbd {
     justify-self: start;
   }
-  .ol-shortcut-pack {
-    grid-template-columns: minmax(0, 1fr) 24px;
-  }
-  .ol-shortcut-pack > :first-child {
-    grid-column: 1 / -1;
-  }
-  .ol-shortcut-pack > :nth-child(2),
-  .ol-shortcut-pack > :nth-child(3) {
-    grid-column: auto;
+  .ol-shortcut-pack-select {
+    max-width: none;
   }
   .ol-settings-placeholder {
     padding: 32px 16px;

@@ -390,6 +390,89 @@ impl Rail {
     }
 }
 
+/// Dynamic-speed processing progress fill: fast initial advance that decelerates
+/// asymptotically toward ~93% while waiting, then surges smoothly to 100% on completion.
+#[derive(Debug, Default)]
+struct ProcessingSweep {
+    session_id: String,
+    started_at: Option<f64>,
+    finishing: Option<(f64, f32)>,
+}
+
+impl ProcessingSweep {
+    const ASYMPTOTIC_CAP: f64 = 0.93;
+    const DECAY_TAU_SECS: f64 = 0.85;
+    const SURGE_SECS: f64 = 0.22;
+    const FADE_DELAY_SECS: f64 = 0.18;
+    const FADE_DURATION_SECS: f64 = 0.22;
+
+    fn curve(elapsed: f64) -> f32 {
+        let t = elapsed.max(0.0);
+        (Self::ASYMPTOTIC_CAP * (1.0 - (-t / Self::DECAY_TAU_SECS).exp())) as f32
+    }
+
+    fn update(&mut self, now: f64, session_id: &str, phase: &str, leaving: bool, reduced: bool) {
+        if reduced {
+            self.started_at = None;
+            self.finishing = None;
+            self.session_id.clear();
+            return;
+        }
+        let processing = matches!(phase, "transcribing" | "polishing");
+        if processing && !leaving {
+            if self.started_at.is_none() || self.session_id != session_id {
+                self.session_id.clear();
+                self.session_id.push_str(session_id);
+                self.started_at = Some(now);
+                self.finishing = None;
+            }
+            return;
+        }
+
+        let finished_normally = (phase == "completed" || (processing && leaving))
+            && self.session_id == session_id;
+        if finished_normally {
+            if let Some(started) = self.started_at.take() {
+                self.finishing = Some((now, Self::curve(now - started)));
+            }
+            if let Some((finish_at, _)) = self.finishing {
+                if (now - finish_at) >= Self::FADE_DELAY_SECS + Self::FADE_DURATION_SECS {
+                    self.finishing = None;
+                }
+            }
+        } else {
+            self.started_at = None;
+            self.finishing = None;
+            self.session_id.clear();
+        }
+    }
+
+    fn sample(&self, now: f64) -> Option<(f32, f32)> {
+        if let Some(started) = self.started_at {
+            return Some((Self::curve(now - started), 1.0));
+        }
+        let (finish_at, from) = self.finishing?;
+        let dt = (now - finish_at).max(0.0);
+        if dt >= Self::FADE_DELAY_SECS + Self::FADE_DURATION_SECS {
+            return None;
+        }
+        let u = (dt / Self::SURGE_SECS).clamp(0.0, 1.0) as f32;
+        let eased = 1.0 - (1.0 - u).powi(3);
+        let progress = from + (1.0 - from) * eased;
+        let alpha = if dt <= Self::FADE_DELAY_SECS {
+            1.0
+        } else {
+            (1.0 - ((dt - Self::FADE_DELAY_SECS) / Self::FADE_DURATION_SECS) as f32)
+                .clamp(0.0, 1.0)
+        };
+        Some((progress, alpha))
+    }
+
+    fn active(&self, now: f64) -> bool {
+        self.sample(now).is_some()
+    }
+}
+
 pub struct DefaultCapsule {
     glass: Option<(Rect, f32)>,
     rear: Option<Rect>,
@@ -407,7 +490,7 @@ pub struct DefaultCapsule {
     badge_opacity: Tween,
     badge_lift: Tween,
     badge_scale: Tween,
-    sweep_since: Option<f64>,
+    sweep: ProcessingSweep,
     waveform: Waveform,
     pressed: Option<Target>,
     rail: Option<Rail>,
@@ -432,7 +515,7 @@ impl Default for DefaultCapsule {
             badge_opacity: Tween::at(0.0),
             badge_lift: Tween::at(7.0),
             badge_scale: Tween::at(0.94),
-            sweep_since: None,
+            sweep: ProcessingSweep::default(),
             waveform: Waveform::default(),
             pressed: None,
             rail: None,
@@ -610,11 +693,7 @@ impl DefaultCapsule {
         ] {
             tween.set(now, target, time(badge_duration), time(badge_delay), MORPH);
         }
-        if processing {
-            self.sweep_since.get_or_insert(now);
-        } else {
-            self.sweep_since = None;
-        }
+        self.sweep.update(now, &frame.session_id, phase, leaving, reduced);
 
         // Geometry: the Classic stack is bottom-anchored in the 460px host.
         let center_x = stage.center().x;
@@ -804,11 +883,13 @@ impl DefaultCapsule {
             ));
         }
         painter.rect_stroke(shell, RADIUS, Stroke::new(1.0, fade(tokens.pill.border)), StrokeKind::Inside);
-        if let Some(since) = self.sweep_since.filter(|_| !reduced) {
-            // `ol-capsule-sweep`: −100% → 0 over 85% of 2.4s, linear, then hold.
-            let progress = (((now - since) % 2.4) / (2.4 * 0.85)).min(1.0) as f32;
+        if let Some((progress, sweep_alpha)) = self.sweep.sample(now) {
             let sweep = shapes::stadium(shell.translate(vec2(-width * (1.0 - progress), 0.0)));
-            painter.add(shapes::fill_clipped(&sweep, &outline, fade(tokens.pill.sweep)));
+            painter.add(shapes::fill_clipped(
+                &sweep,
+                &outline,
+                fade(tokens.pill.sweep).gamma_multiply(sweep_alpha),
+            ));
         }
 
         // Recording layer: waveform and the two buttons, clipped by the shell.
@@ -912,7 +993,7 @@ impl DefaultCapsule {
         ]
         .iter()
         .any(|tween| tween.active(now))
-            || (!reduced && ((recording && !leaving) || self.sweep_since.is_some()))
+            || (!reduced && ((recording && !leaving) || self.sweep.active(now)))
             || self.badge_bottom.as_ref().is_some_and(|tween| tween.active(now))
             || self.rail.as_ref().is_some_and(|rail| rail.animating(now));
         if animating {
@@ -1306,5 +1387,37 @@ mod tests {
         // Leaving (inactive) drops straight back to dots.
         let dots = waveform.heights(1.0, 1.0, false, false);
         assert!(dots.iter().all(|height| (height - 1.5).abs() < 1e-4));
+    }
+
+    #[test]
+    fn processing_sweep_decelerates_asymptotically_and_surges_to_full_on_complete() {
+        let mut sweep = ProcessingSweep::default();
+        sweep.update(10.0, "s1", "polishing", false, false);
+        let (p0, a0) = sweep.sample(10.0).expect("active at start");
+        let (p_early, _) = sweep.sample(10.5).expect("active at 0.5s");
+        let (p_mid, _) = sweep.sample(11.0).expect("active at 1.0s");
+        let (p_late, _) = sweep.sample(11.5).expect("active at 1.5s");
+        let (p_slow, _) = sweep.sample(15.0).expect("active at 5.0s");
+        assert!(p0.abs() < 1e-4 && (a0 - 1.0).abs() < 1e-4);
+        assert!(p_early > 0.35, "fast initial advance: {p_early}");
+        assert!(p_early - p0 > p_mid - p_early, "velocity must decelerate");
+        assert!(p_mid - p_early > p_late - p_mid, "velocity must keep slowing");
+        assert!(p_slow < 0.95 && p_slow > p_late, "asymptotic cap below 100%: {p_slow}");
+
+        // Completing mid-flight surges smoothly to 100%, then dissolves out.
+        sweep.update(10.6, "s1", "completed", false, false);
+        let (at_done, alpha_done) = sweep.sample(10.6).expect("surge begins");
+        assert!(at_done > 0.40 && at_done < 0.60 && (alpha_done - 1.0).abs() < 1e-4);
+        let (at_full, _) = sweep.sample(10.82).expect("reaches 100%");
+        assert!((at_full - 1.0).abs() < 1e-4, "must reach 100%: {at_full}");
+        let (_, fading) = sweep.sample(10.90).expect("fades out");
+        assert!(fading < 1.0 && fading > 0.0);
+        sweep.update(11.10, "s1", "completed", false, false);
+        assert!(sweep.sample(11.10).is_none(), "finishes cleanly after fade");
+
+        // Cancellation clears immediately without surging.
+        sweep.update(20.0, "s2", "polishing", false, false);
+        sweep.update(20.4, "s2", "cancelled", false, false);
+        assert!(sweep.sample(20.4).is_none());
     }
 }

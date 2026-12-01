@@ -1,6 +1,6 @@
 [package]
 name = "openless-windows"
-version = "2.0.3-Dev.1"
+version = "2.0.3"
 license = "AGPL-3.0-only"
 description = "OpenLess — local voice input that types where your cursor is"
 authors = ["OpenLess"]
@@ -86,9 +86,9 @@ tower = { version = "^0.5", features = ["util"] }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 windows-core = "0.58"
 foundry-local-sdk = { version = "=1.2.1", features = ["winml"] }
-sherpa-onnx = { version = "1.13.2", default-features = false, features = ["static"] }
 windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.52"
+libloading = "0.8.9"
 window-vibrancy = "0.7"
 openless-tauri-shared = { path = "../../app/crates/openless-tauri-shared" }
 
@@ -96,7 +96,6 @@ openless-tauri-shared = { path = "../../app/crates/openless-tauri-shared" }
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 issue-1266-diagnostics = []
-dev-build = ["openless-core/dev-build"]
 
 [profile.release]
 # 之前没有 [profile.release] —— 发布版走 Cargo 默认（无 LTO、不 strip、

@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { VoiceOrbStage } from './VoiceOrbStage';
@@ -7,6 +7,16 @@ import { useReducedMotion } from '../../lib/motion';
 import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
 import type { OS } from '../../components/WindowChrome';
 import type { CapsuleState, CapsuleStyle } from '../../lib/types';
+import {
+  INITIAL_PROCESSING_WAVE_STATE,
+  PROCESSING_WAVE_DURATION_MS,
+  WAVE_COMPLETE_FADE_DELAY_MS,
+  WAVE_COMPLETE_FADE_MS,
+  WAVE_COMPLETE_SURGE_MS,
+  WAVE_COMPLETE_TARGET_TRANSFORM,
+  lensCharDelayMs,
+  nextProcessingWaveState,
+} from './processingWaveState';
 import './CapsuleStyles.css';
 import './OpenLessCapsule.css';
 
@@ -14,8 +24,6 @@ import './OpenLessCapsule.css';
 const ENVELOPE = [0.22, 0.34, 0.48, 0.65, 0.82, 1, 0.82, 0.65, 0.48, 0.34, 0.22];
 const MORPH = { duration: motionDuration.sm / 1000, ease: motionCurve.move };
 export const DEFAULT_CAPSULE_EXIT_MS = motionDuration.exitSm;
-/** Duration of the rightward water-wave fill before revealing the slow-connection marquee. */
-const PROCESSING_WAVE_DURATION_MS = 4200;
 
 const WAVE_BUBBLES = [
   { left: '18%', top: '58%', size: 3.5, delay: '0s', duration: '2.8s' },
@@ -24,15 +32,84 @@ const WAVE_BUBBLES = [
   { left: '82%', top: '44%', size: 2.5, delay: '0.3s', duration: '2.9s' },
 ] as const;
 
-const CapsuleWaterWave = memo(function CapsuleWaterWave() {
+const CapsuleWaterWave = memo(function CapsuleWaterWave({
+  completing,
+  onCompleteFinished,
+}: {
+  completing: boolean;
+  onCompleteFinished: () => void;
+}) {
+  const layerRef = useRef<HTMLDivElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!completing) return;
+    const layer = layerRef.current;
+    const progress = progressRef.current;
+    if (!layer || !progress) {
+      onCompleteFinished();
+      return;
+    }
+    const computed = getComputedStyle(progress).transform;
+    const fromTransform =
+      computed && computed !== 'none' ? computed : 'translate3d(-7%, 0, 0)';
+    // Hand off from the CSS deceleration keyframe at the exact rendered pixel to
+    // a fast ease-out surge to 100%, then dissolve cleanly once full.
+    progress.style.animation = 'none';
+    progress.style.transform = fromTransform;
+
+    if (typeof progress.animate !== 'function' || typeof layer.animate !== 'function') {
+      progress.style.transform = WAVE_COMPLETE_TARGET_TRANSFORM;
+      const timer = window.setTimeout(
+        onCompleteFinished,
+        WAVE_COMPLETE_FADE_DELAY_MS + WAVE_COMPLETE_FADE_MS,
+      );
+      return () => window.clearTimeout(timer);
+    }
+
+    let cancelled = false;
+    const surge = progress.animate(
+      [{ transform: fromTransform }, { transform: WAVE_COMPLETE_TARGET_TRANSFORM }],
+      {
+        duration: WAVE_COMPLETE_SURGE_MS,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'forwards',
+      },
+    );
+    const fade = layer.animate([{ opacity: 1 }, { opacity: 0 }], {
+      delay: WAVE_COMPLETE_FADE_DELAY_MS,
+      duration: WAVE_COMPLETE_FADE_MS,
+      easing: 'ease-out',
+      fill: 'forwards',
+    });
+    void fade.finished
+      .then(() => {
+        if (!cancelled) onCompleteFinished();
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      surge.cancel();
+      fade.cancel();
+      progress.style.animation = '';
+      progress.style.transform = '';
+    };
+  }, [completing, onCompleteFinished]);
+
   // Single unified path for body + gentle sinusoidal right crest: guarantees uniform
   // translucency with zero alpha-overlap seam, looping seamlessly over a 32px period.
   const waveCurve =
     'M 124 0 C 127.5 5.3, 127.5 10.7, 124 16 C 120.5 21.3, 120.5 26.7, 124 32 C 127.5 37.3, 127.5 42.7, 124 48 C 120.5 53.3, 120.5 58.7, 124 64';
   const fillPath = `M 0 0 L 124 0 C 127.5 5.3, 127.5 10.7, 124 16 C 120.5 21.3, 120.5 26.7, 124 32 C 127.5 37.3, 127.5 42.7, 124 48 C 120.5 53.3, 120.5 58.7, 124 64 L 0 64 Z`;
   return (
-    <div className="ol-capsule-wave-layer" aria-hidden="true">
-      <div className="ol-capsule-wave-progress">
+    <div
+      ref={layerRef}
+      className="ol-capsule-wave-layer"
+      data-completing={completing}
+      aria-hidden="true"
+    >
+      <div ref={progressRef} className="ol-capsule-wave-progress">
         <svg
           className="ol-capsule-wave-svg"
           viewBox="0 0 132 64"
@@ -74,14 +151,10 @@ const CapsuleProcessingLens = memo(function CapsuleProcessingLens({
   label: string;
 }) {
   const chars = Array.from(label);
-  const lastIndex = Math.max(1, chars.length - 1);
   return (
     <span className="ol-lens-word" role="status" aria-label={label} title={label}>
       {chars.map((char, index) => {
-        // Non-linear ease-out stagger (fast at the start, slower toward the end)
-        // matches the water wave's deceleration so each glyph peaks right on the crest.
-        const progress = index / lastIndex;
-        const delayMs = Math.round(140 + Math.pow(progress, 1.65) * 1650);
+        const delayMs = lensCharDelayMs(index, chars.length);
         return (
           <span
             key={`${index}-${char}`}
@@ -223,6 +296,24 @@ export function OpenLessPill({
   useCapsulePresence(root, leaving, preview);
   const recording = state === 'recording';
   const processing = state === 'transcribing' || state === 'polishing';
+  const [waveState, setWaveState] = useState(INITIAL_PROCESSING_WAVE_STATE);
+  const nextWaveState = nextProcessingWaveState(waveState, {
+    state,
+    sessionId,
+    leaving,
+    preview,
+    reduced,
+  });
+  if (nextWaveState !== waveState) {
+    setWaveState(nextWaveState);
+  }
+  const clearCompletingWave = useCallback(() => {
+    setWaveState((current) =>
+      current.completingSessionId !== null ? { ...current, completingSessionId: null } : current,
+    );
+  }, []);
+  const waveCompleting = nextWaveState.completingSessionId === sessionId && !preview && !reduced;
+  const showWave = (processing && !preview) || waveCompleting;
   const [slowSession, setSlowSession] = useState<string | null>(null);
   const slowConnection = processing && slowSession === sessionId;
   useEffect(() => {
@@ -289,7 +380,13 @@ export function OpenLessPill({
       }}
       transition={reduced ? { duration: 0 } : MORPH}
     >
-      {processing && !preview && <CapsuleWaterWave key={sessionId} />}
+      {showWave && (
+        <CapsuleWaterWave
+          key={sessionId}
+          completing={waveCompleting}
+          onCompleteFinished={clearCompletingWave}
+        />
+      )}
       <div className="ol-default-recording" aria-hidden={!recording && !warming}>
         <button
           className="ol-default-action ol-default-cancel"

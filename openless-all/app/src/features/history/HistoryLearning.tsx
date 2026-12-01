@@ -10,6 +10,7 @@ import {
 import type { DialogActions } from '../../api/interaction';
 import { DialogAction } from '../../ui/overlays/Dialog';
 import { EmptyState } from '../../ui/feedback/EmptyState';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { VocabCorrectionRow } from '../vocabulary-learning/VocabSuggestionCard';
 
@@ -215,7 +216,9 @@ function HistoryLearningEditor({
   const tooLong = corrected.length > 32768 || [...corrected].length > 16384;
   return (
     <div className="ol-history-learning">
-      {!editing && !result && !failure && <div role="status">{t('common.loading')}</div>}
+      {!editing && !result && !failure && (
+        <SettingsRowsSkeleton rows={2} label={t('common.loading')} />
+      )}
       {editing && (
         <>
           <div className="ol-history-learning-field">

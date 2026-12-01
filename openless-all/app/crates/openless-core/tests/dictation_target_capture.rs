@@ -1761,6 +1761,13 @@ async fn routed_dictation_keeps_the_frozen_pack_and_restores_captured_app() {
         );
     }
 
+    // Clear the default "writing" category assignment so Notes falls back to the manual pack.
+    backend
+        .set_app_style_assignment(AppStyleAssignment::Category {
+            category: "writing".into(),
+            style_pack_id: None,
+        })
+        .unwrap();
     // Reproduce Notes with a different global selection, then rename/edit the
     // assigned pack. Assert the actual HTTP payload, delivered text, and history.
     fixture.focus.lock().unwrap().current = "Notes";

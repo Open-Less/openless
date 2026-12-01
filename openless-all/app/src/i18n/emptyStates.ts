@@ -113,6 +113,10 @@ export interface EmptyStateMessages {
     modelsTitle: string;
     modelsDesc: string;
     modelsOfflineDesc: string;
+    appStyleCatalogTitle: string;
+    appStyleCatalogDesc: string;
+    appStyleAppsTitle: string;
+    appStyleAppsDesc: string;
     remoteInputTitle: string;
     remoteInputDesc: string;
     remoteInputPortTitle: string;
@@ -253,6 +257,10 @@ const zhCN: EmptyStateMessages = {
     modelsTitle: '无法加载模型目录',
     modelsDesc: '获取模型列表失败，已下载的本地模型仍可正常使用。',
     modelsOfflineDesc: '网络连接中断，已下载的本地模型仍可正常使用。',
+    appStyleCatalogTitle: '无法加载分类目录',
+    appStyleCatalogDesc: '获取应用分类失败，已有风格规则未丢失。请稍后重试。',
+    appStyleAppsTitle: '无法加载应用列表',
+    appStyleAppsDesc: '读取自动风格配置失败，已有设置未丢失。请稍后重试。',
     remoteInputTitle: '远程输入服务启动失败',
     remoteInputDesc: '请检查局域网设置后重试。',
     remoteInputPortTitle: '远程输入端口已被占用',
@@ -393,6 +401,10 @@ const zhTW: EmptyStateMessages = {
     modelsTitle: '無法載入模型目錄',
     modelsDesc: '取得模型列表失敗，已下載的本機模型仍可正常使用。',
     modelsOfflineDesc: '網路連線中斷，已下載的本機模型仍可正常使用。',
+    appStyleCatalogTitle: '無法載入分類目錄',
+    appStyleCatalogDesc: '取得應用程式分類失敗，既有風格規則未遺失。請稍後重試。',
+    appStyleAppsTitle: '無法載入應用程式列表',
+    appStyleAppsDesc: '讀取自動風格設定失敗，既有設定未遺失。請稍後重試。',
     remoteInputTitle: '遠端輸入服務啟動失敗',
     remoteInputDesc: '請檢查區域網路設定後重試。',
     remoteInputPortTitle: '遠端輸入連接埠已被佔用',
@@ -533,6 +545,10 @@ const en: EmptyStateMessages = {
     modelsTitle: "Couldn't load model catalog",
     modelsDesc: "Couldn't reach the catalog. Downloaded models still work offline.",
     modelsOfflineDesc: 'Connection dropped. Downloaded models still work offline.',
+    appStyleCatalogTitle: "Couldn't load app categories",
+    appStyleCatalogDesc: 'The category catalog failed to load. Your style assignments are safe.',
+    appStyleAppsTitle: "Couldn't load app styles",
+    appStyleAppsDesc: "Couldn't read automatic style settings. Nothing was lost.",
     remoteInputTitle: "Couldn't start Remote Input",
     remoteInputDesc: 'Check local network settings and try again.',
     remoteInputPortTitle: 'Remote Input port is already in use',
@@ -673,6 +689,10 @@ const ja: EmptyStateMessages = {
     modelsTitle: 'モデル一覧を読み込めませんでした',
     modelsDesc: 'カタログを取得できませんでした。ダウンロード済みモデルは利用できます。',
     modelsOfflineDesc: 'オフラインです。ダウンロード済みモデルは利用できます。',
+    appStyleCatalogTitle: 'カテゴリ一覧を読み込めませんでした',
+    appStyleCatalogDesc: '分類カタログの取得に失敗しました。設定済みのスタイルは安全です。',
+    appStyleAppsTitle: 'アプリ一覧を読み込めませんでした',
+    appStyleAppsDesc: '自動スタイルの読み込みに失敗しました。データは失われていません。',
     remoteInputTitle: 'リモート入力を起動できませんでした',
     remoteInputDesc: 'ネットワーク設定を確認して再試行してください。',
     remoteInputPortTitle: 'ポートがすでに使用されています',
@@ -813,6 +833,10 @@ const ko: EmptyStateMessages = {
     modelsTitle: '모델 카탈로그를 불러오지 못했습니다',
     modelsDesc: '목록을 가져오지 못했습니다. 다운로드한 모델은 계속 사용할 수 있습니다.',
     modelsOfflineDesc: '네트워크가 끊어졌습니다. 다운로드한 모델은 오프라인에서 작동합니다.',
+    appStyleCatalogTitle: '카테고리 목록을 불러오지 못했습니다',
+    appStyleCatalogDesc: '분류 카탈로그를 가져오지 못했습니다. 기존 스타일 설정은 안전합니다.',
+    appStyleAppsTitle: '앱 목록을 불러오지 못했습니다',
+    appStyleAppsDesc: '자동 스타일 구성을 읽지 못했습니다. 기존 데이터는 안전합니다.',
     remoteInputTitle: '원격 입력을 시작하지 못했습니다',
     remoteInputDesc: '로컬 네트워크 설정을 확인한 뒤 다시 시도해 주세요.',
     remoteInputPortTitle: '원격 입력 포트가 이미 사용 중입니다',
@@ -953,6 +977,10 @@ const es: EmptyStateMessages = {
     modelsTitle: 'No se pudo cargar el catálogo de modelos',
     modelsDesc: 'Los modelos descargados siguen funcionando sin conexión.',
     modelsOfflineDesc: 'Sin conexión. Los modelos descargados siguen funcionando.',
+    appStyleCatalogTitle: 'No se pudo cargar el catálogo de categorías',
+    appStyleCatalogDesc: 'Error al cargar las categorías. Tus estilos asignados siguen intactos.',
+    appStyleAppsTitle: 'No se pudo cargar la lista de apps',
+    appStyleAppsDesc: 'Error al leer los estilos automáticos. No se perdió nada.',
     remoteInputTitle: 'No se pudo iniciar la entrada remota',
     remoteInputDesc: 'Revisa los ajustes de red local y reintenta.',
     remoteInputPortTitle: 'El puerto de entrada remota está en uso',
@@ -1093,6 +1121,10 @@ const fr: EmptyStateMessages = {
     modelsTitle: 'Impossible de charger le catalogue',
     modelsDesc: 'Vos modèles téléchargés restent utilisables hors ligne.',
     modelsOfflineDesc: 'Connexion interrompue. Vos modèles téléchargés restent utilisables.',
+    appStyleCatalogTitle: 'Impossible de charger les catégories',
+    appStyleCatalogDesc: 'Le catalogue n’a pas pu être chargé. Vos règles de style sont intactes.',
+    appStyleAppsTitle: 'Impossible de charger les applications',
+    appStyleAppsDesc: 'Échec de lecture des styles automatiques. Aucune donnée n’a été perdue.',
     remoteInputTitle: 'Impossible de démarrer la saisie distante',
     remoteInputDesc: 'Vérifiez le réseau local puis réessayez.',
     remoteInputPortTitle: 'Port de saisie distante déjà utilisé',
@@ -1233,6 +1265,10 @@ const de: EmptyStateMessages = {
     modelsTitle: 'Modellkatalog konnte nicht geladen werden',
     modelsDesc: 'Heruntergeladene Modelle funktionieren weiterhin offline.',
     modelsOfflineDesc: 'Keine Verbindung. Heruntergeladene Modelle funktionieren offline.',
+    appStyleCatalogTitle: 'Kategorien konnten nicht geladen werden',
+    appStyleCatalogDesc: 'Der Katalog ist nicht erreichbar. Deine Stilregeln sind unverändert.',
+    appStyleAppsTitle: 'Apps konnten nicht geladen werden',
+    appStyleAppsDesc: 'Automatische Stile konnten nicht gelesen werden. Keine Daten verloren.',
     remoteInputTitle: 'Ferneingabe konnte nicht gestartet werden',
     remoteInputDesc: 'Lokale Netzwerkeinstellungen prüfen und erneut versuchen.',
     remoteInputPortTitle: 'Port für Ferneingabe bereits belegt',

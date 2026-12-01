@@ -7,6 +7,57 @@ pub struct HistoryRetranscriptionResult {
     pub updated_entry: Option<DictationSession>,
 }
 
+/// Thresholds identifying captures whose speech was heavily zero-gated or
+/// attenuated upstream (for example by OS Voice Isolation / noise gates)
+/// before entering the OpenLess pipeline. Matches 16-bit signed PCM (`i16`).
+const GATED_PEAK_THRESHOLD: u16 = 96;
+const GATED_RMS_THRESHOLD: f64 = 8.0;
+const SUPPRESSED_PEAK_THRESHOLD: u16 = 800;
+const SUPPRESSED_RMS_THRESHOLD: f64 = 60.0;
+const MIN_ATTENUATED_BOOST_SAMPLES: u64 = 4_000;
+const MIN_ATTENUATED_BOOST_PEAK: u16 = 120;
+const MAX_ATTENUATED_BOOST_PEAK: u16 = 6_000;
+const ATTENUATED_MAX_RMS: f64 = 250.0;
+const ATTENUATED_TARGET_PEAK: f64 = 16_384.0;
+const ATTENUATED_MAX_GAIN: f64 = 24.0;
+
+#[derive(Debug, Clone, Copy)]
+struct PcmSignalStats {
+    total_samples: u64,
+    nonzero_samples: u64,
+    peak_abs: u16,
+    rms: f64,
+}
+
+impl PcmSignalStats {
+    fn is_all_zeros(self) -> bool {
+        self.total_samples == 0 || self.nonzero_samples == 0
+    }
+
+    fn is_upstream_gated(self) -> bool {
+        self.is_all_zeros()
+            || (self.peak_abs <= GATED_PEAK_THRESHOLD && self.rms <= GATED_RMS_THRESHOLD)
+            || (self.nonzero_samples.saturating_mul(4) < self.total_samples
+                && self.peak_abs < SUPPRESSED_PEAK_THRESHOLD
+                && self.rms < SUPPRESSED_RMS_THRESHOLD)
+    }
+
+    /// Computes bounded linear pre-gain for non-trivial long recordings whose
+    /// peak amplitude was heavily attenuated before archiving.
+    fn attenuated_speech_gain(self) -> Option<f64> {
+        if self.total_samples < MIN_ATTENUATED_BOOST_SAMPLES
+            || self.rms >= ATTENUATED_MAX_RMS
+            || self.peak_abs < MIN_ATTENUATED_BOOST_PEAK
+            || self.peak_abs >= MAX_ATTENUATED_BOOST_PEAK
+            || self.nonzero_samples.saturating_mul(20) < self.total_samples
+        {
+            return None;
+        }
+        let gain = (ATTENUATED_TARGET_PEAK / f64::from(self.peak_abs)).min(ATTENUATED_MAX_GAIN);
+        (gain > 1.25).then_some(gain)
+    }
+}
+
 pub async fn retranscribe_recording_with_path(
     core: &crate::OpenLessBackend,
     session_id: String,
@@ -29,16 +80,36 @@ pub async fn retranscribe_recording_with_path(
     if entry.has_audio_recording != Some(true) {
         return Err("historyRetranscribeMissing".into());
     }
-    if entry.pipeline_mode.as_deref() == Some("multimodal")
-        && entry.source != crate::HistorySource::QuickNote
-    {
-        return Err("historyRetranscribeUnsupported".into());
-    }
     let path = recording_path(&session_id).map_err(|_| "historyRetranscribeMissing".to_string())?;
-    let archive = tokio::task::spawn_blocking(move || HistoryWavArchive::open(&path))
-        .await
-        .map_err(|_| "historyRetranscribeStorage".to_string())??;
+    let (mut archive, signal_stats) = tokio::task::spawn_blocking(move || {
+        let archive = HistoryWavArchive::open(&path)?;
+        let stats = archive.signal_stats()?;
+        Ok::<_, String>((archive, stats))
+    })
+    .await
+    .map_err(|_| "historyRetranscribeStorage".to_string())??;
     let pcm_bytes = archive.len;
+    if signal_stats.is_all_zeros() {
+        log::info!(
+            "[history] retranscribe id={} bytes={} result=capture_all_zeros total={}",
+            session_id,
+            pcm_bytes,
+            signal_stats.total_samples
+        );
+        return Err("historyRetranscribeCaptureFiltered".into());
+    }
+    if let Some(gain) = signal_stats.attenuated_speech_gain() {
+        log::info!(
+            "[history] retranscribe id={} applying bounded pre-gain={:.2}x (peak_abs={} rms={:.2} nonzero={}/{})",
+            session_id,
+            gain,
+            signal_stats.peak_abs,
+            signal_stats.rms,
+            signal_stats.nonzero_samples,
+            signal_stats.total_samples
+        );
+        archive.pcm_gain = Some(gain);
+    }
 
     let retranscribe_started = std::time::Instant::now();
     let retranscription = core
@@ -61,10 +132,24 @@ pub async fn retranscribe_recording_with_path(
     let text = retranscription.text;
     let asr_call_label = retranscription.asr;
     if text.trim().is_empty() {
+        if signal_stats.is_upstream_gated() {
+            log::info!(
+                "[history] retranscribe id={} bytes={} result=capture_filtered peak_abs={} rms={:.2} nonzero={}/{}",
+                session_id,
+                pcm_bytes,
+                signal_stats.peak_abs,
+                signal_stats.rms,
+                signal_stats.nonzero_samples,
+                signal_stats.total_samples
+            );
+            return Err("historyRetranscribeCaptureFiltered".into());
+        }
         log::info!(
-            "[history] retranscribe id={} bytes={} result=empty_transcript",
+            "[history] retranscribe id={} bytes={} result=empty_transcript peak_abs={} rms={:.2}",
             session_id,
-            pcm_bytes
+            pcm_bytes,
+            signal_stats.peak_abs,
+            signal_stats.rms
         );
         return Err("historyRetranscribeNoSpeech".into());
     }
@@ -107,6 +192,7 @@ struct HistoryWavArchive {
     file: std::sync::Arc<std::sync::Mutex<std::fs::File>>,
     offset: u64,
     len: u64,
+    pcm_gain: Option<f64>,
 }
 
 impl HistoryWavArchive {
@@ -178,6 +264,59 @@ impl HistoryWavArchive {
             file: std::sync::Arc::new(std::sync::Mutex::new(file)),
             offset,
             len,
+            pcm_gain: None,
+        })
+    }
+
+    /// Streams the canonical 16-bit PCM payload in bounded 64 KiB chunks to measure
+    /// peak amplitude and RMS without buffering large archives in memory.
+    fn signal_stats(&self) -> Result<PcmSignalStats, String> {
+        use std::io::{Read, Seek, SeekFrom};
+        const CHUNK_BYTES: usize = 64 * 1024;
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "historyRetranscribeStorage".to_string())?;
+        file.seek(SeekFrom::Start(self.offset))
+            .map_err(|_| "historyRetranscribeStorage".to_string())?;
+
+        let mut remaining = self.len;
+        let mut buf = vec![0u8; CHUNK_BYTES.min(self.len as usize)];
+        let mut total_samples = 0u64;
+        let mut nonzero_samples = 0u64;
+        let mut peak_abs = 0u16;
+        let mut sum_sq = 0.0f64;
+
+        while remaining > 0 {
+            let to_read = (remaining as usize).min(buf.len()) & !1;
+            if to_read == 0 {
+                break;
+            }
+            file.read_exact(&mut buf[..to_read])
+                .map_err(|_| "historyRetranscribeStorage".to_string())?;
+            for pair in buf[..to_read].as_chunks::<2>().0 {
+                let sample = i16::from_le_bytes(*pair);
+                total_samples += 1;
+                if sample != 0 {
+                    nonzero_samples += 1;
+                }
+                peak_abs = peak_abs.max(sample.unsigned_abs());
+                let v = f64::from(sample);
+                sum_sq += v * v;
+            }
+            remaining -= to_read as u64;
+        }
+
+        let rms = if total_samples > 0 {
+            (sum_sq / total_samples as f64).sqrt()
+        } else {
+            0.0
+        };
+        Ok(PcmSignalStats {
+            total_samples,
+            nonzero_samples,
+            peak_abs,
+            rms,
         })
     }
 }
@@ -213,6 +352,7 @@ impl crate::RecordingArchive for HistoryWavArchive {
     ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>>
     {
         let file = self.file.clone();
+        let pcm_gain = self.pcm_gain;
         let start = (offset.is_multiple_of(2)
             && len.is_multiple_of(2)
             && offset <= self.len
@@ -230,6 +370,16 @@ impl crate::RecordingArchive for HistoryWavArchive {
                 file.seek(SeekFrom::Start(start))?;
                 let mut pcm = vec![0; len];
                 file.read_exact(&mut pcm)?;
+                if let Some(gain) = pcm_gain {
+                    for pair in pcm.as_chunks_mut::<2>().0 {
+                        let sample = i16::from_le_bytes(*pair);
+                        let scaled = (f64::from(sample) * gain)
+                            .round()
+                            .clamp(f64::from(i16::MIN), f64::from(i16::MAX))
+                            as i16;
+                        *pair = scaled.to_le_bytes();
+                    }
+                }
                 Ok(pcm)
             })
             .await;

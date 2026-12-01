@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
 import { defaultSelectionPolishShortcut, getHotkeyStartStopLabel } from '../../lib/hotkey';
+import { ASK_ANYTHING_AVAILABLE } from '../../lib/appVersion';
 import { openVoiceEditWindow } from '../../api/voice-edit';
 import { setSelectionPolishHotkey } from '../../api/hotkeys';
 import { getPlatformCapabilities } from '../../runtime/platform';
@@ -57,103 +58,112 @@ export function SelectionWorkspaceSection({ showShortcut = true }: { showShortcu
   const showDesktop = platformCaps.supportsDesktopHotkey;
   const showVoice = platformCaps.supportsVoiceEdit;
   const voiceEnabled = prefs.selectionVoiceEnabled;
+  const voiceDisabled = !ASK_ANYTHING_AVAILABLE;
   const editPlanFormat = prefs.selectionVoiceEditPlanFormat ?? 'xml';
   const editSystemPrompt = prefs.selectionVoiceEditSystemPrompt ?? '';
   return (
-    <Card>
-      <SectionTitle hint={t('settings.selectionWorkspace.hint')}>
-        {t('settings.selectionWorkspace.title')}
-      </SectionTitle>
+    <div
+      style={voiceDisabled && !showShortcut ? { opacity: 0.5 } : undefined}
+      aria-disabled={voiceDisabled && !showShortcut ? true : undefined}
+    >
+      <Card>
+        <SectionTitle hint={t('settings.selectionWorkspace.hint')}>
+          {t('settings.selectionWorkspace.title')}
+        </SectionTitle>
 
-      {showVoice && (
-        <SettingRow label={t('voiceEdit.title')} desc={t('voiceEdit.description')}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-            <Toggle
-              on={prefs.voiceEditEnabled}
-              onToggle={(next) =>
-                void updatePrefs((current) => ({ ...current, voiceEditEnabled: next }))
-              }
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!prefs.voiceEditEnabled || openPanelBusy}
-              aria-busy={openPanelBusy}
-              onClick={() => void openPanel()}
-            >
-              {openPanelBusy ? t('common.loading') : t('voiceEdit.openPanel')}
-            </Button>
-            {openPanelError ? (
-              <div role="alert" style={{ flexBasis: '100%', fontSize: 11, color: 'var(--ol-err)' }}>
-                {t('common.operationFailed')}: {openPanelError}
-              </div>
-            ) : null}
-          </div>
-        </SettingRow>
-      )}
-      {showDesktop && showShortcut && (
-        <SettingRow
-          label={t('settings.selectionWorkspace.polishHotkey')}
-          desc={t('settings.selectionWorkspace.polishHotkeyDesc')}
-        >
-          <ShortcutRecorder
-            value={prefs.selectionPolishHotkey}
-            onSave={async (binding) => {
-              await setSelectionPolishHotkey(binding);
-              await refresh();
-            }}
-            onDisable={async () => {
-              await setSelectionPolishHotkey(null);
-              await refresh();
-            }}
-            onReset={async () => {
-              await setSelectionPolishHotkey(defaultSelectionPolishShortcut());
-              await refresh();
-            }}
-          />
-        </SettingRow>
-      )}
-      {showVoice && (
-        <>
+        {showVoice && (
+          <SettingRow label={t('voiceEdit.title')} desc={t('voiceEdit.description')}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <Toggle
+                on={prefs.voiceEditEnabled}
+                disabled={voiceDisabled}
+                onToggle={(next) =>
+                  void updatePrefs((current) => ({ ...current, voiceEditEnabled: next }))
+                }
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={voiceDisabled || !prefs.voiceEditEnabled || openPanelBusy}
+                aria-busy={openPanelBusy}
+                onClick={() => void openPanel()}
+              >
+                {openPanelBusy ? t('common.loading') : t('voiceEdit.openPanel')}
+              </Button>
+              {openPanelError ? (
+                <div role="alert" style={{ flexBasis: '100%', fontSize: 11, color: 'var(--ol-err)' }}>
+                  {t('common.operationFailed')}: {openPanelError}
+                </div>
+              ) : null}
+            </div>
+          </SettingRow>
+        )}
+        {showDesktop && showShortcut && (
           <SettingRow
-            label={t('settings.selectionWorkspace.voiceEnable')}
-            desc={t('settings.selectionWorkspace.voiceEnableDesc', { recordingLabel })}
+            label={t('settings.selectionWorkspace.polishHotkey')}
+            desc={t('settings.selectionWorkspace.polishHotkeyDesc')}
           >
-            <Toggle
-              on={voiceEnabled}
-              onToggle={(next) =>
-                void updatePrefs((current) => ({ ...current, selectionVoiceEnabled: next }))
-              }
+            <ShortcutRecorder
+              value={prefs.selectionPolishHotkey}
+              onSave={async (binding) => {
+                await setSelectionPolishHotkey(binding);
+                await refresh();
+              }}
+              onDisable={async () => {
+                await setSelectionPolishHotkey(null);
+                await refresh();
+              }}
+              onReset={async () => {
+                await setSelectionPolishHotkey(defaultSelectionPolishShortcut());
+                await refresh();
+              }}
             />
           </SettingRow>
-          {voiceEnabled && (
-            <>
-              <SettingRow
-                label={t('settings.selectionWorkspace.extraControls')}
-                desc={t('settings.selectionWorkspace.extraControlsDesc')}
-              >
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setExtraControlsOpen(true)}
-                  aria-haspopup="dialog"
+        )}
+        {showVoice && (
+          <>
+            <SettingRow
+              label={t('settings.selectionWorkspace.voiceEnable')}
+              desc={t('settings.selectionWorkspace.voiceEnableDesc', { recordingLabel })}
+            >
+              <Toggle
+                on={voiceEnabled}
+                disabled={voiceDisabled}
+                onToggle={(next) =>
+                  void updatePrefs((current) => ({ ...current, selectionVoiceEnabled: next }))
+                }
+              />
+            </SettingRow>
+            {voiceEnabled && (
+              <>
+                <SettingRow
+                  label={t('settings.selectionWorkspace.extraControls')}
+                  desc={t('settings.selectionWorkspace.extraControlsDesc')}
                 >
-                  {t('settings.selectionWorkspace.openExtraControls')}
-                </Button>
-              </SettingRow>
-            </>
-          )}
-        </>
-      )}
-      <SelectionWorkspaceExtraControlsDialog
-        open={extraControlsOpen}
-        autoIntent={autoIntent}
-        keywordsText={keywordsText}
-        editPlanFormat={editPlanFormat}
-        editSystemPrompt={editSystemPrompt}
-        updatePrefs={updatePrefs}
-        onClose={() => setExtraControlsOpen(false)}
-      />
-    </Card>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={voiceDisabled}
+                    onClick={() => setExtraControlsOpen(true)}
+                    aria-haspopup="dialog"
+                  >
+                    {t('settings.selectionWorkspace.openExtraControls')}
+                  </Button>
+                </SettingRow>
+              </>
+            )}
+          </>
+        )}
+        <SelectionWorkspaceExtraControlsDialog
+          open={extraControlsOpen && !voiceDisabled}
+          autoIntent={autoIntent}
+          keywordsText={keywordsText}
+          editPlanFormat={editPlanFormat}
+          editSystemPrompt={editSystemPrompt}
+          updatePrefs={updatePrefs}
+          onClose={() => setExtraControlsOpen(false)}
+        />
+      </Card>
+    </div>
   );
 }

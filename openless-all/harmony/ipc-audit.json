@@ -1,8 +1,8 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 200,
+  "total": 208,
   "wired": 108,
-  "missing": 92,
+  "missing": 100,
   "commands": [
     {
       "name": "accept_history_learning",
@@ -57,6 +57,13 @@
       "name": "app_update_github_fallback",
       "calledFrom": [
         "src/lib/ipc/updater.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
+      "name": "append_vocab_phrases",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
       ],
       "implementation": "unimplemented"
     },
@@ -383,6 +390,13 @@
       "implementation": "rust"
     },
     {
+      "name": "delete_history_reference_image",
+      "calledFrom": [
+        "src/lib/ipc/history.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "delete_style_pack",
       "calledFrom": [
         "src/lib/ipc/style-packs.ts"
@@ -554,6 +568,13 @@
       "name": "get_input_app_icons",
       "calledFrom": [
         "src/lib/ipc/style-packs.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
+      "name": "get_macos_microphone_mode",
+      "calledFrom": [
+        "src/lib/ipc/devices.ts"
       ],
       "implementation": "unimplemented"
     },
@@ -747,6 +768,13 @@
       "implementation": "rust"
     },
     {
+      "name": "list_vocab_groups",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "list_vocab_presets",
       "calledFrom": [
         "src/lib/ipc/vocab.ts"
@@ -852,6 +880,13 @@
       "implementation": "arkts"
     },
     {
+      "name": "open_macos_microphone_mode_picker",
+      "calledFrom": [
+        "src/lib/ipc/devices.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "open_system_settings",
       "calledFrom": [
         "src/lib/ipc/permissions.ts"
@@ -892,6 +927,13 @@
         "src/lib/ipc/asr-credentials.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "read_history_reference_image",
+      "calledFrom": [
+        "src/lib/ipc/history.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "read_style_pack_icon",
@@ -1067,6 +1109,13 @@
         "src/lib/ipc/style-packs.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "set_active_vocab_group",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "set_android_audio_monitoring",
@@ -1402,6 +1451,13 @@
       "name": "voice_edit_window_open",
       "calledFrom": [
         "src/lib/ipc/voice-edit-session.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
+      "name": "write_vocab_group",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
       ],
       "implementation": "unimplemented"
     }

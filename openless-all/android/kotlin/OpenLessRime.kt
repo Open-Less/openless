@@ -38,8 +38,18 @@ internal object OpenLessRime {
         val shared = File(context.filesDir, "rime-shared-1.17.0-ice-da1fbe60-v1").apply { mkdirs() }
         val files = context.assets.list("rime") ?: error("Rime assets unavailable")
         require(files.isNotEmpty())
+        val assetMarker = "openless-mobile-assets-v2"
+        val upgradeAssets = assetMarker in files && !File(shared, assetMarker).exists()
+        if (upgradeAssets) {
+            // The shared directory is generated data, not user state. Rebuild it
+            // as one unit so an older installation cannot retain stale pinyin
+            // schemas or Ice dictionaries that have the same names as the new
+            // assets. The user profile remains in the separate rime-user dir.
+            check(shared.deleteRecursively()) { "Failed to reset stale Rime assets" }
+            check(shared.mkdirs() || shared.isDirectory) { "Failed to recreate Rime assets" }
+        }
         var maxSourceMtime = 0L
-        for (name in files) {
+        for (name in files.sortedBy { it == assetMarker }) {
             require(!name.contains('/') && !name.contains(".."))
             val target = File(shared, name)
             if (!target.exists()) {
@@ -53,12 +63,19 @@ internal object OpenLessRime {
             .getOrDefault(shared.absolutePath)
         val profileDir = File(context.filesDir, "rime-user").apply { mkdirs() }
         val profile = profileDir.absolutePath
-        seedPrebuiltArtifacts(context, profileDir, selected == shared.absolutePath, maxSourceMtime)
+        val bundledAssetsVersion = assetMarker.takeIf { it in files } ?: "rime-1.17.0-ice-da1fbe60-v1"
         var ready = false
         try {
             repeat(3) {
                 if (!ready) {
-                    if (selected != shared.absolutePath && !selected.startsWith(shared.absolutePath + "/public-updates-v1/")) selected = shared.absolutePath
+                    if (selected != shared.absolutePath &&
+                        (!selected.startsWith(shared.absolutePath + "/public-updates-v1/") ||
+                            (assetMarker in files && !File(selected, assetMarker).isFile))) {
+                        selected = shared.absolutePath
+                    }
+                    if (selected == shared.absolutePath) {
+                        seedPrebuiltArtifacts(context, profileDir, bundledAssetsVersion, maxSourceMtime)
+                    }
                     try { request("initialize", selected, profile); ready = true }
                     catch (error: Exception) {
                         if (selected == shared.absolutePath) throw error
@@ -86,15 +103,13 @@ internal object OpenLessRime {
     private fun seedPrebuiltArtifacts(
         context: Context,
         profileDir: File,
-        usingBundledData: Boolean,
+        version: String,
         maxSourceMtime: Long,
     ) {
-        if (!usingBundledData) return
         val prebuilt = runCatching { context.assets.list("rime-prebuilt") }.getOrNull()
         if (prebuilt.isNullOrEmpty()) return
         val buildDir = File(profileDir, "build").apply { mkdirs() }
         val stamp = File(buildDir, ".openless-prebuilt-stamp")
-        val version = "rime-1.17.0-ice-da1fbe60-v1"
         if (stamp.exists() && runCatching { stamp.readText().trim() }.getOrNull() == version) return
         val hasCustomPatch = File(profileDir, "openless_pinyin_learning.custom.yaml").exists() ||
             File(profileDir, "openless_pinyin_private.custom.yaml").exists()
@@ -131,6 +146,19 @@ internal object OpenLessRime {
         val response = JSONObject(nativeRequest(operation, session, argument))
         check(response.optBoolean("ok")) { response.optString("error", "Rime request failed") }
         return response
+    }
+
+    /**
+     * Creates a schema session on the maintenance queue and returns it together
+     * with the generation it belongs to. Auxiliary providers (stroke, English)
+     * use this so a dictionary import/export or redeploy cannot destroy the
+     * fresh handle between `create` and the generation they record for it —
+     * that stale stamp used to keep a dead handle "current" until restart.
+     */
+    fun createSession(schema: String): Pair<String, Long> = RimeTaskQueue.run {
+        val generation = sessionGeneration
+        val created = request("create", "", schema).getString("session")
+        created to generation
     }
 
     private fun closingSessions(operation: String, argument: String): JSONObject =

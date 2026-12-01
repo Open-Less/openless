@@ -194,6 +194,9 @@ pub(crate) fn set_suspended(suspended: bool) {
 }
 
 pub(crate) fn keyboard_edge(key: u16, down: bool, repeat: bool, disabled: bool) -> Disposition {
+    if !crate::build_identity::ask_anything_available() {
+        return Disposition::Stock;
+    }
     let Some(runtime) = RUNTIME.get() else {
         return Disposition::Stock;
     };
@@ -489,9 +492,10 @@ async fn dispatch(desktop: Weak<Desktop>, mut receiver: mpsc::UnboundedReceiver<
                 let preexisting_grace = matches!(stroke.origin, Origin::Ordinary)
                     && stroke.binding.modifier_only
                     && !active;
-                if !preexisting_grace
+                let immediate_stop = active && matches!(stroke.origin, Origin::Ordinary);
+                if !immediate_stop
+                    && !preexisting_grace
                     && matches!(stroke.binding.mode, HotkeyMode::Hold | HotkeyMode::Auto)
-                    && !active
                     && (matches!(stroke.origin, Origin::Ordinary) || !desktop.voice_is_pending())
                 {
                     if let Some(runtime) = RUNTIME.get() {
@@ -510,7 +514,7 @@ async fn dispatch(desktop: Weak<Desktop>, mut receiver: mpsc::UnboundedReceiver<
                     stop_only: active,
                     completed: false,
                 };
-                if preexisting_grace {
+                if preexisting_grace || immediate_stop {
                     next.start(&desktop, &edges, false);
                 }
                 current = Some(next);

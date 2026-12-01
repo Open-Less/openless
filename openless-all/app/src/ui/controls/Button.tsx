@@ -40,6 +40,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       className={['ol-button', 'ol-action-button', className].filter(Boolean).join(' ')}
       data-button-variant={material}
+      data-button-accent={variant === 'blue' ? 'blue' : undefined}
       data-button-size={size}
       data-button-icon-only={iconOnly || undefined}
       data-button-tone={tone}

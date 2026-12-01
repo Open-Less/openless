@@ -37,11 +37,8 @@ assert(!assets.includes('__credential_writes'));
 const vault = read('../macos/src-tauri/src/persistence/siwc.rs');
 assert(vault.includes('keyring::Entry::new(crate::build_identity::SIWC_SERVICE, key)'));
 const identity = read('../macos/src-tauri/src/build_identity.rs');
-assert.match(identity, /pub\(crate\) const DEV: bool = cfg!\(feature = "dev-build"\)/);
-assert.match(
-  identity,
-  /pub\(crate\) const SIWC_SERVICE: &str = if DEV \{\s*"com\.openless\.app\.dev\.siwc"\s*\} else \{\s*"com\.openless\.app\.siwc"\s*\}/,
-);
+assert.match(identity, /pub\(crate\) const SIWC_SERVICE: &str = "com\.openless\.app\.siwc";/);
+assert.doesNotMatch(identity, /dev-build|com\.openless\.app\.dev/);
 assert(vault.includes('entry("vault.v1")'));
 assert.match(vault, /locked_head\(&lock[^]*?entry\("vault\.v1"\)\?\s*\.set_password\(&payload\)/);
 assert.match(

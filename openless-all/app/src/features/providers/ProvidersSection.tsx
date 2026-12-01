@@ -39,6 +39,7 @@ import { dismissNotification } from '../../lib/notifications';
 import { emitSaved } from '../../lib/savedEvent';
 import { useConservativeLayout, useLayoutStack } from '../../lib/useMobileLayout';
 import { Card } from '../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
 import { TextField } from '../../ui/controls/TextField';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
@@ -1720,7 +1721,7 @@ export function OmniChannelSection() {
     return (
       <Card className="ol-omni-settings" padding={16}>
         <SectionTitle>{t('settings.providers.omniTitle')}</SectionTitle>
-        <p role="status">{t('common.loading')}</p>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} style={{ marginTop: 12 }} />
       </Card>
     );
   }

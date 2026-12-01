@@ -369,7 +369,13 @@ impl Transport {
         let client = client_builder(proxy_policy)
             .https_only(true)
             .build()
-            .map_err(|_| Error::Transport)?;
+            .map_err(|err| {
+                log::warn!(
+                    "[e2ee-transport] client build failed: {}",
+                    err.without_url()
+                );
+                Error::Transport
+            })?;
         Self::check_capabilities(origin, client, expected_github_client_id, proxy_policy).await
     }
 
@@ -389,7 +395,12 @@ impl Transport {
         }
         let mut endpoint = origin.clone();
         endpoint.set_path("/v1/capabilities");
-        let response = send(client.get(endpoint).header(ACCEPT, "application/json")).await?;
+        let response = send_idempotent_get(|| {
+            client
+                .get(endpoint.clone())
+                .header(ACCEPT, "application/json")
+        })
+        .await?;
         let capabilities: Capabilities = success_json(response, CONTROL_BODY_LIMIT).await?;
         if capabilities.github_client_id != expected_github_client_id {
             return Err(Error::InvalidResponse("OAuth application mismatch"));
@@ -802,6 +813,8 @@ fn client_builder(proxy_policy: ProxyPolicy) -> reqwest::ClientBuilder {
             .referer(false)
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .user_agent(concat!("OpenLess/", env!("CARGO_PKG_VERSION")))
             // Keep byte limits meaningful even if another workspace dependency enables
             // reqwest compression features through Cargo feature unification.
             .no_gzip()
@@ -847,8 +860,52 @@ fn bearer_header(token: &str) -> Result<HeaderValue> {
     Ok(header)
 }
 
+async fn send_idempotent_get(mut make_request: impl FnMut() -> RequestBuilder) -> Result<Response> {
+    let delays: &[u64] = if cfg!(test) { &[] } else { &[300, 800] };
+    let mut attempt = 0usize;
+    loop {
+        match make_request().send().await {
+            Ok(response) => {
+                if response.status().is_redirection() && response.status() != StatusCode::NOT_MODIFIED
+                {
+                    return Err(Error::InvalidResponse("redirect refused"));
+                }
+                return Ok(response);
+            }
+            Err(err) => {
+                let transient = err.is_connect() || err.is_timeout();
+                log::warn!(
+                    "[e2ee-transport] GET attempt={} connect={} timeout={} status={:?} err={}",
+                    attempt + 1,
+                    err.is_connect(),
+                    err.is_timeout(),
+                    err.status(),
+                    err.without_url()
+                );
+                if transient {
+                    if let Some(&delay_ms) = delays.get(attempt) {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                }
+                return Err(Error::Transport);
+            }
+        }
+    }
+}
+
 async fn send(request: RequestBuilder) -> Result<Response> {
-    let response = request.send().await.map_err(|_| Error::Transport)?;
+    let response = request.send().await.map_err(|err| {
+        log::warn!(
+            "[e2ee-transport] request failed: connect={} timeout={} status={:?} err={}",
+            err.is_connect(),
+            err.is_timeout(),
+            err.status(),
+            err.without_url()
+        );
+        Error::Transport
+    })?;
     if response.status().is_redirection() && response.status() != StatusCode::NOT_MODIFIED {
         return Err(Error::InvalidResponse("redirect refused"));
     }

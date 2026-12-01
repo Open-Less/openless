@@ -37,8 +37,6 @@ pub(crate) use macos::focused_input_position;
 
 pub(crate) use macos::{KeyboardDelivery, KeyboardDeliveryOutcome, LiveComposition};
 
-pub(crate) use macos::{DeliveredInsertion, LearningStart};
-
 // `minimal_edit` is currently used only by the macOS observation callback; no consumer on non-macOS builds.
 #[allow(unused_imports)]
 pub use openless_core::host_document::{
@@ -468,25 +466,10 @@ where
         if typed_text.trim().is_empty() {
             return None;
         }
-        // No receipt was supplied through this legacy path. A successful
-        // dispatch/contains match cannot authorize observing an arbitrary field.
-        let _ = (typed_text, lifetime, on_edit);
-        None
+        let callback = move |edit| on_edit(edit, None);
+        let stop = macos::spawn_edit_watcher(typed_text, lifetime, Box::new(callback))?;
+        Some(EditWatcher { stop })
     }
-}
-
-pub(crate) fn watch_delivered_edits<F, E>(
-    delivery: DeliveredInsertion,
-    lifetime: std::time::Duration,
-    on_edit: F,
-    on_end: E,
-) -> Option<EditWatcher>
-where
-    F: Fn(EditPair) -> bool + Send + Sync + 'static,
-    E: Fn() + Send + Sync + 'static,
-{
-    let stop = macos::spawn_edit_watcher(delivery, lifetime, Box::new(on_edit), Box::new(on_end))?;
-    Some(EditWatcher { stop })
 }
 
 #[cfg(test)]

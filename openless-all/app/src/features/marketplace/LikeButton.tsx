@@ -22,7 +22,7 @@ export function LikeButton({ liked, count, label, compact = false, onClick }: Li
       aria-label={label}
       onClick={(event) => {
         event.stopPropagation();
-        if (!liked) setPulse((current) => current + 1);
+        setPulse((current) => current + 1);
         onClick();
       }}
     >

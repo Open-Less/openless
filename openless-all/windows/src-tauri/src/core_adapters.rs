@@ -228,7 +228,8 @@ pub(crate) fn backend_dependencies(
             transcription,
             Arc::clone(&polisher),
         )
-        .with_local_startup_spawner(Arc::clone(&task_spawner)),
+        .with_local_startup_spawner(Arc::clone(&task_spawner))
+        .with_async_startup_spawner(Arc::clone(&task_spawner)),
     );
     let dictation = Arc::new(openless_core::DictationEngineRouter::new(traditional));
     let production_omni: Arc<dyn DictationEngine> =
@@ -328,6 +329,20 @@ impl openless_core::ModelRuntimeAdapter for TauriLocalAsrRuntimeAdapter {
 
     fn supports_model(&self, target: &openless_core::LocalAsrTarget) -> bool {
         self.engine_available(target.runtime)
+    }
+
+    fn ensure_engine(
+        &self,
+        runtime: openless_core::LocalAsrRuntime,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async move {
+            if runtime == openless_core::LocalAsrRuntime::SherpaOnnx {
+                crate::asr::local::sherpa_engine::prepare().await.map_err(|e| {
+                    local_asr_backend_error(BackendErrorCode::Platform, format!("{e:#}"))
+                })?;
+            }
+            Ok(())
+        })
     }
 
     fn inspect_native_models(
@@ -698,6 +713,7 @@ impl openless_core::ModelRuntimeAdapter for TauriLocalAsrRuntimeAdapter {
             }
             openless_core::LocalAsrRuntime::SherpaOnnx => {
                 self.native.sherpa.request_cancel_prepare();
+                crate::asr::local::sherpa_engine::cancel();
                 Ok(())
             }
             openless_core::LocalAsrRuntime::Generic => Err(BackendError::new(
@@ -3227,12 +3243,15 @@ impl PendingAudioCapture for TauriPendingAudioCapture {
                     reservation.disarm();
                 }
                 if recording_plan.archive_enabled {
-                    if let Err(error) = crate::persistence::prune_recordings(
-                        recording_plan.retention_days,
-                        recording_plan.max_entries,
-                    ) {
-                        log::warn!("[recordings] prune after promoted capture failed: {error:#}");
-                    }
+                    let retention_days = recording_plan.retention_days;
+                    let max_entries = recording_plan.max_entries;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(error) =
+                            crate::persistence::prune_recordings(retention_days, max_entries)
+                        {
+                            log::warn!("[recordings] prune after promoted capture failed: {error:#}");
+                        }
+                    });
                 }
                 let recording = Box::new(TauriActiveRecording {
                     reference_lease,
@@ -3348,6 +3367,23 @@ impl TauriRecordingArchive {
             available: Arc::new(AtomicBool::new(available)),
             status,
             lease: Arc::new(Mutex::new(Some(lease))),
+        }
+    }
+
+    fn invalidate_if_empty(&self) {
+        if !self.available.load(Ordering::Acquire) {
+            return;
+        }
+        let empty = self
+            .status
+            .as_ref()
+            .is_some_and(|status| status.written_bytes() == 0);
+        if empty {
+            let path = self.path.lock().clone();
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("raw.wav"));
+            self.available.store(false, Ordering::Release);
+            *self.lease.lock() = None;
         }
     }
 
@@ -3573,6 +3609,7 @@ impl ActiveRecording for TauriActiveRecording {
             );
             let recorder = self.recorder.take();
             let warm_capture = self.warm_capture.take();
+            let archive = self.archive.clone();
             let cold_capture_hub = self.cold_capture_hub.take();
             let resume_warm_hub = self.resume_warm_hub.take();
             let backend = Arc::clone(&self.backend);
@@ -3591,6 +3628,9 @@ impl ActiveRecording for TauriActiveRecording {
                 let has_warm_capture = warm_capture.is_some();
                 if let Some(warm_capture) = warm_capture {
                     warm_capture.stop();
+                }
+                if let Some(archive) = archive {
+                    archive.invalidate_if_empty();
                 }
                 if let Some(cold_capture_hub) = cold_capture_hub {
                     cold_capture_hub.end_cold_capture();
@@ -3618,11 +3658,13 @@ impl ActiveRecording for TauriActiveRecording {
                     slot.as_ref().and_then(std::sync::Weak::upgrade)
                 };
                 if let Some(backend) = backend {
-                    if let Err(error) = backend.configure_voice_activation().await {
-                        log::warn!(
-                            "[voice-activation] reconfigure after warm fallback release failed: {error}"
-                        );
-                    }
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = backend.configure_voice_activation().await {
+                            log::warn!(
+                                "[voice-activation] reconfigure after warm fallback release failed: {error}"
+                            );
+                        }
+                    });
                 }
             }
             stop_result
@@ -3692,7 +3734,7 @@ impl TauriAudioRecorder {
         }
         let max_buffer_bytes = (request.pre_roll_ms as usize)
             .saturating_mul(32)
-            .clamp(2, 16_000);
+            .clamp(64_000, 128_000);
         let staged = match Recorder::start_staged_with_processing(
             request.microphone_device_name,
             max_buffer_bytes,
@@ -3728,6 +3770,7 @@ impl AudioRecorder for TauriAudioRecorder {
         &self,
         request: CaptureStartRequest,
     ) -> Result<Box<dyn PendingAudioCapture>, BackendError> {
+
         {
             if let Some(app) = self.app.lock().clone() {
                 let state = app.state::<crate::commands::MicrophoneMonitorState>();
@@ -3796,14 +3839,6 @@ impl AudioRecorder for TauriAudioRecorder {
             let worker_resume_warm_hub = Arc::clone(&resume_warm_hub);
             let backend_for_recording = Arc::clone(&backend);
             let joined = tauri::async_runtime::spawn_blocking(move || {
-                if prune_recordings_before_capture {
-                    if let Err(error) = crate::persistence::prune_recordings(
-                        recording_plan.retention_days,
-                        recording_plan.max_entries,
-                    ) {
-                        log::warn!("[recordings] prune before capture failed: {error:#}");
-                    }
-                }
                 let (archive_path, mute) = prepare_recording_options(
                     archive_path,
                     recording_plan.mute_during_recording,
@@ -3839,16 +3874,27 @@ impl AudioRecorder for TauriAudioRecorder {
                 });
                 let consumer: Arc<dyn LegacyAudioConsumer> =
                     Arc::new(AudioConsumerBridge { inner: consumer });
-                let recorder_archive_path = archive_path.clone();
+                let archives = crate::recorder::ArchiveTargets {
+                    processed: archive_path.clone(),
+                    raw: (recording_plan.archive_raw && archive_path.is_some())
+                        .then(|| {
+                            archive_path
+                                .as_ref()
+                                .map(|path| path.with_extension("raw.wav"))
+                        })
+                        .flatten(),
+                    write_processed: recording_plan.archive_processed,
+                };
                 let reference_lease = backend_for_recording.lock().as_ref().and_then(std::sync::Weak::upgrade)
                     .filter(|_| context.output_target == openless_core::DictationOutputTarget::ForegroundApp)
                     .and_then(|backend| crate::dictation_references::start(session_id, &backend));
-                let start_result = Recorder::start_with_processing(
+                let start_result = Recorder::start_with_archive_targets(
                     microphone,
                     consumer,
                     level_handler,
-                    recorder_archive_path,
+                    archives,
                     recording_plan.audio_processing,
+                    None,
                 );
                 let (recorder, runtime_errors, archive_active) = match start_result {
                     Ok(started) => started,
@@ -3878,6 +3924,14 @@ impl AudioRecorder for TauriAudioRecorder {
                 }
                 let archive_status = recorder.archive_status();
                 *archive_status_slot.lock() = archive_status.clone();
+                if prune_recordings_before_capture {
+                    if let Err(error) = crate::persistence::prune_recordings(
+                        recording_plan.retention_days,
+                        recording_plan.max_entries,
+                    ) {
+                        log::warn!("[recordings] prune after capture failed: {error:#}");
+                    }
+                }
                 let recording = Box::new(TauriActiveRecording {
                     reference_lease,
                     recorder: Some(recorder),
@@ -4050,7 +4104,7 @@ impl VocabPlacementState {
             .iter()
             .find(|(key, _)| *key == id)
             .is_some_and(|(_, target)| {
-                { crate::selection::selection_insertion_target_is_current(target) }
+                crate::selection::selection_insertion_target_is_current(target)
             })
     }
 
@@ -4115,7 +4169,6 @@ impl EditObservationAdapter for TauriEditObservationAdapter {
             },
         );
         Ok(())
-        }
     }
 
     fn disarm(&self) {

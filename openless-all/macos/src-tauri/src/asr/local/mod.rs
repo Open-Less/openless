@@ -2,6 +2,7 @@
 //! old IDs remain metadata-only and cannot link their former inference libraries.
 pub mod experimental;
 pub use openless_tauri_shared::asr_local::{sherpa, test_run};
+pub(crate) mod sherpa_engine;
 
 // Distinct managed-state types preserve the desktop IPC state contract.
 pub(crate) struct FoundryLocalRuntime;

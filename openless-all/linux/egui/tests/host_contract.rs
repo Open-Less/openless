@@ -41,6 +41,7 @@ fn history_session(id: &str) -> DictationSession {
         pipeline_mode: None,
         asr_ms: None,
         polish_ms: None,
+        references: Vec::new(),
     }
 }
 

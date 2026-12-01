@@ -68,10 +68,6 @@ jobs:
           set -euo pipefail
           if [ -d "$HOST_DIR/target" ]; then mv "$HOST_DIR/target" "$CARGO_TARGET_DIR"; fi
           git rev-parse HEAD | tee "$VALIDATION_SCRATCH/reports/source-sha.txt"
-      - name: Prepare Windows speech libraries
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./../windows/scripts/prepare-windows-sherpa.ps1
       - uses: ./.github/actions/cache-npm
       - name: Build frontend and verify reference contracts
         run: |

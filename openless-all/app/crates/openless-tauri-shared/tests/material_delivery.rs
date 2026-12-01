@@ -168,6 +168,34 @@ fn unobservable_browser_caret_delivers_image_without_extra_text_and_respects_inp
 }
 
 #[test]
+fn rich_editor_caret_normalization_and_transient_none_deliver_all_segments() {
+    let mut board = Board::default();
+    let positions = Arc::new(Mutex::new(std::collections::VecDeque::from([
+        // Part 0 before: matches initial (0, 0).
+        Some((0, 0)),
+        // Part 0 after ("speech before", len 13): editor normalized to +12 (still >= 0, sel=0).
+        Some((12, 0)),
+        // Part 1 before: async layout settled to (12, 0).
+        Some((12, 0)),
+        // Part 1 after (image): rich attachment inserted 2 units.
+        Some((14, 0)),
+        // Part 2 before: transient None from WebView AX.
+        None,
+        // Part 2 after (" speech after"): transient None from WebView AX.
+        None,
+    ])));
+    let pos_read = positions.clone();
+    let target = TargetContinuity::new(
+        Some((0, 0)),
+        || true,
+        move || pos_read.lock().unwrap().pop_front().flatten(),
+        || Some(0),
+    );
+    assert_eq!(material_delivery::deliver(&mut board, &parts(), false, target), InsertStatus::PasteSent);
+    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png", " speech after"]);
+}
+
+#[test]
 fn missing_monitor_uses_path_only_and_unknown_text_recovers_only_following_segments() {
     let mut board = Board::default();
     let cursor = board.cursor.clone();
