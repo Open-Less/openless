@@ -145,6 +145,7 @@ final class DialogAPI: ObservableObject {
   private var pendingToastID: UUID?
   private var topToastTask: Task<Void, Never>?
   private var progressShowTask: Task<Void, Never>?
+  private var progressDismissTask: Task<Void, Never>?
   private var optimisticDeletedByToken: [UUID: Set<String>] = [:]
   private var commitTail: Task<Void, Never>?
   private var retainedSheetCallbacks: [UUID: () -> Void] = [:]
@@ -466,6 +467,7 @@ final class DialogAPI: ObservableObject {
   ) -> UUID {
     let id = UUID()
     progressShowTask?.cancel()
+    progressDismissTask?.cancel()
     let initial = ProgressNotificationState(
       id: id,
       key: key,
@@ -529,11 +531,28 @@ final class DialogAPI: ObservableObject {
     activeProgressNotification = current
     updateTopOverlayWindowVisibility()
     UIAccessibility.post(notification: .announcement, argument: "\(title) \(detail)")
+    // A finished card must never stay pinned over the page: auto-dismiss it.
+    progressDismissTask?.cancel()
+    let delay: UInt64 = failed ? 4_000_000_000 : 2_200_000_000
+    progressDismissTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(nanoseconds: delay) } catch { return }
+      self?.dismissProgressNotification(id: id)
+    }
+  }
+
+  /// Window-space frame of the visible progress card; only this rect intercepts touches.
+  func reportProgressCardFrame(_ frame: CGRect) {
+    overlayWindowHost?.setProgressCardFrame(frame)
   }
 
   func dismissProgressNotification(id: UUID? = nil) {
+    if let id, activeProgressNotification?.id != id {
+      // Still pending its show delay: cancel it so a stale card never appears later.
+      if activeProgressNotification == nil { progressShowTask?.cancel() }
+      return
+    }
     progressShowTask?.cancel()
-    if let id, activeProgressNotification?.id != id { return }
+    progressDismissTask?.cancel()
     activeProgressNotification = nil
     updateTopOverlayWindowVisibility()
   }
@@ -626,13 +645,14 @@ final class DialogAPI: ObservableObject {
 private final class PassthroughOverlayWindow: UIWindow {
   var capturesFullScreen = false
   var capturesTopProgress = false
+  var progressCardFrame: CGRect = .null
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     if !capturesFullScreen {
-      guard capturesTopProgress else { return nil }
-      let topBand = safeAreaInsets.top + 148
-      let minX = max(0, bounds.width - 376)
-      guard point.y <= topBand && point.x >= minX else { return nil }
+      // Only the card itself takes touches; everything around it passes through.
+      guard capturesTopProgress, !progressCardFrame.isNull,
+        progressCardFrame.insetBy(dx: -4, dy: -4).contains(point)
+      else { return nil }
     }
     guard let hit = super.hitTest(point, with: event) else { return nil }
     if !capturesFullScreen && (hit === self || hit === rootViewController?.view) {
@@ -687,8 +707,13 @@ private final class TopOverlayWindowHost {
     guard let window else { return }
     window.capturesFullScreen = interactivePrompt
     window.capturesTopProgress = interactiveProgress
+    if !interactiveProgress { window.progressCardFrame = .null }
     window.isUserInteractionEnabled = interactivePrompt || interactiveProgress
     window.isHidden = !visible
+  }
+
+  func setProgressCardFrame(_ frame: CGRect) {
+    window?.progressCardFrame = frame
   }
 }
 
@@ -719,6 +744,13 @@ private struct TopMostDialogOverlayView: View {
             Spacer(minLength: 0)
             FloatingProgressNotificationCard(state: progress) {
               dialogAPI.dismissProgressNotification(id: progress.id)
+            }
+            .background {
+              GeometryReader { geo in
+                Color.clear
+                  .onAppear { dialogAPI.reportProgressCardFrame(geo.frame(in: .global)) }
+                  .onChange(of: geo.frame(in: .global)) { dialogAPI.reportProgressCardFrame($0) }
+              }
             }
             .id(progress.id)
           }

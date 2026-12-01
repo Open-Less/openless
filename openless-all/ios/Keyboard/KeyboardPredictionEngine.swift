@@ -130,7 +130,7 @@ nonisolated final class KeyboardPredictionEngine {
   deinit { sqlite3_close(database) }
 
   func englishCandidates(
-    for input: EnglishInput, corrections: [String] = [], completions: [String] = [], limit: Int = 8
+    for input: EnglishInput, corrections: [String] = [], completions: [String] = [], limit: Int = 16
   ) -> [String] {
     let prefix = Self.normalized(input.prefix)
     guard limit > 0, prefix.count <= 32 else { return [] }
@@ -177,7 +177,7 @@ nonisolated final class KeyboardPredictionEngine {
 
   /// Returns only the untyped suffix, not the whole phrase. Prefer the longest
   /// matching context; back off to shorter Han suffixes when needed.
-  func chineseCandidates(before context: String, limit: Int = 8) -> [String] {
+  func chineseCandidates(before context: String, limit: Int = 16) -> [String] {
     guard limit > 0 else { return [] }
     let tail = String(context.reversed().prefix(while: { character in
       character.unicodeScalars.count == 1 &&

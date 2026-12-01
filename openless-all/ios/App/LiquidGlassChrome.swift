@@ -1455,6 +1455,7 @@ struct TopConfirmationToastView: View {
 struct FloatingProgressNotificationCard: View {
   let state: DialogAPI.ProgressNotificationState
   let onDismiss: () -> Void
+  @State private var dragY: CGFloat = 0
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -1495,8 +1496,12 @@ struct FloatingProgressNotificationCard: View {
           KubaiIconView(.xmark, size: 12, strokeWidth: 2.2, color: AppDesign.ink2)
             .frame(width: 28, height: 28)
             .background(AppDesign.surface2.opacity(0.8), in: Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressFeedbackStyle())
+        .padding(.vertical, -8)
+        .padding(.trailing, -8)
         .accessibilityLabel(state.canCancel ? "取消" : "关闭")
       }
 
@@ -1520,12 +1525,23 @@ struct FloatingProgressNotificationCard: View {
     .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
     .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 6)
     .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
+    .offset(y: min(0, dragY))
     .onTapGesture {
       if state.completed, let onTap = state.onTap {
         onTap()
         onDismiss()
       }
     }
+    .gesture(
+      DragGesture(minimumDistance: 8)
+        .onChanged { dragY = $0.translation.height }
+        .onEnded { value in
+          if value.translation.height < -24 || value.predictedEndTranslation.height < -60, !state.canCancel {
+            onDismiss()
+          }
+          withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.86)) { dragY = 0 }
+        }
+    )
     .accessibilityIdentifier("floatingProgressNotification")
   }
 }

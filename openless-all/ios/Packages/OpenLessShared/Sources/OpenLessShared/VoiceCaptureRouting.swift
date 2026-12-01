@@ -159,7 +159,7 @@ public enum VoiceCaptureRouter {
       return context.hostLive ? .wkWebViewHostRelay : .wkWebViewLocalSpeech
     }
     if context.preferredRoute == .automatic, context.osMajorVersion >= 26, !context.circuitBreaker.isTripped {
-      let raw = context.intent.kind == .dictation &&
+      let raw = context.intent.kind == .dictation && context.intent.targetLanguage == nil &&
         (context.intent.stylePackID == nil || context.intent.stylePackID == "builtin.raw")
       if raw && context.localSpeechReady { return .wkWebViewLocalSpeech }
       if context.hostLive { return .wkWebViewHostRelay }

@@ -57,6 +57,13 @@ enum AppDesign {
       ? UIColor(red: 112.0 / 255.0, green: 158.0 / 255.0, blue: 1.0, alpha: 0.45)
       : UIColor(red: 43.0 / 255.0, green: 94.0 / 255.0, blue: 237.0 / 255.0, alpha: 0.40)
   })
+  /// Second tone for two-tone line icons: a softer shade of the accent instead of a
+  /// different hue, so blue + cyan icons no longer look loud.
+  static let iconSecondary = Color(uiColor: UIColor { traits in
+    traits.userInterfaceStyle == .dark
+      ? UIColor(red: 122.0 / 255.0, green: 170.0 / 255.0, blue: 1.0, alpha: 1)
+      : UIColor(red: 112.0 / 255.0, green: 160.0 / 255.0, blue: 245.0 / 255.0, alpha: 1)
+  })
   static let teal = Color(uiColor: UIColor { traits in
     traits.userInterfaceStyle == .dark
       ? UIColor(red: 64.0 / 255.0, green: 203.0 / 255.0, blue: 224.0 / 255.0, alpha: 1)
@@ -243,7 +250,7 @@ struct IconTile: View {
   var body: some View {
     Group {
       if let icon {
-        KubaiIconView(icon, size: size * 0.54, strokeWidth: 1.85, color: tint, secondaryColor: duo ? AppDesign.teal : nil)
+        KubaiIconView(icon, size: size * 0.54, strokeWidth: 1.85, color: tint, secondaryColor: duo ? AppDesign.iconSecondary : nil)
       } else {
         Image(systemName: symbol)
           .font(.system(size: size * 0.5, weight: .medium))
@@ -879,6 +886,15 @@ struct PressFeedbackStyle: ButtonStyle {
         ProductMotion.resolve(configuration.isPressed ? ProductMotion.press : ProductMotion.spring, reduce: reduceMotion),
         value: configuration.isPressed
       )
+  }
+}
+
+/// List-row press feedback: a quick surface highlight, like a grouped table cell.
+struct RowPressStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
+      .animation(.easeOut(duration: configuration.isPressed ? 0.05 : 0.22), value: configuration.isPressed)
   }
 }
 

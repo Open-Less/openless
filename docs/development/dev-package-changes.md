@@ -2,7 +2,14 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新合并开发包：32da90f7（2026-12-01，合并分支 `feat/beta4-ux-ios-combined`）
+## 最新 iOS 开发包：42ef1ac9（2026-12-01，工作分支 `feat/ios-frontend-ui`）
+
+- `/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-42ef1ac9-unsigned.ipa`，208,165,887 字节；SHA256 `09fcb6acff74376e51d2a716d91b0edccd72e8d6b53991bacb15ab36290a855f`。构建提交 `42ef1ac90b0150d9d8ed2f05837af1f70c4a2976`，取自临时 CI 分支 `ci/ios-frontend-ui-42ef1ac9`；[iOS Dev IPA Run 46520710377](https://github.com/Open-Less/openless/actions/runs/46520710377) 的打包作业成功。
+- 相对 `32da90f7`：调整年度活动和最近记录布局、Kubai 底栏图标与风格底栏动画；调整添加键盘的返回层级、历史详情的导航状态和词条长按浮起菜单。
+- 兼容备份中的旧版「AI 与大模型」内置预设；恢复失败在当前弹窗内显示。模型、翻译和账户读取使用后台刷新；翻译页区分已配置文字模型和当前可执行翻译。WebKit 采集按会话隔离回调，后台宿主已就绪时可优先原生录音，PiP 停止后台每秒刷新。
+- 云端通过 OpenLessShared 契约及 Mobile Core / iOS Host 单测；`Clippy mobile Core` 仍因上一包已有的 `recording_overlap_tests.rs:1213` `await_holding_lock` 失败，后续预测与原生音频测试作业未运行。本地 SHA256 与云端一致，未签名结构校验通过，App 和键盘扩展最低部署版本均为 iOS 16.0；专用下载和解包目录已清理。需重签后安装，尚未验证微信切输入框后的语音、用户备份恢复或发热表现。
+
+## 上一份 iOS / 最新合并开发包：32da90f7（2026-12-01，合并分支 `feat/beta4-ux-ios-combined`）
 
 - 合并来源：`fix/beta4-ux-latency`（`be3ec515`）+ `origin/design/mobile-ios-ui-baseline`（`46240852`，含 `5edb99a6` IPA 对应源码）。
 - **macOS arm64 开发包**：`/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-32da90f7-macOS-arm64.dmg`，31,198,386 字节（约 29.8 MiB）；SHA256 `8644f1bf2d3a96c4abccb263971e950082e12b5d668baf21a8a05e3c3dacaa6e`；[macOS arm64 开发包构建 Run 46502608627](https://github.com/Open-Less/openless/actions/runs/46502608627) 成功（14 分 19 秒）；`hdiutil verify` 通过（`VALID`），包内 `OpenLess.app`（`com.openless.app`，`2.0.3-Beta.4`）。本机未安装或启动。

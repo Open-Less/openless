@@ -56,13 +56,13 @@ struct OpenLessApp: App {
   }
 }
 
-enum HomeRoute: Hashable { case installation }
-
 struct RootView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var dialogAPI: DialogAPI
   @Binding var tab: Int
-  @State private var homePath: [HomeRoute] = []
+  @State private var installationVisible = false
+  @State private var installationDragOffset: CGFloat = 0
+  @State private var historyPath: [CoreHistoryEntry] = []
   @State private var styleSection = StyleLibrarySection.library
   @State private var keyboardVisible = false
   @State private var searchDockHidden = false
@@ -72,45 +72,80 @@ struct RootView: View {
   /// Per-tab detail visibility prevents off-tab callbacks or URL tab switches from showing
   /// the dock over an open detail or leaving the dock stuck hidden (P1-9).
   private var dockVisible: Bool {
-    !keyboardVisible && !searchDockHidden && !openDetailTabs.contains(tab) && !(tab == 0 && !homePath.isEmpty)
+    !installationVisible && !keyboardVisible && !searchDockHidden && !openDetailTabs.contains(tab)
+      && (tab != 1 || historyPath.isEmpty)
   }
 
   /// Keeps ScrollView additionalSafeAreaInsets stable during card-expand zoom transitions
   /// so source card frames never shift by 74pt on close/shrink-back (UI feedback #3).
   private var stableDockInsetHeight: CGFloat {
-    (!keyboardVisible && !searchDockHidden && !(tab == 0 && !homePath.isEmpty)) ? AppDesign.dockClearance : 0
+    (!keyboardVisible && !searchDockHidden) ? AppDesign.dockClearance : 0
   }
 
   private func setDetailOpen(_ open: Bool, for tabID: Int) {
     if open { openDetailTabs.insert(tabID) } else { openDetailTabs.remove(tabID) }
   }
 
-  var body: some View {
+  /// The installation page is a full-screen layer above the tab root (not a nested
+  /// NavigationStack push): nesting the tab stacks inside a root NavigationStack crashed on
+  /// open, and an opaque layer keeps the swipe-back from exposing other tabs' content.
+  private func openKeyboardInstallation() {
+    guard !installationVisible else { return }
+    installationDragOffset = 0
+    withAnimation(ProductMotion.resolve(ProductMotion.enter, reduce: reduceMotion)) {
+      installationVisible = true
+    }
+  }
+
+  private func closeKeyboardInstallation() {
+    guard installationVisible else { return }
+    withAnimation(ProductMotion.resolve(ProductMotion.exit, reduce: reduceMotion)) {
+      installationVisible = false
+      installationDragOffset = 0
+    }
+  }
+
+  private var installationEdgeSwipe: some Gesture {
+    DragGesture(minimumDistance: 12, coordinateSpace: .global)
+      .onChanged { value in
+        guard value.startLocation.x < 32, value.translation.width > 0,
+          abs(value.translation.width) > abs(value.translation.height)
+        else { return }
+        installationDragOffset = value.translation.width
+      }
+      .onEnded { value in
+        guard value.startLocation.x < 32 else { return }
+        let width = UIScreen.main.bounds.width
+        if value.translation.width > width * 0.33 || value.predictedEndTranslation.width > width * 0.6 {
+          closeKeyboardInstallation()
+        } else {
+          withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.86)) {
+            installationDragOffset = 0
+          }
+        }
+      }
+  }
+
+  private var tabRoot: some View {
     ZStack {
       // Layer 1: Primary tab content
       TabView(selection: $tab) {
-        NavigationStack(path: $homePath) {
+        NavigationStack {
           HomeView(
             controller: controller,
             onOpenHistory: { tab = 1 },
-            onOpenInstallation: { homePath.append(.installation) }
+            onOpenInstallation: openKeyboardInstallation
           )
-          .navigationDestination(for: HomeRoute.self) { route in
-            switch route {
-            case .installation:
-              KeyboardInstallationView(controller: controller)
-            }
-          }
         }
         .toolbar(.hidden, for: .tabBar)
         .tabItem { Label("概览", systemImage: "chart.bar.xaxis") }.tag(0)
 
-        NavigationStack {
+        NavigationStack(path: $historyPath) {
           HistoryView(
             controller: controller,
             library: controller.library,
-            onSearchActiveChanged: { searchDockHidden = $0 },
-            onDetailActiveChanged: { setDetailOpen($0, for: 1) }
+            detailPath: $historyPath,
+            onSearchActiveChanged: { searchDockHidden = $0 }
           )
         }
         .toolbar(.hidden, for: .tabBar)
@@ -139,6 +174,7 @@ struct RootView: View {
           SettingsView(
             controller: controller,
             onOpenStyles: { tab = 4 },
+            onOpenKeyboardInstallation: openKeyboardInstallation,
             onSearchActiveChanged: { searchDockHidden = $0 }
           )
         }
@@ -184,6 +220,17 @@ struct RootView: View {
       )
       .zIndex(25)
 
+      // Layer 2.5: Keyboard installation page, opaque and above the dock.
+      if installationVisible {
+        KeyboardInstallationView(controller: controller, onBack: closeKeyboardInstallation)
+          .background { AppDesign.canvas.ignoresSafeArea() }
+          .shadow(color: .black.opacity(installationDragOffset > 0 ? 0.18 : 0), radius: 12, x: -4)
+          .offset(x: installationDragOffset)
+          .simultaneousGesture(installationEdgeSwipe)
+          .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+          .zIndex(30)
+      }
+
       // Layer 3: Long-press lifted card context overlay (iOS Photos-style full-screen dark dim above Dock, #6).
       if let lifted = dialogAPI.activeLiftedContext {
         MidLayerLiftedCardOverlay(
@@ -205,6 +252,10 @@ struct RootView: View {
       }
     }
     .background(AppDesign.canvas)
+  }
+
+  var body: some View {
+    tabRoot
     .scrollIndicators(.hidden)
     .onAppear {
       dialogAPI.attachTopOverlayWindow(preferences: controller.interfacePreferences)
@@ -216,6 +267,7 @@ struct RootView: View {
       dialogAPI.cancelAllConfirmations()
     }
     .onChange(of: tab) { _ in
+      if installationVisible { closeKeyboardInstallation() }
       searchDockHidden = false
       dialogAPI.dismissOverlays()
     }

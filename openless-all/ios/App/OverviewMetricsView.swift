@@ -19,9 +19,7 @@ struct OverviewMetricsView: View {
   @State private var selectedChartIndex: Int?
   @State private var selectedHeatmapDay: HeatmapDayCell?
   @State private var copiedEntryID: String?
-  @State private var selectedRecentEntry: CoreHistoryEntry?
   @State private var metricMenuFrame = ViewFrameBox()
-  @Namespace private var recentZoomNS
   @State private var dayToken = Calendar.current.startOfDay(for: Date())
   @State private var cachedToday = TodayMetrics(history: [])
   @State private var cachedPoints: [ActivityPoint] = []
@@ -112,12 +110,6 @@ struct OverviewMetricsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text("概览")
-        .font(.system(size: 20, weight: .semibold))
-        .tracking(-0.3)
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("overviewHeading")
-
       if library.error != nil {
         EmptyState(
           illustration: .alert,
@@ -148,13 +140,6 @@ struct OverviewMetricsView: View {
       dayToken = Calendar.current.startOfDay(for: Date())
     }
     .onChange(of: cacheFingerprint) { _ in recomputeAggregates() }
-    .onChange(of: selectedRecentEntry) { entry in
-      guard let entry else { return }
-      selectedRecentEntry = nil
-      DialogAPI.shared.sheet("overview.recentHistoryDetail") {
-        HistoryDetailView(summary: entry, library: library, controller: controller)
-      }
-    }
   }
 
   // MARK: - Today 2x2 Metrics Card
@@ -397,38 +382,40 @@ struct OverviewMetricsView: View {
   // MARK: - Annual Activity Heatmap Card
 
   private var heatmapCard: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 8) {
-        Text("年度活动")
-          .font(.callout.weight(.semibold))
-        if let selected = selectedHeatmapDay {
-          HStack(spacing: 5) {
-            Text(selected.date.formatted(.dateTime.month().day()))
-              .font(.caption2)
-              .monospacedDigit()
-              .foregroundStyle(AppDesign.ink2)
-            Text(String(format: localizer.text("%lld 次"), Int64(selected.count)))
-              .font(.caption2.weight(.semibold))
-              .monospacedDigit()
-              .foregroundStyle(AppDesign.accent)
-          }
-          .padding(.horizontal, 8)
-          .padding(.vertical, 3)
-          .background(AppDesign.accentSoft, in: Capsule())
-          .transition(.opacity)
+    let total = String(format: localizer.text("%@ · %@ 次"), String(heatmap.year), heatmap.totalCount.formatted())
+    let stats = [
+      ("\(heatmap.activeDays)", "活跃天数"),
+      ("\(heatmap.peakDayCount)", "单日最高"),
+      (String(format: "%.1f", heatmap.dailyAverage), "日均次数"),
+    ]
+    let months = heatmap.weeks.enumerated().compactMap { index, week in
+      week.monthLabel.map { (index: index, label: $0) }
+    }
+    return VStack(alignment: .leading, spacing: 12) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          heatmapTitle
+          heatmapSelection
+          Spacer(minLength: 4)
+          heatmapTotal(total)
         }
-        Spacer(minLength: 4)
-        Text(String(format: localizer.text("%@ · %@ 次"), String(heatmap.year), heatmap.totalCount.formatted()))
-          .font(.caption)
-          .monospacedDigit()
-          .foregroundStyle(AppDesign.ink2)
-          .lineLimit(1)
-      }
+        .fixedSize(horizontal: true, vertical: false)
 
-      HStack(spacing: 12) {
-        heatmapKPI(value: "\(heatmap.activeDays)", label: "活跃天数")
-        heatmapKPI(value: "\(heatmap.peakDayCount)", label: "单日最高")
-        heatmapKPI(value: String(format: "%.1f", heatmap.dailyAverage), label: "日均次数")
+        VStack(alignment: .leading, spacing: 6) {
+          heatmapTitle
+          heatmapTotal(total)
+          heatmapSelection
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+      let kpiLayout = typeSize.isAccessibilitySize
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+        : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+      kpiLayout {
+        ForEach(stats, id: \.1) { value, label in
+          heatmapKPI(value: value, label: label)
+        }
       }
 
       if library.hasLoaded && heatmap.totalCount == 0 {
@@ -437,72 +424,86 @@ struct OverviewMetricsView: View {
           size: .card,
           title: "暂无年度活动"
         )
-      } else {
-        VStack(alignment: .leading, spacing: 6) {
-
-          GeometryReader { geo in
-            let colCount = max(1, heatmap.weeks.count)
-            let gap: CGFloat = 3
-            let cellSize = max(8, floor((geo.size.width - CGFloat(colCount - 1) * gap) / CGFloat(colCount)))
-
-            VStack(alignment: .leading, spacing: 4) {
-              HStack(spacing: gap) {
-                ForEach(heatmap.weeks) { week in
-                  Text(week.monthLabel ?? "")
-                    .font(.system(size: 10))
-                    .foregroundStyle(AppDesign.ink2)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .frame(width: cellSize, alignment: .leading)
-                }
-              }
-              HStack(spacing: gap) {
-                ForEach(heatmap.weeks) { week in
-                  VStack(spacing: gap) {
-                    ForEach(week.days) { day in
-                      Button {
-                        InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-                        let nextDay = selectedHeatmapDay?.id == day.id ? nil : day
-                        withAnimation(ProductMotion.resolve(nextDay != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion)) {
-                          selectedHeatmapDay = nextDay
-                        }
-                      } label: {
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                          .fill(heatmapColor(level: day.level))
-                          .frame(width: cellSize, height: cellSize)
-                          .overlay(
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                              .strokeBorder(selectedHeatmapDay?.id == day.id ? AppDesign.accent : Color.clear, lineWidth: 1.5)
-                          )
-                      }
-                      .buttonStyle(.plain)
-                      .accessibilityLabel(
-                        "\(day.date.formatted(.dateTime.month().day())) " +
-                        String(format: localizer.text("%lld 次"), Int64(day.count))
-                      )
-                    }
-                  }
-                }
-              }
-            }
+      } else if !heatmap.weeks.isEmpty {
+        HeatmapGridLayout(monthColumns: months.map(\.index)) {
+          ForEach(months, id: \.index) { month in
+            Text(month.label)
+              .font(.caption2)
+              .foregroundStyle(AppDesign.ink2)
+              .lineLimit(1)
+              .minimumScaleFactor(0.7)
           }
-          .frame(height: 118)
-
-          HStack(spacing: 4) {
-            Spacer()
-            Text("少").font(.caption2).foregroundStyle(AppDesign.ink2)
-            ForEach(0..<5, id: \.self) { lv in
-              RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                .fill(heatmapColor(level: lv))
-                .frame(width: 10, height: 10)
+          ForEach(heatmap.weeks) { week in
+            VStack(spacing: HeatmapGridLayout.gap) {
+              ForEach(week.days) { day in
+                heatmapCell(day)
+              }
             }
-            Text("多").font(.caption2).foregroundStyle(AppDesign.ink2)
           }
         }
+
+        HStack(spacing: 4) {
+          Text("少").font(.caption2).foregroundStyle(AppDesign.ink2)
+          ForEach(0..<5, id: \.self) { level in
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+              .fill(heatmapColor(level: level))
+              .frame(width: 10, height: 10)
+          }
+          Text("多").font(.caption2).foregroundStyle(AppDesign.ink2)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
       }
     }
     .productCard()
     .accessibilityIdentifier("overviewActivityHeatmap")
+  }
+
+  private var heatmapTitle: some View {
+    Text("年度活动").font(.callout.weight(.semibold))
+  }
+
+  private func heatmapTotal(_ total: String) -> some View {
+    Text(total).font(.caption).monospacedDigit().foregroundStyle(AppDesign.ink2)
+  }
+
+  @ViewBuilder private var heatmapSelection: some View {
+    if let selected = selectedHeatmapDay {
+      HStack(spacing: 5) {
+        Text(selected.date.formatted(.dateTime.month().day()))
+          .foregroundStyle(AppDesign.ink2)
+        Text(String(format: localizer.text("%lld 次"), Int64(selected.count)))
+          .fontWeight(.semibold)
+          .foregroundStyle(AppDesign.accent)
+      }
+      .font(.caption2)
+      .monospacedDigit()
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3)
+      .background(AppDesign.accentSoft, in: Capsule())
+      .transition(.opacity)
+    }
+  }
+
+  private func heatmapCell(_ day: HeatmapDayCell) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+    return Button {
+      InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
+      let nextDay = selectedHeatmapDay?.id == day.id ? nil : day
+      withAnimation(ProductMotion.resolve(nextDay != nil ? ProductMotion.enter : ProductMotion.exit, reduce: reduceMotion)) {
+        selectedHeatmapDay = nextDay
+      }
+    } label: {
+      shape.fill(heatmapColor(level: day.level))
+        .aspectRatio(1, contentMode: .fit)
+        .overlay {
+          shape.strokeBorder(selectedHeatmapDay?.id == day.id ? AppDesign.accent : Color.clear, lineWidth: 1.5)
+        }
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(
+      "\(day.date.formatted(.dateTime.month().day())) " +
+      String(format: localizer.text("%lld 次"), Int64(day.count))
+    )
   }
 
   private func heatmapKPI(value: String, label: String) -> some View {
@@ -587,7 +588,7 @@ struct OverviewMetricsView: View {
                     size: 16,
                     strokeWidth: 1.9,
                     color: copiedEntryID == entry.id ? AppDesign.success : AppDesign.accent,
-                    secondaryColor: copiedEntryID == entry.id ? AppDesign.success : AppDesign.teal
+                    secondaryColor: copiedEntryID == entry.id ? AppDesign.success : AppDesign.iconSecondary
                   )
                   .frame(width: 32, height: 32)
                   .contentShape(Rectangle())
@@ -596,7 +597,9 @@ struct OverviewMetricsView: View {
                 .accessibilityLabel("复制记录")
               }
               Button {
-                selectedRecentEntry = entry
+                dialogAPI.sheet("overview.recentHistoryDetail") {
+                  HistoryDetailView(summary: entry, library: library, controller: controller)
+                }
               } label: {
                 Group {
                   if entry.displayText.isEmpty {
@@ -613,12 +616,54 @@ struct OverviewMetricsView: View {
               }
               .buttonStyle(.plain)
             }
-            .matchedCardSource(id: "recent-\(entry.id)", in: recentZoomNS)
           }
         }
       }
     }
     .productCard()
     .accessibilityIdentifier("overviewRecentHistory")
+  }
+}
+
+/// Measures the seven rows at their actual column width and keeps month labels in a separate row.
+private struct HeatmapGridLayout: Layout {
+  static let gap: CGFloat = 3
+  let monthColumns: [Int]
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let size = columnSize(width: proposal.width, count: subviews.count - monthColumns.count)
+    return CGSize(width: size.width, height: headerHeight(subviews) + 4 + 7 * size.cell + 6 * Self.gap)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let size = columnSize(width: bounds.width, count: subviews.count - monthColumns.count)
+    let step = size.cell + Self.gap
+    let labels = subviews.prefix(monthColumns.count)
+    let header = headerHeight(subviews)
+    var right = bounds.width
+    // Pack from the trailing edge so even a label on the last week stays inside the card.
+    for (label, column) in zip(labels, monthColumns).reversed() {
+      let width = min(label.sizeThatFits(.unspecified).width, bounds.width / CGFloat(monthColumns.count) - 2)
+      let x = max(0, min(CGFloat(column) * step, right - width))
+      label.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY), anchor: .topLeading,
+                  proposal: ProposedViewSize(width: max(0, width), height: header))
+      right = x - 2
+    }
+    for (index, column) in subviews.dropFirst(monthColumns.count).enumerated() {
+      column.place(at: CGPoint(x: bounds.minX + CGFloat(index) * step, y: bounds.minY + header + 4),
+                   anchor: .topLeading, proposal: ProposedViewSize(width: size.cell, height: nil))
+    }
+  }
+
+  private func headerHeight(_ subviews: Subviews) -> CGFloat {
+    subviews.prefix(monthColumns.count).map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+  }
+
+  private func columnSize(width: CGFloat?, count: Int) -> (width: CGFloat, cell: CGFloat) {
+    let gaps = CGFloat(max(0, count - 1)) * Self.gap
+    let ideal = CGFloat(count) * 14 + gaps
+    let width = min(width ?? ideal, CGFloat(count) * 24 + gaps)
+    let cell = max(0, floor((width - gaps) / CGFloat(max(1, count))))
+    return (width, cell)
   }
 }
