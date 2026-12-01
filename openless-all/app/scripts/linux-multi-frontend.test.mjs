@@ -38,7 +38,14 @@ try {
     `#!/usr/bin/env bash\nprintf 'web'; printf ' <%s>' "$@"; printf '\\n'\n`,
   );
   chmodSync(webMock, 0o755);
-  const run = (args = []) => spawnSync(launcher, args, { encoding: 'utf8' });
+  // Explicit Bash invocation also works on Windows with Git Bash installed.
+  const run = (args = []) => {
+    const result = spawnSync('bash', [launcher.replaceAll('\\', '/'), ...args], { encoding: 'utf8' });
+    assert.equal(result.status, args.includes('--frontend=other') || args.includes('--bad') ||
+      (args.length === 1 && args[0] === '--frontend') ? 2 : 0,
+    result.error?.message ?? result.stderr);
+    return result;
+  };
   assert.equal(run().stdout.trim(), 'qt <>');
   assert.equal(run(['--frontend=gtk', '--minimized']).stdout.trim(), 'gtk <--minimized>');
   assert.equal(run(['--minimized', '--frontend', 'gtk']).stdout.trim(), 'gtk <--minimized>');

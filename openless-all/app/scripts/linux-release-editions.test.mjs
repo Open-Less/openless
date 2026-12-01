@@ -20,8 +20,9 @@ try {
   success(run('bash', [join(scripts, 'package-linux-qt.sh'), '--help']));
   assert.equal(run('bash', [join(scripts, 'package-linux-qt.sh'), '--edition', 'bad']).status, 2);
   assert.equal(run('bash', [join(scripts, 'package-linux-qt.sh'), '--edition']).status, 2);
-  if (run('dpkg-deb', ['--version']).status !== 0) {
-    console.log('SKIP: deb payload tests require dpkg-deb');
+  if (process.platform !== 'linux' || run('dpkg-deb', ['--version']).status !== 0) {
+    // /bin/true must be an ELF fixture; macOS supplies Mach-O even if dpkg is installed.
+    console.log('SKIP: deb payload tests require Linux ELF fixtures and dpkg-deb');
   } else {
     const revision = readFileSync(join(root, 'openless-all/linux/host/package-revision'), 'utf8').trim();
     const version = `2.0.2-Beta.3-${revision}`;

@@ -2,7 +2,14 @@
 # One launcher, one backend instance. Qt is the default; GTK is explicitly opt-in,
 # and headless/CLI modes run directly on openless-linux-web with no GUI required.
 set -euo pipefail
-bin_dir=$(dirname "$(readlink -f "$0")")
+# Resolve relative symlinks without GNU-only readlink -f (BSD/macOS lacks it).
+launcher=$0
+while [[ -L "$launcher" ]]; do
+  launcher_dir=$(cd -P -- "$(dirname -- "$launcher")" && pwd)
+  launcher=$(readlink "$launcher")
+  [[ "$launcher" == /* ]] || launcher="$launcher_dir/$launcher"
+done
+bin_dir=$(cd -P -- "$(dirname -- "$launcher")" && pwd)
 lib="$bin_dir/../lib/openless"
 share="$bin_dir/../share/openless"
 if (($# >= 1)) && [[ "$1" == "ctl" || "$1" == "cli" ]]; then
@@ -66,4 +73,5 @@ if [[ ! -x "$binary" ]]; then
 fi
 # Login entries always use the default launcher rather than pinning a toolkit.
 export OPENLESS_LAUNCHER="$bin_dir/openless"
-exec "$binary" "${args[@]}"
+# Bash 3.2 (macOS) treats an empty array as unset under nounset.
+exec "$binary" ${args[@]+"${args[@]}"}
