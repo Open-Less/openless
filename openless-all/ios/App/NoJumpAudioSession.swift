@@ -26,6 +26,7 @@ final class NoJumpAudioSession {
   private var preparingPiP = false
   private var pipSettlement: Task<Void, Never>?
   private var systemInterrupted = false
+  private var interruptionWatchdog: Task<Void, Never>?
   private var protectedDataUnavailable = false
   private var mediaServicesAvailable = true
   private(set) var ownsAudioSession = false
@@ -394,7 +395,9 @@ final class NoJumpAudioSession {
       if type == AVAudioSession.InterruptionType.began.rawValue {
         systemInterrupted = true
         interruptCapture()
+        armInterruptionWatchdog()
       } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+        interruptionWatchdog?.cancel(); interruptionWatchdog = nil
         systemInterrupted = false
         // No automatic playback or capture: shouldResume is irrelevant to a
         // fresh, explicit keyboard request after this interruption has ended.
@@ -424,6 +427,23 @@ final class NoJumpAudioSession {
     cancelIdleKeepAliveExpiry()
     preparingPiP = false
     if captureToken != nil { onInterruption?() }
+  }
+
+  /// `AVAudioSession.interruptionNotification` with `.ended` is not guaranteed to arrive
+  /// for every `.began` (a known system gap, worse around PiP-related audio route changes).
+  /// Without this, a missed `.ended` leaves `systemInterrupted` stuck true forever, so every
+  /// future `activate()`/`acquireCapture()` fails until the app is force-quit. Self-heal
+  /// after a bounded wait instead of trusting the system to always tell us it's over.
+  private func armInterruptionWatchdog() {
+    interruptionWatchdog?.cancel()
+    interruptionWatchdog = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(8)) } catch { return }
+      guard let self, self.systemInterrupted else { return }
+      NSLog("OPENLESS_AUDIO_INTERRUPTION_WATCHDOG clearing stuck systemInterrupted %@", self.diagnosticReport)
+      self.systemInterrupted = false
+      self.interruptionWatchdog = nil
+      self.onChange?()
+    }
   }
 }
 

@@ -109,7 +109,9 @@ nonisolated final class KeyboardPredictionEngine {
       let input = entry.input
       let reading = chinese ? entry.reading : nil
       if input == key || reading == key { exact.append(entry.text) }
-      else if input.hasPrefix(key) || reading?.hasPrefix(key) == true {
+      // A single Latin letter (one pinyin initial, or one English letter) matches too much
+      // of the personal dictionary by prefix alone; require 2+ characters for a fuzzy match.
+      else if key.count >= 2 && (input.hasPrefix(key) || reading?.hasPrefix(key) == true) {
         partial.append(entry.text)
       }
     }

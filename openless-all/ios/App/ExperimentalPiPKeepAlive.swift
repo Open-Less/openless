@@ -143,7 +143,11 @@ struct PiPInlineSource: UIViewRepresentable {
     guard enabled, !isActive, startTimeout == nil, !protectedDataUnavailable,
       UIApplication.shared.isProtectedDataAvailable, makeControllerIfNeeded() else { return }
     lastError = nil
-    manualStartRequested = manually
+    // Both paths explicitly poll-and-call startPictureInPicture(); relying on
+    // canStartPictureInPictureAutomaticallyFromInline alone for the silent-handoff
+    // path was a race against the exact moment the app resigns active, and missing
+    // it even once left PiP dead until the user force-quit the app.
+    manualStartRequested = true
     inlineStartPending = !manually
     updateMountState()
     do {
@@ -159,9 +163,7 @@ struct PiPInlineSource: UIViewRepresentable {
       return
     }
     scheduleStartTimeout(seconds: (manually || !inForeground) ? 6 : 12)
-    if manually {
-      requestPiPStartWhenReady(attempt: 0)
-    }
+    requestPiPStartWhenReady(attempt: 0)
     onChange?()
   }
 
@@ -242,6 +244,10 @@ struct PiPInlineSource: UIViewRepresentable {
       }
     } else {
       if inlineStartPending && !isActive {
+        // The silent-handoff retry loop may have already run out of attempts while
+        // still in-app; the moment the app actually backgrounds is when PiP's
+        // possibility is most likely to flip true, so give it one more fresh pass.
+        requestPiPStartWhenReady(attempt: 0)
         scheduleStartTimeout(seconds: 5)
       }
       refreshBackgroundContentIfNeeded()
@@ -254,6 +260,7 @@ struct PiPInlineSource: UIViewRepresentable {
     inForeground = false
     if enabled {
       if inlineStartPending && !isActive {
+        requestPiPStartWhenReady(attempt: 0)
         scheduleStartTimeout(seconds: 5)
       }
       refreshBackgroundContentIfNeeded()

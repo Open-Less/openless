@@ -724,7 +724,17 @@ private final class TopOverlayWindowHost {
     window.capturesTopProgress = interactiveProgress
     window.capturesUndo = interactiveUndo
     if !interactiveProgress { window.progressCardFrame = .null }
-    if !interactiveUndo { window.undoToastFrame = .null }
+    // The undo pill's real frame comes from SwiftUI's GeometryReader, which only reports
+    // after a layout pass that starts on the *next* run-loop tick — after this call has
+    // already made the window visible and interactive. Give it an immediate, generous top
+    // band to hit-test against instead, so the very first tap never lands in that gap.
+    if interactiveUndo {
+      if window.undoToastFrame.isNull {
+        window.undoToastFrame = CGRect(x: 0, y: 0, width: window.bounds.width, height: 140)
+      }
+    } else {
+      window.undoToastFrame = .null
+    }
     window.isUserInteractionEnabled = interactivePrompt || interactiveProgress || interactiveUndo
     window.isHidden = !visible
   }

@@ -298,6 +298,14 @@ import WebKit
       sink.connect(context.destination);
       source = context.createMediaStreamSource(stream);
       source.connect(processor);
+      // A silent GainNode wired to destination (below) keeps the AudioContext alive on iOS,
+      // but WebKit still treats any AudioContext with audio reaching its destination as a
+      // media session and shows a Now Playing control (Dynamic Island / Lock Screen) with
+      // no title, since nothing here is actual media. Tell it explicitly this is not
+      // playback, so it never registers that control.
+      if (navigator.mediaSession) {
+        try { navigator.mediaSession.playbackState = 'none'; navigator.mediaSession.metadata = null; } catch (_) {}
+      }
       context.onstatechange = () => { if (context.state !== 'running') interrupted('context-' + context.state); };
       if (audioSession) {
         audioSession.onstatechange = () => {

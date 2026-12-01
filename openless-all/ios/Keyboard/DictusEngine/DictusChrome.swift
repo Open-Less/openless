@@ -772,7 +772,9 @@ struct OpenLessToolbarView: View {
         hasNextPage: model.hasNextCandidatePage && model.isComposingPinyin,
         moreTitle: model.t("更多 ›"),
         onSelect: model.onSelectCandidate,
-        onNextPage: model.onNextCandidatePage
+        onNextPage: model.onNextCandidatePage,
+        isExpanded: model.areaMode == .candidatesExpanded,
+        onToggleExpanded: model.onToggleCandidatesExpanded
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       Button(action: model.onToggleCandidatesExpanded) {
@@ -785,13 +787,6 @@ struct OpenLessToolbarView: View {
       }
       .buttonStyle(DictusGlassPressStyle())
     }
-    .simultaneousGesture(
-      DragGesture(minimumDistance: 8).onEnded { value in
-        let dx = value.translation.width, dy = value.translation.height
-        guard abs(dy) > abs(dx) else { return }
-        if model.areaMode == .candidatesExpanded ? dy > 24 : dy < -24 { model.onToggleCandidatesExpanded() }
-      }
-    )
   }
 }
 
@@ -805,6 +800,8 @@ private struct SharpCandidateStripView: UIViewRepresentable {
   let moreTitle: String
   let onSelect: (Int) -> Void
   let onNextPage: () -> Void
+  let isExpanded: Bool
+  let onToggleExpanded: () -> Void
 
   func makeUIView(context: Context) -> CandidateStripScrollView {
     CandidateStripScrollView()
@@ -819,6 +816,8 @@ private struct SharpCandidateStripView: UIViewRepresentable {
       onSelect: onSelect,
       onNextPage: onNextPage
     )
+    uiView.isExpanded = isExpanded
+    uiView.onToggleExpanded = onToggleExpanded
   }
 
   @MainActor
@@ -830,6 +829,9 @@ private struct SharpCandidateStripView: UIViewRepresentable {
     private var renderedMoreTitle = ""
     private var onSelect: (Int) -> Void = { _ in }
     private var onNextPage: () -> Void = {}
+    var isExpanded = false
+    var onToggleExpanded: () -> Void = {}
+    private var verticalGestureFired = false
 
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -864,12 +866,35 @@ private struct SharpCandidateStripView: UIViewRepresentable {
         stack.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor),
         stack.heightAnchor.constraint(equalTo: frameLayoutGuide.heightAnchor),
       ])
+
+      // A second DragGesture layered on top of this scroll view raced its own pan
+      // recognizer for the same touches, so expand/collapse worked only sometimes
+      // and the horizontal scroll itself got flaky. Add a target to the scroll
+      // view's own panGestureRecognizer instead: no second recognizer, no race.
+      panGestureRecognizer.addTarget(self, action: #selector(handlePan(_:)))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func touchesShouldCancel(in view: UIView) -> Bool {
       true
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+      switch recognizer.state {
+      case .began:
+        verticalGestureFired = false
+      case .changed:
+        guard !verticalGestureFired else { return }
+        let translation = recognizer.translation(in: self)
+        guard abs(translation.y) > abs(translation.x) else { return }
+        let shouldToggle = isExpanded ? translation.y > 24 : translation.y < -24
+        guard shouldToggle else { return }
+        verticalGestureFired = true
+        onToggleExpanded()
+      default:
+        break
+      }
     }
 
     func configure(
