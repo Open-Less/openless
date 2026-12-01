@@ -10792,7 +10792,7 @@ Internal flags (set by OpenLess itself, not for regular use):
             assert!(!merged.vocab_rule_write_pending);
             assert!(merged.vocab_pattern.is_empty());
 
-            let mut failure = pending;
+            let mut failure = pending.clone();
             failure.vocab_rule_write_pending = false;
             failure.vocab_rule_write_succeeded = Some(false);
             let merged = merge_local_edits(

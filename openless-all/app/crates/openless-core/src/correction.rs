@@ -3,6 +3,7 @@
 //! Correction rules are separate from vocabulary hints. They support legacy
 //! literal / `{num}` rules plus opt-in bounded regular expressions.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -18,6 +19,11 @@ const MAX_REGEX_SIZE: usize = 1 << 20;
 const MAX_REGEX_PATTERN_BYTES: usize = 4 * 1024;
 const MAX_REGEX_REPLACEMENT_BYTES: usize = 16 * 1024;
 const MAX_REGEX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REGEX_MATCHES_PER_RULE: usize = 100_000;
+const MAX_REGEX_MATCHES_TOTAL: usize = 100_000;
+const MAX_REGEX_RULES_TOTAL: usize = 64;
+const MAX_REGEX_CANDIDATE_REPLACEMENT_BYTES: usize = MAX_REGEX_OUTPUT_BYTES;
+const MAX_REGEX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 const REGEX_OUTPUT_INITIAL_CAPACITY: usize = 64 * 1024;
 
 /// Persistent correction-rule repository with framework-independent paths.
@@ -236,8 +242,23 @@ fn build_validated_regex(pattern: &str, replacement: &str) -> Result<Regex, Back
             format!("invalid correction rule expression: {error}"),
         )
     })?;
+    if regex_can_match_zero_width(&regex) {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidArgument,
+            "correction rule expression must not produce zero-width matches",
+        ));
+    }
     validate_regex_replacement(&regex, replacement)?;
     Ok(regex)
+}
+
+fn regex_can_match_zero_width(regex: &Regex) -> bool {
+    const PROBES: &[&str] = &["", "a", "0", "a0", "a 0", "a\n0", "中 1"];
+    PROBES.iter().any(|probe| {
+        regex
+            .find_iter(probe)
+            .any(|matched| matched.start() == matched.end())
+    })
 }
 
 fn validate_literal_rule_syntax(
@@ -362,24 +383,52 @@ fn is_capture_name_continue(byte: u8) -> bool {
 }
 
 /// Apply enabled correction rules sequentially.
+///
+/// Consecutive regex rules are treated as one matching set. When their matches
+/// overlap, the longest match wins; equal-length matches retain the persisted
+/// rule order. This prevents a broad rule such as `月...号` from consuming the
+/// tail of a more specific `年...月...号` rule.
 pub fn apply_correction_rules(text: &str, rules: &[CorrectionRule]) -> String {
     let mut current = text.to_string();
-    for rule in rules {
-        if !rule.enabled {
+    let mut regex_budget = RegexApplicationBudget::default();
+    let mut index = 0;
+    while index < rules.len() {
+        if regex_budget.exhausted {
+            break;
+        }
+        if !rules[index].enabled {
+            index += 1;
             continue;
         }
-        let pattern = rule.pattern.trim();
-        if pattern.is_empty() {
+        if matches!(rules[index].mode, CorrectionRuleMode::Regex) {
+            let start = index;
+            index += 1;
+            while index < rules.len() {
+                if !rules[index].enabled {
+                    index += 1;
+                    continue;
+                }
+                if !matches!(rules[index].mode, CorrectionRuleMode::Regex) {
+                    break;
+                }
+                index += 1;
+            }
+            current = apply_regex_rules_longest_match_wins(
+                current,
+                &rules[start..index],
+                &mut regex_budget,
+            );
             continue;
         }
-        current = match rule.mode {
-            CorrectionRuleMode::Literal => {
-                apply_literal_rule(&current, pattern, &rule.replacement)
+
+        let rule = &rules[index];
+        if rule.enabled {
+            let pattern = rule.pattern.trim();
+            if !pattern.is_empty() {
+                current = apply_literal_rule(&current, pattern, &rule.replacement);
             }
-            CorrectionRuleMode::Regex => {
-                apply_regex_rule_owned(current, pattern, &rule.replacement)
-            }
-        };
+        }
+        index += 1;
     }
     current
 }
@@ -427,7 +476,13 @@ fn apply_regex_rule_owned(text: String, pattern: &str, replacement: &str) -> Str
     let mut output = BoundedRegexOutput::with_capacity(text.len());
     let mut cursor = 0;
     let mut aborted = false;
+    let mut match_count = 0;
     for captures in regex.captures_iter(&text) {
+        match_count += 1;
+        if match_count > MAX_REGEX_MATCHES_PER_RULE {
+            aborted = true;
+            break;
+        }
         let Some(whole) = captures.get(0) else {
             aborted = true;
             break;
@@ -441,6 +496,172 @@ fn apply_regex_rule_owned(text: String, pattern: &str, replacement: &str) -> Str
         cursor = whole.end();
     }
     if aborted || !output.append(&text[cursor..]) {
+        return text;
+    }
+    output.finish()
+}
+
+struct RegexMatchCandidate {
+    start: usize,
+    end: usize,
+    prepared_rule: usize,
+    replacement: String,
+}
+
+struct PreparedRegexRule<'a> {
+    regex: Regex,
+    replacement: &'a str,
+    rule_order: usize,
+}
+
+#[derive(Default)]
+struct RegexApplicationBudget {
+    rules: usize,
+    matches: usize,
+    candidate_replacement_bytes: usize,
+    scan_bytes: usize,
+    exhausted: bool,
+}
+
+fn apply_regex_rules_longest_match_wins(
+    text: String,
+    rules: &[CorrectionRule],
+    budget: &mut RegexApplicationBudget,
+) -> String {
+    let mut prepared_rules = Vec::new();
+    for (rule_order, rule) in rules.iter().enumerate() {
+        if !rule.enabled || !matches!(rule.mode, CorrectionRuleMode::Regex) {
+            continue;
+        }
+        let pattern = rule.pattern.trim();
+        if pattern.is_empty() {
+            continue;
+        }
+        let Ok(regex) = build_validated_regex(pattern, &rule.replacement) else {
+            continue;
+        };
+        if budget.rules >= MAX_REGEX_RULES_TOTAL {
+            budget.exhausted = true;
+            return text;
+        }
+        budget.rules += 1;
+        prepared_rules.push(PreparedRegexRule {
+            regex,
+            replacement: &rule.replacement,
+            rule_order,
+        });
+    }
+
+    if prepared_rules.is_empty() {
+        return text;
+    }
+
+    let mut candidates = Vec::new();
+    for (prepared_rule, rule) in prepared_rules.iter().enumerate() {
+        let Some(new_scan_bytes) = budget.scan_bytes.checked_add(text.len()) else {
+            budget.exhausted = true;
+            return text;
+        };
+        if new_scan_bytes > MAX_REGEX_SCAN_BYTES {
+            budget.exhausted = true;
+            return text;
+        }
+        budget.scan_bytes = new_scan_bytes;
+
+        let mut rule_aborted = false;
+        let mut match_count = 0;
+        for captures in rule.regex.captures_iter(&text) {
+            let Some(whole) = captures.get(0) else {
+                rule_aborted = true;
+                break;
+            };
+            if whole.start() == whole.end() {
+                continue;
+            }
+            match_count += 1;
+            if match_count > MAX_REGEX_MATCHES_PER_RULE {
+                rule_aborted = true;
+                break;
+            }
+            if budget.matches >= MAX_REGEX_MATCHES_TOTAL {
+                rule_aborted = true;
+                break;
+            }
+            budget.matches += 1;
+            let mut replacement = BoundedRegexOutput::with_capacity(whole.as_str().len());
+            if !expand_replacement(&rule.regex, &captures, rule.replacement, &mut replacement) {
+                rule_aborted = true;
+                break;
+            }
+            let replacement = replacement.finish();
+            let Some(new_replacement_bytes) = budget
+                .candidate_replacement_bytes
+                .checked_add(replacement.len())
+            else {
+                rule_aborted = true;
+                break;
+            };
+            if new_replacement_bytes > MAX_REGEX_CANDIDATE_REPLACEMENT_BYTES {
+                rule_aborted = true;
+                break;
+            }
+            budget.candidate_replacement_bytes = new_replacement_bytes;
+            candidates.push(RegexMatchCandidate {
+                start: whole.start(),
+                end: whole.end(),
+                prepared_rule,
+                replacement,
+            });
+        }
+        if rule_aborted {
+            budget.exhausted = true;
+            return text;
+        }
+    }
+
+    if candidates.is_empty() {
+        return text;
+    }
+
+    candidates.sort_unstable_by(|left, right| {
+        let left_length = left.end - left.start;
+        let right_length = right.end - right.start;
+        right_length
+            .cmp(&left_length)
+            .then_with(|| {
+                prepared_rules[left.prepared_rule]
+                    .rule_order
+                    .cmp(&prepared_rules[right.prepared_rule].rule_order)
+            })
+            .then_with(|| left.start.cmp(&right.start))
+    });
+
+    let mut selected = BTreeMap::new();
+    for candidate in candidates {
+        let overlaps_previous = selected
+            .range(..=candidate.start)
+            .next_back()
+            .is_some_and(|(_, selected)| selected.end > candidate.start);
+        let overlaps_next = selected
+            .range(candidate.start..)
+            .next()
+            .is_some_and(|(start, _)| *start < candidate.end);
+        if overlaps_previous || overlaps_next {
+            continue;
+        }
+        selected.insert(candidate.start, candidate);
+    }
+
+    let mut output = BoundedRegexOutput::with_capacity(text.len());
+    let mut cursor = 0;
+    for candidate in selected.into_values() {
+        if !output.append(&text[cursor..candidate.start]) || !output.append(&candidate.replacement)
+        {
+            return text;
+        }
+        cursor = candidate.end;
+    }
+    if !output.append(&text[cursor..]) {
         return text;
     }
     output.finish()
@@ -729,6 +950,45 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_regex_rules_choose_longest_match_before_shorter_rule() {
+        let rules = vec![
+            rule_with_mode(
+                r"([0-9]+)月([0-9]+)(?:号|日)",
+                "$1-$2",
+                CorrectionRuleMode::Regex,
+            ),
+            rule_with_mode(
+                r"([0-9]+)年([0-9]+)月([0-9]+)(?:号|日)",
+                "$1-$2-$3",
+                CorrectionRuleMode::Regex,
+            ),
+        ];
+        assert_eq!(apply_correction_rules("26年11月25号", &rules), "26-11-25");
+        assert_eq!(apply_correction_rules("11月25日", &rules), "11-25");
+
+        let later_start_longer = vec![
+            rule_with_mode(r"abc", "X", CorrectionRuleMode::Regex),
+            rule_with_mode(r"bcde", "Y", CorrectionRuleMode::Regex),
+        ];
+        assert_eq!(apply_correction_rules("abcde", &later_start_longer), "aY");
+
+        let context_sensitive = vec![rule_with_mode(r"\Bfoo", "X", CorrectionRuleMode::Regex)];
+        assert_eq!(apply_correction_rules("afoo", &context_sensitive), "aX");
+
+        let mut disabled_literal = rule("never", "x");
+        disabled_literal.enabled = false;
+        let separated_by_disabled_literal = vec![
+            rule_with_mode(r"abc", "X", CorrectionRuleMode::Regex),
+            disabled_literal,
+            rule_with_mode(r"bcde", "Y", CorrectionRuleMode::Regex),
+        ];
+        assert_eq!(
+            apply_correction_rules("abcde", &separated_by_disabled_literal),
+            "aY"
+        );
+    }
+
+    #[test]
     fn regex_rules_preserve_literal_rule_metacharacters() {
         assert_eq!(apply_rule("a+b", "a+b", "literal"), "literal");
         assert_eq!(
@@ -757,6 +1017,22 @@ mod tests {
             "$2",
         );
         assert_eq!(missing_capture.unwrap_err().code, BackendErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn regex_validation_rejects_patterns_that_match_empty_text() {
+        assert!(
+            validate_correction_rule_syntax_with_mode(&CorrectionRuleMode::Regex, r".*", "x",)
+                .is_err()
+        );
+        assert!(
+            validate_correction_rule_syntax_with_mode(&CorrectionRuleMode::Regex, r"\b", "x",)
+                .is_err()
+        );
+        assert!(
+            validate_correction_rule_syntax_with_mode(&CorrectionRuleMode::Regex, r"\B", "x",)
+                .is_err()
+        );
     }
 
     #[test]
