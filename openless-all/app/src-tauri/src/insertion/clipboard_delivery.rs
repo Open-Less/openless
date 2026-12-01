@@ -107,12 +107,34 @@ pub(crate) fn insert_with(
     expected: Option<u64>,
     mut still_current: impl FnMut() -> bool,
 ) -> InsertStatus {
-    insert_with_confirmation(
+    insert_with_policy(
         clipboard,
         text,
         restore_after_paste,
         expected,
         &mut still_current,
+        false,
+        None::<fn() -> bool>,
+    )
+}
+
+/// Ordinary Windows paste may continue when an external clipboard owner has
+/// republished the exact inserted text but removed OpenLess's receipt marker.
+/// Selection/target-bound delivery must keep the strict ownership policy.
+pub(crate) fn insert_with_same_text_tolerance(
+    clipboard: &mut impl ClipboardDelivery,
+    text: &str,
+    restore_after_paste: bool,
+    expected: Option<u64>,
+    mut still_current: impl FnMut() -> bool,
+) -> InsertStatus {
+    insert_with_policy(
+        clipboard,
+        text,
+        restore_after_paste,
+        expected,
+        &mut still_current,
+        true,
         None::<fn() -> bool>,
     )
 }
@@ -123,6 +145,26 @@ pub(crate) fn insert_with_confirmation(
     restore_after_paste: bool,
     expected: Option<u64>,
     mut still_current: impl FnMut() -> bool,
+    confirm: Option<impl FnOnce() -> bool>,
+) -> InsertStatus {
+    insert_with_policy(
+        clipboard,
+        text,
+        restore_after_paste,
+        expected,
+        &mut still_current,
+        false,
+        confirm,
+    )
+}
+
+fn insert_with_policy(
+    clipboard: &mut impl ClipboardDelivery,
+    text: &str,
+    restore_after_paste: bool,
+    expected: Option<u64>,
+    mut still_current: impl FnMut() -> bool,
+    allow_unowned_same_text: bool,
     confirm: Option<impl FnOnce() -> bool>,
 ) -> InsertStatus {
     if text.is_empty() {
@@ -163,14 +205,27 @@ pub(crate) fn insert_with_confirmation(
         }
         return InsertStatus::NotRequested;
     }
-    // AX/UIA validation can cross a newer external copy. Never dispatch that content.
-    if !owns(clipboard, &plan) {
-        return InsertStatus::NotRequested;
+    // AX/UIA validation can cross a newer external copy. Strict selection/target-bound
+    // delivery must never dispatch unowned content. Ordinary Windows paste may still
+    // dispatch when the external owner left the exact final text in place; restoration
+    // remains disabled because the receipt is no longer attributable to OpenLess.
+    let receipt_owned = owns(clipboard, &plan);
+    if !receipt_owned {
+        let same_text = clipboard.text().ok().flatten().as_deref() == Some(text);
+        if !allow_unowned_same_text || !same_text {
+            return InsertStatus::NotRequested;
+        }
+        log::warn!(
+            "[insertion] clipboard receipt changed but exact text remains; dispatching without restore"
+        );
     }
     let status = match clipboard.paste() {
         Ok(()) | Err(DispatchError::OutcomeUnknown) => InsertStatus::PasteSent,
         Err(DispatchError::NotSent) => {
-            return if owns(clipboard, &plan) {
+            let receipt_owned = owns(clipboard, &plan);
+            let same_text = allow_unowned_same_text
+                && clipboard.text().ok().flatten().as_deref() == Some(text);
+            return if receipt_owned || same_text {
                 InsertStatus::CopiedFallback
             } else {
                 InsertStatus::NotRequested

@@ -125,6 +125,47 @@ impl TextInserter {
         expected_clipboard: Option<u64>,
         still_current: impl FnMut() -> bool,
     ) -> InsertStatus {
+        self.insert_guarded_with_tolerance(
+            text,
+            restore,
+            shortcut,
+            expected_clipboard,
+            still_current,
+            false,
+        )
+    }
+
+    /// Ordinary Windows paste may tolerate an external owner republishing the exact text.
+    /// Target-bound and selection delivery must use `insert_guarded` instead.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn insert_guarded_for_ordinary_paste(
+        &self,
+        text: &str,
+        restore: bool,
+        shortcut: PasteShortcut,
+        expected_clipboard: Option<u64>,
+        still_current: impl FnMut() -> bool,
+    ) -> InsertStatus {
+        self.insert_guarded_with_tolerance(
+            text,
+            restore,
+            shortcut,
+            expected_clipboard,
+            still_current,
+            true,
+        )
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn insert_guarded_with_tolerance(
+        &self,
+        text: &str,
+        restore: bool,
+        shortcut: PasteShortcut,
+        expected_clipboard: Option<u64>,
+        still_current: impl FnMut() -> bool,
+        allow_unowned_same_text: bool,
+    ) -> InsertStatus {
         let mut clipboard = match NativeClipboardDelivery::new(shortcut) {
             Ok(clipboard) => clipboard,
             Err(error) => {
@@ -132,13 +173,37 @@ impl TextInserter {
                 return InsertStatus::Failed;
             }
         };
-        clipboard_delivery::insert_with(
-            &mut clipboard,
-            text,
-            restore,
-            expected_clipboard,
-            still_current,
-        )
+        #[cfg(target_os = "windows")]
+        {
+            if allow_unowned_same_text {
+                clipboard_delivery::insert_with_same_text_tolerance(
+                    &mut clipboard,
+                    text,
+                    restore,
+                    expected_clipboard,
+                    still_current,
+                )
+            } else {
+                clipboard_delivery::insert_with(
+                    &mut clipboard,
+                    text,
+                    restore,
+                    expected_clipboard,
+                    still_current,
+                )
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = allow_unowned_same_text;
+            clipboard_delivery::insert_with(
+                &mut clipboard,
+                text,
+                restore,
+                expected_clipboard,
+                still_current,
+            )
+        }
     }
 
     /// Windows 路径：写剪贴板 + 模拟 `paste_shortcut`。

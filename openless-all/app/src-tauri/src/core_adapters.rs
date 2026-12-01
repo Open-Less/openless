@@ -5397,7 +5397,13 @@ impl TauriTextInsertionSession {
                             },
                             || {
                                 let inserter = crate::insertion::TextInserter::new();
-                                inserter.insert_guarded(&text, restore, shortcut, None, || true)
+                                inserter.insert_guarded_for_ordinary_paste(
+                                    &text,
+                                    restore,
+                                    shortcut,
+                                    None,
+                                    || true,
+                                )
                             },
                         )
                     })

@@ -194,6 +194,59 @@ fn external_copy_during_validation_prevents_dispatch_even_with_identical_text() 
 }
 
 #[test]
+fn ordinary_paste_dispatches_when_external_owner_keeps_exact_text() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    external_copy(&board, "original");
+    let mut clipboard = Clipboard::new(&board);
+    let mut validations = 0;
+    let status = clipboard_delivery::insert_with_same_text_tolerance(
+        &mut clipboard,
+        "result A",
+        true,
+        None,
+        || {
+            validations += 1;
+            if validations == 2 {
+                external_copy(&board, "result A");
+            }
+            true
+        },
+    );
+    assert_eq!(status, InsertStatus::PasteSent);
+    let board = board.lock().unwrap();
+    assert_eq!(board.dispatched, ["result A"]);
+    assert_eq!(board.consumed, ["result A"]);
+    // The receipt no longer proves OpenLess owns the clipboard, so restore is skipped.
+    assert_eq!(board.text.as_deref(), Some("result A"));
+    assert_eq!(board.revision, 3);
+}
+
+#[test]
+fn ordinary_paste_still_rejects_an_external_different_text() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    external_copy(&board, "original");
+    let mut clipboard = Clipboard::new(&board);
+    let mut validations = 0;
+    let status = clipboard_delivery::insert_with_same_text_tolerance(
+        &mut clipboard,
+        "result A",
+        true,
+        None,
+        || {
+            validations += 1;
+            if validations == 2 {
+                external_copy(&board, "different external text");
+            }
+            true
+        },
+    );
+    assert_eq!(status, InsertStatus::NotRequested);
+    let board = board.lock().unwrap();
+    assert!(board.dispatched.is_empty());
+    assert_eq!(board.text.as_deref(), Some("different external text"));
+}
+
+#[test]
 fn external_copy_during_consumption_beats_restore_and_conditional_result_fallback() {
     for new_copy in [Some("new user copy"), Some("result A"), None] {
         let board = Arc::new(Mutex::new(Board::default()));
