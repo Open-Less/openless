@@ -40,17 +40,47 @@ export const previewHistoryEntries: DictationSession[] = OL_DATA.history.map((h,
   polishMs: [1240, 890, 12400, null][i % 4],
 }));
 
-previewHistoryEntries.push({
-  ...previewHistoryEntries[0],
-  id: 'mock-quick-note',
-  source: 'quick_note',
-  durationMs: 1200,
-  rawTranscript: 'Remember to bring the notes to the planning meeting.',
-  finalText: 'Bring the notes to the planning meeting.',
-  appName: null,
-  insertStatus: 'notRequested',
-  hasAudioRecording: true,
-});
+previewHistoryEntries.push(
+  {
+    ...previewHistoryEntries[0],
+    id: 'mock-quick-note',
+    source: 'quick_note',
+    durationMs: 1200,
+    rawTranscript: 'Remember to bring the notes to the planning meeting.',
+    finalText: 'Bring the notes to the planning meeting.',
+    appName: null,
+    insertStatus: 'notRequested',
+    hasAudioRecording: true,
+  },
+  {
+    ...previewHistoryEntries[0],
+    id: 'mock-failed-with-audio',
+    source: 'voice',
+    durationMs: 4200,
+    rawTranscript: '',
+    finalText: '',
+    insertStatus: 'failed',
+    errorCode: 'transcribeFailed',
+    hasAudioRecording: true,
+    llmProvider: null,
+    llmModel: null,
+    polishMs: null,
+  },
+  {
+    ...previewHistoryEntries[0],
+    id: 'mock-failed-no-audio',
+    source: 'voice',
+    durationMs: 1800,
+    rawTranscript: '',
+    finalText: '',
+    insertStatus: 'failed',
+    errorCode: 'recordingFailed',
+    hasAudioRecording: false,
+    llmProvider: null,
+    llmModel: null,
+    polishMs: null,
+  },
+);
 
 export const previewActivityDays: ActivityDay[] = (() => {
   const days: ActivityDay[] = [];

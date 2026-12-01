@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$ArtifactsRoot = "",
   [switch]$SkipRustInstall,
   [switch]$SkipNpmCi,
@@ -174,10 +174,29 @@ function Repair-TauriMsiBundle {
   $locale = Join-Path $wixRoot "locale.wxl"
   $msiPath = Get-MsiPath
 
-  foreach ($requiredPath in @($mainObject, $imeObject, $locale, $env:OPENLESS_IME_DLL_X64, $env:OPENLESS_IME_DLL_X86)) {
+  foreach ($requiredPath in @($mainObject, $locale, $env:OPENLESS_IME_DLL_X64, $env:OPENLESS_IME_DLL_X86)) {
     if ([string]::IsNullOrWhiteSpace($requiredPath) -or -not (Test-Path $requiredPath)) {
       throw "Cannot repair Tauri MSI bundle because a required file is missing: $requiredPath"
     }
+  }
+
+  if (-not (Test-Path $imeObject)) {
+    $wxs = Join-Path $appRoot "..\windows\wix\openless-ime.wxs"
+    if (-not (Test-Path -LiteralPath $wxs -PathType Leaf)) {
+      throw "Cannot repair Tauri MSI bundle because WiX fragment is missing: $wxs"
+    }
+    $candle = Find-WixTool "candle.exe"
+    $version = (Get-Content (Join-Path $appRoot "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
+    $renderedWxs = Join-Path $wixRoot "openless-ime.rendered.wxs"
+    $wxsContent = (Get-Content -LiteralPath $wxs -Raw).Replace("{{version}}", $version)
+    Set-Content -LiteralPath $renderedWxs -Value $wxsContent -Encoding utf8
+    & $candle -nologo -arch x64 -ext WixUIExtension -ext WixUtilExtension -out $imeObject $renderedWxs
+    if ($LASTEXITCODE -ne 0) {
+      throw "WiX candle.exe failed with exit code $LASTEXITCODE."
+    }
+  }
+  if (-not (Test-Path $imeObject)) {
+    throw "Cannot repair Tauri MSI bundle because a required file is missing: $imeObject"
   }
 
   $bundleDir = Split-Path -Parent $msiPath

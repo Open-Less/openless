@@ -124,7 +124,10 @@ export function DebugToolsSection() {
 
   return (
     <Card>
-      <SettingRow label={t('settings.recording.recordAudioForDebugLabel')}>
+      <SettingRow
+        label={t('settings.recording.recordAudioForDebugLabel')}
+        desc={t('settings.recording.recordAudioForDebugDesc')}
+      >
         <Toggle on={prefs.recordAudioForDebug} onToggle={onRecordAudioForDebugChange} />
       </SettingRow>
       {prefs.recordAudioForDebug && (
@@ -149,7 +152,10 @@ export function DebugToolsSection() {
           </SettingRow>
         </>
       )}
-      <SettingRow label={t('settings.recording.audioRecordingMaxEntriesLabel')}>
+      <SettingRow
+        label={t('settings.recording.audioRecordingMaxEntriesLabel')}
+        desc={t('settings.recording.audioRecordingMaxEntriesDesc')}
+      >
         <div
           style={{
             display: 'flex',
@@ -167,13 +173,7 @@ export function DebugToolsSection() {
             value={prefs.audioRecordingMaxEntries ?? ''}
             onChange={(e) => onAudioRecordingMaxEntriesChange(e.target.value)}
             style={{ width: mobile ? '100%' : 80, textAlign: 'right' }}
-            disabled={!prefs.recordAudioForDebug}
           />
-          {mobile && (
-            <span style={{ fontSize: 11, color: 'var(--ol-ink-4)', lineHeight: 1.45 }}>
-              {t('settings.recording.audioRecordingMaxEntriesDesc')}
-            </span>
-          )}
         </div>
       </SettingRow>
       {/* Cursor context probe. Milestone 1's deliverable "see with your own eyes what it reads in
@@ -207,7 +207,7 @@ export function DebugToolsSection() {
                 background: 'var(--ol-surface-2)',
                 border: '0.5px solid var(--ol-line-strong)',
                 maxWidth: 420,
-                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
               }}
             >
               <div>
@@ -248,7 +248,7 @@ export function DebugToolsSection() {
                 whiteSpace: mobile ? 'normal' : 'nowrap',
                 overflow: mobile ? 'visible' : 'hidden',
                 textOverflow: mobile ? 'clip' : 'ellipsis',
-                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
                 maxWidth: mobile ? '100%' : 220,
               }}
               title={exportMessage}
@@ -263,7 +263,7 @@ export function DebugToolsSection() {
                 fontSize: 11,
                 color: 'var(--ol-err)',
                 lineHeight: 1.45,
-                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
                 maxWidth: mobile ? '100%' : 280,
               }}
               title={exportMessage}

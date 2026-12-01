@@ -1369,7 +1369,7 @@ function MetaItem({ label, value }: { label: string; value: string }) {
           fontSize: 12.5,
           lineHeight: 1.5,
           color: 'var(--ol-ink-2)',
-          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
         }}
       >
         {value}

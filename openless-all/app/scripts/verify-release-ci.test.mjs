@@ -16,6 +16,16 @@ assert.equal(
         status: 'completed',
         conclusion: 'skipped',
       },
+      {
+        name: 'linux-validation',
+        status: 'completed',
+        conclusion: 'skipped',
+      },
+      {
+        name: 'Optional official-provider live acceptance',
+        status: 'completed',
+        conclusion: 'skipped',
+      },
     ]),
   ),
   true,

@@ -148,10 +148,11 @@ jobs:
       - name: Check mobile Core
         timeout-minutes: 5
         run: cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-core --all-targets --locked -- -D warnings
-      - name: Test predictions and native audio
+      - name: Test interface resources, predictions and native audio
         timeout-minutes: 5
         working-directory: openless-all/ios
         run: |
+          python3 scripts/test-interface-resources.py
           python3 scripts/build-predictions.py
           bash scripts/test-predictions.sh
           bash scripts/test-audio.sh

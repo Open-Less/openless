@@ -114,7 +114,9 @@ fn existing_recording_path(session_id: &str) -> Result<std::path::PathBuf, Strin
 fn remove_recording_files(session_id: &str) {
     if let Ok(candidates) = recording_path_candidates(session_id) {
         for path in candidates {
+            let raw_path = path.with_extension("raw.wav");
             let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(raw_path);
         }
     }
 }

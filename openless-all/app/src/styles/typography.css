@@ -42,11 +42,6 @@
   white-space: normal;
 }
 
-/* Titles rendered as <p>/<span>/<div>: come after the paragraph rule so balance wins. */
-:where(.ol-overview-year-title, .ol-history-materials-title, .ol-channel-dialog-title) {
-  text-wrap: balance;
-}
-
 :where(
   td,
   time,
@@ -64,10 +59,7 @@
   .ol-history-pipeline-duration,
   .ol-percent-loader-label,
   .ol-github-login-code,
-  .ol-translation-count,
-  .ol-notification-progress-value,
-  .ol-vocab-preset-item-count,
-  .ol-slider-value-input
+  .ol-translation-count
 ) {
   font-variant-numeric: tabular-nums;
 }

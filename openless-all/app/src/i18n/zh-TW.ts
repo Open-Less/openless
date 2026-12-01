@@ -175,7 +175,8 @@ export const zhTW: typeof zhCN = {
     merge: '合併，並逐項處理衝突',
     replace: '使用雲端資料取代本機同步資料',
     replaceWarning: '此操作會取代同步範圍內的本機資料。若要保留本機修改，請選擇合併。',
-    mergeOverwriteDirection: '發生衝突時，選擇本機版本會在合併同步時覆蓋對應的雲端項目，選擇雲端版本會覆蓋對應的本機項目。',
+    mergeOverwriteDirection:
+      '發生衝突時，選擇本機版本會在合併同步時覆蓋對應的雲端項目，選擇雲端版本會覆蓋對應的本機項目。',
     restoreCheck: '我已檢查還原方式和衝突處理選擇。',
     applyRestore: '確認還原',
     conflictProgress: '已處理 {{selected}} / {{total}} 項衝突',
@@ -789,6 +790,7 @@ export const zhTW: typeof zhCN = {
     retranscribeFailed: '重新轉錄失敗：{{err}}',
     retranscribeErrors: {
       NoSpeech: '辨識服務未傳回文字；原錄音已保留',
+      CaptureFiltered: '錄音輸入被系統靜音門檻或語音隔離過濾，未能完整進入辨識管線；原錄音已保留',
       Missing: '原錄音檔案不存在',
       InvalidAudio: '錄音為空或格式損壞',
       Permission: '無法讀取錄音，請檢查檔案權限',
@@ -800,6 +802,16 @@ export const zhTW: typeof zhCN = {
       Provider: '辨識服務請求失敗，請檢查渠道或網路後重試',
       InvalidId: '這筆記錄的錄音識別碼無效',
     },
+    failedStatus: {
+      recordingFailed: '錄音中斷',
+      emptyTranscript: '未辨識到語音',
+      transcribeFailed: '辨識失敗',
+      polishFailed: '處理失敗',
+      insertFailed: '插入失敗',
+    },
+    audioRetranscribeHint: '已保留原錄音，可播放或重新轉錄。',
+    audioPlayableHint: '已保留原錄音。',
+    audioUnavailableHint: '未保留可用錄音，無法重新轉錄。',
     showRaw: '查看原文',
     hideRaw: '隱藏原文',
     rawLabel: '原文',
@@ -991,7 +1003,7 @@ export const zhTW: typeof zhCN = {
       uploadIcon: '為「{{name}}」上傳 SVG 圖示',
       resetIcon: '還原預設圖示',
       iconSaved: '圖示已儲存',
-      iconInvalid: '請選擇不含外部資源的有效 SVG 圖示（最大 256 KB）。',
+      iconInvalid: '請選擇不含外部資源的有效 SVG 圖示（最大 256 KB）。',
       iconSaveFailed: '圖示儲存失敗，請再試一次。',
       selectionListTitle: '選區書面潤色風格',
       selectionListDesc:
@@ -1184,7 +1196,8 @@ export const zhTW: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: '向「隨便問」提供應用程式名稱',
-      description: '喚起「隨便問」時，記錄前景及已開啟的應用程式名稱，並在送出問題時提供給模型。不讀取視窗內容。',
+      description:
+        '喚起「隨便問」時，記錄前景及已開啟的應用程式名稱，並在送出問題時提供給模型。不讀取視窗內容。',
       saveFailed: '無法更新「隨便問」的桌面內容權限。',
     },
     title: '隨便問',
@@ -1330,8 +1343,7 @@ export const zhTW: typeof zhCN = {
 
       title: '表達習慣',
       enabled: '學習表達習慣',
-      description:
-        '學習分行和標點習慣，用於後續潤飾。',
+      description: '學習分行和標點習慣，用於後續潤飾。',
       status: '已形成 {{count}} 項穩定偏好',
       clear: '清除表達習慣',
       error: '無法讀取或儲存表達習慣，請重試。',
@@ -1354,15 +1366,13 @@ export const zhTW: typeof zhCN = {
       characters: '{{count}} 個字元',
       reset: '恢復預設參數',
       saveError: '儲存失敗，請重試。',
-      description:
-        '從聽寫後的手動改詞中學習，確認後加入詞典。',
+      description: '從聽寫後的手動改詞中學習，確認後加入詞典。',
     },
     dataStorage: {
       title: '資料儲存',
       desc: '本機保留的歷史會話與對話上下文。',
       cursorContextLabel: '遊標上下文（實驗）',
-      cursorContextDesc:
-        '潤飾時將游標附近的文字提供給模型參考。',
+      cursorContextDesc: '潤飾時將游標附近的文字提供給模型參考。',
     },
     localMigration: {
       title: '本機設定遷移',
@@ -1429,6 +1439,8 @@ export const zhTW: typeof zhCN = {
       microphoneDialogTitle: '麥克風',
       microphoneDialogDesc: '選擇能捕捉到您聲音的麥克風。如果指示條沒有移動，請嘗試其他麥克風。',
       microphoneMonitorError: '輸入電平監聽失敗：{{message}}',
+      macosVoiceIsolationTitle: '系統「語音隔離」已開啟，可能過濾人聲導致無聲；建議切為標準模式',
+      macosVoiceIsolationAction: '更改麥克風模式',
       capsuleLabel: '錄音膠囊',
       capsuleDesc: '錄音 / 轉寫時在螢幕底部顯示半透明膠囊。',
       capsuleTranscriptLabel: '顯示串流原文',
@@ -1458,13 +1470,11 @@ export const zhTW: typeof zhCN = {
         systemNoise: '系統降噪',
         systemAgc: '系統自動增益',
         unavailable: '目前裝置不支援',
-        androidEffectsHint:
-          '使用裝置提供的回聲消除、降噪和自動增益。',
+        androidEffectsHint: '使用裝置提供的回聲消除、降噪和自動增益。',
         effectsActive: '本次錄音已啟用系統音效。',
         spectrum: '輸入／處理後頻譜',
-        spectrumHint:
-          '比較錄音處理前後的頻譜。',
-        spectrumLegend: '灰色：輸入 · 彩色：處理後 · 20 Hz–24 kHz',
+        spectrumHint: '比較錄音處理前後的頻譜。',
+        spectrumLegend: '灰色：輸入 · 彩色：處理後 · 20 Hz–24 kHz',
         spectrumWaiting: '等待錄音',
         presets: '均衡器預設',
         choosePreset: '選擇預設',
@@ -1506,11 +1516,9 @@ export const zhTW: typeof zhCN = {
         reset: '恢復增強預設設定',
       },
       echoCancellationLabel: '播放回聲抑制',
-      echoCancellationDesc:
-        '使用本機播放參考，抑制錄音中的系統聲音回聲。下次錄音生效。',
+      echoCancellationDesc: '使用本機播放參考，抑制錄音中的系統聲音回聲。下次錄音生效。',
       audioEnhancementLabel: '語音增強',
-      audioEnhancementDesc:
-        '降低背景噪音，並自動調整音量。下次錄音生效。',
+      audioEnhancementDesc: '降低背景噪音，並自動調整音量。下次錄音生效。',
       muteDuringRecordingLabel: '錄音時靜音',
       muteDuringRecordingDesc: '錄音期間臨時靜音系統輸出，避免揚聲器迴音。',
       audioCueLabel: '錄音提示音',
@@ -2250,8 +2258,7 @@ export const zhTW: typeof zhCN = {
     remoteInput: {
       title: '遠端輸入',
       enableLabel: '啟用遠端輸入',
-      enableDesc:
-        '手機或平板透過瀏覽器遠端錄音，文字輸入到電腦游標處。',
+      enableDesc: '手機或平板透過瀏覽器遠端錄音，文字輸入到電腦游標處。',
       portLabel: '監聽連線埠',
       defaultModeLabel: '預設錄音方式',
       modeToggle: '點選切換',
@@ -2262,18 +2269,15 @@ export const zhTW: typeof zhCN = {
       portInUse: '連線埠 {{port}} 被佔用，請更換',
       startError: '遠端輸入服務啟動失敗：{{reason}}',
       securityHint: '僅同一區域網路可存取，需輸入配對碼；不用時建議關閉。',
-      certHint:
-        '首次連線需先核對憑證指紋，再選擇信任。',
+      certHint: '首次連線需先核對憑證指紋，再選擇信任。',
       certFingerprintLabel: '本機根憑證 SHA-256',
       certFingerprintCopy: '複製完整指紋',
       certFingerprintCopied: '已複製指紋',
       certFingerprintUnavailable: '完整指紋無法取得。請勿安裝或信任下載的憑證。',
       certVerifyHint:
         '在手機的憑證詳細資料中核對 SHA-256，與上方 64 個字元完全一致後再信任；不一致或無法查看完整指紋時，請停止並移除憑證。',
-      certProfileHint:
-        '描述檔只應包含這一張根憑證。',
-      certTrustWarning:
-        '僅在可信的私人網路中安裝；不再使用時，請從手機移除憑證。',
+      certProfileHint: '描述檔只應包含這一張根憑證。',
+      certTrustWarning: '僅在可信的私人網路中安裝；不再使用時，請從手機移除憑證。',
       certSetupLink: '複製 iPhone 憑證連結',
       waitingStart: '服務尚未啟動。請關閉開關再開啟一次，不要重啟軟體。',
       starting: '正在啟動遠端輸入服務…',
@@ -2583,7 +2587,7 @@ export const zhTW: typeof zhCN = {
     foundryPrepareModelSkipped: '模型已下載，跳過下載階段',
     foundryPrepareDone: '已完成',
     foundryPrepareWaiting: '等待中',
-    foundryApproxSizeMb: '約 {{mb}} MB',
+    foundryApproxSizeMb: '約 {{mb}} MB',
     foundryLanguageLabel: '識別語言',
     foundryLanguageAuto: '自動',
     foundryLanguageZh: '中文 zh',

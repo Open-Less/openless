@@ -244,7 +244,6 @@ pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedD
             continue;
         }
         let permitted = retained.kind == DocumentKind::DeviceProfile
-            || retained.kind == DocumentKind::VocabularyPresets && retained.id == "builtin:ai-research"
             || capsule_v2
             || retained.kind == DocumentKind::Preferences
                 && preference_field(&retained.id).is_none()
