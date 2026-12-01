@@ -110,6 +110,7 @@ fn main() {
             std::process::exit(if error.kind() == std::io::ErrorKind::AddrInUse { 0 } else { 1 });
         }
     };
+    // Keep file creation/rotation after ownership, but before any backend startup.
     initialize_logging(&data_dir());
     let host = std::sync::Arc::new(init_host(cli_headless));
     let lifecycle_runtime = host.runtime.clone().unwrap_or_else(|| std::sync::Arc::new(tokio::runtime::Runtime::new().expect("lifecycle runtime")));
@@ -639,7 +640,7 @@ fn init_host(headless: bool) -> Host {
             // "backend is not started" —— 表现就是「按快捷键没反应」。
             match runtime.block_on(runtime_parts.backend.start()) {
                 Ok(_) => println!("[linux-web] 后端已启动"),
-                Err(error) => eprintln!("[linux-web] 后端启动失败：{error}"),
+                Err(error) => log::error!("{}", startup_failure_log(&error)),
             }
             // E2EE 云同步的会话只在「真正连一次」之后才会恢复：纯 `status()`
             // 在冷启动永远是 signed_out（界面据此提示「请重新登录」）。
@@ -3289,12 +3290,7 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
         let payload = match reply {
             Ok(value) => json!({ "ok": true, "value": value }),
             Err(error) => {
-                // 前端只显示友好文案，真实错误码在这里留一份，排障时查 journal。
-                println!(
-                    "[cmd] {} -> error: {}",
-                    message_command(&body),
-                    error
-                );
+                log::warn!("{}", command_failure_log(&body, &error));
                 control_error(error)
             }
         };
@@ -3332,13 +3328,24 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
     Ok(())
 }
 
-/// SSE：把后端事件推给页面（Qt/CEF/浏览器都能直接用）。
-/// 从请求体里取出命令名（仅用于错误日志）。
+// BackendError's free-form message/details can contain provider credentials,
+// URLs or echoed arguments. Only the typed code is safe for diagnostic logs.
+fn startup_failure_log(error: &openless_core::BackendError) -> String {
+    format!("[linux-web] backend startup failed: stage=backend.start code={:?}", error.code)
+}
+
+fn command_failure_log(body: &[u8], error: &openless_core::BackendError) -> String {
+    format!("[cmd] command={} failed: code={:?}", message_command(body), error.code)
+}
+
+/// Extract only a bounded command identifier, never arguments or malformed input.
 fn message_command(body: &[u8]) -> String {
     serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|value| value.get("command").and_then(|c| c.as_str()).map(str::to_string))
-        .unwrap_or_default()
+        .filter(|command| !command.is_empty() && command.len() <= 96
+            && command.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'))
+        .unwrap_or_else(|| "<invalid>".into())
 }
 
 fn stream_events(mut stream: TcpStream, host: &Host) -> std::io::Result<()> {
@@ -3543,6 +3550,38 @@ mod http_resource_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn sensitive_error() -> openless_core::BackendError {
+        let mut error = openless_core::BackendError::new(
+            openless_core::BackendErrorCode::Provider,
+            "https://user:message-secret@example.com?token=message-secret",
+        );
+        error.details = Some(json!({"apiKey": "details-secret"}));
+        error
+    }
+
+    #[test]
+    fn failure_logs_omit_free_form_errors_and_request_arguments() {
+        let error = sensitive_error();
+        assert_eq!(startup_failure_log(&error),
+            "[linux-web] backend startup failed: stage=backend.start code=Provider");
+        assert_eq!(command_failure_log(
+            br#"{"command":"save_credentials","args":{"apiKey":"request-secret","text":"private text"}}"#, &error),
+            "[cmd] command=save_credentials failed: code=Provider");
+        for body in [
+            br#"{"command":"save_credentials\nforged log token=secret"}"#.as_slice(),
+            br#"{"command":"https://user:secret@example.com"}"#,
+            br#"{"args":{"apiKey":"secret"}}"#,
+            b"not JSON secret",
+        ] {
+            assert_eq!(command_failure_log(body, &error),
+                "[cmd] command=<invalid> failed: code=Provider");
+        }
+        assert_eq!(message_command(br#"{"command":"get_cloud_sync_e2ee_status"}"#),
+            "get_cloud_sync_e2ee_status");
+        let oversized = serde_json::to_vec(&json!({"command": "a".repeat(97)})).unwrap();
+        assert_eq!(message_command(&oversized), "<invalid>");
+    }
+
     #[test]
     fn fresh_web_logger_creates_exportable_runtime_logs() {
         const CHILD: &str = "OPENLESS_WEB_LOG_TEST";
@@ -3557,11 +3596,20 @@ mod http_resource_tests {
         let dir = std::env::temp_dir().join(format!("openless-web-log-{}", uuid::Uuid::new_v4()));
         initialize_logging(&dir);
         log::info!("web-runtime-log-probe");
+        let error = sensitive_error();
+        log::error!("{}", startup_failure_log(&error));
+        log::warn!("{}", command_failure_log(br#"{"command":"save_credentials","args":{"apiKey":"request-secret"}}"#, &error));
         log::logger().flush();
         assert!(openless_linux_host::log_path(&dir).is_file());
         let destination = dir.join("export.log");
         openless_linux_host::export_error_logs(&dir, &destination).unwrap();
-        assert!(std::fs::read_to_string(destination).unwrap().contains("web-runtime-log-probe"));
+        let exported = std::fs::read_to_string(destination).unwrap();
+        assert!(exported.contains("web-runtime-log-probe"));
+        assert!(exported.contains("backend startup failed: stage=backend.start code=Provider"));
+        assert!(exported.contains("command=save_credentials failed: code=Provider"));
+        for secret in ["message-secret", "details-secret", "request-secret", "apiKey"] {
+            assert!(!exported.contains(secret), "leaked {secret}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

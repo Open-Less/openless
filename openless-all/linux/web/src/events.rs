@@ -51,6 +51,9 @@ pub fn map_event(event: &BackendEvent) -> Option<(&'static str, serde_json::Valu
             "history:changed",
             serde_json::to_value(change).unwrap_or(serde_json::Value::Null),
         ),
+        // Match Tauri's unit payload: this is only an invalidation signal,
+        // not a revision or legacy hit-count update.
+        BackendEventKind::VocabularyChanged(_) => ("vocab:updated", serde_json::Value::Null),
         BackendEventKind::CredentialsChanged(status) => (
             "credentials:changed",
             serde_json::to_value(status).unwrap_or(serde_json::Value::Null),
@@ -126,6 +129,20 @@ pub fn map_event(event: &BackendEvent) -> Option<(&'static str, serde_json::Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vocabulary_changes_match_tauri_invalidation_contract() {
+        for revision in [0, 1, u64::MAX] {
+            let event = BackendEvent {
+                sequence: 1,
+                session_id: None,
+                kind: BackendEventKind::VocabularyChanged(openless_core::VocabularyChange {
+                    revision,
+                }),
+            };
+            assert_eq!(map_event(&event), Some(("vocab:updated", serde_json::Value::Null)));
+        }
+    }
 
     #[test]
     fn local_asr_progress_keeps_tauri_names_and_payloads() {
