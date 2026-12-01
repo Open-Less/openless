@@ -17,11 +17,10 @@ final class NativeSpeechService {
 
   func prepare(provider: String, allowDownload: Bool) async throws {
     if provider == "apple-speech" {
-      guard await AppleSpeechService.permissions() else { throw VoiceFailure.permission }
+      guard await AppleSpeechService.speechAuthorization() == .authorized else { throw VoiceFailure.permission }
       try await AppleSpeechService.prepareAssets(allowDownload: allowDownload)
       return
     }
-    guard await AppleSpeechService.microphonePermission() else { throw VoiceFailure.permission }
     try await prepareLocalModel(provider: provider)
   }
 

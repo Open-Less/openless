@@ -445,7 +445,7 @@ private struct SpeechMethodView: View {
               .foregroundStyle(AppDesign.accent)
               .lineLimit(1)
               .fixedSize(horizontal: true, vertical: false)
-              .disabled(controller.preparing || controller.snapshot.phase.isBusy || !controller.coreReady)
+              .disabled(controller.preparing || controller.voicePhase.isBusy || !controller.coreReady)
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 48)

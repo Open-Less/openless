@@ -23,7 +23,7 @@ struct VocabularyView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.productDockClearance) private var dockClearance
 
-  private var locked: Bool { library.busy || controller.snapshot.phase.isBusy || !controller.coreReady }
+  private var locked: Bool { library.busy || controller.voicePhase.isBusy || !controller.coreReady }
   private var currentPage: Bool { library.vocabularyMatches(query: query, source: source) }
   private var selection: VocabularySelection { VocabularySelection(query: query, source: source) }
   private var isInitialLoading: Bool {

@@ -4,7 +4,6 @@ import UIKit
 
 @main
 struct OpenLessApp: App {
-  @UIApplicationDelegateAdaptor(KeyboardVoiceAppDelegate.self) private var voiceLifecycle
   @StateObject private var controller = AppController.shared
   @StateObject private var dialogAPI = DialogAPI.shared
   @State private var selectedTab = 0
@@ -35,14 +34,6 @@ struct OpenLessApp: App {
         }
         .tint(AppDesign.accent)
         .modifier(InterfacePreferenceModifier(preferences: controller.interfacePreferences))
-        .overlay {
-          if controller.preferences.backgroundKeepAlive {
-            PiPInlineSource(keepAlive: controller.keepAlive)
-              .frame(width: 300, height: 1)
-              .allowsHitTesting(false)
-              .accessibilityHidden(true)
-          }
-        }
         .onChange(of: scenePhase) { phase in
           if phase == .active {
             controller.interfacePreferences.reload()
@@ -50,7 +41,6 @@ struct OpenLessApp: App {
           } else {
             dialogAPI.flushPendingDeletionImmediately()
           }
-          controller.foregroundChanged(phase == .active)
         }
     }
   }

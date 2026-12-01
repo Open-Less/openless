@@ -47,7 +47,6 @@ targets:
       - path: Resources/Brand.xcassets
       - path: Resources/Licenses
         type: folder
-      - path: Resources/KeepAliveCompatibility.json
       - path: Resources/SenseVoice
         type: folder
       - path: Resources/PrivacyInfo.xcprivacy

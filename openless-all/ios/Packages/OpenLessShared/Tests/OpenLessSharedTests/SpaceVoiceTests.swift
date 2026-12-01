@@ -87,14 +87,4 @@ struct SpaceVoiceTests {
     var note = KeyboardSubmitIntent(sessionID: session, target: target)
     #expect((!note.consume(for: insertion, current: target, supportsSend: false)) == true)
   }
-  @Test func optionalWireFieldsKeepExistingKeyboardCommandsCompatible() throws {
-    let target = InputTarget(keyboardID: UUID(), documentID: UUID(), revision: 0)
-    var command = VoiceCommand(kind: .start, sessionID: UUID(), hostEpoch: UUID(), target: target, language: .chinese)
-    let old = try SharedContract.decode(VoiceCommand.self, from: SharedContract.encode(command))
-    #expect(old.deferredSpaceVoice == nil && old.spaceVoiceFinish == nil && old.externalAudioStreamID == nil)
-    command.deferredSpaceVoice = true
-    command.spaceVoiceFinish = SpaceVoiceFinish(.chooseTranslation)
-    command.externalAudioStreamID = UUID()
-    #expect(try SharedContract.decode(VoiceCommand.self, from: SharedContract.encode(command)) == command)
-  }
 }

@@ -5,9 +5,6 @@ import Foundation
 /// transactions provide the separate, process-to-process consistency boundary.
 public final class Mailbox: @unchecked Sendable {
   public let databaseURL: URL
-  public var externalAudioDirectory: URL {
-    databaseURL.deletingLastPathComponent().appendingPathComponent("audio", isDirectory: true)
-  }
   private let lock = NSRecursiveLock()
   private var db: OpaquePointer?
   private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -32,9 +29,6 @@ public final class Mailbox: @unchecked Sendable {
       try execute(
         """
         CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB NOT NULL);
-        CREATE TABLE IF NOT EXISTS commands (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
-            payload BLOB NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, deadline REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS insertions (
             id TEXT PRIMARY KEY, payload BLOB NOT NULL, state TEXT NOT NULL, created REAL NOT NULL);
         """)
@@ -67,56 +61,6 @@ public final class Mailbox: @unchecked Sendable {
       if result == SQLITE_DONE { return nil }
       guard result == SQLITE_ROW else { throw ContractError.database("read") }
       return try SharedContract.decode(type, from: blob(stmt, column: 0))
-    }
-  }
-  public func enqueue(_ command: VoiceCommand, now: Date = Date()) throws {
-    let payload = try SharedContract.encode(command)
-    try transaction {
-      // Match VoiceCommand.rejection's strict deadline boundary. Reclaim stale
-      // unclaimed commands even when the host has not run to claim/prune them.
-      let prune = try prepare("DELETE FROM commands WHERE consumed=0 AND deadline<?")
-      defer { sqlite3_finalize(prune) }
-      sqlite3_bind_double(prune, 1, now.timeIntervalSince1970)
-      try done(prune)
-      let count = try scalar("SELECT count(*) FROM commands WHERE consumed=0")
-      guard count < 256 else { throw ContractError.database("queue-full") }
-      let stmt = try prepare("INSERT OR IGNORE INTO commands(id,payload,deadline) VALUES(?,?,?)")
-      defer { sqlite3_finalize(stmt) }
-      bind(command.requestID.uuidString, to: stmt, at: 1)
-      bind(payload, to: stmt, at: 2)
-      sqlite3_bind_double(stmt, 3, command.deadline.timeIntervalSince1970)
-      try done(stmt)
-    }
-  }
-  /// Claims a batch before dispatch. A host crash must lead to a client timeout,
-  /// not blind replay of an operation which may already have opened the mic.
-  public func claimCommands(now: Date = Date()) throws -> [VoiceCommand] {
-    try transaction {
-      let stmt = try prepare(
-        "SELECT id,payload FROM commands WHERE consumed=0 ORDER BY sequence LIMIT 64")
-      defer { sqlite3_finalize(stmt) }
-      var rows: [(String, VoiceCommand?)] = []
-      while true {
-        let result = sqlite3_step(stmt)
-        if result == SQLITE_DONE { break }
-        guard result == SQLITE_ROW else { throw ContractError.database("commands") }
-        rows.append(
-          (
-            string(stmt, column: 0),
-            try? SharedContract.decode(VoiceCommand.self, from: blob(stmt, column: 1))
-          ))
-      }
-      for (id, _) in rows {
-        let update = try prepare("UPDATE commands SET consumed=1 WHERE id=?")
-        defer { sqlite3_finalize(update) }
-        bind(id, to: update, at: 1)
-        try done(update)
-      }
-      let prune = try prepare("DELETE FROM commands WHERE deadline<?")
-      defer { sqlite3_finalize(prune) }
-      sqlite3_bind_double(prune, 1, now.addingTimeInterval(-60).timeIntervalSince1970)
-      try done(prune)
-      return rows.compactMap(\.1)
     }
   }
   public func storeInsertion(_ insertion: InsertionRequest) throws {
@@ -204,50 +148,6 @@ public final class Mailbox: @unchecked Sendable {
   }
   public func clearDeliveredInsertions() throws {
     try locked { try execute("DELETE FROM insertions WHERE state='submitted'") }
-  }
-  public func requestHostVoice(_ request: HostVoiceActivation, now: Date = Date(),
-    replacingUnresponsiveHost: Bool = false, supersedeActive: Bool = false) throws {
-    guard request.phase == .requested, request.isValid(at: now) else { throw ContractError.invalidTransition }
-    try transaction {
-      if !supersedeActive,
-        let current = try value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
-        current.isValid(at: now), [.starting, .recording, .processing].contains(current.phase) {
-        // A terminated host cannot finish its old request. Only a caller that
-        // already tried the live IPC handshake may replace it, and a renewed
-        // host snapshot wins this race inside the same SQLite transaction.
-        let snapshot = try value(VoiceSnapshot.self, for: SharedContract.snapshotKey)
-        guard replacingUnresponsiveHost, snapshot?.isFresh(at: now) != true else {
-          throw ContractError.invalidTransition
-        }
-      }
-      try set(request, for: HostVoiceActivation.mailboxKey)
-    }
-  }
-  public func updateHostVoice(_ value: HostVoiceActivation) throws {
-    try transaction {
-      guard let current = try self.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
-        current.id == value.id, current.phase != .consumed else { throw ContractError.invalidTransition }
-      try set(value, for: HostVoiceActivation.mailboxKey)
-    }
-  }
-  /// Bind a completed result to the currently attached input. One result can
-  /// create at most one durable delivery even if the extension restarts.
-  public func prepareHostVoiceInsertion(_ id: UUID, target: InputTarget, now: Date = Date()) throws -> InsertionRequest {
-    try transaction {
-      guard var handoff = try value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
-        handoff.id == id, handoff.isValid(at: now) else { throw ContractError.invalidTransition }
-      if let existing = handoff.insertionID, let record = try insertion(existing) {
-        guard record.target == target else { throw ContractError.invalidTransition }
-        return record
-      }
-      guard handoff.phase == .ready, let text = handoff.text,
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ContractError.invalidTransition }
-      let request = InsertionRequest(sessionID: id, target: target, text: text, now: now)
-      try storeInsertion(request)
-      handoff.phase = .consumed; handoff.insertionID = request.id
-      try set(handoff, for: HostVoiceActivation.mailboxKey)
-      return request
-    }
   }
   public func discardInsertion(_ id: UUID) throws {
     try locked {

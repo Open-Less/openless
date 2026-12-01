@@ -18,11 +18,6 @@ protocol AppleSpeechBackend: AnyObject {
 final class AppleSpeechService {
   private var backend: (any AppleSpeechBackend)?
 
-  static func microphonePermission() async -> Bool { await MicrophoneAccess.request() }
-  static func permissions() async -> Bool {
-    guard await microphonePermission() else { return false }
-    return await speechAuthorization() == .authorized
-  }
   static func speechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
     await CallbackBridge.value { completion in
       SFSpeechRecognizer.requestAuthorization(completion)

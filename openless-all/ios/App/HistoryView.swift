@@ -44,7 +44,7 @@ struct HistoryView: View {
   @State private var cardFrames: [String: CGRect] = [:]
   @State private var peelingCardIDs: Set<String> = []
 
-  private var locked: Bool { library.busy || controller.snapshot.phase.isBusy }
+  private var locked: Bool { library.busy || controller.voicePhase.isBusy }
   private var isInitialLoading: Bool { !library.hasLoaded && library.error == nil }
 
   private var baseEntries: [CoreHistoryEntry] {
@@ -712,7 +712,7 @@ struct HistoryDetailView: View {
   @State private var chosenStyleObj: LibraryStyle?
   @State private var rewriteTask: Task<Void, Never>?
 
-  private var locked: Bool { library.busy || controller.snapshot.phase.isBusy }
+  private var locked: Bool { library.busy || controller.voicePhase.isBusy }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -969,7 +969,7 @@ struct HistoryDetailView: View {
     .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .navigationBar)
     .task { await loadDetail() }
-    .onChange(of: controller.snapshot.phase) { phase in if phase.isBusy { player.stop() } }
+    .onChange(of: controller.voicePhase) { phase in if phase.isBusy { player.stop() } }
     .onDisappear { player.stop(); rewriteTask?.cancel() }
   }
 

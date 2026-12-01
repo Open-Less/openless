@@ -2,26 +2,29 @@ import AVFoundation
 import Combine
 
 final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+  private enum PlaybackFailure: Error { case failed }
+
   @Published private(set) var playing = false
   @Published private(set) var error: String?
   private var player: AVAudioPlayer?
-  private var audioSessionToken: UUID?
 
   func toggle(_ url: URL) {
     if playing { stop(); return }
     do {
-      audioSessionToken = try NoJumpAudioSession.shared.acquirePlayback()
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback, mode: .default)
+      try session.setActive(true)
       let player = try AVAudioPlayer(contentsOf: url)
       player.delegate = self
-      guard player.prepareToPlay(), player.play() else { throw VoiceFailure.cancelled }
+      guard player.prepareToPlay(), player.play() else { throw PlaybackFailure.failed }
       self.player = player; playing = true; error = nil
     } catch { self.error = "无法播放这段录音，请检查文件是否仍然存在。"; stop() }
   }
   func stop() {
+    let wasPlaying = player != nil
     player?.stop(); player = nil; playing = false
-    if let token = audioSessionToken {
-      audioSessionToken = nil
-      NoJumpAudioSession.shared.releasePlayback(token)
+    if wasPlaying {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
   }
   nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {

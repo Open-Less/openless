@@ -49,7 +49,6 @@ assert keyboard.get("NSMicrophoneUsageDescription"), "Keyboard extension require
 assert keyboard.get("NSSpeechRecognitionUsageDescription"), "Keyboard extension requires speech description for iOS 26 SpeechAnalyzer"
 assert plist("App.entitlements")["com.apple.security.application-groups"] == plist("Keyboard.entitlements")["com.apple.security.application-groups"]
 assert not (root / "RecordingWidget").exists(), "RecordingWidget source directory should be deleted"
-assert json.loads((root / "Resources/KeepAliveCompatibility.json").read_text()) == [], "Do not fabricate device evidence"
 for source_dir in [root / "Keyboard", root / "PlatformShared"]:
     for path in source_dir.rglob("*.swift"):
         text = path.read_text()

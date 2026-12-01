@@ -8,7 +8,7 @@ struct KeyboardLayoutFeedbackView: View {
   var onOpenStyles: (() -> Void)? = nil
 
   private var translationTargets: [KeyboardVoiceOption] {
-    controller.snapshot.configuredVoiceCapabilities?.translationTargets ?? []
+    controller.keyboardVoiceCapabilities?.translationTargets ?? []
   }
 
   private var scalePercent: Int {
@@ -81,7 +81,7 @@ struct KeyboardLayoutFeedbackView: View {
             .disabled(controller.styleLibraryActivityBusy)
             .accessibilityIdentifier("keyboardOutputLanguagePicker")
 
-            if controller.snapshot.configuredVoiceCapabilities?.canTranslate != true || translationTargets.isEmpty,
+            if controller.keyboardVoiceCapabilities?.canTranslate != true || translationTargets.isEmpty,
               let onOpenStyles {
               Divider().padding(.leading, 56)
               Button(action: onOpenStyles) {
@@ -123,7 +123,7 @@ struct KeyboardLayoutFeedbackView: View {
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(controller.snapshot.phase.isBusy || controller.preparing)
+            .disabled(controller.voicePhase.isBusy || controller.preparing)
 
             Divider().padding(.leading, 56)
 
@@ -204,19 +204,6 @@ struct KeyboardLayoutFeedbackView: View {
             .tint(AppDesign.accent)
             .padding(.horizontal, 16)
             .frame(minHeight: AppDesign.rowMinHeight)
-          }
-
-          SettingsCard(title: "后台运行") {
-            Toggle(isOn: $controller.preferences.backgroundKeepAlive) {
-              HStack(spacing: 12) {
-                IconTile(icon: .pip, size: 28)
-                Text("免跳转后台保活")
-              }
-            }
-            .tint(AppDesign.accent)
-            .padding(.horizontal, 16)
-            .frame(minHeight: AppDesign.rowMinHeight)
-            .accessibilityIdentifier("backgroundKeepAliveToggle")
           }
         }
         .padding(.horizontal, AppDesign.Space.page)
