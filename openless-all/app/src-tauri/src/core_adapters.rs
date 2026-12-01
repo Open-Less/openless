@@ -3628,6 +3628,22 @@ impl TauriRecordingArchive {
         }
     }
 
+    fn invalidate_if_empty(&self) {
+        if !self.available.load(Ordering::Acquire) {
+            return;
+        }
+        let empty = self
+            .status
+            .as_ref()
+            .is_some_and(|status| status.written_bytes() == 0);
+        if empty {
+            let path = self.path.lock().clone();
+            let _ = std::fs::remove_file(&path);
+            self.available.store(false, Ordering::Release);
+            *self.lease.lock() = None;
+        }
+    }
+
     fn checked_archive_path(&self) -> Result<PathBuf, BackendError> {
         if let Some(error) = self.write_error() {
             return Err(BackendError::new(
@@ -3850,6 +3866,7 @@ impl ActiveRecording for TauriActiveRecording {
             );
             let recorder = self.recorder.take();
             let warm_capture = self.warm_capture.take();
+            let archive = self.archive.clone();
             let cold_capture_hub = self.cold_capture_hub.take();
             let resume_warm_hub = self.resume_warm_hub.take();
             let backend = Arc::clone(&self.backend);
@@ -3868,6 +3885,9 @@ impl ActiveRecording for TauriActiveRecording {
                 let has_warm_capture = warm_capture.is_some();
                 if let Some(warm_capture) = warm_capture {
                     warm_capture.stop();
+                }
+                if let Some(archive) = archive {
+                    archive.invalidate_if_empty();
                 }
                 if let Some(cold_capture_hub) = cold_capture_hub {
                     cold_capture_hub.end_cold_capture();
@@ -4120,16 +4140,27 @@ impl AudioRecorder for TauriAudioRecorder {
                 });
                 let consumer: Arc<dyn LegacyAudioConsumer> =
                     Arc::new(AudioConsumerBridge { inner: consumer });
-                let recorder_archive_path = archive_path.clone();
+                let archives = crate::recorder::ArchiveTargets {
+                    processed: archive_path.clone(),
+                    raw: (recording_plan.archive_raw && archive_path.is_some())
+                        .then(|| {
+                            archive_path
+                                .as_ref()
+                                .map(|path| path.with_extension("raw.wav"))
+                        })
+                        .flatten(),
+                    write_processed: recording_plan.archive_processed,
+                };
                 let reference_lease = backend_for_recording.lock().as_ref().and_then(std::sync::Weak::upgrade)
                     .filter(|_| context.output_target == openless_core::DictationOutputTarget::ForegroundApp)
                     .and_then(|backend| crate::dictation_references::start(session_id, &backend));
-                let start_result = Recorder::start_with_processing(
+                let start_result = Recorder::start_with_archive_targets(
                     microphone,
                     consumer,
                     level_handler,
-                    recorder_archive_path,
+                    archives,
                     recording_plan.audio_processing,
+                    None,
                 );
                 let (recorder, runtime_errors, archive_active) = match start_result {
                     Ok(started) => started,

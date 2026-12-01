@@ -13,6 +13,7 @@ import { useHotkeySettings } from '../../data/preferences';
 import { Button as Btn } from '../../ui/controls/Button';
 import { CopyIconButton } from '../../ui/controls/CopyIconButton';
 import { BackButton } from '../../ui/controls/BackButton';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
 import { AudioRecordingPlayer } from './AudioRecordingPlayer';
@@ -25,7 +26,7 @@ import {
 } from './HistoryViewTabs';
 import { RepolishPanel, type ActiveRepolishSummary } from './RepolishPanel';
 import { formatHistoryTextWithReferences } from './copiedMaterials';
-import { formatDuration, formatStepDuration, TRUNCATED_PILL_STYLE } from './presentation';
+import { formatDuration, formatStepDuration, historyTitle, TRUNCATED_PILL_STYLE } from './presentation';
 import { hasSelectionOriginal } from './selectionOriginals';
 import { useHistoryEntryActions } from './useHistoryEntryActions';
 import { useHistoryLearning } from './HistoryLearning';
@@ -83,6 +84,7 @@ export function HistoryDetail({
     audioMissing,
     handleAudioMissing,
     actionError,
+    retranscribeError,
     retranscribing,
     retranscriptionResult,
     copiedView,
@@ -96,6 +98,36 @@ export function HistoryDetail({
   } = useHistoryEntryActions(item, quickNotesOnly, confirm, notify);
 
   const hasRaw = Boolean(item.rawTranscript);
+  const hasAvailableAudio = item.hasAudioRecording === true && !audioMissing;
+  const canRetranscribe = canRetranscribeHistoryEntry(item) && !audioMissing;
+  const isFailedEmpty = Boolean(
+    item.errorCode &&
+      item.errorCode !== 'qaSession' &&
+      !item.finalText.trim() &&
+      !item.rawTranscript.trim(),
+  );
+  const failedStatusTitle = (() => {
+    switch (item.errorCode) {
+      case 'recordingFailed':
+        return t('history.failedStatus.recordingFailed');
+      case 'emptyTranscript':
+        return t('history.failedStatus.emptyTranscript');
+      case 'transcribeFailed':
+        return t('history.failedStatus.transcribeFailed');
+      case 'polishFailed':
+        return t('history.failedStatus.polishFailed');
+      case 'insertFailed':
+      case 'insertTargetChanged':
+      case 'insertOutcomeUnknown':
+        return t('history.failedStatus.insertFailed');
+      case 'cancelled':
+        return t('quickNote.cancelledTitle', 'Recording cancelled');
+      case 'recording':
+        return t('quickNote.recording', 'Recording…');
+      default:
+        return historyTitle(item, t, locale);
+    }
+  })();
   const canShowRepolish =
     repolishOpen &&
     Boolean(item.rawTranscript.trim() || quickNotesOnly) &&
@@ -106,9 +138,11 @@ export function HistoryDetail({
     retranscribeOpen || retranscribing || retranscriptionResult?.sessionId === item.id;
   const hasAsr = Boolean(item.asrProvider || item.asrMs != null);
   const hasPolish = Boolean(item.llmProvider || item.llmModel || item.polishMs != null);
-  const polishSummaryLabel = ['selection_polish', 'selection_voice_edit', 'voice_edit'].includes(item.source ?? '')
-    ? styleLabel(item)
-    : `${t('history.stepPolish')} · ${styleLabel(item)}`;
+  const polishSummaryLabel = isFailedEmpty
+    ? historyTitle(item, t, locale)
+    : ['selection_polish', 'selection_voice_edit', 'voice_edit'].includes(item.source ?? '')
+      ? styleLabel(item)
+      : `${t('history.stepPolish')} · ${styleLabel(item)}`;
 
   const viewTabs: HistoryViewTabOption[] = [];
   if (canShowRepolish) {
@@ -199,10 +233,10 @@ export function HistoryDetail({
           </span>
         </div>
         <HistoryActionMenu
-          hasAudioRecording={item.hasAudioRecording === true && !audioMissing}
+          hasAudioRecording={hasAvailableAudio}
           audioLoading={audioLoading}
           showShare={os === 'android'}
-          canRetranscribe={canRetranscribeHistoryEntry(item) && !audioMissing}
+          canRetranscribe={canRetranscribe}
           retranscribing={retranscribing}
           canRepolish={Boolean(item.rawTranscript.trim() || quickNotesOnly)}
           showSaveDirectory={quickNotesOnly && os !== 'android'}
@@ -318,20 +352,88 @@ export function HistoryDetail({
             </div>
           )}
           {activeView === 'polished' && (
-            <div className="ol-history-content-pane">
-              <AssistantMarkdown
-                markdown={
-                  formatHistoryTextWithReferences(
-                    item.finalText ||
-                      item.rawTranscript ||
-                      t('quickNote.noTranscript', 'No transcript yet.'),
-                    item.references,
-                    locale,
-                    t,
-                  )
-                }
-              />
-            </div>
+            isFailedEmpty ? (
+              <div className="ol-history-content-pane ol-history-content-pane--fill">
+                <div className="ol-history-tab-center">
+                  <EmptyState
+                    size="page"
+                    kind={
+                      item.errorCode === 'cancelled' || item.errorCode === 'recording'
+                        ? 'first-use'
+                        : 'failed'
+                    }
+                    icon={
+                      item.errorCode === 'cancelled' || item.errorCode === 'recording'
+                        ? 'mic'
+                        : 'circle-alert'
+                    }
+                    title={failedStatusTitle}
+                    description={
+                      hasAvailableAudio && canRetranscribe
+                        ? t('history.audioRetranscribeHint')
+                        : hasAvailableAudio
+                          ? t('history.audioPlayableHint')
+                          : item.errorCode === 'recording'
+                            ? undefined
+                            : t('history.audioUnavailableHint')
+                    }
+                    primaryAction={
+                      canRetranscribe
+                        ? {
+                            label: retranscribing
+                              ? t('history.retranscribing')
+                              : t('history.retranscribe'),
+                            variant: 'blue',
+                            retry: true,
+                            loading: retranscribing,
+                            onClick: () => {
+                              setRetranscribeOpen(true);
+                              setContentView('retranscribe');
+                              void onRetranscribe();
+                            },
+                          }
+                        : hasAvailableAudio
+                          ? {
+                              label: audioLoading
+                                ? t('history.audioLoading')
+                                : t('history.playRecording'),
+                              icon: 'play',
+                              disabled: audioLoading,
+                              onClick: () => setPlaybackRequest((request) => request + 1),
+                            }
+                          : undefined
+                    }
+                    secondaryAction={
+                      canRetranscribe && hasAvailableAudio
+                        ? {
+                            label: audioLoading
+                              ? t('history.audioLoading')
+                              : t('history.playRecording'),
+                            icon: 'play',
+                            disabled: audioLoading,
+                            onClick: () => setPlaybackRequest((request) => request + 1),
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="ol-history-content-pane">
+                <AssistantMarkdown
+                  markdown={
+                    formatHistoryTextWithReferences(
+                      item.finalText ||
+                        item.rawTranscript ||
+                        t('quickNote.noTranscript', 'No transcript yet.'),
+                      item.references,
+                      locale,
+                      t,
+                    )
+                  }
+                />
+              </div>
+            )
           )}
           {activeView === 'retranscribe' && (
             <div className="ol-history-content-pane ol-history-content-pane--fill">
@@ -349,15 +451,30 @@ export function HistoryDetail({
                 </div>
               ) : (
                 <div className="ol-history-tab-center">
-                  <Btn
-                    icon="refresh"
-                    variant="primary"
-                    size="md"
-                    disabled={audioMissing || !canRetranscribeHistoryEntry(item)}
-                    onClick={() => void onRetranscribe()}
-                  >
-                    {t('history.retranscribe')}
-                  </Btn>
+                  {(retranscribeError || audioMissing) && (
+                    <div className="ol-history-tab-error">
+                      <EmptyState
+                        size="row"
+                        kind="failed"
+                        title={
+                          retranscribeError ||
+                          t('history.retranscribeFailed', {
+                            err: t('history.retranscribeErrors.Missing'),
+                          })
+                        }
+                      />
+                    </div>
+                  )}
+                  {canRetranscribe && (
+                    <Btn
+                      icon="refresh"
+                      variant="primary"
+                      size="md"
+                      onClick={() => void onRetranscribe()}
+                    >
+                      {t('history.retranscribe')}
+                    </Btn>
+                  )}
                 </div>
               )}
             </div>

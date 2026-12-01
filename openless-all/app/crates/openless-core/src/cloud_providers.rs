@@ -31,14 +31,14 @@ use crate::credentials::{
     VOLCENGINE_APP_KEY_ACCOUNT, VOLCENGINE_AUTH_MODE_ACCOUNT, VOLCENGINE_RESOURCE_ID_ACCOUNT,
     XFYUN_API_KEY_ACCOUNT, XFYUN_APP_ID_ACCOUNT,
 };
-use crate::dictation_context::{DictationAudioSource, DictationContext};
+use crate::dictation_context::{DictationAudioSource, DictationContext, DictationOutputTarget};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::ports::{
     ActiveRecording, AudioConsumer, AudioRecorder, CaptureStartRequest, DictationEngine,
     EngineFailure, EngineFailureStage, EngineProgress, EngineProgressSink, EngineResult,
-    EngineStage, PendingAudioCapture, PolishOutput, PreparedTranscription, RecordingProgressSink,
-    TextPolisher, TextStreamChunk, TextStreamSink, TranscriptOutput, TranscriptionEngine,
-    TranscriptionSession,
+    EngineStage, PendingAudioCapture, PolishOutput, PreparedTranscription, RecordingArchive,
+    RecordingProgressSink, TextPolisher, TextStreamChunk, TextStreamSink, TranscriptOutput,
+    TranscriptionEngine, TranscriptionSession,
 };
 use crate::provider_rules::{
     default_asr_endpoint, default_asr_model, default_llm_endpoint, default_llm_model,
@@ -2625,6 +2625,7 @@ struct OmniSession {
     recording: Mutex<OmniRecordingState>,
     cancellation: Arc<ProviderCancellation>,
     finishing: AtomicBool,
+    retain_failed_recording: AtomicBool,
     progress: Arc<dyn EngineProgressSink>,
 }
 
@@ -2831,6 +2832,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 recording: Mutex::new(OmniRecordingState::default()),
                 cancellation,
                 finishing: AtomicBool::new(false),
+                retain_failed_recording: AtomicBool::new(false),
                 progress: Arc::clone(&progress),
             });
             let duplicate = {
@@ -2930,6 +2932,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 recording: Mutex::new(OmniRecordingState::default()),
                 cancellation,
                 finishing: AtomicBool::new(false),
+                retain_failed_recording: AtomicBool::new(false),
                 progress: Arc::clone(&progress),
             });
             {
@@ -3295,6 +3298,17 @@ impl DictationEngine for SharedOmniDictationEngine {
         )
     }
 
+    fn retain_failed_recording(&self, session_id: SessionId) -> Option<Arc<dyn RecordingArchive>> {
+        let session = self.sessions.lock().get(&session_id).cloned()?;
+        if session.context.read().output_target == DictationOutputTarget::CloudNote {
+            return None;
+        }
+        session
+            .retain_failed_recording
+            .store(true, Ordering::Release);
+        session.recording.lock().archive.clone()
+    }
+
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
         let session = self.sessions.lock().get(&session_id).cloned();
         let pending_capture = self.pending_captures.lock().remove(&session_id);
@@ -3311,9 +3325,27 @@ impl DictationEngine for SharedOmniDictationEngine {
             if let Some(live) = session.pcm.live.lock().as_ref() {
                 live.cancel();
             }
-            let stopping = session.recording.lock().request_stop();
+            let (archive, stopping) = {
+                let mut state = session.recording.lock();
+                (state.archive.clone(), state.request_stop())
+            };
             if let Some(stopping) = stopping {
                 stopping.await?;
+            }
+            let output_target = session.context.read().output_target;
+            if let Some(archive) = archive {
+                if session.retain_failed_recording.load(Ordering::Acquire) {
+                    if output_target != DictationOutputTarget::QuickNote
+                        && output_target != DictationOutputTarget::CloudNote
+                        && archive.is_available()
+                    {
+                        let _ = archive.demote_to_ordinary_recording().await;
+                    }
+                } else if output_target != DictationOutputTarget::QuickNote
+                    && archive.is_available()
+                {
+                    let _ = archive.discard().await;
+                }
             }
             remove_omni_session(&sessions, session_id, &session);
             Ok(())

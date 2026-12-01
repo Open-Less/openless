@@ -370,6 +370,7 @@ const MAX_ARCHIVE_QUEUE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Default)]
 pub(crate) struct WavArchiveStatus {
     error: Arc<Mutex<Option<String>>>,
+    written_bytes: Arc<AtomicU64>,
 }
 
 impl WavArchiveStatus {
@@ -378,6 +379,15 @@ impl WavArchiveStatus {
         if slot.is_none() {
             *slot = Some(message.into());
         }
+    }
+
+    pub(crate) fn record_written(&self, bytes: usize) {
+        self.written_bytes
+            .fetch_add(bytes as u64, Ordering::AcqRel);
+    }
+
+    pub(crate) fn written_bytes(&self) -> u64 {
+        self.written_bytes.load(Ordering::Acquire)
     }
 
     pub(crate) fn error(&self) -> Option<String> {
@@ -1973,8 +1983,9 @@ fn run_wav_archive_writer(
         match message {
             WavArchiveMessage::Pcm(pcm_bytes) => {
                 queued_bytes.fetch_sub(pcm_bytes.len(), Ordering::AcqRel);
-                if let Err(error) = archiver.append(&pcm_bytes) {
-                    status.record_error(error);
+                match archiver.append(&pcm_bytes) {
+                    Ok(()) => status.record_written(pcm_bytes.len()),
+                    Err(error) => status.record_error(error),
                 }
             }
             WavArchiveMessage::Finish => break,

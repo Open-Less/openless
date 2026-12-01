@@ -38,11 +38,11 @@ assert(
   'legacy entries without recording metadata should not show retranscription',
 );
 assert(
-  !canRetranscribeHistoryEntry({
+  canRetranscribeHistoryEntry({
     ...archivedEntry,
     pipelineMode: 'multimodal',
   }),
-  'multimodal entries should not show an unsupported retranscription action',
+  'multimodal entries with archived audio should allow retranscription with the current ASR',
 );
 assert(
   canRetranscribeHistoryEntry({

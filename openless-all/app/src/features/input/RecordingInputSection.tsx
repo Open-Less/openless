@@ -93,6 +93,7 @@ export function RecordingInputSection({
     useState<VoiceActivationStateSnapshot | null>(null);
   const voiceActivationStateObservedRef = useRef(false);
   const deviceReadRevision = useRef(0);
+  const micModeTimersRef = useRef<number[]>([]);
   const microphoneAccess = useMicrophoneAccess(surface === 'microphone');
   const microphoneAvailable =
     microphoneAccess.status === 'granted' || microphoneAccess.status === 'notApplicable';
@@ -174,6 +175,8 @@ export function RecordingInputSection({
       signal.cancelled = true;
       window.removeEventListener('focus', onFocus);
       unlisten?.();
+      for (const timer of micModeTimersRef.current) window.clearTimeout(timer);
+      micModeTimersRef.current = [];
     };
   }, [loadMacosMicMode, loadMicrophoneDevices, surface, microphoneAvailable]);
 
@@ -574,12 +577,16 @@ export function RecordingInputSection({
             <EmptyState
               size="row"
               kind="failed"
+              style={{ marginTop: 10 }}
               title={t('settings.recording.macosVoiceIsolationTitle')}
               primaryAction={{
                 label: t('settings.recording.macosVoiceIsolationAction'),
                 onClick: () => {
                   void openMacosMicrophoneModePicker().finally(() => {
-                    window.setTimeout(() => void loadMacosMicMode(), 450);
+                    for (const timer of micModeTimersRef.current) window.clearTimeout(timer);
+                    micModeTimersRef.current = [450, 1500, 3500].map((delay) =>
+                      window.setTimeout(() => void loadMacosMicMode(), delay),
+                    );
                   });
                 },
               }}

@@ -14,8 +14,8 @@ use crate::dictation_context::DictationContext;
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::ports::{
     CaptureStartRequest, DictationEngine, EngineFailure, EngineProgressSink, EngineResult,
-    PendingAudioCapture, RecordingProgressSink, TextPolisher, TextStreamSink, TranscriptionEngine,
-    TranscriptionSession, VoiceCapture,
+    PendingAudioCapture, RecordingArchive, RecordingProgressSink, TextPolisher, TextStreamSink,
+    TranscriptionEngine, TranscriptionSession, VoiceCapture,
 };
 use crate::shared_types::PipelineMode;
 use crate::types::SessionId;
@@ -611,6 +611,16 @@ impl DictationEngine for DictationEngineRouter {
             ));
         }
         routed.engine.feed_audio(session_id, pcm)
+    }
+
+    fn retain_failed_recording(&self, session_id: SessionId) -> Option<Arc<dyn RecordingArchive>> {
+        let routed = self
+            .active
+            .read()
+            .expect("active dictation provider lock poisoned")
+            .get(&session_id)
+            .cloned()?;
+        routed.engine.retain_failed_recording(session_id)
     }
 
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {

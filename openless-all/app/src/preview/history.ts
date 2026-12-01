@@ -82,14 +82,13 @@ export function createPreviewHistory(
       const entry = entryFor(id);
       if (active === id)
         throw new Error('recording is still active; stop it before retranscribing');
-      if (!entry.hasAudioRecording) throw new Error('history entry has no archived recording');
-      if (entry.pipelineMode === 'multimodal' && entry.source !== 'quick_note') {
-        throw new Error('multimodal history does not support retranscription');
-      }
+      if (!entry.hasAudioRecording) throw new Error('historyRetranscribeMissing');
       const text = entry.rawTranscript || 'Preview transcription';
       const shouldRepair =
         entry.source === 'quick_note' ||
-        ['transcribeFailed', 'emptyTranscript', 'recording'].includes(entry.errorCode ?? '');
+        ['transcribeFailed', 'emptyTranscript', 'recordingFailed', 'recording'].includes(
+          entry.errorCode ?? '',
+        );
       return {
         text,
         updatedEntry: shouldRepair

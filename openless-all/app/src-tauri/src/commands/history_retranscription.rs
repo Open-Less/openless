@@ -80,11 +80,6 @@ pub(super) async fn retranscribe_recording_with_path(
     if entry.has_audio_recording != Some(true) {
         return Err("historyRetranscribeMissing".into());
     }
-    if entry.pipeline_mode.as_deref() == Some("multimodal")
-        && entry.source != openless_core::HistorySource::QuickNote
-    {
-        return Err("historyRetranscribeUnsupported".into());
-    }
     let path = recording_path(&session_id).map_err(|_| "historyRetranscribeMissing".to_string())?;
     let (mut archive, signal_stats) = tokio::task::spawn_blocking(move || {
         let archive = HistoryWavArchive::open(&path)?;
