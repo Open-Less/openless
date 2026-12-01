@@ -579,6 +579,13 @@
       "implementation": "unimplemented"
     },
     {
+      "name": "get_macos_microphone_mode",
+      "calledFrom": [
+        "src/lib/ipc/devices.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "get_platform_capabilities",
       "calledFrom": [
         "src/runtime/platform.ts"
@@ -878,6 +885,13 @@
         "src/lib/ipc/utils.ts"
       ],
       "implementation": "arkts"
+    },
+    {
+      "name": "open_macos_microphone_mode_picker",
+      "calledFrom": [
+        "src/lib/ipc/devices.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "open_system_settings",

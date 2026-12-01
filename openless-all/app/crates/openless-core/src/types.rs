@@ -153,7 +153,10 @@ impl DictationSession {
     /// rows too, but never replace a real transcript or completed result.
     pub fn can_apply_retranscription(&self) -> bool {
         self.source == HistorySource::QuickNote
-            || matches!(self.error_code.as_deref(), Some("recording" | "transcribeFailed" | "emptyTranscript"))
+            || matches!(
+                self.error_code.as_deref(),
+                Some("recording" | "recordingFailed" | "transcribeFailed" | "emptyTranscript")
+            )
             || (self.error_code.as_deref() == Some("polishFailed")
                 && self.raw_transcript.trim().is_empty()
                 && self.final_text.trim().is_empty()

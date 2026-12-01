@@ -31,6 +31,7 @@ export function useHistoryEntryActions(
   const locale = i18n.resolvedLanguage || i18n.language;
   const { prefs, updatePrefs } = useHotkeySettings();
   const [actionError, setActionError] = useState<string | null>(null);
+  const [retranscribeError, setRetranscribeError] = useState<string | null>(null);
   const [audioMissing, setAudioMissing] = useState(false);
   const [retranscribing, setRetranscribing] = useState(false);
   const [retranscriptionResult, setRetranscriptionResult] = useState<{
@@ -178,6 +179,7 @@ export function useHistoryEntryActions(
     transcribing.current = true;
     setRetranscribing(true);
     setRetranscriptionResult(null);
+    setRetranscribeError(null);
     setActionError(null);
     try {
       const result = await retranscribeRecording(item.id);
@@ -188,9 +190,11 @@ export function useHistoryEntryActions(
         const reasonKey = retranscriptionErrorKey(message);
         if (reasonKey === 'history.retranscribeErrors.Missing') setAudioMissing(true);
         if (!isUserCancelled(message)) {
+          const failureMessage = t('history.retranscribeFailed', { err: t(reasonKey) });
+          setRetranscribeError(failureMessage);
           notify({
             state: 'failed',
-            message: t('history.retranscribeFailed', { err: t(reasonKey) }),
+            message: failureMessage,
           });
         }
       }
@@ -202,10 +206,12 @@ export function useHistoryEntryActions(
 
   const clearRetranscription = useCallback(() => {
     setRetranscriptionResult(null);
+    setRetranscribeError(null);
   }, []);
 
   return {
     actionError,
+    retranscribeError,
     audioMissing,
     handleAudioMissing,
     retranscribing,

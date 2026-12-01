@@ -21,11 +21,14 @@ import {
 import { isNativeDesktopHost, isTauriHost } from '../../runtime/environment';
 import {
   getAutostartEnabled,
+  getMacosMicrophoneMode,
   getVoiceActivationState,
   listMicrophoneDevices,
   listenMicrophoneDeviceChanges,
   listenVoiceActivationChanges,
+  openMacosMicrophoneModePicker,
   setAutostartEnabled,
+  type MacosMicrophoneModeSnapshot,
 } from '../../api/input';
 import { setDictationHotkey } from '../../api/hotkeys';
 import {
@@ -84,11 +87,13 @@ export function RecordingInputSection({
   const [microphoneDevices, setMicrophoneDevices] = useState<MicrophoneDevice[]>([]);
   const [microphoneDevicesLoaded, setMicrophoneDevicesLoaded] = useState(false);
   const [microphoneDevicesError, setMicrophoneDevicesError] = useState<string | null>(null);
+  const [macosMicMode, setMacosMicMode] = useState<MacosMicrophoneModeSnapshot | null>(null);
   const [voiceActivationModelMissing, setVoiceActivationModelMissing] = useState(false);
   const [voiceActivationState, setVoiceActivationState] =
     useState<VoiceActivationStateSnapshot | null>(null);
   const voiceActivationStateObservedRef = useRef(false);
   const deviceReadRevision = useRef(0);
+  const micModeTimersRef = useRef<number[]>([]);
   const microphoneAccess = useMicrophoneAccess(surface === 'microphone');
   const microphoneAvailable =
     microphoneAccess.status === 'granted' || microphoneAccess.status === 'notApplicable';
@@ -128,27 +133,52 @@ export function RecordingInputSection({
     [],
   );
 
+  const loadMacosMicMode = useCallback(
+    async (signal?: { cancelled: boolean }) => {
+      if (os !== 'mac') return;
+      try {
+        const mode = await getMacosMicrophoneMode();
+        if (!signal?.cancelled) setMacosMicMode(mode);
+      } catch {
+        // Ignore on unsupported hosts/previews.
+      }
+    },
+    [os],
+  );
+
   useEffect(() => {
     if (surface !== 'microphone' || !microphoneAvailable) return;
     const signal = { cancelled: false };
     let unlisten: (() => void) | undefined;
+    const onFocus = () => {
+      if (!signal.cancelled) void loadMacosMicMode(signal);
+    };
+    window.addEventListener('focus', onFocus);
     void (async () => {
       try {
         const stop = await listenMicrophoneDeviceChanges(() => {
-          if (!signal.cancelled) void loadMicrophoneDevices(signal, { showLoading: false });
+          if (!signal.cancelled) {
+            void loadMicrophoneDevices(signal, { showLoading: false });
+            void loadMacosMicMode(signal);
+          }
         });
         if (signal.cancelled) stop();
         else unlisten = stop;
       } catch (error) {
         console.warn('[settings] microphone device subscription failed', error);
       }
-      if (!signal.cancelled) await loadMicrophoneDevices(signal);
+      if (!signal.cancelled) {
+        await Promise.all([loadMicrophoneDevices(signal), loadMacosMicMode(signal)]);
+      }
     })();
     return () => {
       signal.cancelled = true;
+      window.removeEventListener('focus', onFocus);
       unlisten?.();
+      for (const timer of micModeTimersRef.current) window.clearTimeout(timer);
+      micModeTimersRef.current = [];
     };
-  }, [loadMicrophoneDevices, surface, microphoneAvailable]);
+  }, [loadMacosMicMode, loadMicrophoneDevices, surface, microphoneAvailable]);
 
   useEffect(() => {
     if (!isTauriHost() || os !== 'win') {
@@ -490,6 +520,7 @@ export function RecordingInputSection({
                   onSelect={onMicrophoneDeviceChange}
                   onOpen={() => {
                     void loadMicrophoneDevices(undefined, { showLoading: false });
+                    void loadMacosMicMode();
                   }}
                 />
               ) : (
@@ -516,7 +547,9 @@ export function RecordingInputSection({
                             : t('emptyStates.noAccess.grantPermission'),
                     disabled: microphoneAccess.status === 'loading' && !microphoneAccess.error,
                     loading: microphoneAccess.status === 'loading' && !microphoneAccess.error,
-                    retry: Boolean(microphoneAccess.error || microphoneAccess.status === 'noDevice'),
+                    retry: Boolean(
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice',
+                    ),
                     onClick:
                       microphoneAccess.error || microphoneAccess.status === 'noDevice'
                         ? microphoneAccess.refresh
@@ -524,24 +557,45 @@ export function RecordingInputSection({
                   }}
                 />
               )}
-              {microphoneAvailable && microphoneDevicesError && (() => {
-                const friendly = toUserFacingError(microphoneDevicesError, 'generic');
-                return (
-                  <EmptyState
-                    size="row"
-                    kind="failed"
-                    title={friendly.title}
-                    details={friendly.details}
-                    primaryAction={{
-                      label: t('emptyStates.tryAgain'),
-                      onClick: () => void loadMicrophoneDevices(),
-                      retry: true,
-                    }}
-                  />
-                );
-              })()}
+              {microphoneAvailable &&
+                microphoneDevicesError &&
+                (() => {
+                  const friendly = toUserFacingError(microphoneDevicesError, 'generic');
+                  return (
+                    <EmptyState
+                      size="row"
+                      kind="failed"
+                      title={friendly.title}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void loadMicrophoneDevices(),
+                        retry: true,
+                      }}
+                    />
+                  );
+                })()}
             </div>
           </SettingRow>
+          {os === 'mac' && microphoneAvailable && macosMicMode?.voiceIsolationActive && (
+            <EmptyState
+              size="row"
+              kind="failed"
+              style={{ marginTop: 10 }}
+              title={t('settings.recording.macosVoiceIsolationTitle')}
+              primaryAction={{
+                label: t('settings.recording.macosVoiceIsolationAction'),
+                onClick: () => {
+                  void openMacosMicrophoneModePicker().finally(() => {
+                    for (const timer of micModeTimersRef.current) window.clearTimeout(timer);
+                    micModeTimersRef.current = [450, 1500, 3500].map((delay) =>
+                      window.setTimeout(() => void loadMacosMicMode(), delay),
+                    );
+                  });
+                },
+              }}
+            />
+          )}
         </Card>
       )}
 
@@ -814,11 +868,7 @@ export function RecordingInputSection({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Toggle on={prefs.audioCueOnRecord} onToggle={onAudioCueChange} />
-              <Btn
-                variant="secondary"
-                size="sm"
-                onClick={() => playRecordStartCue()}
-              >
+              <Btn variant="secondary" size="sm" onClick={() => playRecordStartCue()}>
                 {t('settings.recording.audioCuePreview')}
               </Btn>
             </div>

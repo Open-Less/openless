@@ -470,7 +470,6 @@ impl DictationEngine for PipelineDictationEngine {
             if let Some(spawner) = async_startup_spawner {
                 if !stable {
                     let attaching = buffered.attach();
-                    let progress = Arc::clone(&buffered.inner.progress);
                     let session = Arc::clone(&session);
                     spawner.spawn(Box::pin(async move {
                         if let Err(error) = attaching.await {
@@ -481,8 +480,12 @@ impl DictationEngine for PipelineDictationEngine {
                             } else if !session.cancelled.load(Ordering::Acquire)
                                 && !session.finishing.load(Ordering::Acquire)
                             {
-                                let _ =
-                                    progress.publish(crate::ports::RecordingEvent::Fatal(error));
+                                // Keep capture alive so stop -> finish can retry from the WAV
+                                // archive or persist a recoverable failed history entry instead
+                                // of locking the hotkey in DictationPhase::Failed.
+                                log::warn!(
+                                    "[dictation] async ASR startup failed; retaining capture for stop/recovery: {error}"
+                                );
                             }
                         }
                     }));
@@ -514,15 +517,15 @@ impl DictationEngine for PipelineDictationEngine {
                 }
                 if let Some(spawner) = local_startup_spawner.filter(|_| !stable) {
                     let attaching = buffered.attach();
-                    let progress = Arc::clone(&buffered.inner.progress);
                     let session = Arc::clone(&session);
                     spawner.spawn(Box::pin(async move {
                         if let Err(error) = attaching.await {
                             if !session.cancelled.load(Ordering::Acquire)
                                 && !session.finishing.load(Ordering::Acquire)
                             {
-                                let _ =
-                                    progress.publish(crate::ports::RecordingEvent::Fatal(error));
+                                log::warn!(
+                                    "[dictation] local ASR startup failed; retaining capture for stop/recovery: {error}"
+                                );
                             }
                         }
                     }));
@@ -1184,6 +1187,7 @@ impl PipelineDictationEngine {
                                             error,
                                             EngineFailureStage::Transcribing,
                                         );
+                                        failure.duration_ms = Some(captured_duration_ms);
                                         failure.asr_ms =
                                             Some(asr_started.elapsed().as_millis() as u64);
                                         failure.has_audio_recording = has_audio_recording;
@@ -1209,6 +1213,7 @@ impl PipelineDictationEngine {
                                 };
                                 let mut failure =
                                     EngineFailure::new(error, EngineFailureStage::Transcribing);
+                                failure.duration_ms = Some(captured_duration_ms);
                                 failure.asr_ms = Some(asr_started.elapsed().as_millis() as u64);
                                 failure.has_audio_recording = has_audio_recording;
                                 failure.asr_call_label = asr_call_label;

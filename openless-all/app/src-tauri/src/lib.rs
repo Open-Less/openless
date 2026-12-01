@@ -78,6 +78,7 @@ mod issue1266_debug;
 mod llm_gemini;
 #[cfg(target_os = "macos")]
 mod macos_capsule_input;
+mod macos_mic_mode;
 #[cfg(mobile)]
 mod mobile_runtime;
 #[cfg(not(mobile))]
@@ -282,6 +283,8 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_hotkey_capability,
             commands::set_shortcut_recording_active,
             commands::get_windows_ime_status,
+            commands::get_macos_microphone_mode,
+            commands::open_macos_microphone_mode_picker,
             commands::get_platform_capabilities,
             #[cfg(not(mobile))]
             commands::get_dictation_references_status,

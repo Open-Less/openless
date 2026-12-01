@@ -2,7 +2,29 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：1fcf0a56（2026-12-01，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：6b1db41c（2026-12-01，临时分支 `fix/beta4-ux-latency`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.5-6b1db41c-macOS-arm64.dmg`，31,232,661 字节（约 29.8 MiB）；SHA256 `1f99894eb563c65fe2b987b03478cee63f27ab1826a3e672898ec1b299c57610`，下载源与交付文件哈希一致；`hdiutil verify` 通过（VALID）；包内为 `OpenLess.app`（`com.openless.app`，`2.0.3-Beta.5`，`Mach-O 64-bit executable arm64`）。
+- 构建提交 `6b1db41c90906b8ba6b17861f90e8f1b44ca0e2d`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46592657303)成功（11 分 50 秒）。本机未安装或启动；临时下载与挂载目录已清理。
+- 基于 `v2.0.3-Beta.5-tauri`（`a8c80c42`）及 `beta`（`6bad2315`），尚未合并回 `beta`。
+
+相对上一份桌面开发包 `1fcf0a56` 与 `v2.0.3-Beta.5-tauri`（含 `31b13017`、`c68a179e`、`aaa20c04`、`f8415bda`、`13adb363`、`6b1db41c`）：
+
+- **桌面端录音保底归档与失败恢复链路修复（`f8415bda`、`13adb363`）**：
+  - `DictationEngineRouter` 转发 `retain_failed_recording`，`SharedOmniDictationEngine` 补齐 `retain_failed_recording` 与 `cancel()` 保留/丢弃对齐，避免录中故障上报时误删已录 WAV。
+  - 后台异步/本地 ASR 启动建连失败（`buffered.attach()` 失败）不再发送 `RecordingEvent::Fatal`，防止会话卡死在 `Failed` 并允许停止时保留已录音频供后续重试。
+  - `TauriRecordingArchive` 跟踪实际写入 PCM 字节数，停止时自动清理 0 字节空壳 WAV 并将 `available` 置为 `false`；开录前失败路径显式写入 `has_audio_recording = Some(false)`，避免误标可转录；`TauriAudioRecorder` 补齐 `ArchiveTargets`（支持 `.raw.wav`）并在删除历史时同步清理伴随 `.raw.wav`；历史重转允许带录音归档的多模态条目使用当前 ASR 重新识别，并允许 `recordingFailed` 状态写回重转结果。
+  - 叠加 `31b13017` / `c68a179e`：静音录音识别与信号摘要日志、macOS 语音突显（Voice Isolation）提示与重转前轻声增益恢复。
+- **桌面端历史详情与录音设置 UI 改进（`f8415bda`）**：
+  - 失败且无正文的历史记录（如「录音需要处理」）：详情页顶部不再误显「润色 · 风格」，正文区改为居中空态卡片，直接展示状态标题、录音可用性说明，以及内联「重新转录」「播放录音」操作；在「转录」标签页持久化展示重转失败原因，避免 toast 消失后只剩不可操作界面。
+  - 补齐 8 语种文案（`zh-CN` / `zh-TW` / `en` / `ja` / `ko` / `de` / `fr` / `es`）；优化 macOS 语音突显提示间距与系统麦克风模式切换后的多步状态刷新；桌面端调试设置补齐「保存录音 / 最大保留条数」说明并允许关闭调试录音开关时直接调整保留上限。
+- **多模态（Omni）模型输出标签/JSON 外壳与翻译修复（`6b1db41c`，整合 Issue #1304 / #1306、PR #1310 / #1433 及审查修复）**：
+  - 提示词改写：移除多模态请求中引用不存在 `<raw_transcript>` 信封及历史对话的描述，替换为面向音频的安全约定与显式标记格式（`[[OPENLESS_TEXT]]` 及翻译双段标记），开启翻译时强制 `OutputLanguagePreference::Auto` 避免语言冲突，明确禁止模型自行包裹 JSON/XML 标签/引号/代码块（口述本身结构化内容照常保留）。
+  - 流式防泄漏（`OmniDictationStream`）：跨 delta 剥离协议标记；输出以 `{`、`` ` ``、`<` 或 JSON 数组包装（`["` / `[{` / 非标记 `[[`）开头时扣住流式输出，防止标签或 JSON 外壳先被打进前台应用；加入静音门限（`pcm_contains_speech`）与提示词复述拦截（`PromptEcho`），并兼容当前分支 `dictation_references` 附带材料链路。
+  - 终态清洗（`output_cleaning.rs` / `finalize_omni_output`）：剥离 JSON 外壳（空白高优先级键自动回退至下一有效正文键）、XML 外壳标签（`<raw_transcript>` / `<final_text>` / `<polished_text>` / `<output>` / `<asr_text>` 等）、推理块（`<think>` / `<thinking>` / `<thought>` / `<reasoning>` / `<analysis>`）及特殊音频标记（`<|zh|><|Speech|>`、`language ...<asr_text>`），保留口述普通 HTML/XML 与通用 JSON；修正流式翻译场景下 `polish_source` 未清洗的问题；补充 `omni.rs` 空流诊断日志与多模态语音唤醒 `polish_source` 清理。
+- **验证范围**：本机仅执行非编译检查（`git diff --check`、`tsc --noEmit`、`history-retranscribe.test.ts`、`history-detail-sibling-keys.test.mjs`、`history-selection-originals-contract.test.mjs`、iOS patch 预检）；云端仅执行 macOS arm64 开发包构建（Run `46592657303`），未运行完整 Core 单测或全平台 CI。实际录音保底、多模态纯文本/翻译与重转体感需安装本开发包实测确认。
+
+## 上一份开发包：1fcf0a56（2026-12-01，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.4-1fcf0a56-macOS-arm64.dmg`，31,198,407 字节（约 29.8 MiB）；SHA256 `7a07aa85c999fe0fd1962adf0049ea3763815a9355d023fa19b607d53b52634f`，下载源与交付文件哈希一致；`hdiutil verify` 通过（VALID）。
 - 构建提交 `1fcf0a56a6767a0a6c0975508083f37a5a03e83f`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46463075255)成功（13 分 50 秒）。本机未安装或启动；临时下载目录已清理。

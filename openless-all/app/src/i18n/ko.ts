@@ -182,14 +182,17 @@ export const ko: typeof zhCN = {
       '복원 후 단축키, 모델 경로, 마이크, 시스템 권한 등 기기 설정 {{count}}개를 확인하세요.',
     restoreMode: '복원 방식',
     keepLocal: '로컬 데이터 유지 및 암호화 업로드로 클라우드 덮어쓰기',
-    keepLocalHint: '이 기기의 현재 데이터를 유지하고 암호화하여 클라우드를 덮어씁니다. 다른 플랫폼의 단축키 설정은 유지됩니다.',
+    keepLocalHint:
+      '이 기기의 현재 데이터를 유지하고 암호화하여 클라우드를 덮어씁니다. 다른 플랫폼의 단축키 설정은 유지됩니다.',
     latestTag: '최신',
-    platformKeysPreserved: '플랫폼 간 동기화 시 이 기기 플랫폼의 단축키와 버튼 설정은 자동으로 유지됩니다.',
+    platformKeysPreserved:
+      '플랫폼 간 동기화 시 이 기기 플랫폼의 단축키와 버튼 설정은 자동으로 유지됩니다.',
     merge: '병합하고 충돌 해결',
     replace: '동기화 대상 로컬 데이터를 클라우드 데이터로 교체',
     replaceWarning:
       '동기화 범위의 로컬 데이터를 교체합니다. 로컬 변경을 유지하려면 병합을 선택하세요.',
-    mergeOverwriteDirection: '충돌 시 기기 버전을 선택하면 병합 동기화 때 클라우드 항목을 덮어쓰고, 클라우드 버전을 선택하면 기기 항목을 덮어씁니다.',
+    mergeOverwriteDirection:
+      '충돌 시 기기 버전을 선택하면 병합 동기화 때 클라우드 항목을 덮어쓰고, 클라우드 버전을 선택하면 기기 항목을 덮어씁니다.',
     restoreCheck: '복원 방식과 충돌 선택을 확인했습니다.',
     applyRestore: '복원 확인',
     conflictProgress: '충돌 {{selected}} / {{total}}개 해결',
@@ -815,6 +818,8 @@ export const ko: typeof zhCN = {
     retranscribeFailed: '다시 인식 실패: {{err}}',
     retranscribeErrors: {
       NoSpeech: '인식 서비스가 텍스트를 반환하지 않았습니다. 원본 녹음은 보존됩니다',
+      CaptureFiltered:
+        '입력 오디오가 인식 파이프라인에 도달하기 전에 차단되거나 감쇠되었습니다. 원본 녹음은 보존됩니다',
       Missing: '원본 녹음 파일이 없습니다',
       InvalidAudio: '녹음이 비어 있거나 손상되었습니다',
       Permission: '녹음을 읽을 수 없습니다. 파일 권한을 확인하세요',
@@ -826,6 +831,16 @@ export const ko: typeof zhCN = {
       Provider: '인식 요청에 실패했습니다. 채널 또는 네트워크를 확인하세요',
       InvalidId: '녹음 식별자가 올바르지 않습니다',
     },
+    failedStatus: {
+      recordingFailed: '녹음이 중단됨',
+      emptyTranscript: '음성이 인식되지 않음',
+      transcribeFailed: '인식 실패',
+      polishFailed: '처리 실패',
+      insertFailed: '삽입 실패',
+    },
+    audioRetranscribeHint: '원본 녹음이 보존되어 재생하거나 다시 인식할 수 있습니다.',
+    audioPlayableHint: '원본 녹음이 보존되었습니다.',
+    audioUnavailableHint: '사용 가능한 녹음이 없어 다시 인식할 수 없습니다.',
     showRaw: '원문 보기',
     hideRaw: '원문 숨기기',
     rawLabel: '원문',
@@ -1218,7 +1233,8 @@ export const ko: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: 'Ask에 데스크톱 앱 이름 공유',
-      description: 'Ask를 열 때 활성 앱과 열려 있는 앱의 이름을 기록하고, 질문을 보낼 때 모델에 전달합니다. 창의 내용은 읽지 않습니다.',
+      description:
+        'Ask를 열 때 활성 앱과 열려 있는 앱의 이름을 기록하고, 질문을 보낼 때 모델에 전달합니다. 창의 내용은 읽지 않습니다.',
       saveFailed: 'Ask의 데스크톱 정보 공유 설정을 업데이트하지 못했습니다.',
     },
     title: '무엇이든 질문',
@@ -1279,7 +1295,8 @@ export const ko: typeof zhCN = {
     },
     dictationReferences: {
       enabledLabel: '받아쓰는 중에 첨부',
-      enabledDesc: '녹음 중 클립보드 자료를 수집합니다. 텍스트 자료를 다듬기 모델에 전달하고 의미와 수집 시점을 바탕으로 삽입 위치를 정합니다.',
+      enabledDesc:
+        '녹음 중 클립보드 자료를 수집합니다. 텍스트 자료를 다듬기 모델에 전달하고 의미와 수집 시점을 바탕으로 삽입 위치를 정합니다.',
     },
     advancedPages: {
       polishStrategyTitle: '다듬기 전략',
@@ -1291,8 +1308,7 @@ export const ko: typeof zhCN = {
       dictationReferencesTitle: '받아쓰기 첨부',
       cursorContextTitle: '인식',
       startupDiagnosticsTitle: '시작 진단',
-      cursorContextHint:
-        '기본으로 켜져 있습니다.',
+      cursorContextHint: '기본으로 켜져 있습니다.',
     },
     advancedGroups: {
       recording: '녹음',
@@ -1376,8 +1392,7 @@ export const ko: typeof zhCN = {
 
       title: '표현 습관',
       enabled: '표현 습관 학습',
-      description:
-        '줄바꿈과 문장부호 선호를 학습해 이후 문장 다듬기에 사용합니다.',
+      description: '줄바꿈과 문장부호 선호를 학습해 이후 문장 다듬기에 사용합니다.',
       status: '안정된 선호 {{count}}개',
       clear: '표현 습관 지우기',
       error: '표현 습관을 읽거나 저장하지 못했습니다.',
@@ -1401,15 +1416,13 @@ export const ko: typeof zhCN = {
       characters: '{{count}}자',
       reset: '매개변수 초기화',
       saveError: '저장하지 못했습니다. 다시 시도하세요.',
-      description:
-        '받아쓰기 후 수동으로 고친 단어를 학습하고 확인한 단어를 사전에 추가합니다.',
+      description: '받아쓰기 후 수동으로 고친 단어를 학습하고 확인한 단어를 사전에 추가합니다.',
     },
     dataStorage: {
       title: '데이터 저장',
       desc: '이 기기에 보관되는 대화 기록과 컨텍스트.',
       cursorContextLabel: '커서 문맥 (실험적)',
-      cursorContextDesc:
-        '문장을 다듬을 때 커서 주변의 텍스트를 모델에 참고 자료로 보냅니다.',
+      cursorContextDesc: '문장을 다듬을 때 커서 주변의 텍스트를 모델에 참고 자료로 보냅니다.',
     },
     localMigration: {
       title: '로컬 구성 마이그레이션',
@@ -1478,6 +1491,9 @@ export const ko: typeof zhCN = {
       microphoneDialogDesc:
         '목소리를 받을 수 있는 마이크를 선택하세요. 미터가 움직이지 않으면 다른 마이크를 시도하세요.',
       microphoneMonitorError: '입력 레벨 모니터링 실패: {{message}}',
+      macosVoiceIsolationTitle:
+        'macOS 음성 분리가 켜져 있어 음성이 차단될 수 있습니다. 표준 모드로 전환하세요',
+      macosVoiceIsolationAction: '마이크 모드 변경',
       capsuleLabel: '녹음 캡슐',
       capsuleDesc: '녹음 / 전사 중 화면 하단에 반투명 캡슐을 표시합니다.',
       capsuleTranscriptLabel: '실시간 원문 표시',
@@ -1509,12 +1525,10 @@ export const ko: typeof zhCN = {
         systemNoise: 'System noise suppression',
         systemAgc: 'System automatic gain',
         unavailable: 'Unavailable on this device',
-        androidEffectsHint:
-          '기기의 에코 제거, 소음 억제와 자동 게인을 사용합니다.',
+        androidEffectsHint: '기기의 에코 제거, 소음 억제와 자동 게인을 사용합니다.',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
-        spectrumHint:
-          '처리 전후의 녹음 스펙트럼을 비교합니다.',
+        spectrumHint: '처리 전후의 녹음 스펙트럼을 비교합니다.',
         spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: '녹음 대기 중',
         presets: 'Equalizer presets',
@@ -1529,8 +1543,7 @@ export const ko: typeof zhCN = {
         aecOff: '끄기',
         aecLight: '경량(저 CPU)',
         aecModel: '모델(강화)',
-        aecModelHint:
-          '에코 억제를 강화하며 CPU 사용량이 늘어납니다.',
+        aecModelHint: '에코 억제를 강화하며 CPU 사용량이 늘어납니다.',
         aecHint: '마이크에 들어오는 스피커 재생음을 억제합니다.',
         buffer: '출력 버퍼',
         noise: 'Noise reduction',
@@ -1540,20 +1553,17 @@ export const ko: typeof zhCN = {
         agc: 'Automatic gain',
         vad: 'Speech gate',
         title: 'Speech enhancement settings',
-        description:
-          '소음 제거, 에코 억제, 음량과 이퀄라이저를 조절합니다.',
+        description: '소음 제거, 에코 억제, 음량과 이퀄라이저를 조절합니다.',
         off: 'Off',
         spectral: 'Spectral subtraction',
         strength: 'Noise reduction strength',
         target: 'Target level',
         attack: 'Attack speed',
         decay: 'Release speed',
-        vadHint:
-          '작은 소리 구간의 음량을 낮춥니다.',
+        vadHint: '작은 소리 구간의 음량을 낮춥니다.',
         threshold: 'Speech gate threshold',
         tone: 'Tone and room adjustments',
-        combHint:
-          '공명과 음색을 조절합니다.',
+        combHint: '공명과 음색을 조절합니다.',
         preamp: 'Equalizer preamp',
         order: 'Processing order',
         up: 'Move up',
@@ -1564,8 +1574,7 @@ export const ko: typeof zhCN = {
       echoCancellationDesc:
         '기기의 재생음을 참고해 녹음의 에코를 줄입니다. 다음 녹음부터 적용됩니다.',
       audioEnhancementLabel: '음성 향상',
-      audioEnhancementDesc:
-        '배경 소음을 줄이고 음량을 자동 조절합니다. 다음 녹음부터 적용됩니다.',
+      audioEnhancementDesc: '배경 소음을 줄이고 음량을 자동 조절합니다. 다음 녹음부터 적용됩니다.',
       muteDuringRecordingLabel: '녹음 중 음소거',
       muteDuringRecordingDesc:
         '녹음 중 시스템 출력을 일시적으로 음소거하여 스피커 에코를 방지합니다.',
@@ -2356,8 +2365,7 @@ export const ko: typeof zhCN = {
     remoteInput: {
       title: '원격 입력',
       enableLabel: '원격 입력 활성화',
-      enableDesc:
-        '휴대폰이나 태블릿 브라우저로 녹음하면 텍스트가 컴퓨터 커서 위치에 입력됩니다.',
+      enableDesc: '휴대폰이나 태블릿 브라우저로 녹음하면 텍스트가 컴퓨터 커서 위치에 입력됩니다.',
       portLabel: '수신 포트',
       defaultModeLabel: '기본 녹음 방식',
       modeToggle: '탭하여 전환',
@@ -2369,8 +2377,7 @@ export const ko: typeof zhCN = {
       startError: '원격 입력 서비스 시작에 실패했습니다: {{reason}}',
       securityHint:
         '같은 LAN에서만 접속 가능하며 페어링 코드 입력이 필요합니다. 사용하지 않을 때는 끄는 것을 권장합니다.',
-      certHint:
-        '처음 연결할 때는 인증서 지문을 확인한 뒤 신뢰하세요.',
+      certHint: '처음 연결할 때는 인증서 지문을 확인한 뒤 신뢰하세요.',
       certFingerprintLabel: '이 컴퓨터의 루트 CA SHA-256',
       certFingerprintCopy: '전체 지문 복사',
       certFingerprintCopied: '지문 복사됨',
@@ -2378,8 +2385,7 @@ export const ko: typeof zhCN = {
         '전체 지문을 확인할 수 없습니다. 다운로드한 인증서를 설치하거나 신뢰하지 마세요.',
       certVerifyHint:
         '휴대폰 인증서 상세 정보의 SHA-256이 위의 64자와 완전히 일치하는지 확인한 뒤 신뢰하세요. 다르거나 전체를 볼 수 없으면 중단하고 인증서를 제거하세요.',
-      certProfileHint:
-        '프로파일에는 이 루트 인증서 한 개만 있어야 합니다.',
+      certProfileHint: '프로파일에는 이 루트 인증서 한 개만 있어야 합니다.',
       certTrustWarning:
         '신뢰할 수 있는 개인 네트워크에서만 설치하고, 사용하지 않으면 휴대폰에서 제거하세요.',
       certSetupLink: 'iPhone 인증서 링크 복사',

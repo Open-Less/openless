@@ -9549,7 +9549,7 @@ impl OpenLessBackend {
                             None,
                             None,
                             None,
-                            None,
+                            Some(false),
                             false,
                             None,
                             None,
@@ -9613,7 +9613,7 @@ impl OpenLessBackend {
                     None,
                     None,
                     None,
-                    None,
+                    Some(false),
                     false,
                     None,
                     None,
@@ -9877,7 +9877,23 @@ impl OpenLessBackend {
                 .update_context(session_id, Arc::clone(&context))
                 .await
             {
+                let duration_ms = self
+                    .state
+                    .read()
+                    .expect("backend state lock poisoned")
+                    .session(session_id)
+                    .map(|snapshot| snapshot.elapsed_ms);
                 self.mark_dictation_failed(session_id, &error);
+                let archive = if context.output_target == DictationOutputTarget::CloudNote
+                    || self.is_cloud_note(session_id)
+                {
+                    None
+                } else {
+                    self.deps
+                        .dictation_engine
+                        .retain_failed_recording(session_id)
+                };
+                let _ = self.cancel_session_adapters(session_id).await;
                 self.persist_failed_dictation(
                     &context,
                     session_id,
@@ -9885,15 +9901,16 @@ impl OpenLessBackend {
                     String::new(),
                     String::new(),
                     None,
+                    duration_ms,
                     None,
                     None,
-                    None,
-                    None,
+                    archive
+                        .as_ref()
+                        .map(|archive| archive.is_available() && archive.write_error().is_none()),
                     false,
                     None,
                     None,
                 );
-                let _ = self.cancel_session_adapters(session_id).await;
                 let _ = self.hide_dictation_feedback(session_id);
                 self.reset_dictation_session(session_id);
                 self.cleanup_voice_activation_after_dictation(session_id)
@@ -10123,7 +10140,13 @@ impl OpenLessBackend {
             if let Some(commands) = context.voice_activation.as_ref() {
                 engine_result.raw_text = commands.clean(&engine_result.raw_text);
                 engine_result.polished_text = commands.clean(&engine_result.polished_text);
-                if let Some(text) = engine_result.asr_transcript.as_mut() {
+                for text in [
+                    engine_result.asr_transcript.as_mut(),
+                    engine_result.polish_source.as_mut(),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     *text = commands.clean(text);
                 }
             }
@@ -11028,7 +11051,9 @@ impl OpenLessBackend {
             Some(duration_ms),
             None,
             None,
-            archive.as_ref().map(|archive| archive.is_available()),
+            archive
+                .as_ref()
+                .map(|archive| archive.is_available() && archive.write_error().is_none()),
             false,
             None,
             None,
