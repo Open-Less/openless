@@ -2,8 +2,18 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 // These platform gates distinguish a full source run from a macOS-only dispatch.
-// Every other job defined by that immutable source must also have succeeded.
+// Every other non-optional job defined by that immutable source must also have succeeded.
 export const REQUIRED_RELEASE_GATES = ['macOS checks', 'Windows checks', 'Android cargo check'];
+
+// Opt-in workflow_dispatch-only jobs in ci.yml that always finish `skipped` on branch push runs.
+const OPTIONAL_DISPATCH_ONLY_JOBS = new Set([
+  'linux-validation',
+  'linux-clipboard-validation',
+  'Optional official-provider live acceptance',
+  'Optional secretless intent preflight',
+  'core-browser-validation',
+  'dictation-material-hosts',
+]);
 
 export function verifyReleaseCi(report) {
   if (!Array.isArray(report.jobs) || report.total_count !== report.jobs.length)
@@ -21,7 +31,7 @@ export function verifyReleaseCi(report) {
     if (
       job.status === 'completed' &&
       job.conclusion === 'skipped' &&
-      job.name.endsWith(' / publish-linux-host')
+      (job.name.endsWith(' / publish-linux-host') || OPTIONAL_DISPATCH_ONLY_JOBS.has(job.name))
     )
       continue;
     throw new Error(`CI job did not pass: ${job.name}`);
