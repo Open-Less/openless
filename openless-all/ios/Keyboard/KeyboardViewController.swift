@@ -34,6 +34,9 @@ final class KeyboardViewController: UIInputViewController {
   // MARK: - Core Identity & IPC
   private let keyboardID = UUID()
   private var revision: UInt64 = 0
+  /// Set after voice inserts text: some hosts (WeChat) report `hasText == false` until the
+  /// next user edit, which left Send greyed out. Cleared by delete, return or a new field.
+  private var voiceInsertedText = false
   private var lastDocumentID: UUID?
   private var preferences = KeyboardPreferences()
   private var deferredPreferences: KeyboardPreferences?
@@ -254,6 +257,13 @@ final class KeyboardViewController: UIInputViewController {
     reconnect()
   }
 
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    // `view.window` is usually nil in viewWillAppear, so the system edge-gesture delay that
+    // swallowed taps/drags on the toolbar's right edge was never turned off.
+    disableWindowGestureDelay()
+  }
+
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     hasDictationKey = true
@@ -287,6 +297,10 @@ final class KeyboardViewController: UIInputViewController {
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     keyboardIsVisible = false
+    if pendingVoiceProbe != nil {
+      clearPendingVoiceProbe()
+      resetVoiceState(phase: .inactive)
+    }
     giellaKeyboard?.cancelKeyRepeat()
     giellaKeyboard?.removeAllOverlays()
     if activeVoiceMode == .webViewLocal {
@@ -710,6 +724,7 @@ final class KeyboardViewController: UIInputViewController {
       lastDocumentID = nil
       _ = rime?.clearComposition()
       preedit = ""; rawInput = ""; candidates = []; hasMarkedText = false; hasNextPage = false
+      voiceInsertedText = false
       syncChromeState()
       return
     }
@@ -719,6 +734,7 @@ final class KeyboardViewController: UIInputViewController {
       lastDocumentID = documentID
       _ = rime?.clearComposition()
       preedit = ""; rawInput = ""; candidates = []; hasMarkedText = false; hasNextPage = false
+      voiceInsertedText = false
       if chromeModel.areaMode == .candidatesExpanded { setAreaMode(.keys) }
     }
     if newlyAttached, keyboardIsVisible, pendingStart == nil, needsIdleHostSync { ping() }
@@ -747,6 +763,7 @@ final class KeyboardViewController: UIInputViewController {
         keyboard.page = .normal
       }
     }
+    updateReturnKey()
     updateAutoCapitalization()
     refreshTypingCandidates()
   }
@@ -794,7 +811,9 @@ final class KeyboardViewController: UIInputViewController {
       commitRawComposition()
       return
     }
+    voiceInsertedText = false
     edit { textDocumentProxy.insertText("\n") }
+    updateReturnKey()
     updateAutoCapitalization()
     refreshTypingCandidates()
   }
@@ -850,18 +869,34 @@ final class KeyboardViewController: UIInputViewController {
     keyboard.page = shouldCap ? .shifted : .normal
   }
 
+  /// The proxy's `hasText` can lag behind our own inserts; context strings and the voice
+  /// insert flag cover that window so Send turns blue as soon as the field has content.
+  private var documentHasText: Bool {
+    if textDocumentProxy.hasText || !rawInput.isEmpty { return true }
+    if textDocumentProxy.documentContextBeforeInput?.isEmpty == false { return true }
+    if textDocumentProxy.documentContextAfterInput?.isEmpty == false { return true }
+    return voiceInsertedText
+  }
+
   private var primaryKeyEnabled: Bool {
     let requiresText = textDocumentProxy.returnKeyType == .send || textDocumentProxy.enablesReturnKeyAutomatically == true
-    return !requiresText || textDocumentProxy.hasText || !rawInput.isEmpty
+    return !requiresText || documentHasText
   }
 
   private func updateReturnKey() {
     let appearance = ReturnKeyAppearance(
       returnKeyTypeRawValue: textDocumentProxy.returnKeyType?.rawValue,
       enablesReturnKeyAutomatically: textDocumentProxy.enablesReturnKeyAutomatically,
-      hasText: textDocumentProxy.hasText || !rawInput.isEmpty
+      hasText: documentHasText
     )
     giellaKeyboard?.updateReturnKey(appearance)
+  }
+
+  private func markVoiceTextInserted() {
+    voiceInsertedText = true
+    updateReturnKey()
+    // The host updates the proxy asynchronously; re-read once it has settled.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.updateReturnKey() }
   }
 
   private func apply(_ result: OLRimeSnapshot) {
@@ -942,6 +977,8 @@ final class KeyboardViewController: UIInputViewController {
     } else {
       edit { textDocumentProxy.deleteBackward() }
     }
+    voiceInsertedText = false
+    updateReturnKey()
     updateAutoCapitalization()
     refreshTypingCandidates()
     return .deleted
@@ -1220,7 +1257,7 @@ final class KeyboardViewController: UIInputViewController {
     guard let probe = pendingVoiceProbe, probe.id == id else { return }
     clearPendingVoiceProbe()
     localPhase = .inactive
-    guard keyboardIsVisible, hasFullAccess, mailbox != nil, activeClient == nil, foregroundHandoffID == nil else {
+    guard keyboardIsVisible, target == probe.target, hasFullAccess, mailbox != nil, activeClient == nil, foregroundHandoffID == nil else {
       holdVoiceActive = false
       syncChromeState()
       return
@@ -1402,13 +1439,16 @@ final class KeyboardViewController: UIInputViewController {
 
   private func handleWebViewFailure(client: UUID, intent: KeyboardVoiceIntent, kind: VoiceCaptureFailureKind, detail: String) {
     guard activeClient == client else { return }
+    NSLog("OPENLESS_VOICE_FALLBACK %@", kind.diagnosticCode)
     let wasRelay = activeRelayStreamID != nil
     let priorTarget = activeTarget
-    let canAutoFallback = !webViewAcceptedPCM && !webViewStopping && localPhase == .starting
+    let stillAtTarget = keyboardIsVisible && priorTarget != nil && target == priorTarget
+    let canAutoFallback = stillAtTarget && !webViewAcceptedPCM && !webViewStopping
     if wasRelay, let priorTarget {
       _ = send(.cancel, session: client, target: priorTarget)
     }
     resetVoiceState(phase: .inactive)
+    guard stillAtTarget else { return }
 
     guard canAutoFallback else {
       voiceFailureFeedback()
@@ -1417,6 +1457,7 @@ final class KeyboardViewController: UIInputViewController {
       return
     }
 
+    refreshSnapshotFromMailbox()
     let next = voiceBackend.fallbackRoute(
       preferences: preferences, snapshot: snapshot, hasFullAccess: hasFullAccess, after: kind
     )
@@ -1570,6 +1611,7 @@ final class KeyboardViewController: UIInputViewController {
     }
     let replacedSelection = textDocumentProxy.selectedText?.isEmpty == false
     edit { textDocumentProxy.insertText(trimmed) }
+    markVoiceTextInserted()
     if let updatedTarget = self.target {
       undoRecord = KeyboardUndoRecord(
         target: updatedTarget,
@@ -2002,6 +2044,7 @@ final class KeyboardViewController: UIInputViewController {
 
     let replacedSelection = textDocumentProxy.selectedText?.isEmpty == false
     edit { textDocumentProxy.insertText(claimed.text) }
+    if !claimed.text.isEmpty { markVoiceTextInserted() }
     if let updatedTarget = self.target {
       undoRecord = KeyboardUndoRecord(
         target: updatedTarget,
@@ -2121,6 +2164,8 @@ final class KeyboardViewController: UIInputViewController {
       edit { textDocumentProxy.deleteBackward() }
       expected.removeLast()
     }
+    voiceInsertedText = false
+    updateReturnKey()
     syncChromeState()
   }
 

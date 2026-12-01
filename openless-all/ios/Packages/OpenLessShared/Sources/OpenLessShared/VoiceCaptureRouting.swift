@@ -159,9 +159,12 @@ public enum VoiceCaptureRouter {
       return context.hostLive ? .wkWebViewHostRelay : .wkWebViewLocalSpeech
     }
     if context.preferredRoute == .automatic, context.osMajorVersion >= 26, !context.circuitBreaker.isTripped {
-      let raw = context.intent.kind == .dictation &&
+      let raw = context.intent.kind == .dictation && context.intent.targetLanguage == nil &&
         (context.intent.stylePackID == nil || context.intent.stylePackID == "builtin.raw")
       if raw && context.localSpeechReady { return .wkWebViewLocalSpeech }
+      // In the background the relay already needs a live host. If its native audio
+      // lease is ready, use that lease directly instead of opening a second audio session.
+      if context.hostLive && context.hostBackgroundReady && !context.hostInForeground { return .pipDirect }
       if context.hostLive { return .wkWebViewHostRelay }
     }
     return context.hostLive && (context.hostInForeground || context.hostBackgroundReady) ? .pipDirect : .pipSilentHandoff

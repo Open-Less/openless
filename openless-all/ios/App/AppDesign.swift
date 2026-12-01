@@ -882,6 +882,15 @@ struct PressFeedbackStyle: ButtonStyle {
   }
 }
 
+/// List-row press feedback: a quick surface highlight, like a grouped table cell.
+struct RowPressStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
+      .animation(.easeOut(duration: configuration.isPressed ? 0.05 : 0.22), value: configuration.isPressed)
+  }
+}
+
 /// Fixed-width action pill (`80pt`) that locks card dimensions across all states.
 struct FixedActionPill: View {
   let title: String

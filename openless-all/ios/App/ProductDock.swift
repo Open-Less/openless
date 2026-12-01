@@ -8,7 +8,7 @@ import UIKit
 ///   finger-scrub glass lens are 100% system-native.
 /// - Same-group tab switching never replaces items or forces `layoutIfNeeded`, keeping
 ///   Apple's native Liquid Glass selection lens completely uninterrupted, while playing
-///   a crisp spring icon animation directly on the selected tab's icon view.
+///   the Kubai animation directly on the selected tab's icon.
 /// - Cross-group (`4+1 ⇄ 1+3`) morphing uses a fast 0.22s critically-damped spring with
 ///   zero main-thread `CIContext`/`CIGaussianBlur` rasterization.
 struct ProductDock: View {
@@ -251,13 +251,24 @@ final class DockPairHost: UIView {
       animator = transition
       transition.addCompletion { [weak self] _ in
         guard let self, self.transitionID == id else { return }
-        self.animator = nil
         UIView.performWithoutAnimation {
-          self.primary.finishTransition()
-          self.styles.finishTransition()
-          self.setNeedsLayout()
-          self.layoutIfNeeded()
+          self.primary.prepareHandoff()
+          self.styles.prepareHandoff()
         }
+        let handoff = UIViewPropertyAnimator(duration: 0.08, curve: .easeOut) { [weak self] in
+          self?.primary.animateHandoff()
+          self?.styles.animateHandoff()
+        }
+        self.animator = handoff
+        handoff.addCompletion { [weak self] _ in
+          guard let self, self.transitionID == id else { return }
+          self.animator = nil
+          UIView.performWithoutAnimation {
+            self.primary.finishTransition()
+            self.styles.finishTransition()
+          }
+        }
+        handoff.startAnimation()
       }
       transition.startAnimation()
     } else {
@@ -393,35 +404,49 @@ final class DockBarHost: UIView {
     }
   }
 
-  /// Plays a crisp spring bounce directly on the official `UITabBarButton`'s icon view.
+  /// Animates only the glyph. The system-owned lens and label remain in place.
   func animateSelectedIcon(tag: Int, reduceMotion: Bool) {
-    guard !reduceMotion, !transitioning, let index = items.firstIndex(where: { $0.id == tag }) else { return }
+    guard !reduceMotion, !transitioning,
+          let index = items.firstIndex(where: { $0.id == tag }),
+          let name = KubaiIconName.fromSymbol(items[index].symbol) else { return }
     let layout = nativeLayout()
     guard layout.controls.indices.contains(index) else { return }
     let control = layout.controls[index]
-    guard let iconView = findImageView(in: control) else { return }
-    let bounce = CASpringAnimation(keyPath: "transform.scale")
-    bounce.fromValue = 0.86
-    bounce.toValue = 1.0
-    bounce.mass = 1.0
-    bounce.stiffness = 280
-    bounce.damping = 14
-    bounce.initialVelocity = 6
-    bounce.duration = bounce.settlingDuration
-    iconView.layer.removeAnimation(forKey: "openless.dockIconBounce")
-    iconView.layer.add(bounce, forKey: "openless.dockIconBounce")
+    guard let iconView = findImageView(in: control, item: cached[tag]) else { return }
+    let selected = bar.selectedItem?.tag == tag
+    let color = (selected ? bar.tintColor : iconView.tintColor) ?? .label
+    let primary = color.resolvedColor(with: traitCollection)
+    let secondary = selected && name == .chart ? UIColor(AppDesign.teal).resolvedColor(with: traitCollection) : nil
+    let frames = (0...20).compactMap { frame in
+      KubaiIconView.uiImage(
+        name,
+        size: 22,
+        strokeWidth: secondary == nil ? 1.85 : 1.9,
+        color: primary,
+        secondaryColor: secondary,
+        renderingMode: .alwaysOriginal,
+        motionProgress: CGFloat(frame) / 20
+      ).cgImage
+    }
+    let motion = CAKeyframeAnimation(keyPath: "contents")
+    motion.values = frames
+    motion.calculationMode = .discrete
+    motion.duration = name == .book ? 0.56 : 0.4
+    iconView.layer.add(motion, forKey: "openless.kubaiTap")
   }
 
-  private func findImageView(in view: UIView) -> UIImageView? {
+  private func findImageView(in view: UIView, item: UITabBarItem?) -> UIImageView? {
+    var fallback: UIImageView?
     for subview in view.subviews {
-      if let img = subview as? UIImageView, img.image != nil, img.bounds.width > 8 {
-        return img
+      if let imageView = subview as? UIImageView, let image = imageView.image, !imageView.isHidden {
+        if image == item?.image || image == item?.selectedImage { return imageView }
+        if image.size == CGSize(width: 22, height: 22) { fallback = imageView }
       }
-      if let nested = findImageView(in: subview) {
+      if let nested = findImageView(in: subview, item: item) {
         return nested
       }
     }
-    return nil
+    return fallback
   }
 
   func configure(items: [DockItem], selection: Int?, language: String) -> Bool {
@@ -574,16 +599,21 @@ final class DockBarHost: UIView {
     }
   }
 
+  /// Swaps the morph glass for the real bar in one frame, at the same geometry. Fading a
+  /// glass `UIVisualEffectView` (or the bar that hosts one) is unsupported and was the
+  /// source of the whole-dock flash; only the plain glyph snapshots fade afterwards.
   func prepareHandoff() {
-    bar.alpha = 0
+    bar.layer.removeAllAnimations()
+    transitionGlass.layer.removeAllAnimations()
+    bar.alpha = 1
     bar.isHidden = false
+    transitionGlass.isHidden = true
+    transitionSelection.isHidden = true
+    for item in outgoing { item.alpha = 0 }
   }
 
   func animateHandoff() {
-    bar.alpha = 1
-    transitionGlass.alpha = 0
-    transitionSelection.alpha = 0
-    for item in outgoing + incoming { item.alpha = 0 }
+    for item in incoming { item.alpha = 0 }
   }
 
   func finishTransition() {
@@ -730,7 +760,15 @@ private final class DockMorphItem: UIButton {
   var destination = CGPoint.zero
   var removeAfterTracking = false
 
+  private static var imageCache: [String: UIImage] = [:]
+
   convenience init(title: String, symbol: String, selected: Bool, width: CGFloat, tint: UIColor) {
+    let style = UITraitCollection.current.userInterfaceStyle.rawValue
+    let key = "\(title)|\(symbol)|\(selected)|\(Int(width.rounded()))|\(style)"
+    if let cached = Self.imageCache[key] {
+      self.init(image: cached, title: title)
+      return
+    }
     let size = CGSize(width: width, height: 62)
     let image = UIGraphicsImageRenderer(size: size).image { _ in
       let color = selected ? tint : UIColor.label
@@ -753,6 +791,8 @@ private final class DockMorphItem: UIButton {
       let textSize = text.size(withAttributes: attributes)
       text.draw(at: CGPoint(x: (width - textSize.width) / 2, y: 39), withAttributes: attributes)
     }
+    if Self.imageCache.count > 64 { Self.imageCache.removeAll() }
+    Self.imageCache[key] = image
     self.init(image: image, title: title)
   }
 

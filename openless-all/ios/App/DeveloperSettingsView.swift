@@ -7,13 +7,20 @@ struct DeveloperSettingsView: View {
   var onModelConfigured: (@MainActor () -> Void)? = nil
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
-  @StateObject private var loadGate = DelayedLoadingGate()
+  @ObservedObject private var settings: DeveloperSettings
+  @State private var retryingConfiguration = false
+  @Environment(\.scenePhase) private var scenePhase
   @Environment(\.dismiss) private var dismiss
   @State private var pipeline = "traditional"
   @State private var polish = false
   @State private var hydratedDraft = false
 
-  private var settings: DeveloperSettings { controller.developer }
+  init(controller: AppController, isPresentedInSheet: Bool = false, onModelConfigured: (@MainActor () -> Void)? = nil) {
+    self.controller = controller
+    self.isPresentedInSheet = isPresentedInSheet
+    self.onModelConfigured = onModelConfigured
+    _settings = ObservedObject(wrappedValue: controller.developer)
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -90,12 +97,14 @@ struct DeveloperSettingsView: View {
               message: "本地提供商与密钥未受影响，请重试。",
               actionTitle: "重试",
               actionSecondary: true,
-              retrying: settings.busy
+              retrying: retryingConfiguration
             ) {
-              Task { await settings.refresh() }
+              Task {
+                retryingConfiguration = true
+                await settings.refresh()
+                retryingConfiguration = false
+              }
             }
-          } else if loadGate.visible {
-            CardSkeletonList(count: 2)
           }
 
           // Dual-mode voice capture route & runtime diagnostics
@@ -216,10 +225,9 @@ struct DeveloperSettingsView: View {
     .toolbar(.hidden, for: .navigationBar)
     .onAppear {
       syncDraft()
-      loadGate.update(loading: settings.configuration == nil && settings.error == nil)
     }
-    .onChange(of: settings.configuration == nil && settings.error == nil) { loading in
-      loadGate.update(loading: loading)
+    .task(id: scenePhase) {
+      if scenePhase == .active { await settings.refresh() }
     }
     .onChange(of: settings.configuration?.preferences.pipelineMode) { _ in syncDraft() }
     .onChange(of: settings.configuration?.polishEnabled) { _ in syncDraft() }
