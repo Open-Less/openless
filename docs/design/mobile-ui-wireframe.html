@@ -70,24 +70,29 @@
     --empty-bar: color-mix(in srgb, var(--empty-slate) 28%, var(--surface));
     --empty-title-bar: color-mix(in srgb, var(--empty-slate) 52%, var(--surface));
 
-    /* KeyboardStyle.swift — Light */
-    --kb-bg: #D5D8DF;
+    /* DictusTheme.swift — Light (iOS 26: regular & special keys both white, 10px radius) */
+    --kb-bg: #D1D4DC;
     --kb-key: #FFFFFF;
-    --kb-aux: rgb(209, 217, 227);
-    --kb-key-shadow: 0 1px 0 rgba(0, 0, 0, 0.28);
-    --kb-border: rgba(0, 0, 0, 0.07);
+    --kb-aux: #FFFFFF;
+    --kb-key-shadow: 0 1px 0 rgba(0, 0, 0, 0.08);
+    --kb-border: rgba(0, 0, 0, 0.04);
     --kb-pill-bg: rgba(0, 0, 0, 0.075);
+    --dictus-accent: #3D7EFF;
+    --dictus-accent-hi: #6BA3FF;
+    --dictus-rec: #EF4444;
+    --dictus-success: #22C55E;
+    --manual-green: rgb(36, 168, 92);
 
-    /* Geometry & iOS 26 official margins (16pt horizontal, 22pt card radius, 44pt nav controls) */
+    /* Geometry & AppDesign.swift margins & concentric radii */
     --sp-page: 16px;
     --sp-section: 24px;
     --sp-card: 16px;
     --r-device: 48px;
     --r-frame: 32px;
     --r-board: 28px;
-    --r-sheet: 24px;
+    --r-sheet: 28px;
     --r-card: 24px;
-    --r-panel: 16px;
+    --r-panel: 20px;
     --r-control: 12px;
     --r-tile: 12px;
     --r-inner: 8px;
@@ -184,12 +189,12 @@
     --empty-bar: color-mix(in srgb, var(--empty-slate) 28%, var(--surface));
     --empty-title-bar: color-mix(in srgb, var(--empty-slate) 52%, var(--surface));
 
-    /* KeyboardStyle.swift — Dark */
+    /* DictusTheme.swift — Dark (iOS 26: #3D3D3D key surface) */
     --kb-bg: #222428;
-    --kb-key: rgb(65, 69, 77);
-    --kb-aux: rgb(47, 51, 59);
-    --kb-key-shadow: 0 1px 0 rgba(0, 0, 0, 0.55);
-    --kb-border: rgba(255, 255, 255, 0.08);
+    --kb-key: rgb(61, 61, 61);
+    --kb-aux: rgb(61, 61, 61);
+    --kb-key-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+    --kb-border: rgba(255, 255, 255, 0.06);
     --kb-pill-bg: rgba(255, 255, 255, 0.11);
   }
 
@@ -895,11 +900,11 @@
     background: linear-gradient(180deg, rgba(19,20,23,0) 0%, rgba(19,20,23,0.92) 56%, var(--canvas) 100%);
   }
   .dock-pair {
-    position: absolute; left: 16px; right: 16px; bottom: 22px; height: 56px;
+    position: absolute; left: 16px; right: 16px; bottom: 16px; height: 62px;
     display: flex; align-items: center; gap: 10px; z-index: 30;
   }
   .dock-capsule {
-    height: 56px; border-radius: var(--r-pill);
+    height: 62px; border-radius: var(--r-pill);
     background: var(--glass-sheen), var(--glass-bg);
     backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter);
     border: 0.75px solid var(--glass-border);
@@ -909,10 +914,10 @@
     overflow: hidden;
   }
   .dock-capsule.wide { flex: 1; }
-  .dock-capsule.circle { width: 56px; flex: none; justify-content: center; }
+  .dock-capsule.circle { width: 62px; flex: none; justify-content: center; }
 
   .dock-item {
-    flex: 1; height: 48px; border-radius: var(--r-pill); border: 0; background: transparent;
+    flex: 1; height: 54px; border-radius: var(--r-pill); border: 0; background: transparent;
     color: var(--ink); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
     cursor: pointer; padding: 0 4px; min-width: 0;
     transition: transform 120ms var(--ease-out-strong), color 150ms var(--ease-out), background-color 150ms var(--ease-out);
@@ -1016,7 +1021,7 @@
 
   /* Unified Bottom-Right Floating Search Sphere -> Expanded Bar + Keyboard (History / Vocab / Styles / Settings) */
   .float-search-dock {
-    position: absolute; left: 16px; right: 16px; bottom: 92px; height: 52px; z-index: 28;
+    position: absolute; left: 16px; right: 16px; bottom: 90px; height: 52px; z-index: 28;
     display: flex; align-items: center; justify-content: flex-end; pointer-events: none;
   }
   .float-search-dock .glass-circle {
@@ -1026,7 +1031,7 @@
     bottom: 302px; z-index: 35; pointer-events: auto;
   }
   .float-left-dock {
-    position: absolute; left: 16px; bottom: 92px; height: 52px; z-index: 28;
+    position: absolute; left: 16px; bottom: 90px; height: 52px; z-index: 28;
     display: flex; align-items: center; pointer-events: none;
   }
   .float-left-dock .glass-circle {
@@ -1212,14 +1217,15 @@
   .style-use-btn:active { transform: scale(0.94); }
   .style-use-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
   .fixed-action-pill {
-    width: 66px; height: 28px; border-radius: var(--r-pill); padding: 0;
-    font-size: 12px; font-weight: 600; flex: none; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center;
-    background: var(--accent-soft); color: var(--accent); border: 0;
+    width: 74px; height: 32px; border-radius: var(--r-pill); padding: 0 8px;
+    font-size: 13px; font-weight: 600; flex: none; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    border: 1px solid var(--accent-border); background: transparent; color: var(--accent);
+    white-space: nowrap;
     transition: transform 120ms var(--ease-out-strong), opacity 140ms var(--ease-out), background-color 140ms var(--ease-out);
   }
   .fixed-action-pill:active { transform: scale(0.94); }
-  .fixed-action-pill.selected { opacity: 0.55; }
+  .fixed-action-pill.selected { background: var(--accent); border-color: var(--accent); color: #fff; }
 
   /* Keyboard Setup Checklist (S18) */
   .setup-hero {
@@ -1348,10 +1354,16 @@
     overflow: visible;
   }
   .kubai-line-duo {
-    --kl-light: var(--teal);
+    --kl-light: rgb(112, 160, 245);
+  }
+  body[data-theme="dark"] .kubai-line-duo {
+    --kl-light: rgb(122, 170, 255);
   }
   .dock-item.active .kubai-line-duo {
-    --kl-light: var(--teal);
+    --kl-light: rgb(112, 160, 245);
+  }
+  body[data-theme="dark"] .dock-item.active .kubai-line-duo {
+    --kl-light: rgb(122, 170, 255);
   }
   /* iOS 26 Official Photos UIMenu Liquid Glass Popover (250pt width, 30pt continuous corner, 40pt pitch, leading check+icon, zero scrim) */
   .ol-popover {
@@ -1849,6 +1861,206 @@
   }
   .sim-undo-btn:active { transform: scale(0.93); filter: brightness(0.92); }
 
+  /* ===== Phase 1 iOS Source 1:1 Fidelity Additions ===== */
+  .overview-metric-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 8px 14px; border-radius: var(--r-pill); border: 0; cursor: pointer;
+    background: var(--accent-soft); color: var(--accent);
+    font-size: var(--fs-subhead); font-weight: 500;
+  }
+  .vocab-seg-track {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px;
+    padding: 4px; border-radius: var(--r-pill); background: var(--surface-2); width: 100%;
+  }
+  .vocab-seg-pill {
+    min-height: 36px; padding: 0 4px; border-radius: var(--r-pill);
+    border: 1px solid transparent; background: transparent;
+    color: var(--ink-2); font-size: var(--fs-subhead); font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer;
+  }
+  .vocab-seg-pill.active {
+    background: var(--surface); font-weight: 600;
+    box-shadow: 0 1.5px 4px rgba(0, 0, 0, 0.10);
+  }
+  .vocab-seg-pill.all.active { color: var(--accent); border-color: rgba(43, 94, 237, 0.24); box-shadow: 0 1.5px 4px rgba(43, 94, 237, 0.14); }
+  .vocab-seg-pill.learned.active { color: var(--teal); border-color: rgba(48, 176, 199, 0.24); box-shadow: 0 1.5px 4px rgba(48, 176, 199, 0.14); }
+  .vocab-seg-pill.manual.active { color: var(--manual-green); border-color: rgba(36, 168, 92, 0.24); box-shadow: 0 1.5px 4px rgba(36, 168, 92, 0.14); }
+  .vocab-tile {
+    width: 32px; height: 32px; border-radius: var(--r-icon); flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .vocab-tile.learned { background: rgba(48, 176, 199, 0.14); color: var(--teal); }
+  .vocab-tile.manual { background: rgba(36, 168, 92, 0.14); color: var(--manual-green); }
+  .vocab-tile.off { background: var(--surface-2); color: var(--ink-3); }
+  .vocab-badge {
+    padding: 3px 8px; border-radius: var(--r-pill); flex: none;
+    font-size: var(--fs-caption2); font-weight: 600; line-height: 1.25;
+  }
+  .vocab-badge.learned { background: rgba(48, 176, 199, 0.12); color: var(--teal); }
+  .vocab-badge.manual { background: rgba(36, 168, 92, 0.12); color: var(--manual-green); }
+  .vocab-badge.off { background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-caption1); font-weight: 500; }
+
+  .top-undo-banner-wrap {
+    position: absolute; top: 62px; left: 16px; right: 16px; z-index: 48;
+    display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none;
+  }
+  .ios-undo-bar {
+    pointer-events: auto; min-height: 40px; padding: 0 14px 0 8px;
+    border-radius: 16px;
+    background: var(--glass-sheen), var(--glass-bg);
+    backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter);
+    border: 0.75px solid var(--glass-border);
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.08), var(--glass-shadow);
+    display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
+  }
+  .ios-undo-check-sq {
+    width: 24px; height: 24px; border-radius: var(--r-icon);
+    background: rgba(52, 199, 89, 0.14); color: var(--success);
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+  }
+  .ios-undo-ring-btn {
+    border: 0; background: transparent; padding: 0 4px; margin-right: -4px; min-height: 40px;
+    display: inline-flex; align-items: center; gap: 5px;
+    color: var(--accent); font-size: var(--fs-subhead); font-weight: 600; cursor: pointer;
+  }
+  .ios-progress-card {
+    pointer-events: auto; width: 100%; max-width: 344px; align-self: flex-end;
+    padding: 12px 16px 12px 14px; border-radius: var(--r-card);
+    background: var(--glass-sheen), var(--glass-bg);
+    backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter);
+    border: 0.75px solid var(--glass-border);
+    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.12), var(--glass-shadow);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .ios-progress-bar-track {
+    width: 100%; height: 4px; border-radius: var(--r-pill); background: rgba(43, 94, 237, 0.12); overflow: hidden;
+  }
+  .ios-progress-bar-fill {
+    height: 100%; border-radius: var(--r-pill); background: var(--accent);
+  }
+
+  .edit-top-pill {
+    height: 38px; padding: 0 16px; border-radius: var(--r-pill);
+    background: var(--glass-sheen), var(--glass-bg);
+    backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter);
+    border: 0.75px solid var(--glass-border); box-shadow: var(--glass-shadow);
+    color: var(--ink); font-size: var(--fs-callout); font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .style-edit-row { display: flex; align-items: center; gap: 8px; }
+  .style-edit-minus {
+    width: 24px; height: 24px; border-radius: 50%; background: var(--danger);
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    border: 0; cursor: pointer; margin: 0 4px 0 -2px;
+  }
+  .style-edit-minus i { width: 12px; height: 2.4px; border-radius: 1.5px; background: #fff; display: block; }
+  .style-inline-del {
+    min-height: 40px; padding: 0 16px; border-radius: var(--r-pill); border: 0;
+    background: var(--danger); color: #fff; font-size: var(--fs-subhead); font-weight: 600;
+    flex: none; cursor: pointer;
+  }
+  .tr-swipe-del {
+    background: var(--danger); color: #fff; width: 64px; align-self: stretch;
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+  }
+
+  .ctx-scrim-dark {
+    position: absolute; inset: 0; z-index: 39; background: rgba(0, 0, 0, 0.36);
+  }
+  body[data-theme="dark"] .ctx-scrim-dark { background: rgba(0, 0, 0, 0.58); }
+
+  /* Dictus Keyboard Extension Chrome (DictusChrome.swift + DictusModels.swift + KeyView.swift) */
+  .dictus-kb-surface {
+    background: var(--kb-bg); padding-bottom: 16px;
+    display: flex; flex-direction: column; position: relative;
+  }
+  .dictus-toolbar {
+    height: 52px; padding: 4px 12px 0;
+    display: flex; align-items: center; gap: 8px; flex: none;
+  }
+  .dictus-glass-pill {
+    height: 36px; padding: 0 11px; border-radius: var(--r-pill);
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border: 0.5px solid rgba(255, 255, 255, 0.75);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 13px; font-weight: 500; color: var(--ink); cursor: pointer;
+  }
+  body[data-theme="dark"] .dictus-glass-pill {
+    background: rgba(56, 58, 66, 0.78); border-color: rgba(255, 255, 255, 0.14);
+  }
+  .dictus-glass-pill.accent { color: var(--dictus-accent); }
+  .dictus-mic-halo {
+    width: 66px; height: 46px; border-radius: var(--r-pill);
+    border: 2px solid rgba(61, 126, 255, 0.45);
+    background: rgba(255, 255, 255, 0.55);
+    display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer;
+  }
+  body[data-theme="dark"] .dictus-mic-halo { background: rgba(45, 47, 54, 0.65); }
+  .dictus-mic-halo.rec { border-color: rgba(239, 68, 68, 0.45); }
+  .dictus-mic-halo.disabled { border-color: rgba(142, 142, 147, 0.25); }
+  .dictus-mic-pill {
+    width: 56px; height: 36px; border-radius: var(--r-pill);
+    background: var(--dictus-accent); color: #fff;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .dictus-mic-pill.rec { background: var(--dictus-rec); }
+  .dictus-mic-pill.busy { background: rgba(107, 163, 255, 0.55); }
+  .dictus-mic-pill.disabled { background: rgba(142, 142, 147, 0.35); }
+  .dictus-qwerty {
+    height: 224px; padding: 6px 3px 4px; display: flex; flex-direction: column; gap: 11px;
+  }
+  .dictus-row { display: flex; gap: 6px; flex: 1; }
+  .dictus-row.mid { padding: 0 18px; }
+  .dictus-key {
+    flex: 1; border-radius: 10px; background: var(--kb-key); color: var(--ink);
+    box-shadow: var(--kb-key-shadow); font-size: 22px; font-weight: 400;
+    display: flex; align-items: center; justify-content: center; cursor: pointer; user-select: none;
+  }
+  .dictus-key.digit { font-size: 20px; }
+  .dictus-key.aux { background: var(--kb-aux); font-size: 16px; }
+  .dictus-key.space { flex: 4.45; font-size: 15px; color: var(--ink); }
+  .dictus-key.ret { flex: 2.2; background: var(--sys-blue); color: #fff; font-size: 16px; }
+  .dictus-key.mic-key { flex: 1.35; background: var(--dictus-accent); color: #fff; }
+  .dictus-key.mic-key.rec { background: var(--dictus-rec); }
+
+  .dictus-rec-area {
+    height: 276px; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .dictus-rec-top {
+    padding: 10px 17px 6px 12px; display: flex; align-items: center; justify-content: space-between; position: relative;
+  }
+  .dictus-rec-pill-btn {
+    width: 56px; height: 36px; border-radius: var(--r-pill);
+    background: rgba(255, 255, 255, 0.72); border: 0.5px solid rgba(255, 255, 255, 0.75);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    display: inline-flex; align-items: center; justify-content: center; border: 0; cursor: pointer;
+  }
+  body[data-theme="dark"] .dictus-rec-pill-btn { background: rgba(56, 58, 66, 0.78); }
+  .dictus-wave {
+    height: 82px; padding: 0 10px; display: flex; align-items: center; justify-content: center; gap: 3px;
+  }
+  .dictus-wave i { width: 4px; border-radius: var(--r-pill); display: block; }
+  .dictus-cand-bar {
+    flex: 1; height: 48px; display: flex; align-items: center; gap: 8px; overflow: hidden; padding: 0 4px;
+  }
+  .dictus-cand-item {
+    min-width: 44px; padding: 0 8px; font-size: 18px; color: var(--ink); white-space: nowrap; text-align: center;
+  }
+  .dictus-cand-item.primary { font-weight: 600; color: var(--dictus-accent); }
+  .dictus-cand-grid {
+    height: 224px; padding: 6px 10px 8px;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; align-content: start;
+  }
+  .dictus-cand-cell {
+    height: 42px; border-radius: 10px; background: rgba(0, 0, 0, 0.06);
+    display: flex; align-items: center; justify-content: center; font-size: 17px; color: var(--ink);
+  }
+  body[data-theme="dark"] .dictus-cand-cell { background: rgba(255, 255, 255, 0.10); }
+  .dictus-cand-cell.primary { font-weight: 600; color: var(--dictus-accent); }
+  .dictus-cand-cell.more { font-size: 15px; font-weight: 500; color: var(--dictus-accent); }
+
   /* ===== v15 Interaction Relationship Callouts & Spec View ===== */
   .ix-callout {
     display: none;
@@ -1912,16 +2124,16 @@
   <div class="ws-brand">
     <span id="ws-logo"></span>
     <div>
-      <div class="ws-brand-title">OpenLess · 移动端 1:1 设计线稿 (v15)</div>
-      <div class="ws-brand-meta">iOS 26 官方尺寸基准 · 照片同款 ··· 菜单 · Kubai 线性+设置双色动效 · 卡片全屏+右滑 · 原位搜索 · 居中蓝色撤销 · E2EE 云同步</div>
+      <div class="ws-brand-title">OpenLess · 移动端 1:1 设计线稿 (iOS 源码同步基线)</div>
+      <div class="ws-brand-meta">Phase 1 · 1:1 对齐 feat/ios-consolidated (a1acde57) · AppDesign + DictusEngine + DialogAPI 真实渲染状态</div>
     </div>
   </div>
 
   <div class="ws-seg" id="view-switcher">
-    <button class="active" data-view="artboards">全量画板 (<span data-numeric id="ws-board-count">45&nbsp;屏</span>)</button>
+    <button class="active" data-view="artboards">全量画板 (<span data-numeric id="ws-board-count">47&nbsp;屏</span>)</button>
     <button data-view="interactive">真机交互</button>
-    <button data-view="interactions">交互关系标注</button>
-    <button data-view="audit">删改清理清单</button>
+    <button data-view="interactions">iOS 实现契约</button>
+    <button data-view="audit">iOS 源码同步核对</button>
   </div>
 
   <div class="ws-seg" id="style-switcher">
@@ -1934,11 +2146,11 @@
     <button data-theme="dark">深色</button>
   </div>
 
-  <button class="ws-pill-btn active" id="toggle-annotations" title="在画板下方显示元素间交互关系、触发源与返回手势标注">
-    <span>交互标注</span>
+  <button class="ws-pill-btn active" id="toggle-annotations" title="在画板下方显示对应 Swift 文件、状态差异与交互说明">
+    <span>源码标注</span>
   </button>
-  <button class="ws-pill-btn" id="toggle-removed" title="在画板上标红显示已删除的iOS冗余文案">
-    <span>对比已删文案</span>
+  <button class="ws-pill-btn" id="toggle-removed" title="对比并标注 Phase 1 对齐与待改进缺陷位置">
+    <span>显示待改标红</span>
   </button>
 
   <div class="ws-spacer"></div>
@@ -1952,14 +2164,14 @@
 
 <!-- Quick Anchor Bar (Artboards View) -->
 <nav class="ws-nav" id="artboard-nav">
-  <a href="#flow-home">1. 概览 (S01–S02)</a>
-  <a href="#flow-history">2. 历史 (S03–S05)</a>
+  <a href="#flow-home">1. 概览 (S01–S02b)</a>
+  <a href="#flow-history">2. 历史 (S03–S05b)</a>
   <a href="#flow-vocab">3. 词典 (S06–S10)</a>
   <a href="#flow-styles">4. 风格与翻译 · 1+3底栏 (S11–S18)</a>
   <a href="#flow-settings">5. 设置与全部子页 (S19–S31)</a>
-  <a href="#flow-keyboard">6. 键盘扩展 (K01–K09)</a>
-  <a href="#flow-dialogs">7. 统一规范 &amp; 跨端映射 (X01–X02)</a>
-  <span class="spec-chip">编辑本文件 DESIGN_SPEC 即同步全平台基线</span>
+  <a href="#flow-keyboard">6. Dictus 键盘扩展 (K01–K09)</a>
+  <a href="#flow-dialogs">7. DialogAPI &amp; 对齐规范 (X01–X02)</a>
+  <span class="spec-chip">当前基准：iOS 源码 1:1 同步 (Phase 1)</span>
 </nav>
 
 <main class="ws-main">
@@ -2030,17 +2242,17 @@
  * ============================================================================ */
 const DESIGN_SPEC = {
   meta: {
-    baselineTag: "v2.0.2-Beta.2-tauri",
-    baselineCommit: "af14756d",
-    iosBuild: "0.1.0 (build 16)",
+    baselineTag: "feat/ios-consolidated",
+    baselineCommit: "a1acde57",
+    iosBuild: "0.1.0 (Phase 1 · iOS 源码 1:1 同步)",
     viewport: { width: 393, height: 852 },
   },
   tokens: {
-    space: { page: 20, section: 24, card: 16, dockClearance: 80 },
-    radius: { device: 48, frame: 32, board: 28, sheet: 24, card: 24, panel: 16, control: 12, tile: 12, inner: 8, icon: 8, chip: 4, pill: 9999 },
+    space: { page: 16, section: 24, card: 16, dockClearance: 80 },
+    radius: { device: 48, frame: 32, board: 28, sheet: 28, card: 24, panel: 20, control: 12, tile: 12, inner: 8, icon: 8, chip: 4, pill: 9999 },
     type: { largeTitle: 34, title2: 22, title3: 20, headline: 17, body: 17, callout: 16, subhead: 15, footnote: 13, caption1: 12, caption2: 11 },
-    dock: { height: 62, gap: 8 },
-    keyboard: { headerHeight: 44, bodyHeight: 208, scaleRange: [0.9, 1.2] },
+    dock: { height: 62, gap: 10 },
+    keyboard: { headerHeight: 52, bodyHeight: 224, scaleRange: [0.9, 1.2] },
     motion: {
       curves: {
         easeOut: "cubic-bezier(0, 0, .58, 1)",
@@ -2066,7 +2278,7 @@ const DESIGN_SPEC = {
     styleSections: [
       { id: "library", title: "我的风格", icon: "sparkles" },
       { id: "market", title: "风格市场", icon: "grid" },
-      { id: "translation", title: "翻译目标", icon: "translate" },
+      { id: "translation", title: "翻译", icon: "translate" },
     ],
   },
   copy: {
@@ -2075,7 +2287,7 @@ const DESIGN_SPEC = {
       overviewTitle: "概览",
       periods: ["近\u00A07\u00A0天", "近\u00A030\u00A0天"],
       metrics: ["记录", "字数", "时长"],
-      emptyChart: "暂无数据",
+      emptyChart: "暂无趋势数据",
       tiles: [
         { label: "今日字数", value: "1,286", sub: "" },
         { label: "今日时长", value: "4分18秒", sub: "12\u00A0段记录" },
@@ -2109,7 +2321,7 @@ const DESIGN_SPEC = {
       ],
       searchPlaceholder: "搜索词条",
       emptyTitle: "还没有词条",
-      emptyMsg: "添加常用人名或术语",
+      emptyMsg: "添加常用人名或术语，提升语音识别与候选准确度。",
       editorAddTitle: "添加到词典",
       editorEditTitle: "编辑词条",
       editorPlaceholder: "输入词条",
@@ -2124,6 +2336,7 @@ const DESIGN_SPEC = {
       activateCta: "使用此风格",
       currentCta: "当前使用",
       installCta: "下载并安装",
+      configureTextModel: "设置文字模型",
       translationTargetsHeader: "目标语言",
       translationModelHeader: "翻译模型",
       translationModelConfigured: "已设置",
@@ -2136,69 +2349,69 @@ const DESIGN_SPEC = {
       searchPlaceholder: "搜索设置",
       version: "OpenLess 0.1.0",
       sections: {
-        keyboard: "键盘",
-        speech: "语音识别",
+        general: "通用",
+        keyboard: "键盘设置",
         about: "帮助与关于",
+        advanced: "高级",
       },
     },
     keyboard: {
-      idlePrompt: "点击说话",
-      recordingHint: "点击完成",
-      processingLabel: "处理中…",
-      helpWritePrompt: "描述要写的内容",
-      insertBtn: "插入",
-      spaceHoldLabel: "按住说话",
-      arcHintIdle: "上滑选择",
-      arcHintSelected: "松手翻译",
-      arcCancel: "松手取消",
-      svCancel: "撤回",
-      svTranslate: "翻译",
-      svSend: "发送",
-      svInputHint: "松手输入",
-      svTranslateHint: "松手翻译",
+      noFullAccess: "需要完全访问权限",
+      rawMode: "原文",
+      polishSubmenu: "原文与润色",
+      translateSubmenu: "翻译",
+      swapPlacement: "交换语音与菜单位置",
+      openApp: "打开 OpenLess",
+      undoVoice: "撤销",
+      vocabProposals: "纠正建议",
+      moreCandidates: "更多 ›",
+      listening: "正在聆听…",
+      holdHint: "松开完成，上滑取消",
+      connecting: "正在连接语音…",
+      transcribing: "正在识别语音…",
+      polishing: "正在润色…",
+      translating: "正在翻译…",
     },
   },
-  // 统一类弹窗 API 目录（全局规则：所有类弹窗 UI 全部 API 化，所有删除必经确认）
+  // 真实 iOS SwiftUI DialogAPI.shared 调用目录（Phase 1 源码逐项对齐）
   dialogs: [
-    { api: "DialogAPI.menu('overview.metric')", trigger: "概览 · 指标切换按钮（记录 ▾）", title: "统计指标菜单", message: "边角连续生长液态玻璃子菜单：记录 / 字数 / 时长", actions: ["3\u00A0项菜单"] },
-    { api: "DialogAPI.menu('history.more')", trigger: "历史 · 右上角 ··· 按钮", title: "历史子菜单", message: "边角连续生长液态玻璃子菜单：按日期筛选 / 清空历史", actions: ["2\u00A0项菜单"] },
-    { api: "DialogAPI.sheet('history.dateFilter')", trigger: "历史 · 右上角 ··· → 按日期筛选", title: "按日期筛选", message: "快捷时间段与自定义起止日期筛选面板", actions: ["重置", "应用"] },
-    { api: "DialogAPI.confirm('history.clear')", trigger: "历史 · 右上角 ··· → 清空历史", title: "清空历史？", message: "将同时删除本地录音，删除后可在撤销条短暂反悔。", actions: ["取消", "清空历史 (destructive)"] },
-    { api: "DialogAPI.confirm('history.delete')", trigger: "历史 · 长按菜单 / 记录详情 → 删除记录", title: "删除这条记录及其录音？", message: "删除后可在液态玻璃撤销条反悔恢复。", actions: ["取消", "删除 (destructive)"] },
+    { api: "DialogAPI.menu('overviewMetricMenu')", trigger: "概览 · 统计指标胶囊（记录 ▾）", title: "统计指标菜单", message: "记录 / 字数 / 时长 3 项切换菜单（anchor 锚定弹出）", actions: ["3\u00A0项菜单"] },
+    { api: "DialogAPI.menu('historyActions')", trigger: "历史 · 右上角 ··· 圆钮", title: "历史管理菜单", message: "PhotosLiquidGlassMenuButton：按日期筛选 / 清空历史", actions: ["2\u00A0项菜单"] },
+    { api: "DialogAPI.sheet('history.dateFilter')", trigger: "历史 ··· → 按日期筛选", title: "按日期筛选", message: "NavigationStack（520/370pt Detent）：左「重置」文本钮 / 右「应用」蓝胶囊", actions: ["重置", "应用"] },
+    { api: "DialogAPI.presentLiftedContext('history.contextMenu')", trigger: "历史 · 长按卡片 0.36s", title: "历史卡片浮起菜单", message: "查看详情 / 复制 / 重新润色 / 删除记录（全屏黑遮罩）", actions: ["4\u00A0项菜单"] },
+    { api: "DialogAPI.confirm('history.clear')", trigger: "历史 ··· → 清空历史", title: "清空历史？", message: "将同时删除本地录音，删除后可在撤销条短暂恢复。", actions: ["取消", "清空历史 (destructive)"] },
+    { api: "DialogAPI.confirm('history.delete')", trigger: "历史 · 长按菜单 / 记录详情 → 删除记录", title: "删除这条记录及其录音？", message: "删除后可在撤销条短暂恢复。", actions: ["取消", "删除 (destructive)"] },
     { api: "DialogAPI.confirm('history.dismissPending')", trigger: "历史 · 待确认文字 → 移除", title: "移除待确认文字？", message: "移除后可在撤销条恢复。", actions: ["取消", "移除 (destructive)"] },
-    { api: "DialogAPI.menu('vocab.more')", trigger: "词典 · 右上角 ··· 按钮", title: "词典子菜单", message: "边角连续生长液态玻璃子菜单：多选词条（批量删除）/ 全部确认", actions: ["2\u00A0项菜单"] },
-    { api: "DialogAPI.confirm('vocab.delete')", trigger: "词典 · 词条菜单 → 删除词条", title: "删除词条？", message: "删除后可在液态玻璃撤销条反悔恢复。", actions: ["取消", "删除 (destructive)"] },
-    { api: "DialogAPI.confirm('vocab.batchDelete')", trigger: "词典 · 多选模式 → 删除所选", title: "删除所选词条？", message: "将批量删除所选词条，可在液态玻璃撤销条整批反悔。", actions: ["取消", "删除所选 (destructive)"] },
-    { api: "DialogAPI.prompt('vocab.edit')", trigger: "词典 · 左下角 + / 编辑词条", title: "添加到词典 / 编辑词条", message: "单行输入 + 校验提示（已删“相同词条不会重复添加”）", actions: ["取消", "添加 / 保存"] },
-    { api: "DialogAPI.menu('style.contextMenu')", trigger: "我的风格 · 长按卡片（震动并悬浮抬起）", title: "风格长按菜单", message: "iOS Context Menu：使用/停用、查看详情、复制提示词、移除此风格", actions: ["4\u00A0项菜单"] },
-    { api: "DialogAPI.confirm('style.remove')", trigger: "我的风格 · 长按菜单 / 风格详情 → 移除此风格", title: "移除此风格？", message: "移除后可在液态玻璃撤销条反悔恢复。", actions: ["取消", "移除 (destructive)"] },
-    { api: "DialogAPI.confirm('style.install')", trigger: "市场详情 → 下载并安装", title: "添加到风格库？", message: "（已删“将安装独立副本；不会自动使用”）", actions: ["取消", "下载并安装"] },
-    { api: "DialogAPI.confirm('translation.remove')", trigger: "翻译目标 · 编辑态 → 移除语言", title: "移除目标语言？", message: "移除后可在液态玻璃撤销条反悔恢复。", actions: ["取消", "移除 (destructive)"] },
-    { api: "DialogAPI.confirm('dev.toggle')", trigger: "设置 · 版本号连点 / 配置文字模型", title: "开启开发者模式？", message: "可自定义语音与文字模型，切换将重载应用。", actions: ["取消", "重载并开启"] },
-    { api: "DialogAPI.confirm('account.signOut')", trigger: "我的主页 → 退出账户", title: "退出GitHub账户？", message: "本地词典、历史和设置会保留。", actions: ["取消", "退出账户 (destructive)"] },
-    { api: "DialogAPI.confirm('speech.download')", trigger: "首次下载系统语音资源（按需）", title: "需要下载系统语音资源", message: "下载大小由系统提供，建议连接无线网络。", actions: ["暂不下载", "下载并准备"] },
-    { api: "DialogAPI.sheet('history.detail')", trigger: "历史 · 点按任一条目", title: "记录详情", message: "结果 / 原文 / 录音播放与导出 / 重新润色 / 删除", actions: ["完成"] },
-    { api: "DialogAPI.sheet('vocab.detail')", trigger: "词典 · 菜单 → 查看详情", title: "词条详情", message: "词条、来源、状态、使用次数、添加时间", actions: ["完成"] },
-    { api: "DialogAPI.sheet('translation.picker')", trigger: "翻译目标 · 右上角 +", title: "添加目标语言", message: "带搜索框的语言目录选择Sheet", actions: ["取消"] },
-    { api: "DialogAPI.menu('vocab.rowActions')", trigger: "词典 · 点按词条行", title: "词条操作菜单", message: "查看详情 / 确认用于键盘词典 / 编辑 / 停用 / 删除", actions: ["5\u00A0项菜单"] },
+    { api: "DialogAPI.menu('vocabularyMoreActions')", trigger: "词典 · 右上角 ··· 圆钮", title: "词典菜单", message: "选择词条 / 全部确认用于键盘词典（触发顶部右侧进度浮卡）", actions: ["2\u00A0项菜单"] },
+    { api: "DialogAPI.presentLiftedContext('vocab.rowActions')", trigger: "词典 · 长按词条行 0.36s", title: "词条长按菜单", message: "查看详情 / 确认用于键盘词典 / 编辑词条 / 停用或启用 / 删除词条", actions: ["5\u00A0项菜单"] },
+    { api: "DialogAPI.prompt('vocab.add' / 'vocab.edit')", trigger: "词典 · 左下 + / 长按菜单 → 编辑词条", title: "添加到词典 / 编辑词条", message: "DialogPromptOverlay 居中表单（输入词条 + 校验错误提示）", actions: ["取消", "添加 / 保存"] },
+    { api: "DialogAPI.sheet('vocab.detail')", trigger: "词典 · 长按菜单 → 查看详情", title: "词条详情", message: "NavigationStack Sheet：词条卡片 + 详细信息卡片（添加方式/状态/次数/时间）", actions: ["完成"] },
+    { api: "DialogAPI.confirm('vocab.delete' / 'vocab.batchDelete')", trigger: "词典 · 单删 / 多选批量删除", title: "删除词条？ / 删除所选词条？", message: "确认后触发顶部 LiquidGlassUndoBar（当前顶部窗口叠压大标题待修）", actions: ["取消", "删除 / 删除所选 (destructive)"] },
+    { api: "DialogAPI.presentLiftedContext('style.contextMenu')", trigger: "我的风格 · 长按卡片 0.36s", title: "风格长按菜单", message: "停用或使用此风格 / 查看详情 / 复制语音提示词 / 移除此风格", actions: ["4\u00A0项菜单"] },
+    { api: "DialogAPI.confirm('style.remove')", trigger: "我的风格 · 长按菜单 / 详情 → 移除此风格", title: "移除此风格？", message: "移除后可在撤销条短暂恢复。", actions: ["取消", "移除 (destructive)"] },
+    { api: "DialogAPI.confirm('style.install')", trigger: "市场详情 → 下载并安装", title: "添加到风格库？", message: "下载并安装所选市场风格", actions: ["取消", "下载并安装"] },
+    { api: "DialogAPI.sheet('developer.models')", trigger: "我的风格 / 市场 → 设置文字模型；翻译 → 配置翻译模型", title: "开发者模式 (Sheet)", message: "当已开启开发者模式时以 Sheet 弹出；未开启时先 confirm('dev.toggle')", actions: ["完成"] },
+    { api: "DialogAPI.confirm('translation.remove')", trigger: "翻译目标 · 左滑删除 / 编辑态删行", title: "移除目标语言？", message: "移除后可在撤销条恢复。", actions: ["取消", "移除 (destructive)"] },
+    { api: "DialogAPI.sheet('translation.picker')", trigger: "翻译目标 → 添加目标语言 row", title: "添加目标语言", message: "PinnedSearchBar + 左上纯文字「取消」+ 多选勾选行", actions: ["取消"] },
+    { api: "DialogAPI.confirm('dev.toggle')", trigger: "设置 · 版本号连点 / 开发者模式退出 / 配置模型", title: "开启或退出开发者模式？", message: "切换将重载应用。", actions: ["取消", "重载并开启 / 退出"] },
+    { api: "DialogAPI.confirm('provider.delete')", trigger: "开发者模式 · 提供商配置 → 删除提供商与密钥", title: "删除提供商？", message: "将移除此配置及本机保存的密钥。", actions: ["取消", "删除 (destructive)"] },
+    { api: "DialogAPI.confirm('speech.download')", trigger: "识别方式 → 检查系统语音资源", title: "需要下载系统语音资源", message: "下载大小由系统提供，建议连接无线网络。", actions: ["暂不下载", "下载并准备"] },
+    { api: "DialogAPI.confirm('account.signOut' / 'sync.*')", trigger: "账户与云同步 → 退出账户 / 删除云端备份 / 断开自建", title: "账户与云同步确认弹窗", message: "本地词典、历史与设置均保留。", actions: ["取消", "确认 (destructive)"] },
   ],
-  // 设计硬约束与跨平台拆分规范（Pin 2 / Pin 3 / Pin 4）
   platformSpec: {
     invariants: [
-      "概览页在每次打开 App（冷启动及回到前台）时自动静默更新数据，界面不放手动刷新按钮；概览与桌面端对齐，包含今日 2×2 指标、近 7/30 天趋势图（弹出子菜单切换指标）、年度活动热力图与最近记录。",
-      "全应用所有删除/移除操作均须先经 DialogAPI.confirm 弹窗询问确认；确认后列表项执行磁贴纸 Peel 离场，并以液态玻璃撤销条提供即时反悔恢复。",
-      "所有卡片（风格卡片、渠道行、指标卡等）在任意点击/选中/激活状态下，整体宽高与排版必须完全锁定，禁止因按钮变宽或边框变粗导致卡片高度跳动或文字重排。",
-      "导航栏取消「< 返回」文字按钮，iOS 统一使用 Liquid Glass 悬浮圆形返回钮与悬浮圆形/胶囊操作钮（··· / ✓），操作子菜单采用边角连续生长（Corner-Origin Morph）+ 滑动高亮条；风格市场卡片直接放大全屏，不附加右箭头或缩放角标。",
-      "全部类弹窗 UI（Confirm / Alert / Sheet / Prompt / Menu）统一收敛为可编程 DialogAPI。",
+      "【Phase 1 当前基线】本版设计稿严格按 feat/ios-consolidated (a1acde57) 的 SwiftUI / UIKit 源码 1:1 渲染还原（含现有布局特征与已知缺陷，作为两端对齐参照面）。",
+      "主端全局根视图使用 UITabBar-backed ProductDock（62pt 高度 · 4+1 ⇄ 1+3 形态）；设置及全部二级设置页均使用 .dockScrollClearance() 保留底栏，仅 添加键盘引导、搜索展开态 与 卡片放大详情 隐藏底栏。",
+      "全部类弹窗、底部 Sheet、锚定液态玻璃菜单、长按抬起浮层、顶部 Toast 与倒计时撤销条均收拢于 DialogAPI + TopOverlayWindowHost。",
+      "输入法键盘扩展当前已整体切换为 DictusEngine 架构：固定 52pt OpenLessToolbarView + GiellaKeyboardView（iOS 26 10pt 圆角白色/深灰按键）+ OpenLessRecordingOverlay（30 柱声波 + 00:00 计时）。",
     ],
     chromeMapping: [
-      { platform: "iOS", style: "Liquid Glass液态玻璃", nav: "悬浮圆形Liquid Glass返回钮（无“返回”文字）+ 悬浮圆形/胶囊操作钮", dock: "4+1 ⇄ 1+3 Liquid Glass双胶囊悬浮底栏" },
-      { platform: "Android", style: "Android官方原生（Material 3 / 系统原生）", nav: "原生TopAppBar返回箭头 + 系统边缘返回手势 + 原生操作图标钮（不硬仿Liquid Glass）", dock: "Android官方原生Navigation Bar / 悬浮导航容器" },
-      { platform: "HarmonyOS", style: "华为官方原生（ArkUI / 鸿蒙官方材质）", nav: "华为官方Navigation / HdsNavigation原生返回与标题栏操作钮", dock: "鸿蒙官方原生Tabs / 底部导航样式" },
+      { platform: "iOS 主端 (App)", style: "iOS 26 UITabBar + Liquid Glass + Grouped Cards", nav: "顶级页面用原生 NavigationTitle(.large)；二级 Push 页多数用 LiquidGlassSubpageNavBar(.large)；卡片详情用 LiquidGlassCardExpandNavBar + navigationTransition(.zoom)", dock: "62pt 双胶囊 [概览|历史|词典|设置] + [风格] ⇄ [词典] + [我的风格|风格市场|翻译]" },
+      { platform: "iOS 键盘扩展 (Keyboard)", style: "DictusEngine (GiellaKeyboardView + SwiftUI Chrome)", nav: "52pt 顶栏（左侧状态/撤销/纠正建议 + 右侧模式下拉菜单 + 66×46px 蓝胶囊语音钮）", dock: "QWERTY 四行键盘（支持 voiceMic 放顶栏或底行右下角）" },
     ],
     repoBoundary: [
-      { layer: "桌面端 vs 移动端", rule: "彻底拆开独立维护：电脑端（macOS / Windows / Linux）维护电脑端，移动端维护移动端，互不耦合UI代码。" },
-      { layer: "Android端 vs 鸿蒙端", rule: "彻底拆开独立维护：业务逻辑、Core契约、状态机与DESIGN_SPEC文案尽量复用；不可复用的导航容器、原生材质、输入法宿主与系统接口全部拆入各平台独立接口层。" },
+      { layer: "Phase 1 · 1:1 源码对齐（当前）", rule: "不修改任何 .swift 文件；仅以 iOS Swift 源码为真源更新本设计稿，并通过浏览器渲染核验每一屏图文、颜色、组件层级与真实 iOS 完全一致。" },
+      { layer: "Phase 2 · 统一重构与问题修复（下一步）", rule: "以对齐后的设计稿为基础，集中解决视觉杂乱感/色彩氛围、OV-01 图表抢滑、ANI-03 顶部撤销条叠压、UNI-02..05 入口/模型提示矛盾、TXT-01..05 文案与协议列表混乱及 KB-01..05 键盘问题。" },
     ],
   },
   // 统一卡片离场规范（v8：逻辑离场 + 磁贴纸 Peel 动效）
@@ -2239,40 +2452,18 @@ const DESIGN_SPEC = {
       { platform: "HarmonyOS", renderer: "ArkUI Canvas / Native XComponent (OpenGL ES 3.0) + componentSnapshot" },
     ],
   },
-  // 完整文案与模块清理清单（相对 iOS Beta v2.0.2-Beta.2-tauri）
+  // Phase 1 iOS 源码 1:1 对齐核对清单（v17 理想设计稿 vs 当前实际 iOS Swift 源码）
   copyAudit: [
-    { screen: "全局导航栏（v3）", file: "所有子页 / 工具栏", orig: "< 返回 文本按钮 + 扁平裸露顶部图标（+ / … / ↻ / 完成）", action: "trim", now: "iOS 26 Liquid Glass悬浮圆形/胶囊按钮（无“返回”文字）；Android / 鸿蒙各自套用官方原生样式", reason: "统一iOS液态玻璃视觉，跨平台遵循各自官方规范" },
-    { screen: "S10我的风格 / 全局卡片（v3）", file: "StyleLibraryView.swift", orig: "「使用」与「✓ 使用中」按钮宽度不一致导致卡片文字换行变高", action: "trim", now: "操作按钮定宽80\u00A0px + 固定1\u00A0px边框 + 描述定高，点击/激活卡片尺寸零变化", reason: "保证任意点击或选中卡片时尺寸完全不变" },
-    { screen: "S18添加键盘（v3重构）", file: "SettingsView.swift", orig: "干瘪编号文字列表 + 零散连接状态节", action: "trim", now: "顶部图示卡片 + 3\u00A0步状态清单（已添加/已开启/待切换）+ 底部通栏「打开系统设置」胶囊", reason: "重构原本突兀的纯文本引导页，兼容三端键盘开启流程" },
-    { screen: "Tab 1首页（整块移除）", file: "HomeView.swift", orig: "主 App 内录音卡片（启用语音 / 开始说话 / 正在聆听 / 处理中 / 启用键盘语音）与实时转写结果卡", action: "del", now: "首页仅展示「概览」", reason: "不在App内提供录音与实时转写，定位纯键盘无打扰输入" },
-    { screen: "首页子页（整页移除）", file: "KeyboardTrialView.swift / HostVoiceActivationView.swift", orig: "「试用键盘」子页 + 跳转返回时的「键盘语音」半屏录音/文字展示弹窗", action: "del", now: "—", reason: "不再采用App内键盘试输或跳回展示语音文字页" },
-    { screen: "系统入口（整块移除）", file: "RecordingWidget/*", orig: "锁屏实时活动 (Live Activity) / 灵动岛 (Dynamic Island) / 控制中心开关", action: "del", now: "—", reason: "不需要外露系统入口，尽量保持无打扰" },
-    { screen: "全局 / 键盘", file: "SpeakButton.swift / SpaceVoice.swift / SpaceVoiceOverlay.swift", orig: "thinking / 正在聆听 / 启用语音", action: "del", now: "处理中…（录音态直接以波形表达，不显示「正在聆听」）", reason: "去掉英文占位词及所有「启用语音」「正在聆听」文案" },
-    { screen: "S01–S02首页 · 概览指标", file: "OverviewMetricsView.swift:66-69", orig: "今天写下的文字 / 今日每段平均时长 / 当前保留的历史", action: "del", now: "仅保留有数据意义的「12\u00A0段记录」", reason: "标题已自解释，下方副文案纯属凑字" },
-    { screen: "S01–S02首页 · 趋势图表", file: "OverviewMetricsView.swift:59", orig: "最近的使用趋势 / 最近的使用趋势图表单位：分钟。", action: "del", now: "时长模式在指标旁标注（分钟）", reason: "冗余图注（原版还漏了标点黏连）" },
-    { screen: "S07历史 · 待确认", file: "HistoryView.swift:121", orig: "不会自动写入其他输入框。", action: "del", now: "—", reason: "防御性工程说明" },
-    { screen: "S08历史 · 空状态", file: "HistoryView.swift:36", orig: "主动录音后，文字会保存在这里。历史保留在本机，不随词典同步上传。", action: "del", now: "仅保留标题「暂无历史」", reason: "把隐私/同步实现细节硬塞进空状态" },
-    { screen: "S07历史 · 清空弹窗", file: "HistoryView.swift:92", orig: "词典和独立活动统计不会被清空。此操作不可撤销。", action: "trim", now: "将同时删除本地录音，此操作不可撤销。", reason: "去掉「独立活动统计」等内部概念泄漏" },
-    { screen: "S09记录详情", file: "HistoryView.swift:166", orig: "尚未生成文字。有实际保存的录音时，可在下方播放或导出。", action: "trim", now: "暂无文字", reason: "界面有录音卡片就会直接显示，无需解释" },
-    { screen: "S10词典 · 底部", file: "VocabularyView.swift:87", orig: "点按词条可编辑、停用、删除或查看详情。", action: "del", now: "—", reason: "多余交互说明书" },
-    { screen: "S10词典 · 空状态", file: "VocabularyView.swift:76", orig: "点击右下角加号，添加常用人名或术语。", action: "trim", now: "添加常用人名或术语", reason: "无需指示「点击右下角加号」" },
-    { screen: "S12词条编辑器", file: "VocabularyView.swift:252,264", orig: "添加新单词 / 相同词条不会重复添加。", action: "trim", now: "输入词条（删除去重提示）", reason: "中文词条称「单词」别扭，去重无需专门声明" },
-    { screen: "S13词条详情", file: "VocabularyView.swift:315", orig: "确认后的中文词条会用于键盘候选。", action: "del", now: "—", reason: "内部桥接说明" },
-    { screen: "S10词典 · 删除确认", file: "VocabularyView.swift:39", orig: "只删除所选词条，此操作不能撤销。", action: "trim", now: "此操作不可撤销。", reason: "「只删除所选词条」纯属废话" },
-    { screen: "S14我的风格", file: "StyleLibraryView.swift:128,176,231,238", orig: "移除后将自动调整当前风格选择。 / 重复的「设置文字模型」按钮 / 当前任务完成后即可继续设置。", action: "del", now: "去重为单入口，忙态直接置灰", reason: "原代码重复渲染两次入口，且带多余内部联动说明" },
-    { screen: "S15/S16风格详情", file: "StyleLibraryView.swift:377,434,435,449", orig: "刷新详情按钮 / 发布状态 / 将安装独立副本；不会自动使用。", action: "del", now: "下拉刷新替代；删内部状态与安装免责", reason: "调试型按钮与防御性弹窗副文" },
-    { screen: "S17翻译目标", file: "StyleTranslationSettingsView.swift:34,45,49", orig: "这里只管理已添加的目标语言；编辑可排序或删除。 / 翻译只作用于你在键盘上选了语言的那一次录音。 / 在键盘上长按“点击说话”……（60字整段说明）", action: "del", now: "—", reason: "设置页里堆砌整整三大段重复教程" },
-    { screen: "S19/S20设置 · 单一键盘", file: "SettingsView.swift:38,50", orig: "中英打字共用一个键盘。按住空格说话，上滑选择撤回、翻译或发送。 / 一次只输出一种语言。录音时滑到中间翻译区，松手后直接翻译为所选语言。", action: "del", now: "—", reason: "把长段操作手势说明塞在设置列表行间" },
-    { screen: "S19设置 · 后台保活", file: "SettingsView.swift:83 / ExperimentalPiPKeepAlive.swift:61", orig: "免跳转后台保活已激活；待机时不采集麦克风、不播放音频。", action: "del", now: "—", reason: "工程隐私自证文案，与开关本身冗余" },
-    { screen: "S19设置 · 账户入口", file: "AccountProfileHeader.swift:40", orig: "使用 GitHub 登录；同步暂不可用", action: "trim", now: "使用GitHub登录", reason: "莫名其妙在首页入口主动强调「暂不可用」" },
-    { screen: "S19设置 · 系统录音", file: "SettingsView.swift:107-109,318-331", orig: "整节「系统录音 → 在其他 App 中录音」四段文字", action: "del", now: "—", reason: "纯说明文本塞进设置页，且与添加键盘、帮助页重复三次" },
-    { screen: "S19设置 · 识别方式", file: "SettingsView.swift:120 / Localizable.strings:36", orig: "SenseVoice Small · 本机识别。普通模式仅本地 ASR，不经过 LLM 后处理。", action: "trim", now: "SenseVoice Small · 本机识别", reason: "删除面向用户的ASR/LLM工程黑话" },
-    { screen: "S20添加键盘", file: "SettingsView.swift:283-292", orig: "整节「录音与插入」+ 两段重复的完全访问免责声明", action: "trim", now: "精简为1\u00A0句「语音输入与同步设置需要完全访问」", reason: "去除重复段落和「不会自动开始录音」自证" },
-    { screen: "S21界面语言与外观", file: "InterfacePreferencesView.swift:31,44", orig: "仅更改界面文字，不会更改语音识别方式、翻译目标或键盘布局。 / 允许完全访问时，键盘使用相同的界面语言与深浅色偏好；否则跟随系统。基础打字不需要完全访问。", action: "del", now: "—", reason: "深浅色设置页还在重复「基础打字不需要完全访问」" },
-    { screen: "S22我的主页", file: "AccountSettingsView.swift:67-71,97,124", orig: "整节「同步 · 同步暂不可用」/ 重复的底部脚注 / 退出账户，保留本地数据", action: "del", now: "移除不可用占位节；按钮精简为「退出账户」", reason: "未上线功能不应在主界面占一个独立分区" },
-    { screen: "S23开发者模式", file: "DeveloperSettingsView.swift:16,29-34,141,147", orig: "先转成文字，再按需要润色。 / 整节「数据与认证」/ 修改后请先保存，再测试连接。 / 在此设备上识别声音。", action: "del", now: "—", reason: "填充说明与无操作意义的静态文本节" },
-    { screen: "S24版本说明 / 帮助 / 隐私", file: "HelpView.swift:49-52 / SettingsView.swift:340-351", orig: "版本说明里的「同步暂不可用」分区 / 多段冗余实现免责", action: "del", now: "仅保留简洁事实条目", reason: "版本说明不该专门写个「暂不可用」分区" },
-    { screen: "K01–K05键盘扩展", file: "KeyboardViewController.swift:842,1479,2483,2496,2596", orig: "轻点开始与结束 · 也可以按住说话 / 听写与翻译风格（不用于帮写） / 中文全拼 · 长按空格移动光标 / 语音需要“允许完全访问”\\n基础打字不受影响", action: "trim", now: "删除闲置说明条；风格菜单标题改为「风格」", reason: "键盘空间寸土寸金，去掉长条说明与括号免责" },
+    { screen: "全局底栏与二级页", file: "ProductDock.swift / OpenLessApp.swift", orig: "v17 设计稿底栏 56pt、设置子页全部隐藏底栏，Dock 末项写「翻译目标」", action: "trim", now: "对齐真实 iOS：Dock 高度 62pt；Dock 末项为「翻译」；设置二级页保持 .dockScrollClearance() 底栏常驻，仅添加键盘/搜索/详情隐藏底栏", reason: "真实 SwiftUI RootView 将 ProductDock 挂载于根 ZStack，仅 4 种状态隐藏" },
+    { screen: "撤销条与进度浮卡", file: "DialogAPI.swift / LiquidGlassChrome.swift", orig: "v17 将撤销条放在屏幕底部中央纯蓝大胶囊，无词典同步进度浮卡", action: "trim", now: "对齐真实 iOS：顶部 TopOverlayWindowHost 渲染 LiquidGlassUndoBar（左绿勾小方格 + 倒计时圆环）与右上角 FloatingProgressNotificationCard（目前在 62pt 顶部会遮挡页面标题，标为 ANI-03 待改）", reason: "如实还原当前 iOS 真实窗口层级与重叠现场" },
+    { screen: "S01–S02b 概览", file: "HomeView.swift / OverviewMetricsView.swift", orig: "v17 顶部放 OpenLess Brand Logo + App 名 + 二级「概览」标题，指标菜单透明按钮", action: "del", now: "移除 Logo 与重复标题，还原真实 .navigationTitle(\"概览\").large + 右上角 44pt 键盘加号；指标切换为 accentSoft 蓝胶囊；补齐 S02b 冷启动「— / 0 段记录」态", reason: "HomeView.swift 无品牌头，OverviewMetricsView 加载前直接展示 —（OV-02）" },
+    { screen: "S03 待确认与 S04 历史空态", file: "HistoryView.swift", orig: "v17 待确认文字写「这份录音已完成转写…」，空历史带「添加键盘」蓝按钮", action: "trim", now: "还原真实文案「原输入目标已改变。」与空历史纯文字无按钮态（EmptyState 无 actionTitle）", reason: "严格按 HistoryView.swift L135-140 与 L342 源码文案" },
+    { screen: "S06 词典筛选条与列表行", file: "VocabularyView.swift", orig: "v17 筛选项用紧缩 inline-flex 胶囊，列表行仅左裸图标且启用态右侧无标签", action: "trim", now: "还原真实通栏 3 等分胶囊 + 32×32 着色圆角方块图标 + 右侧每行常驻「手动」(绿)/「自动」(青)/「已停用」胶囊，及右上角「全选 / 完成」纯文本钮", reason: "实际 VocabularyView 色彩要素密集、右标签高密度平铺，正导致界面视觉杂乱" },
+    { screen: "S11–S18 风格与翻译", file: "StyleLibraryView.swift / StyleTranslationSettingsView.swift", orig: "v17 我的风格缺「编辑」与「设置文字模型」，风格市场带右上刷新钮，市场详情提示词折叠为二级页", action: "trim", now: "还原真实：我的风格顶栏「编辑 + +」与「设置文字模型 >」；新增 S11b 编辑左红 ⊖ 与行内红色删除（ANI-06）；市场无刷新钮；市场详情直接内联完整提示词；S13 详情底部 ✓ 绿色当前使用按钮；翻译页顶栏仅「编辑」且添加钮在独立 Row", reason: "StyleLibraryView 与 v15 旧线稿分叉最大，须逐行按 Swift 源码校准" },
+    { screen: "S19 / S21 / S23 / S25 / S26 设置链", file: "SettingsView.swift / KeyboardLayoutFeedbackView.swift / DeveloperSettingsView.swift", orig: "v17 设有多余「风格与翻译」「键盘体验」「默认面板」「长按空格」及 ▾ 下拉菜单", action: "del", now: "移除不存在项；新增 S21「语音按钮位置 >」、S21b 推入式选项页、S25b「语音增强」Form、S26 真实「语音采集诊断」节；S23/S21 选项全部用 > 推入", reason: "SettingsView 与 KeyboardLayoutFeedbackView 已收敛为当前选项" },
+    { screen: "S27–S27c 提供商与协议列表", file: "DeveloperSettingsView.swift / DeveloperSettings.swift", orig: "v17 仅 1 张简洁提供商卡（带标签+隐藏密码点）", action: "trim", now: "新增 S27b「添加提供商（火山引擎）」无标签输入框（API Key + 6 项额外认证字段均带「（留空保留）」）及 S27c「协议」选择页；S27/S27b 还原真实 TXT-04 缺陷", reason: "如实对齐录屏 2（TXT-04 / TXT-05）真实 SwiftUI Form 代码" },
+    { screen: "S31 开源许可", file: "SettingsView.swift:1068-1159", orig: "v17 仅列 4 个示例库（含 BudouX）", action: "trim", now: "还原真实双分组：特别鸣谢 3 项 + 第三方开源组件 17 项（Dictus-iOS / ios-keyboard-dictation 在两节重复出现 · TXT-03）", reason: "对齐真实 LicenseView 列表数据" },
+    { screen: "K01–K09 键盘扩展全面重构", file: "DictusChrome.swift / DictusModels.swift / KeyView.swift / KeyboardViewController.swift", orig: "v17 仍保留旧版大圆药丸语音页 (SpeakButton)、TranslationArc 扇形与长按空格三键", action: "del", now: "整体替换为真实 DictusEngine：52pt OpenLessToolbarView（左状态/撤销/纠正建议 + 右模式菜单 + 66×46 #3D7EFF 蓝胶囊麦）+ 224pt QWERTY + 全覆盖 30 柱声波录音层 + bottomRight 麦键 + 4 列展开候选", reason: "原 iOS 代码已完全废弃 SpeakButton/TranslationArc，切至 Dictus 单一键盘体系" },
   ],
 };
 
@@ -2350,6 +2541,16 @@ const ICON_PATHS = {
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><circle cx="12" cy="8.2" r=".8" fill="currentColor"/>',
   calendar: '<rect x="4" y="5.5" width="16" height="14.5" rx="2.5"/><path d="M8 3.5v4M16 3.5v4M4 10h16"/>',
   listCheck: '<path d="M5 7.5l1.5 1.5L9.5 6M5 12.5l1.5 1.5L9.5 11M5 17.5l1.5 1.5L9.5 16M12.5 7.5h6.5M12.5 12.5h6.5M12.5 17.5h6.5"/>',
+  textAlignLeft: '<path d="M4 7h16M4 12h11M4 17h14"/>',
+  arrowLeftRight: '<path d="M16 4l4 4-4 4M20 8H4M8 20l-4-4 4-4M4 16h16"/>',
+  badgePlus: '<path d="M4 7h9M4 12h7M4 17h5M17 11v6M14 14h6"/>',
+  lock: '<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11"/>',
+  unlock: '<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8.5 11V7.5a3.5 3.5 0 0 1 6.7-1.4"/>',
+  server: '<rect x="4" y="4.5" width="16" height="6" rx="2"/><rect x="4" y="13.5" width="16" height="6" rx="2"/><circle cx="7.5" cy="7.5" r=".9" fill="currentColor"/><circle cx="7.5" cy="16.5" r=".9" fill="currentColor"/>',
+  returnKey: '<path d="M19 6v6a2 2 0 0 1-2 2H6.5M10 10.5L6 14l4 3.5"/>',
+  capslock: '<path d="M12 4.5l7 7h-4.2v4.5H9.2v-4.5H5l7-7Z" fill="currentColor" stroke="none"/><rect x="9.2" y="18" width="5.6" height="2" rx="1" fill="currentColor" stroke="none"/>',
+  arrowDown: '<path d="M12 5.5v13M6.5 13L12 18.5 17.5 13"/>',
+  keyboardPlus: '<rect x="3" y="6" width="18" height="12" rx="2.5"/><circle cx="18" cy="16" r="4.5" fill="var(--canvas)" stroke="currentColor"/><path d="M18 14v4M16 16h4"/>',
 };
 
 /* Kubai Icons Line (MIT, icons.kubai.design) — Hollow 24px Rounded Outline + Overview 2-Accent Line-Duo + Touch & Hover Physics */
@@ -2651,69 +2852,99 @@ function phoneShell({ nav = "", pinned = "", body = "", bodyClass = "", dock = "
 
 const ARTBOARD_IX_ANNOTATIONS = {
   "S01": {
-    tag: "IX-01 · Tab 动效 + 静音自动刷新",
-    flow: ["点击底栏「概览」", "播放 Kubai chart-bar 动效", "后台自动静默刷新", "底部 Dock 56pt 防文字穿透"],
-    note: "手机端点击任意 Tab 即触发对应 Kubai Line SVG 物理动效；移除手动刷新与无效心跳轮询。",
+    tag: "HomeView.swift + OverviewMetricsView.swift",
+    flow: ["顶栏大标题「概览」+ 右上 44pt 键盘加号", "今日 2×2 指标", "近7/30天柱状图(132pt)", "年度活动+最近记录"],
+    note: "真实源码无 Brand Logo，指标下拉使用 accentSoft 胶囊；⚠️ 已知问题 OV-01：BarMark 挂 DragGesture(minimumDistance:0) 会拦截纵滑。",
+  },
+  "S02b": {
+    tag: "OverviewMetricsView.swift · 冷启动首帧 (!hasLoaded)",
+    flow: ["library.hasLoaded == false", "今日指标显示 — / 0 段记录", "图表示例 — / 日均 —"],
+    note: "⚠️ 对应真机问题 OV-02：首帧加载完成前直接显式渲染破折号与 0 段记录，而不是骨架屏。",
   },
   "S03": {
-    tag: "IX-02 · iOS 26 官方照片同款 ··· 液滴菜单 + 卡片原位展开",
-    flow: ["点击 44pt ··· 圆钮", "圆钮隐藏并变形为液滴胶囊 (330ms)", "展开为 250pt 顶部对齐菜单 (零遮罩)", "点击项/空白 → 230ms 逆向缩回圆钮"],
-    note: "对齐录屏 1 官方「照片」菜单：顶部与原按钮同 Y，40pt 行距，左侧勾选槽 + 图标 + 17pt 文案，底层无暗色遮罩；短按历史卡片直接原位展开全屏。",
-  },
-  "S05": {
-    tag: "IX-03 · 记录详情：卡片展开 + 右上角关闭 + 左→右滑返回",
-    flow: ["卡片原位放大覆盖全屏 (440ms)", "右上角 44pt × 关闭返回", "从左往右滑 / 顶栏下拉 → 1:1 缩回原卡片"],
-    note: "无右箭头卡片页统一在右上角提供返回/关闭，并支持左向右滑与下拉连续缩回原卡片位置。",
+    tag: "HistoryView.swift · 列表与待确认文字",
+    flow: ["待确认文字：原输入目标已改变。", "历史卡片(12px 间距)", "长按 0.36s 抬起菜单(4项)", "右上 ··· → 日期/清空"],
+    note: "保留 0.36s 卡片长按菜单（查看详情 / 复制 / 重新润色 / 删除记录）与右上角 PhotosLiquidGlassMenuButton。",
   },
   "S05b": {
-    tag: "IX-04 · 按日期筛选 Sheet 原生 Toolbar",
-    flow: ["··· → 按日期筛选", "底部弹出 490pt Sheet", "顶栏 54pt（抓手下 6pt 留白）：重置 / 标题 / 蓝胶囊应用"],
-    note: "彻底修复顶栏贴角挤叠：非全部时间时「重置」高亮可点；两张分组卡分隔线缩进统一（左 16pt / 右 0pt）。",
+    tag: "HistoryView.swift · HistoryDateFilterSheet",
+    flow: ["NavigationStack Inline", "左上纯文字「重置」", "右上 .borderedProminent 「应用」"],
+    note: "自定义日期切换时 Detent 在 370pt / 520pt 间变化；卡片内部 Divider 按 iOS 设置统一左缩进 16pt。",
   },
   "S06": {
-    tag: "IX-05 · 左下 + / 右下 🔍 镜像 + 右上 ··· 多选",
-    flow: ["点击「词典」Tab → book-open 翻页动效", "点左下 + → 弹出添加词条", "点右上 ··· → 照片同款液滴菜单"],
-    note: "底部 + 与 🔍 间距留出 ~230pt 中央净空区，专供删除撤销蓝色胶囊按钮居中落位。",
+    tag: "VocabularyView.swift · 词典主列表",
+    flow: ["通栏 3 等分 Capsule 筛选", "32×32 方块图标 + 右侧 手动/自动 徽章", "左下 + / 右下 🔍"],
+    note: "真实列表每行左右各带着色图标与「手动/自动/已停用」胶囊，信息要素密集（Phase 2 将重点降噪精简）。",
   },
   "S08b": {
-    tag: "IX-06 · 居中纯蓝撤销胶囊（仅图标+撤销）",
-    flow: ["确认删除词条 → 磁贴纸 Peel 离场", "下半屏中央（+ 与 🔍 水平中线）弹出纯蓝「↺ 撤销」胶囊", "点击 → 播放 undo 动效并原位恢复"],
-    note: "替代原全宽白条，彻底消除对左下 + 与右下 🔍 圆钮的遮挡，仅保留白色图标 +「撤销」二字。",
+    tag: "DialogAPI.swift · TopOverlayWindowHost",
+    flow: ["顶部 padding(.top, 8)", "LiquidGlassUndoBar（左绿勾+倒计时环撤销）", "右上进度通知卡"],
+    note: "⚠️ 对应问题 ANI-03：撤销条当前在独立顶部窗口距顶 8pt，实机上会直接叠压页面标题栏。",
   },
   "S11": {
-    tag: "IX-07 · 4+1 ⇄ 1+3 悬浮双胶囊无闪烁切换",
-    flow: ["主底栏点击「风格」圆钮", "旧项错峰淡出 (90ms) → 双胶囊平滑变形 (320ms) → 新项淡入", "同组切换保留原生选中透镜"],
-    note: "禁止在主线程做 CIGaussianBlur 截图或强制 performWithoutAnimation 打断选中透镜；已有数据时禁止弹出阻塞「正在载入」条。",
+    tag: "StyleLibraryView.swift · 我的风格",
+    flow: ["顶栏「编辑」+ 「+」", "设置文字模型入口卡", "36×36 Sparkles 卡片 + 80px 固定钮"],
+    note: "⚠️ 对应问题 UNI-05：默认用户配置就绪前顶部显示「设置文字模型」，未自动读取后端生效状态。",
+  },
+  "S11b": {
+    tag: "StyleLibraryView.swift · 编辑与行内删除态",
+    flow: ["点右上「编辑」→ 变蓝色 ✓", "每行左侧滑入红圈 ⊖", "点 ⊖ → 隐藏使用钮并出现红色「删除」胶囊"],
+    note: "⚠️ 对应问题 ANI-06：出现红色「删除」胶囊时卡片被挤压变窄导致标题换行跳高。",
+  },
+  "S13": {
+    tag: "StyleLibraryView.swift · InstalledStyleDetailView",
+    flow: ["右上 × 关闭 / 下拉与右滑缩回", "语音提示词 > / 使用示例 >", "底部 50pt 绿色「✓ 当前使用」大胶囊"],
+    note: "⚠️ 对应问题 TXT-01：页面同时出现蓝色「停用此风格」与底部绿色「当前使用」大按钮；使用态下底部按钮不可点击。",
   },
   "S15": {
-    tag: "IX-08 · 风格市场稳定加载 + 卡片原位展开",
-    flow: ["独立 marketState 加载（自动退避重试）", "点击卡片 → 从当前框直接放大覆盖全屏", "点右上角 × 或 左→右滑 → 缩回原卡片"],
-    note: "独立状态机杜绝被本地 load 静默吞掉；右上角提供 44pt 刷新钮；无右侧 > 箭头，非右侧滑入。",
+    tag: "StyleLibraryView.swift · 风格市场",
+    flow: ["独立 marketLoaded/marketError 状态机", "顶部设置文字模型入口", "市场卡片（无右箭头，点击放大详情）"],
+    note: "顶栏无刷新按钮（依赖下拉 .refreshable 刷新），底部保留悬浮搜索球 🔍。",
   },
   "S16": {
-    tag: "IX-09 · 市场详情：右上角返回 + 左→右滑返回 + 二级 Push",
-    flow: ["右上角 44pt × 关闭按钮", "左边缘向右滑动 (1:1 跟手缩回原卡片)", "点击带 > 的「提示词」→ 原生右侧 Push + 左上角 <"],
-    note: "明确区分两类导航：卡片展开页右上角返回 + 左向右滑缩回原卡；带 > 子页保留左上角 < + 标准 Push/Pop。",
+    tag: "StyleLibraryView.swift · MarketStyleDetailView",
+    flow: ["摘要卡（@作者 · 下载 · 喜欢）", "内联「提示词」全文卡片", "底部「下载并安装」或「当前使用」"],
+    note: "⚠️ 真实源码直接内联全文（非二级推入页），与 v17 设计图有别；状态更新延迟见 TXT-02。",
   },
   "S17": {
-    tag: "IX-10 · 翻译目标独立加载与状态契约",
-    flow: ["独立 translationState 加载（无顶部外挂载入条）", "0 目标语言时禁用「编辑」", "点 44pt「+」→ 原生带搜索栏语言选择 Sheet"],
-    note: "彻底杜绝卡死「正在载入」与 96pt 布局跳变；翻译目标页不叠加右下角悬浮搜索球。",
+    tag: "StyleTranslationSettingsView.swift · 翻译",
+    flow: ["Dock 标题为「翻译」", "顶栏仅保留「编辑」", "独立「添加目标语言」行", "底部「翻译模型」配置节"],
+    note: "⚠️ 对应问题 UNI-05：「配置翻译模型」落在页尾，且语言列表用原生 List(.insetGrouped)。",
   },
   "S19": {
-    tag: "IX-11 · iOS 26 官方设置尺寸 + Kubai Duotone 双色动效",
-    flow: ["34pt 左对齐大标题 + 88pt 账户卡 (60pt 头像)", "每行 52pt + 17pt 详情值 + 28pt Kubai 双色图标", "点击进入 → 播进入动效(480ms)；返回/撤销 → 再播回位动效(360ms)"],
-    note: "页底 rgb(237,236,244)、左右 16pt 边距、15pt 粗体右箭头 >，完全对齐录屏 2 官方「设置」视觉层次。",
+    tag: "SettingsView.swift · 设置主页",
+    flow: ["60pt 头像卡 (88pt高)", "通用(2项) + 键盘设置(2项) + 关于(4项) + 高级", "右下悬浮搜索球 🔍"],
+    note: "实际设置主列表无「风格与翻译」和「键盘体验」行；二级设置页默认保留底部 ProductDock（UNI-03）。",
   },
-  "S20": {
-    tag: "IX-12 · 搜索球触发原位展开 & 原位收起",
-    flow: ["点击右下角 52pt 🔍 球", "同容器锚定右边缘原地向左展开 + 随键盘上移", "点 ✕ → 随键盘回落并沿原路径缩回右下角 🔍 球"],
-    note: "高可读性磨砂玻璃背板（杜绝卡片文字透字），全程仅 1 个 🔍 图标，严禁中途滞留或向右滑出屏幕。",
+  "S21": {
+    tag: "KeyboardLayoutFeedbackView.swift · 键盘布局与反馈",
+    flow: ["翻译输出语言 > / 默认打字布局 >", "语音按钮位置 >（顶栏 / 键盘右下角）", "高度滑块 / 轻触反馈 / 按键声音 / 后台保活"],
+    note: "所有选择器均为 > NavigationLink 推入到 SettingsOptionSelectionView（S21b），无旧版「默认面板/长按空格」。",
   },
-  "S24b": {
-    tag: "IX-13 · GitHub 持久化登录 + E2EE 云同步全链路",
-    flow: ["Keychain 持久化 Token → 冷重启自动验证不掉登录", "接入 openless-core E2EE → apic.openless.top:9443", "支持开关/解锁/立即同步/冲突预览/改密/自建服务器"],
-    note: "三方逻辑合并自动保留桌面端独有字段；所有破坏性操作（退出登录/删除云端备份）均走 DialogAPI.confirm。",
+  "S26": {
+    tag: "DeveloperSettingsView.swift · 开发者模式",
+    flow: ["处理方式(语音转写|音频模型)", "语音识别 / 文字处理 通道列表 (74px钮)", "语音采集诊断(WKWebView/PiP)", "重载并退出开发者模式"],
+    note: "包含「语音采集诊断」卡片（采集通道偏好 > / 当前采集模式 / WKWebView 熔断状态 / 刷新诊断），底部保留 Dock。",
+  },
+  "S27b": {
+    tag: "DeveloperSettingsView.swift · ProviderEditor",
+    flow: ["协议 Picker > (火山引擎)", "名称 + 无标签 API地址/模型ID/API Key", "额外认证字段(6 项均标「留空保留」)"],
+    note: "⚠️ 对应问题 TXT-04：新建页面也显示「(留空保留)」，且出现两个 API Key 输入框且缺乏左侧字段标签。",
+  },
+  "K01": {
+    tag: "DictusChrome.swift + DictusModels.swift · 键盘待机",
+    flow: ["52pt 顶栏（右：模式胶囊「原文 ▾」+ 66×46 蓝圈麦）", "224pt 4 行 Dictus QWERTY (10pt 圆角白键)"],
+    note: "真实键盘已由 DictusEngine 接管，取消旧版三模式开关与大圆 SpeakButton。",
+  },
+  "K02": {
+    tag: "DictusChrome.swift · 菜单与右下角语音布局",
+    flow: ["点击「原文 ▾」弹出嵌套 SwiftUI Menu", "支持「交换语音与菜单位置」", "bottomRight 布局将蓝麦键迁入第 4 行回车左侧"],
+    note: "⚠️ 对应问题 KB-03 / KB-04：一级与二级菜单易发生半透明叠加；交换后若状态未刷新可见外观跳变。",
+  },
+  "K04": {
+    tag: "DictusChrome.swift · OpenLessRecordingOverlay",
+    flow: ["全覆盖键盘区 (276pt)", "顶部 56×36 玻璃 ✕ / ✓ + 可选风格徽章", "居中 30 柱实时音量波形 + 等宽计时器"],
+    note: "单按与按住说话共用同一个波形录音层，处理中隐藏右上角 ✓ 并提示正在识别/润色/翻译。",
   },
 };
 
@@ -2982,7 +3213,7 @@ const OVERVIEW_HEATMAP_WEEKS = (() => {
   return weeks;
 })();
 
-function renderOverviewMetrics(period = 7, metric = "记录", empty = false, interactive = false) {
+function renderOverviewMetrics(period = 7, metric = "记录", empty = false, interactive = false, coldStart = false) {
   const c = DESIGN_SPEC.copy.home;
   const bars7 = [
     { d: "11/23", full: "11月23日", v: 36, recs: 6, words: "740", mins: "2.3" },
@@ -3005,14 +3236,19 @@ function renderOverviewMetrics(period = 7, metric = "记录", empty = false, int
   const barSet = period === 7 ? bars7 : bars30;
   const fmtBarVal = (b) => metric === "字数" ? `${b.words}\u00A0字` : metric === "时长" ? `${b.mins}\u00A0分钟` : `${b.recs}\u00A0段`;
 
-  const totalVal = empty ? "0" : period === 7
+  const totalVal = coldStart ? "—" : empty ? "0" : period === 7
     ? (metric === "字数" ? "8,420" : metric === "时长" ? "26分12秒" : "68")
     : (metric === "字数" ? "31,940" : metric === "时长" ? "1小时42分" : "246");
-  const dailyAvgVal = empty ? "日均\u00A00" : period === 7
+  const dailyAvgVal = coldStart ? "日均\u00A0—" : empty ? "日均\u00A00" : period === 7
     ? (metric === "字数" ? "日均\u00A01,203\u00A0字" : metric === "时长" ? "日均\u00A03.7\u00A0分钟" : "日均\u00A09.7\u00A0段")
     : (metric === "字数" ? "日均\u00A01,065\u00A0字" : metric === "时长" ? "日均\u00A03.4\u00A0分钟" : "日均\u00A08.2\u00A0段");
 
-  const tiles = empty ? [
+  const tiles = coldStart ? [
+    { label: "今日字数", value: "—", sub: "" },
+    { label: "今日时长", value: "—", sub: "0\u00A0段记录" },
+    { label: "段均时长", value: "—", sub: "" },
+    { label: "累计记录", value: "—", sub: "" },
+  ] : empty ? [
     { label: "今日字数", value: "0", sub: "" },
     { label: "今日时长", value: "0秒", sub: "0\u00A0段记录" },
     { label: "段均时长", value: "0秒", sub: "" },
@@ -3027,20 +3263,20 @@ function renderOverviewMetrics(period = 7, metric = "记录", empty = false, int
     return `<span>${show ? `${m}月` : ''}</span>`;
   }).join('');
 
-  const recentEntries = empty ? [] : HISTORY_SAMPLE_ENTRIES.filter(e => !isSimDeleted(interactive, `hist-${e.id}`)).slice(0, 3);
+  const recentEntries = (empty || coldStart) ? [] : HISTORY_SAMPLE_ENTRIES.filter(e => !isSimDeleted(interactive, `hist-${e.id}`)).slice(0, 3);
 
   const heatmapCard = `<div class="card">
     <span class="wf-tag">activityHeatmap</span>
     <div class="flex-between" style="margin-bottom:8px">
       <h3 class="card-title" style="font-size:16px;font-weight:600">年度活动</h3>
-      <span class="cap muted" data-numeric>${empty ? '2026 · 0\u00A0次' : '2026 · 1,248\u00A0次'}</span>
+      <span class="cap muted" data-numeric>${coldStart ? '2026 · —' : empty ? '2026 · 0\u00A0次' : '2026 · 1,248\u00A0次'}</span>
     </div>
     <div class="hm-stats">
-      <div><div class="hm-stat-val">${empty ? '0' : '142'}</div><div class="hm-stat-lbl">活跃天数</div></div>
-      <div><div class="hm-stat-val">${empty ? '0' : '38'}</div><div class="hm-stat-lbl">单日最高</div></div>
-      <div><div class="hm-stat-val">${empty ? '0.0' : '3.4'}</div><div class="hm-stat-lbl">日均次数</div></div>
+      <div><div class="hm-stat-val">${coldStart ? '0' : empty ? '0' : '142'}</div><div class="hm-stat-lbl">活跃天数</div></div>
+      <div><div class="hm-stat-val">${coldStart ? '0' : empty ? '0' : '38'}</div><div class="hm-stat-lbl">单日最高</div></div>
+      <div><div class="hm-stat-val">${coldStart ? '0.0' : empty ? '0.0' : '3.4'}</div><div class="hm-stat-lbl">日均次数</div></div>
     </div>
-    ${empty
+    ${(empty && !coldStart)
       ? renderEmptyState({
           kind: "first-use",
           size: "card",
@@ -3052,7 +3288,7 @@ function renderOverviewMetrics(period = 7, metric = "记录", empty = false, int
           ${interactive ? '<div class="hm-tooltip" data-hm-tooltip="1" role="tooltip"></div>' : ''}
           <div class="hm-months">${hmMonthCells}</div>
           <div class="hm-grid">
-            ${OVERVIEW_HEATMAP_WEEKS.map(wk => `<div class="hm-col">${wk.map(day => `<button type="button" class="hm-cell" data-lv="${day.lv}" data-hm-date="${day.date}" data-hm-count="${day.count}" aria-label="${day.date} ${day.count}次"></button>`).join('')}</div>`).join('')}
+            ${OVERVIEW_HEATMAP_WEEKS.map(wk => `<div class="hm-col">${wk.map(day => `<button type="button" class="hm-cell" data-lv="${coldStart ? 0 : day.lv}" data-hm-date="${day.date}" data-hm-count="${coldStart ? 0 : day.count}" aria-label="${day.date} ${coldStart ? 0 : day.count}次"></button>`).join('')}</div>`).join('')}
           </div>
           <div class="hm-legend">
             <span>少</span>
@@ -3089,18 +3325,13 @@ function renderOverviewMetrics(period = 7, metric = "记录", empty = false, int
   </div>`;
 
   return `<div class="flex-col" style="gap:16px">
-    <div class="flex-between">
-      <h2 class="card-title" style="font-size:20px;font-weight:600;letter-spacing:-0.02em">${c.overviewTitle}</h2>
-      ${ghost("已删：手动刷新按钮（改为每次打开 App 自动静默更新）")}
-    </div>
     <div class="metrics-grid" style="position:relative">
       <span class="wf-tag">metricsCard</span>
-      ${tiles.map((t, i) => `
+      ${tiles.map((t) => `
         <div class="metric-cell">
           <div class="metric-label">${t.label}</div>
           <div class="metric-val">${t.value}</div>
           ${t.sub ? `<div class="metric-sub">${t.sub}</div>` : ''}
-          ${i === 0 ? ghost("今天写下的文字") : i === 2 ? ghost("今日每段平均时长") : i === 3 ? ghost("当前保留的历史") : ''}
         </div>`).join('')}
     </div>
     <div class="card">
@@ -3114,11 +3345,11 @@ function renderOverviewMetrics(period = 7, metric = "记录", empty = false, int
           <div class="chart-total" style="font-size:22px;font-weight:600;line-height:1.15">${totalVal}</div>
           <div class="cap muted" style="margin-top:4px" data-numeric>${dailyAvgVal}</div>
         </div>
-        <button type="button" class="link-btn flex-row" style="gap:4px;font-size:15px;padding:4px 8px;border-radius:var(--r-inner)" ${interactive ? 'data-action="openMetricMenu"' : ''} aria-haspopup="menu">
-          <span>${metric}${metric === "时长" ? "（分钟）" : ""}</span>${ic('chevD', 13)}
+        <button type="button" class="overview-metric-pill" ${interactive ? 'data-action="openMetricMenu"' : ''} aria-haspopup="menu">
+          <span>${metric}${metric === "时长" ? "（分钟）" : ""}</span>${ic('chevD', 12, 2.2)}
         </button>
       </div>
-      ${empty
+      ${empty && !coldStart
         ? renderEmptyState({
             kind: "first-use",
             size: "card",
@@ -3126,33 +3357,30 @@ function renderOverviewMetrics(period = 7, metric = "记录", empty = false, int
             title: "暂无趋势数据",
             primaryBtn: { label: "添加键盘", style: "ghost", attrs: interactive ? 'data-nav="installation"' : '' },
           })
-        : `<div class="bar-chart" ${interactive ? 'data-interactive-chart="1"' : ''}>
-             <div class="y-lines"><span><em>16</em></span><span><em>8</em></span><span><em>0</em></span></div>
+        : `<div class="bar-chart" ${interactive ? 'data-interactive-chart="1"' : ''} title="${coldStart ? '加载前占位' : 'DragGesture 竖滑拦截现场 (OV-01)'}">
+             <div class="y-lines"><span><em>${coldStart ? '1' : '16'}</em></span><span><em>${coldStart ? '' : '8'}</em></span><span><em>0</em></span></div>
              ${interactive ? `<div class="chart-guide-line" data-chart-guide="1"></div><div class="chart-tooltip" data-chart-tooltip="1" role="tooltip"></div>` : ''}
              ${barSet.map((b, idx) => `
                <div class="bar-col" data-bar-idx="${idx}" data-bar-date="${escHTML(b.full)}" data-bar-val="${escHTML(fmtBarVal(b))}">
-                 <div class="bar-fill" style="height:${b.v}%"></div>
+                 <div class="bar-fill" style="height:${coldStart ? 2 : b.v}%${coldStart ? ';opacity:0.22' : ''}"></div>
                  ${b.d ? `<span class="bar-x">${b.d}</span>` : ''}
                </div>`).join('')}
            </div>`}
-      ${ghost("最近的使用趋势图表单位：分钟。")}
     </div>
     ${heatmapCard}
     ${recentCard}
   </div>`;
 }
 
-function renderHomeScreen({ period = 7, metric = "记录", empty = false, interactive = false }) {
-  const header = `<div class="flex-between" style="padding-top:4px">
-    <div class="flex-row" style="gap:12px;min-width:0">
-      ${brandSVG(34)}
-      <span lang="en" style="font-size:22px;font-weight:600;letter-spacing:-0.03em">${DESIGN_SPEC.copy.appName}</span>
-    </div>
-    ${glassIconBtn('keyboardPlus', interactive ? 'data-nav="installation" aria-label="添加键盘" style="color:var(--accent)"' : 'aria-label="添加键盘" style="color:var(--accent)"', '', 'duo')}
-  </div>`;
-
+function renderHomeScreen({ period = 7, metric = "记录", empty = false, coldStart = false, interactive = false }) {
   return phoneShell({
-    body: `${header}${ghost("已移除：App 内录音卡片（启用语音 / 正在聆听 / 处理中）、实时转写卡片、试用键盘入口与键盘语音弹窗")}${renderOverviewMetrics(period, metric, empty, interactive)}`,
+    nav: `<div class="ios-nav large-mode" data-sticky-nav="1">
+      <span style="width:44px"></span>
+      <span class="ios-nav-title">概览</span>
+      ${glassIconBtn('keyboardPlus', interactive ? 'data-nav="installation" aria-label="添加键盘" style="color:var(--accent)"' : 'aria-label="添加键盘" style="color:var(--accent)"', '', 'duo')}
+    </div>`,
+    bodyClass: "under-large-nav",
+    body: `<h1 class="screen-large-title" data-large-title="1">概览</h1>${renderOverviewMetrics(period, metric, empty, interactive, coldStart)}`,
     dock: dockHTML("home", false, "library", interactive),
   });
 }
@@ -3217,12 +3445,11 @@ function renderHistoryScreen({ empty = false, dateFilter = "all", showMoreMenu =
     </span>
   </div>` : "";
 
-  const pendingBox = showPending && !q && activeDate === "all" && (!interactive || sim.showPending) ? `<div class="flex-col" data-flip-id="hist-pending" style="gap:8px">
+  const pendingBox = showPending && !q && (activeDate === "all" || !interactive) && (!interactive || sim.showPending) ? `<div class="flex-col" data-flip-id="hist-pending" style="gap:8px">
     ${zhHeading("待确认文字", "h3", "card-title", 'style="font-size:17px;font-weight:600;padding-top:4px"')}
-    ${ghost("不会自动写入其他输入框。")}
-    <div class="card flex-col" style="gap:12px">
-      <div class="ol-prose-box"><p class="body-t ol-prose">这份录音已完成转写，点击复制即可粘贴使用。</p></div>
-      <div class="cap muted">未自动插入</div>
+    <div class="card flex-col" style="gap:10px">
+      <div class="ol-prose-box"><p class="body-t ol-prose">明天下午三点记得同步移动端设计稿。</p></div>
+      <div class="cap muted">原输入目标已改变。</div>
       <div class="flex-between">
         <button class="link-btn" style="font-size:13px" ${interactive ? 'data-action="copyPending"' : ''}>复制</button>
         <button class="link-btn danger" style="font-size:13px" ${interactive ? 'data-action="dismissPending"' : ''}>移除</button>
@@ -3235,10 +3462,9 @@ function renderHistoryScreen({ empty = false, dateFilter = "all", showMoreMenu =
         kind: "first-use",
         size: "page",
         picture: "wireframe-history",
-        title: "还没有历史记录",
-        desc: "在任意应用使用键盘语音输入后，转写结果会保存在这里。",
-        primaryBtn: { label: "添加键盘", attrs: interactive ? 'data-nav="installation"' : '' },
-      }) + ghost("主动录音后，文字会保存在这里。历史保留在本机，不随词典同步上传。")
+        title: "暂无历史",
+        desc: "使用 OpenLess 键盘语音输入后，转写与录音会保存在这里。",
+      })
     : (entries.length ? entries.map(e => {
     const pid = `hist-${e.id}`;
     const hidden = isSimPendingGap(interactive, pid);
@@ -3337,7 +3563,7 @@ const DEFAULT_VOCAB_WORDS = [
   { id: "v12", phrase: "Material 3", src: "manual", enabled: true, confirmed: true, count: 10, addedAt: "2026/11/29 19:08", lang: "en" },
 ];
 
-function renderVocabScreen({ filter = "all", empty = false, searchOpen = false, query = "", showMenu = false, selectMode = false, selectedIds = null, showUndoPill = false, interactive = false }) {
+function renderVocabScreen({ filter = "all", empty = false, searchOpen = false, query = "", showMenu = false, selectMode = false, selectedIds = null, showUndoPill = false, showProgressToast = false, interactive = false }) {
   const q = query.trim().toLowerCase();
   const baseWords = interactive ? sim.vocabItems : DEFAULT_VOCAB_WORDS;
   const words = empty ? [] : baseWords.filter(w => !isSimDeleted(interactive, `vocab-${w.id}`) && (filter === "all" || w.src === filter) && (!q || w.phrase.toLowerCase().includes(q)));
@@ -3364,12 +3590,27 @@ function renderVocabScreen({ filter = "all", empty = false, searchOpen = false, 
       <div class="ol-popover-item"><span class="ol-pop-chk"></span><span class="ol-pop-ico">${ic('checkCircle', 17)}</span><span class="ol-pop-lbl">全部确认用于键盘词典</span></div>
     </div>
   </div>` : "";
-  const staticUndoPill = showUndoPill ? `<div class="sim-undo-toast" role="status"><button type="button" class="sim-undo-btn">${ic('undo', 16, 2.2)}<span>撤销</span></button></div>` : "";
+  const topOverlayBanner = (showUndoPill || showProgressToast) ? `<div class="top-undo-banner-wrap">
+    ${showUndoPill ? `<div class="ios-undo-bar" role="status" title="ANI-03：TopOverlayWindowHost 在 top:62px 叠压页面标题">
+      <span class="ios-undo-check-sq">${ic('check', 13, 2.5)}</span>
+      <span class="sub semi" style="color:var(--ink)">已删除「Word」</span>
+      <button type="button" class="ios-undo-ring-btn">
+        ${ic('undo', 14, 2.2)}<span>撤销</span>
+      </button>
+    </div>` : ''}
+    ${showProgressToast ? `<div class="ios-progress-card" role="status">
+      <div class="flex-between" style="gap:8px">
+        <span class="sub semi">正在同步词典至键盘</span>
+        <span class="cap muted" data-numeric>65%</span>
+      </div>
+      <div class="ios-progress-bar-track"><div class="ios-progress-bar-fill" style="width:65%"></div></div>
+    </div>` : ''}
+  </div>` : "";
 
   const topRightControl = inSelect
-    ? `<div class="glass-nav-group">
-        <button type="button" ${interactive ? 'data-action="vocabSelectAll"' : ''}>${allSelected ? '取消全选' : '全选'}</button>
-        <button type="button" ${interactive ? 'data-action="vocabExitSelect"' : ''}>完成</button>
+    ? `<div style="display:flex;align-items:center;gap:12px">
+        <button type="button" class="link-btn" style="font-size:16px;font-weight:500" ${interactive ? 'data-action="vocabSelectAll"' : ''}>${allSelected ? '取消全选' : '全选'}</button>
+        <button type="button" class="link-btn" style="font-size:16px;font-weight:600" ${interactive ? 'data-action="vocabExitSelect"' : ''}>完成</button>
       </div>`
     : glassIconBtn('more', interactive ? 'data-action="openVocabMenu" aria-label="词典菜单" aria-haspopup="menu"' : 'aria-label="词典菜单"');
 
@@ -3388,12 +3629,14 @@ function renderVocabScreen({ filter = "all", empty = false, searchOpen = false, 
           const pid = `vocab-${w.id}`;
           const hidden = isSimPendingGap(interactive, pid);
           const checked = selSet.has(w.id);
+          const badgeCls = !w.enabled ? 'off' : (w.src === 'learned' ? 'learned' : 'manual');
+          const badgeTxt = !w.enabled ? '已停用' : (w.src === 'learned' ? '自动' : '手动');
           return `<div class="vocab-row ${hidden ? 'peel-slot-hidden' : ''}" data-flip-id="${pid}" ${interactive ? `data-peel-item="${pid}" data-peel-cat="vocab" tabindex="0"` : ''} ${hidden ? 'aria-hidden="true"' : ''} ${interactive ? (inSelect ? `data-vocab-toggle="${w.id}"` : `data-vocab-menu="${w.id}"`) : ''}>
             ${inSelect
               ? `<span class="vocab-check ol-round ${checked ? 'checked' : ''}" aria-hidden="true">${checked ? ic('check', 13, 2.6) : ''}</span>`
-              : `<span style="color:${w.src === 'learned' ? 'var(--teal)' : 'var(--ink-2)'}">${ic(w.src === 'learned' ? 'sparkle' : 'leaf', 17)}</span>`}
+              : `<span class="vocab-tile ${badgeCls}">${ic(w.src === 'learned' ? 'sparkle' : 'leaf', 15)}</span>`}
             <span class="vocab-word"${w.lang ? ` lang="${w.lang}"` : ''}>${escHTML(w.phrase)}</span>
-            ${!w.enabled ? `<span class="cap muted" style="flex:none">已停用</span>` : ''}
+            <span class="vocab-badge ${badgeCls}">${badgeTxt}</span>
           </div>`;
         }).join('') : renderEmptyState({
           kind: "no-results",
@@ -3414,17 +3657,16 @@ function renderVocabScreen({ filter = "all", empty = false, searchOpen = false, 
     bodyClass: searchOpen ? "under-large-nav kb-search-open" : "under-large-nav has-float-search",
     body: `
       <h1 class="screen-large-title" data-large-title="1">词典</h1>
-      <div class="vocab-pills">
+      <div class="vocab-seg-track">
         ${DESIGN_SPEC.copy.vocab.filters.map(f => `
-          <button class="vocab-pill ${filter === f.id ? 'active' : ''}" ${interactive ? `data-vfilter="${f.id}"` : ''}>
-            ${f.icon ? `<span style="color:${f.id === 'learned' ? 'var(--teal)' : 'var(--ink-2)'}">${ic(f.icon, 15)}</span>` : ''}
+          <button class="vocab-seg-pill ${f.id} ${filter === f.id ? 'active' : ''}" ${interactive ? `data-vfilter="${f.id}"` : ''}>
+            ${f.icon ? ic(f.icon, 13, 2) : ''}
             <span>${f.label}</span>
           </button>`).join('')}
       </div>
       ${listArea}
-      ${ghost("点按词条可编辑、停用、删除或查看详情。")}
     `,
-    extra: floatLeftAdd + floatSearch + selectBar + staticUndoPill + menuOverlay,
+    extra: floatLeftAdd + floatSearch + selectBar + topOverlayBanner + menuOverlay,
     dock: searchOpen ? "" : dockHTML("vocab", false, "library", interactive),
   });
 }
@@ -3434,13 +3676,12 @@ function renderVocabEditorModal() {
     body: `<div style="opacity:.35"><div style="font-size:34px;font-weight:700;padding-top:8px">词典</div></div>`,
     dock: dockHTML("vocab"),
     overlay: `<div class="modal-center">
-      <div class="modal-card">
+      <div class="modal-card" style="max-width:360px">
         ${zhHeading("添加到词典", "h2", "modal-title")}
-        <div style="border:1px solid var(--sep);border-radius:var(--r-inner);padding:12px 16px;font-size:17px;color:var(--ink-3)">输入词条</div>
-        ${ghost("原占位符：添加新单词 · 相同词条不会重复添加。")}
-        <div style="display:flex;justify-content:flex-end;gap:12px">
-          <button style="padding:12px 16px;border-radius:var(--r-inner);border:1px solid var(--sep);background:transparent;color:var(--ink);font-size:15px">取消</button>
-          <button style="padding:12px 16px;border-radius:var(--r-inner);border:0;background:var(--accent);color:#fff;font-size:15px;font-weight:600">添加</button>
+        <div style="background:var(--surface-2);border-radius:12px;padding:12px 14px;font-size:17px;color:var(--ink-3)">输入词条</div>
+        <div style="display:flex;gap:10px;padding-top:2px">
+          <button style="flex:1;height:44px;border-radius:12px;border:0;background:var(--surface-2);color:var(--ink);font-size:15px;font-weight:500">取消</button>
+          <button style="flex:1;height:44px;border-radius:12px;border:0;background:var(--accent);color:#fff;font-size:15px;font-weight:600">添加</button>
         </div>
       </div>
     </div>`,
@@ -3492,7 +3733,7 @@ const STYLE_MARKET_ITEMS = [
   { id: "m3", name: "技术PR描述", desc: "按背景、改动、验证自动分段", author: "@dev-pack", downloads: "1,610", likes: "412" },
 ];
 
-function renderStyleScreen({ section = "library", activeStyle = "clean", marketState = "normal", searchOpen = false, query = "", showLongPress = false, interactive = false }) {
+function renderStyleScreen({ section = "library", activeStyle = "clean", marketState = "normal", searchOpen = false, query = "", showLongPress = false, stylesEditing = false, pendingDeleteId = null, modelReady = false, editingTargets = false, swipedTargetLang = null, interactive = false }) {
   const q = query.trim().toLowerCase();
   const styles = STYLE_LIBRARY_ITEMS;
   const market = STYLE_MARKET_ITEMS;
@@ -3502,32 +3743,54 @@ function renderStyleScreen({ section = "library", activeStyle = "clean", marketS
     { label: "한국어", lang: "ko" },
     { label: "Français", lang: "fr" },
   ];
+  const isEditing = interactive ? sim.stylesEditing : stylesEditing;
+  const pendingDel = interactive ? sim.pendingInlineDeleteStyle : pendingDeleteId;
+  const isTargetsEditing = interactive ? sim.editingTargets : editingTargets;
+  const isModelReady = interactive ? sim.textModelReady : modelReady;
 
-  let navTitle = section === "market" ? "风格市场" : section === "translation" ? "翻译目标" : "我的风格";
-  let navRight = section === "library"
-    ? glassIconBtn('plus', interactive ? 'data-action="importStyleToast" aria-label="导入风格"' : 'aria-label="导入风格"')
+  const navTitle = section === "market" ? "风格市场" : section === "translation" ? "翻译目标" : "我的风格";
+  const editPillBtn = (actAttr, isDone) => isDone
+    ? `<button type="button" class="glass-nav-btn icon-only" style="background:var(--accent);color:#fff;border-color:transparent" ${actAttr} aria-label="完成">${ic('check', 16, 2.5)}</button>`
+    : `<button type="button" class="edit-top-pill" ${actAttr}>编辑</button>`;
+
+  const navRight = section === "library"
+    ? `<div style="display:flex;align-items:center;gap:8px">
+        ${editPillBtn(interactive ? 'data-action="toggleStylesEdit"' : '', isEditing)}
+        ${glassIconBtn('plus', interactive ? 'data-action="importStyleToast" aria-label="导入风格"' : 'aria-label="导入风格"')}
+      </div>`
     : section === "translation"
-    ? `<div class="glass-nav-group"><button ${targets.length === 0 ? 'disabled' : ''} ${interactive ? 'data-action="toggleEditTargets"' : ''}>${interactive && sim.editingTargets ? '完成' : '编辑'}</button><button ${interactive ? 'data-dialog="translation.picker"' : ''} aria-label="添加目标语言">${ic('plus', 19, 2.1)}</button></div>`
-    : glassIconBtn('refresh', interactive ? 'data-action="retryMarket" aria-label="刷新风格市场"' : 'aria-label="刷新风格市场"');
+    ? (targets.length
+        ? `<button type="button" class="edit-top-pill" ${interactive ? 'data-action="toggleEditTargets"' : ''}>${isTargetsEditing ? '完成' : '编辑'}</button>`
+        : '<span style="width:44px"></span>')
+    : '<span style="width:44px"></span>';
 
   const hasSearch = section !== "translation";
+  const modelBanner = !isModelReady ? `<div class="list-row clickable" style="border-radius:var(--r-card);background:var(--surface);border:0.5px solid var(--outline)" ${interactive ? 'data-action="openTextModelSettings"' : ''}>
+    <div class="row-left"><span style="color:var(--accent)">${ic('sparkles', 16)}</span><span class="sub">设置文字模型</span></div>
+    ${iosChevR()}
+  </div>` : '';
 
   let body = "";
   if (section === "library") {
     const visibleStyles = styles.filter(s => !isSimDeleted(interactive, `style-${s.id}`) && (!q || s.name.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q)));
-    body = (visibleStyles.length ? visibleStyles.map(s => {
+    body = modelBanner + (visibleStyles.length ? visibleStyles.map(s => {
       const act = s.id === activeStyle;
       const pid = `style-${s.id}`;
       const hidden = isSimPendingGap(interactive, pid);
-      return `<div class="style-card ${act ? 'active' : ''} ${hidden ? 'peel-slot-hidden' : ''}" data-flip-id="${pid}" data-card-id="${pid}" ${interactive ? `data-peel-item="${pid}" data-peel-cat="style" data-longpress-style="${s.id}" tabindex="0"` : ''} ${hidden ? 'aria-hidden="true"' : ''}>
+      const showInlineDel = isEditing && pendingDel === s.id;
+      const cardInner = `<div class="style-card ${act ? 'active' : ''} ${hidden ? 'peel-slot-hidden' : ''}" data-flip-id="${pid}" data-card-id="${pid}" ${interactive && !isEditing ? `data-peel-item="${pid}" data-peel-cat="style" data-longpress-style="${s.id}" tabindex="0"` : ''} ${hidden ? 'aria-hidden="true"' : ''} style="${isEditing ? 'flex:1;min-width:0' : ''}">
         <div class="icon-tile lg">${ic('sparkles', 18)}</div>
         <div style="flex:1;min-width:0;cursor:pointer" ${interactive ? `data-open-style="${s.id}" data-from-card="${pid}"` : ''}>
           <div class="style-card-title">${s.name}</div>
           <div class="style-card-desc">${s.desc}</div>
         </div>
-        <button class="style-use-btn ${act ? 'active' : ''}" ${interactive ? `data-activate-style="${s.id}"` : ''}>
-          ${act ? ic('check', 12, 2.5) : ''}<span>${act ? '使用中' : '使用'}</span>
-        </button>
+        ${showInlineDel ? '' : `<button class="fixed-action-pill ${act ? 'selected' : ''}" ${interactive ? `data-activate-style="${s.id}"` : ''}>${act ? '已使用' : '使用'}</button>`}
+      </div>`;
+      if (!isEditing) return cardInner;
+      return `<div class="style-edit-row">
+        ${s.removable !== false ? `<button type="button" class="style-edit-minus" ${interactive ? `data-style-edit-minus="${s.id}"` : ''} aria-label="准备移除${s.name}"><i></i></button>` : ''}
+        ${cardInner}
+        ${showInlineDel ? `<button type="button" class="style-inline-del" ${interactive ? `data-style-inline-del="${s.id}"` : ''}>删除</button>` : ''}
       </div>`;
     }).join('') : renderEmptyState({
       kind: q ? "no-results" : "first-use",
@@ -3538,16 +3801,16 @@ function renderStyleScreen({ section = "library", activeStyle = "clean", marketS
       primaryBtn: q
         ? { label: "清空搜索", style: "secondary", attrs: interactive ? 'data-action="clearSearch"' : '' }
         : { label: "逛风格市场", attrs: interactive ? 'data-dock-style="market"' : '' },
-    })) + ghost("重复的「设置文字模型」入口 / 当前任务完成后即可继续设置。");
+    }));
   } else if (section === "market") {
     if (marketState === "loading") {
-      body = [0, 1, 2].map(() => `<div class="skeleton-card" aria-busy="true">
+      body = modelBanner + [0, 1, 2].map(() => `<div class="skeleton-card" aria-busy="true">
         <div class="skeleton-bar" style="width:46%;height:16px"></div>
         <div class="skeleton-bar" style="width:88%"></div>
         <div class="skeleton-bar" style="width:32%"></div>
       </div>`).join('');
     } else if (marketState === "failed") {
-      body = renderEmptyState({
+      body = modelBanner + renderEmptyState({
         kind: "failed",
         size: "page",
         picture: "icon-alert",
@@ -3563,7 +3826,7 @@ function renderStyleScreen({ section = "library", activeStyle = "clean", marketS
       });
     } else {
       const visibleMarket = market.filter(m => !q || m.name.toLowerCase().includes(q) || m.desc.toLowerCase().includes(q) || m.author.toLowerCase().includes(q));
-      body = visibleMarket.length ? visibleMarket.map(m => `<div class="card" data-flip-id="market-${m.id}" data-card-id="market-${m.id}" style="cursor:pointer" ${interactive ? `data-open-market="${m.id}" data-from-card="market-${m.id}"` : ''}>
+      body = modelBanner + (visibleMarket.length ? visibleMarket.map(m => `<div class="card" data-flip-id="market-${m.id}" data-card-id="market-${m.id}" style="cursor:pointer" ${interactive ? `data-open-market="${m.id}" data-from-card="market-${m.id}"` : ''}>
         <div style="min-width:0">
           ${zhHeading(m.name, "h3", "card-title", 'style="font-size:16px;font-weight:600"')}
           <p class="sub muted" style="margin:4px 0 0">${m.desc}</p>
@@ -3576,50 +3839,55 @@ function renderStyleScreen({ section = "library", activeStyle = "clean", marketS
         title: `没有匹配「${query.trim()}」的风格`,
         desc: "试试更换关键词，或清空搜索查看全部市场风格。",
         primaryBtn: { label: "清空搜索", style: "secondary", attrs: interactive ? 'data-action="clearSearch"' : '' },
-      });
+      }));
     }
   } else {
     body = `
       <div class="inset-group">
         <div class="group-header">目标语言</div>
         <div class="group-list">
-          ${targets.length ? targets.map((t, idx) => `<div class="list-row plain-sep" data-flip-id="tr-${t.lang}">
-            <span lang="${t.lang}">${t.label}</span>
-            ${interactive && sim.editingTargets
-              ? `<button class="link-btn danger" style="font-size:13px" data-remove-target="${idx}">移除</button>`
-              : `<span style="color:var(--ink-3)">${ic('drag', 16)}</span>`}
-          </div>`).join('') : renderEmptyState({
+          ${targets.length ? targets.map((t, idx) => {
+            const swiped = swipedTargetLang === t.lang;
+            return `<div class="list-row plain-sep" data-flip-id="tr-${t.lang}" style="${swiped ? 'padding-right:0;overflow:hidden' : ''}">
+              <div class="row-left" style="gap:10px">
+                ${isTargetsEditing ? `<button type="button" class="style-edit-minus" style="margin:0" ${interactive ? `data-remove-target="${idx}"` : ''} aria-label="移除${t.label}"><i></i></button>` : ''}
+                <span lang="${t.lang}">${t.label}</span>
+              </div>
+              ${swiped
+                ? `<div class="tr-swipe-del" title="左滑移除">${ic('trash', 17, 2)}</div>`
+                : (isTargetsEditing ? `<span style="color:var(--ink-3)">${ic('drag', 16)}</span>` : '')}
+            </div>`;
+          }).join('') : renderEmptyState({
             kind: "first-use",
             size: "row",
             title: "尚未添加目标语言",
-            primaryBtn: { label: "添加", style: "ghost", attrs: interactive ? 'data-dialog="translation.picker"' : '' },
           })}
         </div>
-        ${ghost("这里只管理已添加的目标语言；编辑可排序或删除。")}
+      </div>
+      <div class="group-list">
+        <div class="list-row clickable" style="${isTargetsEditing ? 'opacity:0.4;pointer-events:none' : ''}" ${interactive ? 'data-dialog="translation.picker"' : ''}><span style="color:var(--accent)">添加目标语言</span></div>
       </div>
       <div class="inset-group">
         <div class="group-header">翻译模型</div>
         <div class="group-list">
-          <div class="list-row plain-sep"><span class="flex-row muted sub">${ic('checkCircle', 16)}<span>已设置</span></span></div>
-          <div class="list-row plain-sep clickable" ${interactive ? 'data-nav="developer"' : ''}><span style="color:var(--accent)">配置翻译模型</span></div>
+          <div class="list-row plain-sep"><span>${isModelReady ? '已设置' : '尚未设置'}</span>${isModelReady ? '<span class="muted" lang="en">deepseek-chat</span>' : ''}</div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-action="openTranslationModelSettings"' : ''}><span style="color:var(--accent)">配置翻译模型</span></div>
         </div>
-        ${ghost("翻译只作用于你在键盘上选了语言的那一次录音。")}
-      </div>
-      ${ghost("整节「在键盘中翻译」：在键盘上长按“点击说话”（或翻译按钮）并向上滑动选择语言，松手后只翻译这一次录音；点按或不滑动的长按都是普通听写。")}`;
+      </div>`;
   }
 
-  const staticLongPressOverlay = showLongPress ? `<div class="ol-ctx-backdrop"></div>
-    <div class="ol-ctx-lifted" style="top:196px;left:16px;right:16px;transform:scale(1.03)">
+  const staticLongPressOverlay = showLongPress ? `<div class="ctx-scrim-dark"></div>
+    <div class="ol-ctx-lifted" style="top:256px;left:16px;right:16px;transform:scale(1.03);z-index:42">
       <div class="style-card active">
         <div class="icon-tile lg">${ic('sparkles', 18)}</div>
         <div style="flex:1;min-width:0">
           <div class="style-card-title">口语精简</div>
           <div class="style-card-desc">去除语气词与重复，保持自然表达</div>
         </div>
-        <button class="style-use-btn active">${ic('check', 12, 2.5)}<span>使用中</span></button>
+        <button class="fixed-action-pill selected">已使用</button>
       </div>
     </div>
-    <div class="ol-popover" style="top:292px;right:16px;width:224px">
+    <div class="ol-popover" style="top:346px;right:16px;width:224px;z-index:43">
       <div class="ol-popover-item"><span>停用此风格</span>${ic('stop', 15)}</div>
       <div class="ol-popover-item"><span>查看详情</span>${ic('info', 15)}</div>
       <div class="ol-popover-item"><span>复制语音提示词</span>${ic('copy', 15)}</div>
@@ -3652,7 +3920,7 @@ function renderStyleDetailScreen(isMarket = false, interactive = false) {
       <span class="ios-nav-title">${isMarket ? '市场详情' : '风格详情'}</span>
       ${glassCloseBackBtn(interactive)}
     </div>`,
-    bodyClass: "list-body",
+    bodyClass: "list-body no-dock",
     body: `
       <div class="card flex-col" style="gap:8px">
         ${zhHeading(titleText, "h2", "card-title", 'style="font-size:17px;font-weight:600"')}
@@ -3662,8 +3930,13 @@ function renderStyleDetailScreen(isMarket = false, interactive = false) {
       <div class="inset-group">
         <div class="group-header">内容</div>
         <div class="group-list">
-          <div class="list-row plain-sep clickable" ${interactive ? 'data-open-style-prompt="prompt"' : ''}><div><div>${isMarket ? '提示词' : '语音提示词'}</div><p class="tiny muted" style="margin:3px 0 0">去除口头禅、重复词与无意义停顿，保持原意…</p></div><span style="color:var(--ink-3);flex:none">${ic('chevR', 14)}</span></div>
-          ${!isMarket ? `<div class="list-row plain-sep clickable" ${interactive ? 'data-open-style-prompt="examples"' : ''}><div><div>使用示例</div><div class="tiny muted" data-numeric style="margin-top:3px">2&nbsp;组输入输出示例</div></div><span style="color:var(--ink-3);flex:none">${ic('chevR', 14)}</span></div>` : ''}
+          ${isMarket
+            ? `<div class="list-row plain-sep" style="flex-direction:column;align-items:flex-start;gap:6px">
+                <div class="tiny muted">提示词</div>
+                <p class="sub ol-prose" style="margin:0;line-height:1.5">将口述转写整理为严谨客观的学术表达，保留专业术语、公式编号与研究结论，不增删原文核心论据。</p>
+              </div>`
+            : `<div class="list-row plain-sep clickable" ${interactive ? 'data-open-style-prompt="prompt"' : ''}><div><div>语音提示词</div><p class="tiny muted" style="margin:3px 0 0">去除口头禅、重复词与无意义停顿，保持原意…</p></div><span style="color:var(--ink-3);flex:none">${ic('chevR', 14)}</span></div>
+               <div class="list-row plain-sep clickable" ${interactive ? 'data-open-style-prompt="examples"' : ''}><div><div>使用示例</div><div class="tiny muted" data-numeric style="margin-top:3px">2&nbsp;组输入输出示例</div></div><span style="color:var(--ink-3);flex:none">${ic('chevR', 14)}</span></div>`}
         </div>
       </div>
       <div class="inset-group">
@@ -3673,15 +3946,14 @@ function renderStyleDetailScreen(isMarket = false, interactive = false) {
           <div class="list-row plain-sep"><span>基础模式</span><span class="muted" lang="en">polish</span></div>
           <div class="list-row plain-sep"><span>作者</span><span class="muted" lang="en">${isMarket ? marketItem.author : 'OpenLess'}</span></div>
         </div>
-        ${ghost("刷新详情按钮 / 发布状态")}
       </div>
       ${!isMarket ? `<div class="group-list">
         <div class="list-row plain-sep clickable" ${interactive ? 'data-action="deactivateStyle"' : ''}><span style="color:var(--accent)">停用此风格</span></div>
         ${styleItem.removable !== false ? `<div class="list-row plain-sep clickable" ${interactive ? 'data-action="requestRemoveDetailStyle"' : ''}><span style="color:var(--danger)">移除此风格</span></div>` : ''}
       </div>` : ''}
-      <div style="height:46px"></div>
+      <div style="height:64px"></div>
     `,
-    extra: `<div class="sticky-cta">
+    extra: `<div class="sticky-cta" title="${!isMarket && isCurrent ? 'TXT-01：停用此风格与当前使用同时存在' : ''}">
       <button class="${isCurrent ? 'current' : ''}" ${interactive ? (isMarket ? 'data-dialog="style.install"' : 'data-action="activateDetailStyle"') : ''}>
         ${isCurrent ? ic('check', 17, 2.4) : ''}<span>${isMarket ? '下载并安装' : (isCurrent ? '当前使用' : '使用此风格')}</span>
       </button>
@@ -3716,13 +3988,6 @@ function renderStylePromptScreen(tab = "prompt", interactive = false) {
             <p class="body-t ol-prose">将口语转写整理为自然、简洁的书面表达。去除语气词、重复停顿与自我修正，完整保留原意、专有名词与数字，不增添原文未提及的信息。</p>
           </div>
         </div>
-        <div class="inset-group">
-          <div class="group-header">约束</div>
-          <div class="group-list">
-            <div class="list-row plain-sep"><span>保留专有名词与中英混排</span><span style="color:var(--success)">${ic('check', 16, 2.4)}</span></div>
-            <div class="list-row plain-sep"><span>不改写原始结论与数字</span><span style="color:var(--success)">${ic('check', 16, 2.4)}</span></div>
-          </div>
-        </div>
       ` : examples.map((ex, i) => `
         <div class="card flex-col" style="gap:12px">
           <div class="cap muted semi" data-numeric>示例&nbsp;${i + 1}</div>
@@ -3754,9 +4019,9 @@ function renderHistoryDateFilterSheet(draft = "custom", interactive = false) {
     <div class="sheet-panel" style="height:490px" role="dialog" aria-modal="true" aria-label="按日期筛选">
       <div class="sheet-grabber"></div>
       <div class="ios-nav" style="margin-top:6px;height:54px">
-        <button type="button" class="glass-nav-btn" style="color:${canReset ? 'var(--accent)' : 'var(--ink-3)'}" ${canReset ? '' : 'disabled'} ${interactive ? 'data-reset-date-filter="1"' : ''}>重置</button>
+        <button type="button" class="link-btn" style="font-size:16px;font-weight:500;padding:4px 8px;color:${canReset ? 'var(--accent)' : 'var(--ink-3)'}" ${canReset ? '' : 'disabled'} ${interactive ? 'data-reset-date-filter="1"' : ''}>重置</button>
         <span class="ios-nav-title">按日期筛选</span>
-        <button type="button" class="glass-nav-btn primary" ${interactive ? 'data-apply-date-filter="1"' : ''}>应用</button>
+        <button type="button" style="height:32px;padding:0 14px;border-radius:var(--r-pill);border:0;background:var(--accent);color:#fff;font-size:15px;font-weight:600;cursor:pointer" ${interactive ? 'data-apply-date-filter="1"' : ''}>应用</button>
       </div>
       <div class="screen-body list-body no-dock" style="gap:16px;padding-top:8px">
         <div class="group-list">
@@ -3801,9 +4066,9 @@ function renderTranslationPickerSheet() {
       <div class="sheet-panel" style="height:680px">
         <div class="sheet-grabber"></div>
         <div class="ios-nav">
-          ${glassIconBtn('xmark', 'aria-label="取消"')}
+          <button type="button" class="link-btn" style="font-size:16px;font-weight:500;padding:4px 8px;color:var(--ink)">取消</button>
           <span class="ios-nav-title">添加目标语言</span>
-          <span style="width:38px"></span>
+          <span style="width:44px"></span>
         </div>
         <div class="pinned-search"><div class="search-box">${ic('search', 15)}<span>搜索语言</span></div></div>
         <div class="screen-body list-body no-dock">
@@ -3816,7 +4081,7 @@ function renderTranslationPickerSheet() {
   });
 }
 
-function renderSettingsScreen({ singleKeyboard = false, developerMode = true, searchOpen = false, query = "", interactive = false }) {
+function renderSettingsScreen({ developerMode = true, searchOpen = false, query = "", interactive = false }) {
   const nav = `<div class="ios-nav large-mode" data-sticky-nav="1">
     <span style="width:44px"></span>
     <span class="ios-nav-title">设置</span>
@@ -3826,17 +4091,16 @@ function renderSettingsScreen({ singleKeyboard = false, developerMode = true, se
   const q = query.trim().toLowerCase();
   const match = (text) => !q || text.toLowerCase().includes(q);
   const st = interactive ? sim.settings : {
-    defaultPanel: "语音优先",
     transLang: "English",
     typingLayout: "中文全拼",
+    voiceButtonPlacement: "顶栏",
     kbHeight: 100,
-    spaceHold: "移动光标",
     haptic: true,
     sound: true,
     pip: true,
     speechMethod: "sensevoice",
   };
-  const speechLabel = st.speechMethod === "apple" ? "Apple系统语音" : st.speechMethod === "custom" ? "自定义API" : "SenseVoice本机";
+  const speechLabel = st.speechMethod === "apple" ? "Apple 系统语音" : st.speechMethod === "custom" ? "自定义 API" : "SenseVoice 本机";
   const kbSummary = `${st.kbHeight}% · ${st.haptic ? '轻触开' : '轻触关'}`;
 
   const showAccount = match("登录 openless github 账户 我的主页 appergb");
@@ -3856,13 +4120,6 @@ function renderSettingsScreen({ singleKeyboard = false, developerMode = true, se
         <div class="row-right"><span>${speechLabel}</span>${iosChevR()}</div>
       </div>`,
     },
-    {
-      key: "风格与翻译 润色 通用",
-      html: `<div class="list-row clickable" data-flip-id="set-style" data-settings-row="styles" ${interactive ? 'data-dock-style="library"' : ''}>
-        <div class="row-left"><span class="icon-tile duo">${icDuo('wand', 28, '#AF52DE')}</span><span>风格与翻译</span></div>
-        <div class="row-right">${iosChevR()}</div>
-      </div>`,
-    },
   ].filter(it => match(it.key));
 
   const kbItems = [
@@ -3874,14 +4131,7 @@ function renderSettingsScreen({ singleKeyboard = false, developerMode = true, se
       </div>`,
     },
     {
-      key: "键盘体验 单一键盘 语音优先 键盘设置",
-      html: `<div class="list-row clickable" data-flip-id="kb-exp" data-settings-row="experience" ${interactive ? 'data-picker="experience"' : ''}>
-        <div class="row-left"><span class="icon-tile duo">${icDuo('keyboard', 28, '#5856D6')}</span><span>键盘体验</span></div>
-        <div class="row-right"><span>${singleKeyboard ? '单一键盘' : '语音优先'}</span>${ic('chevD', 14, 2.2)}</div>
-      </div>`,
-    },
-    {
-      key: "键盘布局与反馈 键盘设置 默认面板 翻译输出语言 打字布局 键盘高度 长按空格 轻触反馈 震动 按键声音 免跳转后台保活 画中画",
+      key: "键盘布局与反馈 键盘设置 翻译输出语言 打字布局 语音按钮位置 键盘高度 轻触反馈 震动 按键声音 免跳转后台保活 画中画",
       html: `<div class="list-row clickable" data-flip-id="kb-prefs" data-settings-row="keyboardPrefs" ${interactive ? 'data-nav="keyboardPrefs"' : ''}>
         <div class="row-left"><span class="icon-tile duo">${icDuo('sliders', 28, '#FF9500')}</span><span>键盘布局与反馈</span></div>
         <div class="row-right"><span data-numeric>${kbSummary}</span>${iosChevR()}</div>
@@ -3932,7 +4182,6 @@ function renderSettingsScreen({ singleKeyboard = false, developerMode = true, se
       ${kbItems.length ? `<div class="inset-group">
         <div class="group-header">键盘设置</div>
         <div class="group-list">${kbItems.map(x => x.html).join('')}</div>
-        ${!q ? ghost("已统一收拢：键盘细项归入「键盘布局与反馈」子页，主设置页仅保留高频入口") : ''}
       </div>` : ''}
 
       ${aboutItems.length ? `<div class="inset-group">
@@ -3959,14 +4208,12 @@ function renderSettingsScreen({ singleKeyboard = false, developerMode = true, se
   });
 }
 
-function renderKeyboardSettingsScreen({ singleKeyboard = false, interactive = false } = {}) {
-  const isSingle = interactive ? sim.singleKb : singleKeyboard;
+function renderKeyboardSettingsScreen({ interactive = false } = {}) {
   const st = interactive ? sim.settings : {
-    defaultPanel: "语音优先",
     transLang: "English",
     typingLayout: "中文全拼",
+    voiceButtonPlacement: "顶栏",
     kbHeight: 100,
-    spaceHold: "移动光标",
     haptic: true,
     sound: true,
     pip: true,
@@ -3975,30 +4222,25 @@ function renderKeyboardSettingsScreen({ singleKeyboard = false, interactive = fa
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
       <span class="ios-nav-title">键盘布局与反馈</span>
-      <span style="width:38px"></span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="inset-group">
         <div class="group-header">输入与布局</div>
         <div class="group-list">
-          ${!isSingle
-            ? `<div class="list-row clickable" data-flip-id="kb-panel" ${interactive ? 'data-picker="defaultPanel"' : ''}>
-                <div class="row-left"><span class="icon-tile">${ic('panels', 15)}</span><span>默认面板</span></div>
-                <div class="row-right"><span>${st.defaultPanel}</span>${ic('chevD', 12)}</div>
-              </div>`
-            : `<div class="list-row clickable" data-flip-id="kb-trans" ${interactive ? 'data-picker="transLang"' : ''}>
-                <div class="row-left"><span class="icon-tile">${ic('translate', 15)}</span><span>翻译输出语言</span></div>
-                <div class="row-right"><span lang="en">${st.transLang}</span>${ic('chevD', 12)}</div>
-              </div>`}
-          <div class="list-row clickable" data-flip-id="kb-layout" ${interactive ? 'data-picker="typingLayout"' : ''}>
-            <div class="row-left"><span class="icon-tile">${ic('globe', 15)}</span><span>默认打字布局</span></div>
-            <div class="row-right"><span>${st.typingLayout}</span>${ic('chevD', 12)}</div>
+          <div class="list-row clickable" data-flip-id="kb-trans" ${interactive ? 'data-open-option="transLang"' : ''}>
+            <div class="row-left"><span class="icon-tile">${ic('translate', 15)}</span><span>翻译输出语言</span></div>
+            <div class="row-right"><span lang="en">${st.transLang}</span>${iosChevR()}</div>
           </div>
-          ${!isSingle ? `<div class="list-row clickable" data-flip-id="kb-space" ${interactive ? 'data-picker="spaceHold"' : ''}>
-            <div class="row-left"><span class="icon-tile">${ic('space', 15)}</span><span>长按空格</span></div>
-            <div class="row-right"><span>${st.spaceHold}</span>${ic('chevD', 12)}</div>
-          </div>` : ''}
+          <div class="list-row clickable" data-flip-id="kb-layout" ${interactive ? 'data-open-option="typingLayout"' : ''}>
+            <div class="row-left"><span class="icon-tile">${ic('globe', 15)}</span><span>默认打字布局</span></div>
+            <div class="row-right"><span>${st.typingLayout}</span>${iosChevR()}</div>
+          </div>
+          <div class="list-row clickable" data-flip-id="kb-voice-place" ${interactive ? 'data-open-option="voiceButtonPlacement"' : ''}>
+            <div class="row-left"><span class="icon-tile">${ic('micOutline', 15)}</span><span>语音按钮位置</span></div>
+            <div class="row-right"><span>${st.voiceButtonPlacement}</span>${iosChevR()}</div>
+          </div>
         </div>
       </div>
 
@@ -4040,6 +4282,30 @@ function renderKeyboardSettingsScreen({ singleKeyboard = false, interactive = fa
           </div>
         </div>
       </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
+  });
+}
+
+function renderOptionSelectionScreen({ title = "语音按钮位置", options = ["顶栏", "键盘右下角"], selected = "顶栏", caption = "可将语音输入按钮放在顶栏右侧或键盘右下角。", settingKey = "voiceButtonPlacement", interactive = false } = {}) {
+  const curVal = interactive ? (settingKey === "theme" ? (document.body.dataset.theme === "dark" ? "深色" : "浅色") : sim.settings[settingKey]) : selected;
+  return phoneShell({
+    nav: `<div class="ios-nav">
+      ${glassBackBtn(interactive)}
+      <span class="ios-nav-title">${title}</span>
+      <span style="width:44px"></span>
+    </div>`,
+    bodyClass: "list-body",
+    body: `
+      <div class="inset-group">
+        <div class="group-list">
+          ${options.map(opt => `<div class="list-row plain-sep clickable" ${interactive ? `data-select-option="${settingKey}:${escHTML(opt)}"` : ''}>
+            <span>${opt}</span>
+            <span style="color:var(--accent)">${curVal === opt ? ic('check', 17, 2.5) : ''}</span>
+          </div>`).join('')}
+        </div>
+      </div>
+      ${caption ? `<div class="footnote muted" style="padding:0 16px">${caption}</div>` : ''}`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
@@ -4104,24 +4370,17 @@ function renderAppearanceScreen(interactive = false) {
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
       <span class="ios-nav-title">界面语言与外观</span>
-      <span style="width:38px"></span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="inset-group">
-        <div class="group-header">界面语言</div>
         <div class="group-list">
-          <div class="list-row plain-sep clickable" ${interactive ? 'data-picker="uiLang"' : ''}><span>界面语言</span><div class="row-right"><span>${uiLang}</span>${ic('chevD', 12)}</div></div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-open-option="uiLang"' : ''}><span>界面语言</span><div class="row-right"><span>${uiLang}</span>${iosChevR()}</div></div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-open-option="theme"' : ''}><span>应用与键盘外观</span><div class="row-right"><span>${themeLabel}</span>${iosChevR()}</div></div>
         </div>
-        ${ghost("仅更改界面文字，不会更改语音识别方式、翻译目标或键盘布局。")}
-      </div>
-      <div class="inset-group">
-        <div class="group-header">外观</div>
-        <div class="group-list">
-          <div class="list-row plain-sep clickable" ${interactive ? 'data-picker="theme"' : ''}><span>应用与键盘外观</span><div class="row-right"><span>${themeLabel}</span>${ic('chevD', 12)}</div></div>
-        </div>
-        ${ghost("允许完全访问时，键盘使用相同的界面语言与深浅色偏好；否则跟随系统。基础打字不需要完全访问。")}
       </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
@@ -4129,16 +4388,16 @@ function renderSpeechMethodScreen(interactive = false) {
   const current = interactive ? sim.settings.speechMethod : "sensevoice";
   const options = [
     { id: "sensevoice", title: "SenseVoice Small", sub: "本机识别 · 离线可用" },
-    { id: "apple", title: "Apple系统语音", sub: "调用系统语音识别资源" },
-    { id: "custom", title: "自定义语音API", sub: "使用开发者模式配置的ASR通道" },
+    { id: "apple", title: "Apple 系统语音", sub: "调用系统语音识别资源" },
+    { id: "custom", title: "自定义语音 API", sub: "使用开发者模式配置的 ASR 通道" },
   ];
   return phoneShell({
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
       <span class="ios-nav-title">识别方式</span>
-      <span style="width:38px"></span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="inset-group">
         <div class="group-header">语音识别引擎</div>
@@ -4158,7 +4417,52 @@ function renderSpeechMethodScreen(interactive = false) {
           <div class="list-row plain-sep"><span>本地模型</span><div class="row-right"><span class="muted">已就绪</span><button class="link-btn" style="font-size:13px;margin-left:8px" ${interactive ? 'data-action="prepareAsr"' : ''}>检查准备</button></div></div>
           <div class="list-row plain-sep clickable" ${interactive ? 'data-dialog="speech.download"' : ''}><span style="color:var(--accent)">检查系统语音资源</span></div>
         </div>
+      </div>
+      <div class="inset-group">
+        <div class="group-header">音频处理</div>
+        <div class="group-list">
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-nav="audioEnhancement"' : ''}><span>语音增强</span><div class="row-right">${iosChevR()}</div></div>
+        </div>
       </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
+  });
+}
+
+function renderAudioEnhancementScreen(interactive = false) {
+  return phoneShell({
+    nav: `<div class="ios-nav">
+      ${glassBackBtn(interactive)}
+      <span class="ios-nav-title">语音增强</span>
+      <button type="button" class="edit-top-pill" ${interactive ? 'data-action="saveAudioEnhancement"' : ''}>保存</button>
+    </div>`,
+    bodyClass: "list-body",
+    body: `
+      <div class="inset-group">
+        <div class="group-list">
+          <div class="list-row plain-sep"><span>语音增强</span><button type="button" class="ios-switch on" role="switch" aria-checked="true" ${interactive ? 'data-switch="audioEnhance"' : ''}></button></div>
+        </div>
+      </div>
+      <div class="inset-group">
+        <div class="group-header">降噪与增益</div>
+        <div class="group-list">
+          <div class="list-row plain-sep"><span>背景降噪与人声增强</span><button type="button" class="ios-switch on" role="switch" aria-checked="true"></button></div>
+          <div class="list-row plain-sep"><span>自动音量均衡</span><span class="muted" data-numeric>中等 · 0\u00A0dB</span></div>
+        </div>
+      </div>
+      <div class="inset-group">
+        <div class="group-header">音色与房间调整</div>
+        <div class="group-list">
+          <div class="list-row plain-sep"><span>去混响</span><span class="muted">关闭</span></div>
+        </div>
+      </div>
+      <div class="inset-group">
+        <div class="group-header">处理顺序</div>
+        <div class="group-list">
+          <div class="list-row plain-sep"><span class="sub muted">高通滤波 → 降噪 → 音量均衡</span></div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-action="resetAudioEnhancement"' : ''}><span style="color:var(--accent)">恢复默认增强设置</span></div>
+        </div>
+      </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
@@ -4174,7 +4478,7 @@ function renderAccountScreen(loggedIn = false, interactive = false, syncStateOve
       <span class="ios-nav-title">账户与云同步</span>
       ${glassIconBtn('refresh', interactive ? 'data-action="refreshAccount" aria-label="刷新账户状态"' : 'aria-label="刷新账户状态"')}
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="card" style="text-align:center;padding:24px 16px;background:linear-gradient(135deg, var(--accent-soft), var(--surface))">
         <div class="ol-round" style="width:84px;height:84px;border-radius:50%;margin:0 auto 12px;background:${loggedIn ? 'var(--accent)' : 'var(--surface-2)'};color:${loggedIn ? '#fff' : 'var(--ink-2)'};display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:700">
@@ -4212,8 +4516,12 @@ function renderAccountScreen(loggedIn = false, interactive = false, syncStateOve
       ${loggedIn ? `<div class="inset-group">
         <div class="group-header">端到端加密云同步 (E2EE)</div>
         <div class="group-list">
-          <div class="list-row">
-            <div class="row-left"><span class="icon-tile duo">${icDuo('cloud', 26, '#2B5EED')}</span><div><div>加密云同步</div><div class="cap muted" style="display:flex;align-items:center;gap:6px;margin-top:2px"><i class="sync-status-dot" style="background:${syncBadgeColor}"></i><span>${syncBadgeLabel}</span></div></div></div>
+          <div class="list-row plain-sep">
+            <div class="row-left"><span class="icon-tile duo">${icDuo('cloud', 26, '#2B5EED')}</span><span>加密云同步</span></div>
+            <div class="row-right"><span style="display:inline-flex;align-items:center;gap:6px;font-size:14px"><i class="sync-status-dot" style="background:${syncBadgeColor}"></i><span>${syncBadgeLabel}</span></span></div>
+          </div>
+          <div class="list-row plain-sep">
+            <div class="row-left"><span>自动加密同步</span></div>
             <button type="button" class="ios-switch ${syncState === 'enabled' ? 'on' : ''}" role="switch" aria-checked="${syncState === 'enabled'}" ${interactive ? 'data-action="toggleCloudSync"' : ''}></button>
           </div>
           ${syncState === "enabled" ? `
@@ -4254,6 +4562,7 @@ function renderAccountScreen(loggedIn = false, interactive = false, syncStateOve
         ${syncState !== "off" ? `<div class="list-row plain-sep clickable" ${interactive ? 'data-dialog="sync.deleteRemote"' : ''}><span style="color:var(--danger)">删除云端加密备份</span></div>` : ''}
         <div class="list-row plain-sep clickable" ${interactive ? 'data-dialog="account.signOut"' : ''}><span style="color:var(--danger)">退出账户</span></div>
       </div>` : ''}`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
@@ -4265,18 +4574,17 @@ function renderDeveloperScreen(interactive = false) {
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
       <span class="ios-nav-title">开发者模式</span>
-      <span style="width:38px"></span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="inset-group">
         <div class="group-header">处理方式</div>
-        <div class="group-list" style="padding:16px;display:flex;flex-direction:column;gap:16px">
+        <div class="group-list" style="padding:16px;display:flex;flex-direction:column;gap:14px">
           <div class="ios-seg">
             <div class="ios-seg-item ${mode === 'asr' ? 'active' : ''}" ${interactive ? 'data-dev-mode="asr"' : ''}>语音转写</div>
             <div class="ios-seg-item ${mode === 'audio' ? 'active' : ''}" ${interactive ? 'data-dev-mode="audio"' : ''}>音频模型</div>
           </div>
-          ${ghost("先转成文字，再按需要润色。")}
           <div class="flex-between"><span>自动润色</span><button type="button" class="ios-switch ${autoPolish ? 'on' : ''}" role="switch" aria-checked="${autoPolish}" aria-label="自动润色" ${interactive ? 'data-switch="devAutoPolish"' : ''}></button></div>
           <button class="link-btn" style="text-align:left;font-size:15px" ${interactive ? 'data-action="saveDevMode"' : ''}>保存处理方式</button>
         </div>
@@ -4284,76 +4592,133 @@ function renderDeveloperScreen(interactive = false) {
       <div class="inset-group">
         <div class="group-header">语音识别</div>
         <div class="group-list">
-          <div class="list-row plain-sep"><div><div lang="en">SenseVoice Small</div><div class="cap muted mono" lang="en">ios-sensevoice</div></div><button class="fixed-action-pill ${activeAsr === 'ios-sensevoice' ? 'selected' : ''}" ${interactive ? 'data-dev-asr="ios-sensevoice"' : ''}>${activeAsr === 'ios-sensevoice' ? '已选用' : '使用'}</button></div>
-          <div class="list-row plain-sep"><div><div>火山引擎ASR</div><div class="cap muted mono" lang="en">volcengine</div></div><button class="fixed-action-pill ${activeAsr === 'volcengine' ? 'selected' : ''}" ${interactive ? 'data-dev-asr="volcengine"' : ''}>${activeAsr === 'volcengine' ? '已选用' : '使用'}</button></div>
-          <div class="list-row plain-sep clickable" ${interactive ? 'data-nav="provider"' : ''}><span style="color:var(--accent)">添加提供商</span>${ic('chevR', 14)}</div>
+          <div class="list-row plain-sep"><div><div lang="en">SenseVoice Small · 本地</div><div class="cap muted mono" lang="en">ios-sensevoice</div></div><button class="fixed-action-pill ${activeAsr === 'ios-sensevoice' ? 'selected' : ''}" ${interactive ? 'data-dev-asr="ios-sensevoice"' : ''}>${activeAsr === 'ios-sensevoice' ? '已选用' : '使用'}</button></div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-open-provider="createVolcengine"' : ''}><div><div>火山引擎</div><div class="cap muted mono" lang="en">volcengine</div></div><button class="fixed-action-pill ${activeAsr === 'volcengine' ? 'selected' : ''}" ${interactive ? 'data-dev-asr="volcengine"' : ''}>${activeAsr === 'volcengine' ? '已选用' : '使用'}</button></div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-open-provider="createVolcengine"' : ''}><span style="color:var(--accent)">添加提供商</span>${iosChevR()}</div>
         </div>
       </div>
       <div class="inset-group">
         <div class="group-header">文字处理</div>
         <div class="group-list">
-          <div class="list-row plain-sep clickable" ${interactive ? 'data-nav="provider"' : ''}><div><div lang="en">OpenAI Compatible</div><div class="cap muted mono" lang="en">gpt-4o-mini</div></div><span class="fixed-action-pill selected">已选用</span></div>
-          <div class="list-row plain-sep clickable" ${interactive ? 'data-nav="provider"' : ''}><span style="color:var(--accent)">添加提供商</span>${ic('chevR', 14)}</div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-open-provider="editDeepSeek"' : ''}><div><div lang="en">DeepSeek</div><div class="cap muted mono" lang="en">deepseek-chat</div></div><span class="fixed-action-pill selected">已选用</span></div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-open-provider="createVolcengine"' : ''}><span style="color:var(--accent)">添加提供商</span>${iosChevR()}</div>
         </div>
       </div>
-      ${ghost("整节已删「数据与认证」：密钥仅保存在此设备。关闭自定义模型后，将使用本机语音识别。")}
+      <div class="inset-group">
+        <div class="group-header">语音采集诊断</div>
+        <div class="group-list">
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-open-option="captureChannel"' : ''}><span>采集通道偏好</span><div class="row-right"><span>自动（推荐）</span>${iosChevR()}</div></div>
+          <div class="list-row plain-sep"><span>当前采集模式</span><span class="muted" lang="en">WKWebView</span></div>
+          <div class="list-row plain-sep"><span>WKWebView 熔断状态</span><span class="muted">正常</span></div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-action="refreshCaptureDiag"' : ''}><span style="color:var(--accent)">刷新诊断</span></div>
+        </div>
+      </div>
       <div class="group-list">
         <div class="list-row plain-sep clickable" ${interactive ? 'data-dialog="dev.toggle"' : ''}><span style="color:var(--danger)">重载并退出开发者模式</span></div>
       </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
-function renderProviderEditorScreen(interactive = false) {
+function renderProviderEditorScreen(interactive = false, mode = "editDeepSeek") {
+  const actualMode = interactive ? (sim.providerMode || mode) : mode;
+  const isVolc = actualMode === "createVolcengine";
   const testStatus = interactive ? sim.providerTestStatus : "连接成功";
   return phoneShell({
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
-      <span class="ios-nav-title">提供商配置</span>
-      <span style="width:38px"></span>
+      <span class="ios-nav-title">${isVolc ? '添加提供商' : 'DeepSeek'}</span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="inset-group">
         <div class="group-header">提供商</div>
         <div class="group-list">
-          <div class="list-row plain-sep"><span style="flex:none">协议</span><span class="muted ol-ellipsis">自定义兼容API</span></div>
-          <div class="list-row plain-sep"><span style="flex:none">名称</span><span class="muted ol-ellipsis" lang="en">DeepSeek</span></div>
+          <div class="list-row plain-sep clickable" ${interactive ? 'data-nav="protocolPicker"' : ''}>
+            <span>协议</span>
+            <div class="row-right"><span class="muted">${isVolc ? '火山引擎' : 'DeepSeek'}</span>${iosChevR()}</div>
+          </div>
+          <div class="list-row plain-sep"><span class="${isVolc ? 'muted' : ''}" lang="en">${isVolc ? '名称（选填）' : 'DeepSeek'}</span></div>
         </div>
       </div>
       <div class="inset-group">
         <div class="group-header">连接配置</div>
         <div class="group-list">
-          <div class="list-row plain-sep"><span style="flex:none">API地址</span><span class="muted tiny mono ol-ellipsis" lang="en">https://api.deepseek.com</span></div>
-          <div class="list-row plain-sep"><span style="flex:none">模型ID</span><span class="muted tiny mono ol-ellipsis" lang="en">deepseek-chat</span></div>
-          <div class="list-row plain-sep"><span style="flex:none" lang="en">API Key</span><span class="muted tiny mono" lang="en">••••••••••••</span></div>
+          <div class="list-row plain-sep"><span class="${isVolc ? 'muted' : 'tiny mono'}" lang="en">${isVolc ? 'API 地址' : 'https://api.deepseek.com'}</span></div>
+          <div class="list-row plain-sep"><span class="${isVolc ? 'muted' : 'tiny mono'}" lang="en">${isVolc ? '模型 ID' : 'deepseek-chat'}</span></div>
+          <div class="list-row plain-sep"><span class="muted">API Key（已保存，留空保留）</span></div>
           <div class="list-row plain-sep clickable" ${interactive ? 'data-action="fetchModels"' : ''}><span style="color:var(--accent)">获取模型列表</span></div>
         </div>
       </div>
+      ${isVolc ? `<div class="inset-group" title="TXT-04：额外认证字段与连接配置均显示（留空保留）">
+        <div class="group-header">额外认证字段</div>
+        <div class="group-list">
+          <div class="list-row plain-sep"><span class="muted">App Key（留空保留）</span></div>
+          <div class="list-row plain-sep"><span class="muted">Access Key（留空保留）</span></div>
+          <div class="list-row plain-sep"><span class="muted">Resource ID（留空保留）</span></div>
+          <div class="list-row plain-sep"><span class="muted">Service（留空保留）</span></div>
+          <div class="list-row plain-sep"><span class="muted">Auth Mode（留空保留）</span></div>
+          <div class="list-row plain-sep"><span class="muted">API Key（留空保留）</span></div>
+        </div>
+      </div>` : ''}
       <div class="group-list">
-        <div class="list-row plain-sep clickable" ${interactive ? 'data-action="testProvider"' : ''}><span style="color:var(--accent)">测试连接</span><span class="sub" style="color:var(--success)">${testStatus}</span></div>
+        <div class="list-row plain-sep clickable" ${interactive ? 'data-action="testProvider"' : ''}><span style="color:var(--accent)">测试连接</span>${!isVolc ? `<span class="sub" style="color:var(--success)">${testStatus}</span>` : ''}</div>
       </div>
-      ${ghost("修改后请先保存，再测试连接。")}
       <div class="group-list">
         <div class="list-row plain-sep clickable" ${interactive ? 'data-action="saveProvider"' : ''}><span style="color:var(--accent);font-weight:600">保存</span></div>
-        <div class="list-row plain-sep clickable" ${interactive ? 'data-nav="back"' : ''}><span style="color:var(--danger)">删除提供商</span></div>
+        ${!isVolc ? `<div class="list-row plain-sep clickable" ${interactive ? 'data-dialog="provider.delete"' : ''}><span style="color:var(--danger)">删除提供商与密钥</span></div>` : ''}
       </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
+  });
+}
+
+function renderProtocolPickerScreen(interactive = false) {
+  const protocols = [
+    { name: "OpenAI", sel: false },
+    { name: "DeepSeek", sel: false },
+    { name: "Ollama", sel: false },
+    { name: "OpenRouter", sel: false },
+    { name: "火山引擎", sel: true },
+    { name: "OpenAI Compatible", sel: false },
+    { name: "SenseVoice 本机", sel: false },
+    { name: "Apple 系统语音", sel: false },
+    { name: "自定义纯文本网关", sel: false },
+  ];
+  return phoneShell({
+    nav: `<div class="ios-nav">
+      ${glassBackBtn(interactive)}
+      <span class="ios-nav-title">协议</span>
+      <span style="width:44px"></span>
+    </div>`,
+    bodyClass: "list-body",
+    body: `
+      <div class="inset-group" title="TXT-05：混杂厂商名、纯文本网关与本地内置引擎">
+        <div class="group-list">
+          ${protocols.map(p => `<div class="list-row plain-sep clickable" ${interactive ? `data-action="pickProtocol" data-val="${escHTML(p.name)}"` : ''}>
+            <span>${p.name}</span>
+            <span style="color:var(--accent)">${p.sel ? ic('check', 17, 2.5) : ''}</span>
+          </div>`).join('')}
+        </div>
+      </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
 function renderHelpScreen(interactive = false) {
   const items = [
-    { icon: "keyboard", title: "键盘与完全访问", body: "在系统设置开启OpenLess键盘与完全访问后，即可在任意应用直接语音输入与润色。" },
-    { icon: "sparkles", title: "风格、翻译与帮写", body: "在风格页切换默认润色风格；在键盘长按说话键或空格可上滑选择翻译语言。" },
+    { icon: "keyboard", title: "键盘与完全访问", body: "在系统设置开启 OpenLess 键盘与完全访问后，即可在任意应用直接语音输入与润色。" },
+    { icon: "sparkles", title: "风格、翻译与帮写", body: "在风格页切换默认润色风格；在键盘切换润色模式或选择翻译输出语言。" },
     { icon: "book", title: "历史与词典", body: "历史记录保存最近转写与可恢复录音；词典词条会自动用于提升识别与候选准确度。" },
-    { icon: "braces", title: "基础打字与语音", body: "可在设置中切换「语音优先」与「单一键盘」两种体验，并自定义键盘高度与触感。" },
+    { icon: "sliders", title: "基础打字与语音", body: "可在键盘布局与反馈中自定义键盘高度、默认打字布局、轻触反馈与按键声音。" },
   ];
   return phoneShell({
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
       <span class="ios-nav-title">帮助中心</span>
-      <span style="width:38px"></span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: items.map(it => `
       <div class="card flex-col" style="gap:8px">
         <div class="flex-row" style="gap:12px">
@@ -4362,6 +4727,7 @@ function renderHelpScreen(interactive = false) {
         </div>
         <div class="ol-prose-box"><p class="sub muted ol-prose" style="margin:0;line-height:1.5">${it.body}</p></div>
       </div>`).join(''),
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
@@ -4370,20 +4736,20 @@ function renderReleaseNotesScreen(interactive = false) {
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
       <span class="ios-nav-title">版本说明</span>
-      <span style="width:38px"></span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="inset-group">
         <div class="group-header">OpenLess · <span data-numeric>0.1.0</span></div>
         <div class="group-list">
           <div class="list-row plain-sep"><span class="flex-row sub">${ic('waveform', 15)}<span>本地语音识别与中文全拼键盘</span></span></div>
-          <div class="list-row plain-sep"><span class="flex-row sub">${ic('sparkles', 15)}<span>风格库、市场安装、翻译与帮写</span></span></div>
+          <div class="list-row plain-sep"><span class="flex-row sub">${ic('sparkles', 15)}<span>风格库、市场安装与实时翻译</span></span></div>
           <div class="list-row plain-sep"><span class="flex-row sub">${ic('book', 15)}<span>词典管理与键盘候选共享</span></span></div>
           <div class="list-row plain-sep"><span class="flex-row sub">${ic('clock', 15)}<span>历史详情、录音恢复与重新润色</span></span></div>
         </div>
-        ${ghost("整节已删「账户与同步：在个人主页登录 GitHub。同步暂不可用。」")}
       </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
@@ -4392,9 +4758,9 @@ function renderPrivacyScreen(interactive = false) {
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
       <span class="ios-nav-title">隐私与数据</span>
-      <span style="width:38px"></span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="inset-group">
         <div class="group-header">采集与存储</div>
@@ -4404,248 +4770,185 @@ function renderPrivacyScreen(interactive = false) {
           <div class="list-row plain-sep"><span class="flex-row">${ic('copy', 16)}<span>不自动读写剪贴板</span></span></div>
           <div class="list-row plain-sep"><span class="flex-row">${ic('keyboard', 16)}<span>键盘不联网，不上传输入内容</span></span></div>
         </div>
-        ${ghost("普通模式在本机识别。使用自配模型时… Apple 的语音能力与资源由系统管理。")}
       </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
 function renderLicenseScreen(interactive = false) {
+  const acks = [
+    { name: "Dictus iOS", meta: "getdictus/dictus-ios · MIT", desc: "键盘 UI 布局、按键视觉与交互参考" },
+    { name: "ios-keyboard-dictation", meta: "stephancill/ios-keyboard-dictation · MIT", desc: "键盘内嵌麦克风采集与识别参考" },
+    { name: "GlobalRefresh-PiP", meta: "Yoroin/GlobalRefresh-PiP · CaiWanFeng/PiP", desc: "画中画保活与共存适配参考" },
+  ];
   const libs = [
-    { name: "OpenLess", lic: "MIT License", desc: "移动端界面与跨平台输入法核心" },
-    { name: "SenseVoice", lic: "FunAudioLLM", desc: "端侧多语言语音识别模型" },
-    { name: "Sherpa-ONNX", lic: "Apache-2.0", desc: "离线推理引擎" },
-    { name: "BudouX", lic: "Apache-2.0", desc: "中文标题按词断行模型" },
+    "Dictus-iOS", "ios-keyboard-dictation", "sherpa-onnx", "onnxruntime", "librime", "rime-ice",
+    "SymSpell", "prediction-data", "pinyin-simp", "boost", "marisa-trie",
+    "yaml-cpp", "leveldb", "opencc", "rapidjson", "darts", "OpenLess",
   ];
   return phoneShell({
     nav: `<div class="ios-nav">
       ${glassBackBtn(interactive)}
       <span class="ios-nav-title">开源许可</span>
-      <span style="width:38px"></span>
+      <span style="width:44px"></span>
     </div>`,
-    bodyClass: "list-body no-dock",
+    bodyClass: "list-body",
     body: `
       <div class="inset-group">
+        <div class="group-header">特别鸣谢</div>
+        <div class="group-list">
+          ${acks.map(a => `<div class="list-row plain-sep">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:baseline;gap:6px;min-width:0">
+                <span lang="en" class="semi" style="flex:none">${a.name}</span>
+                <span class="cap muted ol-ellipsis" lang="en">${a.meta}</span>
+              </div>
+              <div class="tiny muted" style="margin-top:3px">${a.desc}</div>
+            </div>
+            ${iosChevR()}
+          </div>`).join('')}
+        </div>
+      </div>
+      <div class="inset-group" title="TXT-03：Dictus-iOS 与 ios-keyboard-dictation 在特别鸣谢和第三方组件两处重复出现">
         <div class="group-header">第三方开源组件</div>
         <div class="group-list">
-          ${libs.map(l => `<div class="list-row plain-sep">
-            <div style="min-width:0;flex:1">
-              <div lang="en" class="semi">${l.name}</div>
-              <div class="tiny muted" style="margin-top:2px">${l.desc}</div>
-            </div>
-            <span class="cap muted" lang="en" style="flex:none">${l.lic}</span>
+          ${libs.map(name => `<div class="list-row plain-sep">
+            <span lang="en">${name}</span>
+            ${iosChevR()}
           </div>`).join('')}
         </div>
       </div>`,
+    dock: dockHTML("settings", false, "library", interactive),
   });
 }
 
 /* ============================================================================
- * Keyboard Extension Renderers (1:1 KeyboardViewController + Extensions)
+ * Keyboard Extension Renderers (1:1 DictusEngine: DictusChrome + GiellaKeyboard)
  * ============================================================================ */
 
-function kbTopBar({ mode = 0, single = false, recording = false, styleName = "原文" }) {
-  if (single) {
-    return `<div class="kb-header">
-      <span style="padding:0 8px">${brandSVG(24)}</span>
-      <span style="width:36px;display:flex;justify-content:center">${ic('globe', 18)}</span>
-      <div style="flex:1"></div>
-      <span class="kb-style-pill"><span>${styleName}</span>${ic('chevD', 10, 2.2)}</span>
-      <span class="flex-row sub" style="padding:0 8px;gap:4px">${ic('translate', 16)}<span>EN</span></span>
-      <span style="width:36px;display:flex;justify-content:center">${ic('micOutline', 18)}</span>
-      <span style="width:36px;display:flex;justify-content:center;color:var(--ink-2)">${ic('kbHide', 18)}</span>
+function dictusToolbarHTML({ modeLabel = "原文", leftKind = "openApp", micState = "idle", micInToolbar = true, candExpanded = false, noFullAccess = false } = {}) {
+  let leftHTML = `<span style="width:1px"></span>`;
+  if (noFullAccess) {
+    leftHTML = `<div class="dictus-glass-pill" style="color:var(--ink-2);gap:5px">${ic('lock', 13, 2)}<span>需要完全访问权限</span></div>`;
+  } else if (leftKind === "openApp") {
+    leftHTML = `<div class="dictus-glass-pill accent" style="gap:5px">${ic('check', 13, 2.5)}<span>打开 OpenLess</span></div>`;
+  } else if (leftKind === "undo") {
+    leftHTML = `<div style="display:flex;align-items:center;gap:6px">
+      <div class="dictus-glass-pill" style="gap:4px">${ic('undo', 13, 2.1)}<span>撤销</span></div>
+      <div class="dictus-glass-pill accent">纠正建议</div>
+    </div>`;
+  } else if (leftKind === "candidates") {
+    const words = ["设计稿", "设计", "设备", "设置", "社区"];
+    leftHTML = `<div style="display:flex;align-items:center;flex:1;min-width:0">
+      <span style="width:28px;display:flex;justify-content:center;color:var(--ink-2)">${ic('chevL', 15)}</span>
+      <div class="dictus-cand-bar">
+        ${words.map((w, i) => `<span class="dictus-cand-item ${i === 0 ? 'primary' : ''}">${w}</span>`).join('')}
+      </div>
+      <span class="dictus-glass-pill" style="width:32px;height:32px;padding:0;justify-content:center">${ic(candExpanded ? 'chevU' : 'chevD', 14)}</span>
     </div>`;
   }
-  return `<div class="kb-header">
-    <span style="padding:0 8px">${brandSVG(24)}</span>
+
+  if (leftKind === "candidates") {
+    return `<div class="dictus-toolbar" style="padding:2px 8px 0">${leftHTML}</div>`;
+  }
+
+  const micHTML = micInToolbar
+    ? `<div class="dictus-mic-halo ${micState === 'disabled' ? 'disabled' : micState === 'rec' ? 'rec' : ''}">
+        <div class="dictus-mic-pill ${micState === 'disabled' ? 'disabled' : micState === 'busy' ? 'busy' : micState === 'rec' ? 'rec' : ''}">
+          ${micState === 'busy' ? ic('waveform', 17, 2.2) : ic('mic', 17, 2)}
+        </div>
+      </div>`
+    : `<div class="dictus-glass-pill" style="width:36px;padding:0;justify-content:center;color:var(--ink-2)">${ic('kbHide', 16)}</div>`;
+
+  return `<div class="dictus-toolbar">
+    ${leftHTML}
     <div style="flex:1"></div>
-    ${!recording ? `
-      <span class="kb-style-pill"><span>${styleName}</span>${ic('chevD', 10, 2.2)}</span>
-      <div class="kb-mode-seg">
-        <div class="kb-mode-btn ${mode === 0 ? 'active' : ''}">${ic('waveform', 18)}</div>
-        <div class="kb-mode-btn ${mode === 1 ? 'active' : ''}">EN</div>
-        <div class="kb-mode-btn ${mode === 2 ? 'active' : ''}">拼</div>
-      </div>
-      ${mode !== 0 ? `<span style="width:34px;display:flex;justify-content:center;color:var(--ink-2)">${ic('kbHide', 18)}</span>` : ''}
-    ` : `
-      <span class="kb-round-btn aux" style="width:40px;height:40px">${ic('xmark', 17)}</span>
-    `}
+    <div class="dictus-glass-pill">${ic('sparkles', 13)}<span>${modeLabel}</span>${ic('chevD', 11, 2.2)}</div>
+    ${micHTML}
   </div>`;
 }
 
-function kbVoiceSurfaceHTML(state = "idle") {
-  const isRec = state === "recording";
-  const isHelp = state === "helpWrite";
-  const isPreview = state === "preview";
-  const heights = [14, 24, 38, 44, 34, 22, 12];
-
-  let bodyInner = "";
-  if (isPreview) {
-    bodyInner = `<div class="kb-voice-panel" style="padding:8px 12px;align-items:stretch">
-      <div class="card ol-prose-box" style="flex:1;padding:12px;overflow:hidden">
-        <p class="kb-preview-body ol-prose">您好，移动端UI基线已基于iOS Beta整理完成，烦请查收附件线稿并确认细节。</p>
-      </div>
-      <button style="height:44px;border-radius:var(--r-inner);border:0;background:transparent;color:var(--sys-blue);font-size:17px;font-weight:600">插入</button>
-    </div>`;
-  } else if (isHelp) {
-    bodyInner = `<div class="kb-voice-panel" style="justify-content:center">
-      <div class="flex-row" style="width:100%;padding:0 16px;gap:16px">
-        <div class="speak-pill kb-help"><div class="wave-bars mini">${heights.map(h=>`<i style="height:${h}px"></i>`).join('')}</div></div>
-        <div class="sub muted">描述要写的内容</div>
-      </div>
-      ${ghost("第二行已删：再次点击以完成")}
-    </div>`;
-  } else {
-    bodyInner = `<div class="kb-voice-panel">
-      <div style="font-size:15px;color:var(--ink-2);height:22px">${isRec ? '' : '点击说话'}</div>
-      <div style="position:relative;display:flex;align-items:center;justify-content:center;width:100%;height:108px">
-        ${isRec ? `<div class="speak-halo red" style="width:120px;height:120px"></div>` : ''}
-        <div class="speak-pill kb-video ${isRec ? 'recording' : ''}" style="${!isRec ? 'width:147px;height:60px' : ''}">
-          ${isRec ? `<div class="wave-bars">${heights.map(h=>`<i style="height:${h}px"></i>`).join('')}</div>` : ic('mic', 24)}
-        </div>
-        ${!isRec ? `<span class="kb-round-btn" style="position:absolute;left:4px;bottom:-6px">${ic('translate', 18)}</span>
-                    <span class="kb-round-btn aux" style="position:absolute;right:4px;bottom:-6px">${ic('backspace', 18)}</span>` : ''}
-      </div>
-      ${isRec ? `<div class="tiny muted">点击完成</div>` : `
-        <div style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:0 4px">
-          <span class="kb-round-btn" style="background:transparent;box-shadow:none">${ic('globe', 20)}</span>
-          <span class="kb-round-btn">${ic('pencil', 18)}</span>
-          <span class="kb-return-pill">发送</span>
-          <span class="kb-round-btn">${ic('at', 18)}</span>
-        </div>`}
-    </div>`;
-  }
-  return `<div class="kb-surface">
-    ${kbTopBar({ mode: 0, recording: isRec || isHelp || isPreview })}
-    <div class="kb-body">${bodyInner}</div>
-  </div>`;
-}
-
-function renderKbVoice(state = "idle") {
-  const isRec = state === "recording";
-  const isHelp = state === "helpWrite";
-  const isPreview = state === "preview";
-  return `<div class="kb-frame">
-    <div class="kb-host-area">
-      <div class="kb-host-bubble">${isPreview ? '帮写预览态：确认后写入当前输入框' : isHelp ? '帮我写 · 请口述内容' : isRec ? '宿主应用输入框（语音输入中…）' : '宿主应用输入框（语音优先面板）'}</div>
-      ${!isRec && !isHelp && !isPreview ? ghost("轻点开始与结束 · 也可以按住说话 / 听写与翻译风格（不用于帮写）") : ''}
-    </div>
-    ${kbVoiceSurfaceHTML(state)}
-  </div>`;
-}
-
-function kbArcSurfaceHTML() {
-  const did = `dome-g-${++_svgSeq}`;
-  return `<div class="kb-surface">
-    ${kbTopBar({ mode: 0, recording: false })}
-    <div class="kb-body">
-      <div class="arc-panel">
-        <div class="tiny muted">松手翻译</div>
-        <div class="arc-row">
-          <div class="arc-pill left" lang="ja">日本語</div>
-          <div class="arc-pill center" lang="en">English</div>
-          <div class="arc-pill right" lang="ko">한국어</div>
-        </div>
-        <div class="arc-cancel-dome">
-          <svg width="381" height="90" viewBox="0 0 381 90" style="position:absolute;inset:0">
-            <defs><linearGradient id="${did}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity="0.16"/><stop offset="100%" stop-color="currentColor" stop-opacity="0.02"/></linearGradient></defs>
-            <path d="M 0 30 Q 190 -24 381 30 L 381 90 L 0 90 Z" fill="url(#${did})"/>
-          </svg>
-          <div style="position:relative;z-index:2;font-size:15px;font-weight:500;margin-top:8px">松手取消</div>
-          <div style="position:relative;z-index:2;display:flex;justify-content:space-between;width:100%;padding:8px 20px 0;font-size:12px;color:var(--accent)">
-            <span style="opacity:.35">‹ 上一组</span><span>下一组 ›</span>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>`;
-}
-
-function renderKbTranslationArc() {
-  return `<div class="kb-frame med">
-    <div class="kb-host-area">
-      <div class="kb-host-bubble">长按翻译键或说话键上滑呼出弧形选择</div>
-    </div>
-    ${kbArcSurfaceHTML()}
-  </div>`;
-}
-
-function kbTypingSurfaceHTML({ withCandidates = true, expanded = false, single = false }) {
-  const r1 = ["q","w","e","r","t","y","u","i","o","p"];
-  const r2 = ["a","s","d","f","g","h","j","k","l"];
-  const r3 = ["z","x","c","v","b","n","m"];
-  const header = withCandidates
-    ? `<div class="cand-strip">
-        <span style="width:36px;display:flex;justify-content:center;color:var(--ink-2)">${ic('chevL', 16)}</span>
-        <div class="cand-words">
-          <span class="cand-word first">设计稿</span>
-          <span class="cand-word">设计</span>
-          <span class="cand-word">设备</span>
-          <span class="cand-word">设置</span>
-          <span class="cand-word">社区</span>
-        </div>
-        <span class="cand-expand-btn">${ic(expanded ? 'chevU' : 'chevD', 16)}</span>
-      </div>`
-    : kbTopBar({ mode: 2, single });
-
+function dictusKeyboardSurfaceHTML({ modeLabel = "原文", leftKind = "openApp", micState = "idle", micInToolbar = true, candExpanded = false, numericLayer = false, noFullAccess = false, showModeOverlay = false, interactive = false } = {}) {
+  const r1 = numericLayer ? ["1","2","3","4","5","6","7","8","9","0"] : ["q","w","e","r","t","y","u","i","o","p"];
+  const r2 = numericLayer ? ["-","/",":",";","(",")","$","&","@","\""] : ["a","s","d","f","g","h","j","k","l"];
+  const r3 = numericLayer ? [".",",","?","!","'"] : ["z","x","c","v","b","n","m"];
   const expandedWords = ["设计稿","设计","设备","设置","社区","社会","设施","摄氏","涉及","设立","射箭","赊账","社团","舍得","涉水","更多 ›"];
-  const body = expanded
-    ? `<div style="height:208px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:8px 4px;align-content:start">
-        ${expandedWords.map((w, idx) => `<div style="height:44px;border-radius:var(--r-inner);background:var(--kb-key);display:flex;align-items:center;justify-content:center;font-size:17px;color:${idx===expandedWords.length-1?'var(--accent)':'var(--ink)'};font-weight:${idx===0?600:400}">${w}</div>`).join('')}
+
+  const body = candExpanded
+    ? `<div class="dictus-cand-grid">
+        ${expandedWords.map((w, idx) => `<div class="dictus-cand-cell ${idx === 0 ? 'primary' : idx === expandedWords.length - 1 ? 'more' : ''}">${w}</div>`).join('')}
       </div>`
-    : `<div class="qwerty">
-        <div class="q-row">${r1.map(k => `<div class="q-key">${k}</div>`).join('')}</div>
-        <div class="q-row r2">${r2.map(k => `<div class="q-key">${k}</div>`).join('')}</div>
-        <div class="q-row">
-          <div class="q-key aux">${ic('shift', 17)}</div>
-          ${r3.map(k => `<div class="q-key">${k}</div>`).join('')}
-          <div class="q-key aux">${ic('backspace', 17)}</div>
+    : `<div class="dictus-qwerty">
+        <div class="dictus-row">${r1.map(k => `<div class="dictus-key ${numericLayer ? 'digit' : ''}">${k}</div>`).join('')}</div>
+        <div class="dictus-row ${numericLayer ? '' : 'mid'}">${r2.map(k => `<div class="dictus-key">${k}</div>`).join('')}</div>
+        <div class="dictus-row">
+          <div class="dictus-key aux" style="flex:1.3">${numericLayer ? '#+=' : ic('shift', 17)}</div>
+          ${r3.map(k => `<div class="dictus-key">${k}</div>`).join('')}
+          <div class="dictus-key aux" style="flex:1.3">${ic('backspace', 17)}</div>
         </div>
-        <div class="q-row">
-          <div class="q-key aux">123</div>
-          ${single ? `<div class="q-key aux" style="font-size:17px">中</div>` : ''}
-          <div class="q-key space">${single ? `${ic('waveform', 15)}<span>按住说话</span>` : '空格'}</div>
-          <div class="q-key primary">换行</div>
+        <div class="dictus-row">
+          <div class="dictus-key aux" style="flex:1.25">${numericLayer ? 'ABC' : '123'}</div>
+          <div class="dictus-key aux" style="flex:1.15">${ic('globe', 17)}</div>
+          <div class="dictus-key aux" style="flex:1.15;font-size:15px">中</div>
+          <div class="dictus-key space">空格</div>
+          ${!micInToolbar ? `<div class="dictus-key mic-key">${ic('mic', 17)}</div>` : ''}
+          <div class="dictus-key ret">换行</div>
         </div>
       </div>`;
 
-  return `<div class="kb-surface ${single ? 'single' : ''}">${header}${body}</div>`;
-}
-
-function renderKbTyping({ withCandidates = true, expanded = false, single = false }) {
-  return `<div class="kb-frame med">
-    <div class="kb-host-area">
-      <div class="kb-host-bubble">${expanded ? '展开候选网格（4&nbsp;列分页 · 覆盖键位区）' : withCandidates ? '移动端 <span lang="en" style="border-bottom:1.5px solid var(--accent)">she ji gao</span>' : '单一键盘模式：中英切换键 + 按住空格说话'}</div>
-      ${withCandidates ? '' : ghost("空候选栏已删：中文全拼 · 空格可按住录音")}
+  const modePopover = showModeOverlay ? `<div style="position:absolute;top:46px;right:12px;z-index:20;width:236px;height:178px">
+    <div class="ol-popover" style="position:absolute;top:0;right:0;width:168px;opacity:0.86">
+      <div class="ol-popover-item selected"><span class="ol-pop-chk">${ic('check', 13, 2.5)}</span><span>原文</span></div>
+      <div class="ol-popover-item"><span class="ol-pop-chk"></span><span>原文与润色</span>${ic('chevR', 12)}</div>
+      <div class="ol-popover-item"><span class="ol-pop-chk"></span><span>翻译</span>${ic('chevR', 12)}</div>
+      <div class="ol-popover-sep"></div>
+      <div class="ol-popover-item"><span class="ol-pop-chk"></span><span>交换语音与菜单位置</span></div>
     </div>
-    ${kbTypingSurfaceHTML({ withCandidates, expanded, single })}
+    <div class="ol-popover" style="position:absolute;top:24px;left:0;width:144px;opacity:0.88;backdrop-filter:blur(6px)">
+      <div class="ol-popover-item"><span>口语精简</span></div>
+      <div class="ol-popover-item"><span>商务邮件</span></div>
+      <div class="ol-popover-item" lang="en"><span>English</span></div>
+    </div>
+  </div>` : '';
+
+  return `<div class="dictus-kb-surface">
+    ${dictusToolbarHTML({ modeLabel, leftKind, micState, micInToolbar, candExpanded, noFullAccess })}
+    ${body}
+    ${modePopover}
   </div>`;
 }
 
-function kbSpaceOverlaySurfaceHTML() {
-  const waveH = [6,9,12,15,19,23,26,28,30,31,30,28,25,21,17,14,11,8,6];
-  return `<div class="kb-surface" style="height:282px">
-    <div class="space-overlay">
-      <div class="flex-col" style="align-items:center;gap:8px">
-        <div class="sv-wave">
-          ${waveH.map((h, i) => `<i style="height:${h}px;background:${i < 10 ? 'var(--teal)' : 'var(--sys-blue)'}"></i>`).join('')}
-        </div>
+function kbTypingSurfaceHTML({ withCandidates = false } = {}) {
+  return dictusKeyboardSurfaceHTML({ leftKind: withCandidates ? "candidates" : "none", micInToolbar: true });
+}
+
+function dictusRecordingSurfaceHTML({ status = "正在聆听…", badge = null, busy = false, timer = "00:08" } = {}) {
+  const heights = [12,18,28,42,58,74,48,66,82,52,36,64,88,70,40,56,76,46,62,84,54,32,68,78,44,30,52,38,20,14];
+  return `<div class="dictus-kb-surface" style="padding-bottom:0">
+    <div class="dictus-rec-area">
+      <div class="dictus-rec-top">
+        <button type="button" class="dictus-rec-pill-btn" style="color:var(--ink)" aria-label="取消">${ic('xmark', 16, 2.2)}</button>
+        ${badge ? `<div class="dictus-glass-pill accent" style="font-size:12px">${badge}</div>` : '<span style="width:1px"></span>'}
+        <button type="button" class="dictus-rec-pill-btn" style="color:var(--dictus-success)" aria-label="完成">${ic('check', 17, 2.6)}</button>
       </div>
-      <div class="sv-btns">
-        <div class="sv-btn left">${ic('xmark', 18)}<span>撤回</span></div>
-        <div class="sv-btn mid">${ic('translate', 18)}<span>翻译</span><small lang="en">English</small></div>
-        <div class="sv-btn right">${ic('arrowUp', 18)}<span>发送</span></div>
+      <div class="dictus-wave">
+        ${heights.map((h, i) => `<i style="height:${busy ? 10 : h}px;background:${busy ? 'var(--dictus-accent-hi)' : (i % 3 === 0 ? 'var(--dictus-accent)' : 'var(--dictus-accent-hi)')};opacity:${busy ? 0.45 : 0.92}"></i>`).join('')}
       </div>
-      <div class="tiny muted semi">松手翻译 · <span lang="en">English</span></div>
+      <div style="text-align:center;padding:4px 16px 16px">
+        <div class="mono semi" style="font-family:var(--mono);font-size:16px;color:var(--ink)" data-numeric>${timer}</div>
+        <div class="tiny muted" style="margin-top:3px">${status}</div>
+        <div class="tiny muted" style="margin-top:2px;opacity:0.75">${busy ? '完成后自动写入原输入框' : '松开完成，上滑取消'}</div>
+      </div>
     </div>
   </div>`;
 }
 
-function renderKbSpaceOverlay() {
+function renderKbDictus({ hostNote = "宿主应用输入框（DictusEngine）", recording = false, recOpts = {}, surfaceOpts = {} } = {}) {
   return `<div class="kb-frame med">
     <div class="kb-host-area">
-      <div class="kb-host-bubble">长按空格上滑 → 扇形三键：撤回 / 翻译 / 发送</div>
+      <div class="kb-host-bubble">${hostNote}</div>
     </div>
-    ${kbSpaceOverlaySurfaceHTML()}
+    ${recording ? dictusRecordingSurfaceHTML(recOpts) : dictusKeyboardSurfaceHTML(surfaceOpts)}
   </div>`;
 }
 
@@ -4709,93 +5012,100 @@ function renderAllArtboards() {
   const flows = [
     {
       id: "flow-home",
-      tag: "TAB 1",
-      title: "概览 (Overview · 自动更新 + 桌面端热力图与最近记录)",
-      desc: "每次打开 App 自动更新数据（无手动刷新钮）· 2×2 指标 + 近 7/30 天趋势（弹出子菜单切换指标）+ 年度活动热力图 + 最近记录",
+      tag: "TAB 1 · HomeView",
+      title: "概览 (Overview · 自动更新 + 热力图与最近记录)",
+      desc: "原生 NavigationTitle(.large) 概览 + 右上角 44pt 键盘加号（无品牌头）· 2×2 指标 + 近 7/30 天趋势 + 热力图 + S02b 冷启动「—」占位态",
       boards: [
         artboard("S01", "概览 · 默认态（含热力图与最近记录）", "OverviewMetricsView.swift", renderHomeScreen({ period: 7 })),
         artboard("S02", "概览 · 空数据态", "OverviewMetricsView.swift", renderHomeScreen({ period: 7, empty: true })),
+        artboard("S02b", "概览 · 冷启动加载前占位 (OV-02)", "OverviewMetricsView.swift", renderHomeScreen({ period: 7, coldStart: true })),
       ],
     },
     {
       id: "flow-history",
-      tag: "TAB 2",
+      tag: "TAB 2 · HistoryView",
       title: "历史记录 (History)",
-      desc: "按日期筛选移入右上角 ··· 连续生长子菜单、右下保留悬浮搜索球、长按卡片悬浮菜单删除（必经弹窗确认）",
+      desc: "按日期筛选移入右上角 ··· 液态玻璃菜单、右下角悬浮搜索球、待确认文字卡片、长按 0.36s 抬起菜单、空历史纯文字无按钮",
       boards: [
         artboard("S03", "历史 · 列表 + 右上 ··· 子菜单展开", "HistoryView.swift", renderHistoryScreen({ dateFilter: "custom", showMoreMenu: true, showPending: true })),
-        artboard("S04", "历史 · 空状态（极简版）", "HistoryView.swift", renderHistoryScreen({ empty: true })),
-        artboard("S05", "子页 · 记录详情（卡片展开 · 右上角关闭+右滑）", "HistoryView.swift", renderHistoryDetailScreen()),
-        artboard("S05b", "Sheet · 按日期筛选（原生 Toolbar 防挤叠）", "HistoryView.swift", renderHistoryDateFilterArtboard()),
+        artboard("S04", "历史 · 空状态（无按钮纯文字）", "HistoryView.swift", renderHistoryScreen({ empty: true })),
+        artboard("S05", "子页 · 记录详情（隐藏底栏）", "HistoryView.swift", renderHistoryDetailScreen()),
+        artboard("S05b", "Sheet · 按日期筛选（重置 / 蓝胶囊应用）", "HistoryView.swift", renderHistoryDateFilterArtboard()),
       ],
     },
     {
       id: "flow-vocab",
-      tag: "TAB 3",
+      tag: "TAB 3 · VocabularyView",
       title: "词典管理 (Vocabulary)",
-      desc: "左下角悬浮 + 添加新词、右下角悬浮搜索球、右上角 ··· 子菜单支持多选一键删除（全删必经弹窗确认 + 液态玻璃撤销条）",
+      desc: "通栏三段胶囊 + 32×32 着色方块 + 每行右胶囊标签（「自动」「手动」「已停用」）+ 顶部 LiquidGlassUndoBar 叠压标题 (ANI-03)",
       boards: [
-        artboard("S06", "词典 · 列表态（左下+ / 右上··· / 右下搜）", "VocabularyView.swift", renderVocabScreen({})),
+        artboard("S06", "词典 · 列表态（通栏胶囊 + 右侧状态标签）", "VocabularyView.swift", renderVocabScreen({})),
         artboard("S07", "词典 · 右上 ··· 子菜单展开", "VocabularyView.swift", renderVocabScreen({ showMenu: true })),
-        artboard("S08", "词典 · 多选批量删除态", "VocabularyView.swift", renderVocabScreen({ selectMode: true, selectedIds: ["v1", "v3"] })),
-        artboard("S08b", "词典 · 删除后居中纯蓝「撤销」胶囊（零遮挡 + / 🔍）", "VocabularyView.swift", renderVocabScreen({ showUndoPill: true })),
-        artboard("S09", "弹窗 · 添加/编辑词条", "VocabularyView.swift", renderVocabEditorModal()),
+        artboard("S08", "词典 · 多选批量删除态（全选 / 完成）", "VocabularyView.swift", renderVocabScreen({ selectMode: true, selectedIds: ["v1", "v3"] })),
+        artboard("S08b", "词典 · 顶部撤销条 + 同步进度浮卡 (ANI-03)", "DialogAPI.swift", renderVocabScreen({ showUndoPill: true, showProgressToast: true })),
+        artboard("S09", "弹窗 · 添加/编辑词条 (DialogPromptOverlay)", "DialogAPI.swift", renderVocabEditorModal()),
         artboard("S10", "Sheet · 词条详情", "VocabularyView.swift", renderVocabDetailsSheet()),
       ],
     },
     {
       id: "flow-styles",
-      tag: "TAB 4 · 1+3展开底栏",
-      title: "风格与翻译 (Style Library)",
-      desc: "我的风格点击直放详情、长按震动悬浮出子菜单（右侧仅保留使用钮）；风格市场卡片直放全屏（无多余角标）",
+      tag: "TAB 4 · 1+3 展开底栏",
+      title: "风格与翻译 (StyleLibraryView)",
+      desc: "我的风格顶栏「编辑 + +」与「设置文字模型 >」、编辑态左红 ⊖ + 行内红色删除 (ANI-06)；市场无刷新钮+内联提示词；翻译仅顶栏「编辑」",
       boards: [
-        artboard("S11", "我的风格 · 卡片列表（右侧仅使用钮）", "StyleLibraryView.swift", renderStyleScreen({ section: "library" })),
-        artboard("S12", "我的风格 · 长按震动悬浮菜单", "StyleLibraryView.swift", renderStyleScreen({ section: "library", showLongPress: true })),
-        artboard("S13", "子页 · 风格详情", "StyleLibraryView.swift", renderStyleDetailScreen(false)),
+        artboard("S11", "我的风格 · 卡片列表 + 设置文字模型", "StyleLibraryView.swift", renderStyleScreen({ section: "library", modelReady: false })),
+        artboard("S11b", "我的风格 · 编辑删除态 (ANI-06 挤压换行)", "StyleLibraryView.swift", renderStyleScreen({ section: "library", stylesEditing: true, pendingDeleteId: "clean" })),
+        artboard("S12", "我的风格 · 长按 0.36s 抬起菜单 (全屏黑遮罩)", "StyleLibraryView.swift", renderStyleScreen({ section: "library", showLongPress: true })),
+        artboard("S13", "子页 · 风格详情 (✓ 当前使用 + 停用冲突 TXT-01)", "StyleLibraryView.swift", renderStyleDetailScreen(false)),
         artboard("S14", "子页 · 语音提示词与使用示例", "StyleLibraryView.swift", renderStylePromptScreen("prompt")),
-        artboard("S15", "风格市场 · 列表（卡片直放全屏无角标）", "StyleLibraryView.swift", renderStyleScreen({ section: "market" })),
-        artboard("S16", "子页 · 市场详情", "StyleLibraryView.swift", renderStyleDetailScreen(true)),
-        artboard("S17", "翻译目标 · 管理与排序", "StyleTranslationSettingsView.swift", renderStyleScreen({ section: "translation" })),
-        artboard("S18", "Sheet · 添加目标语言", "StyleTranslationSettingsView.swift", renderTranslationPickerSheet()),
+        artboard("S15", "风格市场 · 列表（无刷新钮 + 设置文字模型）", "StyleLibraryView.swift", renderStyleScreen({ section: "market", modelReady: false })),
+        artboard("S16", "子页 · 市场详情（内联完整提示词）", "StyleLibraryView.swift", renderStyleDetailScreen(true)),
+        artboard("S17", "翻译 · 目标语言 + 添加行 + 翻译模型", "StyleTranslationSettingsView.swift", renderStyleScreen({ section: "translation", modelReady: false })),
+        artboard("S17b", "翻译 · 左滑删除态 (ANI-07 蓝色/圆角现场)", "StyleTranslationSettingsView.swift", renderStyleScreen({ section: "translation", swipedTargetLang: "ja", modelReady: true })),
+        artboard("S18", "Sheet · 添加目标语言（左上纯文字取消）", "StyleTranslationSettingsView.swift", renderTranslationPickerSheet()),
       ],
     },
     {
       id: "flow-settings",
-      tag: "TAB 5 · 悬浮搜索 + 4+1底栏",
-      title: "设置与全部子页 (Settings)",
-      desc: "右下角悬浮搜索圆钮、键盘体验分支、添加键盘引导、外观语言、我的主页、识别方式、开发者模式、帮助中心、版本说明、隐私与开源许可",
+      tag: "TAB 5 · 二级页保持 4+1 底栏常驻",
+      title: "设置与全部二级页 (SettingsView)",
+      desc: "通用仅 2 项、键盘设置仅 2 项；按 OpenLessApp.swift 实测逻辑，全部推入二级页保留 Dock，仅添加键盘引导与搜索展开隐藏底栏",
       boards: [
-        artboard("S19", "设置 · 主列表（账户 / 通用 / 键盘设置 / 关于）", "SettingsView.swift", renderSettingsScreen({ singleKeyboard: false })),
-        artboard("S20", "设置 · 悬浮搜索展开（带✕ + 键盘）", "SettingsView.swift", renderSettingsScreen({ singleKeyboard: false, searchOpen: true, query: "键盘" })),
-        artboard("S21", "子页 · 键盘布局与反馈（统一键盘细项）", "SettingsView.swift", renderKeyboardSettingsScreen({ singleKeyboard: false })),
-        artboard("S22", "子页 · 添加键盘引导", "SettingsView.swift", renderKeyboardInstallScreen()),
-        artboard("S23", "子页 · 界面语言与外观", "InterfacePreferencesView.swift", renderAppearanceScreen()),
-        artboard("S24", "子页 · 账户与云同步（未登录 / GitHub 设备授权）", "AccountSettingsView.swift", renderAccountScreen(false, false, "off")),
-        artboard("S24b", "子页 · 账户与 E2EE 云同步（已登录完整态）", "AccountSettingsView.swift", renderAccountScreen(true, false, "enabled")),
-        artboard("S25", "子页 · 语音识别方式", "SettingsView.swift", renderSpeechMethodScreen()),
-        artboard("S26", "子页 · 开发者模式", "DeveloperSettingsView.swift", renderDeveloperScreen()),
-        artboard("S27", "子页 · 提供商配置", "DeveloperSettingsView.swift", renderProviderEditorScreen()),
+        artboard("S19", "设置 · 主列表（账户 / 通用2项 / 键盘2项 / 关于）", "SettingsView.swift", renderSettingsScreen({})),
+        artboard("S20", "设置 · 悬浮搜索展开（带✕ + Dictus键盘）", "SettingsView.swift", renderSettingsScreen({ searchOpen: true, query: "键盘" })),
+        artboard("S21", "子页 · 键盘布局与反馈（含语音按钮位置）", "KeyboardLayoutFeedbackView.swift", renderKeyboardSettingsScreen()),
+        artboard("S21b", "子页 · 语音按钮位置 / 打字布局推入选择页", "KeyboardLayoutFeedbackView.swift", renderOptionSelectionScreen()),
+        artboard("S22", "全屏引导 · 添加键盘（无底栏 + Sticky CTA）", "SettingsView.swift", renderKeyboardInstallScreen()),
+        artboard("S23", "子页 · 界面语言与外观（单卡片 > 推入）", "InterfacePreferencesView.swift", renderAppearanceScreen()),
+        artboard("S24", "子页 · 账户与云同步（未登录 / GitHub 设备码）", "AccountSettingsView.swift", renderAccountScreen(false, false, "off")),
+        artboard("S24b", "子页 · 账户与 E2EE 云同步（已登录 + 状态头分离）", "AccountSettingsView.swift", renderAccountScreen(true, false, "enabled")),
+        artboard("S25", "子页 · 语音识别方式（含音频处理入口）", "SettingsView.swift", renderSpeechMethodScreen()),
+        artboard("S25b", "子页 · 语音增强（右上角保存胶囊）", "SettingsView.swift", renderAudioEnhancementScreen()),
+        artboard("S26", "子页 · 开发者模式（含语音采集诊断）", "DeveloperSettingsView.swift", renderDeveloperScreen()),
+        artboard("S27", "子页 · 编辑提供商（DeepSeek 已保存配置）", "DeveloperSettingsView.swift", renderProviderEditorScreen(false, "editDeepSeek")),
+        artboard("S27b", "子页 · 添加提供商（火山引擎 6 个留空保留 TXT-04）", "DeveloperSettingsView.swift", renderProviderEditorScreen(false, "createVolcengine")),
+        artboard("S27c", "子页 · 协议选择列表（混杂引擎/网关 TXT-05）", "DeveloperSettingsView.swift", renderProtocolPickerScreen()),
         artboard("S28", "子页 · 帮助中心", "HelpView.swift", renderHelpScreen()),
         artboard("S29", "子页 · 版本说明", "SettingsView.swift", renderReleaseNotesScreen()),
         artboard("S30", "子页 · 隐私与数据", "SettingsView.swift", renderPrivacyScreen()),
-        artboard("S31", "子页 · 开源许可", "SettingsView.swift", renderLicenseScreen()),
+        artboard("S31", "子页 · 开源许可（特别鸣谢3 + 第三方组件17）", "SettingsView.swift", renderLicenseScreen()),
       ],
     },
     {
       id: "flow-keyboard",
-      tag: "KEYBOARD EXTENSION · 待重新设计",
-      title: "输入法键盘扩展 (Keyboard Extension · 44\u00A0pt顶栏 + 208\u00A0pt面板)",
-      desc: "语音优先面板、录音/帮写/预览态、翻译扇形弧选择器、全拼打字与展开候选网格、单一键盘与长按空格扇形浮层",
+      tag: "KEYBOARD EXTENSION · DictusEngine",
+      title: "输入法键盘扩展 (52\u00A0pt OpenLessToolbar + 224\u00A0pt GiellaKeyboard)",
+      desc: "1:1 对齐真实 DictusEngine 架构：顶部玻璃胶囊栏 + 右侧 66×46 #3D7EFF 蓝麦 / bottomRight 麦键 + 276pt 声波录音全覆盖 + 全拼候选条与 4 列展开网格",
       boards: [
-        artboard("K01", "语音面板 · 待机态", "KeyboardViewController.swift", renderKbVoice("idle"), "kb-tall"),
-        artboard("K02", "语音面板 · 录音中态", "KeyboardViewController.swift", renderKbVoice("recording"), "kb-tall"),
-        artboard("K03", "帮我写 · 录音态", "KeyboardViewController.swift", renderKbVoice("helpWrite"), "kb-tall"),
-        artboard("K04", "帮我写 · 结果预览插入", "KeyboardViewController.swift", renderKbVoice("preview"), "kb-tall"),
-        artboard("K05", "翻译扇形弧选择器", "TranslationArcView.swift", renderKbTranslationArc(), "kb-med"),
-        artboard("K06", "中文全拼 · 候选条", "TypingKeyboard.swift", renderKbTyping({ withCandidates: true }), "kb-med"),
-        artboard("K07", "中文全拼 · 展开候选网格", "KeyboardViewController.swift", renderKbTyping({ withCandidates: true, expanded: true }), "kb-med"),
-        artboard("K08", "单一键盘 · 按住空格说话", "TypingKeyboard.swift", renderKbTyping({ withCandidates: false, single: true }), "kb-med"),
-        artboard("K09", "长按空格 · 扇形三键浮层", "SpaceVoiceOverlay.swift", renderKbSpaceOverlay(), "kb-med"),
+        artboard("K01", "默认待机态 · 顶栏蓝麦 + 全拼 QWERTY", "DictusChrome.swift / GiellaKeyboardView.swift", renderKbDictus({ hostNote: "宿主应用输入框（Dictus 默认态）", surfaceOpts: { modeLabel: "原文", leftKind: "openApp", micInToolbar: true } }), "kb-med"),
+        artboard("K02", "顶栏菜单展开 · 二级菜单半透明叠压 (KB-03)", "DictusChrome.swift", renderKbDictus({ hostNote: "点按「原文 ▾」展开一级与二级模式菜单", surfaceOpts: { modeLabel: "原文", leftKind: "openApp", micInToolbar: true, showModeOverlay: true } }), "kb-med"),
+        artboard("K03", "右下角语音钮 · bottomRight 布局", "GiellaKeyboardView.swift", renderKbDictus({ hostNote: "语音按钮位置 = 键盘右下角", surfaceOpts: { modeLabel: "原文", leftKind: "openApp", micInToolbar: false } }), "kb-med"),
+        artboard("K04", "中文全拼 · 打字候选条", "DictusChrome.swift", renderKbDictus({ hostNote: '移动端 <span lang="en" style="border-bottom:1.5px solid var(--dictus-accent)">she ji gao</span>', surfaceOpts: { leftKind: "candidates", micInToolbar: true } }), "kb-med"),
+        artboard("K05", "中文全拼 · 4 列展开候选网格", "KeyboardViewController.swift", renderKbDictus({ hostNote: "点击右侧 ▾ 展开 4 列候选面板", surfaceOpts: { leftKind: "candidates", candExpanded: true } }), "kb-med"),
+        artboard("K06", "录音覆盖态 · 30 柱声波 + 00:08 (276\u00A0pt)", "DictusChrome.swift", renderKbDictus({ hostNote: "宿主应用输入框（录音中…）", recording: true, recOpts: { status: "正在聆听…", badge: "翻译 · EN", timer: "00:08" } }), "kb-med"),
+        artboard("K07", "识别/润色处理中态 · #6BA3FF 加载", "DictusChrome.swift", renderKbDictus({ hostNote: "语音结束，正在转写并润色…", recording: true, recOpts: { status: "正在识别语音… / 正在润色…", busy: true, timer: "00:11" } }), "kb-med"),
+        artboard("K08", "录后工具栏 · 撤销 + 纠正建议", "DictusChrome.swift", renderKbDictus({ hostNote: "已完成写入，顶栏提供撤销与词条学习建议", surfaceOpts: { modeLabel: "口语精简", leftKind: "undo", micInToolbar: true } }), "kb-med"),
+        artboard("K09", "数字符号键层 & 无完全访问权限提示", "DictusChrome.swift", renderKbDictus({ hostNote: "未开启完全访问权限：灰置语音钮并展示锁提示", surfaceOpts: { modeLabel: "原文", numericLayer: true, noFullAccess: true, micState: "disabled", micInToolbar: true } }), "kb-med"),
       ],
     },
     {
@@ -4835,25 +5145,25 @@ function renderCopyAudit(filterType = "all") {
 
   document.getElementById("view-audit").innerHTML = `<div class="audit-wrap">
     <div class="audit-stats">
-      <div class="audit-stat"><div class="n">${DESIGN_SPEC.copyAudit.length}</div><div class="l">总清理文案项（相对iOS Beta）</div></div>
-      <div class="audit-stat"><div class="n" style="color:var(--danger)">${delCount}</div><div class="l">直接删除（冗余 / 防御声明 / 废话）</div></div>
-      <div class="audit-stat"><div class="n" style="color:#D97706">${trimCount}</div><div class="l">精简改写（去英文占位 / 去黑话）</div></div>
-      <div class="audit-stat"><div class="n" style="color:var(--ws-accent)">40</div><div class="l">覆盖画板总屏数（主App + 键盘 + 规范）</div></div>
+      <div class="audit-stat"><div class="n">${DESIGN_SPEC.copyAudit.length}</div><div class="l">Phase 1 · 1:1 源码校准项</div></div>
+      <div class="audit-stat"><div class="n" style="color:var(--danger)">${delCount}</div><div class="l">移除 v17 虚构/多余入口</div></div>
+      <div class="audit-stat"><div class="n" style="color:#D97706">${trimCount}</div><div class="l">按 Swift 源码 1:1 对齐</div></div>
+      <div class="audit-stat"><div class="n" style="color:var(--ws-accent)">${document.querySelectorAll('#view-artboards .artboard-wrap').length || 52}</div><div class="l">覆盖画板总屏数（主 App 41 + 键盘 9 + 规范 2）</div></div>
     </div>
     <div class="flex-between" style="margin-bottom:14px">
       <div class="ws-seg" id="audit-filter">
         <button class="${filterType==='all'?'active':''}" data-af="all">全部 (<span data-numeric>${DESIGN_SPEC.copyAudit.length}</span>)</button>
-        <button class="${filterType==='del'?'active':''}" data-af="del">已删除 (<span data-numeric>${delCount}</span>)</button>
-        <button class="${filterType==='trim'?'active':''}" data-af="trim">已精简 (<span data-numeric>${trimCount}</span>)</button>
+        <button class="${filterType==='del'?'active':''}" data-af="del">已移除 (<span data-numeric>${delCount}</span>)</button>
+        <button class="${filterType==='trim'?'active':''}" data-af="trim">已校准 (<span data-numeric>${trimCount}</span>)</button>
       </div>
-      <span class="tiny muted">提示：切回「全量画板」并打开顶部「对比已删文案」，可在每张线稿原位置直接看到标红删除项。</span>
+      <span class="tiny muted">提示：本表记录从 v17 理想化设计稿向真实 Swift 源码 1:1 还原的全部对齐点。</span>
     </div>
     <table class="audit-table">
-      <thead><tr><th style="width:160px">页面</th><th style="width:84px">处理</th><th>iOS Beta原文案 (v2.0.2-Beta.2)</th><th>设计稿现文案</th><th style="width:230px">清理原因</th></tr></thead>
+      <thead><tr><th style="width:160px">页面 / 板块</th><th style="width:84px">类型</th><th>v17 旧设计稿</th><th>Swift 源码 1:1 现态</th><th style="width:230px">对齐依据</th></tr></thead>
       <tbody>
         ${rows.map(r => `<tr>
           <td><div class="semi">${r.screen}</div><div class="cap muted mono" style="font-family:var(--mono);margin-top:2px">${r.file}</div></td>
-          <td><span class="${r.action==='del'?'badge-del':'badge-trim'}">${r.action==='del'?'已删除':'已精简'}</span></td>
+          <td><span class="${r.action==='del'?'badge-del':'badge-trim'}">${r.action==='del'?'已移除':'已校准'}</span></td>
           <td class="orig-txt">${r.orig}</td>
           <td class="${r.action==='del'?'muted':'new-txt'}">${r.now}</td>
           <td class="muted">${r.reason}</td>
@@ -4873,7 +5183,7 @@ function renderCopyAudit(filterType = "all") {
 const sim = {
   motionMode: "normal",  // normal (1×) | slow (0.4× 慢放参考) | reduced (减弱动效 150ms)
   tab: "home",           // home | history | vocab | styles | settings
-  sub: null,             // installation | historyDetail | styleDetail | marketDetail | stylePrompt | appearance | account | speechMethod | developer | provider | help | releaseNotes | privacy | license
+  sub: null,             // installation | historyDetail | styleDetail | marketDetail | stylePrompt | appearance | account | speechMethod | audioEnhancement | developer | provider | protocolPicker | optionSelect | help | releaseNotes | privacy | license
   subMode: null,         // "card" | "push"
   subStack: [],          // [{ sub, subMode }] for multi-level iOS NavigationStack push/pop
   lastCardId: null,      // originating [data-card-id] for shrink-back
@@ -4883,12 +5193,18 @@ const sim = {
   styleSec: "library",   // library | market | translation
   stylePromptTab: "prompt", // prompt | examples
   activeStyle: "clean",
+  stylesEditing: false,
+  pendingInlineDeleteStyle: null,
+  textModelReady: false,
+  providerMode: "editDeepSeek",
+  optionConfig: { title: "语音按钮位置", options: ["顶栏", "键盘右下角"], selected: "顶栏", caption: "可将语音输入按钮放在顶栏右侧或键盘右下角。", settingKey: "voiceButtonPlacement" },
   activeStyleDetailId: "clean",
   activeMarketId: "m1",
   activeHistoryId: "h1",
   playingAudio: false,
   showPending: true,
   homeEmpty: false,
+  homeColdStart: false,
   historyEmpty: false,
   vocabEmpty: false,
   marketState: "normal", // normal | loading | failed
@@ -4923,11 +5239,11 @@ const sim = {
   devAsrId: "ios-sensevoice",
   providerTestStatus: "连接成功",
   settings: {
-    defaultPanel: "语音优先",
     transLang: "English",
     typingLayout: "中文全拼",
+    voiceButtonPlacement: "顶栏",
+    captureChannel: "自动（推荐）",
     kbHeight: 100,
-    spaceHold: "移动光标",
     haptic: true,
     sound: true,
     pip: true,
@@ -5490,12 +5806,12 @@ function renderSimDialogOverlay() {
     const title = editing ? "编辑词条" : "添加到词典";
     const actionLabel = editing ? "保存" : "添加";
     return `<div class="modal-center">
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="${title}">
+      <div class="modal-card" style="max-width:360px" role="dialog" aria-modal="true" aria-label="${title}">
         ${zhHeading(title, "h2", "modal-title")}
-        <input id="sim-vocab-input" value="${escHTML(editing ? editing.phrase : '')}" placeholder="输入词条" style="border:1px solid var(--sep);border-radius:var(--r-inner);padding:12px 16px;font-size:17px;background:var(--canvas);color:var(--ink);outline:none"/>
-        <div style="display:flex;justify-content:flex-end;gap:12px">
-          <button class="sim-btn" data-close-dialog="cancelled">取消</button>
-          <button class="sim-btn active" data-save-vocab="1">${actionLabel}</button>
+        <input id="sim-vocab-input" value="${escHTML(editing ? editing.phrase : '')}" placeholder="输入词条" style="border:0;border-radius:12px;padding:12px 14px;font-size:17px;background:var(--surface-2);color:var(--ink);outline:none"/>
+        <div style="display:flex;gap:10px;padding-top:2px">
+          <button style="flex:1;height:44px;border-radius:12px;border:0;background:var(--surface-2);color:var(--ink);font-size:15px;font-weight:500;cursor:pointer" data-close-dialog="cancelled">取消</button>
+          <button style="flex:1;height:44px;border-radius:12px;border:0;background:var(--accent);color:#fff;font-size:15px;font-weight:600;cursor:pointer" data-save-vocab="1">${actionLabel}</button>
         </div>
       </div>
     </div>`;
@@ -5539,7 +5855,11 @@ function renderSimDialogOverlay() {
     return `<div class="sheet-backdrop">
       <div class="sheet-panel" style="height:600px" role="dialog" aria-modal="true" aria-label="添加目标语言">
         <div class="sheet-grabber"></div>
-        <div class="ios-nav" style="margin-top:6px;height:54px">${glassIconBtn('xmark', 'data-close-dialog="cancelled" aria-label="取消"')}<span class="ios-nav-title">添加目标语言</span><span style="width:44px"></span></div>
+        <div class="ios-nav" style="margin-top:6px;height:54px">
+          <button type="button" class="link-btn" style="font-size:16px;font-weight:500;padding:4px 8px;color:var(--ink)" data-close-dialog="cancelled">取消</button>
+          <span class="ios-nav-title">添加目标语言</span>
+          <span style="width:44px"></span>
+        </div>
         <div class="pinned-search"><div class="search-box">${ic('search', 16)}<span>搜索语言</span></div></div>
         <div class="screen-body list-body no-dock">
           <div class="group-list">
@@ -5606,11 +5926,14 @@ function renderSimDialogOverlay() {
 function renderSimKbOverlay() {
   if (!sim.kbDrawer) return "";
   let inner = "";
-  if (sim.kbDrawer === "voiceIdle") inner = kbVoiceSurfaceHTML("idle");
-  else if (sim.kbDrawer === "voiceRec") inner = kbVoiceSurfaceHTML("recording");
-  else if (sim.kbDrawer === "arc") inner = kbArcSurfaceHTML();
-  else if (sim.kbDrawer === "typing") inner = kbTypingSurfaceHTML({ withCandidates: true });
-  else if (sim.kbDrawer === "spaceOverlay") inner = kbSpaceOverlaySurfaceHTML();
+  if (sim.kbDrawer === "dictusIdle") inner = dictusKeyboardSurfaceHTML({ modeLabel: "原文", leftKind: "openApp", micInToolbar: sim.settings.voiceButtonPlacement !== "键盘右下角" });
+  else if (sim.kbDrawer === "dictusMenu") inner = dictusKeyboardSurfaceHTML({ modeLabel: "原文", leftKind: "openApp", micInToolbar: true, showModeOverlay: true });
+  else if (sim.kbDrawer === "dictusCand") inner = dictusKeyboardSurfaceHTML({ leftKind: "candidates", micInToolbar: true });
+  else if (sim.kbDrawer === "dictusGrid") inner = dictusKeyboardSurfaceHTML({ leftKind: "candidates", candExpanded: true });
+  else if (sim.kbDrawer === "dictusRec") inner = dictusRecordingSurfaceHTML({ status: "正在聆听…", badge: "翻译 · EN", timer: "00:08" });
+  else if (sim.kbDrawer === "dictusBottomMic") inner = dictusKeyboardSurfaceHTML({ modeLabel: "原文", leftKind: "openApp", micInToolbar: false });
+  else if (sim.kbDrawer === "dictusNoAccess") inner = dictusKeyboardSurfaceHTML({ modeLabel: "原文", numericLayer: true, noFullAccess: true, micState: "disabled" });
+  else inner = dictusKeyboardSurfaceHTML({ modeLabel: "原文", leftKind: "openApp", micInToolbar: true });
 
   return `<div class="sim-kb-wrap">
     <div style="display:flex;justify-content:flex-end;padding:4px 12px;background:var(--kb-bg)">
@@ -7496,9 +7819,34 @@ if (typeof window !== "undefined") window.__OPENLESS_PEEL__ = PeelEngine;
 
 function renderUndoToastHTML() {
   if (!sim.undoToast) return "";
-  return `<div class="sim-undo-toast" role="status" aria-live="polite" data-undo-toast="1" aria-label="撤销删除${escHTML(sim.undoToast.label)}">
-    <button type="button" class="sim-undo-btn ol-round" data-peel-undo="${escHTML(sim.undoToast.id)}">${ic('undo', 16, 2.2)}<span>撤销</span></button>
+  return `<div class="top-undo-banner-wrap" role="status" aria-live="polite" data-undo-toast="1" aria-label="撤销删除${escHTML(sim.undoToast.label)}">
+    <div class="ios-undo-bar">
+      <span class="ios-undo-check-sq">${ic('check', 13, 2.5)}</span>
+      <span class="sub semi" style="color:var(--ink)">已删除「${escHTML(sim.undoToast.label)}」</span>
+      <button type="button" class="ios-undo-ring-btn" data-peel-undo="${escHTML(sim.undoToast.id)}">
+        ${ic('undo', 14, 2.2)}<span>撤销</span>
+      </button>
+    </div>
   </div>`;
+}
+
+function showProgressCardInPhone(title, pct = 65) {
+  const mount = document.getElementById("sim-phone-mount");
+  const phone = mount && mount.querySelector(".phone");
+  if (!phone) return;
+  phone.querySelectorAll("[data-progress-toast]").forEach(n => n.remove());
+  phone.insertAdjacentHTML("beforeend", `<div class="top-undo-banner-wrap" data-progress-toast="1" role="status" aria-live="polite">
+    <div class="ios-progress-card">
+      <div class="flex-between" style="gap:8px">
+        <span class="sub semi">${escHTML(title)}</span>
+        <span class="cap muted" data-numeric>${pct}%</span>
+      </div>
+      <div class="ios-progress-bar-track"><div class="ios-progress-bar-fill" style="width:${pct}%"></div></div>
+    </div>
+  </div>`);
+  setTimeout(() => {
+    phone.querySelectorAll("[data-progress-toast]").forEach(n => n.remove());
+  }, 2400);
 }
 
 function showTopToastInPhone(msg, iconName = "checkCircle") {
@@ -7549,8 +7897,8 @@ function showUndoToastInPhone(id, label) {
     if (btn) btn.addEventListener("click", (ev) => { ev.stopPropagation(); undoLastPeelDelete(btn.dataset.peelUndo); });
     if (!SimMotion.isReduced()) {
       SimMotion.run(toastEl, [
-        { opacity: 0, transform: "translate(-50%, 10px) scale(0.88)", filter: "blur(4px)" },
-        { opacity: 1, transform: "translate(-50%, 0px) scale(1)", filter: "blur(0px)" },
+        { opacity: 0, transform: "translateY(-12px) scale(0.95)", filter: "blur(4px)" },
+        { opacity: 1, transform: "translateY(0px) scale(1)", filter: "blur(0px)" },
       ], { duration: SimMotion.dur(220), easing: SimMotion.EASE_OVERSHOOT });
     }
   }
@@ -7560,8 +7908,8 @@ function showUndoToastInPhone(id, label) {
     if (!cur) return;
     if (!SimMotion.isReduced() && typeof cur.animate === "function") {
       const anim = SimMotion.run(cur, [
-        { opacity: 1, transform: "translate(-50%, 0px) scale(1)" },
-        { opacity: 0, transform: "translate(-50%, 8px) scale(0.90)" },
+        { opacity: 1, transform: "translateY(0px) scale(1)" },
+        { opacity: 0, transform: "translateY(-10px) scale(0.95)" },
       ], { duration: SimMotion.dur(150), easing: SimMotion.EASE_IN });
       if (anim) anim.addEventListener("finish", () => cur.remove());
       else cur.remove();
@@ -8132,16 +8480,17 @@ function bindInteractiveChart(phoneEl) {
 function renderSimulator(tx = null, snap = null) {
   sim.popover = null;
   let rootPhoneHTML = "";
-  if (sim.tab === "home") rootPhoneHTML = renderHomeScreen({ period: sim.period, metric: sim.metric, empty: sim.homeEmpty, interactive: true });
+  if (sim.tab === "home") rootPhoneHTML = renderHomeScreen({ period: sim.period, metric: sim.metric, empty: sim.homeEmpty, coldStart: sim.homeColdStart, interactive: true });
   else if (sim.tab === "history") rootPhoneHTML = renderHistoryScreen({ dateFilter: sim.dateFilter, showPending: sim.showPending, empty: sim.historyEmpty, searchOpen: sim.searchOpen, query: sim.searchQuery, interactive: true });
   else if (sim.tab === "vocab") rootPhoneHTML = renderVocabScreen({ filter: sim.vFilter, empty: sim.vocabEmpty, searchOpen: sim.searchOpen, query: sim.searchQuery, interactive: true });
-  else if (sim.tab === "styles") rootPhoneHTML = renderStyleScreen({ section: sim.styleSec, activeStyle: sim.activeStyle, marketState: sim.marketState, searchOpen: sim.searchOpen && sim.styleSec !== "translation", query: sim.searchQuery, interactive: true });
-  else rootPhoneHTML = renderSettingsScreen({ singleKeyboard: sim.singleKb, searchOpen: sim.searchOpen, query: sim.searchQuery, interactive: true });
+  else if (sim.tab === "styles") rootPhoneHTML = renderStyleScreen({ section: sim.styleSec, activeStyle: sim.activeStyle, marketState: sim.marketState, searchOpen: sim.searchOpen && sim.styleSec !== "translation", query: sim.searchQuery, stylesEditing: sim.stylesEditing, pendingDeleteId: sim.pendingInlineDeleteStyle, modelReady: sim.textModelReady, editingTargets: sim.editingTargets, interactive: true });
+  else rootPhoneHTML = renderSettingsScreen({ searchOpen: sim.searchOpen, query: sim.searchQuery, interactive: true });
 
   let subPhoneHTML = "";
   const renderSubById = (subId) => {
     if (subId === "installation") return renderKeyboardInstallScreen(true);
-    if (subId === "keyboardPrefs") return renderKeyboardSettingsScreen({ singleKeyboard: sim.singleKb, interactive: true });
+    if (subId === "keyboardPrefs") return renderKeyboardSettingsScreen({ interactive: true });
+    if (subId === "optionSelect") return renderOptionSelectionScreen({ ...sim.optionConfig, interactive: true });
     if (subId === "historyDetail") return renderHistoryDetailScreen(true);
     if (subId === "styleDetail") return renderStyleDetailScreen(false, true);
     if (subId === "marketDetail") return renderStyleDetailScreen(true, true);
@@ -8149,8 +8498,10 @@ function renderSimulator(tx = null, snap = null) {
     if (subId === "appearance") return renderAppearanceScreen(true);
     if (subId === "account") return renderAccountScreen(sim.loggedIn, true);
     if (subId === "speechMethod") return renderSpeechMethodScreen(true);
+    if (subId === "audioEnhancement") return renderAudioEnhancementScreen(true);
     if (subId === "developer") return renderDeveloperScreen(true);
-    if (subId === "provider") return renderProviderEditorScreen(true);
+    if (subId === "provider") return renderProviderEditorScreen(true, sim.providerMode);
+    if (subId === "protocolPicker") return renderProtocolPickerScreen(true);
     if (subId === "help") return renderHelpScreen(true);
     if (subId === "releaseNotes") return renderReleaseNotesScreen(true);
     if (subId === "privacy") return renderPrivacyScreen(true);
@@ -8470,8 +8821,8 @@ function renderSimulator(tx = null, snap = null) {
           icon: "checkCircle",
           onSelect: () => {
             sim.vocabItems.forEach(w => { w.confirmed = true; });
-            showTopToastInPhone("已确认全部词条用于键盘词典");
-            logSim("词典子菜单 → 全部确认用于键盘词典");
+            showProgressCardInPhone("正在同步词典至键盘", 65);
+            logSim("词典子菜单 → 全部确认用于键盘词典（展示同步进度浮卡）");
           },
         },
       ]);
@@ -8550,6 +8901,31 @@ function renderSimulator(tx = null, snap = null) {
     } else if (a === "importStyleToast") {
       showTopToastInPhone("已打开风格文件导入", "plus");
       logSim("导入本地风格");
+    } else if (a === "toggleStylesEdit") {
+      transitionSim({ kind: "flip-list", triggerEl: el }, () => {
+        sim.stylesEditing = !sim.stylesEditing;
+        sim.pendingInlineDeleteStyle = null;
+        logSim(sim.stylesEditing ? "我的风格 → 进入编辑态（左红 ⊖）" : "我的风格 → 完成编辑");
+      });
+    } else if (a === "openTextModelSettings" || a === "openTranslationModelSettings") {
+      sim.tab = "settings";
+      sim.sub = "developer";
+      sim.subMode = "push";
+      sim.subStack = [];
+      renderSimulator();
+      logSim(a === "openTextModelSettings" ? "打开开发者模式 → 设置文字模型" : "打开开发者模式 → 配置翻译模型");
+    } else if (a === "saveAudioEnhancement") {
+      showTopToastInPhone("已保存语音增强设置");
+      logSim("语音增强 → 保存");
+    } else if (a === "resetAudioEnhancement") {
+      showTopToastInPhone("已恢复默认增强设置");
+      logSim("语音增强 → 恢复默认");
+    } else if (a === "refreshCaptureDiag") {
+      showTopToastInPhone("语音采集诊断已刷新");
+      logSim("刷新语音采集诊断");
+    } else if (a === "pickProtocol") {
+      showTopToastInPhone(`已选择协议 → ${el.dataset.val || ''}`);
+      logSim(`选择协议 → ${el.dataset.val || ''}`);
     } else if (a === "toggleEditTargets") {
       transitionSim({ kind: "flip-list", triggerEl: el }, () => {
         sim.editingTargets = !sim.editingTargets;
@@ -9016,6 +9392,69 @@ function renderSimulator(tx = null, snap = null) {
   }));
 
   // Developer Mode controls
+  mount.querySelectorAll("[data-style-edit-minus]").forEach(btn => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const sid = btn.dataset.styleEditMinus;
+    transitionSim({ kind: "flip-list", triggerEl: btn }, () => {
+      sim.pendingInlineDeleteStyle = (sim.pendingInlineDeleteStyle === sid) ? null : sid;
+      logSim(`我的风格编辑态 → 展开行内删除 (${sid})`);
+    });
+  }));
+  mount.querySelectorAll("[data-style-inline-del]").forEach(btn => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const sid = btn.dataset.styleInlineDel;
+    const st = STYLE_LIBRARY_ITEMS.find(x => x.id === sid);
+    requestDeleteConfirm({
+      title: `移除「${st ? st.name : sid}」？`,
+      message: "移除后可在顶部液态玻璃撤销条恢复。",
+      confirmLabel: "移除",
+      triggerEl: btn,
+      onConfirm: () => {
+        sim.pendingInlineDeleteStyle = null;
+        if (sim.activeStyle === sid) sim.activeStyle = "raw";
+        triggerPeelDelete(`style-${sid}`, "style", st ? st.name : sid);
+      },
+    });
+  }));
+  mount.querySelectorAll("[data-open-provider]").forEach(el => el.addEventListener("click", (e) => {
+    if (e.target.closest("[data-dev-asr]")) return;
+    sim.providerMode = el.dataset.openProvider || "editDeepSeek";
+    transitionSim({ kind: "push", triggerEl: el }, () => {
+      if (sim.sub) sim.subStack.push({ sub: sim.sub, subMode: sim.subMode });
+      sim.sub = "provider"; sim.subMode = "push";
+      logSim(`打开提供商配置 → ${sim.providerMode}`);
+    });
+  }));
+  const OPTION_PRESETS = {
+    voiceButtonPlacement: { title: "语音按钮位置", options: ["顶栏", "键盘右下角"], caption: "可将语音输入按钮放在顶栏右侧或键盘右下角。", settingKey: "voiceButtonPlacement" },
+    typingLayout: { title: "默认打字布局", options: ["中文全拼", "英文 QWERTY"], caption: "在键盘打开时优先显示的打字布局。", settingKey: "typingLayout" },
+    transLang: { title: "翻译输出语言", options: ["English", "日本語", "한국어", "Français"], caption: "选择在键盘切换为翻译模式时的默认目标语言。", settingKey: "transLang" },
+    uiLang: { title: "界面语言", options: ["简体中文", "English"], caption: "仅更改界面文字，不更改识别与键盘布局。", settingKey: "uiLang" },
+    theme: { title: "应用与键盘外观", options: ["浅色", "深色"], caption: "控制应用主体及键盘扩展外观主题。", settingKey: "theme" },
+    captureChannel: { title: "采集通道偏好", options: ["自动（推荐）", "AVAudioEngine", "WKWebView"], caption: "用于语音输入采集通道调试。", settingKey: "captureChannel" },
+  };
+  mount.querySelectorAll("[data-open-option]").forEach(el => el.addEventListener("click", () => {
+    const cfg = OPTION_PRESETS[el.dataset.openOption];
+    if (!cfg) return;
+    sim.optionConfig = cfg;
+    transitionSim({ kind: "push", triggerEl: el }, () => {
+      if (sim.sub) sim.subStack.push({ sub: sim.sub, subMode: sim.subMode });
+      sim.sub = "optionSelect"; sim.subMode = "push";
+      logSim(`推入选择页 → ${cfg.title}`);
+    });
+  }));
+  mount.querySelectorAll("[data-select-option]").forEach(el => el.addEventListener("click", () => {
+    const [k, v] = (el.dataset.selectOption || "").split(":");
+    if (!k || !v) return;
+    if (k === "theme") {
+      setTheme(v === "深色" ? "dark" : "light");
+    } else {
+      sim.settings[k] = v;
+    }
+    renderSimulator();
+    logSim(`更新选项 ${k} → ${v}`);
+  }));
+
   mount.querySelectorAll("[data-dev-mode]").forEach(el => el.addEventListener("click", () => {
     sim.devProcessMode = el.dataset.devMode;
     renderSimulator();
@@ -9277,22 +9716,25 @@ function updateSimControlButtons() {
   }
 
   const quickStates = [
-    { label: "概览（热力图+最近记录）", fn: () => { sim.tab="home"; sim.sub=null; sim.subMode=null; sim.period=7; sim.homeEmpty=false; sim.searchOpen=false; sim.searchQuery=""; }, kind: "tab" },
+    { label: "概览（热力图+最近记录）", fn: () => { sim.tab="home"; sim.sub=null; sim.subMode=null; sim.period=7; sim.homeEmpty=false; sim.homeColdStart=false; sim.searchOpen=false; sim.searchQuery=""; }, kind: "tab" },
+    { label: "概览冷启动 (OV-02 —)", fn: () => { sim.tab="home"; sim.sub=null; sim.subMode=null; sim.homeEmpty=false; sim.homeColdStart=true; sim.searchOpen=false; }, kind: "tab" },
     { label: "历史（右上···按日期筛选）", fn: () => { sim.tab="history"; sim.sub=null; sim.subMode=null; sim.searchOpen=false; sim.searchQuery=""; }, kind: "tab" },
-    { label: "词典（左下+ / 右上多选）", fn: () => { sim.tab="vocab"; sim.sub=null; sim.subMode=null; sim.searchOpen=false; sim.searchQuery=""; sim.vocabSelectMode=false; sim.vocabSelected.clear(); }, kind: "tab" },
-    { label: "我的风格（长按悬浮菜单）", fn: () => { sim.tab="styles"; sim.sub=null; sim.subMode=null; sim.styleSec="library"; sim.searchOpen=false; sim.searchQuery=""; }, kind: "dock-morph" },
-    { label: "风格市场（卡片直放全屏）", fn: () => { sim.tab="styles"; sim.sub=null; sim.subMode=null; sim.styleSec="market"; sim.searchOpen=false; sim.searchQuery=""; }, kind: "tab" },
-    { label: "翻译目标", fn: () => { sim.tab="styles"; sim.sub=null; sim.subMode=null; sim.styleSec="translation"; sim.searchOpen=false; sim.searchQuery=""; }, kind: "dock-morph" },
-    { label: "设置（Kubai 双色图标）", fn: () => { sim.tab="settings"; sim.sub=null; sim.subMode=null; sim.searchOpen=false; sim.searchQuery=""; }, kind: "tab" },
-    { label: "账户与 E2EE 云同步", fn: () => { sim.tab="settings"; sim.sub="account"; sim.subMode="push"; sim.loggedIn=true; sim.searchOpen=false; sim.searchQuery=""; }, kind: "push" },
+    { label: "词典（通栏胶囊 + 右状态标签）", fn: () => { sim.tab="vocab"; sim.sub=null; sim.subMode=null; sim.searchOpen=false; sim.searchQuery=""; sim.vocabSelectMode=false; sim.vocabSelected.clear(); }, kind: "tab" },
+    { label: "我的风格（编辑态 ANI-06）", fn: () => { sim.tab="styles"; sim.sub=null; sim.subMode=null; sim.styleSec="library"; sim.stylesEditing=true; sim.pendingInlineDeleteStyle="clean"; sim.searchOpen=false; }, kind: "dock-morph" },
+    { label: "风格市场（内联提示词详情）", fn: () => { sim.tab="styles"; sim.sub=null; sim.subMode=null; sim.styleSec="market"; sim.stylesEditing=false; sim.searchOpen=false; }, kind: "tab" },
+    { label: "翻译（仅编辑+添加行+模型）", fn: () => { sim.tab="styles"; sim.sub=null; sim.subMode=null; sim.styleSec="translation"; sim.searchOpen=false; }, kind: "dock-morph" },
+    { label: "添加火山引擎提供商 (TXT-04)", fn: () => { sim.tab="settings"; sim.sub="provider"; sim.subMode="push"; sim.providerMode="createVolcengine"; sim.searchOpen=false; }, kind: "push" },
+    { label: "账户与 E2EE 云同步", fn: () => { sim.tab="settings"; sim.sub="account"; sim.subMode="push"; sim.loggedIn=true; sim.searchOpen=false; }, kind: "push" },
   ];
   const kbModes = [
     { id: null, label: "关闭键盘" },
-    { id: "voiceIdle", label: "语音待机" },
-    { id: "voiceRec", label: "语音录音" },
-    { id: "arc", label: "翻译扇形弧" },
-    { id: "typing", label: "全拼+候选条" },
-    { id: "spaceOverlay", label: "长按空格浮层" },
+    { id: "dictusIdle", label: "Dictus 默认" },
+    { id: "dictusMenu", label: "菜单叠压 KB-03" },
+    { id: "dictusBottomMic", label: "右下角语音钮" },
+    { id: "dictusCand", label: "全拼候选条" },
+    { id: "dictusGrid", label: "4列展开候选" },
+    { id: "dictusRec", label: "录音声波覆盖" },
+    { id: "dictusNoAccess", label: "无完全访问" },
   ];
   const dlgs = [
     { id: "history.clear", label: "confirm(清空历史)" },
@@ -9312,8 +9754,9 @@ function updateSimControlButtons() {
   const spMount = document.getElementById("sim-state-preview");
   if (spMount) {
     const presets = [
-      { id: "normal", label: "正常数据", active: !sim.homeEmpty && !sim.historyEmpty && !sim.vocabEmpty && sim.marketState === "normal" },
-      { id: "homeEmpty", label: "概览空态 (Card)", active: sim.tab === "home" && sim.homeEmpty },
+      { id: "normal", label: "正常数据", active: !sim.homeEmpty && !sim.homeColdStart && !sim.historyEmpty && !sim.vocabEmpty && sim.marketState === "normal" },
+      { id: "coldStart", label: "冷启动 (OV-02 —)", active: sim.tab === "home" && sim.homeColdStart },
+      { id: "homeEmpty", label: "概览空态 (Card)", active: sim.tab === "home" && sim.homeEmpty && !sim.homeColdStart },
       { id: "historyEmpty", label: "历史空态 (Page)", active: sim.tab === "history" && sim.historyEmpty },
       { id: "vocabEmpty", label: "词典空态 (Page)", active: sim.tab === "vocab" && sim.vocabEmpty },
       { id: "marketFail", label: "市场骨架→失败重试", active: sim.tab === "styles" && sim.styleSec === "market" && sim.marketState !== "normal" },
@@ -9323,14 +9766,19 @@ function updateSimControlButtons() {
       const id = b.dataset.sp;
       if (id === "normal") {
         transitionSim({ kind: "flip-list" }, () => {
-          sim.homeEmpty = false; sim.historyEmpty = false; sim.vocabEmpty = false;
+          sim.homeEmpty = false; sim.homeColdStart = false; sim.historyEmpty = false; sim.vocabEmpty = false;
           sim.marketState = "normal"; sim.marketRetrying = false; sim.showPending = true;
           sim.deletedIds.clear(); sim.pendingGapIds.clear();
           logSim("状态模拟 → 恢复全部正常数据");
         });
+      } else if (id === "coldStart") {
+        transitionSim({ kind: "tab", dir: -1 }, () => {
+          sim.tab = "home"; sim.sub = null; sim.subMode = null; sim.subStack = []; sim.homeEmpty = false; sim.homeColdStart = true; sim.searchOpen = false;
+          logSim("状态模拟 → 概览冷启动未加载占位（OV-02 —）");
+        });
       } else if (id === "homeEmpty") {
         transitionSim({ kind: "tab", dir: -1 }, () => {
-          sim.tab = "home"; sim.sub = null; sim.subMode = null; sim.subStack = []; sim.homeEmpty = true; sim.searchOpen = false;
+          sim.tab = "home"; sim.sub = null; sim.subMode = null; sim.subStack = []; sim.homeColdStart = false; sim.homeEmpty = true; sim.searchOpen = false;
           logSim("状态模拟 → 概览空态（Card 尺寸）");
         });
       } else if (id === "historyEmpty") {
@@ -9493,19 +9941,19 @@ function renderInteractionSpecView() {
     },
     {
       id: "IX-04",
-      title: "删除词条居中纯蓝「撤销」胶囊",
-      trigger: "词典单删 / 多选批量删除（经 DialogAPI.confirm 确认后）",
-      motion: "被删项先执行磁贴纸 Peel 离场，随即在屏幕下半区、与底部左下 + 和右下 🔍 同水平中线的正中央弹出紧凑纯蓝胶囊按钮（220ms 轻弹入场，5.5s 无操作后退场）。",
-      relation: "按钮仅含白色 Kubai undo 图标 +「撤销」二字（宽 ~102pt × 高 46pt），完全落在 + 与 🔍 之间 ~230pt 净空内，零遮挡。点击撤销即播放 undo 动效并原位/FLIP 恢复。",
-      iosApi: "DialogAPI.scheduleUndo + RootView 居中纯蓝 Capsule Overlay（与 FloatingBottomSearchBar 垂直中线对齐）",
+      title: "顶部 TopOverlayWindowHost 撤销条 & 词典同步进度浮卡 (ANI-03 现场)",
+      trigger: "词典/历史/风格删除确认，或点击「全部确认用于键盘词典」",
+      motion: "TopOverlayWindowHost 在 .padding(.top, 8) 弹出 40pt LiquidGlassUndoBar（左 24×24 绿勾 + 右蓝色倒计时撤销圆环），或右上 344pt 进度浮卡。",
+      relation: "Phase 1 如实还原当前源码顶部 62pt 位置遮挡页面大标题 / 按钮的问题（ANI-03），Phase 2 将统一下移或避让。",
+      iosApi: "DialogAPI.swift + LiquidGlassChrome.swift (TopOverlayWindowHost / LiquidGlassUndoBar)",
     },
     {
       id: "IX-05",
-      title: "底部 4+1 ⇄ 1+3 双胶囊底栏无闪烁切换",
-      trigger: "同组 Tab 点击 / 拖动，或点击右侧「风格」/ 左侧「词典」跨组切换",
-      motion: "同组切换完全保留 iOS 26 原生液态玻璃选中透镜滑动，禁止 performWithoutAnimation 强行打断；跨组切换采用错峰淡出 (90ms) → 单玻璃表面宽度弹簧变形 (320ms) → 新项淡入，页面与底栏同帧同步。",
-      relation: "底栏高度收敛至 56pt（对齐官方照片比例），底部 108pt 渐隐防文字穿透；彻底移除主线程 CIGaussianBlur 离屏截图与双层玻璃交叠。",
-      iosApi: "ProductDock.swift 原生 UITabBar / SwiftUI GlassEffectContainer 单层动画 + 幂等 DockSafeAreaBridge",
+      title: "底部 4+1 ⇄ 1+3 双胶囊底栏与二级页常驻契约 (TAB-01)",
+      trigger: "主栏 [概览|历史|词典|设置] + [风格] ⇄ [词典] + [我的风格|风格市场|翻译]",
+      motion: "ProductDock.swift 高度 62pt（圆按钮 62×62pt）；OpenLessApp.swift 将 Dock 挂载于根 ZStack 并对全部设置二级页使用 .dockScrollClearance() 保留底栏。",
+      relation: "仅添加键盘引导、搜索展开、记录详情与风格详情隐藏底栏；刻意设计的双组切换目前存在短暂残影与返回入口语义断裂（TAB-01）。",
+      iosApi: "ProductDock.swift + OpenLessApp.swift (dockVisible / dockScrollClearance)",
     },
     {
       id: "IX-06",
@@ -9542,10 +9990,10 @@ function renderInteractionSpecView() {
   ];
   el.innerHTML = `<div style="max-width:1240px;margin:0 auto 20px;display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:12px">
     <div>
-      <h2 style="margin:0;font-size:20px;font-weight:700">v15 核心交互关系与 iOS 1:1 实现规范</h2>
-      <p style="margin:4px 0 0;font-size:13px;color:var(--ws-mute)">每一项均标明触发元素、连续动画轨迹、与其他组件的协同/避让关系及对应 iOS 原生实现契约。</p>
+      <h2 style="margin:0;font-size:20px;font-weight:700">Phase 1 · iOS 源码 1:1 交互契约与问题坐标说明</h2>
+      <p style="margin:4px 0 0;font-size:13px;color:var(--ws-mute)">逐项对齐 feat/ios-consolidated (a1acde57) 的真实触发入口、窗口层级、动画时长与已确认缺陷标记。</p>
     </div>
-    <span class="spec-chip">对照 Todo 清单：docs/development/ios-v15-issues-todo.md</span>
+    <span class="spec-chip">基线：OpenLess iOS Swift 源码 1:1 同步</span>
   </div>
   <div class="ix-grid">
     ${specs.map(s => `<article class="ix-spec-card">

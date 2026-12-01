@@ -934,7 +934,13 @@ private struct SharpCandidateStripView: UIViewRepresentable {
         attributed.font = UIFont.systemFont(ofSize: 18, weight: isPrimary ? .semibold : .regular)
         attributed.foregroundColor = isPrimary ? accent : UIColor.label
         config.attributedTitle = attributed
+        // One line only: without this a multi-character word is squeezed to one
+        // character of width and wraps into a vertical column.
+        config.titleLineBreakMode = .byClipping
         button.configuration = config
+        button.titleLabel?.numberOfLines = 1
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.setContentHuggingPriority(.required, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         button.addAction(UIAction { [weak self] _ in
           self?.onSelect(index)
@@ -950,7 +956,11 @@ private struct SharpCandidateStripView: UIViewRepresentable {
         attributed.font = UIFont.systemFont(ofSize: 15, weight: .medium)
         attributed.foregroundColor = accent
         config.attributedTitle = attributed
+        config.titleLineBreakMode = .byClipping
         moreButton.configuration = config
+        moreButton.titleLabel?.numberOfLines = 1
+        moreButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        moreButton.setContentHuggingPriority(.required, for: .horizontal)
         moreButton.addAction(UIAction { [weak self] _ in
           self?.onNextPage()
         }, for: .touchUpInside)
@@ -1127,8 +1137,9 @@ private struct SharpExpandedCandidatesGridView: UIViewRepresentable {
           attributed.font = UIFont.systemFont(ofSize: item.isMore ? 16 : 18, weight: item.isPrimary ? .semibold : .regular)
           attributed.foregroundColor = item.isPrimary ? accent : UIColor.label
           config.attributedTitle = attributed
+          config.titleLineBreakMode = .byTruncatingTail
           button.configuration = config
-          button.titleLabel?.lineBreakMode = .byTruncatingTail
+          button.titleLabel?.numberOfLines = 1
           button.heightAnchor.constraint(equalToConstant: 42).isActive = true
           button.addAction(UIAction { [weak self] _ in
             if item.isMore {
