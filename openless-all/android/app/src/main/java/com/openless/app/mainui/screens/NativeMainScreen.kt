@@ -3,6 +3,7 @@ package com.openless.app.mainui.screens
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.DialogInterface
+import android.content.Intent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -13,6 +14,10 @@ import com.openless.app.mainui.capture.MainRecordingPort
 import com.openless.app.mainui.capture.MainRecordingCard
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeUiGateway
+import com.openless.app.mainui.core.NativeRuntime
+import com.openless.app.OpenLessOverlayService
+import com.openless.app.OpenLessAccessibilityService
+import com.openless.app.OpenLessShizukuBridge
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -104,6 +109,13 @@ class NativeMainScreen(
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
     }
     private fun unavailable(zh: String, en: String) { line(t(zh, en)) }
+    private fun formatBytes(bytes:Long):String {
+        require(bytes>=0)
+        if(bytes<1024) return "$bytes B"
+        val units=arrayOf("KiB","MiB","GiB"); var value=bytes.toDouble(); var index=0
+        while(value>=1024 && index<units.lastIndex){ value/=1024; index++ }
+        return String.format(Locale.US,"%.1f %s",value,units[index])
+    }
     private fun <T> load(command: String, args: JSONObject = JSONObject(), decode: (Any) -> T,
                          result: (T) -> Unit) {
         if (command !in capabilities.commands) {
@@ -161,6 +173,10 @@ class NativeMainScreen(
             content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
         }
         if (!capabilities.readyForDistribution) line(t("当前原生版本尚不能作为用户安装替换包。", "This native build is not ready to replace an installed user application."))
+        load("get_host_port_status", decode = { it as JSONObject }) { status ->
+            val recorder=status.optString("recorder"); val insertion=status.optString("textInsertion"); val overlay=status.optString("overlayControl")
+            card(t("原生端口状态", "Native port status"), listOf(recorder,insertion,overlay).filter{it.isNotBlank()}.joinToString(" · "))
+        }
         load("get_history_count", decode = NativeScreenData::retainedCount) { count ->
             card(t("当前保留记录", "Retained records"), count.toString()) { navigate(MainDestination.HISTORY) }
         }
@@ -219,14 +235,32 @@ class NativeMainScreen(
                 false -> t("此记录没有录音。", "This record has no recording.")
                 null -> t("录音状态尚未确认；未将旧记录判定为无录音。", "Recording availability is unknown for this record.")
             }, 13f, theme.secondaryText))
+        val copyOriginal=MainUiViews.action(activity,t("复制原文","Copy original"),theme,false){
+            if(row.raw.isNotEmpty()){
+                val clipboard=activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OpenLess original",row.raw))
+                android.widget.Toast.makeText(activity,t("原文已复制","Original copied"),android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        copyOriginal.isEnabled=row.raw.isNotEmpty(); body.addView(copyOriginal)
         val viewport = ScrollView(activity).apply { addView(body) }
         val copyable=row.finalText.ifBlank { row.raw }
+        val shareable=buildString {
+            if(row.finalText.isNotBlank()) append(t("结果","Result")).append("\n").append(row.finalText)
+            if(row.raw.isNotBlank()) { if(isNotEmpty()) append("\n\n"); append(t("原文","Original")).append("\n").append(row.raw) }
+        }
         showDialog(AlertDialog.Builder(activity).setTitle(row.createdAt).setView(viewport)
             .setNeutralButton(t("复制结果", "Copy result")) { _, _ ->
                 if (copyable.isNotEmpty()) {
                     val clipboard=activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OpenLess", copyable))
                     android.widget.Toast.makeText(activity,t("已复制", "Copied"),android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(t("分享文本", "Share text")) { _, _ ->
+                if (copyable.isNotEmpty()) {
+                    val share=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_SUBJECT,"OpenLess ${row.createdAt}"); putExtra(Intent.EXTRA_TEXT,shareable) }
+                    activity.startActivity(Intent.createChooser(share,t("分享到…","Share via…")))
                 }
             }
             .setPositiveButton(t("完成", "Done"), null).create())
@@ -330,6 +364,20 @@ class NativeMainScreen(
             unavailable("风格编辑、启用和导入尚未接入；本页只读。", "Style editing, activation and import are not connected; this page is read-only.")
         }
     }
+    private fun createChannel(kind:String) {
+        if(disposed||hasModal||mutationBusy)return
+        val body=MainUiViews.column(activity,20)
+        val provider=EditText(activity).apply{hint=t("providerType（例如 openai）","providerType (for example openai)")};body.addView(provider)
+        val name=EditText(activity).apply{hint=t("显示名称","Display name")};body.addView(name)
+        val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)
+        val dialog=AlertDialog.Builder(activity).setTitle(t("添加渠道（仅元数据）","Add channel (metadata only)")).setMessage(t("创建后仍需单独配置凭据；不会读取或生成密钥。","Credentials must be configured separately; no secret is read or generated."))
+            .setView(body).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("创建","Create"),null).create()
+        showDialog(dialog)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val request=runCatching{NativeScreenData.createChannelCommand(kind,provider.text.toString(),name.text.toString())}.getOrElse{status.text=t("providerType和名称不能为空或不支持登录绑定渠道","providerType/name are required; login-bound channels are unsupported");return@setOnClickListener}
+            mutate(dialog,status,request.command,request.args){value->value is String && value.isNotBlank()}
+        }
+    }
     private fun channelActions(kind:String,row:NativeChannel) {
         if(disposed||hasModal||mutationBusy)return
         if(row.provider=="chatgpt_siwc") {
@@ -342,17 +390,59 @@ class NativeMainScreen(
         if(row.enabled){actions+=NativeChannelAction.PREFER;labels+=t("设为首选渠道", "Use as preferred channel")}
         actions+=NativeChannelAction.TOGGLE_ENABLED;labels+=if(row.enabled)t("停用渠道", "Disable channel") else t("启用渠道", "Enable channel")
         actions+=NativeChannelAction.RENAME;labels+=t("修改名称", "Rename")
+        if(runCatching{NativeScreenData.credentialFields(kind,row)}.getOrDefault(emptyList()).isNotEmpty()) {
+            actions+=NativeChannelAction.SET_API_KEY;labels+=t("配置凭据", "Configure credentials")
+        }
         actions+=NativeChannelAction.DELETE;labels+=t("删除渠道及其凭据", "Delete channel and credentials")
         val choose=AlertDialog.Builder(activity).setTitle(row.name).setItems(labels.toTypedArray()){_,index ->
             if(disposed)return@setItems
             val action=actions[index]
             if(action==NativeChannelAction.RENAME){renameChannel(kind,row);return@setItems}
+            if(action==NativeChannelAction.SET_API_KEY){setChannelApiKey(kind,row);return@setItems}
             val request=NativeScreenData.channelCommand(kind,row,action)
             confirmMutation(if(action==NativeChannelAction.DELETE)t("删除该渠道及保存的凭据？", "Delete this channel and its saved credentials?")
                 else if(action==NativeChannelAction.PREFER)t("设为首选？其他渠道和凭据将保留。", "Use as preferred? Other channels and credentials are retained.")
                 else if(row.enabled)t("停用该渠道？", "Disable this channel?") else t("启用该渠道？", "Enable this channel?"),request.command,request.args)
         }.setNegativeButton(t("取消", "Cancel"),null).create()
         showDialog(choose)
+    }
+    private fun setChannelApiKey(kind:String,row:NativeChannel) {
+        val fields=runCatching{NativeScreenData.credentialFields(kind,row)}.getOrElse{emptyList()}
+        if(fields.isEmpty()) { showDialog(AlertDialog.Builder(activity).setMessage(t("此渠道需要 OAuth、系统登录或 endpoint/model 配置，不能用 API Key 编辑。","This provider requires OAuth, system login, or endpoint/model configuration; API key editing is unavailable.")).setPositiveButton(t("关闭","Close"),null).create()); return }
+        val body=MainUiViews.column(activity,20)
+        body.addView(MainUiViews.text(activity,t("逐字段保存到加密凭据保险库；不会回显旧密钥。若中途失败，已成功字段会保留并明确提示。","Fields are saved one by one to the encrypted vault; old secrets are never shown. If a later field fails, earlier successful fields remain and the dialog reports partial completion."),14f,theme.secondaryText))
+        val inputs=fields.map { field ->
+            val input=EditText(activity).apply{
+                inputType=if(field.secret) android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD else android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+                hint=field.label;contentDescription=field.label
+            }
+            body.addView(input);field to input
+        }
+        val status=MainUiViews.text(activity,"",14f,theme.danger);body.addView(status)
+        val dialog=AlertDialog.Builder(activity).setTitle(t("配置渠道凭据","Configure channel credentials")).setView(body).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("逐字段保存","Save fields"),null).create()
+        showDialog(dialog)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val values=inputs.map{it.first to it.second.text.toString().trim()}
+            val empty=values.firstOrNull{it.second.isEmpty()}
+            if(empty!=null){inputs.first{it.first==empty.first}.second.error=t("请输入此字段","Enter this field");return@setOnClickListener}
+            val commands=values.map{NativeScreenData.credentialCommand(kind,row,it.first,it.second)}
+            if(commands.any{it.command !in capabilities.commands}){status.text=t("凭据写入命令尚未迁移，未发送任何字段。","Credential write is not supported by this host; no field was sent.");return@setOnClickListener}
+            val positive=dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+            val negative=dialog.getButton(DialogInterface.BUTTON_NEGATIVE)
+            mutationBusy=true;positive.isEnabled=false;negative.isEnabled=false
+            fun submit(index:Int) {
+                if(index==commands.size){mutationBusy=false;dialog.dismiss();render();return}
+                gateway.invoke(scope,commands[index].command,commands[index].args,{value->value is JSONObject}) { result ->
+                    if(disposed)return@invoke
+                    result.fold(onSuccess={submit(index+1)},onFailure={
+                        mutationBusy=false;dialog.setCancelable(true);negative.isEnabled=true;positive.isEnabled=true;positive.text=t("重试剩余字段","Retry remaining fields");positive.setOnClickListener {
+                            mutationBusy=true;positive.isEnabled=false;negative.isEnabled=false;submit(index)
+                        };status.text=t("第 ${index+1} 个字段保存失败；之前成功的字段已保留。可重试从该字段继续，不会重新发送已成功字段。","Field ${index+1} failed; earlier successful fields remain. Retry continues from this field and does not resend successful fields.")
+                    })
+                }
+            }
+            submit(0)
+        }
     }
     private fun renameChannel(kind:String,row:NativeChannel) {
         val body=MainUiViews.column(activity,20)
@@ -365,6 +455,22 @@ class NativeMainScreen(
             if(name.text.toString().trim().isEmpty()){name.error=t("请输入名称", "Enter a name");return@setOnClickListener}
             val request=NativeScreenData.channelCommand(kind,row,NativeChannelAction.RENAME,name.text.toString())
             mutate(owner,status,request.command,request.args,NativeScreenData::completedMutation)
+        }
+    }
+    private fun editTheme(snapshot:NativeSettingsSnapshot) {
+        if(disposed||hasModal||mutationBusy)return
+        val values=arrayOf("system","light","dark")
+        val labels=values.map{when(it){"system"->t("跟随系统","System");"light"->t("浅色","Light");else->t("深色","Dark")}}.toTypedArray()
+        var selected=values.indexOf(snapshot.preferences.theme).coerceAtLeast(0)
+        val status=MainUiViews.text(activity,"",14f,theme.danger)
+        val dialog=AlertDialog.Builder(activity).setTitle(t("外观主题","Appearance theme"))
+            .setSingleChoiceItems(labels,selected){_,which->selected=which}
+            .setView(status).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("保存","Save"),null).create()
+        showDialog(dialog)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val args=NativeScreenData.themePatch(snapshot,values[selected])
+            if(args.getJSONObject("edits").length()==0){dialog.dismiss();return@setOnClickListener}
+            mutate(dialog,status,"update_setting_fields",args){reply->check(NativeScreenData.settingsSnapshot(reply).revision>snapshot.revision);true}
         }
     }
     private fun editRetention(snapshot:NativeSettingsSnapshot) {
@@ -394,11 +500,23 @@ class NativeMainScreen(
             }
         }
     }
+    private fun overlayActions() {
+        val allowed=NativeRuntime.canRunOverlay()
+        val labels=arrayOf(t("显示悬浮球","Show overlay"),t("隐藏悬浮球","Hide overlay"))
+        showDialog(AlertDialog.Builder(activity).setTitle(t("悬浮窗控制","Overlay controls"))
+            .setMessage(if(allowed)t("命令将交给现有悬浮窗服务；不会自动请求权限。","Commands are sent to the existing overlay service; permissions are never requested automatically.") else t("宿主能力或分发状态尚未允许运行；不会发送命令。","Host capability or distribution readiness is not enabled; no command will be sent."))
+            .setItems(labels){_,which->
+                if(!allowed)return@setItems
+                val action=if(which==0)OpenLessOverlayService.ACTION_SHOW else OpenLessOverlayService.ACTION_HIDE
+                runCatching{activity.startService(Intent(activity,OpenLessOverlayService::class.java).setAction(action))}
+                    .onFailure{showDialog(AlertDialog.Builder(activity).setMessage(t("悬浮窗命令未被接受。","Overlay command was not accepted.")).setPositiveButton(t("关闭","Close"),null).create())}
+            }.setNegativeButton(t("取消","Cancel"),null).create())
+    }
     private fun settings() {
         line(t("读取真实设置，不改变权限或后台服务。", "Reads actual settings without changing permissions or background services."))
         load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot) { snapshot ->
             val prefs=snapshot.preferences
-            card(t("外观", "Appearance"), prefs.theme)
+            card(t("外观", "Appearance"), prefs.theme) {editTheme(snapshot)}
             card(t("历史保留天数", "History retention days"), prefs.retentionDays.toString()) {editRetention(snapshot)}
             card(t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off")) {editRetention(snapshot)}
         }
@@ -407,6 +525,7 @@ class NativeMainScreen(
                 pageSummary(page.total, page.items.size)
                 val channels = page.items
                 line(if (kind == "asr") t("已添加转写渠道", "Added transcription channels") else t("已添加润色渠道", "Added polishing channels"), true)
+                content.addView(MainUiViews.action(activity,t("添加渠道", "Add channel"),theme,false){createChannel(kind)})
                 if (channels.isEmpty()) line(t("没有已添加渠道", "No added channels"))
                 val preferred=channels.firstOrNull{it.enabled}?.id
                 channels.forEach { row ->
@@ -421,7 +540,80 @@ class NativeMainScreen(
             card(t("润色渠道", "LLM channel"), listOf(status.activeLlmProvider.ifBlank { t("未选择", "Not selected") }, if(status.llmConfigured)t("已配置", "Configured") else t("未配置", "Not configured")).joinToString(" · "))
             if(status.pipelineMode=="multimodal") card(t("多模态渠道", "Omni channel"), if(status.omniConfigured)t("已配置", "Configured") else t("未配置", "Not configured"))
         }
-        unavailable("渠道凭据编辑与测试、语音、本地模型、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Credential editing and testing, voice, local models, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
+        for(kind in listOf("asr","llm")) load("list_provider_descriptors",JSONObject().put("kind",kind),NativeScreenData::providerDescriptors) { descriptors ->
+            line(if(kind=="asr")t("可用转写渠道类型", "Available ASR channel types") else t("可用润色渠道类型", "Available LLM channel types"),true)
+            descriptors.take(20).forEach { descriptor -> card(descriptor.providerType,descriptor.labelKey+" · "+descriptor.authRequirement) }
+        }
+        load("list_local_models", decode=NativeScreenData::localModels) { models ->
+            line(t("本地模型（只读状态）", "Local models (read-only status)"), true)
+            if(models.isEmpty()) line(t("暂无模型目录条目", "No model catalog entries"))
+            models.forEach { model ->
+                val state=if(model.installed)t("已安装","Installed") else if(model.downloadedBytes>0)t("下载未完成","Partial download") else t("未安装","Not installed")
+                val size=model.sizeBytes?.let{formatBytes(it)}
+                val downloaded=model.downloadedBytes.takeIf{it>0}?.let{formatBytes(it)}
+                card(model.displayName, listOf(model.runtime,model.modelId,state,size?.let{t("大小 $it","Size $it")},downloaded?.let{t("已下载 $it","Downloaded $it")}).filterNotNull().joinToString(" · "))
+            }
+            line(t("模型下载、删除和激活尚未开放；此页不会伪造成功或修改模型文件。", "Model download, deletion and activation are not enabled; this page never fakes success or modifies model files."))
+        }
+        unavailable("渠道凭据基础写入已迁移；网络测试/激活、语音、模型下载/删除/激活、悬浮窗、无障碍/Shizuku、账户同步、更新与文件服务仍在原生迁移；未执行或自动授权这些操作。", "Basic channel credential writes are ported; network testing/activation, voice, model download/deletion/activation, overlays, accessibility/Shizuku, account sync, updates and file services are still being ported. These actions have not been performed or authorized automatically.")
+        val overlayGranted=android.provider.Settings.canDrawOverlays(activity)
+        card(t("悬浮窗权限", "Overlay permission"), if(overlayGranted)t("系统权限已允许", "System permission allowed") else t("尚未允许", "Not allowed")) {
+            if(!overlayGranted){
+                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${activity.packageName}"))) }
+                    .onFailure { activity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+            }
+        }
+        val accessibilityEnabled=runCatching {
+            val manager=activity.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+            manager.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { info ->
+                info.resolveInfo?.serviceInfo?.packageName==activity.packageName && info.resolveInfo?.serviceInfo?.name==OpenLessAccessibilityService::class.java.name
+            }
+        }.getOrDefault(false)
+        card(t("无障碍服务", "Accessibility service"), listOf(if(accessibilityEnabled)t("已启用","Enabled") else t("未启用","Not enabled"),t("用于严格绑定外部编辑器目标；不会自动启用。", "Used for strict external-editor targeting; never enabled automatically.")).joinToString(" · ")) {
+            runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }
+        val shizukuStatus=runCatching{JSONObject(OpenLessShizukuBridge.getStatusJson(activity))}.getOrNull()
+        if(shizukuStatus!=null){
+            val state=shizukuStatus.optString("state").ifBlank{ "unknown" }
+            val operational=shizukuStatus.optJSONObject("accessibility")?.optBoolean("operational",false)==true
+            card(t("Shizuku 状态", "Shizuku status"), listOf(state,if(operational)t("插入诊断可用","Insertion diagnostics available") else t("未就绪","Not ready")).joinToString(" · ")) {
+                val labels=arrayOf(t("请求 Shizuku 权限","Request Shizuku permission"),t("打开 Shizuku 管理器","Open Shizuku manager"))
+                showDialog(AlertDialog.Builder(activity).setTitle(t("Shizuku 操作","Shizuku actions")).setItems(labels){_,which ->
+                    if(which==0) OpenLessShizukuBridge.requestPermission(activity) else OpenLessShizukuBridge.openShizukuApp(activity)
+                }.setNegativeButton(t("取消","Cancel"),null).create())
+            }
+        }
+        val enabledImes=android.provider.Settings.Secure.getString(activity.contentResolver,android.provider.Settings.Secure.ENABLED_INPUT_METHODS).orEmpty()
+        val defaultIme=android.provider.Settings.Secure.getString(activity.contentResolver,android.provider.Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
+        val imeToken="${activity.packageName}/"
+        val imeEnabled=enabledImes.split(':').any{it.startsWith(imeToken)}
+        val imeDefault=defaultIme.startsWith(imeToken)
+        card(t("输入法状态", "IME status"), listOf(if(imeEnabled)t("已启用","Enabled") else t("未启用","Not enabled"),if(imeDefault)t("当前默认","Default") else t("非默认","Not default")).joinToString(" · ")) {
+            runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+        }
+        val microphoneGranted=androidx.core.content.ContextCompat.checkSelfPermission(activity,android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED
+        card(t("麦克风权限", "Microphone permission"), if(microphoneGranted)t("已允许","Allowed") else t("未允许","Not allowed")) {
+            if(!microphoneGranted){
+                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:${activity.packageName}"))) }
+            }
+        }
+        val powerManager=activity.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        val batteryExempt=runCatching{powerManager.isIgnoringBatteryOptimizations(activity.packageName)}.getOrDefault(true)
+        card(t("后台电池限制", "Background battery restriction"), if(batteryExempt)t("已豁免","Exempt") else t("受限制","Restricted")) {
+            if(!batteryExempt){
+                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.net.Uri.parse("package:${activity.packageName}"))) }
+            }
+        }
+        val notificationsEnabled=runCatching{(activity.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).areNotificationsEnabled()}.getOrDefault(true)
+        card(t("通知权限", "Notification permission"), if(notificationsEnabled)t("已允许","Allowed") else t("未允许","Not allowed")) {
+            if(!notificationsEnabled){
+                runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,activity.packageName)) }
+            }
+        }
+        val overlay=OpenLessOverlayService.overlayDiagnostics()
+        val geometry=if(overlay.visible)t("根=${overlay.rootCount} · (${overlay.x},${overlay.y}) · ${overlay.widthDp.toInt()}×${overlay.heightDp.toInt()}dp","roots=${overlay.rootCount} · (${overlay.x},${overlay.y}) · ${overlay.widthDp.toInt()}×${overlay.heightDp.toInt()}dp") else t("无已附着悬浮球根节点","No attached overlay root")
+        val overlayState=listOf(if(NativeRuntime.canRunOverlay())t("宿主已允许","Host allowed") else t("宿主未允许","Host not allowed"),if(overlayGranted)t("权限已允许","Permission allowed") else t("权限未允许","Permission not allowed"),if(OpenLessOverlayService.instance!=null)t("服务运行中","Service running") else t("服务未运行","Service stopped"),if(overlay.visible)t("悬浮球已显示","Overlay visible") else t("悬浮球未显示","Overlay hidden")).joinToString(" · ")
+        card(t("悬浮窗运行状态", "Overlay runtime status"), "$overlayState · $geometry"){overlayActions()}
         line(if (capabilities.overlay) t("宿主报告悬浮窗能力；本页尚未接入控制。", "Host reports overlay support; this page has no overlay controls yet.")
             else t("当前原生宿主尚未实现悬浮窗端口，原有源码保留。", "The native host overlay port is not implemented; existing source is retained."))
     }

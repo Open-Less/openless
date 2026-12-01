@@ -83,6 +83,10 @@ com.openless.app.mainui.core.NativeCoreEvents
 - Existing `OpenLessOverlayBridge.onCapsuleStateChangedWithSession(String,String,float,String)` and `onImeSessionEvent(String)` remain callback paths. Old command failures return/throw `Unsupported`, including an IME request/session-bound error event when applicable.
 - Native callbacks occur on a runtime thread; Kotlin must post to main and use independent observers, not steal `OverlayBridge.listener`/`imeListener` slots.
 
+## Native settings permission diagnostics
+
+The Kotlin native settings screen reports current IME, microphone, notification, battery-optimization, accessibility, Shizuku, and overlay states from Android APIs/bridges. Tapping a card only opens the corresponding system settings or an explicit Shizuku action; it never grants permissions, switches the default IME, starts the overlay, or installs a device package. These diagnostics are informational and do not change the host's `readyForDistribution` gate.
+
 ## Persistent identity / vault boundary
 
 - Core data stays `Context.filesDir/OpenLess` and Core cache stays its `cache/` child. No hardcoded `/data/user/0/...`, `/data/local/tmp`, or new storage root.
@@ -107,8 +111,8 @@ com.openless.app.mainui.core.NativeCoreEvents
 | Recorder / PCM / archives | real AudioRecord/DSP/archive and CaptureHost use exact unopened/typed release/quarantine callbacks; main-app recording capability is enabled separately from distribution readiness, and native IME uses its scoped producer seam | complete overlay entry/ack/result delivery; device/OEM/provider validation remains |
 | local Sherpa / model store / provider routing | real cloud/Omni/arm64 Sherpa ports use one repository/model graph and the same store/runtime in credential status/Core services; Android FFI compilation/link passes; **UI capability still false** | complete native user controls and admitted capture/result flow; real recognition/provider/device validation remains |
 | IME voice and overlay recording | native IME producer routes explicit actions through actual mic promotion and scoped Core binding/finish/cloud/cancel; legacy Application keeps original JNI fallback; **overlay recording still Unsupported** | actual device/IME validation and overlay producer, external insertion, Undecided output target and terminal gestures |
-| Overlay service show/hide/layout/settings effects | **unported / capability false** | real JNI Service actions and preference transition effects; Kotlin overlay source must not be deleted |
-| Accessibility/Shizuku/clipboard text insertion | **unported** | retain ordered fallback, truthful result and target binding |
+| Overlay service show/hide/layout/settings effects | **diagnostics only; unported / capability false** | real JNI Service actions and preference transition effects; Kotlin overlay source must not be deleted |
+| Accessibility/Shizuku/clipboard text insertion | **diagnostics only; insertion unported** | retain ordered fallback, truthful result and target binding; device insertion validation remains |
 | Voice-edit from overlay / main Activity routing | **unported / capability false** | keep captured-session ownership and native route Intent; no hidden WebView |
 | secure restore / local migration / marketplace | **unported** | preserve exact Core/Kotlin portable state and transactional fences |
 | updater/signature/file services | **unported** | native Activity/SAF/installer adapters, existing signing policy |

@@ -1,4 +1,12 @@
 use super::*;
+
+#[test]
+fn target_token_requires_canonical_uuid_shape() {
+    assert!(valid_target_token("550e8400-e29b-41d4-a716-446655440000"));
+    assert!(!valid_target_token("550e8400e29b-41d4-a716-446655440000"));
+    assert!(!valid_target_token("550e8400-e29b-41d4-a716-44665544000z"));
+    assert!(!valid_target_token("550e8400-e29b-41d4-a716-446655440000-extra"));
+}
 #[derive(Default)]
 struct FakeBridge {
     writes: Mutex<Vec<String>>,

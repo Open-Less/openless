@@ -12,11 +12,14 @@ data class NativeVocabulary(val id: String, val phrase: String, val note: String
 data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean)
 data class NativeActivityDay(val date: String, val count: Long, val chars: Long, val durationMs: Long)
 data class NativeChannel(val id: String, val name: String, val provider: String, val enabled: Boolean)
-enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE }
+enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE, SET_API_KEY }
 data class NativeChannelCommand(val command:String,val args:JSONObject)
 data class NativeSettings(val theme: String, val retentionDays: Int, val debugAudio: Boolean)
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
 data class NativeCredentialsStatus(val activeAsrProvider:String,val activeLlmProvider:String,val pipelineMode:String,val asrConfigured:Boolean,val llmConfigured:Boolean,val omniConfigured:Boolean)
+data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?)
+data class NativeLocalModel(val runtime:String,val modelId:String,val displayName:String,val family:String,val mode:String?,val installed:Boolean,val downloadedBytes:Long,val sizeBytes:Long?)
+data class NativeCredentialField(val account:String,val label:String,val secret:Boolean=true)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
 
 object NativeScreenData {
@@ -72,6 +75,29 @@ object NativeScreenData {
     fun channels(value: Any): NativeListPage<NativeChannel> = bounded(value) { o ->
         NativeChannel(o.getString("id"), o.getString("name"), o.getString("providerType"), o.getBoolean("enabled"))
     }
+    fun createChannelCommand(kind:String,providerType:String,name:String):NativeChannelCommand {
+        require(kind in setOf("asr","llm"));val provider=providerType.trim();require(provider.isNotEmpty());check(provider!="chatgpt_siwc")
+        return NativeChannelCommand("create_channel",JSONObject().put("kind",kind).put("providerType",provider).put("name",name.trim()).also{require(name.trim().isNotEmpty())})
+    }
+    fun credentialFields(kind:String,channel:NativeChannel):List<NativeCredentialField> {
+        require(kind in setOf("asr","llm"));check(channel.provider!="chatgpt_siwc" && channel.provider!="codex_oauth")
+        return if(kind=="asr") when(channel.provider){
+            "volcengine"->listOf(NativeCredentialField("volcengine.app_key","App Key"),NativeCredentialField("volcengine.access_key","Access Key"))
+            "iflytek"->listOf(NativeCredentialField("xfyun.app_id","App ID"),NativeCredentialField("xfyun.api_key","API Key"))
+            "tencent-cloud"->listOf(NativeCredentialField("tencent_cloud.app_id","App ID"),NativeCredentialField("tencent_cloud.secret_id","Secret ID"),NativeCredentialField("tencent_cloud.secret_key","Secret Key"))
+            "whisper","bailian"->listOf(NativeCredentialField("asr.api_key","API Key"))
+            else->emptyList()
+        } else when(channel.provider) {
+            "codex_oauth","chatgpt_siwc"->error("OAuth or login-bound provider credentials are not editable here")
+            "lmstudio"->listOf(NativeCredentialField("ark.endpoint","Endpoint",false),NativeCredentialField("ark.model_id","Model",false))
+            "gemini"->listOf(NativeCredentialField("ark.api_key","API Key"))
+            else->listOf(NativeCredentialField("ark.api_key","API Key"),NativeCredentialField("ark.endpoint","Endpoint",false),NativeCredentialField("ark.model_id","Model",false))
+        }
+    }
+    fun credentialCommand(kind:String,channel:NativeChannel,field:NativeCredentialField,value:String):NativeChannelCommand {
+        val allowed=credentialFields(kind,channel);check(allowed.any{it.account==field.account});val secret=value.trim();require(secret.isNotEmpty())
+        return NativeChannelCommand("set_credential",JSONObject().put("account",field.account).put("provider",channel.id).put("value",secret))
+    }
     fun channelCommand(kind:String,channel:NativeChannel,action:NativeChannelAction,name:String?=null):NativeChannelCommand {
         require(kind in setOf("asr","llm")){"Unsupported channel kind"}
         require(channel.id.isNotBlank()){ "Missing channel identity" }
@@ -87,6 +113,10 @@ object NativeScreenData {
             NativeChannelAction.TOGGLE_ENABLED->NativeChannelCommand("set_channel_enabled",args.put("enabled",!channel.enabled))
             NativeChannelAction.RENAME->{val value=name?.trim().orEmpty();require(value.isNotEmpty());NativeChannelCommand("rename_channel",args.put("name",value))}
             NativeChannelAction.DELETE->NativeChannelCommand("delete_channel",args)
+            NativeChannelAction.SET_API_KEY->{
+                val field=credentialFields(kind,channel).singleOrNull() ?: error("Provider requires multiple or non-API-key credentials")
+                credentialCommand(kind,channel,field,name?.trim().orEmpty())
+            }
         }
     }
     fun settings(value: Any): NativeSettings {
@@ -97,6 +127,20 @@ object NativeScreenData {
         val o=value as? JSONObject ?: error("Invalid credentials status")
         return NativeCredentialsStatus(o.getString("activeAsrProvider"),o.getString("activeLlmProvider"),o.getString("pipelineMode"),o.getBoolean("asrConfigured"),o.getBoolean("llmConfigured"),o.getBoolean("omniConfigured"))
     }
+    fun providerDescriptors(value: Any): List<NativeProviderDescriptor> {
+        val a=value as? JSONArray ?: error("Invalid provider descriptors")
+        return (0 until a.length()).map { index ->
+            val o=a.getJSONObject(index)
+            NativeProviderDescriptor(o.getString("providerType"),o.getString("labelKey"),o.getString("authRequirement"),if(o.isNull("defaultEndpoint"))null else o.getString("defaultEndpoint"))
+        }
+    }
+    fun localModels(value:Any): List<NativeLocalModel> {
+        val a=value as? JSONArray ?: error("Invalid local models")
+        return (0 until a.length()).map { index ->
+            val o=a.getJSONObject(index); val target=o.getJSONObject("target")
+            NativeLocalModel(target.getString("runtime"),target.getString("modelId"),o.getString("displayName"),o.getString("family"),if(o.isNull("mode"))null else o.getString("mode"),o.getBoolean("installed"),o.getLong("downloadedBytes"),if(o.isNull("sizeBytes"))null else o.getLong("sizeBytes"))
+        }
+    }
     fun settingsSnapshot(value:Any):NativeSettingsSnapshot {
         val o=value as? JSONObject?:error("Invalid settings snapshot")
         val revision=o.opt("revision")
@@ -105,6 +149,12 @@ object NativeScreenData {
         val preferences=settings(o.getJSONObject("preferences"))
         check(preferences.retentionDays>=0){"Invalid history retention"}
         return NativeSettingsSnapshot(preferences,version)
+    }
+    fun themePatch(snapshot:NativeSettingsSnapshot,theme:String):JSONObject {
+        require(theme in setOf("system","light","dark"))
+        val edits=JSONObject()
+        if(theme!=snapshot.preferences.theme)edits.put("/themeMode",theme)
+        return JSONObject().put("edits",edits).put("expectedRevision",snapshot.revision)
     }
     fun retentionPatch(snapshot:NativeSettingsSnapshot,days:Int,debugAudio:Boolean):JSONObject {
         require(days>=0)
