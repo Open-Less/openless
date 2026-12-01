@@ -3639,6 +3639,7 @@ impl TauriRecordingArchive {
         if empty {
             let path = self.path.lock().clone();
             let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("raw.wav"));
             self.available.store(false, Ordering::Release);
             *self.lease.lock() = None;
         }

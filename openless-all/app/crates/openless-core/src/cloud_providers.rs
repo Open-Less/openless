@@ -3306,7 +3306,8 @@ impl DictationEngine for SharedOmniDictationEngine {
         session
             .retain_failed_recording
             .store(true, Ordering::Release);
-        session.recording.lock().archive.clone()
+        let archive = session.recording.lock().archive.clone();
+        archive
     }
 
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
