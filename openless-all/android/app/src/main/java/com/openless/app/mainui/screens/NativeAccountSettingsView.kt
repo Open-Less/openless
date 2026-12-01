@@ -1,0 +1,203 @@
+package com.openless.app.mainui.screens
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import android.text.InputType
+import android.widget.EditText
+import android.widget.LinearLayout
+import androidx.lifecycle.ViewModel
+import com.openless.app.mainui.components.*
+import com.openless.app.mainui.core.NativeUiGateway
+import org.json.JSONObject
+
+/** UI-only device flow. Never persist saved-state credentials or GitHub device codes. */
+class NativeAccountFlow : ViewModel() {
+    data class Ticket(val id: String, val code: String, val verify: Uri, val seconds: Long)
+    var ticket: Ticket? = null
+    var nextPollAt = 0L
+}
+
+internal class NativeAccountSettingsView(
+    private val activity: Activity, private val gateway: NativeUiGateway,
+    private val capabilities: NativeMainCapabilities, private val flow: NativeAccountFlow,
+    private val theme: MainUiTheme
+) : LinearLayout(activity) {
+    private val scope = gateway.openScope()
+    private val state = MainUiViews.column(activity)
+    private val actions = MainUiViews.column(activity)
+    private val message = MainUiViews.text(activity, "", 14f, theme.secondaryText)
+    private val copy = MainUiCopy()
+    private var status: JSONObject? = null
+    private var closed = false
+    private var configDialog: AlertDialog? = null
+    var busy = false
+        private set
+    private fun t(zh: String, en: String) = copy.text(zh, en)
+    companion object { private const val STATUS = "cloud_sync_e2ee_status" }
+
+    init {
+        orientation = VERTICAL
+        addView(MainUiViews.card(activity, theme).apply {
+            addView(MainUiViews.text(activity, t("OpenLess 账户", "OpenLess account"), 20f, theme.text, true))
+            addView(state)
+        }, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
+        addView(actions, LayoutParams(-1, -2))
+        addView(message)
+        refresh()
+    }
+    fun close() { closed = true; scope.close(); configDialog?.dismiss(); configDialog = null }
+    private fun refresh() {
+        if (STATUS !in capabilities.commands) {
+            message.text = t("此宿主未提供账户同步。", "Account sync is not provided by this host.")
+            return
+        }
+        send(STATUS) { status = it as JSONObject }
+    }
+    private fun send(command: String, args: JSONObject = JSONObject(), done: (Any) -> Unit = {}) {
+        if (busy || closed || command !in capabilities.commands) return
+        busy = true
+        message.text = t("处理中…", "Working…")
+        render()
+        gateway.invoke(scope, command, args, { it }) { result ->
+            if (closed) return@invoke
+            busy = false
+            message.text = ""
+            try {
+                result.fold(done) { message.text = t("操作未完成，请检查状态后重试。", "Could not complete. Check the status before retrying.") }
+            } catch (_: Exception) { message.text = t("无法读取返回状态。", "Could not read the returned status.") }
+            render()
+        }
+    }
+    private fun action(label: String, command: String? = null, run: () -> Unit) {
+        if (command != null && command !in capabilities.commands) return
+        actions.addView(MainUiViews.action(activity, label, theme, false, run).apply { isEnabled = !busy },
+            LayoutParams(-1, -2).apply { bottomMargin = activity.dp(8) })
+    }
+    private fun render() {
+        state.removeAllViews(); actions.removeAllViews()
+        val s = status
+        val auth = s?.optString("authState")
+        val user = s?.optJSONObject("account")?.optString("login").orEmpty()
+        val authLabel = when (auth) {
+            "signed_in" -> user.ifBlank { t("已连接", "Connected") }
+            "signed_out" -> t("未登录", "Signed out")
+            "expired" -> t("登录已过期", "Sign-in expired")
+            else -> t("账户状态未知", "Account status unknown")
+        }
+        state.addView(MainUiViews.text(activity, authLabel, 17f, theme.text))
+        if (s != null) {
+            val sync = s.optString("syncState")
+            val syncLabel = when (sync) {
+                "disabled" -> t("未启用", "Disabled")
+                "sign_in_required" -> t("需要登录", "Sign-in required")
+                "unlock_required" -> t("需要解锁", "Unlock required")
+                "ready" -> t("就绪", "Ready")
+                "pending" -> t("等待同步", "Pending")
+                "syncing" -> t("正在同步", "Syncing")
+                "conflict" -> t("需要处理冲突", "Conflict requires review")
+                "recovery_required" -> t("需要恢复", "Recovery required")
+                "failed", "outcome_unknown" -> t("需要检查同步状态", "Check sync status")
+                else -> t("未知", "Unknown")
+            }
+            state.addView(MainUiViews.text(activity, t("加密云同步：$syncLabel", "Encrypted sync: $syncLabel"), 14f, theme.secondaryText))
+            if (!s.isNull("lastSuccessfulSyncAt")) state.addView(MainUiViews.text(activity,
+                t("上次成功同步：", "Last successful sync: ") + s.optString("lastSuccessfulSyncAt"), 14f, theme.secondaryText))
+            if (s.optString("serviceOrigin").isNotBlank()) state.addView(MainUiViews.text(activity, s.optString("serviceOrigin"), 13f, theme.secondaryText))
+        }
+        action(t("刷新账户状态", "Refresh account status"), STATUS, ::refresh)
+        val ticket = flow.ticket
+        if (ticket != null) {
+            state.addView(MainUiViews.text(activity, ticket.code, 24f, theme.text, true).apply { setTextIsSelectable(true) })
+            action(t("打开 GitHub 授权", "Open GitHub authorization")) {
+                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, ticket.verify)) }
+                    .onFailure { message.text = t("无法打开浏览器。", "Could not open the browser.") }
+            }
+            action(t("已授权，检查结果", "Check authorization"), "cloud_sync_e2ee_poll_sign_in") {
+                if (SystemClock.elapsedRealtime() < flow.nextPollAt) {
+                    message.text = t("请等待 GitHub 的轮询间隔。", "Wait for the GitHub polling interval.")
+                } else {
+                    flow.nextPollAt = SystemClock.elapsedRealtime() + ticket.seconds * 1000L
+                    send("cloud_sync_e2ee_poll_sign_in", JSONObject().put("authorizationSessionId", ticket.id)) { value ->
+                        val reply = value as JSONObject
+                        when (reply.getString("status")) {
+                            "signed_in" -> { flow.ticket = null; refresh() }
+                            "pending" -> {
+                                if (reply.optBoolean("slowDown")) {
+                                    flow.ticket = ticket.copy(seconds = (ticket.seconds + 5).coerceAtMost(300))
+                                    flow.nextPollAt = SystemClock.elapsedRealtime() + flow.ticket!!.seconds * 1000L
+                                }
+                                message.text = t("仍在等待 GitHub 授权。", "Waiting for GitHub authorization.")
+                            }
+                            else -> { flow.ticket = null; message.text = t("授权已过期或被拒绝。", "Authorization expired or was denied.") }
+                        }
+                    }
+                }
+            }
+            action(t("取消授权", "Cancel authorization"), "cloud_sync_e2ee_cancel_sign_in") {
+                send("cloud_sync_e2ee_cancel_sign_in", JSONObject().put("authorizationSessionId", ticket.id)) { flow.ticket = null }
+            }
+        } else if (s != null && auth != "signed_in") {
+            action(t("使用 GitHub 登录", "Sign in with GitHub"), "cloud_sync_e2ee_begin_sign_in") {
+                send("cloud_sync_e2ee_begin_sign_in") { reply ->
+                    val o = reply as JSONObject
+                    val url = Uri.parse(o.getString("verificationUri"))
+                    check(url.scheme == "https" && url.host == "github.com" && url.userInfo == null)
+                    flow.ticket = NativeAccountFlow.Ticket(o.getString("authorizationSessionId"), o.getString("userCode"),
+                        url, o.getLong("intervalSeconds").coerceIn(1, 300))
+                    flow.nextPollAt = SystemClock.elapsedRealtime() + flow.ticket!!.seconds * 1000L
+                }
+            }
+        }
+        if (s != null && auth == "signed_in") {
+            action(t("检查云端备份状态", "Check cloud backup status"), "cloud_sync_e2ee_refresh_backup_metadata") {
+                send("cloud_sync_e2ee_refresh_backup_metadata") { status = it as JSONObject }
+            }
+            action(t("退出账户", "Sign out"), "cloud_sync_e2ee_sign_out") {
+                configDialog = AlertDialog.Builder(activity).setMessage(t("退出当前账户？", "Sign out of this account?"))
+                    .setNegativeButton(t("取消", "Cancel"), null)
+                    .setPositiveButton(t("退出", "Sign out")) { _, _ -> send("cloud_sync_e2ee_sign_out") { status = it as JSONObject } }.show()
+            }
+        }
+        if (s != null && auth != "signed_in" && ticket == null && s.optString("serviceOrigin") != "https://apic.openless.top:9443") {
+            action(t("连接自建服务", "Connect to custom server"), "cloud_sync_e2ee_sign_in_with_token") {
+                send("cloud_sync_e2ee_sign_in_with_token") { status = it as JSONObject }
+            }
+        }
+        if (s != null) action(t("配置同步服务器", "Configure sync server"), "cloud_sync_e2ee_configure_server") { configureServer() }
+        actions.addView(MainUiViews.text(activity, t("当前原生版支持账户连接和状态查询。备份、同步写入与恢复尚未开放。", "This native build supports account connection and status. Backup, sync writes and restore are not enabled yet."), 14f, theme.secondaryText))
+    }
+    private fun configureServer() {
+        val form = MainUiViews.column(activity, 16)
+        val origin = EditText(activity).apply {
+            hint = t("自建 HTTPS 地址（留空恢复官方）", "Custom HTTPS URL (blank for official)")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val token = EditText(activity).apply {
+            hint = t("自建服务 Token（不回显旧值）", "Custom server token (saved value is not shown)")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled = false
+        }
+        form.addView(origin); form.addView(token)
+        val dialog = AlertDialog.Builder(activity).setTitle(t("同步服务器", "Sync server")).setView(form)
+            .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
+        configDialog = dialog
+        dialog.setOnDismissListener { token.text.clear(); if (configDialog === dialog) configDialog = null }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val address = origin.text.toString().trim()
+            val secret = token.text.toString().trim()
+            if (address.isNotEmpty() && (!NativeScreenData.validProviderEndpoint(address) || !address.startsWith("https://"))) {
+                origin.error = t("请输入 HTTPS 地址", "Enter an HTTPS URL"); return@setOnClickListener
+            }
+            if (address.isNotEmpty() && secret.isEmpty()) {
+                token.error = t("请输入 Token", "Enter a token"); return@setOnClickListener
+            }
+            dialog.dismiss()
+            send("cloud_sync_e2ee_configure_server", JSONObject().put("origin", address.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+                .put("token", secret)) { status = it as JSONObject }
+        }
+    }
+}

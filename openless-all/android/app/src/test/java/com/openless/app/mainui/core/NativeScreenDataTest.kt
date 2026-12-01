@@ -24,6 +24,16 @@ class NativeScreenDataTest {
         assertEquals(137, page.total); assertEquals(100, page.items.size)
         assertEquals("id-99", page.items.last().id)
     }
+    @Test fun detailIdentityLookupCanRestoreBeyondLegacyPreviewWithoutChangingAudioUnknown() {
+        val rows = JSONArray()
+        repeat(137) { rows.put(history().put("id", "id-$it")) }
+        val record = NativeScreenData.historyRecord(rows, "id-130")!!
+        assertEquals("id-130", record.id)
+        assertEquals("原文", record.raw)
+        assertNull(record.hasAudio)
+        assertNull(NativeScreenData.historyRecord(rows, "removed-id"))
+        assertEquals(100, NativeScreenData.history(rows).items.size)
+    }
     @Test fun historyPagePreservesTotalAndRejectsImpossiblePages() {
         val rows=JSONArray().put(history().put("id","page-1")).put(history().put("id","page-2"))
         val page=NativeScreenData.historyPage(JSONObject().put("total",7).put("items",rows))

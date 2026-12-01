@@ -25,6 +25,7 @@ import com.openless.app.mainui.core.NativeCoreEvents
 import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.core.NativeUiGatewayOwner
 import com.openless.app.mainui.navigation.NativeEntryPoints
+import com.openless.app.mainui.navigation.NativeSettingsRoute
 import com.openless.app.mainui.screens.*
 import java.util.ArrayDeque
 
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             ?: error("Application does not provide the native UI gateway")
     }
     private val recording: MainRecordingPort? by lazy { (application as? MainRecordingOwner)?.mainRecording }
+    private val accountFlow by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeAccountFlow::class.java] }
     private val recordingVisibilityToken = Any()
     private var resumed = false
     private var microphoneRequestPending = false
@@ -55,10 +57,23 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private lateinit var root: FrameLayout
     private lateinit var body: FrameLayout
     private lateinit var dock: FloatingMainDock
+    private lateinit var dockScrim: NativeBottomChrome
     private var startupScope: NativeCommandQueue.Scope? = null
     private var subscription: NativeCoreEvents.Subscription? = null
     private var screen: NativeMainScreen? = null
     private var screenRouteKey: String? = null
+    private var settingsRoute: NativeSettingsRoute? = null
+    private var themeMode = "system"
+    private val currentTheme get() = MainUiTheme.appearance(this, themeMode)
+    private var historyItemsToRestore = 0
+    private var sourceClearance = 0
+    private var detailId: String? = null
+    private var detailRecord: NativeHistoryRecord? = null
+    private var detailView: NativeHistoryDetailView? = null
+    private var detailScroll = 0
+    private var detailReadScope: NativeCommandQueue.Scope? = null
+    private var detailEpoch = 0L
+    private var refreshAfterDetail = false
     private var capabilities: NativeMainCapabilities? = null
     private var destination = MainDestination.OVERVIEW
     private var section = StyleSection.MY_STYLES
@@ -73,10 +88,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
-        if (active && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null) showRoute(false)
+        if (active && detailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null) showRoute(false)
     }
     private fun t(zh: String, en: String) = copy.text(zh, en)
-    private fun routeKey() = destination.name + ":" + section.name
+    private fun routeKey() = destination.name + ":" + section.name + (settingsRoute?.let { ":${it.page}:${it.channelId.orEmpty()}" } ?: "")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,11 +107,21 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
         savedInstanceState?.getStringArrayList("main.stack")?.forEach { backStack.addLast(it) }
         uncertainMutation = savedInstanceState?.getBoolean("main.uncertainMutation", false) ?: false
+        if (destination == MainDestination.SETTINGS) {
+            settingsRoute = NativeSettingsRoute.Page.values().firstOrNull { it.name == savedInstanceState?.getString("main.settingsPage") }
+                ?.let { NativeSettingsRoute(it, savedInstanceState?.getString("main.channelId")) }
+        }
+        historyItemsToRestore = savedInstanceState?.getInt("main.historyShown", 0)?.coerceAtLeast(0) ?: 0
+        detailId = savedInstanceState?.getString("main.historyDetailId")?.takeIf { it.isNotBlank() }
+        detailScroll = savedInstanceState?.getInt("main.historyDetailScroll", 0)?.coerceAtLeast(0) ?: 0
+        sourceClearance = savedInstanceState?.getInt("main.sourceClearance", 0)?.coerceAtLeast(0) ?: 0
         if (savedInstanceState == null) readEntryIntent(intent)
-        val theme = MainUiTheme.from(this)
+        val theme = currentTheme
         root = FrameLayout(this).apply { setBackgroundColor(theme.canvas) }
         body = FrameLayout(this)
         root.addView(body, FrameLayout.LayoutParams(-1, -1))
+        dockScrim = NativeBottomChrome(this, theme)
+        root.addView(dockScrim, FrameLayout.LayoutParams(-1, dp(108), Gravity.BOTTOM))
         dock = FloatingMainDock(this, DockLabels(t("概览", "Home"), t("历史", "History"), t("词典", "Words"),
             t("设置", "Settings"), t("风格", "Style"), t("我的风格", "My styles"), t("风格市场", "Market"), t("翻译目标", "Translate")),
             onDestination = { next -> navigate(next) },
@@ -129,6 +154,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 }
                 // Dialog windows handle their own Back first. Busy dialogs are explicitly non-cancellable.
                 if (screen?.isBusy == true || screen?.hasModal == true) return
+                if (detailId != null) { closeHistoryDetail(); return }
+                if (settingsRoute != null) { openSettingsPage(settingsRoute?.parent); return }
                 if (backStack.isNotEmpty()) {
                     restoreRoute(backStack.removeLast())
                     showRoute(false)
@@ -152,6 +179,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         super.onResume()
         resumed = true
         screen?.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        (application as? OpenLessApplication)?.reconcileOverlay()
+        screen?.refreshPlatformStatus()
         updateRecordingVisibility()
     }
     override fun onPause() {
@@ -168,6 +197,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         saveScroll()
         if (screen?.isBusy == true) uncertainMutation = true
         screen?.dispose(); screen = null
+        cancelDetailRead()
+        detailView?.dispose(); detailView = null
         noticeDialog?.dismiss(); noticeDialog = null
         super.onStop()
     }
@@ -177,6 +208,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         startupScope?.close()
         subscription?.close()
         screen?.dispose()
+        cancelDetailRead()
+        detailView?.dispose(); detailView = null
         noticeDialog?.dismiss(); noticeDialog = null
         super.onDestroy()
     }
@@ -184,6 +217,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         super.onNewIntent(intent)
         if (screen?.isBusy == true || screen?.hasModal == true || noticeDialog != null) return
         setIntent(intent)
+        cancelDetailRead()
+        settingsRoute = null
+        detailId = null; detailRecord = null; detailScroll = 0; refreshAfterDetail = false
         readEntryIntent(intent)
         if (active && capabilities != null) showRoute(false)
     }
@@ -204,6 +240,13 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         outState.putBoolean("main.uncertainMutation", uncertainMutation || screen?.isBusy == true)
         outState.putString("main.destination", destination.name)
         outState.putString("main.section", section.name)
+        outState.putString("main.settingsPage", settingsRoute?.page?.name)
+        outState.putString("main.channelId", settingsRoute?.channelId)
+        outState.putInt("main.historyShown", historyItemsToRestore)
+        outState.putInt("main.sourceClearance", sourceClearance)
+        // Persist identity, not potentially megabytes of transcript text in the Binder Bundle.
+        outState.putString("main.historyDetailId", detailId)
+        outState.putInt("main.historyDetailScroll", detailScroll)
         outState.putStringArrayList("main.stack", ArrayList(backStack))
         val positions = Bundle()
         scrollPositions.forEach { (key, value) -> positions.putInt(key, value) }
@@ -219,7 +262,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         showStatus(t("正在连接原生数据服务…", "Connecting native data service…"))
         gateway.initialize(applicationContext, scope) { startup ->
             if (!active || epoch != current) return@initialize
-            startup.fold(onSuccess = {
+            startup.fold(onSuccess = { snapshot ->
+                snapshot.optJSONObject("preferences")?.optString("themeMode")?.let(::setThemeMode)
                 gateway.invoke(scope, "get_native_capabilities", decode = NativeScreenData::capabilities) { result ->
                     if (!active || epoch != current) return@invoke
                     result.fold(onSuccess = { caps ->
@@ -230,10 +274,21 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             }, onFailure = { showStartupError() })
         }
     }
+    private fun setThemeMode(mode: String) {
+        if (mode !in setOf("system", "light", "dark") || mode == themeMode) return
+        themeMode = mode
+        val theme = currentTheme
+        root.setBackgroundColor(theme.canvas)
+        dockScrim.updateTheme(theme)
+        dock.updateTheme(theme)
+    }
     private fun showStartupError() {
         showStatus(t("原生数据服务尚未准备完成。未启用录音或悬浮窗。", "Native data service is not ready. Recording and overlay have not been enabled."), true)
     }
     private fun showStatus(message: String, retry: Boolean = false) {
+        saveScroll()
+        cancelDetailRead()
+        detailView?.dispose(); detailView = null
         screen?.dispose(); screen = null
         body.removeAllViews()
         val column = MainUiViews.column(this, 24)
@@ -242,15 +297,44 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         body.addView(column)
         updateDock()
     }
-    private fun saveScroll() { screen?.let { current -> screenRouteKey?.let { scrollPositions[it] = current.scroll.scrollY } } }
+    private fun saveScroll() {
+        screen?.let { current ->
+            screenRouteKey?.let { scrollPositions[it] = current.scrollPosition }
+            sourceClearance = current.scroll.paddingBottom
+            if (current.destination == MainDestination.HISTORY && current.historyItemsShown > 0)
+                historyItemsToRestore = current.historyItemsShown
+        }
+        if (detailRecord != null) detailView?.let { detailScroll = it.scrollPosition }
+    }
     private fun navigate(next: MainDestination, nextSection: StyleSection = section) {
-        if (noticeDialog != null || screen?.hasModal == true || screen?.isBusy == true) return
+        if (detailId != null || noticeDialog != null || screen?.hasModal == true || screen?.isBusy == true) return
         if (destination == next && (next != MainDestination.STYLE || section == nextSection)) return
         saveScroll()
         backStack.addLast(routeKey())
         while (backStack.size > 32) backStack.removeFirst()
+        settingsRoute = null
         destination = next; section = nextSection
         showRoute(false)
+        screen?.scroll?.let { animatePage(it, sideways = 0f) }
+    }
+    private fun animatePage(view: View, sideways: Float = 0f, expand: Boolean = false) {
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return
+        view.animate().cancel()
+        view.alpha = if (expand) 0.45f else 0.72f
+        view.translationX = sideways
+        view.scaleX = if (expand) 0.96f else 1f
+        view.scaleY = view.scaleX
+        view.animate().alpha(1f).translationX(0f).scaleX(1f).scaleY(1f)
+            .setDuration(if (expand) 230 else 180)
+            .setInterpolator(android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)).start()
+    }
+    private fun openSettingsPage(next: NativeSettingsRoute?) {
+        if (destination != MainDestination.SETTINGS || noticeDialog != null || screen?.isBusy == true || screen?.hasModal == true) return
+        saveScroll()
+        val returning = settingsRoute != null && (next == null || next == settingsRoute?.parent)
+        settingsRoute = next
+        showRoute(false)
+        screen?.scroll?.let { animatePage(it, sideways = dp(if (returning) -18 else 24).toFloat()) }
     }
     private fun restoreRoute(key: String) {
         saveScroll()
@@ -261,16 +345,24 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun showRoute(resetScroll: Boolean) {
         val caps = capabilities ?: return
         saveScroll()
+        cancelDetailRead()
+        detailView?.dispose(); detailView = null
         screen?.dispose(); screen = null
         body.removeAllViews()
         val next = NativeMainScreen(this, gateway, destination, section, caps, uncertainMutation = uncertainMutation,
             recordingPort = recording, microphoneGranted = microphoneGranted(), onRecordingStart = { requestRecordingStart() },
-            navigate = { navigate(it) }, modalChanged = { visible -> modalVisible = visible; updateDock() })
+            navigate = { navigate(it) }, openHistoryDetail = ::openHistoryDetail,
+            restoredHistoryItems = historyItemsToRestore,
+            settingsRoute = settingsRoute, openSettingsPage = ::openSettingsPage, accountFlow = accountFlow,
+            theme = currentTheme, onThemeChanged = { mode -> setThemeMode(mode); showRoute(false) },
+            modalChanged = { visible -> modalVisible = visible; updateDock() })
         uncertainMutation = false
         screen = next
         screenRouteKey = routeKey()
         body.addView(next.scroll, FrameLayout.LayoutParams(-1, -1))
-        if (voiceEditNotice) {
+        if (detailId != null) next.setBottomClearance(sourceClearance)
+        if (detailId != null) showHistoryDetailPage()
+        if (voiceEditNotice && detailId == null) {
             voiceEditNotice = false
             modalVisible = true
             noticeDialog = android.app.AlertDialog.Builder(this)
@@ -287,11 +379,93 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         next.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
         updateRecordingVisibility()
     }
+    private fun openHistoryDetail(record: NativeHistoryRecord) {
+        if (!active || detailId != null || noticeDialog != null || screen?.hasModal == true || screen?.isBusy == true) return
+        saveScroll()
+        detailId = record.id
+        detailRecord = record
+        detailScroll = 0
+        showHistoryDetailPage()
+        detailView?.let { animatePage(it, expand = true) }
+    }
+    private fun showHistoryDetailPage() {
+        screen?.scroll?.apply {
+            visibility = View.INVISIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        val page = NativeHistoryDetailView(this, ::closeHistoryDetail, currentTheme)
+        detailView = page
+        body.addView(page, FrameLayout.LayoutParams(-1, -1))
+        val record = detailRecord
+        if (record != null) {
+            page.bind(record)
+            page.restoreScroll(detailScroll)
+        } else restoreHistoryDetail()
+        updateDock()
+        updateRecordingVisibility()
+    }
+    private fun cancelDetailRead() {
+        detailEpoch++
+        detailReadScope?.close(); detailReadScope = null
+    }
+    private fun restoreHistoryDetail() {
+        val id = detailId ?: return
+        val page = detailView ?: return
+        val caps = capabilities ?: return
+        cancelDetailRead()
+        val generation = detailEpoch
+        val scope = gateway.openScope().also { detailReadScope = it }
+        page.showLoading()
+        val paged = "get_history_page" in caps.commands
+        val command = if (paged) "get_history_page" else "get_history"
+        if (command !in caps.commands) { page.showFailure(::restoreHistoryDetail); return }
+        fun request(offset: Int) {
+            val args = if (paged) org.json.JSONObject().put("offset", offset).put("limit", 100) else org.json.JSONObject()
+            gateway.invoke(scope, command, args, decode = { value ->
+                if (paged) {
+                    val records = NativeScreenData.historyPage(value)
+                    val next = offset + records.items.size
+                    records.items.firstOrNull { it.id == id } to
+                        if (records.items.isNotEmpty() && next < records.total) next else null
+                } else NativeScreenData.historyRecord(value, id) to null
+            }) { reply ->
+                if (!active || detailEpoch != generation || detailId != id || detailView !== page) return@invoke
+                reply.fold(onSuccess = { (record, next) ->
+                    if (record != null) {
+                        detailRecord = record
+                        page.bind(record)
+                        page.restoreScroll(detailScroll)
+                    } else if (next != null) request(next)
+                    else page.showUnavailable()
+                }, onFailure = { page.showFailure(::restoreHistoryDetail) })
+            }
+        }
+        request(0)
+    }
+    private fun closeHistoryDetail() {
+        if (!active || detailId == null) return
+        cancelDetailRead()
+        detailView?.let { it.dispose(); body.removeView(it) }
+        detailView = null
+        detailId = null; detailRecord = null; detailScroll = 0
+        screen?.scroll?.apply {
+            visibility = View.VISIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+        if (refreshAfterDetail) {
+            refreshAfterDetail = false
+            showRoute(false)
+        } else {
+            updateDock()
+            updateRecordingVisibility()
+        }
+        screen?.scroll?.let { animatePage(it) }
+    }
     private fun microphoneGranted(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     private fun requestRecordingStart() {
         val port = recording ?: return
         if (!active || !resumed || destination != MainDestination.OVERVIEW || capabilities?.voice != true ||
-            microphoneRequestPending || noticeDialog != null) return
+            microphoneRequestPending || detailId != null || noticeDialog != null) return
         if (microphoneGranted()) {
             port.startFromUserGesture()
             return
@@ -321,21 +495,28 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
     }
     private fun updateRecordingVisibility() {
-        recording?.setVisible(recordingVisibilityToken, active && resumed && destination == MainDestination.OVERVIEW && capabilities?.voice == true && screen != null)
+        recording?.setVisible(recordingVisibilityToken, active && resumed && detailId == null && destination == MainDestination.OVERVIEW && capabilities?.voice == true && screen != null)
     }
     private fun updateDock() {
         if (!::dock.isInitialized) return
-        dock.bind(destination, section, enabled = capabilities != null && !modalVisible)
-        dock.setDockVisible(capabilities != null && !keyboardVisible && !modalVisible)
+        dock.bind(destination, section, enabled = capabilities != null && !modalVisible && detailId == null)
+        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && settingsRoute == null
+        dock.setDockVisible(visible)
+        dockScrim.visibility = if (visible) View.VISIBLE else View.GONE
         updateClearance()
     }
     private fun updateClearance() {
         if (!::dock.isInitialized) return
         val clearance = if (dock.visibility == View.VISIBLE) dock.height + bottomInset + dp(16) else 0
-        screen?.setBottomClearance(clearance)
+        // Keep the source card/list geometry stable while a fullscreen detail covers it.
+        if (detailId == null) screen?.setBottomClearance(clearance)
+        detailView?.setBottomClearance(if (keyboardVisible) dp(16) else bottomInset + dp(16))
     }
     override fun onCoreEvent(kind: String, payloadJson: String) {
         if (!active || capabilities == null) return
+        if (kind == "android:overlay-state" || kind == "backend:bootstrap") screen?.refreshPlatformStatus()
+        if (kind == "android:overlay-state") return
+        if (detailId != null) { refreshAfterDetail = true; return }
         // Events are invalidation hints only; do not parse large JSON or assume recording ownership on main.
         main.removeCallbacks(refresh)
         main.postDelayed(refresh, 250)

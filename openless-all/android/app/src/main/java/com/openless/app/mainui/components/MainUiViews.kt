@@ -7,6 +7,8 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ImageView
+import android.widget.FrameLayout
 import android.widget.TextView
 
 /**
@@ -33,9 +35,28 @@ object MainUiViews {
         }
 
     fun heading(context: Context, value: CharSequence, theme: MainUiTheme = MainUiTheme.from(context)): TextView =
-        text(context, value, 28f, theme.text, true).apply {
+        text(context, value, 34f, theme.text, true).apply {
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
             if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         }
+
+    fun subpageHeader(context: Context, title: CharSequence, theme: MainUiTheme,
+                      onBack: () -> Unit): View = FrameLayout(context).apply {
+        minimumHeight = context.dp(52)
+        val text = text(context, title, 17f, theme.text, true).apply {
+            gravity = Gravity.CENTER
+            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        }
+        addView(text, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
+            marginStart = context.dp(56); marginEnd = context.dp(56)
+        })
+        addView(action(context, "‹", theme, false, onBack).apply {
+            contentDescription = if (java.util.Locale.getDefault().language == "zh") "返回" else "Back"
+            background = dockGlass(context, theme)
+            setPadding(0, 0, 0, 0)
+            textSize = 28f
+        }, FrameLayout.LayoutParams(context.dp(48), context.dp(48), Gravity.START or Gravity.CENTER_VERTICAL))
+    }
 
     fun card(context: Context, theme: MainUiTheme = MainUiTheme.from(context),
              padding: Int = MainUiSpace.CARD): LinearLayout = column(context, padding).apply {
@@ -58,6 +79,88 @@ object MainUiViews {
         background = ripple(if (primary) theme.accent else theme.surface,
             context.dp(MainUiSpace.CONTROL_RADIUS).toFloat(), if (primary) null else theme.outline, theme.text)
         setOnClickListener { if (isEnabled) onClick() }
+    }
+}
+
+/** A settings section owns one shared card; asynchronous results append inside that card. */
+class MainSettingsGroup(context: Context, title: CharSequence,
+                        private val theme: MainUiTheme = MainUiTheme.from(context)) : LinearLayout(context) {
+    val rows = MainUiViews.column(context).apply {
+        background = rounded(theme.surface, context.dp(24).toFloat(), theme.outline)
+        clipToOutline = true
+    }
+
+    init {
+        orientation = VERTICAL
+        addView(MainUiViews.text(context, title, 14f, theme.secondaryText, true).apply {
+            setPadding(context.dp(8), 0, context.dp(8), context.dp(8))
+            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        })
+        addView(rows, LayoutParams(-1, -2))
+    }
+
+    fun addRow(row: MainSettingsRow) {
+        if ((0 until rows.childCount).any { rows.getChildAt(it) is MainSettingsRow }) rows.addView(View(context).apply {
+            setBackgroundColor(theme.outline)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LayoutParams(-1, context.dp(1)).apply { marginStart = context.dp(56); marginEnd = context.dp(16) })
+        rows.addView(row, LayoutParams(-1, -2))
+    }
+}
+
+/** Settings-only row: a single TalkBack target, decorative icon/chevron, scalable sp copy. */
+class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence = "",
+                      subtitle: CharSequence = "", iconRes: Int = android.R.drawable.ic_menu_preferences,
+                      theme: MainUiTheme = MainUiTheme.from(context), glyph: SettingsGlyph? = null,
+                      glyphColor: Int = theme.accent, featured: Boolean = false,
+                      onClick: (() -> Unit)? = null) : LinearLayout(context) {
+    init {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = context.dp(if (featured) 88 else 52)
+        val padY = context.dp(if (featured) 14 else 8)
+        setPadding(context.dp(16), padY, context.dp(16), padY)
+        background = ripple(android.graphics.Color.TRANSPARENT, context.dp(24).toFloat(), null, theme.accent)
+        val icon = ImageView(context).apply {
+            if (glyph == null) {
+                setImageResource(iconRes)
+                imageTintList = android.content.res.ColorStateList.valueOf(glyphColor)
+            } else setImageDrawable(SettingsGlyphDrawable(glyph, glyphColor))
+            val inset = context.dp(if (featured) 16 else 5)
+            setPadding(inset, inset, inset, inset)
+            background = rounded((glyphColor and 0xffffff) or 0x26000000, context.dp(if (featured) 30f else 8f))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val iconSize = context.dp(if (featured) 60 else 30)
+        addView(icon, LayoutParams(iconSize, iconSize).apply { marginEnd = context.dp(if (featured) 14 else 12) })
+        val large = context.resources.configuration.fontScale >= 1.3f
+        val labels = MainUiViews.column(context)
+        labels.addView(MainUiViews.text(context, title, if (featured) 20f else 17f, theme.text, featured))
+        if (subtitle.isNotEmpty()) labels.addView(MainUiViews.text(context, subtitle, 14f, theme.secondaryText))
+        if (large && value.isNotEmpty()) labels.addView(MainUiViews.text(context, value, 17f, theme.secondaryText))
+        addView(labels, LayoutParams(0, -2, 1f))
+        if (!large && value.isNotEmpty()) addView(MainUiViews.text(context, value, 17f, theme.secondaryText).apply {
+            maxWidth = context.dp(160)
+            gravity = Gravity.END
+        }, LayoutParams(-2, -2).apply { marginStart = context.dp(12) })
+        if (onClick != null) addView(MainUiViews.text(context, "›", 24f, theme.secondaryText, true),
+            LayoutParams(-2, -2).apply { marginStart = context.dp(8) })
+        fun decorative(view: View) {
+            view.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) decorative(view.getChildAt(i))
+        }
+        for (i in 0 until childCount) decorative(getChildAt(i))
+        contentDescription = listOf(title, value, subtitle).filter { it.isNotEmpty() }.joinToString(", ")
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        isClickable = onClick != null
+        isFocusable = onClick != null
+        if (onClick != null) setOnClickListener { if (isEnabled) onClick() }
+        accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = if (onClick != null) Button::class.java.name else TextView::class.java.name
+            }
+        }
     }
 }
 

@@ -21,12 +21,20 @@ being migrated. Keeping their classes/JNI names is not proof they work.
 
 ## Current implementation
 
-- Native five-destination shell, floating two-platter Dock, route/style/scroll
-  restoration, system/IME insets and native modal controls.
+- Native five-destination shell, bottom content scrim, animated two-platter Dock,
+  route/style/scroll restoration, system/IME insets and native modal controls.
 - Real retained-history/activity reads, paged history details, vocabulary CRUD,
-  read-only styles/settings/channel metadata. History pages are bounded to 50
+  style activation, marketplace list/detail/install, native settings and channel
+  editing. History pages are bounded to 50
   records per request and expose the retained total; the UI loads more explicitly
-  without silently assuming the first preview is the whole history.
+  without silently assuming the first preview is the whole history. History
+  cards format metadata and render a bounded three-line excerpt; detail and
+  clipboard still use complete text. Vocabulary pages filter before applying
+  offsets, and old hosts are explicitly limited to their bounded preview.
+- Translation settings read the shared language catalog, Core's actual single
+  target and LLM configuration status. Changing or clearing the target uses
+  the existing revision-checked preference transaction. Android does not
+  advertise iOS multi-target editing or ordering.
 - JNI startup and commands execute on workers. JSON DTO decoding also stays off
   the UI thread; closed screen scopes clear callbacks without stopping the
   process-wide IME/overlay host or pretending to roll back dispatched operations.
@@ -36,8 +44,15 @@ being migrated. Keeping their classes/JNI names is not proof they work.
   gate. Future write/restore entry points must join it or use a formal Core atomic
   snapshot API; this is not a claim that all Core producers are globally locked.
 - Original-v2 credential writes and channel metadata transactions use the existing
-  Kotlin vault, verified private persistence and the Core write gate. Legacy,
-  authorization/restore and activation effects remain explicitly unavailable.
+  Kotlin vault, verified private persistence and the Core write gate. Provider
+  testing uses saved credentials and the real Core provider service. Changing
+  protocol uses a new channel rather than transferring saved keys. Login-bound
+  provider editing and local-model management remain unavailable.
+- Account settings use real Core E2EE status, GitHub device authorization, custom
+  server configuration and remote backup metadata. GitHub tokens are process-local
+  as in legacy Android; custom tokens are in the encrypted Vault. Full sync writes
+  and restore remain unavailable until Android implements coherent Vault snapshot
+  export and exclusive restore/key bindings. The UI never substitutes empty vaults.
 - Real AudioRecord/DSP/archive and cloud/Omni/arm64 Sherpa adapters are wired into
   the process-owned main-app recording command. The overview has a native recording
   card with explicit permission/user-action/promotion stages, session-bound stop
@@ -65,8 +80,13 @@ The [native manifest](<app/src/main/AndroidManifest.xml>) retains the IME,
 microphone overlay service, special-use runtime service, separate accessibility
 process, receivers, permission activities, Shizuku and the constrained FileProvider.
 The real Application uses a tested native overlay policy for background/always/
-never, permission denial, migration and rotation handoffs. Closing the main UI
-never shuts down the shared backend.
+never, permission denial, migration and rotation handoffs. Native settings save
+mode, tap/long-press and size through Core CAS and show actual permission/root
+state. The shared service checks the native Application's authority on direct
+starts; legacy callers still use the original service path. Normal builds retain
+production readiness gating; only the explicitly acknowledged local acceptance
+debug variant can exercise the scoped producer path with readiness still false.
+Closing the main UI never shuts down the shared backend.
 
 **These structural/policy checks do not certify live window, microphone or
 insertion behavior.** Current host metadata is `readyForDistribution=false`.
@@ -91,11 +111,27 @@ The wrapper prefers the mechanical cache when present and writable, otherwise a
 portable user cache. Build/project caches are kept outside the source checkout.
 An explicit absolute `-PopenlessBuildRoot=...` can isolate another worktree.
 
-No native payload is required just to compile/test. Actual APK/AAB packaging
+No native payload is required just to compile/test. Distribution APK/AAB packaging
 requires `-PopenlessNativeStage=/absolute/stage` with real ABI-matched libraries,
 Rime data/precompiled resources/licenses and a distribution-ready host. The
 current partial host must be rejected, even though its ELF and JNI exports are
 valid. Synthetic parser tests accepting a `true` marker do not prove functionality.
+
+User-authorized **local debug acceptance only** has a separate opt-in path:
+
+```sh
+# A full JDK (including javac), SDK platform 37, NDK r26b, cached Rust dependencies,
+# pinned Sherpa archive, and host rime_deployer are required. Never run in CI.
+OPENLESS_ANDROID_JAVA_HOME=/absolute/path/to/full-jdk21 \
+  ./scripts/build-native-debug-acceptance.sh --accept-incomplete-native-debug
+```
+
+By default the signed arm64-only APK and SHA-256 sidecar go to `/data`; override
+`OPENLESS_DEBUG_APK_OUTPUT` with a new absolute file path if necessary. All build
+logs and isolated strip/staging files stay under the external cache. The script
+keeps host readiness false, does not change production or AAB packaging gates,
+and does not install, grant permissions, switch IME or reset any data. See the
+local debug exception and signing warning in `TAURI_REMOVAL_PLAN.md`.
 
 Production dependencies are limited to AndroidX core/activity/annotation and
 Shizuku. Unused direct KTX helpers, Material, AppCompat, WebKit and Tauri modules

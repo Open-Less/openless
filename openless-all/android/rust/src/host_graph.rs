@@ -50,6 +50,12 @@ pub fn construct(
     deps.task_spawner = spawner.clone();
     deps.host_actions = Arc::new(CaptureFeedback(capture.clone()));
     deps.credential_store = credentials.clone();
+    deps.marketplace_config = Some(openless_core::MarketplaceConfig::production().with_encrypted_sync(
+        openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
+            service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+        },
+    ));
     deps.dictation_engine = ports.dictation_engine(recorder)?;
     deps.text_inserter = crate::insertion::make_inserter();
     deps.local_asr_runtime = Some(ports.local_asr_runtime.clone());

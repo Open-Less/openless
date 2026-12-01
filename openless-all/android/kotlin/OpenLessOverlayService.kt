@@ -385,6 +385,12 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             TAG,
             "onStartCommand action=${intent?.action} startId=$startId rootAttached=${rootView?.isAttachedToWindow}",
         )
+        val authority = application as? OpenLessOverlayAuthority
+        if (intent?.action != ACTION_HIDE && authority != null && !authority.allowsNativeOverlay()) {
+            hideOverlay()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             null, ACTION_SHOW -> showOverlay()
             ACTION_START_RECORDING -> {
@@ -422,6 +428,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             ACTION_KEYBOARD_CHANGED -> handleKeyboardChanged(intent)
             ACTION_REFRESH_LAYOUT -> refreshOverlayLayout()
         }
+        authority?.nativeOverlayStateChanged()
         return START_STICKY
     }
 
@@ -436,6 +443,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         if (instance === this) {
             instance = null
         }
+        (application as? OpenLessOverlayAuthority)?.nativeOverlayStateChanged()
         // Also reached when the system kills the foreground service: sync native OVERLAY_VISIBLE=false so the state never sticks at true.
         if (nativeCapture == null) runCatching { OpenLessNative.nativeNotifyOverlayDestroyed() }
         // #region agent log
@@ -659,7 +667,9 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun overlayDisplayAllowed(): Boolean {
-        return OpenLessAndroidPreferences.overlayDisplayAllowed(this)
+        val authority = application as? OpenLessOverlayAuthority
+        return (authority == null || authority.allowsNativeOverlay()) &&
+            OpenLessAndroidPreferences.overlayDisplayAllowed(this)
     }
 
     private fun refreshExistingOverlayLayout(

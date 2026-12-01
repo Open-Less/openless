@@ -4,6 +4,12 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.Keep
 
+/** The standalone host can deny direct service starts; legacy keeps its own authority. */
+interface OpenLessOverlayAuthority {
+    fun allowsNativeOverlay(): Boolean
+    fun nativeOverlayStateChanged()
+}
+
 /** Rust calls back into this object to refresh overlay UI state. */
 @Keep
 object OpenLessOverlayBridge {

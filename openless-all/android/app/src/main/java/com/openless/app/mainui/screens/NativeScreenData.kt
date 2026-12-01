@@ -2,22 +2,36 @@ package com.openless.app.mainui.screens
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
 
 /** Immutable screen DTOs decoded by NativeRuntime workers, never View construction. */
 data class NativeMainCapabilities(val commands: Set<String>, val voice: Boolean, val overlay: Boolean,
                                   val readyForDistribution: Boolean)
 data class NativeHistoryRecord(val id: String, val createdAt: String, val raw: String, val finalText: String,
-                               val hasAudio: Boolean?)
-data class NativeVocabulary(val id: String, val phrase: String, val note: String, val enabled: Boolean)
-data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean)
+                               val hasAudio: Boolean?, val durationMs: Long? = null, val errorCode: String? = null)
+enum class NativeVocabularySource { LEARNED, MANUAL, UNKNOWN }
+data class NativeVocabulary(val id: String, val phrase: String, val note: String, val enabled: Boolean,
+                            val source: NativeVocabularySource = NativeVocabularySource.UNKNOWN)
+data class NativeLanguage(val code: String, val name: String)
+data class NativeTranslationConfig(val target: String, val effective: Boolean, val revision: Long,
+                                   val writable: Boolean, val catalog: List<NativeLanguage>)
+data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean, val active: Boolean = false)
+data class NativeMarketPack(val id: String, val name: String, val description: String, val author: String)
 data class NativeActivityDay(val date: String, val count: Long, val chars: Long, val durationMs: Long)
+data class NativeTrendPoint(val date: String, val label: String, val count: Long, val fraction: Float)
+data class NativeOverviewTrend(val points: List<NativeTrendPoint>, val totalCount: Long)
+data class NativeOverviewActivity(val today: NativeActivityDay, val week: NativeOverviewTrend,
+                                  val month: NativeOverviewTrend) {
+    val averageDurationMs: Long = if (today.count == 0L) 0L else today.durationMs / today.count
+}
 data class NativeChannel(val id: String, val name: String, val provider: String, val enabled: Boolean)
 enum class NativeChannelAction { PREFER, TOGGLE_ENABLED, RENAME, DELETE, SET_API_KEY }
 data class NativeChannelCommand(val command:String,val args:JSONObject)
-data class NativeSettings(val theme: String, val retentionDays: Int, val debugAudio: Boolean)
+data class NativeSettings(val theme: String, val retentionDays: Int, val debugAudio: Boolean,
+                          val overlayMode: String = "background", val overlayActivation: String = "tap", val overlaySize: Int = 72)
 data class NativeSettingsSnapshot(val preferences:NativeSettings,val revision:Long)
 data class NativeCredentialsStatus(val activeAsrProvider:String,val activeLlmProvider:String,val pipelineMode:String,val asrConfigured:Boolean,val llmConfigured:Boolean,val omniConfigured:Boolean)
-data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?)
+data class NativeProviderDescriptor(val providerType:String,val labelKey:String,val authRequirement:String,val defaultEndpoint:String?, val defaultModel: String? = null)
 data class NativeLocalModel(val runtime:String,val modelId:String,val displayName:String,val family:String,val mode:String?,val installed:Boolean,val downloadedBytes:Long,val sizeBytes:Long?)
 data class NativeCredentialField(val account:String,val label:String,val secret:Boolean=true)
 data class NativeListPage<T>(val total: Int, val items: List<T>)
@@ -54,7 +68,18 @@ object NativeScreenData {
     private fun optional(o: JSONObject, key: String): String = if (o.isNull(key)) "" else o.optString(key, "")
     fun history(value: Any): NativeListPage<NativeHistoryRecord> = bounded(value) { o ->
         NativeHistoryRecord(o.getString("id"), o.getString("createdAt"), o.getString("rawTranscript"),
-            o.getString("finalText"), if (o.isNull("hasAudioRecording")) null else o.getBoolean("hasAudioRecording"))
+            o.getString("finalText"), if (o.isNull("hasAudioRecording")) null else o.getBoolean("hasAudioRecording"),
+            if (o.isNull("durationMs")) null else o.getLong("durationMs").takeIf { it >= 0 },
+            optional(o, "errorCode").takeIf { it.isNotBlank() })
+    }
+    /** Identity lookup for restoring details on older hosts, beyond the 100-row UI preview. */
+    fun historyRecord(value: Any, id: String): NativeHistoryRecord? {
+        val array = value as? JSONArray ?: error("Invalid native history list")
+        for (index in 0 until array.length()) {
+            val record = array.getJSONObject(index)
+            if (record.getString("id") == id) return history(JSONArray().put(record)).items.single()
+        }
+        return null
     }
     fun historyPage(value: Any): NativeListPage<NativeHistoryRecord> {
         val o=value as? JSONObject ?: error("Invalid native history page")
@@ -63,14 +88,74 @@ object NativeScreenData {
         check(items.items.size<=100 && items.items.size<=total){"Invalid history page size"}
         return NativeListPage(total,items.items)
     }
-    fun vocabulary(value: Any): NativeListPage<NativeVocabulary> = bounded(value) { o ->
-        NativeVocabulary(o.getString("id"), o.getString("phrase"), optional(o, "note"), o.getBoolean("enabled"))
+    private fun vocabularyEntry(o: JSONObject): NativeVocabulary {
+        val note = optional(o, "note")
+        // Match Core's exact learning marker for older hosts. Unknown explicit sources stay unknown.
+        val source = if (o.isNull("source")) {
+            if (note == "从手改中自动收集") NativeVocabularySource.LEARNED else NativeVocabularySource.MANUAL
+        } else when (o.getString("source")) {
+            "learned" -> NativeVocabularySource.LEARNED
+            "manual" -> NativeVocabularySource.MANUAL
+            else -> NativeVocabularySource.UNKNOWN
+        }
+        return NativeVocabulary(o.getString("id"), o.getString("phrase"), note, o.getBoolean("enabled"), source)
+    }
+    fun vocabulary(value: Any): NativeListPage<NativeVocabulary> = bounded(value, ::vocabularyEntry)
+    fun vocabularyPage(value: Any): NativeListPage<NativeVocabulary> {
+        val o = value as JSONObject
+        val items = rows(o.getJSONArray("items"), ::vocabularyEntry)
+        val total = o.getInt("total")
+        check(total >= items.size && items.size <= 100)
+        return NativeListPage(total, items)
+    }
+    fun translationConfig(value: Any): NativeTranslationConfig {
+        val o = value as JSONObject
+        val catalog = rows(o.getJSONArray("catalog")) { NativeLanguage(it.getString("code"), it.getString("nativeName")) }
+        val revision = o.getLong("revision")
+        check(revision >= 0 && catalog.isNotEmpty() && catalog.all { it.code.isNotBlank() && it.name.isNotBlank() })
+        return NativeTranslationConfig(o.getString("targetLanguage"), o.getBoolean("effective"), revision,
+            o.optBoolean("writable"), catalog)
+    }
+    fun translationPatch(config: NativeTranslationConfig, target: String): JSONObject {
+        require(config.writable && (target.isEmpty() || config.catalog.any { it.name == target }))
+        return JSONObject().put("expectedRevision", config.revision)
+            .put("edits", JSONObject().put("/translationTargetLanguage", target))
+    }
+    fun translationSaved(value: Any, config: NativeTranslationConfig, target: String): Boolean {
+        val o = value as JSONObject
+        check(o.getLong("revision") > config.revision && o.getJSONObject("preferences").getString("translationTargetLanguage") == target)
+        return true
     }
     fun styles(value: Any): NativeListPage<NativeStyle> = bounded(value) { o ->
-        NativeStyle(o.getString("id"), o.getString("name"), o.getString("description"), o.getBoolean("enabled"))
+        NativeStyle(o.getString("id"), o.getString("name"), o.getString("description"), o.getBoolean("enabled"), o.optBoolean("active"))
     }
+    fun marketplace(value: Any): List<NativeMarketPack> = bounded(value) { o ->
+        NativeMarketPack(o.getString("id"), o.getString("name"), o.getString("description"), o.getString("authorLogin"))
+    }.items
     fun activity(value: Any): List<NativeActivityDay> = rows(value) { o ->
-        NativeActivityDay(o.getString("date"), o.getLong("count"), o.getLong("chars"), o.getLong("durationMs"))
+        NativeActivityDay(o.getString("date"), o.getLong("count"), o.getLong("chars"), o.getLong("durationMs")).also {
+            check(it.count >= 0 && it.chars >= 0 && it.durationMs >= 0) { "Negative activity totals" }
+        }
+    }
+    /** Worker-side snapshot: parse each day once, fill calendar gaps (not 24-hour offsets),
+     * and cache both ranges and bar heights. No history-retention total is inferred here. */
+    fun overviewActivity(value: Any, today: LocalDate = LocalDate.now()): NativeOverviewActivity {
+        val byDate = linkedMapOf<LocalDate, NativeActivityDay>()
+        activity(value).forEach { day ->
+            val date = LocalDate.parse(day.date)
+            check(date.toString() == day.date) { "Non-canonical activity date" }
+            check(byDate.put(date, day) == null) { "Duplicate activity date" }
+        }
+        fun trend(length: Int): NativeOverviewTrend {
+            val days = (length - 1 downTo 0).map { today.minusDays(it.toLong()) }
+            val counts = days.map { byDate[it]?.count ?: 0L }
+            val peak = counts.maxOrNull() ?: 0L
+            return NativeOverviewTrend(days.mapIndexed { index, date ->
+                NativeTrendPoint(date.toString(), "${date.monthValue}/${date.dayOfMonth}", counts[index],
+                    if (peak == 0L) 0f else (counts[index].toDouble() / peak).toFloat())
+            }, counts.fold(0L) { total, count -> Math.addExact(total, count) })
+        }
+        return NativeOverviewActivity(byDate[today] ?: NativeActivityDay(today.toString(), 0, 0, 0), trend(7), trend(30))
     }
     fun channels(value: Any): NativeListPage<NativeChannel> = bounded(value) { o ->
         NativeChannel(o.getString("id"), o.getString("name"), o.getString("providerType"), o.getBoolean("enabled"))
@@ -93,6 +178,19 @@ object NativeScreenData {
             "gemini"->listOf(NativeCredentialField("ark.api_key","API Key"))
             else->listOf(NativeCredentialField("ark.api_key","API Key"),NativeCredentialField("ark.endpoint","Endpoint",false),NativeCredentialField("ark.model_id","Model",false))
         }
+    }
+    fun editorCredentialFields(kind: String, channel: NativeChannel): List<NativeCredentialField> {
+        if (kind == "llm") {
+            val current = credentialFields(kind, channel)
+            return (listOf(NativeCredentialField("ark.endpoint", "Base URL", false),
+                NativeCredentialField("ark.model_id", "Model", false)) + current).distinctBy { it.account }
+        }
+        require(kind == "asr")
+        if (channel.provider.startsWith("local-") || channel.provider.startsWith("experimental-") ||
+            channel.provider.startsWith("foundry-") || channel.provider in setOf("sherpa-onnx-local", "apple-speech")) return emptyList()
+        val auth = credentialFields(kind, channel).ifEmpty { listOf(NativeCredentialField("asr.api_key", "API Key")) }
+        return listOf(NativeCredentialField("asr.endpoint", "Base URL", false),
+            NativeCredentialField("asr.model", "Model", false)) + auth
     }
     fun credentialCommand(kind:String,channel:NativeChannel,field:NativeCredentialField,value:String):NativeChannelCommand {
         val allowed=credentialFields(kind,channel);check(allowed.any{it.account==field.account});val secret=value.trim();require(secret.isNotEmpty())
@@ -121,7 +219,9 @@ object NativeScreenData {
     }
     fun settings(value: Any): NativeSettings {
         val o = value as? JSONObject ?: error("Invalid preferences")
-        return NativeSettings(o.getString("themeMode"), o.getInt("historyRetentionDays"), o.getBoolean("recordAudioForDebug"))
+        return NativeSettings(o.getString("themeMode"), o.getInt("historyRetentionDays"), o.getBoolean("recordAudioForDebug"),
+            o.optString("androidOverlayTrigger", "background").let { if (it == "keyboard") "background" else it },
+            o.optString("androidOverlayActivationMode", "tap"), o.optInt("androidOverlaySizeDp", 72).coerceIn(48, 120))
     }
     fun credentials(value: Any): NativeCredentialsStatus {
         val o=value as? JSONObject ?: error("Invalid credentials status")
@@ -131,7 +231,8 @@ object NativeScreenData {
         val a=value as? JSONArray ?: error("Invalid provider descriptors")
         return (0 until a.length()).map { index ->
             val o=a.getJSONObject(index)
-            NativeProviderDescriptor(o.getString("providerType"),o.getString("labelKey"),o.getString("authRequirement"),if(o.isNull("defaultEndpoint"))null else o.getString("defaultEndpoint"))
+            NativeProviderDescriptor(o.getString("providerType"),o.getString("labelKey"),o.getString("authRequirement"),if(o.isNull("defaultEndpoint"))null else o.getString("defaultEndpoint"),
+                if(o.isNull("defaultModel")) null else o.getString("defaultModel"))
         }
     }
     fun localModels(value:Any): List<NativeLocalModel> {
@@ -163,13 +264,22 @@ object NativeScreenData {
         if(debugAudio!=snapshot.preferences.debugAudio)edits.put("/recordAudioForDebug",debugAudio)
         return JSONObject().put("edits",edits).put("expectedRevision",snapshot.revision)
     }
+    fun overlayPatch(snapshot: NativeSettingsSnapshot, mode: String): JSONObject {
+        require(mode in setOf("always", "background", "never"))
+        return JSONObject().put("expectedRevision", snapshot.revision)
+            .put("edits", JSONObject().put("/androidOverlayTrigger", mode))
+    }
+    fun validProviderEndpoint(value: String, allowWebSocket: Boolean = false): Boolean = runCatching {
+        val uri = java.net.URI(value)
+        val host = uri.host?.lowercase() ?: return@runCatching false
+        (uri.scheme.equals("https", true) || (allowWebSocket && uri.scheme.equals("wss", true)) ||
+            (uri.scheme.equals("http", true) && host in setOf("localhost", "127.0.0.1", "[::1]"))) &&
+            uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null
+    }.getOrDefault(false)
     fun completedMutation(value: Any): Boolean {
         check(value === JSONObject.NULL) { "Unexpected mutation reply" }; return true
     }
-    fun createdVocabulary(value: Any): NativeVocabulary {
-        val o = value as? JSONObject ?: error("Invalid created vocabulary")
-        return NativeVocabulary(o.getString("id"), o.getString("phrase"), optional(o, "note"), o.getBoolean("enabled"))
-    }
+    fun createdVocabulary(value: Any): NativeVocabulary = vocabularyEntry(value as JSONObject)
 }
 
 class MainUiCopy {

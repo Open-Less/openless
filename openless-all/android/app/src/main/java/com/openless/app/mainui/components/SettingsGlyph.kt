@@ -1,0 +1,64 @@
+package com.openless.app.mainui.components
+
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
+
+/** Small monochrome foreground glyphs over the separately tinted settings tiles. */
+enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN }
+
+internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: Int) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND }
+    private val shield = Path().apply { moveTo(12f, 2f); lineTo(21f, 6f); lineTo(20f, 14f); quadTo(18f, 19f, 12f, 22f); quadTo(6f, 19f, 4f, 14f); lineTo(3f, 6f); close() }
+    private val leaf = Path().apply { moveTo(5f, 18f); quadTo(1f, 7f, 20f, 4f); quadTo(20f, 18f, 5f, 18f); close() }
+    private val sparkle = Path().apply {
+        moveTo(12f, 2f); quadTo(14f, 10f, 22f, 12f); quadTo(14f, 14f, 12f, 22f)
+        quadTo(10f, 14f, 2f, 12f); quadTo(10f, 10f, 12f, 2f); close()
+    }
+    override fun draw(canvas: Canvas) {
+        val save = canvas.save()
+        canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+        canvas.scale(bounds.width()/24f, bounds.height()/24f)
+        when (glyph) {
+            SettingsGlyph.PERSON -> { canvas.drawCircle(12f, 7f, 4f, paint); canvas.drawRoundRect(4f, 13f, 20f, 22f, 4f, 4f, paint) }
+            SettingsGlyph.APPEARANCE -> {
+                canvas.drawArc(2f,2f,22f,22f,-90f,180f,true,paint)
+                paint.style = Paint.Style.STROKE; canvas.drawCircle(12f,12f,9f,paint); paint.style = Paint.Style.FILL
+            }
+            SettingsGlyph.WAVE -> for (i in 0..4) {
+                val x = 4f + i*4; val h = if (i == 2) 8f else if (i % 2 == 1) 5f else 3f
+                canvas.drawLine(x,12f-h,x,12f+h,paint)
+            }
+            SettingsGlyph.KEYBOARD -> {
+                paint.style = Paint.Style.STROKE; canvas.drawRoundRect(2f,4f,22f,20f,4f,4f,paint); paint.style = Paint.Style.FILL
+                for (i in 0..3) for (j in 0..1) canvas.drawCircle(6f+i*4,8f+j*4,0.9f,paint)
+                canvas.drawLine(8f,16f,16f,16f,paint)
+            }
+            SettingsGlyph.SHIELD -> {
+                paint.style = Paint.Style.STROKE; canvas.drawPath(shield,paint); paint.style = Paint.Style.FILL
+                canvas.drawLine(8f,12f,11f,15f,paint); canvas.drawLine(11f,15f,16f,9f,paint)
+            }
+            SettingsGlyph.LEAF -> {
+                paint.style = Paint.Style.STROKE; canvas.drawPath(leaf, paint); paint.style = Paint.Style.FILL
+                canvas.drawLine(3f, 21f, 14f, 11f, paint)
+            }
+            SettingsGlyph.SPARKLE -> {
+                paint.style = Paint.Style.STROKE; canvas.drawPath(sparkle, paint); paint.style = Paint.Style.FILL
+            }
+            SettingsGlyph.UNKNOWN -> {
+                paint.style = Paint.Style.STROKE; canvas.drawCircle(12f, 12f, 8f, paint); paint.style = Paint.Style.FILL
+                canvas.drawCircle(12f, 12f, 1.5f, paint)
+            }
+            SettingsGlyph.SLIDERS -> for (i in 0..2) {
+                val y=5f+i*7; canvas.drawLine(3f,y,21f,y,paint); canvas.drawCircle(if (i%2==0) 8f else 16f,y,3f,paint)
+            }
+        }
+        canvas.restoreToCount(save)
+    }
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated by Android") override fun getOpacity() = PixelFormat.TRANSLUCENT
+}

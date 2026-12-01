@@ -4,8 +4,8 @@ package com.openless.app.mainui.core
 object NativeOverlayPolicy {
     enum class Action { NONE, SHOW, HIDE }
 
-    fun hostAllowsOverlay(distributionReady: Boolean, supportsOverlay: Boolean): Boolean =
-        distributionReady && supportsOverlay
+    fun hostAllowsOverlay(distributionReady: Boolean, supportsOverlay: Boolean, localAcceptance: Boolean = false): Boolean =
+        supportsOverlay && (distributionReady || localAcceptance)
 
     fun action(
         hostAllowsOverlay: Boolean,
@@ -16,7 +16,7 @@ object NativeOverlayPolicy {
         permissionGranted: Boolean,
         servicePresent: Boolean,
     ): Action {
-        if (!hostAllowsOverlay) return Action.NONE
+        if (!hostAllowsOverlay || !permissionGranted) return if (servicePresent) Action.HIDE else Action.NONE
         val mode = triggerMode ?: "background"
         val show = mode == "always" || (mode == "background" &&
             !mainVisible && !configurationHandoff && !migrationVisible)

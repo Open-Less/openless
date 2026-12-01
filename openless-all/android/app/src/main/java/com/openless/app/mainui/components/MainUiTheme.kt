@@ -24,16 +24,22 @@ data class MainUiTheme(
 ) {
     companion object {
         fun light() = MainUiTheme(
-            Color.rgb(249, 249, 252), Color.WHITE, Color.rgb(24, 24, 27),
+            Color.rgb(237, 236, 244), Color.WHITE, Color.rgb(24, 24, 27),
             Color.rgb(82, 82, 91), Color.rgb(43, 94, 237), Color.rgb(233, 239, 254),
             Color.rgb(228, 228, 231), Color.rgb(185, 28, 28)
         )
 
         fun dark() = MainUiTheme(
-            Color.rgb(19, 20, 23), Color.rgb(30, 30, 34), Color.rgb(244, 244, 245),
+            Color.rgb(19, 20, 23), Color.rgb(28, 28, 30), Color.rgb(244, 244, 245),
             Color.rgb(180, 180, 189), Color.rgb(112, 158, 255), Color.rgb(37, 49, 75),
             Color.rgb(63, 63, 70), Color.rgb(255, 135, 135)
         )
+
+        fun appearance(context: Context, mode: String): MainUiTheme = when (mode) {
+            "light" -> light()
+            "dark" -> dark()
+            else -> from(context)
+        }
 
         fun from(context: Context): MainUiTheme =
             if (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
@@ -42,10 +48,10 @@ data class MainUiTheme(
 }
 
 object MainUiSpace {
-    const val PAGE = 20
+    const val PAGE = 16
     const val SECTION = 24
     const val CARD = 16
-    const val CARD_RADIUS = 18
+    const val CARD_RADIUS = 24
     const val CONTROL_RADIUS = 12
     const val TOUCH_MIN = 48
     const val DOCK_HEIGHT = 62

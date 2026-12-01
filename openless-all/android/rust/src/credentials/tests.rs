@@ -121,6 +121,39 @@ impl Fixture {
         std::fs::read(&self.store.storage.disk.path).unwrap()
     }
 }
+#[test]
+fn public_channel_endpoint_and_model_never_return_api_key() {
+    let f = Fixture::new("public-channel");
+    let id = f.create("llm", "custom");
+    f.put(&id, "ark.endpoint", "https://example.invalid/v1").unwrap();
+    f.put(&id, "ark.model_id", "fixture-model").unwrap();
+    f.put(&id, "ark.api_key", "fixture-private-token").unwrap();
+    let value = f.call("get_native_channel_fields", json!({"kind":"llm","id":id})).unwrap();
+    assert_eq!(value, json!({"endpoint":"https://example.invalid/v1","model":"fixture-model"}));
+    f.put(&id, "ark.endpoint", "https://example.invalid/v1?token=fixture-private-token").unwrap();
+    let value = f.call("get_native_channel_fields", json!({"kind":"llm","id":id})).unwrap();
+    assert!(value["endpoint"].is_null());
+    assert!(!value.to_string().contains("fixture-private-token"));
+}
+
+#[test]
+fn github_auth_stays_in_process_and_custom_sync_token_is_encrypted_and_not_generic_ipc() {
+    let f = Fixture::new("account-secrets");
+    let github = CredentialKey::new(CredentialNamespace::Marketplace, None, "github.oauth_token").unwrap();
+    let custom = CredentialKey::new(CredentialNamespace::Application, None,
+        openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT).unwrap();
+    f.host.runtime.block_on(f.store.write(github.clone(), SecretValue::new("fixture-github-token"))).unwrap();
+    assert_eq!(f.host.runtime.block_on(f.store.read(github.clone())).unwrap().unwrap().expose_secret(), "fixture-github-token");
+    f.host.runtime.block_on(f.store.write(custom.clone(), SecretValue::new("fixture-custom-token"))).unwrap();
+    let other = AndroidCredentials::with_crypto(&f.root, f.crypto.clone());
+    assert!(f.host.runtime.block_on(other.read(github)).unwrap().is_none());
+    assert_eq!(f.host.runtime.block_on(other.read(custom)).unwrap().unwrap().expose_secret(), "fixture-custom-token");
+    assert!(!f.bytes().windows(b"fixture-custom-token".len()).any(|bytes| bytes == b"fixture-custom-token"));
+    assert!(f.call("set_credential", json!({"account":"cloud_sync.custom_token","provider":"x", "value":"forbidden"})).is_err());
+    let status = f.call("cloud_sync_e2ee_status", json!({})).unwrap();
+    assert!(!status.to_string().contains("fixture-custom-token"));
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.host.runtime.block_on(self.host.backend.shutdown());

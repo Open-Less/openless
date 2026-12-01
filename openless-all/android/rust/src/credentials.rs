@@ -179,6 +179,8 @@ pub struct AndroidCredentials {
     // permits delete-if-blank to race a still-running secret persistence step.
     mutations: Arc<tokio::sync::Mutex<()>>,
     models: Arc<Mutex<Option<LocalModels>>>,
+    // Match the legacy Android OAuth boundary: the GitHub token stays in memory.
+    github_token: Arc<Mutex<Option<SecretValue>>>,
 }
 impl AndroidCredentials {
     pub fn bind_local_models(
@@ -207,6 +209,7 @@ impl AndroidCredentials {
             storage,
             mutations: Arc::new(tokio::sync::Mutex::new(())),
             models: Arc::new(Mutex::new(None)),
+            github_token: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -345,6 +348,10 @@ impl CredentialStore for AndroidCredentials {
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        if is_github_key(&key) {
+            let token = self.github_token.lock().map(|v| v.clone()).map_err(|_| failure());
+            return Box::pin(async move { token });
+        }
         let storage = self.storage.clone();
         run(move || storage.inspect(|root| read_key(root, &key)))
     }
@@ -353,12 +360,20 @@ impl CredentialStore for AndroidCredentials {
         key: CredentialKey,
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        if is_github_key(&key) {
+            let result = self.github_token.lock().map(|mut token| *token = Some(value)).map_err(|_| failure());
+            return Box::pin(async move { result });
+        }
         let storage = self.storage.clone();
         self.mutation(move || {
             storage.mutate(|root| write_key(root, &key, Some(value.expose_secret())))
         })
     }
     fn remove(&self, key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+        if is_github_key(&key) {
+            let result = self.github_token.lock().map(|mut token| *token = None).map_err(|_| failure());
+            return Box::pin(async move { result });
+        }
         let storage = self.storage.clone();
         self.mutation(move || storage.mutate(|root| write_key(root, &key, None)))
     }
@@ -659,7 +674,21 @@ fn entry<'a>(root: &'a Value, slot: ProviderSlot, id: &str) -> &'a Value {
         ProviderSlot::Omni => &root["omni"]["providers"][id],
     }
 }
+fn is_github_key(key: &CredentialKey) -> bool {
+    key.namespace == CredentialNamespace::Marketplace && key.provider_id.is_none() && key.account == "github.oauth_token"
+}
+fn is_custom_sync_key(key: &CredentialKey) -> bool {
+    key.namespace == CredentialNamespace::Application && key.provider_id.is_none()
+        && key.account == openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT
+}
 fn read_key(root: &Value, key: &CredentialKey) -> Result<Option<SecretValue>, BackendError> {
+    if is_custom_sync_key(key) {
+        return match &root["cloud_sync"]["customToken"] {
+            Value::Null => Ok(None),
+            Value::String(s) => Ok(Some(SecretValue::new(s.clone()))),
+            _ => Err(failure()),
+        };
+    }
     if key.namespace == CredentialNamespace::Application {
         let name = match key.account.as_str() {
             "deepseek_suite.config" => "deepseek_suite",
@@ -690,6 +719,15 @@ fn write_key(
     key: &CredentialKey,
     value: Option<&str>,
 ) -> Result<((), bool), BackendError> {
+    if is_custom_sync_key(key) {
+        let next = value.filter(|v| !v.is_empty()).map_or(Value::Null, |v| json!(v));
+        let old = &root["cloud_sync"]["customToken"];
+        if *old == next { return Ok(((), false)); }
+        if !root["cloud_sync"].is_null() && !root["cloud_sync"].is_object() { return Err(failure()); }
+        if let Value::String(old) = &mut root["cloud_sync"]["customToken"] { old.zeroize(); }
+        root["cloud_sync"]["customToken"] = next;
+        return Ok(((), true));
+    }
     let field = field(key)?;
     let (slot, id) = target(root, key)?;
     if slot != ProviderSlot::Omni && entry(root, slot, &id).is_null() {

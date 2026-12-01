@@ -18,6 +18,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.openless.app.MainActivity
 import com.openless.app.mainui.components.FloatingMainDock
+import com.openless.app.mainui.components.MainSettingsGroup
+import com.openless.app.mainui.components.MainSettingsRow
+import com.openless.app.mainui.components.dp
+import com.openless.app.mainui.capture.MainRecordingCard
 import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.core.NativeUiGatewayOwner
@@ -59,22 +63,84 @@ class UiFixtureGateway : NativeUiGateway {
     var voiceSupported = false
     var failMutation = false
     var failNextHistory = false
+    var settingsSupported = false
+    var batchAPorts = false
+    var batchBPorts = false
+    var translationWritable = true
+    private var preferences = JSONObject().put("themeMode", "system").put("historyRetentionDays", 30)
+        .put("recordAudioForDebug", false).put("androidOverlayTrigger", "background").put("translationTargetLanguage", "English")
+    private var revision = 7L
+    var pagedHistorySupported = false
+    var emptyHistory = false
+    var failActivity = false
+    var failCount = false
+    var failDetailRead = false
+    val historyOverrides = mutableMapOf<Int, JSONObject>()
+    var activityResponse = JSONArray()
+    val requests = mutableListOf<Pair<String, JSONObject>>()
     private val queue = NativeCommandQueue(Executor { work.addLast(it) }, Executor { main.post(it) }) { command, raw ->
         commands.add(command)
         val args = JSONObject(raw)
+        requests.add(command to args)
         val value: Any = when (command) {
             "test_initialize" -> JSONObject().put("contractVersion", "2.0.0").put("backend", JSONObject().put("running", true))
             "get_native_capabilities" -> if (failCapabilities) error("fixture capabilities unavailable") else capabilities()
-            "get_history_count" -> 120
-            "get_activity_stats" -> JSONArray()
+            "get_history_count" -> { if (failCount) error("fixture count failure"); if (emptyHistory) 0 else 120 }
+            "get_activity_stats" -> { if (failActivity) error("fixture activity failure"); activityResponse }
+            "get_history_page" -> {
+                if (failDetailRead && args.getInt("limit") == 100) error("fixture detail failure")
+                if (failNextHistory) { failNextHistory = false; error("fixture read failure") }
+                val rows = historyItems()
+                JSONObject().put("total", rows.length()).put("items", JSONArray().apply {
+                    for (i in args.getInt("offset") until minOf(rows.length(), args.getInt("offset") + args.getInt("limit"))) put(rows.getJSONObject(i))
+                })
+            }
             "get_history" -> {
                 if (failNextHistory) { failNextHistory = false; error("fixture read failure") }
-                JSONArray().apply { repeat(120) { index -> put(JSONObject().put("id", "h$index")
-                    .put("createdAt", "2026-11-28T00:00:00Z").put("rawTranscript", "Original $index")
-                    .put("finalText", "Record $index").put("hasAudioRecording", false)) } }
+                historyItems()
             }
             "list_vocab" -> JSONArray().put(JSONObject().put("id", "v1").put("phrase", "Existing phrase").put("note", "Actual note").put("enabled", true))
+            "get_native_translation_config" -> JSONObject().put("targetLanguage", preferences.getString("translationTargetLanguage"))
+                .put("effective", preferences.getString("translationTargetLanguage").isNotEmpty())
+                .put("revision", revision).put("writable", translationWritable)
+                .put("catalog", JSONArray().put(JSONObject().put("code", "en").put("nativeName", "English"))
+                    .put(JSONObject().put("code", "ja").put("nativeName", "日本語")))
+            "get_native_vocabulary_page" -> {
+                val rows = (0..58).map { index ->
+                    val source = if (index < 57) "learned" else "manual"
+                    JSONObject().put("id", "term-$index").put("phrase", "Phrase $index").put("source", source)
+                        .put("enabled", index != 58)
+                }.filter { args.getString("source").let { source -> source == "all" || source == it.getString("source") } }
+                JSONObject().put("total", rows.size).put("items", JSONArray(rows.drop(args.getInt("offset")).take(args.getInt("limit"))))
+            }
             "list_style_packs" -> JSONArray().put(JSONObject().put("id", "style1").put("name", "Actual style").put("description", "Stored description").put("enabled", true))
+            "get_settings_snapshot" -> JSONObject().put("revision", revision).put("preferences", preferences)
+            "update_setting_fields" -> {
+                mutationArguments.add(args)
+                check(args.getLong("expectedRevision") == revision)
+                val edits = args.getJSONObject("edits")
+                for (key in edits.keys()) preferences.put(key.removePrefix("/"), edits.get(key))
+                JSONObject().put("revision", ++revision).put("preferences", preferences)
+            }
+            "get_native_channel_fields" -> JSONObject().put("endpoint", "https://fixture.example/v1").put("model", "fixture-model")
+            "validate_native_channel" -> JSONObject().put("ok", true).put("latencyMs", 34)
+            "create_channel" -> "new-fixture-channel"
+            "set_credential" -> { mutationArguments.add(args); JSONObject() }
+            "rename_channel", "set_channel_enabled", "reorder_channels", "delete_channel" -> {
+                mutationArguments.add(args); JSONObject.NULL
+            }
+            "cloud_sync_e2ee_status" -> JSONObject().put("authState", "signed_in").put("syncState", "unlock_required")
+                .put("serviceOrigin", "https://apic.openless.top:9443").put("account", JSONObject().put("login", "fixture-user"))
+            "list_native_marketplace" -> JSONArray().put(JSONObject().put("id", "fixture-market").put("name", "Actual market pack")
+                .put("description", "Market description").put("authorLogin", "fixture-author"))
+            "get_native_marketplace_detail", "install_native_marketplace_pack" -> JSONObject().put("id", "fixture-market")
+                .put("name", "Actual market pack").put("description", "Market description")
+            "get_credentials" -> JSONObject().put("activeAsrProvider", "whisper").put("activeLlmProvider", "openai")
+                .put("pipelineMode", "traditional").put("asrConfigured", true).put("llmConfigured", false).put("omniConfigured", false)
+            "list_provider_descriptors" -> JSONArray().put(JSONObject().put("providerType", "fixture-provider")
+                .put("labelKey", "fixture.provider").put("authRequirement", "api_key"))
+            "list_local_models" -> JSONArray()
+            "get_host_port_status" -> JSONObject().put("recorder", "fixture-recorder").put("textInsertion", "fixture-insertion").put("overlayControl", "not-implemented")
             "get_settings" -> JSONObject().put("themeMode", "system").put("historyRetentionDays", 30).put("recordAudioForDebug", false)
             "list_channels" -> JSONArray().put(JSONObject().put("id", "channel1").put("name", "Added channel").put("providerType", "openai").put("enabled", true))
             "add_vocab", "update_vocab", "remove_vocab", "set_vocab_enabled" -> {
@@ -88,10 +154,21 @@ class UiFixtureGateway : NativeUiGateway {
         }
         JSONObject().put("ok", true).put("value", value).toString()
     }
+    private fun historyItems() = JSONArray().apply {
+        if (!emptyHistory) repeat(120) { index -> put(historyOverrides[index] ?: JSONObject().put("id", "h$index")
+            .put("createdAt", "2026-11-28T00:00:00Z").put("rawTranscript", "Original $index")
+            .put("finalText", "Record $index").put("hasAudioRecording", false)) }
+    }
     private fun capabilities() = JSONObject().put("contractVersion", "2.0.0")
         .put("platform", JSONObject().put("supportsInAppDictation", voiceSupported).put("supportsOverlay", false))
         .put("supportedCommands", JSONArray(listOf("get_history_count", "get_activity_stats", "get_history", "list_vocab",
-            "list_style_packs", "get_settings", "list_channels", "add_vocab", "update_vocab", "remove_vocab", "set_vocab_enabled")))
+            "list_style_packs", "get_settings", "list_channels", "add_vocab", "update_vocab", "remove_vocab", "set_vocab_enabled") +
+            (if (settingsSupported) listOf("get_settings_snapshot", "update_setting_fields", "get_credentials", "list_provider_descriptors", "list_local_models", "get_host_port_status") else emptyList()) +
+            (if (pagedHistorySupported) listOf("get_history_page") else emptyList()) +
+            (if (batchAPorts) listOf("get_native_channel_fields", "validate_native_channel", "create_channel", "set_credential", "rename_channel",
+                "set_channel_enabled", "reorder_channels", "delete_channel", "cloud_sync_e2ee_status", "list_native_marketplace",
+                "get_native_marketplace_detail", "install_native_marketplace_pack") else emptyList()) +
+            (if (batchBPorts) listOf("get_native_translation_config", "get_native_vocabulary_page") else emptyList())))
         .put("portStatus", JSONObject().put("readyForDistribution", false))
 
     override fun openScope(): NativeCommandQueue.Scope = queue.openScope()
@@ -152,6 +229,10 @@ class NativeMainActivityTest {
         assertTrue("Native dock button must be enabled", button.isEnabled)
         assertTrue(button.performClick()); settle()
     }
+    private fun tapSettingsRow(activity: MainActivity, label: String) {
+        val row = all(root(activity)).filterIsInstance<MainSettingsRow>().first { it.contentDescription.toString().substringBefore(',') == label }
+        assertTrue(row.performClick()); settle()
+    }
     private fun button(view: View, label: String): Button = all(view).filterIsInstance<Button>().single { it.text.toString() == label }
     private fun latestDialog(): AlertDialog = ShadowAlertDialog.getLatestAlertDialog().also { assertTrue(it.isShowing) }
     private fun addEditor(activity: MainActivity): AlertDialog {
@@ -163,6 +244,384 @@ class NativeMainActivityTest {
     }
     private fun mutationCount() = host.commands.count { it in listOf("add_vocab", "update_vocab", "remove_vocab", "set_vocab_enabled") }
 
+    @Test fun overviewUsesBoundedRecentPageAndPeriodSwitchesNeverReadOrStartRecording() {
+        host.pagedHistorySupported = true
+        host.settingsSupported = true
+        host.activityResponse = JSONArray().put(JSONObject().put("date", java.time.LocalDate.now().toString())
+            .put("count", 2).put("chars", 321).put("durationMs", 10000))
+        val activity = start()
+        val dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
+        assertTrue(texts(dashboard).containsAll(listOf("321", "10 s", "5 s", "120", "Retained records")))
+        assertTrue(texts(dashboard).containsAll(listOf("Record 0", "Record 1", "Record 2")))
+        assertFalse(texts(dashboard).contains("Record 3"))
+        assertFalse(texts(root(activity)).contains("Native port status"))
+        assertFalse(host.commands.contains("get_host_port_status"))
+        assertFalse(host.commands.contains("get_history"))
+        val request = host.requests.single { it.first == "get_history_page" }.second
+        assertEquals(0, request.getInt("offset"))
+        assertEquals(3, request.getInt("limit"))
+        val reads = host.commands.toList()
+        button(dashboard, "Last 30 days").performClick()
+        assertTrue(texts(dashboard).contains("Last 30 days · 2 sessions"))
+        button(dashboard, "Last 7 days").performClick()
+        assertTrue(texts(dashboard).contains("Last 7 days · 2 sessions"))
+        assertEquals(reads, host.commands)
+        assertTrue(host.mutationArguments.isEmpty())
+        assertEquals(1, all(root(activity)).filterIsInstance<MainRecordingCard>().size)
+        assertNull(shadowOf(activity).lastRequestedPermission)
+        button(dashboard, "View all history").performClick(); settle()
+        assertEquals("History", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        assertEquals(50, host.requests.last { it.first == "get_history_page" }.second.getInt("limit"))
+    }
+    @Test fun overviewLegacyFallbackPreviewsThreeAndRecentTapKeepsExistingDetailActions() {
+        val activity = start()
+        val dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
+        assertEquals(1, host.commands.count { it == "get_history" })
+        assertFalse(texts(dashboard).contains("Record 3"))
+        val preview = all(dashboard).filterIsInstance<com.openless.app.mainui.components.MainProductRow>().first()
+        preview.performClick()
+        val detail = all(root(activity)).filterIsInstance<NativeHistoryDetailView>().single()
+        assertTrue(texts(detail).contains("Original 0"))
+        assertTrue(texts(detail).contains("Copy original"))
+        assertEquals(View.GONE, dock(activity).visibility)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        controller!!.recreate(); settle()
+        val recreated = controller!!.get()
+        assertTrue(texts(detail(recreated)).contains("Original 0"))
+        detail(recreated).closeButton.performClick(); settle()
+        assertEquals(View.VISIBLE, dock(recreated).visibility)
+        assertEquals("Home", all(dock(recreated)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+    }
+    private fun detail(activity: MainActivity) = all(root(activity)).filterIsInstance<NativeHistoryDetailView>().single()
+    private fun openRecord(activity: MainActivity, index: Int = 0) {
+        val row = all(root(activity)).filterIsInstance<NativeHistoryCard>().single { it.recordId == "h$index" }
+        assertTrue(row.performClick()); settle()
+    }
+    @Test fun fullscreenHistoryCloseAndSystemBackKeepSourceScrollAndTabBackStack() {
+        val activity = start()
+        tapDock(activity, "History")
+        val source = all(root(activity)).filterIsInstance<ScrollView>().single()
+        source.scrollTo(0, 300)
+        val clearance = source.paddingBottom
+        openRecord(activity)
+        assertEquals(View.INVISIBLE, source.visibility)
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, source.importantForAccessibility)
+        assertEquals(clearance, source.paddingBottom)
+        assertEquals(View.GONE, dock(activity).visibility)
+        assertTrue(all(dock(activity)).filterIsInstance<Button>().none { it.isEnabled })
+        val body = detail(activity).parent as View
+        assertEquals(body.height - body.paddingTop - body.paddingBottom, detail(activity).height)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        val reads = host.commands.toList()
+        detail(activity).closeButton.performClick(); settle()
+        assertEquals(View.VISIBLE, source.visibility)
+        assertEquals(300, source.scrollY)
+        assertEquals(reads, host.commands)
+        openRecord(activity)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertFalse(activity.isFinishing)
+        assertTrue(all(root(activity)).none { it is NativeHistoryDetailView })
+        assertEquals(View.VISIBLE, dock(activity).visibility)
+        assertEquals(300, source.scrollY)
+        assertEquals("History", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals("Home", all(dock(activity)).filterIsInstance<Button>().single { it.isSelected }.text.toString())
+    }
+    @Test fun recreationRestoresDetailIdentityScrollAndLoadedSourcePagesWithoutBundlingText() {
+        host.pagedHistorySupported = true
+        val raw = "Original 105\n" + "long transcript line\n".repeat(400)
+        host.historyOverrides[105] = JSONObject().put("id", "h105").put("createdAt", "2026-11-28T00:00:00Z")
+            .put("rawTranscript", raw).put("finalText", "Record 105").put("hasAudioRecording", JSONObject.NULL)
+        val activity = start("history")
+        repeat(2) { button(root(activity), "Load more").performClick(); settle() }
+        val source = all(root(activity)).filterIsInstance<ScrollView>().single()
+        source.scrollTo(0, Int.MAX_VALUE)
+        val sourceY = source.scrollY
+        assertTrue(sourceY > 4000)
+        openRecord(activity, 105)
+        detail(activity).scroll.scrollTo(0, 300)
+        val state = android.os.Bundle()
+        controller!!.saveInstanceState(state)
+        assertEquals("h105", state.getString("main.historyDetailId"))
+        assertEquals(120, state.getInt("main.historyShown"))
+        assertFalse(state.toString().contains(raw))
+        controller!!.recreate(); settle()
+        val recreated = controller!!.get()
+        assertEquals(View.GONE, dock(recreated).visibility)
+        assertTrue(texts(detail(recreated)).contains(raw))
+        assertTrue(texts(detail(recreated)).contains("Recording availability is unknown for this record."))
+        assertEquals(300, detail(recreated).scroll.scrollY)
+        val restoredSource = all(root(recreated)).filterIsInstance<ScrollView>().single { it !== detail(recreated).scroll }
+        assertEquals(sourceY, restoredSource.scrollY)
+        assertTrue(texts(restoredSource).contains("Record 119"))
+        activity.onCoreEvent("history", "{}") // destroyed Activity cannot affect the recreated page
+        recreated.onCoreEvent("history", "{}")
+        mainLooper().idleFor(java.time.Duration.ofMillis(300))
+        assertEquals(View.GONE, dock(recreated).visibility)
+        assertTrue(texts(detail(recreated)).contains(raw))
+        recreated.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.VISIBLE, dock(recreated).visibility)
+        assertEquals(sourceY, all(root(recreated)).filterIsInstance<ScrollView>().single().scrollY)
+    }
+    @Test fun detailRestoreFailureCanRetryAndMissingRecordStillHasCloseNavigation() {
+        host.pagedHistorySupported = true
+        val activity = start("history")
+        openRecord(activity)
+        host.failDetailRead = true
+        controller!!.recreate(); settle()
+        var recreated = controller!!.get()
+        assertTrue(texts(detail(recreated)).contains("Could not load this record. Please retry."))
+        assertEquals(View.GONE, dock(recreated).visibility)
+        host.failDetailRead = false
+        button(detail(recreated), "Retry").performClick(); settle()
+        assertTrue(texts(detail(recreated)).contains("Original 0"))
+        host.emptyHistory = true
+        controller!!.recreate(); settle()
+        recreated = controller!!.get()
+        assertTrue(texts(detail(recreated)).any { it.contains("no longer available") })
+        assertTrue(all(detail(recreated)).filterIsInstance<Button>().none { it.text == "Copy result" })
+        detail(recreated).closeButton.performClick(); settle()
+        assertEquals(View.VISIBLE, dock(recreated).visibility)
+        assertFalse(recreated.isFinishing)
+    }
+    @Test fun closingDuringRestorationFencesPendingReadsAndNeverResurrectsDetail() {
+        host.pagedHistorySupported = true
+        host.historyOverrides[0] = JSONObject().put("id", "h0").put("createdAt", "timestamp")
+            .put("rawTranscript", "long original line\n".repeat(300)).put("finalText", "Record 0")
+        val activity = start("history")
+        all(root(activity)).filterIsInstance<ScrollView>().single().scrollTo(0, 300)
+        openRecord(activity)
+        detail(activity).scroll.scrollTo(0, 250)
+        val state = android.os.Bundle()
+        controller!!.saveInstanceState(state)
+        controller!!.pause().stop().destroy()
+        controller = Robolectric.buildActivity(MainActivity::class.java).create(state).start().resume().visible()
+        host.drainWorker(); mainLooper().idle() // initialize -> capability request
+        host.drainWorker(); mainLooper().idle() // capabilities -> source and detail reads queued
+        val recreated = controller!!.get()
+        assertTrue(texts(detail(recreated)).contains("Loading record…"))
+        val pendingState = android.os.Bundle()
+        controller!!.saveInstanceState(pendingState)
+        assertEquals(250, pendingState.getInt("main.historyDetailScroll"))
+        assertEquals(300, pendingState.getBundle("main.scrolls")!!.getInt("HISTORY:MY_STYLES"))
+        detail(recreated).closeButton.performClick()
+        settle()
+        assertTrue(all(root(recreated)).none { it is NativeHistoryDetailView })
+        assertEquals(View.VISIBLE, dock(recreated).visibility)
+        assertTrue(texts(root(recreated)).contains("Record 0"))
+    }
+    @Test fun detailPageCopiesFullTextsAndSharesBothThroughSystemChooserWithoutClosing() {
+        val raw = "Original 0\n" + "原文😀".repeat(500)
+        val result = "Record 0\n" + "结果😀".repeat(500)
+        host.historyOverrides[0] = JSONObject().put("id", "h0").put("createdAt", "2026-11-28T00:00:00Z")
+            .put("rawTranscript", raw).put("finalText", result).put("hasAudioRecording", true)
+        val activity = start()
+        all(root(activity)).filterIsInstance<com.openless.app.mainui.components.MainProductRow>().first().performClick(); settle()
+        val page = detail(activity)
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        button(page, "Copy result").performClick()
+        assertEquals(result, clipboard.primaryClip!!.getItemAt(0).text.toString())
+        button(page, "Copy original").performClick()
+        assertEquals(raw, clipboard.primaryClip!!.getItemAt(0).text.toString())
+        button(page, "Share text").performClick()
+        val chooser = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        val share = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        assertEquals(Intent.ACTION_SEND, share.action)
+        assertEquals("text/plain", share.type)
+        assertEquals("Result\n$result\n\nOriginal\n$raw", share.getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals("OpenLess 2026-11-28T00:00:00Z", share.getStringExtra(Intent.EXTRA_SUBJECT))
+        assertSame(page, detail(activity))
+        assertEquals(View.GONE, dock(activity).visibility)
+        assertTrue(all(page).filterIsInstance<Button>().all { it.minimumHeight >= activity.dp(48) })
+        controller!!.pause().stop().start().resume().visible(); settle()
+        assertTrue(texts(detail(activity)).contains(raw))
+        assertEquals(View.GONE, dock(activity).visibility)
+    }
+    @Test fun overviewEmptyDataShowsZeroButReadFailuresStayUnknownWithRetry() {
+        host.emptyHistory = true
+        val activity = start()
+        var dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
+        assertTrue(texts(dashboard).contains("No retained records"))
+        assertTrue(texts(dashboard).contains("0 s"))
+        host.failActivity = true
+        host.failCount = true
+        host.failNextHistory = true
+        tapDock(activity, "History")
+        host.failNextHistory = true
+        tapDock(activity, "Home")
+        dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
+        assertEquals(5, texts(dashboard).count { it == "—" }) // four metrics plus trend summary
+        assertEquals(3, texts(dashboard).count { it == "Could not load. Please retry." })
+        assertFalse(button(dashboard, "Last 30 days").isEnabled)
+        assertFalse(texts(dashboard).contains("No retained records"))
+        host.failActivity = false
+        host.failCount = false
+        button(dashboard.activityStatus, "Retry").performClick(); settle()
+        dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
+        assertTrue(texts(dashboard).contains("0 s"))
+        assertTrue(texts(dashboard).contains("No retained records"))
+    }
+    @Test fun settingsGroupsKeepDiagnosticsSeparateAndLoadingDoesNotAuthorizeOrMutate() {
+        host.settingsSupported = true
+        val activity = start("settings")
+        val groups = all(root(activity)).filterIsInstance<MainSettingsGroup>()
+        assertEquals(listOf("Account", "General", "Keyboard settings", "Help and about", "Advanced"),
+            groups.map { (it.getChildAt(0) as TextView).text.toString() })
+        assertFalse(texts(root(activity)).contains("fixture-provider"))
+        assertFalse(host.commands.contains("get_credentials"))
+        tapSettingsRow(activity, "Advanced diagnostics")
+        assertTrue(texts(root(activity)).contains("fixture-provider"))
+        assertTrue(texts(root(activity)).any { it.contains("fixture-recorder") })
+        assertTrue(texts(root(activity)).contains("Overlay runtime status"))
+        assertEquals(View.GONE, dock(activity).visibility)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.VISIBLE, dock(activity).visibility)
+        tapSettingsRow(activity, "Keyboard and floating overlay")
+        assertTrue(texts(root(activity)).contains("IME status"))
+        assertFalse(texts(root(activity)).contains("Overlay runtime status"))
+        assertTrue(host.mutationArguments.isEmpty())
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+    @Test fun groupedAppearanceEditorStillSavesWithTheReadRevision() {
+        host.settingsSupported = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Appearance")
+        val appearance = all(root(activity)).filterIsInstance<MainSettingsRow>().single {
+            it.contentDescription.toString().startsWith("Appearance theme,")
+        }
+        assertTrue(appearance.performClick())
+        val dialog = latestDialog()
+        dialog.listView.performItemClick(dialog.listView.getChildAt(1), 1, 1)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        settle()
+        assertFalse(dialog.isShowing)
+        assertEquals(1, host.mutationArguments.size)
+        assertEquals(7L, host.mutationArguments.single().getLong("expectedRevision"))
+        assertEquals("light", host.mutationArguments.single().getJSONObject("edits").getString("/themeMode"))
+    }
+    @Test fun settingsChannelEditorReadsOnlyPublicValuesTestsSavedChannelAndPersistsExplicitEdits() {
+        host.settingsSupported = true; host.batchAPorts = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Added channel")
+        val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
+        val editors = all(form).filterIsInstance<EditText>()
+        fun field(label: String) = editors.single { it.contentDescription == label }
+        assertEquals("https://fixture.example/v1", field("Base URL").text.toString())
+        assertEquals("fixture-model", field("Model").text.toString())
+        assertTrue(field("API Key").text.isEmpty())
+        assertFalse(field("API Key").isSaveEnabled)
+        button(form, "Test saved configuration").performClick(); settle()
+        assertTrue(texts(form).contains("Connection succeeded · 34ms"))
+        assertEquals("channel1", host.requests.last { it.first == "validate_native_channel" }.second.getString("id"))
+        field("Display name").setText("Renamed")
+        field("Model").setText("custom-model")
+        button(form, "Save configuration").performClick(); settle()
+        assertEquals("Renamed", host.mutationArguments.first().getString("name"))
+        assertTrue(host.mutationArguments.any { it.optString("value") == "custom-model" && it.optString("provider") == "channel1" })
+        assertFalse(host.mutationArguments.any { it.optString("account").endsWith("api_key") })
+        assertTrue(all(root(activity)).none { it is NativeChannelEditorView })
+        assertEquals(View.GONE, dock(activity).visibility)
+    }
+    @Test fun overlayModeIsRevisionBoundAndAccountReadsRealStatusWithoutMutating() {
+        host.settingsSupported = true; host.batchAPorts = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Keyboard and floating overlay")
+        tapSettingsRow(activity, "Display mode")
+        val dialog = latestDialog()
+        dialog.listView.performItemClick(dialog.listView.getChildAt(2), 2, 2)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        val patch = host.mutationArguments.single()
+        assertEquals(7L, patch.getLong("expectedRevision"))
+        assertEquals("never", patch.getJSONObject("edits").getString("/androidOverlayTrigger"))
+        assertNull(shadowOf(activity).nextStartedActivity)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        tapSettingsRow(activity, "Account and cloud sync")
+        assertTrue(texts(root(activity)).contains("fixture-user"))
+        assertTrue(texts(root(activity)).contains("Encrypted sync: Unlock required"))
+        assertEquals(1, host.commands.count { it == "cloud_sync_e2ee_status" })
+        assertEquals(1, host.mutationArguments.size)
+    }
+    @Test fun marketLoadsRealPreviewAndInstallsOnlyAfterExplicitConfirmation() {
+        host.batchAPorts = true
+        val activity = start()
+        tapDock(activity, "Style"); tapDock(activity, "Market")
+        assertTrue(texts(root(activity)).contains("Actual market pack"))
+        assertFalse(host.commands.contains("install_native_marketplace_pack"))
+        all(root(activity)).filterIsInstance<com.openless.app.mainui.components.MainProductRow>().single().performClick(); settle()
+        val dialog = latestDialog()
+        assertFalse(host.commands.contains("install_native_marketplace_pack"))
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        assertEquals("fixture-market", host.requests.single { it.first == "install_native_marketplace_pack" }.second.getString("id"))
+    }
+    @Test fun rootScrimTracksDockAndNeverOwnsTouchOrAccessibility() {
+        val activity = start()
+        val scrim = all(root(activity)).filterIsInstance<com.openless.app.mainui.components.NativeBottomChrome>().single()
+        assertEquals(activity.dp(108), scrim.height)
+        assertFalse(scrim.isClickable)
+        assertFalse(scrim.isFocusable)
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, scrim.importantForAccessibility)
+        tapDock(activity, "History"); openRecord(activity)
+        assertEquals(View.GONE, scrim.visibility)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.VISIBLE, scrim.visibility)
+    }
+    @Test fun liveTranslationReadsSavedTargetAndChangesThroughRevisionBoundWrite() {
+        host.settingsSupported = true; host.batchBPorts = true
+        val activity = start()
+        tapDock(activity, "Style"); tapDock(activity, "Translate")
+        assertTrue(texts(root(activity)).contains("English"))
+        assertTrue(texts(root(activity)).contains("Translation model"))
+        assertTrue(texts(root(activity)).contains("Not configured"))
+        assertTrue(host.mutationArguments.isEmpty())
+        tapSettingsRow(activity, "English")
+        val picker = latestDialog()
+        picker.listView.performItemClick(picker.listView.getChildAt(2), 2, 2)
+        picker.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        val args = host.mutationArguments.single()
+        assertEquals(7L, args.getLong("expectedRevision"))
+        assertEquals("日本語", args.getJSONObject("edits").getString("/translationTargetLanguage"))
+        assertTrue(texts(root(activity)).contains("日本語"))
+    }
+    @Test fun readOnlyTranslationTargetHasNoWriteAction() {
+        host.settingsSupported = true; host.batchBPorts = true; host.translationWritable = false
+        val activity = start()
+        tapDock(activity, "Style"); tapDock(activity, "Translate")
+        val row = all(root(activity)).filterIsInstance<MainSettingsRow>().single { it.contentDescription == "English" }
+        assertFalse(row.isClickable)
+        assertTrue(texts(root(activity)).any { it.contains("read-only target") })
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun vocabularyFiltersQueryNativeSourceAcrossPagesWithoutWriting() {
+        host.batchBPorts = true
+        val activity = start("vocabulary")
+        assertEquals(50, all(root(activity)).filterIsInstance<NativeVocabularyRow>().size)
+        button(root(activity), "Load more phrases").performClick(); settle()
+        assertEquals(59, all(root(activity)).filterIsInstance<NativeVocabularyRow>().size)
+        val filter = all(root(activity)).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
+        button(filter, "Manual").performClick(); settle()
+        assertTrue(button(filter, "Manual").isSelected)
+        assertEquals("manual", host.requests.last { it.first == "get_native_vocabulary_page" }.second.getString("source"))
+        assertEquals(listOf("Phrase 57, Manual", "Phrase 58, Manual, Disabled"),
+            all(root(activity)).filterIsInstance<NativeVocabularyRow>().map { it.contentDescription.toString() })
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun historyCardUsesFormattedMetadataThreeLineBodyAndMappedFailure() {
+        host.historyOverrides[0] = JSONObject().put("id", "h0").put("createdAt", "2026-11-28T00:00:00Z")
+            .put("rawTranscript", "Original 0").put("finalText", "Record 0")
+            .put("durationMs", 65000).put("errorCode", "polishFailed")
+        val activity = start("history")
+        val card = all(root(activity)).filterIsInstance<NativeHistoryCard>().first()
+        val labels = all(card).filterIsInstance<TextView>()
+        assertEquals(activity.dp(16), card.paddingStart)
+        assertFalse(labels[0].text.contains("T00:00:00Z"))
+        assertEquals("1 min 5 s", labels[1].text)
+        assertEquals(3, labels.single { it.text.toString() == "Record 0" }.maxLines)
+        assertTrue(texts(card).any { it.contains("Polishing incomplete; original retained") })
+        openRecord(activity)
+        assertTrue(texts(detail(activity)).contains("Original 0"))
+    }
     @Test fun fiveDestinationsLoadRealGatewayResultsAndUseNativeDockSelection() {
         val activity = start()
         assertTrue(texts(root(activity)).contains("Retained records"))
@@ -171,7 +630,9 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).contains("Record 0"))
         assertTrue(texts(root(activity)).contains("Showing 100 of 120 items"))
         tapDock(activity, "Words"); assertTrue(texts(root(activity)).contains("Existing phrase"))
-        tapDock(activity, "Settings"); assertTrue(texts(root(activity)).contains("Added channel"))
+        tapDock(activity, "Settings")
+        tapSettingsRow(activity, "Speech and language models"); assertTrue(texts(root(activity)).contains("Added channel"))
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
         tapDock(activity, "Style"); assertTrue(texts(root(activity)).contains("Actual style"))
         assertEquals(listOf("Words", "My styles", "Market", "Translate"),
             all(dock(activity)).filterIsInstance<Button>().map { it.text.toString() })
@@ -182,7 +643,8 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).any { it.contains("not ready to replace") })
         assertTrue(texts(root(activity)).any { it.contains("Recording port migration") })
         tapDock(activity, "Settings")
-        assertTrue(texts(root(activity)).any { it.contains("overlay port is not implemented") })
+        tapSettingsRow(activity, "Keyboard and floating overlay")
+        assertTrue(texts(root(activity)).any { it.contains("Allow display over other apps") || it.contains("Overlay is not enabled") })
         assertTrue(host.commands.none { it.contains("start_dictation") || it.contains("overlay") || it.contains("permission") })
     }
     @Test fun capabilityFailureStaysOnStartupErrorInsteadOfTreatingRunningBackendAsReady() {

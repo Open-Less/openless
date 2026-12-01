@@ -35,4 +35,12 @@ Source-set isolation is now in place: standalone staging excludes legacy `OpenLe
 
 ## Current safety gate
 
-The native host embeds `readyForDistribution=false` while parity is incomplete. `verifyNativePayload` must continue rejecting an installable APK until the above evidence exists. No device install, permission grant, default-IME switch or data reset is implied by this document.
+The native host embeds `readyForDistribution=false` while parity is incomplete. `verifyNativePayload` must continue rejecting distribution APK/AAB packaging until the above evidence exists. No device install, permission grant, default-IME switch or data reset is implied by this document.
+
+## Explicit local debug acceptance exception
+
+For user-authorized local UI acceptance only, `scripts/build-native-debug-acceptance.sh --accept-incomplete-native-debug` builds a standard-debug-signed arm64-v8a APK. This is not feature parity, production distribution, or an upgrade guarantee. It does not change `readyForDistribution=false`, host capability gates, or the strict `verifyNativePayload` validator.
+
+The separate `verifyLocalDebugPayload` path requires the exact acknowledgement `-PopenlessLocalDebugAcceptance=I_ACCEPT_INCOMPLETE_NATIVE_DEBUG`, a single arm64-v8a ABI, no CI environment and no release signing credentials. Only `assembleDebug`/`packageDebug` opt into it; release and all AAB packaging retain the production validator. It accepts only unchanged schema-1 `repository-bootstrap` metadata with readiness false, and still checks ELF/ABI, native dependencies, Rime assets and absence of Web payloads.
+
+The script builds the current Rust host in release mode, compiles the current Rime bridge, verifies the pinned Sherpa archive, generates real Rime precompiled dictionaries, copies all native inputs into an isolated external staging directory and strips only those copies. JNI libraries remain compressed in the APK. The version name ends in `-local-debug-acceptance`; the package ID stays unchanged to preserve existing native component contracts. A production-signed installation may reject this debug certificate: do not uninstall or clear user data to force an upgrade. No device operation is automatic.

@@ -161,6 +161,21 @@ class MainRecordingActivityTest {
         assertEquals(0, app.capture.listeners.size)
         assertEquals(0, app.capture.cancels)
     }
+    @Test fun recentHistoryDetailHidesRecordingVisibilityWithoutStartingOrCancellingCapture() {
+        val activity = start()
+        val preview = all(root(activity)).filterIsInstance<com.openless.app.mainui.components.MainProductRow>().first()
+        preview.performClick(); settle()
+        assertEquals(1, all(root(activity)).filterIsInstance<NativeHistoryDetailView>().size)
+        assertTrue(app.capture.visibility.values.none { it })
+        assertEquals(0, app.capture.starts)
+        assertEquals(0, app.capture.cancels)
+        assertNull(shadowOf(activity).lastRequestedPermission)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertTrue(app.capture.visibility.values.any { it })
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertEquals(0, app.capture.starts)
+        assertEquals(0, app.capture.cancels)
+    }
     @Test fun permissionResultAfterLeavingOverviewDoesNotStartOrWriteElsewhere() {
         val activity = start()
         button(activity, "Enable microphone").performClick()

@@ -82,6 +82,7 @@ fn capabilities() -> openless_core::PlatformCapabilities {
     let mut caps = openless_core::PlatformCapabilities::default();
     caps.platform = "android".into();
     caps.supports_in_app_dictation = true;
+    caps.supports_overlay = cfg!(target_os = "android");
     caps
 }
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
@@ -221,6 +222,8 @@ const SUPPORTED: &[&str] = &[
     "get_activity_stats",
     "get_history_count",
     "list_vocab",
+    "get_native_vocabulary_page",
+    "get_native_translation_config",
     "add_vocab",
     "remove_vocab",
     "update_vocab",
@@ -241,10 +244,24 @@ const SUPPORTED: &[&str] = &[
     "set_channel_enabled",
     "reorder_channels",
     "record_channel_test",
+    "validate_native_channel",
+    "get_native_channel_fields",
+    "cloud_sync_e2ee_status",
+    "cloud_sync_e2ee_begin_sign_in",
+    "cloud_sync_e2ee_poll_sign_in",
+    "cloud_sync_e2ee_cancel_sign_in",
+    "cloud_sync_e2ee_sign_out",
+    "cloud_sync_e2ee_refresh_backup_metadata",
+    "cloud_sync_e2ee_configure_server",
+    "cloud_sync_e2ee_sign_in_with_token",
+    "list_native_marketplace",
+    "get_native_marketplace_detail",
+    "install_native_marketplace_pack",
+    "activate_native_style",
 ];
 fn port_status() -> Value {
     let mut status = host_metadata();
-    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"metadata-and-credential-status-only; provider-runtime-partial","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
+    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-or-local-acceptance-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"saved-channel-validation; device-untested","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
     status
         .as_object_mut()
         .expect("metadata object")
@@ -253,7 +270,7 @@ fn port_status() -> Value {
 }
 fn native_capabilities() -> Value {
     let mut status = host_metadata();
-    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":capabilities(),"supportedCommands":SUPPORTED,"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug"],"portStatus":port_status()});
+    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":capabilities(),"supportedCommands":SUPPORTED,"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug","/androidOverlayTrigger","/androidOverlayActivationMode","/androidOverlaySizeDp","/translationTargetLanguage"],"portStatus":port_status()});
     status.as_object_mut().expect("metadata object").extend(
         capabilities
             .as_object()
@@ -378,6 +395,39 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "get_history_count" => json!(b.list_history().map_err(|e| e.to_string())?.len()),
         "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),
+        "get_native_translation_config" => {
+            #[derive(serde::Deserialize, serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Language { code: String, native_name: String }
+            let catalog: Vec<Language> = serde_json::from_str(include_str!("../../../app/contract/language-catalog.json"))
+                .map_err(|_| "Invalid bundled language catalog")?;
+            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
+            let prefs = b.get_preferences();
+            json!({"catalog": catalog, "targetLanguage": prefs.translation_target_language,
+                "effective": openless_core::style_packs::translation_effective(true,
+                    &prefs.translation_target_language, &prefs.working_languages),
+                "revision": b.snapshot().preferences_revision, "writable": true})
+        }
+        "get_native_vocabulary_page" => {
+            let source = required(&args, "source")?;
+            if !matches!(source, "all" | "manual" | "learned") { return Err("Invalid vocabulary source".into()); }
+            let offset = args["offset"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("Invalid offset")?;
+            let limit = args["limit"].as_u64().filter(|n| (1..=100).contains(n)).ok_or("Invalid limit")? as usize;
+            let entries = b.list_vocabulary().map_err(|e| e.to_string())?;
+            let mut total = 0usize;
+            let mut items = Vec::with_capacity(limit);
+            for entry in &entries {
+                let classified = if entry.note.as_deref() == Some(openless_core::shared_types::LEARNED_VOCAB_NOTE) { "learned" } else { "manual" };
+                if source != "all" && source != classified { continue; }
+                if total >= offset && items.len() < limit {
+                    let mut value = json!(entry);
+                    value["source"] = json!(classified);
+                    items.push(value);
+                }
+                total += 1;
+            }
+            json!({"total":total,"items":items})
+        }
         "list_vocab" => json!(b.list_vocabulary().map_err(|e| e.to_string())?),
         "add_vocab" => json!(b
             .add_vocabulary(
@@ -411,11 +461,22 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 || edits.keys().any(|key| {
                     !matches!(
                         key.as_str(),
-                        "/themeMode" | "/historyRetentionDays" | "/recordAudioForDebug"
+                        "/themeMode" | "/historyRetentionDays" | "/recordAudioForDebug" | "/androidOverlayTrigger" | "/androidOverlayActivationMode" | "/androidOverlaySizeDp" | "/translationTargetLanguage"
                     )
                 })
             {
                 return Err(unavailable("requested setting runtime effects"));
+            }
+            if let Some(mode) = edits.get("/androidOverlayTrigger") {
+                if !matches!(mode.as_str(), Some("always" | "background" | "never")) {
+                    return Err("Invalid overlay display mode".into());
+                }
+            }
+            if edits.get("/androidOverlayActivationMode").is_some_and(|mode| !matches!(mode.as_str(), Some("tap" | "long_press"))) {
+                return Err("Invalid overlay activation mode".into());
+            }
+            if edits.get("/androidOverlaySizeDp").is_some_and(|size| !size.as_u64().is_some_and(|n| (48..=120).contains(&n))) {
+                return Err("Invalid overlay size".into());
             }
             let revision = args["expectedRevision"]
                 .as_u64()
@@ -427,8 +488,16 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .preferences_command_gate
                 .lock()
                 .map_err(|_| "preferences command gate poisoned")?;
+            let current = b.get_preferences();
+            if let Some(target) = edits.get("/translationTargetLanguage") {
+                let target = target.as_str().ok_or("Invalid translation target")?;
+                if !target.is_empty() && target != current.translation_target_language
+                    && openless_core::language_catalog::native_language_name(target).as_deref() != Some(target) {
+                    return Err("Choose a canonical translation language".into());
+                }
+            }
             let prefs =
-                openless_core::preference_patch::patch_preferences(&b.get_preferences(), &edits)
+                openless_core::preference_patch::patch_preferences(&current, &edits)
                     .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             let result = b
@@ -542,6 +611,64 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .block_on(b.reorder_channels(channel_kind(&args)?, ids))
                 .map_err(|e| e.to_string())?;
             Value::Null
+        }
+        "get_native_channel_fields" => host.runtime.block_on(async {
+            let kind = channel_kind(&args)?;
+            let id = required(&args, "id")?;
+            let fields = match kind {
+                openless_core::ChannelKind::Asr => (openless_core::CredentialNamespace::Asr, "asr.endpoint", "asr.model"),
+                openless_core::ChannelKind::Llm => (openless_core::CredentialNamespace::Llm, "ark.endpoint", "ark.model_id"),
+            };
+            let channel = b.list_channels(kind).await.map_err(|_| "Could not read channel")?.into_iter()
+                .find(|item| item.id == id).ok_or("Unknown channel")?;
+            if matches!(channel.provider_type.as_str(), "chatgpt_siwc" | "codex_oauth") { return Err("Login-bound channel".into()); }
+            let read = |account| openless_core::CredentialKey::new(fields.0, Some(id.into()), account).map_err(|_| "Invalid channel key");
+            let endpoint = b.read_credential(read(fields.1)?).await.map_err(|_| "Could not read channel endpoint")?;
+            let model = b.read_credential(read(fields.2)?).await.map_err(|_| "Could not read channel model")?;
+            // Endpoint UI must not echo embedded authorization, query tokens or URL fragments.
+            let safe_endpoint = endpoint.as_ref().map(|v| v.expose_secret()).filter(|v| {
+                !v.contains(['@', '?', '#', '\r', '\n'])
+            });
+            Ok::<_, String>(json!({"endpoint":safe_endpoint,"model":model.as_ref().map(|v|v.expose_secret())}))
+        })?,
+        "validate_native_channel" => host.runtime.block_on(async {
+            let kind = channel_kind(&args)?;
+            let id = required(&args, "id")?.to_owned();
+            let provider_kind = match kind {
+                openless_core::ChannelKind::Asr => openless_core::ProviderKind::Asr,
+                openless_core::ChannelKind::Llm => openless_core::ProviderKind::Llm,
+            };
+            let start = std::time::Instant::now();
+            let request = openless_core::domains::ProviderRequest { kind: provider_kind, channel_id: Some(id.clone()), thinking_enabled: false };
+            let check = b.services().provider.validate(request).await;
+            let ok = matches!(check, Ok(ref reply) if reply.ok);
+            let latency = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            b.record_channel_test(kind, id, ok, Some(latency), (!ok).then(|| "provider_check_failed".into()))
+                .await.map_err(|_| "Could not save channel validation status")?;
+            Ok::<_, String>(json!({"ok":ok,"latencyMs":latency}))
+        })?,
+        "cloud_sync_e2ee_status" => json!(b.cloud_sync_e2ee_status().map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_begin_sign_in" => json!(host.runtime.block_on(b.cloud_sync_e2ee_begin_sign_in()).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_poll_sign_in" => json!(host.runtime.block_on(b.cloud_sync_e2ee_poll_sign_in(required(&args,"authorizationSessionId")?.into())).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_cancel_sign_in" => {
+            host.runtime.block_on(b.cloud_sync_e2ee_cancel_sign_in(required(&args,"authorizationSessionId")?.into())).map_err(|e| e.to_string())?;
+            Value::Null
+        }
+        "cloud_sync_e2ee_sign_out" => json!(host.runtime.block_on(b.cloud_sync_e2ee_sign_out()).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_refresh_backup_metadata" => json!(host.runtime.block_on(b.cloud_sync_e2ee_refresh_backup_metadata()).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_configure_server" => json!(host.runtime.block_on(b.cloud_sync_e2ee_configure_server(
+            args["origin"].as_str().map(str::to_owned), args["token"].as_str().unwrap_or_default().into()
+        )).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_sign_in_with_token" => json!(host.runtime.block_on(b.cloud_sync_e2ee_sign_in_with_token()).map_err(|e| e.to_string())?),
+        "list_native_marketplace" => {
+            let request = serde_json::from_value(args).map_err(|_| "Invalid marketplace query")?;
+            json!(host.runtime.block_on(b.services().marketplace.list(request)).map_err(|e| e.to_string())?)
+        }
+        "get_native_marketplace_detail" => json!(host.runtime.block_on(b.services().marketplace.detail(required(&args,"id")?.into())).map_err(|e| e.to_string())?),
+        "install_native_marketplace_pack" => json!(host.runtime.block_on(b.services().marketplace.install(required(&args,"id")?.into())).map_err(|e| e.to_string())?),
+        "activate_native_style" => {
+            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
+            json!(b.activate_style_pack(required(&args,"id")?).map_err(|e|e.to_string())?)
         }
         "record_channel_test" => {
             let latency = if args["latencyMs"].is_null() {
@@ -949,9 +1076,9 @@ mod tests {
         assert_eq!(out["error"], "native operation failed unexpectedly");
     }
     #[test]
-    fn main_capture_capability_does_not_pretend_overlay_or_distribution_ready() {
+    fn main_capture_capability_keeps_distribution_closed_and_overlay_android_only() {
         let caps = capabilities();
-        assert!(!caps.supports_overlay);
+        assert_eq!(caps.supports_overlay, cfg!(target_os = "android"));
         assert!(caps.supports_in_app_dictation);
         assert_eq!(host_metadata()["readyForDistribution"], false);
         assert!(!caps.supports_local_asr);
@@ -1158,6 +1285,43 @@ mod tests {
     }
 
     #[test]
+    fn native_translation_keeps_the_real_single_target_and_rejects_stale_or_invalid_writes() {
+        let host = preferences_fixture("native-translation");
+        let config = dispatch(&host, "get_native_translation_config", json!({})).unwrap();
+        assert_eq!(config["writable"], true);
+        assert!(config["catalog"].as_array().unwrap().iter().any(|item| item["nativeName"] == "日本語"));
+        let rev = config["revision"].as_u64().unwrap();
+        let write = |revision, target| dispatch(&host, "update_setting_fields",
+            json!({"edits": {"/translationTargetLanguage":target}, "expectedRevision":revision}));
+        assert!(write(rev, "ja").is_err(), "write canonical labels, not aliases");
+        let saved = write(rev, "日本語").unwrap();
+        let current = dispatch(&host, "get_native_translation_config", json!({})).unwrap();
+        assert_eq!(current["targetLanguage"], "日本語");
+        assert_eq!(current["revision"], saved["revision"]);
+        assert!(write(rev, "English").is_err());
+        assert_eq!(write(saved["revision"].as_u64().unwrap(), "").unwrap()["preferences"]["translationTargetLanguage"], "");
+        close_preferences_fixture(host);
+    }
+
+    #[test]
+    fn native_vocabulary_pages_filter_by_core_marker_before_offsets() {
+        let host = preferences_fixture("native-vocabulary");
+        for (phrase, note) in [("Term one", ""), ("Term two", openless_core::shared_types::LEARNED_VOCAB_NOTE),
+            ("Term three", openless_core::shared_types::LEARNED_VOCAB_NOTE)] {
+            dispatch(&host, "add_vocab", json!({"phrase":phrase,"note":note})).unwrap();
+        }
+        let page = |source, offset| dispatch(&host, "get_native_vocabulary_page", json!({"source":source,"offset":offset,"limit":1}));
+        let first = page("learned", 0).unwrap();
+        let second = page("learned", 1).unwrap();
+        assert_eq!(first["total"], 2);
+        assert_eq!(second["items"][0]["source"], "learned");
+        assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+        assert_eq!(page("manual", 0).unwrap()["items"][0]["phrase"], "Term one");
+        assert!(page("unknown", 0).is_err());
+        close_preferences_fixture(host);
+    }
+
+    #[test]
     fn core_reads_existing_history_without_changing_its_format() {
         let path = std::env::temp_dir().join(format!(
             "android-host-test-{}-{}",
@@ -1223,7 +1387,7 @@ mod tests {
         assert!(dispatch(
             &host,
             "update_setting_fields",
-            json!({"edits":{"/androidOverlayTrigger":"always"},"expectedRevision":rev})
+            json!({"edits":{"/androidOverlayTrigger":"invalid"},"expectedRevision":rev})
         )
         .is_err());
         assert!(

@@ -65,7 +65,10 @@ object NativeRuntime {
 
     fun status(): BootStatus = synchronized(bootLock) { BootStatus(attemptInFlight, dataReady, lastError) }
     fun openScreenScope(): NativeCommandQueue.Scope = queue.openScope()
-    fun canRunOverlay(): Boolean = synchronized(bootLock) { NativeOverlayPolicy.hostAllowsOverlay(distributionReady, overlaySupported) }
+    fun canRunOverlay(): Boolean = synchronized(bootLock) {
+        NativeOverlayPolicy.hostAllowsOverlay(distributionReady, overlaySupported,
+            com.openless.app.BuildConfig.LOCAL_NATIVE_ACCEPTANCE && dataReady)
+    }
 
     /** Service/IME cold start: no Activity, no permission request, no blocking wait. */
     fun ensureStarted(context: Context, explicitRetry: Boolean = false) {

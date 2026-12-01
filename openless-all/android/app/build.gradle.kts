@@ -47,6 +47,9 @@ val nativeAbis = providers.gradleProperty("openlessAbis").orElse("arm64-v8a").ma
         check(abis.all { it in listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }) { "Unsupported ABI" }
     }
 }
+// Explicit local-only APK acceptance; never used by release/bundle or the production validator.
+val localDebugAcknowledgement = providers.gradleProperty("openlessLocalDebugAcceptance").orElse("")
+val localDebugAcceptance = localDebugAcknowledgement.get().isNotEmpty()
 val packageRevision = rootProject.file("../linux/egui/package-revision").readText().trim().toInt()
 val packageVersion = Regex("\\\"version\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
     .find(rootProject.file("../app/package.json").readText())?.groupValues?.get(1)
@@ -63,6 +66,7 @@ android {
         versionCode = providers.gradleProperty("openlessVersionCode").orNull?.toInt() ?: packageRevision
         versionName = providers.gradleProperty("openlessVersionName").orNull ?: packageVersion
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "LOCAL_NATIVE_ACCEPTANCE", "false")
         ndk { abiFilters.addAll(nativeAbis.get()) }
     }
     buildFeatures {
@@ -91,6 +95,10 @@ android {
             isDebuggable = true
             isJniDebuggable = false
             isMinifyEnabled = false
+            if (localDebugAcknowledgement.get() == "I_ACCEPT_INCOMPLETE_NATIVE_DEBUG") {
+                versionNameSuffix = "-local-debug-acceptance"
+                buildConfigField("boolean", "LOCAL_NATIVE_ACCEPTANCE", "true")
+            }
         }
         getByName("release") {
             isMinifyEnabled = true
@@ -240,7 +248,7 @@ class NativeHostMetadataJson(private val text: String) {
     }
 }
 
-fun requireDistributionReadyHost(input: InputStream): NativeHostMetadata {
+fun readNativeHostMetadata(input: InputStream): NativeHostMetadata {
     val prefix = "OPENLESS_ANDROID_HOST_META_V1:".toByteArray(Charsets.US_ASCII)
     val failure = IntArray(prefix.size)
     var previous = 0
@@ -281,20 +289,33 @@ fun requireDistributionReadyHost(input: InputStream): NativeHostMetadata {
     }
     check(markerCount == 1) { "Missing native host metadata: old/unknown or incomplete host cannot be packaged" }
     check(!capturing) { "Native host metadata is not NUL terminated" }
-    val result = NativeHostMetadataJson(metadata.toString("US-ASCII")).parse()
+    return NativeHostMetadataJson(metadata.toString("US-ASCII")).parse()
+}
+
+fun requireDistributionReadyHost(input: InputStream): NativeHostMetadata {
+    val result = readNativeHostMetadata(input)
     check(result.readyForDistribution) {
         "Native host phase '${result.phase}' is not readyForDistribution; partial backend APK distribution is forbidden"
     }
     return result
 }
+fun requireLocalDebugHost(input: InputStream): NativeHostMetadata {
+    val result = readNativeHostMetadata(input)
+    check(result.phase == "repository-bootstrap" && !result.readyForDistribution) {
+        "Local debug acceptance requires the unchanged non-distributable repository-bootstrap host"
+    }
+    return result
+}
+
+fun requireLocalDebugAcceptancePolicy(acknowledgement: String, abis: List<String>, ci: Boolean, releaseSigning: Boolean) {
+    check(acknowledgement == "I_ACCEPT_INCOMPLETE_NATIVE_DEBUG") { "Explicit local debug acceptance acknowledgement is required" }
+    check(abis == listOf("arm64-v8a")) { "Local debug acceptance is arm64-v8a only" }
+    check(!ci) { "Local debug acceptance is forbidden in CI" }
+    check(!releaseSigning) { "Local debug acceptance must not use release signing credentials" }
+}
 // END OPENLESS_NATIVE_HOST_METADATA_VALIDATOR
 
-val verifyNativePayload by tasks.registering {
-    group = "verification"
-    description = "Reject incomplete or WebView-bearing native stage before APK/AAB packaging"
-    inputs.property("abis", nativeAbis)
-    inputs.property("nativeStage", nativeStagePath.orElse(""))
-    doLast {
+fun verifyNativePayloadContents(localDebug: Boolean) {
         check(nativeStagePath.isPresent) { "Packaging requires -PopenlessNativeStage=/absolute/stage; no stub backend APK is allowed" }
         val stage = nativeStage.get().canonicalFile
         check(stage.isDirectory) { "Native stage does not exist: $stage" }
@@ -325,7 +346,9 @@ val verifyNativePayload by tasks.registering {
             val host = stage.resolve("jniLibs/$abi/libopenless_lib.so")
             if (host.isFile) {
                 try {
-                    host.inputStream().buffered(64 * 1024).use { requireDistributionReadyHost(it) }
+                    host.inputStream().buffered(64 * 1024).use {
+                        if (localDebug) requireLocalDebugHost(it) else requireDistributionReadyHost(it)
+                    }
                 } catch (error: IllegalStateException) {
                     failures += "$abi/libopenless_lib.so: ${error.message}"
                 }
@@ -350,6 +373,30 @@ val verifyNativePayload by tasks.registering {
         }
         if (forbidden.isNotEmpty()) failures += "Web payload forbidden in native APK: ${forbidden.joinToString()}"
         check(failures.isEmpty()) { failures.joinToString("\n") }
+}
+
+val verifyNativePayload by tasks.registering {
+    group = "verification"
+    description = "Reject incomplete or WebView-bearing native stage before distribution APK/AAB packaging"
+    inputs.property("abis", nativeAbis)
+    inputs.property("nativeStage", nativeStagePath.orElse(""))
+    doLast { verifyNativePayloadContents(false) }
+}
+val verifyLocalDebugPayload by tasks.registering {
+    group = "verification"
+    description = "Explicit local arm64 debug APK acceptance only; production readiness remains false"
+    doLast {
+        val ci = listOf("CI", "GITHUB_ACTIONS").any { name ->
+            providers.environmentVariable(name).orNull?.lowercase()?.let { it !in listOf("", "false", "0") } == true
+        }
+        val releaseSigning = listOf("ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD")
+            .any { providers.environmentVariable(it).isPresent }
+        requireLocalDebugAcceptancePolicy(localDebugAcknowledgement.get(), nativeAbis.get(), ci, releaseSigning)
+        check(android.buildTypes.getByName("debug").signingConfig == android.signingConfigs.getByName("debug")) {
+            "Local debug acceptance requires standard Android debug signing"
+        }
+        verifyNativePayloadContents(true)
+        logger.warn("LOCAL DEBUG ACCEPTANCE ONLY: incomplete backend; readyForDistribution remains false. Not a production upgrade package.")
     }
 }
 
@@ -359,7 +406,8 @@ tasks.configureEach {
     // Do not match packageDebugResources/bundleDebugClassesToCompileJar: those
     // are compile/test prerequisites, not installable application packaging.
     if (name.matches(Regex("(assemble|bundle|package)(Debug|Release)(Bundle)?"))) {
-        dependsOn(verifyNativePayload)
+        if (localDebugAcceptance && name in listOf("assembleDebug", "packageDebug")) dependsOn(verifyLocalDebugPayload)
+        else dependsOn(verifyNativePayload)
     }
 }
 
