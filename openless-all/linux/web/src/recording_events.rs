@@ -180,9 +180,11 @@ mod tests {
 
     #[test]
     fn hook_schema_is_allowlisted_and_processing_is_coalesced() {
-        let mut state = DictationStateSnapshot::default();
-        state.session_id = Some(openless_core::SessionId::new());
-        state.message = Some("secret transcript / credential / document".into());
+        let mut state = DictationStateSnapshot {
+            session_id: Some(openless_core::SessionId::new()),
+            message: Some("secret transcript / credential / document".into()),
+            ..Default::default()
+        };
         for (internal, external) in [
             (DictationPhase::Idle, "idle"), (DictationPhase::Starting, "starting"),
             (DictationPhase::Recording, "recording"), (DictationPhase::Transcribing, "processing"),

@@ -132,9 +132,11 @@ impl OfflineRecognizer {
             dir,
             values: Vec::new(),
         };
-        let mut config = ffi::OfflineRecognizerConfig::default();
-        config.feat_config = features();
-        config.max_active_paths = 4;
+        let mut config = ffi::OfflineRecognizerConfig {
+            feat_config: features(),
+            max_active_paths: 4,
+            ..Default::default()
+        };
         config.lm_config.scale = 1.0;
         let model = &mut config.model_config;
         model.num_threads = 1;
@@ -269,13 +271,15 @@ mod online {
                 dir,
                 values: Vec::new(),
             };
-            let mut config = ffi::OnlineRecognizerConfig::default();
-            config.feat_config = features();
-            config.enable_endpoint = 1;
-            config.rule1_min_trailing_silence = 2.4;
-            config.rule2_min_trailing_silence = 1.2;
-            config.rule3_min_utterance_length = 20.0;
-            config.decoding_method = c"greedy_search".as_ptr();
+            let mut config = ffi::OnlineRecognizerConfig {
+                feat_config: features(),
+                enable_endpoint: 1,
+                rule1_min_trailing_silence: 2.4,
+                rule2_min_trailing_silence: 1.2,
+                rule3_min_utterance_length: 20.0,
+                decoding_method: c"greedy_search".as_ptr(),
+                ..Default::default()
+            };
             let model = &mut config.model_config;
             model.tokens = paths.file("tokens.txt")?;
             model.num_threads = std::thread::available_parallelism()

@@ -3143,7 +3143,7 @@ impl HttpClientSlots {
 
     fn try_acquire(self: &std::sync::Arc<Self>) -> Option<HttpClientSlot> {
         use std::sync::atomic::Ordering;
-        self.active.fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+        self.active.try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
             (active < self.limit).then_some(active + 1)
         }).ok()?;
         Some(HttpClientSlot(self.clone()))
@@ -3181,58 +3181,6 @@ fn read_http_line(reader: &mut impl BufRead) -> std::io::Result<Option<String>> 
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-#[cfg(test)]
-mod http_resource_tests {
-    use super::*;
-    use std::io::Cursor;
-    use std::sync::{Arc, Barrier};
-
-    #[test]
-    fn oversized_unterminated_headers_and_request_lines_are_bounded() {
-        // An infinite unterminated header must stop after limit + 1 bytes,
-        // without waiting for EOF or allocating in proportion to peer input.
-        let mut reader = BufReader::new(std::io::repeat(b'x'));
-        assert_eq!(read_http_line(&mut reader).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
-        let mut reader = Cursor::new(vec![b'x'; MAX_HTTP_LINE_BYTES * 8]);
-        assert!(read_http_line(&mut reader).is_err());
-        assert_eq!(reader.position(), (MAX_HTTP_LINE_BYTES + 1) as u64);
-    }
-
-    #[test]
-    fn http_line_boundaries_and_pipelining() {
-        let mut line = vec![b'x'; MAX_HTTP_LINE_BYTES - 1];
-        line.extend_from_slice(b"\nNext: header\r\n");
-        let mut reader = Cursor::new(line);
-        assert_eq!(read_http_line(&mut reader).unwrap().unwrap().len(), MAX_HTTP_LINE_BYTES);
-        assert_eq!(read_http_line(&mut reader).unwrap().as_deref(), Some("Next: header\r\n"));
-        assert!(read_http_line(&mut reader).unwrap().is_none());
-        assert_eq!(read_http_line(&mut Cursor::new(b"short but unfinished")).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
-    }
-
-    #[test]
-    fn client_slots_bound_concurrent_admission_and_release() {
-        let slots = Arc::new(HttpClientSlots::new(4));
-        let start = Arc::new(Barrier::new(17));
-        let admitted = Arc::new(Barrier::new(17));
-        let threads: Vec<_> = (0..16).map(|_| {
-            let (slots, start, admitted) = (slots.clone(), start.clone(), admitted.clone());
-            std::thread::spawn(move || {
-                start.wait();
-                let slot = slots.try_acquire();
-                admitted.wait(); // Keep every admitted slot alive until inspection.
-                slot.is_some()
-            })
-        }).collect();
-        start.wait();
-        // Main also joins the barrier so all attempts finish before release.
-        admitted.wait();
-        assert_eq!(threads.into_iter().map(|thread| thread.join().unwrap() as usize).sum::<usize>(), 4);
-        let held: Vec<_> = (0..4).map(|_| slots.try_acquire().unwrap()).collect();
-        assert!(slots.try_acquire().is_none());
-        drop(held);
-        assert!(slots.try_acquire().is_some());
-    }
-}
 
 fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, host: &Host) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
@@ -3242,8 +3190,7 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
     let mut content_length = 0usize;
     let mut origin = None;
     let mut fetch_site = None;
-    loop {
-        let Some(header) = read_http_line(&mut reader)? else { break; };
+    while let Some(header) = read_http_line(&mut reader)? {
         header_bytes = header_bytes.saturating_add(header.len());
         if header_bytes > MAX_HTTP_HEADER_BYTES {
             return stream.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -3439,5 +3386,58 @@ fn mime_for(path: &Path) -> &'static str {
         "woff" => "font/woff",
         "wasm" => "application/wasm",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod http_resource_tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn oversized_unterminated_headers_and_request_lines_are_bounded() {
+        // An infinite unterminated header must stop after limit + 1 bytes,
+        // without waiting for EOF or allocating in proportion to peer input.
+        let mut reader = BufReader::new(std::io::repeat(b'x'));
+        assert_eq!(read_http_line(&mut reader).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        let mut reader = Cursor::new(vec![b'x'; MAX_HTTP_LINE_BYTES * 8]);
+        assert!(read_http_line(&mut reader).is_err());
+        assert_eq!(reader.position(), (MAX_HTTP_LINE_BYTES + 1) as u64);
+    }
+
+    #[test]
+    fn http_line_boundaries_and_pipelining() {
+        let mut line = vec![b'x'; MAX_HTTP_LINE_BYTES - 1];
+        line.extend_from_slice(b"\nNext: header\r\n");
+        let mut reader = Cursor::new(line);
+        assert_eq!(read_http_line(&mut reader).unwrap().unwrap().len(), MAX_HTTP_LINE_BYTES);
+        assert_eq!(read_http_line(&mut reader).unwrap().as_deref(), Some("Next: header\r\n"));
+        assert!(read_http_line(&mut reader).unwrap().is_none());
+        assert_eq!(read_http_line(&mut Cursor::new(b"short but unfinished")).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn client_slots_bound_concurrent_admission_and_release() {
+        let slots = Arc::new(HttpClientSlots::new(4));
+        let start = Arc::new(Barrier::new(17));
+        let admitted = Arc::new(Barrier::new(17));
+        let threads: Vec<_> = (0..16).map(|_| {
+            let (slots, start, admitted) = (slots.clone(), start.clone(), admitted.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                let slot = slots.try_acquire();
+                admitted.wait(); // Keep every admitted slot alive until inspection.
+                slot.is_some()
+            })
+        }).collect();
+        start.wait();
+        // Main also joins the barrier so all attempts finish before release.
+        admitted.wait();
+        assert_eq!(threads.into_iter().map(|thread| thread.join().unwrap() as usize).sum::<usize>(), 4);
+        let held: Vec<_> = (0..4).map(|_| slots.try_acquire().unwrap()).collect();
+        assert!(slots.try_acquire().is_none());
+        drop(held);
+        assert!(slots.try_acquire().is_some());
     }
 }

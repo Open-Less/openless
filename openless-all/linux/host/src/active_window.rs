@@ -121,7 +121,7 @@ impl ActiveApp {
             .or_else(|| program.and_then(clean_id))?;
         let name = name
             .and_then(clean_label)
-            .or_else(|| desktop_entry_name(&id));
+            .or_else(|| desktop_entry_name(id));
         Some(Self {
             app_id: format!("linux:{}", id.to_ascii_lowercase()),
             app_name: name.unwrap_or_else(|| id.to_owned()),

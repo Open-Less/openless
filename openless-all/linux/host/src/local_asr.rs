@@ -437,7 +437,9 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
                 "../../../app/shared/local-asr/local-asr-test.wav"
             ))?;
             let pcm: Vec<f32> = pcm
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
                 .collect();
             let audio_ms = pcm.len() as u64 / 16;
@@ -587,7 +589,9 @@ impl TranscriptionSession for Session {
             check()?;
             let duration_ms = pcm.len() as u64 / 32;
             let samples = pcm
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
                 .collect();
             let text = this.decode(samples, language).await?;
@@ -655,7 +659,9 @@ impl OnlineSession {
                 }
                 if let Some(pcm) = packet.as_ref() {
                     let samples: Vec<_> = pcm
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
                         .collect();
                     samples_seen += samples.len() as u64;
