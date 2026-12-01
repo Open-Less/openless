@@ -138,12 +138,13 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         })
         dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateClearance() }
         setContentView(root)
+        syncStatusBarAppearance()
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val system = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             keyboardVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-            bottomInset = system.bottom
-            body.setPadding(system.left, system.top, system.right, if (keyboardVisible) ime.bottom else 0)
+            bottomInset = maxOf(system.bottom, insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
+            body.setPadding(system.left, system.top, system.right, if (keyboardVisible) maxOf(ime.bottom, bottomInset) else 0)
             val params = dock.layoutParams as FrameLayout.LayoutParams
             params.leftMargin = system.left + dp(16)
             params.rightMargin = system.right + dp(16)
@@ -293,12 +294,19 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
     }
     private fun setThemeMode(mode: String) {
-        if (mode !in setOf("system", "light", "dark") || mode == themeMode) return
+        if (mode !in setOf("system", "light", "dark")) return
         themeMode = mode
         val theme = currentTheme
         root.setBackgroundColor(theme.canvas)
         dockScrim.updateTheme(theme)
         dock.updateTheme(theme)
+        syncStatusBarAppearance()
+    }
+    private fun syncStatusBarAppearance() {
+        // The status bar is transparent: contrast follows the effective app canvas,
+        // not the device theme from which the Activity was originally inflated.
+        WindowCompat.getInsetsController(window, root).isAppearanceLightStatusBars =
+            androidx.core.graphics.ColorUtils.calculateLuminance(currentTheme.canvas) > 0.5
     }
     private fun showStartupError() {
         showStatus(t("原生数据服务尚未准备完成。未启用录音或悬浮窗。", "Native data service is not ready. Recording and overlay have not been enabled."), true)
@@ -585,7 +593,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     private fun updateClearance() {
         if (!::dock.isInitialized) return
-        val clearance = if (dock.visibility == View.VISIBLE) dock.height + bottomInset + dp(16) else 0
+        val clearance = if (dock.visibility == View.VISIBLE) dock.height + bottomInset + dp(16)
+            else if (keyboardVisible) 0 else bottomInset
         // Keep the source card/list geometry stable while a fullscreen detail covers it.
         if (detailId == null && styleDetailId == null) screen?.setBottomClearance(clearance)
         styleDetailView?.setBottomClearance(if (keyboardVisible) 0 else bottomInset)

@@ -202,6 +202,22 @@ fn public_channel_endpoint_and_model_never_return_api_key() {
 }
 
 #[test]
+fn native_account_status_and_logout_use_oauth_credential_without_authenticating_sync() {
+    let f = Fixture::new("native-account-authority");
+    assert_eq!(f.call("get_native_account_status", json!({})).unwrap(), json!({"signedIn":false,"login":""}));
+    let github = CredentialKey::new(CredentialNamespace::Marketplace, None, "github.oauth_token").unwrap();
+    f.host.runtime.block_on(f.store.write(github.clone(), SecretValue::new("private-oauth-token"))).unwrap();
+    assert_eq!(f.call("cloud_sync_e2ee_status", json!({})).unwrap()["authState"], "signed_out");
+    let account = f.call("get_native_account_status", json!({})).unwrap();
+    assert_eq!(account["signedIn"], true);
+    assert!(!account.to_string().contains("private-oauth-token"));
+    f.call("sign_out_native_account", json!({})).unwrap();
+    assert_eq!(f.call("get_native_account_status", json!({})).unwrap()["signedIn"], false);
+    assert!(f.host.runtime.block_on(f.store.read(github)).unwrap().is_none());
+    assert_eq!(f.call("cloud_sync_e2ee_status", json!({})).unwrap()["enabled"], false);
+}
+
+#[test]
 fn github_auth_stays_in_process_and_custom_sync_token_is_encrypted_and_not_generic_ipc() {
     let f = Fixture::new("account-secrets");
     let github = CredentialKey::new(CredentialNamespace::Marketplace, None, "github.oauth_token").unwrap();

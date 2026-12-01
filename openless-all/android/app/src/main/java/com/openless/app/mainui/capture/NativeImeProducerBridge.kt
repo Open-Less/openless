@@ -25,7 +25,7 @@ class NativeImeProducerBridge(
     private data class Owner(val identity:CaptureProducerOwner,val active:Boolean,val attached:Boolean,val sensitive:Boolean)
     private data class Pending(val owner:CaptureProducerOwner,val id:Long,val args:JSONObject,val request:CapturePromotionRequest,
         var lease:CaptureServiceLease?=null,var sid:String?=null,var cancelled:Boolean=false,var terminal:Boolean=false,
-        var stopRequested:Boolean=false,var cloudBusy:Boolean=false,var desiredCloud:Boolean?=null,var finishQueued:Boolean=false,var pendingStop:JSONObject?=null,
+        var abortReason:String?=null,var releaseConfirmed:Boolean=false,var stopRequested:Boolean=false,var cloudBusy:Boolean=false,var desiredCloud:Boolean?=null,var finishQueued:Boolean=false,var pendingStop:JSONObject?=null,
         var promotion:AutoCloseable?=null,var observer:AutoCloseable?=null)
     private val scope=ui.openScope()
     private val events=NativeCoreEvents.observe(this)
@@ -92,6 +92,7 @@ class NativeImeProducerBridge(
     private fun owned(owner:CaptureProducerOwner,id:Long,args:JSONObject):Pending {
         val p=requests[id]?:error("Unknown IME request")
         check(p.owner==owner && !p.terminal){"IME request is retired"}
+        check(p.abortReason==null || args.getString("action")=="cancel"){"Capture cancellation is pending"}
         args.optString("sessionId").takeIf{it.isNotEmpty()}?.let{check(it==p.sid){"IME session identity mismatch"}}
         return p
     }
@@ -135,8 +136,11 @@ class NativeImeProducerBridge(
                     p.pendingStop?.let{p.pendingStop=null;finish(p,it)}
                 }
                 is CaptureServiceEvent.Quarantined->error(p,"Persistence")
-                is CaptureServiceEvent.UnboundAdmissionRetired->error(p,"Cancelled")
-                is CaptureServiceEvent.ReleaseConfirmed->Unit // not transcription completion
+                is CaptureServiceEvent.UnboundAdmissionRetired->error(p,p.abortReason?:"Cancelled")
+                is CaptureServiceEvent.ReleaseConfirmed->{
+                    p.releaseConfirmed=true
+                    p.abortReason?.let{error(p,it)} // release is not transcription completion
+                }
             }
         }
         val args=JSONObject(p.args.toString()).put("admissionId",p.request.admissionId).put("undecided",source==CaptureProducerSource.OVERLAY)
@@ -173,15 +177,27 @@ class NativeImeProducerBridge(
         p.cloudBusy=true
         ui.invoke(scope,"capture_cloud",leaseArgs(p).put("cloud",enabled),{Unit}){result->
             p.cloudBusy=false;if(p.terminal||p.cancelled)return@invoke
-            if(result.isFailure){error(p,"DestinationChangeFailed");return@invoke}
+            if(result.isFailure){abort(p,"DestinationChangeFailed");return@invoke}
             p.args.put("cloud",enabled)
             p.desiredCloud?.let{p.desiredCloud=null;cloud(p,it);return@invoke}
             p.pendingStop?.let{p.pendingStop=null;finish(p,it)}
         }
     }
+    private fun abort(p:Pending,reason:String) {
+        if(p.terminal)return
+        p.abortReason=reason;p.cancelled=true;p.desiredCloud=null;p.pendingStop=null
+        // A destination-write failure does not stop Core. Cancel the exact admission
+        // and retain its observer until the recorder acknowledges release/retirement.
+        val accepted=runCatching{capture.cancelAdmission(p.request)}.isSuccess
+        if(accepted && p.releaseConfirmed){error(p,reason);return}
+        if(!p.terminal)emit(p,JSONObject().put("kind","notice").put("requestId",p.id).put("sessionId",p.sid)
+            .put("error",if(accepted)reason else "CaptureCancellationUnconfirmed").put("terminal",false))
+    }
     private fun cancel(p:Pending){
         if(p.terminal)return
-        p.cancelled=true;capture.cancelAdmission(p.request)
+        p.abortReason?.let{abort(p,it);return}
+        capture.cancelAdmission(p.request)
+        p.cancelled=true
         error(p,"Cancelled")
     }
     private fun completed(p:Pending,result:JSONObject){

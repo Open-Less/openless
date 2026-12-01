@@ -20,6 +20,8 @@ import com.openless.app.MainActivity
 import com.openless.app.mainui.components.FloatingMainDock
 import com.openless.app.mainui.components.MainSettingsGroup
 import com.openless.app.mainui.components.MainSettingsRow
+import com.openless.app.mainui.components.MainProductRow
+import com.openless.app.mainui.components.MainUiTheme
 import com.openless.app.mainui.components.dp
 import com.openless.app.mainui.capture.MainRecordingCard
 import com.openless.app.mainui.core.NativeCommandQueue
@@ -60,6 +62,7 @@ class UiFixtureGateway : NativeUiGateway {
     val mutationArguments = mutableListOf<JSONObject>()
     var duringMutation: (() -> Unit)? = null
     var failCapabilities = false
+    var startupTheme = "system"
     var voiceSupported = false
     var failMutation = false
     var failNextHistory = false
@@ -75,6 +78,10 @@ class UiFixtureGateway : NativeUiGateway {
     var localActive = false
     var translationWritable = true
     var marketInstalled = false
+    var failMarketDetail = false
+    var styleEnabled = true
+    var styleActive = false
+    var failSettingMutation = false
     var marketActive = false
     var deletedHistory = mutableSetOf<String>()
     private var preferences = JSONObject().put("themeMode", "system").put("historyRetentionDays", 30)
@@ -94,6 +101,7 @@ class UiFixtureGateway : NativeUiGateway {
         requests.add(command to args)
         val value: Any = when (command) {
             "test_initialize" -> JSONObject().put("contractVersion", "2.0.0").put("backend", JSONObject().put("running", true))
+                .put("preferences",JSONObject().put("themeMode",startupTheme))
             "get_native_capabilities" -> if (failCapabilities) error("fixture capabilities unavailable") else capabilities()
             "get_history_count" -> { if (failCount) error("fixture count failure"); if (emptyHistory) 0 else 120 }
             "get_activity_stats" -> { if (failActivity) error("fixture activity failure"); activityResponse }
@@ -123,7 +131,7 @@ class UiFixtureGateway : NativeUiGateway {
                 }.filter { args.getString("source").let { source -> source == "all" || source == it.getString("source") } }
                 JSONObject().put("total", rows.size).put("items", JSONArray(rows.drop(args.getInt("offset")).take(args.getInt("limit"))))
             }
-            "list_style_packs" -> JSONArray().put(JSONObject().put("id", "style1").put("name", "Actual style").put("description", "Stored description").put("enabled", true)).apply {
+            "list_style_packs" -> JSONArray().put(JSONObject().put("id", "style1").put("name", "Actual style").put("description", "Stored description").put("enabled", styleEnabled).put("active",styleActive)).apply {
                 if (marketInstalled) put(JSONObject().put("id", "installed-fixture").put("originPackId", "fixture-market").put("name", "Actual market pack")
                     .put("description", "Market description").put("enabled", true).put("active", marketActive))
             }
@@ -133,7 +141,9 @@ class UiFixtureGateway : NativeUiGateway {
                 check(args.getLong("expectedRevision") == revision)
                 val edits = args.getJSONObject("edits")
                 for (key in edits.keys()) preferences.put(key.removePrefix("/"), edits.get(key))
-                JSONObject().put("revision", ++revision).put("preferences", preferences)
+                revision++
+                if (failSettingMutation) error("fixture settings acknowledgement lost")
+                JSONObject().put("revision", revision).put("preferences", preferences)
             }
             "get_native_omni_status" -> JSONObject().put("activeOmniProvider", activeOmni)
             "set_native_omni_provider" -> { activeOmni = args.getString("id"); JSONObject().put("activeOmniProvider", activeOmni) }
@@ -158,14 +168,22 @@ class UiFixtureGateway : NativeUiGateway {
             "rename_channel", "set_channel_enabled", "reorder_channels", "delete_channel" -> {
                 mutationArguments.add(args); JSONObject.NULL
             }
+            "get_native_account_status" -> JSONObject().put("signedIn",true).put("login","fixture-user")
             "cloud_sync_e2ee_status" -> JSONObject().put("authState", "signed_in").put("syncState", "unlock_required")
                 .put("serviceOrigin", "https://apic.openless.top:9443").put("account", JSONObject().put("login", "fixture-user"))
             "list_native_marketplace" -> JSONArray().put(JSONObject().put("id", "fixture-market").put("name", "Actual market pack")
                 .put("description", "Market description").put("authorLogin", "fixture-author"))
-            "get_native_marketplace_detail" -> JSONObject().put("id", args.getString("id"))
+            "get_native_marketplace_detail" -> { if(failMarketDetail) error("fixture marketplace offline"); JSONObject().put("id", args.getString("id"))
                 .put("name", "Actual market pack").put("description", "Market description").put("authorLogin", "fixture-author")
-                .put("version", "1.0").put("baseMode", "light").put("prompt", "Actual prompt")
-            "install_native_marketplace_pack", "activate_native_style" -> {
+                .put("version", "1.0").put("baseMode", "light").put("prompt", "Actual prompt") }
+            "activate_native_style" -> if(args.getString("id")=="style1") {
+                styleEnabled=true;styleActive=true
+                JSONObject().put("id","style1").put("name","Actual style").put("enabled",true).put("active",true)
+            } else {
+                check(args.getString("id")=="installed-fixture");marketActive=true
+                JSONObject().put("id","installed-fixture").put("originPackId","fixture-market").put("name","Actual market pack").put("enabled",true).put("active",true)
+            }
+            "install_native_marketplace_pack" -> {
                 marketInstalled = true
                 if (command == "activate_native_style") { check(args.getString("id") == "installed-fixture"); marketActive = true }
                 JSONObject().put("id", "installed-fixture").put("originPackId", "fixture-market").put("name", "Actual market pack")
@@ -206,7 +224,7 @@ class UiFixtureGateway : NativeUiGateway {
             (if (settingsSupported && settingsWritable) listOf("update_setting_fields") else emptyList()) +
             (if (pagedHistorySupported) listOf("get_history_page") else emptyList()) +
             (if (batchAPorts) listOf("get_native_channel_fields", "validate_native_channel", "create_channel", "set_credential", "rename_channel",
-                "set_channel_enabled", "reorder_channels", "delete_channel", "cloud_sync_e2ee_status", "list_native_marketplace",
+                "set_channel_enabled", "reorder_channels", "delete_channel", "get_native_account_status", "cloud_sync_e2ee_status", "list_native_marketplace",
                 "get_native_marketplace_detail", "install_native_marketplace_pack", "activate_native_style", "delete_native_history_entry", "update_native_vocabulary_entry") else emptyList()) +
             (if (batchBPorts) listOf("get_native_translation_config", "get_native_vocabulary_page") else emptyList()) +
             (if (omniModelPorts) listOf("get_native_omni_status", "set_native_omni_provider", "list_provider_models", "get_native_local_models",
@@ -866,6 +884,70 @@ class NativeMainActivityTest {
         assertEquals("New native phrase", host.mutationArguments.single().getString("phrase"))
         assertEquals(View.VISIBLE, dock(activity).visibility)
     }
+    @Test fun failedVocabularySaveDismissedByBackOrOutsideRefreshesAndAllowsNextExplicitSave() {
+        val activity=start()
+        for(back in listOf(true,false)) {
+            val editor=addEditor(activity)
+            host.failMutation=true
+            editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick();settle()
+            val reads=host.commands.count{it=="list_vocab"}
+            assertFalse(editor.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
+            if(back)editor.onBackPressed() else {
+                val event=android.view.MotionEvent.obtain(0,0,android.view.MotionEvent.ACTION_OUTSIDE,-20f,-20f,0)
+                editor.onTouchEvent(event);event.recycle()
+            }
+            settle();assertFalse(editor.isShowing)
+            assertTrue(host.commands.count{it=="list_vocab"}>reads)
+            host.failMutation=false
+            val next=addEditor(activity)
+            val before=mutationCount()
+            next.getButton(DialogInterface.BUTTON_POSITIVE).performClick();settle()
+            assertEquals(before+1,mutationCount());assertFalse(next.isShowing)
+        }
+    }
+    @Test fun failedSettingsSaveDismissedByBackReloadsRevisionBeforeAnotherSave() {
+        host.settingsSupported=true
+        val activity=start("settings");tapSettingsRow(activity,"Appearance")
+        tapSettingsRow(activity,"Appearance theme")
+        var editor=latestDialog()
+        editor.listView.performItemClick(editor.listView.getChildAt(1),1,1)
+        host.failSettingMutation=true
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick();settle()
+        editor.onBackPressed();settle()
+        assertFalse(editor.isShowing)
+        host.failSettingMutation=false
+        tapSettingsRow(activity,"Appearance theme");editor=latestDialog()
+        editor.listView.performItemClick(editor.listView.getChildAt(2),2,2)
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick();settle()
+        assertEquals(2,host.mutationArguments.size)
+        assertEquals(8L,host.mutationArguments.last().getLong("expectedRevision"))
+        assertFalse(editor.isShowing)
+    }
+
+    @Test fun installedMarketStyleCanActivateOfflineAndDisabledLocalStyleCanBeReenabled() {
+        host.settingsSupported=true;host.batchAPorts=true;host.marketInstalled=true;host.failMarketDetail=true;host.styleEnabled=false
+        val activity=start("style")
+        all(root(activity)).filterIsInstance<MainProductRow>().single{ texts(it).contains("Actual style") }.performClick()
+        latestDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();settle()
+        assertTrue(host.styleEnabled);assertTrue(host.styleActive)
+        assertEquals("style1",host.requests.last{it.first=="activate_native_style"}.second.getString("id"))
+        val state=NativeMarketState()
+        val view=NativeStyleDetailView(activity,host,state,"fixture-market",null,
+            setOf("get_native_marketplace_detail","list_style_packs","activate_native_style"),MainUiTheme.light(),{})
+        host.drainWorker();settle()
+        assertTrue(texts(view).contains("Could not load market details"))
+        val use=button(view,"Use this style")
+        assertTrue(use.isEnabled)
+        val activations=host.commands.count{it=="activate_native_style"}
+        use.performClick();use.performClick();host.drainWorker();settle()
+        use.performClick();settle() // A retained, detached button cannot replay activation.
+        assertEquals(activations+1,host.commands.count{it=="activate_native_style"})
+        assertTrue(host.marketActive)
+        assertEquals("installed-fixture",host.requests.last{it.first=="activate_native_style"}.second.getString("id"))
+        assertFalse(host.commands.contains("install_native_marketplace_pack"))
+        view.dispose()
+    }
+
     @Test fun lostMutationAcknowledgementDoesNotAllowDuplicateRetry() {
         val activity = start()
         val editor = addEditor(activity)
@@ -904,6 +986,48 @@ class NativeMainActivityTest {
         assertEquals(300, restored.scrollY)
         assertEquals("History", all(dock(recreated)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
+    @Test fun settingsSubpageKeepsNavigationBarClearanceWithAndWithoutKeyboard() {
+        host.settingsSupported=true
+        val activity=start("settings")
+        tapSettingsRow(activity,"Appearance")
+        val scroll=all(root(activity)).filterIsInstance<ScrollView>().single()
+        val viewRoot=ReflectionHelpers.callInstanceMethod<Any>(root(activity),"getViewRootImpl")
+        fun apply(ime:Boolean) {
+            val frame=android.view.WindowInsets.Builder()
+                .setSystemWindowInsets(android.graphics.Insets.of(0,24,0,if(ime)300 else 48))
+                .setStableInsets(android.graphics.Insets.of(0,24,0,48)).build()
+            ReflectionHelpers.setField(viewRoot,"mLastWindowInsets",frame)
+            ViewCompat.dispatchApplyWindowInsets(root(activity),WindowInsetsCompat.toWindowInsetsCompat(frame,root(activity)))
+            layout(activity)
+        }
+        apply(false);assertEquals(View.GONE,dock(activity).visibility);assertEquals(48,scroll.paddingBottom)
+        apply(true);assertEquals(0,scroll.paddingBottom) // IME inset belongs to body, never doubled in scroll.
+        val body=ReflectionHelpers.getField<View>(activity,"body")
+        assertEquals(300,body.paddingBottom)
+        apply(false);assertEquals(48,scroll.paddingBottom)
+        scroll.fullScroll(View.FOCUS_DOWN)
+        assertEquals(48,scroll.paddingBottom)
+        assertTrue(scroll.getChildAt(0).bottom-scroll.scrollY<=scroll.height-scroll.paddingBottom)
+    }
+    @Test @Config(qualifiers="w400dp-h800dp-notnight-mdpi")
+    fun forcedDarkThemeUsesLightStatusIconsOnASystemLightDevice() {
+        host.startupTheme="dark"
+        val activity=start()
+        val bars=androidx.core.view.WindowCompat.getInsetsController(activity.window,root(activity))
+        assertFalse(bars.isAppearanceLightStatusBars)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity,"setThemeMode",ReflectionHelpers.ClassParameter.from(String::class.java,"light"))
+        assertTrue(bars.isAppearanceLightStatusBars)
+    }
+    @Test @Config(qualifiers="w400dp-h800dp-night-mdpi")
+    fun forcedLightThemeUsesDarkStatusIconsAndSystemModeRestoresNightContrast() {
+        host.startupTheme="light"
+        val activity=start()
+        val bars=androidx.core.view.WindowCompat.getInsetsController(activity.window,root(activity))
+        assertTrue(bars.isAppearanceLightStatusBars)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity,"setThemeMode",ReflectionHelpers.ClassParameter.from(String::class.java,"system"))
+        assertFalse(bars.isAppearanceLightStatusBars)
+    }
+
     @Test fun keyboardInsetsHideDockAndClearScrollTailThenRestoreMeasuredOverlayClearance() {
         val activity = start("history")
         val scroll = all(root(activity)).filterIsInstance<ScrollView>().single()

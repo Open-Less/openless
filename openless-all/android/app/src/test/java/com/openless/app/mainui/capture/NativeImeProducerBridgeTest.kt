@@ -35,12 +35,13 @@ class NativeImeProducerBridgeTest {
         var startReply = "12345678-1234-1234-1234-123456789abc"
         var finishReply = JSONObject().put("sessionId", startReply).put("polishedText", "result")
         var beforeStartReply: (() -> Unit)? = null
+        var cloudFailure = false
         private val queue = NativeCommandQueue(worker, delivery) { command, raw ->
             calls += command to JSONObject(raw)
             when (command) {
                 "capture_start" -> { beforeStartReply?.invoke(); JSONObject.quote(startReply) }
                 "capture_finish" -> finishReply.toString()
-                "capture_cloud" -> "null"
+                "capture_cloud" -> { check(!cloudFailure) { "marker persistence failure" }; "null" }
                 "capture_previous_style" -> "null"
                 else -> error("Unexpected IME business command: $command")
             }
@@ -64,6 +65,7 @@ class NativeImeProducerBridgeTest {
     private class Control : CaptureControlTransport {
         val calls = mutableListOf<JSONObject>()
         var epoch = 0L; var granted = false; var nextAdmission = 0L
+        var cancelFailure = false
         val admissions = linkedMapOf<Long, CapturePromotionRequest>()
         override fun control(requestJson: String): String {
             val a = JSONObject(requestJson); calls += a
@@ -84,7 +86,7 @@ class NativeImeProducerBridgeTest {
                     if (a.getString("op") != "validate_launch") check(a.getLong("serviceGeneration") > 0)
                     true
                 }
-                "abandon", "cancel_admission" -> { assertRequest(a); true }
+                "abandon", "cancel_admission" -> { assertRequest(a); check(a.getString("op")!="cancel_admission" || !cancelFailure); true }
                 else -> error("Unexpected capture op: ${a.getString("op")}")
             }
             return JSONObject().put("ok", true).put("value", value).toString()
@@ -254,6 +256,50 @@ class NativeImeProducerBridgeTest {
         assertTrue(f.ui.calls[cloudAt].second.getBoolean("cloud"))
         f.close()
     }
+    @Test fun failedCloudDestinationCancelsAdmissionBeforeTerminalErrorAndNeverFinishes() {
+        val f=Fixture();f.attach();f.command("start");f.promote();f.ui.pump();f.bound()
+        f.ui.cloudFailure=true
+        f.command("cloud",cloud=true);f.command("stop")
+        f.ui.pump()
+        val cancel=f.control.calls.single{it.getString("op")=="cancel_admission"}
+        assertEquals(f.request().admissionId,cancel.getLong("admissionId"))
+        assertEquals(0,f.ui.count("capture_finish"))
+        assertTrue(f.events.none{it.optString("kind")=="error"})
+        assertFalse(f.command("stop",session=sid).getBoolean("ok"))
+        f.capture.onCoreEvent("capture:event",Control.json(f.request()).put("serviceGeneration",f.lease().serviceGeneration)
+            .put("kind","released").put("sessionId",sid).toString())
+        assertEquals("DestinationChangeFailed",f.events.last().getString("error"))
+        assertEquals("error",f.events.last().getString("kind"))
+        assertFalse(f.command("cancel",session=sid).getBoolean("ok"))
+        f.close()
+    }
+    @Test fun destinationFailureAfterRecorderReleaseUsesExistingReleaseProofWithoutWaitingForever() {
+        val f=Fixture();f.attach();f.command("start");f.promote();f.ui.pump();f.bound()
+        f.ui.cloudFailure=true;f.command("cloud",cloud=true)
+        f.capture.onCoreEvent("capture:event",Control.json(f.request()).put("serviceGeneration",f.lease().serviceGeneration)
+            .put("kind","released").put("sessionId",sid).toString())
+        f.ui.pump()
+        assertEquals(1,f.control.calls.count{it.getString("op")=="cancel_admission"})
+        assertEquals("error",f.events.last().getString("kind"))
+        assertEquals("DestinationChangeFailed",f.events.last().getString("error"))
+        f.close()
+    }
+    @Test fun failedDestinationCancellationRemainsOwnedAndCanBeExplicitlyRetried() {
+        val f=Fixture();f.attach();f.command("start");f.promote();f.ui.pump();f.bound()
+        f.ui.cloudFailure=true;f.control.cancelFailure=true
+        f.command("cloud",cloud=true);f.ui.pump()
+        assertEquals("CaptureCancellationUnconfirmed",f.events.last().getString("error"))
+        assertTrue(f.events.none{it.optString("kind")=="error"})
+        f.control.cancelFailure=false
+        assertTrue(f.command("cancel",session=sid).getBoolean("ok"))
+        f.capture.onCoreEvent("capture:event",Control.json(f.request()).put("serviceGeneration",f.lease().serviceGeneration)
+            .put("kind","released").put("sessionId",sid).toString())
+        assertEquals("DestinationChangeFailed",f.events.last().getString("error"))
+        assertEquals(2,f.control.calls.count{it.getString("op")=="cancel_admission"})
+        assertEquals(0,f.ui.count("capture_finish"))
+        f.close()
+    }
+
     @Test fun overlayStyleGestureIsScopedAuxiliaryAndDoesNotFinalizeCapture() {
         val f=Fixture(CaptureProducerSource.OVERLAY)
         val overlay=owner.copy(source=CaptureProducerSource.OVERLAY)

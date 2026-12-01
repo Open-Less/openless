@@ -74,6 +74,9 @@ class NativeMainRecordingTest {
         var granted = false
         var admission = 0L
         var promotionAccepted = true
+        var coreBound = false
+        var cancelRequested = false
+        var failCancel = false
         var promotionUncertain = false
         var request: CapturePromotionRequest? = null
         override fun control(requestJson: String): String {
@@ -81,7 +84,14 @@ class NativeMainRecordingTest {
             val value: Any = when (a.getString("op")) {
                 "permission_snapshot" -> JSONObject().put("epoch", epoch).put("granted", granted)
                 "set_permission" -> { epoch = a.getLong("epoch"); granted = a.getBoolean("granted"); true }
-                "set_owner", "claim_service", "validate_launch", "revoke_service", "abandon", "request_end" -> true
+                "set_owner", "claim_service", "validate_launch", "revoke_service", "request_end" -> true
+                "abandon" -> { check(!coreBound) { "Cannot abandon a bound session" }; true }
+                "cancel_admission" -> {
+                    check(!failCancel) { "Cancellation transport unavailable" }
+                    val r = checkNotNull(request)
+                    assertEquals(json(r).toString(), JSONObject(a.toString()).apply { remove("op") }.toString())
+                    cancelRequested = true; true
+                }
                 "snapshot" -> JSONArray()
                 "promoted" -> {
                     if (promotionUncertain) error("fixture transport failed after promotion")
@@ -247,6 +257,61 @@ class NativeMainRecordingTest {
         uncertain.ui.pump(); assertEquals(MainRecordingPhase.ERROR, uncertain.state().phase)
         assertEquals(0, uncertain.ui.starts())
         uncertain.close()
+    }
+
+    @Test fun cancellationDuringHiddenCoreBindingUsesExactAdmissionAndWaitsForRelease() {
+        val f=Fixture();f.ready();f.controller.startFromUserGesture();f.promote()
+        f.ui.beforeStartReply={f.control.coreBound=true} // Core bound, but neither receipt has reached UI.
+        f.ui.worker.runOne()
+        assertNull(f.state().sessionId)
+        f.controller.cancelFromUserGesture()
+        assertTrue(f.control.cancelRequested)
+        assertTrue(f.control.calls.none{it.getString("op")=="abandon"})
+        assertEquals(MainRecordingPhase.PROCESSING,f.state().phase)
+        f.controller.startFromUserGesture();assertEquals(1,f.promotions.size)
+        f.ui.pump() // Late capture_start acknowledgement cannot revive recording.
+        assertEquals(MainRecordingPhase.PROCESSING,f.state().phase)
+        f.event("bound")
+        f.core("dictation_state_changed",JSONObject().put("sessionId",sid).put("phase","cancelled"))
+        assertEquals(MainRecordingPhase.PROCESSING,f.state().phase) // Core state alone is not recorder-release proof.
+        f.event("released")
+        assertEquals(MainRecordingPhase.IDLE,f.state().phase)
+        f.core("dictation_completed",f.completed())
+        assertEquals(MainRecordingPhase.IDLE,f.state().phase)
+        f.controller.startFromUserGesture();assertEquals(2,f.promotions.size)
+        f.close()
+    }
+
+    @Test fun cancellationTransportFailureCannotFalselyReleaseOrAllowAnotherRecorder() {
+        val f=Fixture();f.ready();f.controller.startFromUserGesture();f.promote()
+        f.control.failCancel=true
+        f.controller.cancelFromUserGesture()
+        assertEquals(MainRecordingPhase.PROCESSING,f.state().phase)
+        assertTrue(f.state().available) // Existing cancel stays actionable; fresh-start remains resource-fenced.
+        assertTrue(f.state().error.contains("unconfirmed"))
+        f.controller.startFromUserGesture();assertEquals(1,f.promotions.size)
+        f.control.failCancel=false;f.controller.cancelFromUserGesture()
+        f.event("unbound-retired")
+        assertEquals(MainRecordingPhase.IDLE,f.state().phase)
+        f.close()
+    }
+
+    @Test fun cancellingAfterStopUsesAlreadyObservedReleaseRatherThanWaitingForAnotherReceipt() {
+        val f=Fixture();f.ready();f.controller.startFromUserGesture();f.promote();f.ui.pump();f.event("bound")
+        f.core("dictation_state_changed",f.recording());f.controller.stopFromUserGesture();f.event("released")
+        assertEquals(MainRecordingPhase.PROCESSING,f.state().phase)
+        f.controller.cancelFromUserGesture()
+        assertTrue(f.control.cancelRequested);assertEquals(MainRecordingPhase.IDLE,f.state().phase)
+        f.core("dictation_completed",f.completed());assertEquals(MainRecordingPhase.IDLE,f.state().phase)
+        f.close()
+    }
+
+    @Test fun cancellationBeforeServicePromotionRetiresOnlyThatAdmission() {
+        val f=Fixture();f.ready();f.controller.startFromUserGesture()
+        f.controller.cancelFromUserGesture()
+        assertTrue(f.control.cancelRequested);assertEquals(MainRecordingPhase.IDLE,f.state().phase)
+        f.promote();f.ui.pump();assertEquals(0,f.ui.starts())
+        f.close()
     }
 
     @Test fun coreSessionBindingCanArriveBeforeCaptureStartRpcReply() {

@@ -105,12 +105,21 @@ internal class NativeStyleDetailView(context: Context, private val gateway: Nati
             installed != null -> t("使用此风格", "Use this style")
             else -> t("下载并安装", "Download and install")
         }
+        // Activating a verified local ID never depends on the marketplace network.
+        // Installation still requires a successfully decoded remote detail.
+        val target = installed?.id ?: id
         if (command in commands || installed?.active == true) footer.addView(MainUiViews.action(context, label, theme) {
-            if (!busy && !closed && installedKnown && !uncertain && full != null && installed?.active != true) operate(command, installed?.id ?: id)
+            if (canOperate(command, target)) operate(command, target)
         }.apply {
-            isEnabled = !busy && installedKnown && !uncertain && full != null && installed?.active != true && command in commands
+            isEnabled = canOperate(command, target)
             background = ripple(theme.accent, context.dp(30f), null, theme.text)
         }, LayoutParams(-1, -2))
+    }
+    private fun canOperate(command: String, target: String): Boolean {
+        val installed = NativeScreenData.installedMatch(state.installed, id)
+        return !closed && !busy && installedKnown && !uncertain && (installed != null || full != null) && installed?.active != true &&
+            command in commands && command == (if (installed == null) "install_native_marketplace_pack" else "activate_native_style") &&
+            target == (installed?.id ?: id)
     }
     private fun operate(command: String, target: String) {
         busy = true

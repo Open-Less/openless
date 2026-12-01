@@ -76,6 +76,17 @@ impl openless_core::TaskSpawner for Spawner {
         self.0.spawn(task);
     }
 }
+fn account_sync_status(status: openless_core::cloud_sync_e2ee::EncryptedSyncStatus) -> Value {
+    // Match Core's metadata-only protocol gate. Full-snapshot consent does not
+    // authorize this legacy metadata route, and this host offers no consent flow.
+    let allowed = status.auth_state == openless_core::cloud_sync_e2ee::AuthState::SignedIn
+        && status.consent_version.as_deref().is_some_and(|version| {
+            !version.is_empty() && version != openless_core::cloud_sync_e2ee::CONSENT_VERSION
+        });
+    let mut value = json!(status);
+    value["canCheckBackupMetadata"] = json!(allowed);
+    value
+}
 fn unavailable(feature: &str) -> String {
     format!(
         "Unsupported: standalone Android {feature} has not been ported; operation not performed"
@@ -259,6 +270,8 @@ const SUPPORTED: &[&str] = &[
     "set_native_omni_provider",
     "list_provider_models",
     "get_native_channel_fields",
+    "get_native_account_status",
+    "sign_out_native_account",
     "cloud_sync_e2ee_status",
     "cloud_sync_e2ee_begin_sign_in",
     "cloud_sync_e2ee_poll_sign_in",
@@ -747,19 +760,37 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .await.map_err(|_| "Could not save channel validation status")?;
             Ok::<_, String>(json!({"ok":ok,"latencyMs":latency}))
         })?,
-        "cloud_sync_e2ee_status" => json!(b.cloud_sync_e2ee_status().map_err(|e| e.to_string())?),
+        "get_native_account_status" => {
+            let auth = host.runtime.block_on(b.services().marketplace.auth_status()).map_err(|e| e.to_string())?;
+            // This is the Marketplace/OAuth credential authority, not full-sync auth.
+            // A display login is never used as authorization and no token crosses IPC.
+            json!({"signedIn":auth.signed_in,"login":if auth.signed_in {b.get_preferences().marketplace_dev_login} else {String::new()}})
+        },
+        "sign_out_native_account" => {
+            let status = b.cloud_sync_e2ee_status().map_err(|e| e.to_string())?;
+            if status.service_origin == openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN
+                && (status.auth_state == openless_core::cloud_sync_e2ee::AuthState::SignedIn || status.enabled) {
+                host.runtime.block_on(b.sign_out_account()).map_err(|e| e.to_string())?;
+            } else {
+                // A GitHub-only session has no full-sync unlock material to clean.
+                // Custom sync is also a separate identity: revoke only GitHub here.
+                host.runtime.block_on(b.services().marketplace.logout()).map_err(|e| e.to_string())?;
+            }
+            Value::Null
+        },
+        "cloud_sync_e2ee_status" => account_sync_status(b.cloud_sync_e2ee_status().map_err(|e| e.to_string())?),
         "cloud_sync_e2ee_begin_sign_in" => json!(host.runtime.block_on(b.cloud_sync_e2ee_begin_sign_in()).map_err(|e| e.to_string())?),
         "cloud_sync_e2ee_poll_sign_in" => json!(host.runtime.block_on(b.cloud_sync_e2ee_poll_sign_in(required(&args,"authorizationSessionId")?.into())).map_err(|e| e.to_string())?),
         "cloud_sync_e2ee_cancel_sign_in" => {
             host.runtime.block_on(b.cloud_sync_e2ee_cancel_sign_in(required(&args,"authorizationSessionId")?.into())).map_err(|e| e.to_string())?;
             Value::Null
         }
-        "cloud_sync_e2ee_sign_out" => json!(host.runtime.block_on(b.cloud_sync_e2ee_sign_out()).map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_refresh_backup_metadata" => json!(host.runtime.block_on(b.cloud_sync_e2ee_refresh_backup_metadata()).map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_configure_server" => json!(host.runtime.block_on(b.cloud_sync_e2ee_configure_server(
+        "cloud_sync_e2ee_sign_out" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_sign_out()).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_refresh_backup_metadata" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_refresh_backup_metadata()).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_configure_server" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_configure_server(
             args["origin"].as_str().map(str::to_owned), args["token"].as_str().unwrap_or_default().into()
         )).map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_sign_in_with_token" => json!(host.runtime.block_on(b.cloud_sync_e2ee_sign_in_with_token()).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_sign_in_with_token" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_sign_in_with_token()).map_err(|e| e.to_string())?),
         "list_native_marketplace" => {
             let request: openless_core::domains::MarketplaceQuery = serde_json::from_value(args).map_err(|_| "Invalid marketplace query")?;
             if request.limit.is_some_and(|limit| !(1..=200).contains(&limit)) || request.sort.as_deref().is_some_and(|sort| !matches!(sort,"new"|"popular")) || request.query.as_ref().is_some_and(|query| query.chars().count() > 160) {
@@ -1211,6 +1242,23 @@ mod tests {
             .to_string_lossy()
             .starts_with("android-host-pref-test-"));
         std::fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn backup_metadata_capability_respects_cores_explicit_protocol_consent_gate() {
+        use openless_core::cloud_sync_e2ee::{AuthState, CONSENT_VERSION};
+        let host = preferences_fixture("backup-consent-gate");
+        let mut status = host.backend.cloud_sync_e2ee_status().unwrap();
+        status.auth_state = AuthState::SignedIn;
+        for consent in [None, Some(""), Some(CONSENT_VERSION)] {
+            status.consent_version = consent.map(String::from);
+            assert_eq!(account_sync_status(status.clone())["canCheckBackupMetadata"], false);
+        }
+        status.consent_version = Some("legacy-metadata-consent".into());
+        assert_eq!(account_sync_status(status.clone())["canCheckBackupMetadata"], true);
+        status.auth_state = AuthState::SignedOut;
+        assert_eq!(account_sync_status(status)["canCheckBackupMetadata"], false);
+        assert_eq!(host.backend.cloud_sync_e2ee_status().unwrap().enabled, false);
+        close_preferences_fixture(host);
     }
     #[test]
     fn dispatcher_concurrent_readers_and_two_writers_return_coherent_pairs() {

@@ -127,6 +127,47 @@ class FloatingMainDockGeometryTest {
             assertNull(ReflectionHelpers.getField<android.animation.ValueAnimator?>(dock, "lens"))
         }
     }
+    @Test fun everyMorphFrameKeepsSeparateLensesAndMovingScaledIconsInsideTheirOwnBases() {
+        Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
+            val activity=owner.get();val dock=FloatingMainDock(activity,labels,{}, {})
+            activity.setContentView(FrameLayout(activity).apply{addView(dock)})
+            layout(dock,360)
+            dock.bind(MainDestination.SETTINGS)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(220))
+            val before=dock.displayedContents()
+            dock.bind(MainDestination.STYLE);layout(dock,360)
+            val animation=ReflectionHelpers.getField<android.animation.ValueAnimator>(dock,"morph")
+            for (ms in 0L..220L step 10L) {
+                animation.currentPlayTime=ms
+                val left=dock.displayedSplit().toFloat();val right=left+activity.dp(MainUiSpace.DOCK_GAP)
+                for(frame in dock.displayedLenses()) {
+                    assertTrue(frame.alpha>0f)
+                    if(frame.side==0)assertTrue(frame.bounds.right<=left)else assertTrue(frame.bounds.left>=right)
+                }
+                for(frame in dock.displayedContents()) {
+                    if(frame.side==0)assertTrue("left icon $ms: $frame",frame.centerX<=left)
+                    else assertTrue("right icon $ms: $frame",frame.centerX>=right)
+                    assertTrue(frame.scale in 0f..1f)
+                }
+                if(ms==110L) {
+                    assertEquals(setOf(0,1),dock.displayedLenses().map{it.side}.toSet())
+                    assertTrue(dock.displayedContents().any{it.scale<0.9f})
+                    assertTrue(kotlin.math.abs(before.first().centerX-dock.displayedContents().first().centerX)>1f)
+                }
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+            aligned(dock)
+            dock.bind(MainDestination.OVERVIEW);layout(dock,360)
+            val reverse=ReflectionHelpers.getField<android.animation.ValueAnimator>(dock,"morph")
+            for(ms in 0L..220L step 10L) {
+                reverse.currentPlayTime=ms
+                val gapStart=dock.displayedSplit().toFloat();val gapEnd=gapStart+activity.dp(MainUiSpace.DOCK_GAP)
+                assertTrue(dock.displayedLenses().all{it.bounds.right<=gapStart||it.bounds.left>=gapEnd})
+                assertTrue(dock.displayedContents().all{it.centerX<=gapStart||it.centerX>=gapEnd})
+            }
+        }
+    }
+
     @Test fun groupMorphAndInterruptedReverseRetainOneContinuousLens() {
         Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
             val activity = owner.get()

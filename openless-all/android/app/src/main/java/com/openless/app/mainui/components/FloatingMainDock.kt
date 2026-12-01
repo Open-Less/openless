@@ -44,10 +44,11 @@ class FloatingMainDock(
     private var lens: ValueAnimator? = null
     private data class Item(val entry: MainDockEntry, val button: NativeDockItem, val icon: DockIcon)
     private data class Platter(val row: LinearLayout, val items: List<Item>)
-    private data class Snapshot(val bitmap: Bitmap, val width: Int)
-    private data class Morph(val outgoing: Snapshot?, val width: Int, val from: Int, val fromLens: RectF?, var to: Int = from,
+    internal data class LensFrame(val bounds: RectF, val side: Int, val alpha: Float)
+    internal data class ContentFrame(val side: Int, val centerX: Float, val centerY: Float, val scale: Float, val alpha: Float)
+    private data class Snapshot(val bitmap: Bitmap, val width: Int, val split: Int, val contents: List<ContentFrame>)
+    private data class Morph(val outgoing: Snapshot?, val width: Int, val from: Int, val fromLenses: List<LensFrame>, var to: Int = from,
                              var incoming: Snapshot? = null, var toLens: RectF? = null, var fraction: Float = 0f, var phase: Float = 0f)
-    private val movingLens = RectF()
     private var transition: Morph? = null
     private var morph: ValueAnimator? = null
     private var lastWidth = 0
@@ -141,7 +142,7 @@ class FloatingMainDock(
             platter.row.draw(canvas)
             canvas.restoreToCount(save)
         }
-        return Snapshot(bitmap, width)
+        return Snapshot(bitmap, width, displayedSplit(), displayedContents())
     }
     private fun startMorph(next: Morph, left: Int) {
         next.to = left
@@ -151,7 +152,7 @@ class FloatingMainDock(
         transition = null
         next.incoming = snapshot()
         transition = previous
-        if (!motionAllowed() || next.width != width || next.from == left || next.incoming == null) { finishMorph(); return }
+        if (!motionAllowed() || next.width != width || next.incoming == null) { finishMorph(); return }
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 220L
             interpolator = android.view.animation.LinearInterpolator()
@@ -178,34 +179,86 @@ class FloatingMainDock(
     }
     override fun dispatchDraw(canvas: Canvas) {
         val next = transition
-        val left = if (next == null) split(width) else (next.from + (next.to - next.from) * next.fraction).roundToInt()
+        val left = displayedSplit()
         drawShell(canvas, 0, left)
         drawShell(canvas, left + gap, width)
-        displayedLens()?.let {
-            val radius = it.height() / 2f
-            canvas.drawRoundRect(it, radius, radius, lensPaint)
+        val alpha = lensPaint.alpha
+        displayedLenses().forEach { frame ->
+            val save = canvas.save()
+            clipPlatter(canvas, frame.side, left)
+            lensPaint.alpha = (alpha * frame.alpha).roundToInt()
+            val radius = frame.bounds.height() / 2f
+            canvas.drawRoundRect(frame.bounds, radius, radius, lensPaint)
+            canvas.restoreToCount(save)
         }
+        lensPaint.alpha = alpha
         if (next == null) super.dispatchDraw(canvas) else drawMorphContents(canvas, next)
     }
+    internal fun displayedSplit(): Int = transition?.let { (it.from + (it.to - it.from) * it.fraction).roundToInt() } ?: split(width)
+    private fun platter(side: Int, left: Int): RectF = if (side == 0) RectF(0f, 0f, left.toFloat(), heightPx.toFloat())
+        else RectF((left + gap).toFloat(), 0f, width.toFloat(), heightPx.toFloat())
+    private fun clipPlatter(canvas: Canvas, side: Int, left: Int) {
+        val bounds = platter(side, left)
+        canvas.clipPath(Path().apply { addRoundRect(bounds, heightPx / 2f, heightPx / 2f, Path.Direction.CW) })
+    }
+    private fun contentScale(source: RectF, target: RectF): Float = if (source.width() <= 0f) 0f
+        else (target.width() / source.width()).coerceIn(0f, 1f)
     private fun drawMorphContents(canvas: Canvas, next: Morph) {
-        next.outgoing?.takeIf { it.width == width }?.let {
-            imagePaint.alpha = ((1f - next.phase) * 255).roundToInt()
-            canvas.drawBitmap(it.bitmap, 0f, 0f, imagePaint)
+        val left = displayedSplit()
+        fun draw(snapshot: Snapshot?, alpha: Float) {
+            if (snapshot == null || snapshot.width != width || alpha <= 0f) return
+            imagePaint.alpha = (alpha * 255).roundToInt()
+            for (side in 0..1) {
+                val source = platter(side, snapshot.split)
+                val target = platter(side, left)
+                val scale = contentScale(source, target)
+                if (scale <= 0f) continue
+                val save = canvas.save()
+                clipPlatter(canvas, side, left)
+                canvas.translate(target.centerX(), target.centerY())
+                canvas.scale(scale, scale)
+                canvas.translate(-source.centerX(), -source.centerY())
+                canvas.clipRect(source)
+                canvas.drawBitmap(snapshot.bitmap, 0f, 0f, imagePaint)
+                canvas.restoreToCount(save)
+            }
         }
-        next.incoming?.let {
-            imagePaint.alpha = (next.phase * 255).roundToInt()
-            canvas.drawBitmap(it.bitmap, 0f, 0f, imagePaint)
+        draw(next.outgoing, 1f - next.phase)
+        draw(next.incoming, next.phase)
+    }
+    internal fun displayedContents(): List<ContentFrame> {
+        val next = transition ?: return current().flatMapIndexed { side, p -> p.items.map { item ->
+            ContentFrame(side, p.row.left + item.button.left + item.button.image.left + item.button.image.width / 2f,
+                item.button.top + item.button.image.top + item.button.image.height / 2f, 1f, 1f)
+        } }
+        fun frames(snapshot: Snapshot?, alpha: Float): List<ContentFrame> = snapshot?.contents.orEmpty().map { item ->
+            val source = platter(item.side, snapshot!!.split)
+            val target = platter(item.side, displayedSplit())
+            val scale = contentScale(source, target)
+            item.copy(centerX = target.centerX() + (item.centerX - source.centerX()) * scale,
+                centerY = target.centerY() + (item.centerY - source.centerY()) * scale,
+                scale = item.scale * scale, alpha = item.alpha * alpha)
+        }.filter { it.alpha > 0f }
+        return frames(next.outgoing, 1f - next.phase) + frames(next.incoming, next.phase)
+    }
+    internal fun displayedLenses(): List<LensFrame> {
+        val next = transition ?: return lensRect?.let { listOf(LensFrame(RectF(it), if (it.centerX() < split(width)) 0 else 1, 1f)) }.orEmpty()
+        fun map(frame: LensFrame, sourceSplit: Int, alpha: Float): LensFrame {
+            val source = platter(frame.side, sourceSplit)
+            val target = platter(frame.side, displayedSplit())
+            val inset = context.dp(4f)
+            val scale = ((target.width() - inset * 2).coerceAtLeast(0f) / (source.width() - inset * 2).coerceAtLeast(1f))
+            val rect = frame.bounds
+            return LensFrame(RectF(target.left + inset + (rect.left - source.left - inset) * scale, rect.top,
+                target.left + inset + (rect.right - source.left - inset) * scale, rect.bottom), frame.side, frame.alpha * alpha)
         }
+        val outgoing = next.fromLenses.map { map(it, next.from, 1f - next.phase) }
+        val incoming = next.toLens?.let { map(LensFrame(it, if (it.centerX() < next.to) 0 else 1, 1f), next.to, next.phase) }
+        return (outgoing + listOfNotNull(incoming)).filter { it.alpha > 0f }
     }
-    internal fun displayedLens(): RectF? {
-        val next = transition ?: return lensRect
-        val from = next.fromLens ?: next.toLens ?: return null
-        val to = next.toLens ?: from
-        val f = next.fraction
-        movingLens.set(from.left + (to.left - from.left) * f, from.top + (to.top - from.top) * f,
-            from.right + (to.right - from.right) * f, from.bottom + (to.bottom - from.bottom) * f)
-        return movingLens
-    }
+    // Compatibility for single-selection geometry checks; rendering always uses
+    // the independent per-base lenses, never a global rectangle interpolation.
+    internal fun displayedLens(): RectF? = displayedLenses().maxByOrNull { it.alpha }?.bounds
     private fun drawShell(canvas: Canvas, start: Int, end: Int) {
         if (end <= start) return
         shell.setBounds(start, 0, end, heightPx)
@@ -215,12 +268,12 @@ class FloatingMainDock(
         val group = destination == MainDestination.STYLE
         val change = group != expanded
         val outgoing = if (change && motionAllowed()) snapshot() else null
-        val fromLens = displayedLens()?.let(::RectF)
-        val previousSplit = transition?.let { (it.from + (it.to - it.from) * it.fraction).roundToInt() } ?: split(width)
+        val fromLenses = displayedLenses().map { it.copy(bounds = RectF(it.bounds)) }
+        val previousSplit = displayedSplit()
         if (change) {
             val old = morph; morph = null; old?.cancel()
             cancelLens(); lensTarget = null
-            transition = if (motionAllowed()) Morph(outgoing, width, previousSplit, fromLens) else null
+            transition = if (motionAllowed()) Morph(outgoing, width, previousSplit, fromLenses) else null
         }
         this.destination = destination; this.section = section; dockEnabled = enabled
         if (change) { expanded = group; attachGroup() }

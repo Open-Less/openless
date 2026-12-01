@@ -428,7 +428,12 @@ class NativeMainScreen(
         dialog = next
         modalChanged(true)
         next.setOnDismissListener {
-            if (dialog === next) { dialog = null; modalChanged(false) }
+            if (dialog === next) {
+                dialog = null; modalChanged(false)
+                // Back/outside dismissal must reconcile just like the explicit
+                // "Close and refresh" button; never leave later saves silently gated.
+                if (mutationUncertain && !disposed) render()
+            }
         }
         next.show()
     }
@@ -514,7 +519,7 @@ class NativeMainScreen(
                     item.enabled -> t("已启用", "Enabled")
                     else -> t("已停用", "Disabled")
                 }
-                val choose = if (item.enabled && !item.active && "activate_native_style" in capabilities.commands) ({
+                val choose = if (!item.active && "activate_native_style" in capabilities.commands) ({
                     confirmStyle(t("使用此风格？", "Use this style?"), item.description, "activate_native_style", item.id)
                 }) else null
                 card(item.name, "${item.description} · $state", choose)

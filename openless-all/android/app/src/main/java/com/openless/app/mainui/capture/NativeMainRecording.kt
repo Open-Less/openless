@@ -42,6 +42,7 @@ class NativeMainRecording(
     private var starting=false
     private var attempt=0L
     private var endPending=false
+    private var cancelPending=false
     private var resourcePending=false
     private var frameVersion=0L
     private var lastSequence=-1L
@@ -88,7 +89,7 @@ class NativeMainRecording(
         main();if(starting || busy() || resourcePending || !ready || visible.isEmpty())return
         if(!permission()){fail("Microphone permission is required; enable it and tap again");return}
         if(action==Long.MAX_VALUE){fail("Recording action identity exhausted");return}
-        starting=true;endPending=false;attempt++;frameVersion=0;lastSequence=-1
+        starting=true;endPending=false;cancelPending=false;attempt++;frameVersion=0;lastSequence=-1
         update(MainRecordingState(phase=MainRecordingPhase.PREPARING,available=ready))
         try {
             val epoch=syncEvidence()
@@ -129,8 +130,8 @@ class NativeMainRecording(
             when(event) {
                 is CaptureServiceEvent.SessionBound -> {
                     if(state.sessionId==null) {
-                        update(state.copy(phase=MainRecordingPhase.STARTING,sessionId=event.sessionId,error=""))
-                        refreshSession(event.sessionId)
+                        update(state.copy(phase=if(cancelPending) MainRecordingPhase.PROCESSING else MainRecordingPhase.STARTING,sessionId=event.sessionId,error=""))
+                        if(!cancelPending) refreshSession(event.sessionId)
                     }
                 }
                 is CaptureServiceEvent.Quarantined -> {
@@ -138,13 +139,15 @@ class NativeMainRecording(
                 }
                 is CaptureServiceEvent.UnboundAdmissionRetired -> {
                     resourcePending=false;starting=false
-                    if(busy())fail("Recording request was retired before capture")
+                    if(cancelPending) update(state.copy(phase=MainRecordingPhase.IDLE,level=0f,error="",available=ready))
+                    else if(busy())fail("Recording request was retired before capture")
                 }
                 is CaptureServiceEvent.ReleaseConfirmed -> {
                     // Microphone release is NOT transcription completion.
                     // Keep the Core event observer until this exact result arrives.
                     resourcePending=false
-                    if(state.phase==MainRecordingPhase.ERROR)update(state.copy(available=ready))
+                    if(cancelPending) update(state.copy(phase=MainRecordingPhase.IDLE,level=0f,error="",available=ready))
+                    else if(state.phase==MainRecordingPhase.ERROR)update(state.copy(available=ready))
                     leaseObserver?.close();leaseObserver=null
                 }
             }
@@ -157,9 +160,11 @@ class NativeMainRecording(
         }) {result ->
             if(mine!=attempt || lease!=promoted || request!=promoted.request)return@invoke
             starting=false
+            if(cancelPending) return@invoke // A late start receipt cannot revive a cancelled admission.
             result.fold({sid ->
                 if(state.sessionId!=null && state.sessionId!=sid){fail("Recording session identity mismatch");return@fold}
-                update(state.copy(sessionId=sid));refreshSession(sid)
+                update(state.copy(sessionId=sid))
+                if(!cancelPending) refreshSession(sid)
             },{fail(NativeErrors.message(it))})
         }
     }
@@ -173,26 +178,43 @@ class NativeMainRecording(
     override fun cancelFromUserGesture() {end(true)}
     private fun end(cancel:Boolean) {
         main();val current=lease;val sid=state.sessionId
+        if(cancel) {
+            val pending=request?:return
+            if(!busy() && !starting && !resourcePending && !cancelPending)return
+            // One exact operation covers unbound, bound-but-unacknowledged and
+            // acknowledged sessions. Never infer Core ownership from UI receipts.
+            cancelPending=true;endPending=true;starting=false
+            update(state.copy(phase=MainRecordingPhase.PROCESSING,level=0f,error=""))
+            runCatching {capture.cancelAdmission(pending)}.onFailure {
+                // Keep the cancel control usable, but the fresh-start gate closed.
+                update(state.copy(phase=MainRecordingPhase.PROCESSING,available=ready,
+                    error="Recording cancellation is unconfirmed. Please retry cancellation."))
+                return
+            }
+            promotionObserver?.close();promotionObserver=null
+            if(current==null || !resourcePending) {
+                // No promoted recorder, or an already observed release. Otherwise
+                // retain the lease observer until its explicit release/retirement.
+                request=null;lease=null;attempt++;endPending=false
+                leaseObserver?.close();leaseObserver=null
+                update(state.copy(phase=MainRecordingPhase.IDLE,level=0f,error="",available=ready))
+            }
+            return
+        }
         if(current!=null && sid!=null && busy()) {
-            if(endPending && !cancel)return
-            val accepted=runCatching {capture.requestEnd(current,sid,if(cancel)CaptureEndAction.CANCEL else CaptureEndAction.STOP)}.getOrElse {fail(NativeErrors.message(it));false}
+            if(endPending)return
+            val accepted=runCatching {capture.requestEnd(current,sid,CaptureEndAction.STOP)}.getOrElse {fail(NativeErrors.message(it));false}
             if(accepted){endPending=true;update(state.copy(phase=MainRecordingPhase.PROCESSING,level=0f))}
-        } else if(cancel && request!=null && starting) {
-            val pending=request!!
-            runCatching {capture.abandon(pending)}.onFailure {fail(NativeErrors.message(it));return}
-            promotionObserver?.close();promotionObserver=null;leaseObserver?.close();leaseObserver=null
-            starting=false;request=null;lease=null;attempt++;endPending=false
-            update(state.copy(phase=MainRecordingPhase.IDLE,level=0f))
         }
     }
     private fun applySnapshot(snapshot:JSONObject) {
-        if(snapshot.optString("sessionId")!=state.sessionId)return
+        if(snapshot.optString("sessionId")!=state.sessionId || (cancelPending && !resourcePending))return
         val phase=when(snapshot.optString("phase")) {
             "starting" -> if(endPending) MainRecordingPhase.PROCESSING else MainRecordingPhase.STARTING
             "recording" -> if(endPending) MainRecordingPhase.PROCESSING else if(snapshot.optBoolean("recordingReady")) MainRecordingPhase.RECORDING else MainRecordingPhase.STARTING
             "transcribing","polishing","inserting" -> MainRecordingPhase.PROCESSING
             "failed" -> MainRecordingPhase.ERROR
-            "cancelled" -> MainRecordingPhase.IDLE
+            "cancelled" -> if(cancelPending && resourcePending) MainRecordingPhase.PROCESSING else MainRecordingPhase.IDLE
             "completed" -> MainRecordingPhase.PROCESSING // wait for result payload
             else -> return
         }
@@ -217,6 +239,7 @@ class NativeMainRecording(
             "dictation_completed" -> {
                 if(payload.optString("sessionId")!=state.sessionId)return
                 starting=false
+                if(cancelPending)return
                 update(state.copy(phase=MainRecordingPhase.COMPLETED,level=0f,
                     rawText=payload.optString("rawText"),finalText=payload.optString("polishedText"),error=""))
             }

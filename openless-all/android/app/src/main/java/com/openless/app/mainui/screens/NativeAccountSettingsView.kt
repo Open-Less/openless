@@ -15,6 +15,7 @@ import org.json.JSONObject
 class NativeAccountFlow : ViewModel() {
     data class Ticket(val id: String, val code: String, val verify: Uri, val seconds: Long)
     var ticket: Ticket? = null
+    var account: JSONObject? = null // Public display state only; never an OAuth token.
     var nextPollAt = 0L
 }
 
@@ -31,12 +32,16 @@ internal class NativeAccountSettingsView(
     private val words = NativeSettingsCopy(copy)
     private val actionGroups = linkedMapOf<String, MainSettingsGroup>()
     private var status: JSONObject? = null
+    private var account: JSONObject? = flow.account
     private var closed = false
     private var configDialog: NativeSheetDialog? = null
     var busy = false
         private set
     private fun t(zh: String, en: String) = copy.text(zh, en)
-    companion object { private const val STATUS = "cloud_sync_e2ee_status" }
+    companion object {
+        private const val STATUS = "cloud_sync_e2ee_status"
+        private const val ACCOUNT = "get_native_account_status"
+    }
 
     init {
         orientation = VERTICAL
@@ -54,7 +59,10 @@ internal class NativeAccountSettingsView(
             message.text = t("此宿主未提供账户同步。", "Account sync is not provided by this host.")
             return
         }
-        send(STATUS) { status = it as JSONObject }
+        if (ACCOUNT in capabilities.commands) send(ACCOUNT) {
+            account = it as JSONObject; flow.account = account
+            send(STATUS) { value -> status = value as JSONObject }
+        } else send(STATUS) { status = it as JSONObject }
     }
     private fun send(command: String, args: JSONObject = JSONObject(), done: (Any) -> Unit = {}) {
         if (busy || closed || command !in capabilities.commands) return
@@ -76,7 +84,7 @@ internal class NativeAccountSettingsView(
         val title = when (command) {
             "cloud_sync_e2ee_refresh_backup_metadata" -> t("云端备份状态", "Cloud backup status")
             "cloud_sync_e2ee_configure_server", "cloud_sync_e2ee_sign_in_with_token" -> t("同步连接", "Sync connection")
-            "cloud_sync_e2ee_sign_out" -> t("账户管理", "Account management")
+            "cloud_sync_e2ee_sign_out", "sign_out_native_account" -> t("账户管理", "Account management")
             else -> t("账户与授权", "Account and authorization")
         }
         val group = actionGroups.getOrPut(title) { MainSettingsGroup(activity, title, theme).also {
@@ -90,15 +98,18 @@ internal class NativeAccountSettingsView(
         state.removeAllViews(); actions.removeAllViews(); actionGroups.clear()
         val s = status
         val auth = s?.optString("authState")
-        val user = s?.optJSONObject("account")?.optString("login").orEmpty()
-        val authLabel = when (auth) {
-            "signed_in" -> user.ifBlank { t("已连接", "Connected") }
-            "signed_out" -> t("未登录", "Signed out")
-            "expired" -> t("登录已过期", "Sign-in expired")
-            else -> if (busy) t("正在读取账户", "Loading account") else t("账户状态暂不可用，请刷新", "Account status unavailable; refresh to retry")
+        val githubSignedIn = account?.optBoolean("signedIn") == true
+        val custom = s != null && s.optString("serviceOrigin") != "https://apic.openless.top:9443"
+        val authLabel = when {
+            githubSignedIn -> account?.optString("login").orEmpty().ifBlank { t("GitHub 已登录", "Signed in to GitHub") }
+            account != null -> t("GitHub 未登录", "Signed out of GitHub")
+            busy -> t("正在读取账户", "Loading account")
+            else -> t("GitHub 账户状态暂不可用，请刷新", "GitHub account status unavailable; refresh to retry")
         }
         state.addView(MainUiViews.text(activity, authLabel, 17f, theme.text))
         if (s != null) {
+            if (custom) state.addView(MainUiViews.text(activity, if (auth == "signed_in")
+                t("自建同步服务已连接", "Connected to custom sync server") else t("自建同步服务未连接", "Custom sync server disconnected"), 14f, theme.secondaryText))
             val sync = s.optString("syncState")
             val syncLabel = when (sync) {
                 "disabled" -> t("未启用", "Disabled")
@@ -121,7 +132,7 @@ internal class NativeAccountSettingsView(
             if (s.optString("serviceOrigin").isNotBlank()) state.addView(MainUiViews.text(activity,
                 words.server(s.optString("serviceOrigin")), 13f, theme.secondaryText))
         }
-        action(t("刷新账户状态", "Refresh account status"), STATUS, ::refresh)
+        action(t("刷新账户状态", "Refresh account status"), if (ACCOUNT in capabilities.commands) ACCOUNT else STATUS, ::refresh)
         val ticket = flow.ticket
         if (ticket != null) {
             state.addView(MainUiViews.text(activity, ticket.code, 24f, theme.text, true).apply { setTextIsSelectable(true) })
@@ -137,7 +148,13 @@ internal class NativeAccountSettingsView(
                     send("cloud_sync_e2ee_poll_sign_in", JSONObject().put("authorizationSessionId", ticket.id)) { value ->
                         val reply = value as JSONObject
                         when (reply.getString("status")) {
-                            "signed_in" -> { flow.ticket = null; refresh() }
+                            "signed_in" -> {
+                                val user = reply.getJSONObject("account")
+                                check(user.getString("githubId").isNotBlank())
+                                account = JSONObject().put("signedIn", true).put("login", user.getString("login"))
+                                flow.account = account; flow.ticket = null
+                                refresh()
+                            }
                             "pending" -> {
                                 if (reply.optBoolean("slowDown")) {
                                     flow.ticket = ticket.copy(seconds = (ticket.seconds + 5).coerceAtMost(300))
@@ -153,7 +170,7 @@ internal class NativeAccountSettingsView(
             action(t("取消授权", "Cancel authorization"), "cloud_sync_e2ee_cancel_sign_in") {
                 send("cloud_sync_e2ee_cancel_sign_in", JSONObject().put("authorizationSessionId", ticket.id)) { flow.ticket = null }
             }
-        } else if (s != null && auth != "signed_in") {
+        } else if (!githubSignedIn && !custom && account != null) {
             action(t("使用 GitHub 登录", "Sign in with GitHub"), "cloud_sync_e2ee_begin_sign_in") {
                 send("cloud_sync_e2ee_begin_sign_in") { reply ->
                     val o = reply as JSONObject
@@ -165,11 +182,25 @@ internal class NativeAccountSettingsView(
                 }
             }
         }
-        if (s != null && auth == "signed_in") {
+        if (s != null && auth == "signed_in" && s.optBoolean("canCheckBackupMetadata", false)) {
             action(t("检查云端备份状态", "Check cloud backup status"), "cloud_sync_e2ee_refresh_backup_metadata") {
                 send("cloud_sync_e2ee_refresh_backup_metadata") { status = it as JSONObject }
             }
-            action(t("退出账户", "Sign out"), "cloud_sync_e2ee_sign_out") {
+        } else if (s != null) {
+            actions.addView(MainUiViews.text(activity, t("备份检查暂不可用：当前连接尚未满足备份检查所需的协议授权；此版本不提供该授权流程，也不会自动启用同步。",
+                "Backup checks are unavailable: this connection lacks the required protocol consent. This version does not offer that consent flow and never enables sync automatically."), 14f, theme.secondaryText))
+        }
+        if (githubSignedIn) {
+            action(t("退出 GitHub 账户", "Sign out of GitHub"), "sign_out_native_account") {
+                configDialog = NativeSheetDialog.Builder(activity, theme).setMessage(t("退出 GitHub 账户？", "Sign out of GitHub?"))
+                    .setNegativeButton(t("取消", "Cancel"), null)
+                    .setPositiveButton(t("退出", "Sign out")) { _, _ -> send("sign_out_native_account") {
+                        account = null; flow.account = null; refresh()
+                    } }.show()
+            }
+        }
+        if (s != null && auth == "signed_in" && (custom || !githubSignedIn)) {
+            action(t("断开同步连接", "Disconnect sync"), "cloud_sync_e2ee_sign_out") {
                 configDialog = NativeSheetDialog.Builder(activity, theme).setMessage(t("退出当前账户？", "Sign out of this account?"))
                     .setNegativeButton(t("取消", "Cancel"), null)
                     .setPositiveButton(t("退出", "Sign out")) { _, _ -> send("cloud_sync_e2ee_sign_out") { status = it as JSONObject } }.show()
@@ -181,7 +212,8 @@ internal class NativeAccountSettingsView(
             }
         }
         if (s != null) action(t("配置同步服务器", "Configure sync server"), "cloud_sync_e2ee_configure_server") { configureServer() }
-        actions.addView(MainUiViews.text(activity, t("此版本可登录账户并检查备份状态；创建加密备份、同步写入和恢复功能尚不可用。不会在检查状态时修改云端内容。", "This version supports account sign-in and backup status checks. Creating backups, sync writes and restore are not available. Checking status never changes cloud content."), 14f, theme.secondaryText))
+        actions.addView(MainUiViews.text(activity, t("GitHub 登录与自建同步连接相互独立。此版本支持账户登录；备份检查仅在已有协议授权时可用，创建备份、同步写入和恢复尚不可用。",
+            "GitHub sign-in and custom sync connections are separate. Backup checks require existing protocol consent; backup creation, sync writes and restore are not available."), 14f, theme.secondaryText))
     }
     private fun configureServer() {
         val form = MainUiViews.column(activity, 16)
