@@ -16,6 +16,12 @@ object OpenLessOverlayBridge {
     interface OverlayStateListener {
         fun onCapsuleStateChanged(state: String, message: String?, level: Float)
 
+        /** Called only after the overlay start request returns its own backend session id. */
+        fun onOverlaySessionStarted(startGeneration: Long, sessionId: String) = Unit
+
+        /** Called when the overlay start request fails before a session exists. */
+        fun onOverlaySessionStartFailed(startGeneration: Long, message: String?) = Unit
+
         /** Legacy observers can keep implementing only the original callback. */
         fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
             onCapsuleStateChanged(state, message, level)
@@ -35,6 +41,28 @@ object OpenLessOverlayBridge {
         mainHandler.post {
             listener?.onCapsuleStateChangedWithSession(state, message, level, identity)
             imeListener?.onCapsuleStateChangedWithSession(state, message, level, identity)
+        }
+    }
+
+    @Keep
+    @JvmStatic
+    fun onOverlaySessionStarted(startGeneration: Long, sessionId: String) {
+        mainHandler.post {
+            val hasListener = listener != null
+            listener?.onOverlaySessionStarted(startGeneration, sessionId)
+            imeListener?.onOverlaySessionStarted(startGeneration, sessionId)
+            if (!hasListener) {
+                runCatching { OpenLessNative.nativeCancelDictationSession(sessionId) }
+            }
+        }
+    }
+
+    @Keep
+    @JvmStatic
+    fun onOverlaySessionStartFailed(startGeneration: Long, message: String?) {
+        mainHandler.post {
+            listener?.onOverlaySessionStartFailed(startGeneration, message)
+            imeListener?.onOverlaySessionStartFailed(startGeneration, message)
         }
     }
 

@@ -197,9 +197,25 @@ try {
   // --- 3) 拒绝 alias / 父子 / 相同路径 ---------------------------------------------
   await assert.rejects(stageStrippedNativeLibs(sourceRoot, sourceRoot, MOCK_STRIP), /same directory/);
   await assert.rejects(stageStrippedNativeLibs(sourceRoot, join(sourceRoot, 'nested-stage'), MOCK_STRIP), /contain each other/);
+  const sourceAlias = join(TMP, 'source-alias');
+  symlinkSync(sourceRoot, sourceAlias);
+  await assert.rejects(
+    stageStrippedNativeLibs(sourceRoot, join(sourceAlias, 'nested-stage'), MOCK_STRIP),
+    /symlink|contain each other/,
+  );
   const aliasLink = join(TMP, 'stage-alias');
   symlinkSync(sourceRoot, aliasLink);
   await assert.rejects(stageStrippedNativeLibs(sourceRoot, aliasLink, MOCK_STRIP), /symlink/);
+  const externalDir = join(TMP, 'external-dir');
+  mkdirSync(externalDir, { recursive: true });
+  writeFileSync(join(externalDir, 'outside.txt'), 'outside');
+  const externalDirLink = join(sourceRoot, 'external-dir-link');
+  symlinkSync(externalDir, externalDirLink);
+  await assert.rejects(
+    stageStrippedNativeLibs(sourceRoot, join(TMP, 'dir-stage'), MOCK_STRIP),
+    /symlinked directories/,
+  );
+  rmSync(externalDirLink);
 
   // --- 4) strip 失败回滚，不留下假完整 staging --------------------------------------
   const failingStage = join(TMP, 'staging-fail');

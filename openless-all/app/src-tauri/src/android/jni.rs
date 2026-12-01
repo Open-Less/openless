@@ -863,6 +863,46 @@ pub mod android {
         )
     }
 
+    pub fn notify_overlay_session_started<'local>(
+        env: &mut JNIEnv<'local>,
+        context: &JObject<'local>,
+        start_generation: i64,
+        session_id: &str,
+    ) -> Result<(), String> {
+        let session_obj = jobject_str(env, session_id)?;
+        call_static_void_with_context_class(
+            env,
+            context,
+            "com.openless.app.OpenLessOverlayBridge",
+            "onOverlaySessionStarted",
+            "(JLjava/lang/String;)V",
+            &[
+                JValue::Long(start_generation),
+                JValue::Object(&session_obj),
+            ],
+        )
+    }
+
+    pub fn notify_overlay_session_start_failed<'local>(
+        env: &mut JNIEnv<'local>,
+        context: &JObject<'local>,
+        start_generation: i64,
+        message: Option<&str>,
+    ) -> Result<(), String> {
+        let message_obj = jobject_str(env, message.unwrap_or(""))?;
+        call_static_void_with_context_class(
+            env,
+            context,
+            "com.openless.app.OpenLessOverlayBridge",
+            "onOverlaySessionStartFailed",
+            "(JLjava/lang/String;)V",
+            &[
+                JValue::Long(start_generation),
+                JValue::Object(&message_obj),
+            ],
+        )
+    }
+
     pub fn notify_ime_session_event<'local>(
         env: &mut JNIEnv<'local>,
         context: &JObject<'local>,

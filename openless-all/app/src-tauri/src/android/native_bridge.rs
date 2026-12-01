@@ -5,7 +5,8 @@
 //! style-pack actions to their Core-owned services; it is not another owner of
 //! their business state. Kotlin only receives the existing JNI wire envelope.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine;
 use openless_core::{
@@ -19,6 +20,7 @@ use crate::types::{CapsulePayload, CapsuleState};
 static COORDINATOR: OnceLock<Arc<Coordinator>> = OnceLock::new();
 static CORE_BACKEND: OnceLock<Arc<OpenLessBackend>> = OnceLock::new();
 static OVERLAY_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static START_CANCEL_REQUESTS: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
 #[cfg(target_os = "android")]
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -632,22 +634,81 @@ pub fn notify_overlay_destroyed() {
     log::info!("[android-native] overlay service destroyed — OVERLAY_VISIBLE reset");
 }
 
-fn spawn_start_dictation(translation: bool) {
+fn request_start_cancel(start_generation: i64) {
+    START_CANCEL_REQUESTS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .expect("start cancel mutex poisoned")
+        .insert(start_generation);
+}
+
+fn take_start_cancel(start_generation: i64) -> bool {
+    START_CANCEL_REQUESTS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .expect("start cancel mutex poisoned")
+        .remove(&start_generation)
+}
+
+fn notify_overlay_start_failed(start_generation: i64, message: &str) {
+    #[cfg(target_os = "android")]
+    if let Err(error) = crate::android::jni::android::with_android_env(|env, context| {
+        crate::android::jni::android::notify_overlay_session_start_failed(
+            env,
+            context,
+            start_generation,
+            Some(message),
+        )
+    }) {
+        log::warn!("[android-native] overlay start failure notify failed: {error}");
+    }
+}
+
+fn spawn_start_dictation(translation: bool, start_generation: i64) {
     let Some(backend) = CORE_BACKEND.get().cloned() else {
         log::warn!("[android-native] core backend unavailable");
+        take_start_cancel(start_generation);
+        notify_overlay_start_failed(start_generation, "语音服务未就绪");
         return;
     };
     tauri::async_runtime::spawn(async move {
-        let result = start_core_dictation(&backend, translation).await;
-        if let Err(error) = result {
-            log::warn!(
-                "[android-native] {} failed: {error}",
-                if translation {
-                    "start_dictation_with_translation"
-                } else {
-                    "start_dictation"
+        match start_core_dictation(&backend, translation).await {
+            Ok(session_id) => {
+                if take_start_cancel(start_generation) {
+                    spawn_cancel_dictation_session_with_start_failure(
+                        session_id.to_string(),
+                        start_generation,
+                    );
+                    return;
                 }
-            );
+                #[cfg(target_os = "android")]
+                if let Err(error) = crate::android::jni::android::with_android_env(|env, context| {
+                    crate::android::jni::android::notify_overlay_session_started(
+                        env,
+                        context,
+                        start_generation,
+                        &session_id.to_string(),
+                    )
+                }) {
+                    log::warn!("[android-native] overlay session identity notify failed: {error}");
+                    spawn_cancel_dictation_session_with_start_failure(
+                        session_id.to_string(),
+                        start_generation,
+                    );
+                }
+            }
+            Err(error) => {
+                take_start_cancel(start_generation);
+                notify_overlay_start_failed(start_generation, "语音服务启动失败");
+                log::warn!(
+                    "[android-native] {} failed: {error}",
+                    if translation {
+                        "start_dictation_with_translation"
+                    } else {
+                        "start_dictation"
+                    }
+                );
+            }
         }
     });
 }
@@ -882,6 +943,98 @@ fn spawn_stop_dictation_as_quick_note() {
     });
 }
 
+fn notify_overlay_session_error(session_id: openless_core::SessionId, message: &str) {
+    #[cfg(target_os = "android")]
+    if let Err(error) = crate::android::jni::android::with_android_env(|env, context| {
+        crate::android::jni::android::notify_overlay_bridge_with_session(
+            env,
+            context,
+            "error",
+            Some(message),
+            0.0,
+            Some(&session_id.to_string()),
+        )
+    }) {
+        log::warn!("[android-native] overlay session error notify failed: {error}");
+    }
+}
+
+fn spawn_stop_dictation_session(session_id: String, translation: bool, raw: bool, quick_note: bool) {
+    let Ok(session_id) = uuid::Uuid::parse_str(&session_id).map(openless_core::SessionId::from_uuid) else {
+        log::warn!("[android-native] invalid session id for stop");
+        return;
+    };
+    let Some(backend) = CORE_BACKEND.get().cloned() else {
+        log::warn!("[android-native] core backend unavailable for session stop");
+        notify_overlay_session_error(session_id, "语音服务不可用");
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = stop_core_dictation_for_session(&backend, session_id, translation, raw, quick_note).await {
+            notify_overlay_session_error(session_id, "语音停止失败");
+            log::warn!("[android-native] session-scoped stop failed: {error}");
+        }
+    });
+}
+
+fn spawn_cancel_dictation_session(session_id: String) {
+    spawn_cancel_dictation_session_with_generation(session_id, None);
+}
+
+fn spawn_cancel_dictation_session_with_start_failure(session_id: String, start_generation: i64) {
+    spawn_cancel_dictation_session_with_generation(session_id, Some(start_generation));
+}
+
+fn spawn_cancel_dictation_session_with_generation(
+    session_id: String,
+    start_generation: Option<i64>,
+) {
+    let Ok(session_id) = uuid::Uuid::parse_str(&session_id).map(openless_core::SessionId::from_uuid) else {
+        log::warn!("[android-native] invalid session id for cancel");
+        if let Some(start_generation) = start_generation {
+            notify_overlay_start_failed(start_generation, "语音会话身份无效");
+        }
+        return;
+    };
+    let Some(backend) = CORE_BACKEND.get().cloned() else {
+        log::warn!("[android-native] core backend unavailable for session cancel");
+        if let Some(start_generation) = start_generation {
+            notify_overlay_start_failed(start_generation, "语音服务不可用");
+        } else {
+            notify_overlay_session_error(session_id, "语音服务不可用");
+        }
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        match backend.cancel_dictation(Some(session_id)).await {
+            Ok(()) => {
+                if let Some(start_generation) = start_generation {
+                    notify_overlay_start_failed(start_generation, "语音已取消");
+                }
+            }
+            Err(error) => {
+                if let Some(start_generation) = start_generation {
+                    #[cfg(target_os = "android")]
+                    if let Err(notify_error) = crate::android::jni::android::with_android_env(|env, context| {
+                        crate::android::jni::android::notify_overlay_session_started(
+                            env,
+                            context,
+                            start_generation,
+                            &session_id.to_string(),
+                        )
+                    }) {
+                        log::warn!("[android-native] pending-cancel session identity notify failed: {notify_error}");
+                    }
+                    notify_overlay_start_failed(start_generation, "语音取消失败");
+                } else {
+                    notify_overlay_session_error(session_id, "语音取消失败");
+                }
+                log::warn!("[android-native] session-scoped cancel failed: {error}");
+            }
+        }
+    });
+}
+
 fn spawn_cancel_dictation() {
     let Some(backend) = CORE_BACKEND.get().cloned() else {
         log::warn!("[android-native] core backend unavailable");
@@ -1076,7 +1229,7 @@ async fn ensure_core_started(backend: &OpenLessBackend) -> Result<(), BackendErr
 async fn start_core_dictation(
     backend: &OpenLessBackend,
     translation: bool,
-) -> Result<(), BackendError> {
+) -> Result<openless_core::SessionId, BackendError> {
     ensure_core_started(backend).await?;
     backend
         .start_dictation_with_options(DictationStartOptions {
@@ -1085,7 +1238,27 @@ async fn start_core_dictation(
             ..DictationStartOptions::default()
         })
         .await
-        .map(|_| ())
+}
+
+async fn stop_core_dictation_for_session(
+    backend: &OpenLessBackend,
+    session_id: openless_core::SessionId,
+    translation: bool,
+    raw: bool,
+    quick_note: bool,
+) -> Result<openless_core::DictationResult, BackendError> {
+    ensure_core_started(backend).await?;
+    backend
+        .stop_dictation_session_with_options(
+            Some(session_id),
+            DictationStopOptions {
+                translation_requested: Some(translation),
+                raw_requested: Some(raw),
+                quick_note: Some(quick_note),
+            },
+            None,
+        )
+        .await
 }
 
 async fn stop_core_dictation(
@@ -1181,7 +1354,7 @@ fn capsule_state_name(state: CapsuleState) -> &'static str {
 mod jni_exports {
     use super::*;
     use jni::objects::{JClass, JObject, JString};
-    use jni::sys::{jboolean, jstring, JNIEnv};
+    use jni::sys::{jboolean, jlong, jstring, JNIEnv};
     use jni::JNIEnv as JniEnv;
 
     #[no_mangle]
@@ -1344,8 +1517,18 @@ mod jni_exports {
     pub unsafe extern "system" fn Java_com_openless_app_OpenLessNative_nativeStartDictation(
         _env: *mut JNIEnv,
         _class: JClass,
+        start_generation: jlong,
     ) {
-        spawn_start_dictation(false);
+        spawn_start_dictation(false, start_generation);
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_openless_app_OpenLessNative_nativeCancelDictationStart(
+        _env: *mut JNIEnv,
+        _class: JClass,
+        start_generation: jlong,
+    ) {
+        request_start_cancel(start_generation);
     }
 
     #[no_mangle]
@@ -1353,8 +1536,9 @@ mod jni_exports {
         _env: *mut JNIEnv,
         _class: JClass,
         translation: jboolean,
+        start_generation: jlong,
     ) {
-        spawn_start_dictation(translation != 0);
+        spawn_start_dictation(translation != 0, start_generation);
     }
 
     #[no_mangle]
@@ -1375,6 +1559,32 @@ mod jni_exports {
     }
 
     #[no_mangle]
+    pub unsafe extern "system" fn Java_com_openless_app_OpenLessNative_nativeStopDictationWithSession(
+        env: *mut JNIEnv,
+        _class: JClass,
+        session_id: jstring,
+        translation: jboolean,
+        raw: jboolean,
+        quick_note: jboolean,
+    ) {
+        let mut jni_env = match JniEnv::from_raw(env) {
+            Ok(env) => env,
+            Err(error) => {
+                log::warn!("[android-native] attach JNI env for session stop failed: {error}");
+                return;
+            }
+        };
+        let session_id = match jni_env.get_string(&JString::from_raw(session_id)) {
+            Ok(value) => value.to_string_lossy().into_owned(),
+            Err(error) => {
+                log::warn!("[android-native] read session id for stop failed: {error}");
+                return;
+            }
+        };
+        spawn_stop_dictation_session(session_id, translation != 0, raw != 0, quick_note != 0);
+    }
+
+    #[no_mangle]
     pub unsafe extern "system" fn Java_com_openless_app_OpenLessNative_nativeStopDictationAsQuickNote(
         _env: *mut JNIEnv,
         _class: JClass,
@@ -1388,6 +1598,29 @@ mod jni_exports {
         _class: JClass,
     ) {
         spawn_cancel_dictation();
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_openless_app_OpenLessNative_nativeCancelDictationSession(
+        env: *mut JNIEnv,
+        _class: JClass,
+        session_id: jstring,
+    ) {
+        let mut jni_env = match JniEnv::from_raw(env) {
+            Ok(env) => env,
+            Err(error) => {
+                log::warn!("[android-native] attach JNI env for session cancel failed: {error}");
+                return;
+            }
+        };
+        let session_id = match jni_env.get_string(&JString::from_raw(session_id)) {
+            Ok(value) => value.to_string_lossy().into_owned(),
+            Err(error) => {
+                log::warn!("[android-native] read session id for cancel failed: {error}");
+                return;
+            }
+        };
+        spawn_cancel_dictation_session(session_id);
     }
 
     #[no_mangle]
