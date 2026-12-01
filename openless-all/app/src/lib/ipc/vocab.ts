@@ -250,7 +250,7 @@ export function appendVocabPhrases(groupId: string | null, phrases: string[]): P
 }
 
 export async function deleteVocabGroup(id: string): Promise<void> {
-  if (!isTauriNow()) {
+  if (!isTauriNow() && !isLinuxHost()) {
     updatePreviewGroups((state) => {
       state[1] = state[1].filter((group) => group.id !== id);
       if (state[0] === id) state[0] = null;

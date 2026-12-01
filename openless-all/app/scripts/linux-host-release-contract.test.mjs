@@ -72,6 +72,23 @@ assert.ok(action.includes('bash ../linux/scripts/verify-linux-host-packages.sh')
 assert.match(action, /OpenLess_linux_x86_64\.deb/);
 assert.match(action, /OpenLess_linux_x86_64\.rpm/);
 assert.match(action, /openless-linux-host-direct-download/);
+const fedora = await load('openless-all/linux/scripts/fedora-host-packages.sh');
+assert.match(action, /package-linux-qt\.sh --formats deb/);
+assert.match(action, /verify-linux-host-packages\.sh --formats deb/);
+assert.equal((action.match(/fedora:43 bash .*fedora-host-packages\.sh/g) ?? []).length, 2,
+  'build and verification must use separate Fedora containers');
+assert.match(action, /fedora-host-packages\.sh build/);
+assert.match(action, /fedora-host-packages\.sh verify/);
+assert.match(fedora, /CARGO_TARGET_DIR=\/build\/target/);
+assert.match(fedora, /unset OPENLESS_HOST_BINARY OPENLESS_QT_BINARY OPENLESS_GTK_BINARY/);
+assert.match(fedora, /package-linux-qt\.sh --formats rpm/);
+assert.match(fedora, /dnf install -y \/artifacts\/packages\/\*\.rpm/);
+assert.match(fedora, /verify-linux-host-packages\.sh --formats rpm/);
+assert.match(fedora, /openless-linux-web --ctl --help/);
+assert.match(verify, /libLayerShellQtInterface\\\.so\\\.5/);
+assert.match(verify, /libLayerShellQtInterface\.so\.6/);
+assert.doesNotMatch(pack, /QT_HOST_SRC.*-nt|QT_HOST_BIN/);
+assert.equal(exists('openless-all/linux/qt/openless-qt'), false, 'no committed Qt ELF fallback');
 assert.match(action, /REVISION_FILE/);
 assert.match(action, /version=\$\{VERSION%%\+\*\}-\$REVISION/);
 assert.match(ci, /openless-linux-host-direct-download/, 'CI publishes the direct-download aliases');

@@ -227,7 +227,7 @@ static QList<qint64> orphanBackendPids(const QString &expectedBinary) {
 /// 一个 webview 窗口。胶囊/问答用 layer-shell，主窗口是普通窗口。
 class SurfaceWindow {
 public:
-    SurfaceWindow(Surface kind, const QString &baseUrl, QObject *parent);
+    SurfaceWindow(Surface kind, const QString &baseUrl, const QByteArray &sessionToken, QObject *parent);
     ~SurfaceWindow();
 
     QWebEngineView *view() const { return view_; }
@@ -260,7 +260,7 @@ private:
     QJsonArray inputRegions_;
 };
 
-SurfaceWindow::SurfaceWindow(Surface kind, const QString &baseUrl, QObject *parent)
+SurfaceWindow::SurfaceWindow(Surface kind, const QString &baseUrl, const QByteArray &sessionToken, QObject *parent)
     : kind_(kind), view_(nullptr) {
     view_ = new QWebEngineView();
     auto *page = new LoggingPage(view_);
@@ -339,7 +339,12 @@ SurfaceWindow::SurfaceWindow(Surface kind, const QString &baseUrl, QObject *pare
     script.setInjectionPoint(QWebEngineScript::DocumentCreation);
     script.setRunsOnSubFrames(false);
     script.setWorldId(QWebEngineScript::MainWorld);
-    script.setSourceCode(QStringLiteral("window.__openlessHost='qt';window.__openlessEngine='chromium';") +
+    // Only inject the secret into this backend origin, never diagnostic external pages.
+    const auto tokenJson = QJsonDocument(QJsonArray{QString::fromLatin1(sessionToken)}).toJson(QJsonDocument::Compact);
+    const auto originJson = QJsonDocument(QJsonArray{baseUrl}).toJson(QJsonDocument::Compact);
+    script.setSourceCode(QString("if(location.origin===%1[0])window.__openlessToken=%2[0];")
+                             .arg(QString::fromUtf8(originJson), QString::fromUtf8(tokenJson)) +
+                         QStringLiteral("window.__openlessHost='qt';window.__openlessEngine='chromium';") +
                          QString::fromUtf8(kOpenlessWebHostScript));
     view_->page()->scripts().insert(script);
 
@@ -627,6 +632,7 @@ int main(int argc, char **argv) {
     }
     // ── 1. 拉起 Rust 后端（无头），从 stdout 里读端口 ────────────────────────
     QString baseUrl = qEnvironmentVariable("OPENLESS_HOST_URL");
+    QByteArray sessionToken = qgetenv("OPENLESS_HOST_TOKEN");
     QProcess *backend = nullptr;
     if (baseUrl.isEmpty()) {
         backend = new QProcess(&app);
@@ -706,11 +712,12 @@ int main(int argc, char **argv) {
                 const auto line = backend->readLine().trimmed();
                 if (!line.startsWith("OPENLESS_READY=")) continue;
                 const auto fields = line.mid(15).split(' ');
-                if (fields.isEmpty()) continue;
+                if (fields.size() != 2 || fields[1].size() != 64) continue;
                 bool ok = false;
                 const auto port = fields[0].toUShort(&ok);
                 if (!ok || port == 0) continue;
                 baseUrl = QString("http://127.0.0.1:%1").arg(port);
+                sessionToken = fields[1];
                 break;
             }
         }
@@ -726,15 +733,20 @@ int main(int argc, char **argv) {
         });
     }
 
+    if (sessionToken.isEmpty()) {
+        qCritical("Backend session token missing (OPENLESS_HOST_TOKEN is required with OPENLESS_HOST_URL)");
+        return 1;
+    }
+
     // 显式启用 layer-shell 集成（Qt 6.5+ 不再必需，但显式声明能避免
     // 平台集成在窗口创建顺序上被 xdg-shell 抢走）。
     LayerShellQt::Shell::useLayerShell();
 
     // ── 2. 三个窗口 ─────────────────────────────────────────────────────────
-    SurfaceWindow mainWindow(Surface::Main, baseUrl, &app);
-    SurfaceWindow capsule(Surface::Capsule, baseUrl, &app);
-    SurfaceWindow qa(Surface::Qa, baseUrl, &app);
-    SurfaceWindow voiceEdit(Surface::VoiceEdit, baseUrl, &app);
+    SurfaceWindow mainWindow(Surface::Main, baseUrl, sessionToken, &app);
+    SurfaceWindow capsule(Surface::Capsule, baseUrl, sessionToken, &app);
+    SurfaceWindow qa(Surface::Qa, baseUrl, sessionToken, &app);
+    SurfaceWindow voiceEdit(Surface::VoiceEdit, baseUrl, sessionToken, &app);
     voiceEdit.load();
     mainWindow.load();
     capsule.load();
@@ -853,10 +865,12 @@ int main(int argc, char **argv) {
         }
     };
     auto connectEvents = std::make_shared<std::function<void()>>();
-    *connectEvents = [&app, manager, baseUrl, buffer, stopping, handleEventFrame, connectEvents]() {
+    *connectEvents = [&app, manager, baseUrl, sessionToken, buffer, stopping, handleEventFrame, connectEvents]() {
         if (*stopping) return;
         buffer->clear();
-        QNetworkReply *reply = manager->get(QNetworkRequest(QUrl(baseUrl + "/api/events")));
+        QNetworkRequest request(QUrl(baseUrl + "/api/events"));
+        request.setRawHeader("X-OpenLess-Token", sessionToken);
+        QNetworkReply *reply = manager->get(request);
         QObject::connect(reply, &QNetworkReply::readyRead, &app, [reply, buffer, handleEventFrame]() {
             buffer->append(reply->readAll());
             if (buffer->size() > 8 * 1024 * 1024) {

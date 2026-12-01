@@ -561,20 +561,9 @@ impl CredentialStore for LinuxCredentialStore {
                     keys.push(key);
                 }
             }
-            // 云端文档可能没有标记 active omni（我们的 capture 在元数据为空时
-            // 全部给 false）。这种情况下按「有 api_key 的第一个」补一个，
-            // 否则 `activeOmniProvider` 是空的，界面里 omni 卡片会显示成未配置。
-            let active_omni = active.get("omni").cloned().unwrap_or_else(|| {
-                let with_key = snapshot
-                    .credentials
-                    .iter()
-                    .filter(|record| record.namespace == SyncNamespace::Omni)
-                    .find(|record| record.accounts.contains_key("omni.api_key"))
-                    .map(|record| record.channel_id.clone());
-                with_key
-                    .or_else(|| omni_channels.first().map(|channel| channel.id.clone()))
-                    .unwrap_or_default()
-            });
+            // No active Omni channel is a valid snapshot state. Selecting a fallback
+            // changes the recaptured document and makes restore verification roll back.
+            let active_omni = active.get("omni").cloned().unwrap_or_default();
             let metadata = CredentialMetadata::from_parts(
                 asr,
                 llm,
@@ -1848,6 +1837,39 @@ mod sync_credentials_roundtrip {
                 false
             }
         }
+    }
+
+    #[test]
+    fn restore_omni_channels_without_an_active_item_roundtrips_after_reload() {
+        use openless_core::credentials::{SyncChannel, SyncCredentials, SyncCredentialRecord, SyncNamespace};
+        // No secret-service dependency: empty credential records exercise the real
+        // persistence/recapture path on CI as well as desktop machines.
+        let root = std::env::temp_dir().join(format!("openless-omni-restore-{}", uuid::Uuid::new_v4()));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let store = LinuxCredentialStore::open(&root).unwrap();
+        let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(root.join("generation.json")).unwrap();
+        let permit = gate.try_exclusive().unwrap();
+        let mut snapshot = SyncCredentials { channels: vec![], credentials: vec![] };
+        for id in ["omni-one", "omni-two"] {
+            snapshot.channels.push(SyncChannel {
+                id: id.into(), namespace: SyncNamespace::Omni, provider_type: id.into(),
+                name: id.into(), enabled: true, order: snapshot.channels.len() as u32,
+                active: false, configuration: Default::default(),
+            });
+            snapshot.credentials.push(SyncCredentialRecord {
+                channel_id: id.into(), namespace: SyncNamespace::Omni, accounts: Default::default(),
+            });
+        }
+        // Check both explicit selection and clearing a previous selection.
+        for selected in [true, false] {
+            snapshot.channels[0].active = selected;
+            runtime.block_on(store.replace_sync_credentials(snapshot.clone(), &permit)).unwrap();
+            let reopened = LinuxCredentialStore::open(&root).unwrap();
+            let actual = runtime.block_on(reopened.export_sync_credentials_readonly()).unwrap();
+            assert_eq!(actual.channels, snapshot.channels);
+            assert_eq!(actual.credentials, snapshot.credentials);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// 云同步恢复失败（`sync_restore_rolled_back`）时用它定位：先把 store 的

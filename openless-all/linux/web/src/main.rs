@@ -102,9 +102,6 @@ fn main() {
     let cli_headless = host::headless_mode(&args, std::env::var("OPENLESS_EDITION").ok().as_deref()
         .or(option_env!("OPENLESS_EDITION")));
 
-    static LOGGER: StderrLogger = StderrLogger;
-    let _ = log::set_logger(&LOGGER);
-    log::set_max_level(log::LevelFilter::Info);
     // 单实例必须在读数据目录之前抢到：两个后端同时跑会互相覆盖历史/凭据。
     let _instance_guard = match host::claim_single_instance(&data_dir()) {
         Ok(guard) => guard,
@@ -113,6 +110,7 @@ fn main() {
             std::process::exit(if error.kind() == std::io::ErrorKind::AddrInUse { 0 } else { 1 });
         }
     };
+    initialize_logging(&data_dir());
     let host = std::sync::Arc::new(init_host(cli_headless));
     let lifecycle_runtime = host.runtime.clone().unwrap_or_else(|| std::sync::Arc::new(tokio::runtime::Runtime::new().expect("lifecycle runtime")));
     let signals = {
@@ -123,7 +121,8 @@ fn main() {
     if cli_headless {
         println!("[linux-web] CLI-only mode: HTTP listener disabled; use the private same-user control socket");
     } else {
-    match serve_dir(dist.clone(), host.clone()) {
+    let session_token = request_origin::SessionToken::generate();
+    match serve_dir(dist.clone(), host.clone(), session_token.clone()) {
         Ok(port) => {
             let mut url = format!("http://127.0.0.1:{port}/index.html");
             // 排障对照：OPENLESS_NO_TRANSITION=1 时页面走 reduced-motion 路径（无过渡动画），
@@ -144,7 +143,8 @@ fn main() {
             // The window layer only needs the port: whether to hide on launch is decided
             // by the autostart entry (`--minimized`), never by a preference, so a stale
             // setting cannot make a manual launch look like a failed start.
-            println!("OPENLESS_READY={port}");
+            // Private child-to-host pipe only; never include the token in logs or URLs.
+            println!("OPENLESS_READY={port} {}", session_token.as_str());
             println!("[linux-web] serving {} at {}", dist.display(), url);
         }
         Err(error) => {
@@ -229,6 +229,16 @@ fn main() {
     if let Some(lease) = control_lease { lease.cleanup(); }
     drop(_instance_guard);
     if !clean { std::process::exit(1); }
+}
+
+fn initialize_logging(dir: &Path) {
+    if let Err(error) = openless_linux_host::init_file_logger(dir) {
+        eprintln!("[linux-web] file logger unavailable: {error}");
+        static LOGGER: StderrLogger = StderrLogger;
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+    }
 }
 
 fn resolve_dist() -> PathBuf {
@@ -1412,6 +1422,36 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             serde_json::to_value(result).map_err(|error| error.to_string())
         }
         // ── 词库 / 纠错规则（core 全是同步接口）────────────────────────
+        "list_vocab_groups" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            serde_json::to_value(backend.vocabulary_groups().map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())
+        }
+        "set_active_vocab_group" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let id: Option<String> = serde_json::from_value(_args.get("id").cloned().unwrap_or(Value::Null))
+                .map_err(|error| error.to_string())?;
+            backend.set_active_vocabulary_group(id.as_deref()).map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
+        "write_vocab_group" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let expected = serde_json::from_value(_args.get("expected").cloned().unwrap_or(Value::Null))
+                .map_err(|error| error.to_string())?;
+            let draft = serde_json::from_value(_args.get("draft").cloned().unwrap_or(Value::Null))
+                .map_err(|error| error.to_string())?;
+            serde_json::to_value(backend.write_vocabulary_group(expected, draft).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())
+        }
+        "append_vocab_phrases" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let group_id: Option<String> = serde_json::from_value(_args.get("groupId").cloned().unwrap_or(Value::Null))
+                .map_err(|error| error.to_string())?;
+            let phrases = serde_json::from_value(_args.get("phrases").cloned().unwrap_or(Value::Null))
+                .map_err(|error| error.to_string())?;
+            serde_json::to_value(backend.append_vocabulary_phrases(group_id.as_deref(), phrases).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())
+        }
         "list_vocab" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             serde_json::to_value(backend.list_vocabulary().map_err(|error| error.to_string())?)
@@ -3099,7 +3139,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
 
 mod static_assets;
 
-fn serve_dir(root: PathBuf, host: std::sync::Arc<Host>) -> std::io::Result<u16> {
+fn serve_dir(root: PathBuf, host: std::sync::Arc<Host>, token: request_origin::SessionToken) -> std::io::Result<u16> {
     let root = std::sync::Arc::new(static_assets::StaticAssets::load(&root)?);
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
@@ -3111,9 +3151,10 @@ fn serve_dir(root: PathBuf, host: std::sync::Arc<Host>) -> std::io::Result<u16> 
             let Some(slot) = slots.try_acquire() else { continue; };
             let root = root.clone();
             let host = host.clone();
+            let token = token.clone();
             let _ = std::thread::Builder::new().name("legacy-http-client".into()).spawn(move || {
                 let _slot = slot;
-                let _ = handle_request(stream, &root, &host);
+                let _ = handle_request(stream, &root, &host, &token);
             });
         }
     });
@@ -3182,7 +3223,7 @@ fn read_http_line(reader: &mut impl BufRead) -> std::io::Result<Option<String>> 
 }
 
 
-fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, host: &Host) -> std::io::Result<()> {
+fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, host: &Host, token: &request_origin::SessionToken) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let request_line = read_http_line(&mut reader)?.unwrap_or_default();
@@ -3190,6 +3231,8 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
     let mut content_length = 0usize;
     let mut origin = None;
     let mut fetch_site = None;
+    let mut caller_token = None;
+    let mut referer = None;
     while let Some(header) = read_http_line(&mut reader)? {
         header_bytes = header_bytes.saturating_add(header.len());
         if header_bytes > MAX_HTTP_HEADER_BYTES {
@@ -3200,6 +3243,8 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
         }
         if let Some((name, value)) = header.split_once(':') {
             if name.eq_ignore_ascii_case("origin") { origin = Some(value.trim().to_string()); }
+            if name.eq_ignore_ascii_case("referer") { referer = Some(value.trim().to_string()); }
+            if name.eq_ignore_ascii_case("x-openless-token") { caller_token = Some(value.trim().to_string()); }
             if name.eq_ignore_ascii_case("sec-fetch-site") { fetch_site = Some(value.trim().to_string()); }
         }
         if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
@@ -3211,7 +3256,10 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
     let target = parts.next().unwrap_or("/").to_string();
     let path = target.split('?').next().unwrap_or("/").to_string();
 
-    if path.starts_with("/api/") && !request_origin::allowed(origin.as_deref(), fetch_site.as_deref(), stream.local_addr()?) {
+    if path.starts_with("/api/") && !token.authenticated(caller_token.as_deref(), &target) {
+        return stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+    }
+    if path.starts_with("/api/") && !request_origin::allowed(origin.as_deref(), referer.as_deref(), fetch_site.as_deref(), stream.local_addr()?) {
         let body = b"{\"ok\":false,\"error\":\"untrusted browser origin\"}";
         write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
         return stream.write_all(body);
@@ -3252,7 +3300,7 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
         };
         let bytes = serde_json::to_vec(&payload).unwrap_or_default();
         let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
             bytes.len()
         );
         stream.write_all(header.as_bytes())?;
@@ -3263,7 +3311,7 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
         let bytes = serde_json::to_vec(&json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
             .unwrap_or_default();
         let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             bytes.len()
         );
         stream.write_all(header.as_bytes())?;
@@ -3299,7 +3347,7 @@ fn stream_events(mut stream: TcpStream, host: &Host) -> std::io::Result<()> {
         return Ok(());
     };
     stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
     )?;
     stream.write_all(b": connected\n\n")?;
     stream.flush()?;
@@ -3394,6 +3442,128 @@ mod http_resource_tests {
     use super::*;
     use std::io::Cursor;
     use std::sync::{Arc, Barrier};
+
+    fn test_host(dir: &Path) -> Host {
+        let backend = openless_core::OpenLessBackend::new(
+            openless_core::BackendConfig { data_dir: dir.to_owned(), ..Default::default() },
+            openless_core::BackendDependencies::unsupported(),
+        ).unwrap();
+        let (host_events, _) = tokio::sync::broadcast::channel(16);
+        Host {
+            headless: true, shutdown: Default::default(), backend: Some(Arc::new(backend)),
+            runtime: None, settings_runtime: None, qa_expanded: Default::default(),
+            cloud_sync_status_cache: Default::default(), capsule_transcript_visible: Default::default(),
+            capsule_language_menu: Default::default(), shortcut_recording_active: Default::default(),
+            host_events, selection_preview_pending: Default::default(), voice_edit: Default::default(),
+            text_access: Default::default(), global_shortcuts: Default::default(),
+            x11_hotkeys_active: Default::default(), mic_monitor: Default::default(),
+            host_actions: None, action_wake_rx: Default::default(),
+        }
+    }
+
+    #[test]
+    fn vocabulary_group_commands_match_tauri_payloads() {
+        let dir = std::env::temp_dir().join(format!("openless-vocab-http-{}", uuid::Uuid::new_v4()));
+        let host = test_host(&dir);
+        let call = |command: &str, args: Value| dispatch(&host, command, &args).unwrap();
+        assert_eq!(call("list_vocab_groups", json!({})), json!([null, []]));
+        let id = "user-0123456789abcdef0123456789abcdef";
+        let draft = json!({"id":id, "name":"Work", "phrases":["OpenLess"]});
+        let saved = call("write_vocab_group", json!({"expected":null,"draft":draft}));
+        assert_eq!(saved, draft);
+        assert_eq!(call("set_active_vocab_group", json!({"id":id})), Value::Null);
+        assert_eq!(call("list_vocab_groups", json!({})), json!([id, [draft]]));
+        assert_eq!(call("append_vocab_phrases", json!({"groupId":id,"phrases":["OpenLess","Qt"]})), json!(1));
+        // Stale optimistic updates must fail, not overwrite an import.
+        let mut stale_draft = draft.clone();
+        stale_draft["name"] = json!("Renamed");
+        assert!(dispatch(&host, "write_vocab_group", &json!({"expected":draft,"draft":stale_draft})).is_err());
+        let current = call("list_vocab_groups", json!({}))[1][0].clone();
+        let mut renamed = current.clone();
+        renamed["name"] = json!("Renamed");
+        assert_eq!(call("write_vocab_group", json!({"expected":current,"draft":renamed})), renamed);
+        assert_eq!(call("set_active_vocab_group", json!({"id":null})), Value::Null);
+        assert_eq!(call("append_vocab_phrases", json!({"groupId":null,"phrases":["Default word"]})), json!(1));
+        assert_eq!(call("list_vocab", json!({}))[0]["phrase"], json!("Default word"));
+        // deleteVocabGroup uses precisely these existing Tauri commands.
+        let mut store = call("list_vocab_presets", json!({}));
+        store["custom"] = json!([]);
+        call("save_vocab_presets", json!({"store":store}));
+        assert_eq!(call("list_vocab_groups", json!({})), json!([null, []]));
+        assert!(dispatch(&host, "append_vocab_phrases", &json!({"groupId":17,"phrases":[]})).is_err());
+        assert!(dispatch(&host, "write_vocab_group", &json!({})).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn http_requires_session_auth_for_commands_and_events() {
+        let dir = std::env::temp_dir().join(format!("openless-http-auth-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "public shell").unwrap();
+        let root = static_assets::StaticAssets::load(&dir).unwrap();
+        let host = test_host(&dir);
+        let token = request_origin::SessionToken::generate();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let request = |target: &str, headers: &str, body: &str| {
+            let mut client = TcpStream::connect(address).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            write!(client, "POST {target} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            handle_request(server, &root, &host, &token).unwrap();
+            let mut response = String::new();
+            if let Err(error) = client.read_to_string(&mut response) {
+                // Early rejection deliberately leaves the untrusted body unread.
+                assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+                assert!(!response.is_empty());
+            }
+            response
+        };
+        let origin = format!("Origin: http://{address}\r\n");
+        let auth = format!("X-OpenLess-Token: {}\r\n", token.as_str());
+        let body = r#"{"command":"list_vocab_groups"}"#;
+        for path in ["/api/invoke", "/api/events", "/api/ping"] {
+            for headers in ["", origin.as_str(), "Origin: https://evil.example\r\n", "X-OpenLess-Token: wrong\r\n"] {
+                assert!(request(path, headers, body).starts_with("HTTP/1.1 401"));
+            }
+        }
+        for headers in [auth.clone(), format!("{auth}{origin}")] {
+            let response = request("/api/invoke", &headers, body);
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            assert!(response.contains(r#""value":[null,[]]"#), "{response}");
+            assert!(request("/api/ping", &headers, "").starts_with("HTTP/1.1 200"));
+        }
+        assert!(request("/api/invoke", &format!("{auth}Origin: null\r\n"), body).starts_with("HTTP/1.1 403"));
+        assert!(request("/api/events", &format!("{auth}Referer: https://evil.example/\r\n"), "").starts_with("HTTP/1.1 403"));
+        // Authorization passes for native SSE and EventSource query transport;
+        // this fixture deliberately has no runtime, so the stream returns 503.
+        assert!(request("/api/events", &auth, "").starts_with("HTTP/1.1 503"));
+        assert!(request(&format!("/api/events?token={}", token.as_str()), &origin, "").starts_with("HTTP/1.1 503"));
+        let public = request("/index.html", "", "");
+        assert!(!public.contains(token.as_str()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fresh_web_logger_creates_exportable_runtime_logs() {
+        const CHILD: &str = "OPENLESS_WEB_LOG_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "http_resource_tests::fresh_web_logger_creates_exportable_runtime_logs", "--nocapture"])
+                .env(CHILD, "1").env_remove("OPENLESS_LOG").env_remove("RUST_LOG").output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("openless-web-log-{}", uuid::Uuid::new_v4()));
+        initialize_logging(&dir);
+        log::info!("web-runtime-log-probe");
+        log::logger().flush();
+        assert!(openless_linux_host::log_path(&dir).is_file());
+        let destination = dir.join("export.log");
+        openless_linux_host::export_error_logs(&dir, &destination).unwrap();
+        assert!(std::fs::read_to_string(destination).unwrap().contains("web-runtime-log-probe"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn oversized_unterminated_headers_and_request_lines_are_bounded() {

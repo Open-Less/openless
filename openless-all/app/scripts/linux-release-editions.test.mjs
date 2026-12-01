@@ -20,6 +20,10 @@ try {
   success(run('bash', [join(scripts, 'package-linux-qt.sh'), '--help']));
   assert.equal(run('bash', [join(scripts, 'package-linux-qt.sh'), '--edition', 'bad']).status, 2);
   assert.equal(run('bash', [join(scripts, 'package-linux-qt.sh'), '--edition']).status, 2);
+  for (const script of ['package-linux-qt.sh', 'verify-linux-host-packages.sh']) {
+    assert.equal(run('bash', [join(scripts, script), '--formats', 'bad']).status, 2);
+    assert.equal(run('bash', [join(scripts, script), '--formats']).status, 2);
+  }
   if (process.platform !== 'linux' || run('dpkg-deb', ['--version']).status !== 0) {
     // /bin/true must be an ELF fixture; macOS supplies Mach-O even if dpkg is installed.
     console.log('SKIP: deb payload tests require Linux ELF fixtures and dpkg-deb');
@@ -121,7 +125,46 @@ try {
     if (readdirSync(output).some((name) => name.endsWith('.rpm'))) {
       success(run('bash', [join(scripts, 'verify-linux-host-packages.sh')], env));
     }
-    console.log('Linux CLI/UI packaging, CLI verification and backward-compatible UI default passed (ELF fixtures)');
+    // Single-format output must not invoke the other distro's packager.
+    success(run('bash', [join(scripts, 'package-linux-qt.sh'), '--edition', 'cli', '--formats', 'deb'], cliEnv));
+    assert.equal(readdirSync(output).filter((name) => name.endsWith('.rpm')).length, 0);
+    success(run('bash', [join(scripts, 'verify-linux-host-packages.sh'), '--edition', 'cli', '--formats', 'deb'], env));
+    if (run('rpmbuild', ['--version']).status === 0) {
+      writeFileSync(join(bin, 'dpkg-deb'), '#!/bin/sh\necho "unexpected deb tool" >&2\nexit 99\n');
+      chmodSync(join(bin, 'dpkg-deb'), 0o755);
+      success(run('bash', [join(scripts, 'package-linux-qt.sh'), '--edition', 'cli', '--formats=rpm'], cliEnv));
+      assert.equal(readdirSync(output).filter((name) => name.endsWith('.deb')).length, 0);
+      success(run('bash', [join(scripts, 'verify-linux-host-packages.sh'), '--edition', 'cli', '--formats=rpm'], env));
+      rmSync(join(bin, 'dpkg-deb'));
+    }
+
+    // Future-dated stale output must never suppress compilation. The compiler
+    // fixture records each invocation and produces identifiable packaged bytes.
+    const target = join(temp, 'target');
+    mkdirSync(join(target, 'release'), { recursive: true });
+    const qtOutput = join(target, 'release/openless-qt');
+    writeFileSync(qtOutput, 'stale ELF');
+    success(run('touch', ['-t', '209901010000', qtOutput]));
+    const compileLog = join(temp, 'qt-builds');
+    writeFileSync(join(bin, 'g++'), `#!/bin/sh\necho build >> '${compileLog}'\nwhile [ "$1" != -o ]; do shift; done\ncp '${host}' "$2"\nprintf fresh-qt >> "$2"\n`);
+    chmodSync(join(bin, 'g++'), 0o755);
+    writeFileSync(join(bin, 'pkg-config'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(bin, 'pkg-config'), 0o755);
+    const buildEnv = { ...env, CARGO_TARGET_DIR: target, OPENLESS_QT_BINARY: '', OPENLESS_SKIP_QT_BUILD: '0' };
+    for (let i = 0; i < 2; i++) {
+      success(run('bash', [join(scripts, 'package-linux-qt.sh'), '--formats', 'deb'], buildEnv));
+      success(run('touch', ['-t', '209901010000', qtOutput]));
+    }
+    assert.equal(readFileSync(compileLog, 'utf8'), 'build\nbuild\n');
+    const fresh = join(temp, 'fresh');
+    success(run('dpkg-deb', ['-x', uiDeb, fresh]));
+    assert.deepEqual(readFileSync(join(fresh, 'usr/lib/openless/openless-qt')), readFileSync(qtOutput));
+    assert.ok(readFileSync(qtOutput).includes(Buffer.from('fresh-qt')));
+    assert.equal(run('bash', [join(scripts, 'package-linux-qt.sh'), '--formats', 'deb'],
+      { ...buildEnv, OPENLESS_SKIP_QT_BUILD: '1' }).status, 2);
+    writeFileSync(join(bin, 'g++'), '#!/bin/sh\nexit 99\n');
+    assert.notEqual(run('bash', [join(scripts, 'package-linux-qt.sh'), '--formats', 'deb'], buildEnv).status, 0);
+    console.log('Linux editions, single-format output, explicit overrides and unconditional fresh Qt build passed (ELF fixtures)');
   }
 } finally {
   rmSync(temp, { recursive: true, force: true });

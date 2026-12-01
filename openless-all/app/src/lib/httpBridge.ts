@@ -13,6 +13,19 @@ import { emitHostEvent, markNativeHost } from './hostEventBus';
 
 if (isHttpBridge) markNativeHost();
 
+declare global {
+  interface Window {
+    /** Per-launch secret injected by the native host, never served in public HTML. */
+    __openlessToken?: string;
+  }
+}
+
+function sessionToken(): string {
+  const token = typeof window !== 'undefined' ? window.__openlessToken : undefined;
+  if (!token) throw new Error('HTTP bridge session token unavailable');
+  return token;
+}
+
 type Pending = { resolve: (value: string) => void; reject: (error: Error) => void };
 const pending = new Map<string, Pending>();
 let nextId = 1;
@@ -20,8 +33,8 @@ let eventsAttached = false;
 
 function attachEvents() {
   if (eventsAttached || typeof EventSource === 'undefined') return;
+  const source = new EventSource(`/api/events?token=${encodeURIComponent(sessionToken())}`);
   eventsAttached = true;
-  const source = new EventSource('/api/events');
   source.onmessage = (message) => {
     try {
       const { name, payload } = JSON.parse(message.data) as { name: string; payload: string };
@@ -35,13 +48,14 @@ function attachEvents() {
 }
 
 export async function invokeHttp<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const token = sessionToken();
   attachEvents();
   const id = `r${nextId++}`;
   const wire = await new Promise<string>((resolve, reject) => {
     pending.set(id, { resolve, reject });
     fetch('/api/invoke', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-OpenLess-Token': token },
       body: JSON.stringify({ id, command, args: args ?? {} }),
     })
       .then((response) => response.json())

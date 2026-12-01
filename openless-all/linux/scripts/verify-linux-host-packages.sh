@@ -5,17 +5,23 @@ APP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../app" && pwd)
 TARGET_DIR=${CARGO_TARGET_DIR:-"$APP_ROOT/target"}
 OUTPUT=${OPENLESS_PACKAGE_OUTPUT:-"$TARGET_DIR/linux-host-packages"}
 EDITION=auto
+FORMATS=all
 while (($#)); do
   case "$1" in
     --edition)
       [ "$#" -ge 2 ] || { echo '--edition requires cli, ui, all, or auto' >&2; exit 2; }
       EDITION=$2; shift 2 ;;
     --edition=*) EDITION=${1#*=}; shift ;;
-    --help|-h) echo 'Usage: verify-linux-host-packages.sh [--edition cli|ui|all|auto] (default: auto)'; exit 0 ;;
+    --formats)
+      [ "$#" -ge 2 ] || { echo '--formats requires deb, rpm, or all' >&2; exit 2; }
+      FORMATS=$2; shift 2 ;;
+    --formats=*) FORMATS=${1#*=}; shift ;;
+    --help|-h) echo 'Usage: verify-linux-host-packages.sh [--edition cli|ui|all|auto] [--formats deb|rpm|all]'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
 case "$EDITION" in cli|ui|all|auto) ;; *) echo "Invalid edition: $EDITION" >&2; exit 2 ;; esac
+case "$FORMATS" in deb|rpm|all) ;; *) echo "Invalid formats: $FORMATS" >&2; exit 2 ;; esac
 shopt -s nullglob
 debs=("$OUTPUT"/*.deb)
 rpms=("$OUTPUT"/*.rpm)
@@ -24,13 +30,16 @@ test "${#appimages[@]}" -eq 0
 case "$EDITION" in
   cli|ui) count=1 ;;
   all) count=2 ;;
-  auto) count=${#debs[@]}; test "$count" -ge 1; test "$count" -le 2 ;;
+  auto)
+    if [ "$FORMATS" = rpm ]; then count=${#rpms[@]}; else count=${#debs[@]}; fi
+    test "$count" -ge 1; test "$count" -le 2 ;;
 esac
-test "${#debs[@]}" -eq "$count"
-test "${#rpms[@]}" -eq "$count"
+if [ "$FORMATS" = rpm ]; then test "${#debs[@]}" -eq 0; else test "${#debs[@]}" -eq "$count"; fi
+if [ "$FORMATS" = deb ]; then test "${#rpms[@]}" -eq 0; else test "${#rpms[@]}" -eq "$count"; fi
+artifact_count=$((${#debs[@]} + ${#rpms[@]}))
 test -s "$OUTPUT/SHA256SUMS"
-test "$(wc -l < "$OUTPUT/SHA256SUMS")" -eq "$((count * 2))"
-expected_files=$((count * 2 + 1))
+test "$(wc -l < "$OUTPUT/SHA256SUMS")" -eq "$artifact_count"
+expected_files=$((artifact_count + 1))
 [ ! -f "$OUTPUT/SHA256SUMS-linux" ] || expected_files=$((expected_files + 1))
 actual_files=$(find "$OUTPUT" -maxdepth 1 \( -type f -o -type l \) | wc -l)
 test "$actual_files" -eq "$expected_files"
@@ -107,6 +116,9 @@ check_ui() {
   check_elf "$root/usr/lib/openless/openless-qt"
   check_elf "$root/usr/lib/openless/openless-gtk" gtk
   check_elf "$root$plugin"
+  if [ "$FORMATS" = rpm ]; then
+    readelf -d "$root/usr/lib/openless/openless-qt" | grep -Fq '[libLayerShellQtInterface.so.6]'
+  fi
 }
 
 declare -A seen=()
@@ -131,20 +143,31 @@ for deb in "${debs[@]}"; do
   else
     grep -Fq 'fcitx5' <<< "$DEB_DEPENDS"
     grep -Fq 'libqt6webenginecore6' <<< "$DEB_DEPENDS"
-    grep -Fq 'liblayershellqtinterface6' <<< "$DEB_DEPENDS"
+    grep -Eq 'liblayershellqtinterface[56]' <<< "$DEB_DEPENDS"
+    if readelf -d "$root/deb/usr/lib/openless/openless-qt" | grep -Fq '[libLayerShellQtInterface.so.5]'; then
+      grep -Fq 'liblayershellqtinterface5' <<< "$DEB_DEPENDS"
+    fi
     check_ui "$root/deb" /usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so
   fi
 
-  matches=()
-  for rpm_file in "${rpms[@]}"; do
-    [ "$(rpm --dbpath "$WORK/rpmdb" -qp --queryformat '%{NAME}' "$rpm_file")" != "$name" ] || matches+=("$rpm_file")
-  done
-  test "${#matches[@]}" -eq 1
-  rpm_file=${matches[0]}
+  printf 'PASS: %s deb payload, ELF dependencies, version and SHA-256\n' "$name"
+done
+
+seen=()
+for rpm_file in "${rpms[@]}"; do
+  name=$(rpm --dbpath "$WORK/rpmdb" -qp --queryformat '%{NAME}' "$rpm_file")
+  case "$name" in openless-cli) edition=cli ;; openless) edition=ui ;; *) echo "Unknown package: $name" >&2; exit 1 ;; esac
+  test -z "${seen[$edition]:-}"
+  seen[$edition]=1
+  case "$EDITION" in cli|ui) test "$EDITION" = "$edition" ;; esac
+  root="$WORK/$edition"
+  mkdir -p "$root/rpm"
   RPM_FILES=$(rpm --dbpath "$WORK/rpmdb" -qlp "$rpm_file")
   # Never own system shared directories (Fedora filesystem-package conflicts).
   reject_matches '^/(|usr|usr/bin|usr/sbin|usr/lib|usr/lib64|usr/share|etc)$' "$RPM_FILES"
   (cd "$root/rpm" && rpm2cpio "$rpm_file" | cpio -idm --quiet)
+  DEB_VERSION=$(< "$root/rpm/usr/share/openless/version")
+  DEB_VERSION=${DEB_VERSION#OpenLess }
   check_common "$root/rpm" "$edition"
   RPM_DEPENDS=$(rpm --dbpath "$WORK/rpmdb" -qp --requires "$rpm_file")
   if [ "$edition" = cli ]; then
@@ -155,9 +178,15 @@ for deb in "${debs[@]}"; do
     grep -Fq 'fcitx5' <<< "$RPM_DEPENDS"
     grep -Fq 'qt6-qtwebengine' <<< "$RPM_DEPENDS"
     check_ui "$root/rpm" /usr/lib64/fcitx5/libopenless.so
-    cmp "$root/deb/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so" "$root/rpm/usr/lib64/fcitx5/libopenless.so"
+    if [ "$FORMATS" = rpm ]; then
+      grep -Fq 'libLayerShellQtInterface.so.6()(64bit)' <<< "$RPM_DEPENDS"
+      reject_matches 'libLayerShellQtInterface\.so\.5' "$RPM_DEPENDS"
+    fi
   fi
-  cmp "$root/deb/usr/lib/openless/openless-linux-web" "$root/rpm/usr/lib/openless/openless-linux-web"
-  cmp "$root/deb/usr/bin/openless" "$root/rpm/usr/bin/openless"
-  printf 'PASS: %s deb/rpm payload, ELF dependencies, version and SHA-256\n' "$name"
+  if [ "$FORMATS" = all ]; then
+    # Native binaries differ across distro toolchains; only compare portable files.
+    cmp "$root/deb/usr/bin/openless" "$root/rpm/usr/bin/openless"
+    cmp "$root/deb/usr/share/openless/version" "$root/rpm/usr/share/openless/version"
+  fi
+  printf 'PASS: %s rpm payload, ELF dependencies, version and SHA-256\n' "$name"
 done

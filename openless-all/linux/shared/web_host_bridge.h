@@ -9,7 +9,7 @@ inline constexpr char kOpenlessWebHostScript[] = R"OPENLESS(
   window.__openlessCopyText = (text) => {
     alert('openless-copy:' + String(text));
     // Preserve the input method's clipboard history as a best-effort side effect.
-    fetch('/api/invoke', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    fetch('/api/invoke', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenLess-Token': window.__openlessToken || '' },
       body: JSON.stringify({ command: 'copy_text_to_clipboard', args: { text: String(text) } })
     }).catch(() => {});
     return Promise.resolve();

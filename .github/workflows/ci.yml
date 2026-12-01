@@ -730,8 +730,8 @@ jobs:
           APP_VERSION=$(node -p "require('./package.json').version")
           REVISION=$(cat ../linux/host/package-revision)
           export OPENLESS_LINUX_VERSION="${APP_VERSION%%+*}-${REVISION}"
-          bash ../linux/scripts/package-linux-qt.sh
-          bash ../linux/scripts/verify-linux-host-packages.sh
+          bash ../linux/scripts/package-linux-qt.sh --formats deb
+          bash ../linux/scripts/verify-linux-host-packages.sh --formats deb
 
   native-capsule:
     # The capsule crates compile into the desktop shells. They get their own macOS + Windows
@@ -858,7 +858,8 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.linux != 'false'
     name: Linux packages
-    # PipeWire/libspa 需要 24.04；包目标 glibc >= 2.39。
+    # deb: Ubuntu 24.04 (glibc >= 2.39). The shared action builds all RPM
+    # native code in fedora:43 and installs/verifies it in a fresh Fedora container.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -866,7 +867,7 @@ jobs:
         with:
           submodules: false
 
-      - name: Build verified deb/rpm
+      - name: Build verified Ubuntu deb and Fedora RPM
         uses: ./.github/actions/build-linux-packages
 
       - name: Upload verified packages

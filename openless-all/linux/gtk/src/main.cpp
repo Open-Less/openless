@@ -46,7 +46,7 @@ struct Host {
     SoupSession *http = soup_session_new();
     GInputStream *events = nullptr;
     GSocketService *instance = nullptr;
-    std::string base, pending, executable, backendBin;
+    std::string base, pending, executable, backendBin, sessionToken;
     bool minimized = false, stopping = false, windowsReady = false, showRequested = false;
     bool overlaysAvailable = false, retriedAfterStaleSocket = false;
     guint startupTimer = 0, hideTimer = 0;
@@ -220,6 +220,8 @@ void createSurface(Host *host, Kind kind) {
     }
     auto *manager = webkit_user_content_manager_new();
     std::string script = "window.__openlessHost='gtk';window.__openlessEngine='webkitgtk';";
+    // base is a generated loopback URL; sessionToken is validated hex from the private pipe.
+    script += "if(location.origin==='" + host->base + "')window.__openlessToken='" + host->sessionToken + "';";
     script += kOpenlessWebHostScript;
     auto *userScript = webkit_user_script_new(script.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
                                               WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
@@ -339,6 +341,7 @@ void readEvents(Host *host) {
 }
 void connectEvents(Host *host) {
     SoupMessage *message = soup_message_new("GET", (host->base + "/api/events").c_str());
+    soup_message_headers_append(soup_message_get_request_headers(message), "X-OpenLess-Token", host->sessionToken.c_str());
     soup_session_send_async(host->http, message, G_PRIORITY_DEFAULT, host->cancel,
         +[](GObject *source, GAsyncResult *result, gpointer data) {
             auto *h = static_cast<Host *>(data); GError *error = nullptr;
@@ -388,7 +391,9 @@ void readBackend(Host *host) {
             }
             if (g_str_has_prefix(line, "OPENLESS_READY=")) {
                 char *end = nullptr; const long port = strtol(line + 15, &end, 10);
-                if (port > 0 && port < 65536 && end && (*end == 0 || *end == ' ')) {
+                if (port > 0 && port < 65536 && end && *end == ' ' &&
+                    strlen(end + 1) == 64 && strspn(end + 1, "0123456789abcdef") == 64) {
+                    h->sessionToken = end + 1;
                     h->base = "http://127.0.0.1:" + std::to_string(port); ready(h);
                 }
             } else g_printerr("[backend] %s\n", line);
@@ -427,7 +432,15 @@ void activate(GtkApplication *app, gpointer data) {
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(css);
     host->base = env("OPENLESS_HOST_URL");
-    if (!host->base.empty()) { ready(host); return; }
+    if (!host->base.empty()) {
+        host->sessionToken = env("OPENLESS_HOST_TOKEN");
+        if (host->sessionToken.size() != 64 || host->sessionToken.find_first_not_of("0123456789abcdef") != std::string::npos ||
+            host->base.rfind("http://127.0.0.1:", 0) != 0 || host->base.find_first_not_of("0123456789", 17) != std::string::npos) {
+            g_printerr("OPENLESS_HOST_URL requires a loopback origin and OPENLESS_HOST_TOKEN (64 hex characters)\n");
+            g_application_quit(G_APPLICATION(app)); return;
+        }
+        ready(host); return;
+    }
     auto dir = host->executable.substr(0, host->executable.find_last_of('/'));
     host->backendBin = env("OPENLESS_HOST_BIN", (dir + "/openless-linux-web").c_str());
     if (!spawnBackend(host)) {
