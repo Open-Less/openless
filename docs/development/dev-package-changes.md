@@ -2,7 +2,20 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新 iOS 开发包：6b948c39（2026-12-01，工作分支 `feat/ios-consolidated`）
+## 最新 iOS 开发包：eb4f9a13（2026-12-01，工作分支 `feat/ios-consolidated`）
+
+- `/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-eb4f9a13-unsigned.ipa`，208,186,684 字节（约 198.5 MiB，未签名，需重签后安装）；SHA256 `e581d5f100d2505be4529fc851341729ef5a4617b1d20641614676210e088672`，与云端 `SHA256SUMS.txt` 一致。构建提交 `eb4f9a13e221f2d3478cd280ea3ac61af1d1f3a0`，取自临时 CI 分支 `ci/ios-frontend-ui-eb4f9a13`；[iOS Dev IPA Run 46595264819](https://github.com/Open-Less/openless/actions/runs/46595264819) 的 `iOS Unsigned Device IPA` 与 `iOS Tests` 均成功。
+- 相对 `6b948c39` 修复（针对 `6b948c39` 真机反馈）：
+  - **候选条滑动**：移除与滚动视图竞争的 `DragGesture`，竖向展开/收起改为挂在滚动视图自身的 pan 识别器上（24pt 阈值），横向滑动不再被抢走。
+  - **候选乱码**：恢复模糊补全至少 2 个字符的下限，修复输入 `fsc` 等短串出现乱码中文候选。
+  - **撤销按钮点不到**：撤销条出现时立即设置顶部命中区域兜底，真实布局回报后再覆盖，消除出现初期的点击空档。
+  - **录音反复跳转 / 麦克风无法重开**：PiP 启动不再依赖自动内联启动，改为主动轮询并在进入后台时再重试一轮；音频中断标志新增 8 秒看门狗，系统漏发 `.ended` 时自动清除，不再需要强退 App。
+  - **Now Playing 控制条**：采集页在 WebKit 中显式设置 `mediaSession` 为无播放状态并清空元数据，避免出现无名称的播放控件。
+- 云端：两个作业均通过；本地 SHA256 与云端一致，包内 `OpenLess.app` 与 `OpenLessKeyboard.appex` 的 `Info.plist` 结构校验通过；下载验证目录已清理，未安装或启动。
+- 未做：底栏玻璃改为按 transform 动画（现仍动画 `frame`，无真机对照故未改）；发热未做性能剖析。
+- 尚未真机验证：候选条滑动稳定性；输入 `fsc` 无乱码候选；撤销按钮可点；切换风格、切 App、锁屏后录音不反复跳转且麦克风可重开；不再出现 Now Playing 控制条（WebKit 与灵动岛）；底栏动画表现；设备发热。
+
+## 上一份 iOS 开发包：6b948c39（2026-12-01，工作分支 `feat/ios-consolidated`）
 
 - `/tmp/openless-ipa-verify.SGM5Nr/OpenLess-iOS-Dev-6b948c39-unsigned.ipa`（已清理，未留存本机），207,323,599 字节；SHA256 `e21c011613b4efca35a3f6652f14ab3f59f945f3ce1a093cc8645947d1283dc0`，与云端 `SHA256SUMS.txt` 一致。构建提交 `6b948c3970b671e1ebeb5cb7b123626d9ab69fa2`，取自临时 CI 分支 `ci/ios-frontend-ui-6b948c39`（基于新收拢分支 `feat/ios-consolidated`）；[iOS Dev IPA Run 46580410919](https://github.com/Open-Less/openless/actions/runs/46580410919) 的 `iOS Unsigned Device IPA`（14 分 53 秒）与 `iOS Tests` 均成功。
 - `feat/ios-consolidated` 收拢范围：`feat/ios-frontend-ui`（含 `42ef1ac9` 起全部未合并 iOS UI 改动、桌面端排版、Rust Core 云同步修复）+ `origin/beta`（`2.0.3-Beta.5`，含修复 `Clippy mobile Core` 的 `70ba1738`）。未合并 `refactor/core-platform-decouple`、`refactor/mobile-platform-decouple`、`refactor/platform-linux` 三个核心平台重构分支（各带 11–21 个未进 `beta` 的提交，改动 iOS CoreHost 的 Rust 桥接，风险较高，留待后续单独处理）。
