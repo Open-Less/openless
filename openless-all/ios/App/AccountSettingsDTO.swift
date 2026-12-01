@@ -252,7 +252,8 @@ enum AccountSyncErrorCatalog {
     switch code {
     case "sign_in_required": "请先登录 GitHub 或配置同步 Token。"
     case "unlock_required", "sync_documents_locked": "请先输入同步密码解锁云同步。"
-    case "service_unavailable", "unsupported_protocol", "sync_documents_unsupported": "当前同步服务配置不受支持或暂不可用。"
+    case "sync_documents_unsupported": "当前版本无法恢复此备份中的部分数据。"
+    case "service_unavailable", "unsupported_protocol": "当前同步服务配置不受支持或暂不可用。"
     case "weak_password": "同步密码需 12–128 位，包含大小写字母和数字。"
     case "password_confirmation_mismatch": "两次输入的同步密码不一致。"
     case "invalid_password_or_ciphertext": "同步密码不正确，或加密数据校验未通过。"

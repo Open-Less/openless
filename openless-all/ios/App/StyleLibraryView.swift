@@ -40,7 +40,7 @@ struct StyleLibraryView: View {
   var hapticsEnabled: Bool = true
 
   @StateObject private var library: StyleLibrary
-  @StateObject private var localLoadGate = DelayedLoadingGate()
+  @Environment(\.scenePhase) private var scenePhase
   @StateObject private var marketLoadGate = DelayedLoadingGate()
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @ObservedObject private var peelCoordinator = PeelDeleteCoordinator.shared
@@ -57,6 +57,8 @@ struct StyleLibraryView: View {
   @State private var configurationRefreshPending = false
   @State private var selectedInstalledDetailID: String?
   @State private var selectedMarketItem: MarketStyle?
+  @State private var detailClosedAt = Date.distantPast
+  @State private var pendingDetailOpen: Task<Void, Never>?
   @State private var marketRetrying = false
   @State private var styleCardFrames: [String: CGRect] = [:]
   @State private var peelingStyleIDs: Set<String> = []
@@ -93,16 +95,25 @@ struct StyleLibraryView: View {
     filteredStyles.contains(where: \.canRemove)
   }
 
+  /// Defers a push until the previous zoom-back has settled: reopening while it is still
+  /// animating left an empty page behind.
+  private func openDetail(_ push: @escaping () -> Void) {
+    pendingDetailOpen?.cancel()
+    let wait = 0.45 - Date().timeIntervalSince(detailClosedAt)
+    guard wait > 0 else { push(); return }
+    pendingDetailOpen = Task { @MainActor in
+      try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+      guard !Task.isCancelled, !hasDetailOpen else { return }
+      push()
+    }
+  }
+
   private var hasDetailOpen: Bool {
     switch section {
     case .library: selectedInstalledDetailID != nil
     case .market: selectedMarketItem != nil
     case .translation: false
     }
-  }
-
-  private var isLocalInitialLoading: Bool {
-    library.ready && library.snapshot == nil && library.installedError == nil
   }
 
   private var isMarketInitialLoading: Bool {
@@ -120,17 +131,6 @@ struct StyleLibraryView: View {
       NavigationStack {
         installedStyles
           .background(AppDesign.canvas)
-          .background(
-            NavigationRootObserver {
-              if selectedInstalledDetailID != nil {
-                selectedInstalledDetailID = nil
-              }
-              if section == .library {
-                onDetailActiveChanged(false)
-              }
-            }
-            .frame(width: 0, height: 0)
-          )
           .navigationTitle("我的风格")
           .navigationBarTitleDisplayMode(.large)
           .toolbar {
@@ -172,13 +172,6 @@ struct StyleLibraryView: View {
               onRemoved: { selectedInstalledDetailID = nil }
             )
             .cardZoomNavigationTransition(sourceID: "style-\(id)", in: styleZoomNS)
-            .onAppear { onDetailActiveChanged(true) }
-            .onDisappear {
-              if selectedInstalledDetailID == id {
-                selectedInstalledDetailID = nil
-              }
-              onDetailActiveChanged(false)
-            }
           }
       }
       .opacity(section == .library ? 1 : 0)
@@ -189,17 +182,6 @@ struct StyleLibraryView: View {
       NavigationStack {
         marketplace
           .background(AppDesign.canvas)
-          .background(
-            NavigationRootObserver {
-              if selectedMarketItem != nil {
-                selectedMarketItem = nil
-              }
-              if section == .market {
-                onDetailActiveChanged(false)
-              }
-            }
-            .frame(width: 0, height: 0)
-          )
           .navigationTitle("风格市场")
           .navigationBarTitleDisplayMode(.large)
           .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -216,13 +198,6 @@ struct StyleLibraryView: View {
           .navigationDestinationCompat(item: $selectedMarketItem) { item in
             MarketStyleDetailView(library: library, item: item, hapticsEnabled: hapticsEnabled)
               .cardZoomNavigationTransition(sourceID: "market-\(item.id)", in: styleZoomNS)
-              .onAppear { onDetailActiveChanged(true) }
-              .onDisappear {
-                if selectedMarketItem?.id == item.id {
-                  selectedMarketItem = nil
-                }
-                onDetailActiveChanged(false)
-              }
           }
       }
       .opacity(section == .market ? 1 : 0)
@@ -235,6 +210,7 @@ struct StyleLibraryView: View {
           library: library,
           editing: $translationEditing,
           isActive: section == .translation,
+          configurationRevision: configurationRevision,
           hapticsEnabled: hapticsEnabled,
           onConfigureModels: onConfigureModels
         )
@@ -258,7 +234,10 @@ struct StyleLibraryView: View {
       .accessibilityHidden(section != .translation)
       .zIndex(section == .translation ? 1 : 0)
     }
-    .onChange(of: hasDetailOpen) { open in onDetailActiveChanged(open) }
+    .onChange(of: hasDetailOpen) { open in
+      if !open { detailClosedAt = Date() }
+      onDetailActiveChanged(open)
+    }
     .onChange(of: section) { next in
       stylesEditing = false
       pendingInlineDeleteStyleID = nil
@@ -276,9 +255,6 @@ struct StyleLibraryView: View {
         }
       }
     }
-    .onChange(of: isLocalInitialLoading) { loading in
-      localLoadGate.update(loading: loading)
-    }
     .onChange(of: isMarketInitialLoading) { loading in
       marketLoadGate.update(loading: loading)
     }
@@ -287,7 +263,6 @@ struct StyleLibraryView: View {
     }
     .onAppear {
       if !hasDetailOpen { onDetailActiveChanged(false) }
-      localLoadGate.update(loading: isLocalInitialLoading)
       marketLoadGate.update(loading: isMarketInitialLoading)
     }
     .onDisappear {
@@ -297,11 +272,11 @@ struct StyleLibraryView: View {
       onSearchActiveChanged(false)
       if !hasDetailOpen { onDetailActiveChanged(false) }
     }
-    .task(id: "\(core.map(ObjectIdentifier.init).map(String.init(describing:)) ?? "nil")|\(isBusy)") {
+    .task(id: "\(core.map(ObjectIdentifier.init).map(String.init(describing:)) ?? "nil")|\(isBusy)|\(section)|\(scenePhase)") {
       let nextCoreID = core.map(ObjectIdentifier.init)
       if connectedCoreID != nextCoreID { library.connect(core); connectedCoreID = nextCoreID }
       library.setActivityBusy(isBusy)
-      if !isBusy && (library.snapshot == nil || configurationRefreshPending) {
+      if scenePhase == .active && !isBusy && section == .library {
         configurationRefreshPending = false
         await library.load(silent: true)
       }
@@ -431,7 +406,7 @@ struct StyleLibraryView: View {
                 onTapDetail: {
                   guard !library.blocked else { return }
                   searchOpen = false
-                  selectedInstalledDetailID = style.id
+                  openDetail { selectedInstalledDetailID = style.id }
                 },
                 onLongPress: { rect in
                   styleCardFrames[style.id] = rect
@@ -478,10 +453,6 @@ struct StyleLibraryView: View {
             Task { await library.load() }
           }
           .accessibilityIdentifier("stylesRefresh")
-        } else if isLocalInitialLoading {
-          if localLoadGate.visible {
-            CardSkeletonList(count: 3)
-          }
         }
 
         if let source = library.pendingImport {
@@ -546,7 +517,7 @@ struct StyleLibraryView: View {
       },
       DialogAPI.MenuItem(title: "查看详情", icon: .info, disabled: library.blocked) {
         searchOpen = false
-        selectedInstalledDetailID = style.id
+        openDetail { selectedInstalledDetailID = style.id }
       },
       DialogAPI.MenuItem(title: "复制语音提示词", icon: .copy, disabled: library.blocked) {
         Task { @MainActor in
@@ -714,7 +685,7 @@ struct StyleLibraryView: View {
             Button {
               guard !library.blocked else { return }
               searchOpen = false
-              selectedMarketItem = item
+              openDetail { selectedMarketItem = item }
             } label: {
               VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: StyleTextBudget.summary(item.name, limit: 100))
@@ -767,7 +738,7 @@ struct StyleLibraryView: View {
                     .padding(.vertical, 14)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressFeedbackStyle())
                 .onAppear {
                   Task { await library.loadMoreMarket() }
                 }
@@ -1164,7 +1135,7 @@ private struct InstalledStyleDetailView: View {
                 .frame(minHeight: AppDesign.rowMinHeight)
                 .contentShape(Rectangle())
               }
-              .buttonStyle(.plain)
+              .buttonStyle(RowPressStyle())
 
               Divider().padding(.leading, 16)
 
@@ -1185,7 +1156,7 @@ private struct InstalledStyleDetailView: View {
                 .frame(minHeight: AppDesign.rowMinHeight)
                 .contentShape(Rectangle())
               }
-              .buttonStyle(.plain)
+              .buttonStyle(RowPressStyle())
             }
 
             SettingsCard(title: "信息") {
@@ -1215,7 +1186,7 @@ private struct InstalledStyleDetailView: View {
                   .padding(.horizontal, 16)
                   .contentShape(Rectangle())
               }
-              .buttonStyle(.plain)
+              .buttonStyle(RowPressStyle())
               .disabled(library.blocked || library.capabilities?.canChangeEnabled(installed) != true)
 
               if installed.canRemove {
@@ -1230,7 +1201,7 @@ private struct InstalledStyleDetailView: View {
                     .padding(.horizontal, 16)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RowPressStyle())
                 .disabled(library.blocked)
               }
             }
@@ -1252,6 +1223,8 @@ private struct InstalledStyleDetailView: View {
           title: installed.active ? "当前使用" : "使用此风格",
           current: installed.active,
           disabled: library.blocked || installed.active,
+          busy: library.activatingStyleID == installed.id,
+          hapticsEnabled: hapticsEnabled,
           identifier: "styleActivate-" + styleID
         ) {
           if library.capabilities?.canActivate(installed) == false {
@@ -1433,9 +1406,6 @@ private struct StylePromptExamplesView: View {
       }
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
   }
 }
 
@@ -1544,6 +1514,8 @@ private struct MarketStyleDetailView: View {
           title: installed.active ? "当前使用" : "使用此风格",
           current: installed.active,
           disabled: library.blocked || installed.active,
+          busy: library.activatingStyleID == installed.id,
+          hapticsEnabled: hapticsEnabled,
           identifier: "styleMarketUseInstalled"
         ) {
           if library.capabilities?.canActivate(installed) == false {
@@ -1556,6 +1528,8 @@ private struct MarketStyleDetailView: View {
         StylePrimaryAction(
           title: "下载并安装",
           disabled: library.blocked,
+          busy: library.operation != nil,
+          hapticsEnabled: hapticsEnabled,
           identifier: "styleMarketInstall"
         ) {
           Task { @MainActor in
@@ -1565,7 +1539,8 @@ private struct MarketStyleDetailView: View {
               confirmTitle: "下载并安装"
             )
             if confirmed {
-              _ = await library.install(item.id, displayName: summary.name)
+              let installed = await library.install(item.id, displayName: summary.name)
+              if installed { InterfaceFeedback.success(enabled: hapticsEnabled) }
             }
           }
         }
@@ -1589,25 +1564,37 @@ private struct StylePrimaryAction: View {
   let title: String
   var current = false
   let disabled: Bool
+  var busy = false
+  var hapticsEnabled = true
   let identifier: String
   let action: () -> Void
 
   var body: some View {
-    Button(action: action) {
+    Button {
+      InterfaceFeedback.expansionChanged(enabled: hapticsEnabled)
+      action()
+    } label: {
       HStack(spacing: 6) {
-        if current {
+        if busy {
+          ProgressView().tint(.white).controlSize(.small)
+        } else if current {
           KubaiIconView(.check, size: 16, strokeWidth: 2.4, color: .white)
         }
         Text(LocalizedStringKey(title))
           .font(.body.weight(.semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
       }
+      .foregroundStyle(.white)
       .frame(maxWidth: .infinity, minHeight: 50)
+      // Background lives inside the label so the whole capsule scales and dims on press.
+      .background(current ? AppDesign.success : AppDesign.accent, in: Capsule())
+      .contentShape(Capsule())
     }
-    .buttonStyle(PressFeedbackStyle())
-    .foregroundStyle(.white)
-    .background(current ? AppDesign.success : AppDesign.accent, in: Capsule())
-    .opacity(disabled && !current ? 0.45 : 1)
-    .disabled(disabled)
+    .buttonStyle(PressFeedbackStyle(scale: 0.96))
+    .opacity((disabled || busy) && !current ? 0.55 : 1)
+    .disabled(disabled || busy)
+    .animation(.easeOut(duration: 0.18), value: busy)
     .accessibilityIdentifier(identifier)
     .padding(.horizontal, AppDesign.Space.page)
     .padding(.vertical, 10)

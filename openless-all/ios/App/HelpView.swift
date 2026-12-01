@@ -61,9 +61,6 @@ struct HelpView: View {
       .dockScrollClearance()
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
   }
 }
 
@@ -95,9 +92,6 @@ struct ReleaseNotesView: View {
       .dockScrollClearance()
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
   }
 
   private func noteRow(icon: KubaiIconName, text: String) -> some View {

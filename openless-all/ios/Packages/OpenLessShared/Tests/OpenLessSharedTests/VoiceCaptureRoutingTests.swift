@@ -12,6 +12,10 @@ struct VoiceCaptureRoutingTests {
     #expect(VoiceCaptureRouter.decide(context) == .wkWebViewLocalSpeech)
     context.localSpeechReady = false
     #expect(VoiceCaptureRouter.decide(context) == .wkWebViewHostRelay)
+    // iOS 26+ automatic keeps the WKWebView relay even when the host's background lease is ready.
+    context.hostBackgroundReady = true
+    #expect(VoiceCaptureRouter.decide(context) == .wkWebViewHostRelay)
+    context.hostBackgroundReady = false
     context.hostLive = false
     #expect(VoiceCaptureRouter.decide(context) == .pipSilentHandoff)
     context.localSpeechReady = true

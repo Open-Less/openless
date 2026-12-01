@@ -5,6 +5,7 @@ import UIKit
 struct SettingsView: View {
   @ObservedObject var controller: AppController
   var onOpenStyles: (() -> Void)? = nil
+  var onOpenKeyboardInstallation: () -> Void
   var onSearchActiveChanged: (Bool) -> Void = { _ in }
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
@@ -20,10 +21,12 @@ struct SettingsView: View {
   init(
     controller: AppController,
     onOpenStyles: (() -> Void)? = nil,
+    onOpenKeyboardInstallation: @escaping () -> Void,
     onSearchActiveChanged: @escaping (Bool) -> Void = { _ in }
   ) {
     self.controller = controller
     self.onOpenStyles = onOpenStyles
+    self.onOpenKeyboardInstallation = onOpenKeyboardInstallation
     self.onSearchActiveChanged = onSearchActiveChanged
     _profile = StateObject(wrappedValue: AccountSettings(core: controller.styleLibraryCore))
   }
@@ -149,8 +152,9 @@ struct SettingsView: View {
           if showKeyboardGroup {
             SettingsCard(title: "键盘设置") {
               if showAddKeyboard {
-                NavigationLink {
-                  KeyboardInstallationView(controller: controller)
+                Button {
+                  recordRowEnter("keyboardInstall")
+                  onOpenKeyboardInstallation()
                 } label: {
                   settingsNavRow(
                     id: "keyboardInstall",
@@ -160,7 +164,6 @@ struct SettingsView: View {
                   )
                 }
                 .buttonStyle(.plain)
-                .simultaneousGesture(TapGesture().onEnded { recordRowEnter("keyboardInstall") })
                 .accessibilityIdentifier("openKeyboardInstallation")
               }
               if showKeyboardPrefs {
@@ -478,9 +481,6 @@ private struct SpeechMethodView: View {
       .dockScrollClearance()
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
   }
 
   private func engineRow(title: String, subtitle: String, active: Bool) -> some View {
@@ -666,9 +666,6 @@ private struct NativeAudioSettingsView: View {
       .scrollIndicators(.hidden)
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
     .task { await load() }
   }
 
@@ -757,7 +754,6 @@ struct StyleLibrarySettingsDestination: View {
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @State private var localSection = StyleLibrarySection.library
   @SceneStorage("openless.resumeStyleModelSetup") private var resumeModelSetup = false
-  @State private var loadingModels = false
   @State private var configurationRevision = 0
 
   init(
@@ -784,7 +780,7 @@ struct StyleLibrarySettingsDestination: View {
       configurationRevision: configurationRevision,
       onConfigureModels: {
         if controller.developerMode {
-          openModelsWithFreshSnapshot()
+          openModels()
         } else {
           confirmEnableDeveloperForModels()
         }
@@ -817,26 +813,16 @@ struct StyleLibrarySettingsDestination: View {
     }
   }
 
-  private func openModelsWithFreshSnapshot() {
-    guard !loadingModels else { return }
-    loadingModels = true
-    let epoch = controller.runtimeID
-    Task {
-      await developer.refresh()
-      loadingModels = false
-      guard controller.runtimeID == epoch, controller.developerMode, !controller.restarting else { return }
-      let sheetID = UUID()
-      dialogAPI.sheet("developer.models", id: sheetID, onDismiss: { configurationRevision += 1 }) {
-        NavigationStack {
-          DeveloperSettingsView(
-            controller: controller,
-            isPresentedInSheet: true,
-            onModelConfigured: {
-              configurationRevision += 1
-              dialogAPI.dismissSheet(expectedID: sheetID)
-            }
-          )
-        }
+  private func openModels() {
+    guard controller.developerMode, !controller.restarting else { return }
+    let sheetID = UUID()
+    dialogAPI.sheet("developer.models", id: sheetID, onDismiss: { configurationRevision += 1 }) {
+      NavigationStack {
+        DeveloperSettingsView(
+          controller: controller,
+          isPresentedInSheet: true,
+          onModelConfigured: { dialogAPI.dismissSheet(expectedID: sheetID) }
+        )
       }
     }
   }
@@ -844,7 +830,7 @@ struct StyleLibrarySettingsDestination: View {
   private func resumePendingModelSetup() {
     guard resumeModelSetup, controller.developerMode, controller.coreReady, !controller.restarting else { return }
     resumeModelSetup = false
-    openModelsWithFreshSnapshot()
+    openModels()
   }
 }
 
@@ -852,11 +838,12 @@ struct StyleLibrarySettingsDestination: View {
 
 struct KeyboardInstallationView: View {
   @ObservedObject var controller: AppController
+  var onBack: () -> Void
   @State private var keyboardAdded = false
 
   var body: some View {
     VStack(spacing: 0) {
-      LiquidGlassSubpageNavBar(title: "添加键盘")
+      LiquidGlassSubpageNavBar(title: "添加键盘", onBack: onBack)
 
       ScrollView {
         VStack(spacing: 18) {
@@ -864,7 +851,7 @@ struct KeyboardInstallationView: View {
           VStack(spacing: 12) {
             HStack(spacing: 12) {
               OpenLessMark(size: 44)
-              KubaiIconView(.keyboardPlus, size: 24, strokeWidth: 1.85, color: AppDesign.accent, secondaryColor: AppDesign.teal)
+              KubaiIconView(.keyboardPlus, size: 24, strokeWidth: 1.85, color: AppDesign.accent, secondaryColor: AppDesign.iconSecondary)
                 .frame(width: 44, height: 44)
                 .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous))
                 .overlay(
@@ -927,12 +914,8 @@ struct KeyboardInstallationView: View {
         .padding(.top, 8)
         .padding(.bottom, 24)
       }
-      .dockScrollClearance()
     }
-    .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
+    .background { AppDesign.canvas.ignoresSafeArea() }
     .safeAreaInset(edge: .bottom) {
       Button {
         if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -1046,9 +1029,6 @@ private struct PrivacyView: View {
       .dockScrollClearance()
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
   }
 
   private func privacyRow(icon: KubaiIconName, text: String) -> some View {
@@ -1125,9 +1105,6 @@ private struct LicenseView: View {
       .dockScrollClearance()
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
   }
 
   private func acknowledgementRow(name: String, displayTitle: String, meta: String, detail: String) -> some View {
@@ -1177,8 +1154,5 @@ private struct LicenseDetailView: View {
       }
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
   }
 }

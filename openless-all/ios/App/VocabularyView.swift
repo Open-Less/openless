@@ -364,13 +364,14 @@ struct VocabularyView: View {
           effectiveEnabled: optimisticEnabledOverrides[entry.id] ?? entry.enabled,
           selectMode: selectMode,
           checked: selectedIDs.contains(entry.id),
+          hiddenForLift: dialogAPI.liftedHiddenCardID == "vocab-\(entry.id)",
           onSelectToggle: {
             InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
             if selectedIDs.contains(entry.id) { selectedIDs.remove(entry.id) }
             else { selectedIDs.insert(entry.id) }
           },
-          onTapRow: { anchor in
-            openRowMenu(for: entry, anchor: anchor)
+          onLongPress: { rect in
+            presentRowMenu(for: entry, rect: rect)
           }
         )
         .transition(.peelDeparture(reduceMotion: reduceMotion))
@@ -415,13 +416,14 @@ struct VocabularyView: View {
 
   // MARK: - Menus & DialogAPI Actions
 
-  private func openRowMenu(for entry: CoreVocabularyEntry, anchor: CGRect) {
-    InterfaceFeedback.selectionChanged(enabled: controller.preferences.haptics)
-    dialogAPI.menu(
+  private func presentRowMenu(for entry: CoreVocabularyEntry, rect: CGRect) {
+    guard !rect.isEmpty else { return }
+    let enabled = optimisticEnabledOverrides[entry.id] ?? entry.enabled
+    InterfaceFeedback.cardLifted(enabled: controller.preferences.haptics)
+    dialogAPI.presentLiftedContext(
       "vocab.rowActions",
-      anchor: anchor,
-      origin: .topTrailing,
-      width: 232,
+      cardID: "vocab-\(entry.id)",
+      sourceRect: rect,
       items: [
         DialogAPI.MenuItem(title: "查看详情", icon: .info) {
           dialogAPI.sheet("vocab.detail") {
@@ -431,7 +433,7 @@ struct VocabularyView: View {
         DialogAPI.MenuItem(
           title: "确认用于键盘词典",
           icon: .checkCircle,
-          disabled: locked || !entry.enabled
+          disabled: locked || !enabled
         ) {
           Task {
             if !(await controller.confirmVocabularyEntry(id: entry.id, phrase: entry.phrase)) {
@@ -446,8 +448,8 @@ struct VocabularyView: View {
           openEditor(entry: entry)
         },
         DialogAPI.MenuItem(
-          title: (optimisticEnabledOverrides[entry.id] ?? entry.enabled) ? "停用词条" : "启用词条",
-          icon: (optimisticEnabledOverrides[entry.id] ?? entry.enabled) ? .stop : .play,
+          title: enabled ? "停用词条" : "启用词条",
+          icon: enabled ? .stop : .play,
           disabled: locked
         ) {
           toggleEnabledOptimistic(entry)
@@ -462,7 +464,10 @@ struct VocabularyView: View {
           confirmDelete(entry)
         },
       ]
-    )
+    ) {
+      VocabularyEntryContent(entry: entry, effectiveEnabled: enabled)
+        .groupedInsetCard()
+    }
   }
 
   private func openEditor(entry: CoreVocabularyEntry?) {
@@ -636,21 +641,51 @@ struct VocabularyView: View {
 
 private struct VocabularyEntryRow: View {
   let entry: CoreVocabularyEntry
-  var effectiveEnabled: Bool = true
+  let effectiveEnabled: Bool
   let selectMode: Bool
   let checked: Bool
+  let hiddenForLift: Bool
   let onSelectToggle: () -> Void
-  let onTapRow: (CGRect) -> Void
+  let onLongPress: (CGRect) -> Void
 
   @State private var frameBox = ViewFrameBox()
 
   var body: some View {
-    Button {
-      if selectMode { onSelectToggle() }
-      else { onTapRow(frameBox.globalFrame) }
-    } label: {
+    Group {
+      if selectMode {
+        Button(action: onSelectToggle) {
+          VocabularyEntryContent(entry: entry, effectiveEnabled: effectiveEnabled, checked: checked)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(checked ? .isSelected : [])
+      } else {
+        VocabularyEntryContent(entry: entry, effectiveEnabled: effectiveEnabled)
+          .background(FrameCaptureAnchor(box: frameBox))
+          .contentShape(Rectangle())
+          .onLongPressGesture(minimumDuration: 0.36, perform: showActions)
+          .accessibilityElement(children: .ignore)
+          .accessibilityAction { showActions() }
+          .accessibilityAddTraits(.isButton)
+      }
+    }
+    .opacity(hiddenForLift ? 0 : 1)
+    .accessibilityHidden(hiddenForLift)
+    .accessibilityLabel("\(entry.phrase)，\(entry.classifiedSource.title)\(effectiveEnabled ? "" : "，已停用")")
+  }
+
+  private func showActions() {
+    onLongPress(frameBox.globalFrame)
+  }
+}
+
+private struct VocabularyEntryContent: View {
+  let entry: CoreVocabularyEntry
+  let effectiveEnabled: Bool
+  var checked: Bool? = nil
+
+  var body: some View {
       HStack(alignment: .center, spacing: 14) {
-        if selectMode {
+        if let checked {
           ZStack {
             Circle()
               .strokeBorder(checked ? AppDesign.accent : AppDesign.separator, lineWidth: 1.8)
@@ -690,7 +725,7 @@ private struct VocabularyEntryRow: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(AppDesign.surface2, in: Capsule())
-        } else if !selectMode {
+        } else if checked == nil {
           let isLearned = entry.classifiedSource == .learned
           let badgeTint = isLearned ? AppDesign.teal : Color(red: 0.14, green: 0.66, blue: 0.36)
           Text(isLearned ? "自动" : "手动")
@@ -705,10 +740,6 @@ private struct VocabularyEntryRow: View {
       .padding(.vertical, 14)
       .frame(minHeight: AppDesign.rowMinHeight)
       .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .background(FrameCaptureAnchor(box: frameBox))
-    .accessibilityLabel("\(entry.phrase)，\(entry.classifiedSource.title)\(effectiveEnabled ? "" : "，已停用")")
   }
 }
 

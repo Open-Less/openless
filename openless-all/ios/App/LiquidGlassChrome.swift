@@ -463,9 +463,14 @@ struct TopBarEditToggleButton: View {
 
 // MARK: - Subpage Top Navigation Bar (Consistent Liquid Glass Header)
 
+/// Subpage title. Pages pushed on a NavigationStack get the system navigation bar: a large
+/// title at the top-left that collapses to a centered inline title on scroll, the native
+/// back button and the native edge swipe, exactly like iOS Settings. Only pages that are not
+/// pushed (they pass `onBack`) draw the custom centered bar.
 struct LiquidGlassSubpageNavBar<Trailing: View>: View {
   let title: String
   var onBack: (() -> Void)? = nil
+  var hasTrailing = true
   @ViewBuilder var trailing: Trailing
 
   init(title: String, @ViewBuilder trailing: () -> Trailing) {
@@ -481,6 +486,35 @@ struct LiquidGlassSubpageNavBar<Trailing: View>: View {
   }
 
   var body: some View {
+    if onBack == nil {
+      nativeTitle
+    } else {
+      customBar
+    }
+  }
+
+  @ViewBuilder private var nativeTitle: some View {
+    let anchor = Color.clear
+      .frame(height: 0)
+      .navigationTitle(LocalizedStringKey(title))
+      .navigationBarTitleDisplayMode(.large)
+    if hasTrailing {
+      if #available(iOS 26.0, *) {
+        anchor.toolbar {
+          ToolbarItem(placement: .topBarTrailing) { trailing }
+            .sharedBackgroundVisibility(.hidden)
+        }
+      } else {
+        anchor.toolbar {
+          ToolbarItem(placement: .topBarTrailing) { trailing }
+        }
+      }
+    } else {
+      anchor
+    }
+  }
+
+  private var customBar: some View {
     HStack(spacing: 8) {
       LiquidGlassBackButton(action: onBack)
       Spacer(minLength: 4)
@@ -512,6 +546,7 @@ extension LiquidGlassSubpageNavBar where Trailing == EmptyView {
   init(title: String, onBack: (() -> Void)? = nil) {
     self.title = title
     self.onBack = onBack
+    self.hasTrailing = false
     self.trailing = EmptyView()
   }
 }
@@ -1455,6 +1490,7 @@ struct TopConfirmationToastView: View {
 struct FloatingProgressNotificationCard: View {
   let state: DialogAPI.ProgressNotificationState
   let onDismiss: () -> Void
+  @State private var dragY: CGFloat = 0
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -1495,8 +1531,12 @@ struct FloatingProgressNotificationCard: View {
           KubaiIconView(.xmark, size: 12, strokeWidth: 2.2, color: AppDesign.ink2)
             .frame(width: 28, height: 28)
             .background(AppDesign.surface2.opacity(0.8), in: Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressFeedbackStyle())
+        .padding(.vertical, -8)
+        .padding(.trailing, -8)
         .accessibilityLabel(state.canCancel ? "取消" : "关闭")
       }
 
@@ -1520,12 +1560,23 @@ struct FloatingProgressNotificationCard: View {
     .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
     .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 6)
     .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
+    .offset(y: min(0, dragY))
     .onTapGesture {
       if state.completed, let onTap = state.onTap {
         onTap()
         onDismiss()
       }
     }
+    .gesture(
+      DragGesture(minimumDistance: 8)
+        .onChanged { dragY = $0.translation.height }
+        .onEnded { value in
+          if value.translation.height < -24 || value.predictedEndTranslation.height < -60, !state.canCancel {
+            onDismiss()
+          }
+          withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.86)) { dragY = 0 }
+        }
+    )
     .accessibilityIdentifier("floatingProgressNotification")
   }
 }

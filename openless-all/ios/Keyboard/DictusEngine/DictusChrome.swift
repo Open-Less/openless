@@ -760,9 +760,11 @@ struct OpenLessToolbarView: View {
           Image(systemName: "chevron.backward")
             .font(.system(size: 13, weight: .semibold))
             .foregroundColor(.secondary)
-            .frame(width: 30, height: 40)
+            .frame(width: 36, height: 44)
+            // Without a content shape only the glyph pixels are tappable.
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DictusGlassPressStyle())
       }
       SharpCandidateStripView(
         candidates: model.candidates,
@@ -772,14 +774,17 @@ struct OpenLessToolbarView: View {
         onSelect: model.onSelectCandidate,
         onNextPage: model.onNextCandidatePage
       )
-      .frame(maxWidth: .infinity, maxHeight: 44)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
       Button(action: model.onToggleCandidatesExpanded) {
         Image(systemName: model.areaMode == .candidatesExpanded ? "chevron.up" : "chevron.down")
-          .font(.system(size: 14, weight: .semibold))
+          .font(.system(size: 15, weight: .semibold))
           .foregroundColor(.secondary)
-          .frame(width: 36, height: 40)
+          .frame(width: 48, height: 48)
+          // Whole 48pt square is the hit area, not just the chevron glyph.
+          .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(DictusGlassPressStyle())
+      .padding(.trailing, -8)
     }
   }
 }
@@ -828,6 +833,8 @@ private struct SharpCandidateStripView: UIViewRepresentable {
       showsVerticalScrollIndicator = false
       alwaysBounceHorizontal = true
       alwaysBounceVertical = false
+      isDirectionalLockEnabled = true
+      decelerationRate = .normal
       delaysContentTouches = false
       canCancelContentTouches = true
       contentInsetAdjustmentBehavior = .never
@@ -839,7 +846,8 @@ private struct SharpCandidateStripView: UIViewRepresentable {
       }
 
       stack.axis = .horizontal
-      stack.alignment = .center
+      // Fill: every candidate button spans the full strip height (larger hit area).
+      stack.alignment = .fill
       stack.spacing = 4
       stack.translatesAutoresizingMaskIntoConstraints = false
       addSubview(stack)
@@ -890,13 +898,13 @@ private struct SharpCandidateStripView: UIViewRepresentable {
         let button = UIButton(type: .system)
         let isPrimary = (index == 0 && isComposingPinyin)
         var config = UIButton.Configuration.plain()
-        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
         var attributed = AttributedString(word)
         attributed.font = UIFont.systemFont(ofSize: 18, weight: isPrimary ? .semibold : .regular)
         attributed.foregroundColor = isPrimary ? accent : UIColor.label
         config.attributedTitle = attributed
         button.configuration = config
-        button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         button.addAction(UIAction { [weak self] _ in
           self?.onSelect(index)
         }, for: .touchUpInside)
@@ -912,7 +920,6 @@ private struct SharpCandidateStripView: UIViewRepresentable {
         attributed.foregroundColor = accent
         config.attributedTitle = attributed
         moreButton.configuration = config
-        moreButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
         moreButton.addAction(UIAction { [weak self] _ in
           self?.onNextPage()
         }, for: .touchUpInside)
