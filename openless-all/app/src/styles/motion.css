@@ -1,0 +1,34 @@
+:root {
+  --ease-out: cubic-bezier(0, 0, .58, 1);
+  --ease-out-strong: cubic-bezier(.22, 1, .36, 1);
+  --ease-in: cubic-bezier(.42, 0, 1, 1);
+  --ease-in-out: cubic-bezier(.42, 0, .58, 1);
+  --ease-overshoot: cubic-bezier(.34, 1.56, .64, 1);
+  --ease-spring: var(--ease-out-strong);
+  --duration-sm: 200ms;
+  --duration-md: 300ms;
+  --duration-lg: 400ms;
+  --duration-hover: 125ms;
+  --duration-exit-sm: 150ms;
+  --duration-exit-md: 250ms;
+  --duration-exit-lg: 350ms;
+  --duration-page-enter: 140ms;
+  --duration-page-exit: 90ms;
+  --duration-reduced: 120ms;
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --ease-spring: linear(0, .32, .78, 1.04, 1.09, 1.06, 1.02, 1, .99, .99, 1);
+  }
+}
+
+@keyframes ol-opacity-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ol-opacity-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}

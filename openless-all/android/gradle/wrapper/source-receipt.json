@@ -1,0 +1,33 @@
+{
+  "origin": "Existing standard generated wrapper; only launchers add the external-cache prelude. No generated app/tauri Gradle was copied.",
+  "files": [
+    {
+      "source": "/opt/openless-spare/openless-all/app/src-tauri/gen/android/gradlew",
+      "target": "gradlew",
+      "source_sha256": "a5a5c199ba02189ae8c46a334223371a20599d9c298ef65e7540ede4a3f72d59",
+      "checked_in_sha256": "88f231df42c01d61eeef069c9ed8935678e19682dd9a79b9ededae1e4c1a5c7e"
+    },
+    {
+      "source": "/opt/openless-spare/openless-all/app/src-tauri/gen/android/gradlew.bat",
+      "target": "gradlew.bat",
+      "source_sha256": "59328c7a17f673b1a63040bfb380a0c749e5d6df3406f7f18641060314cd9aa1",
+      "checked_in_sha256": "ad99409e11bb68aab7fa093962116979f7e6ddf1215b78b9ee2cb5820560a265"
+    },
+    {
+      "source": "/opt/openless-spare/openless-all/app/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.jar",
+      "target": "gradle/wrapper/gradle-wrapper.jar",
+      "source_sha256": "497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7",
+      "checked_in_sha256": "497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7"
+    },
+    {
+      "source": "/opt/openless-spare/openless-all/app/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties",
+      "target": "gradle/wrapper/gradle-wrapper.properties",
+      "source_sha256": "b347084df5a6747528d85c39c1ec723ac38110c91a4a6a950e4483509f209945",
+      "checked_in_sha256": "b347084df5a6747528d85c39c1ec723ac38110c91a4a6a950e4483509f209945"
+    }
+  ],
+  "launcher_modifications": [
+    "external cache prelude",
+    "use mechanical cache only if it exists and is writable; portable user cache otherwise"
+  ]
+}

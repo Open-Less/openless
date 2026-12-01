@@ -182,6 +182,10 @@ export const ja: typeof zhCN = {
     deviceReview:
       '復元後は、ショートカット、モデルの場所、マイク、システム権限など {{count}} 件の端末設定を確認してください。',
     restoreMode: '復元方法',
+    keepLocal: 'ローカルデータを保持して暗号化アップロードでクラウドを上書き',
+    keepLocalHint: 'この端末の設定とデータを保持し、暗号化してクラウドを上書きします。他プラットフォームのキー設定は維持されます。',
+    latestTag: '最新',
+    platformKeysPreserved: '異なるプラットフォーム間の同期では、この端末のショートカットとボタン設定が自動的に保持されます。',
     merge: 'マージして競合を解決',
     replace: '同期対象のローカルデータをクラウドの内容で置換',
     replaceWarning:
@@ -331,11 +335,16 @@ export const ja: typeof zhCN = {
     copied: 'コピーしました',
     operationFailed: '操作に失敗しました',
     add: '追加',
-    durationSeconds: '{{value}} 秒',
+    durationSeconds: '{{value}}\u00a0秒',
     durationMillis: '{{value}}ミリ秒',
-    durationMinutes: '{{value}} 分',
+    durationMinutes: '{{value}}\u00a0分',
   },
   capsule: {
+    references: '素材',
+    referenceNotice: {
+      tooLarge: '添付項目が大きすぎます',
+      captureFailed: '添付項目を取得できませんでした',
+    },
     emptyTranscript: '空の原稿・音声なし',
     transcribing: '文字起こし中',
     asking: 'なんでも質問',
@@ -740,7 +749,7 @@ export const ja: typeof zhCN = {
       last30Days: '直近 30 日',
       dailyAverage: '1 日平均 {{value}}',
       minutes: '{{value}} 分',
-      hoursMinutes: '{{hours}} 時間 {{minutes}} 分',
+      hoursMinutes: '{{hours}}\u00a0時間 {{minutes}}\u00a0分',
     },
     metricName: {
       ariaLabel: '指標',
@@ -770,6 +779,10 @@ export const ja: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: '選択範囲の推敲',
+    selectionPolishStyle: '選択範囲の推敲：{{style}}',
+    selectionVoiceEdit: '選択範囲の音声編集',
+    voiceEdit: '音声編集',
     exportError: '録音のエクスポートに失敗しました。もう一度お試しください。',
     kicker: '履歴',
     title: '履歴',
@@ -798,6 +811,7 @@ export const ja: typeof zhCN = {
     defaultSaveDirectory: 'エクスポート時に毎回選択',
     saveDirectoryFailed: '保存場所の更新に失敗：{{err}}',
     retranscribe: '再認識',
+    retranscribeTab: '再認識',
     retranscribing: '認識中…',
     retranscribeFailed: '再認識に失敗：{{err}}',
     retranscribeErrors: {
@@ -816,6 +830,11 @@ export const ja: typeof zhCN = {
     showRaw: '原文を表示',
     hideRaw: '原文を隠す',
     rawLabel: '原文',
+    copiedContent: 'コピーした内容',
+    copiedImageLabel: '画像 {{index}}',
+    deleteCopiedImage: '画像を削除',
+    confirmDeleteCopiedImage: '「{{label}}」を削除しますか？履歴には番号のみ残ります。',
+    previewCopiedImage: '{{label}}を表示',
     copyOriginal: '原文をコピー',
     selectOriginals: '原文を選択',
     selectAllOriginals: 'すべての原文を選択',
@@ -840,6 +859,7 @@ export const ja: typeof zhCN = {
     backToList: '一覧に戻る',
     repolish: {
       title: '再整文',
+      pendingTab: '未確定',
       hint: '上の原文でもう一度整文を実行します。結果は今回の表示のみで、この記録には書き戻しません。元のスタイルパックが削除されているか、古い記録の場合は、再試行では現在のスタイルを使用します。',
       retry: '同じスタイルで再試行',
       retrying: '再試行中…',
@@ -1259,6 +1279,10 @@ export const ja: typeof zhCN = {
       phoneTitle: 'スマホとリモート入力',
       phoneDesc: 'スマホや別の端末を接続してリモート入力します。',
     },
+    dictationReferences: {
+      enabledLabel: '音声入力中に添付',
+      enabledDesc: '録音中にクリップボードの素材を収集します。文字素材を推敲モデルに送り、意味と取得時点から挿入位置を判断します。',
+    },
     advancedPages: {
       polishStrategyTitle: '推敲ルール',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1266,6 +1290,7 @@ export const ja: typeof zhCN = {
       liveInputTitle: '文字入力',
       experiments: '実験的な機能と拡張オプションを設定します。',
       voiceEnhancementTitle: '音声強調と再生抑制',
+      dictationReferencesTitle: '音声入力の添付',
       cursorContextTitle: '認識',
       startupDiagnosticsTitle: '起動診断',
       cursorContextHint:
@@ -1338,6 +1363,12 @@ export const ja: typeof zhCN = {
       exclamationsLess: '感嘆符を減らす',
       terminalPunctuationMore: '文末の句読点を使う',
       terminalPunctuationLess: '文末の句読点を減らす',
+      listUsageMore: '箇条書きを使う',
+      listUsageLess: '改行だけで並べる',
+      courteousToneMore: '丁寧な呼びかけ',
+      courteousToneLess: 'くだけた呼びかけ',
+      conciseWordingMore: '簡潔な言い回し',
+      conciseWordingLess: '省略を控えた言い回し',
 
       title: '表現の習慣',
       enabled: '表現の習慣を学習',
@@ -1688,7 +1719,7 @@ export const ja: typeof zhCN = {
       failureKeepsEnabled:
         '確認に失敗しても、このサービスは自動では停止しません。リクエストは有効な一覧の先頭を使い、次へは自動で切り替わりません。',
       reverify: '再確認',
-      elapsed: '所要時間 {{ms}} ms',
+      elapsed: '所要時間 {{ms}}\u00a0ms',
       staleResult: '24 時間以上前の結果',
       connectionTitle: 'サービス接続',
       modelTitle: 'モデル設定',
@@ -2316,7 +2347,7 @@ export const ja: typeof zhCN = {
       title: 'リモート入力',
       enableLabel: 'リモート入力を有効化',
       enableDesc:
-        'スマホ/タブレットのブラウザから PC に接続して録音し、音声を PC のカーソル位置にリアルタイムで入力します（HTTPS が必要。初回アクセス時は証明書を信頼してください）',
+        'スマホやタブレットのブラウザから録音し、文字を PC のカーソル位置に入力します。',
       portLabel: '待ち受けポート',
       defaultModeLabel: '既定の録音方式',
       modeToggle: 'タップで切替',
@@ -2329,18 +2360,18 @@ export const ja: typeof zhCN = {
       securityHint:
         '同一 LAN からのみアクセス可能で、ペアリングコードの入力が必要です。使わないときはオフにすることを推奨します。',
       certHint:
-        '初回接続ではルート証明書の指紋を確認してから信頼してください。旧バージョンからは一度設定が必要ですが、その後は再起動や IP 変更でも信頼が保持されます。',
+        '初回接続では、証明書の指紋を確認してから信頼してください。',
       certFingerprintLabel: 'このコンピューターのルート CA SHA-256',
       certFingerprintCopy: '指紋全体をコピー',
       certFingerprintCopied: '指紋をコピーしました',
       certFingerprintUnavailable:
         '完全な指紋を取得できません。ダウンロードした証明書をインストールしたり信頼したりしないでください。',
       certVerifyHint:
-        'スマートフォンのシステム証明書詳細にある SHA-256 の全 64 文字を、空白とコロンを除いてこの値と照合し、完全に信頼する前に確認してください。Web ページ、プロファイル名や識別子は身元の証明にはなりません。一致しない場合や全体を表示できない場合は中止し、ダウンロード済みまたはインストール済みのプロファイルを削除してください。',
+        'スマホの証明書詳細にある SHA-256 が上の 64 文字と完全に一致することを確認してから信頼してください。一致しない場合や全体を確認できない場合は中止し、証明書を削除してください。',
       certProfileHint:
-        'プロファイルにはルート証明書が 1 枚だけ含まれるはずです。追加の証明書、VPN、デバイス管理の設定がある場合はインストールしないでください。',
+        'プロファイルには、このルート証明書 1 枚だけが含まれるはずです。',
       certTrustWarning:
-        '初回の証明書ダウンロードではコンピューターの身元を確認できず、LAN 上の悪意あるデバイスが中間者攻撃でルート証明書を置き換える可能性があります。信頼できる家庭内またはプライベートネットワークでのみインストールし、公共または共有ネットワークでは操作しないでください。ルート CA は証明書を発行でき、秘密鍵はこのコンピューターに保存されます。不要になったらスマートフォンから削除してください。',
+        '信頼できるプライベートネットワークでのみインストールし、不要になったらスマホから削除してください。',
       certSetupLink: 'iPhone 証明書リンクをコピー',
       waitingStart:
         'サービスはまだ起動していません。スイッチを一度オフにしてからオンにしてください。アプリを再起動しないでください。',
@@ -2590,6 +2621,11 @@ export const ja: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'ローカル推論エンジン',
+    sherpaEnginePreparing: '準備中…',
+    sherpaEngineVerifying: 'ダウンロードを検証中…',
+    sherpaEngineExtracting: 'ライブラリを展開中…',
+    sherpaEngineReady: '準備完了',
     kicker: 'ローカル ASR',
     title: 'モデル設定',
     desc: 'デバイス上の音声認識モデルを管理。',

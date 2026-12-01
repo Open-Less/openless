@@ -12,6 +12,12 @@ object OpenLessNative {
         }
     }
 
+    /** Standalone native host bootstrap; must run off the UI thread. */
+    @JvmStatic external fun nativeInitialize(context: android.content.Context): String
+
+    /** Core command envelope (ok/value/error); must run off the UI thread. */
+    @JvmStatic external fun nativeInvoke(command: String, argsJson: String): String
+
     @JvmStatic external fun nativeStartDictation()
 
 

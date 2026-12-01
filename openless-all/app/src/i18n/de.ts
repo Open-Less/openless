@@ -180,6 +180,10 @@ export const de: typeof zhCN = {
     deviceReview:
       'Nach der Wiederherstellung {{count}} Geräteeinstellungen prüfen, etwa Tastenkürzel, Modellpfade, Mikrofone und Systemrechte.',
     restoreMode: 'Wiederherstellungsart',
+    keepLocal: 'Lokale Daten behalten und verschlüsselt in die Cloud hochladen',
+    keepLocalHint: 'Behält die Daten dieses Geräts, verschlüsselt und ersetzt die Cloud-Kopie und bewahrt Tastenbelegungen anderer Plattformen.',
+    latestTag: 'Aktuellste',
+    platformKeysPreserved: 'Plattformspezifische Tastenkürzel und Tastenbelegungen dieses Geräts bleiben automatisch erhalten.',
     merge: 'Zusammenführen und Konflikte lösen',
     replace: 'Synchronisierte lokale Daten durch Cloud-Daten ersetzen',
     replaceWarning:
@@ -349,6 +353,11 @@ export const de: typeof zhCN = {
     durationMinutes: '{{value}}m',
   },
   capsule: {
+    references: 'Materialien',
+    referenceNotice: {
+      tooLarge: 'Anhang zu groß',
+      captureFailed: 'Anhang nicht erfasst',
+    },
     emptyTranscript: 'Leer · Keine Sprache',
     transcribing: 'Transkription',
     asking: 'Frag etwas',
@@ -766,7 +775,7 @@ export const de: typeof zhCN = {
       last30Days: 'Letzte 30 Tage',
       dailyAverage: '{{value}} / Tag',
       minutes: '{{value}} Min.',
-      hoursMinutes: '{{hours}} Std. {{minutes}} Min.',
+      hoursMinutes: '{{hours}}\u00a0Std. {{minutes}}\u00a0Min.',
     },
     metricName: {
       ariaLabel: 'Kennzahl',
@@ -796,6 +805,10 @@ export const de: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Auswahl überarbeiten',
+    selectionPolishStyle: 'Auswahl überarbeiten: {{style}}',
+    selectionVoiceEdit: 'Auswahl per Sprache bearbeiten',
+    voiceEdit: 'Sprachbearbeitung',
     exportError: 'Die Aufnahme konnte nicht exportiert werden. Versuche es erneut.',
     kicker: 'VERLAUF',
     title: 'Verlauf',
@@ -824,6 +837,7 @@ export const de: typeof zhCN = {
     defaultSaveDirectory: 'Bei jedem Export wählen',
     saveDirectoryFailed: 'Speicherort konnte nicht aktualisiert werden: {{err}}',
     retranscribe: 'Erneut transkribieren',
+    retranscribeTab: 'Transkript',
     retranscribing: 'Wird transkribiert…',
     retranscribeFailed: 'Erneute Transkription fehlgeschlagen: {{err}}',
     retranscribeErrors: {
@@ -842,6 +856,11 @@ export const de: typeof zhCN = {
     showRaw: 'Rohtext anzeigen',
     hideRaw: 'Rohtext ausblenden',
     rawLabel: 'Rohtext',
+    copiedContent: 'Kopierte Inhalte',
+    copiedImageLabel: 'Bild {{index}}',
+    deleteCopiedImage: 'Bild löschen',
+    confirmDeleteCopiedImage: '„{{label}}“ löschen? Im Verlauf bleibt nur der Platzhalter.',
+    previewCopiedImage: '{{label}} ansehen',
     copyOriginal: 'Original kopieren',
     selectOriginals: 'Originale auswählen',
     selectAllOriginals: 'Alle Originale auswählen',
@@ -867,6 +886,7 @@ export const de: typeof zhCN = {
     backToList: 'Zurück zur Liste',
     repolish: {
       title: 'Erneut überarbeiten',
+      pendingTab: 'Ausstehend',
       hint: 'Überarbeitet das obige Transkript erneut. Die Ergebnisse werden nur für diesen Aufruf angezeigt und nicht im Eintrag gespeichert. Wurde das ursprüngliche Stilpaket gelöscht oder stammt der Eintrag aus der Zeit vor Stilpaketen, wird der aktuelle Stil verwendet.',
       retry: 'Mit demselben Stil wiederholen',
       retrying: 'Wird erneut versucht…',
@@ -1297,6 +1317,10 @@ export const de: typeof zhCN = {
       phoneTitle: 'Telefon und Ferneingabe',
       phoneDesc: 'Ein Telefon oder ein anderes Gerät für die Ferneingabe verbinden.',
     },
+    dictationReferences: {
+      enabledLabel: 'Beim Diktieren Anhänge einfügen',
+      enabledDesc: 'Sammelt beim Aufnehmen Material aus der Zwischenablage. Text wird dem Schreibmodell übergeben, das die Position nach Bedeutung und Aufnahmezeit wählt.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Überarbeitungsstrategie',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1304,6 +1328,7 @@ export const de: typeof zhCN = {
       liveInputTitle: 'Texteingabe',
       experiments: 'Experimentelle Funktionen und Erweiterungen konfigurieren.',
       voiceEnhancementTitle: 'Sprachverbesserung und Wiedergabeunterdrückung',
+      dictationReferencesTitle: 'Diktatanhänge',
       cursorContextTitle: 'Wahrnehmung',
       startupDiagnosticsTitle: 'Startdiagnose',
       cursorContextHint:
@@ -1378,6 +1403,12 @@ export const de: typeof zhCN = {
       exclamationsLess: 'Weniger Ausrufezeichen',
       terminalPunctuationMore: 'Satzzeichen am Ende verwenden',
       terminalPunctuationLess: 'Weniger Satzzeichen am Ende',
+      listUsageMore: 'Listen bevorzugen',
+      listUsageLess: 'Einfache Zeilen bevorzugen',
+      courteousToneMore: 'Höfliche Anrede bevorzugen',
+      courteousToneLess: 'Lockere Anrede bevorzugen',
+      conciseWordingMore: 'Knappe Formulierungen bevorzugen',
+      conciseWordingLess: 'Ausführlichere Formulierungen bevorzugen',
 
       title: 'Ausdrucksgewohnheiten',
       enabled: 'Ausdrucksgewohnheiten lernen',
@@ -1738,7 +1769,7 @@ export const de: typeof zhCN = {
       failureKeepsEnabled:
         'Eine fehlgeschlagene Prüfung schaltet den Dienst nicht ab. Anfragen nutzen weiter den ersten aktivierten Dienst und wechseln nicht automatisch.',
       reverify: 'Erneut prüfen',
-      elapsed: 'Dauer: {{ms}} ms',
+      elapsed: 'Dauer: {{ms}}\u00a0ms',
       staleResult: 'Das Ergebnis ist älter als 24 Stunden',
       connectionTitle: 'Dienstverbindung',
       modelTitle: 'Modelleinstellungen',
@@ -2414,7 +2445,7 @@ export const de: typeof zhCN = {
       title: 'Ferneingabe',
       enableLabel: 'Ferneingabe aktivieren',
       enableDesc:
-        'Nimm über den Browser eines Smartphones oder Tablets im lokalen Netzwerk auf. Der Text wird am Cursor deines Computers eingefügt (HTTPS erforderlich; dem Zertifikat beim ersten Besuch vertrauen).',
+        'Aufnahme über den Browser von Smartphone oder Tablet; der Text wird am Cursor des Computers eingegeben.',
       portLabel: 'Port',
       defaultModeLabel: 'Standard-Aufnahmemodus',
       modeToggle: 'Zum Umschalten tippen',
@@ -2427,18 +2458,18 @@ export const de: typeof zhCN = {
       securityHint:
         'Nur im selben lokalen Netzwerk erreichbar und durch den Kopplungscode geschützt. Bei Nichtgebrauch ausschalten.',
       certHint:
-        'Prüfe vor der erstmaligen Vertrauensstellung den Fingerabdruck des Root-Zertifikats. Ältere Versionen erfordern eine einmalige Einrichtung; danach bleibt die Vertrauensstellung über Neustarts und IP-Wechsel hinweg erhalten.',
+        'Prüfe beim ersten Mal den Fingerabdruck des Zertifikats, bevor du ihm vertraust.',
       certFingerprintLabel: 'Root-CA-SHA-256 dieses Computers',
       certFingerprintCopy: 'Vollständigen Fingerabdruck kopieren',
       certFingerprintCopied: 'Fingerabdruck kopiert',
       certFingerprintUnavailable:
         'Der vollständige Fingerabdruck ist nicht verfügbar. Installiere oder vertraue kein heruntergeladenes Zertifikat.',
       certVerifyHint:
-        'Suche vor dem Aktivieren der vollständigen Vertrauensstellung den SHA-256 in den Zertifikatdetails des Telefons und vergleiche alle 64 Zeichen mit diesem Wert (Leerzeichen und Doppelpunkte ignorieren). Webseite, Profilname oder Bezeichner können die Identität nicht beweisen. Weicht der Fingerabdruck ab oder ist nicht vollständig einsehbar, brich ab und entferne das heruntergeladene oder installierte Profil.',
+        'Vergleiche den SHA-256 in den Zertifikatdetails des Telefons mit den 64 Zeichen oben, bevor du vertraust. Weicht er ab oder ist er nicht vollständig sichtbar, brich ab und entferne das Zertifikat.',
       certProfileHint:
-        'Erwarte genau ein Root-Zertifikat. Installiere kein Profil mit zusätzlichen Zertifikaten, VPN- oder Geräteverwaltungseinstellungen.',
+        'Das Profil sollte nur dieses eine Stammzertifikat enthalten.',
       certTrustWarning:
-        'Beim ersten Zertifikatsdownload kann die Identität des Computers nicht geprüft werden: Ein bösartiges Gerät im lokalen Netzwerk könnte das Root-Zertifikat in einem Man-in-the-Middle-Angriff ersetzen. Installiere es nur in einem vertrauenswürdigen Heim- oder Privatnetzwerk, niemals in öffentlichen oder geteilten Netzwerken. Die Root-CA kann Zertifikate ausstellen, ihr privater Schlüssel bleibt auf diesem Computer; entferne sie vom Smartphone, wenn du sie nicht mehr brauchst.',
+        'Nur in einem vertrauenswürdigen privaten Netzwerk installieren und vom Telefon entfernen, wenn es nicht mehr gebraucht wird.',
       certSetupLink: 'iPhone-Zertifikatslink kopieren',
       waitingStart:
         'Der Dienst läuft noch nicht. Schalte die Funktion aus und wieder ein. Ein App-Neustart ist nicht erforderlich.',
@@ -2701,6 +2732,11 @@ export const de: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Lokale Inferenz-Engine',
+    sherpaEnginePreparing: 'Wird vorbereitet…',
+    sherpaEngineVerifying: 'Download wird geprüft…',
+    sherpaEngineExtracting: 'Bibliotheken werden entpackt…',
+    sherpaEngineReady: 'Bereit',
     kicker: 'LOKALE ASR',
     title: 'Modelle',
     desc: 'Spracherkennungsmodelle auf diesem Gerät verwalten.',

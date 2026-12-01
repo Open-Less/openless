@@ -5,9 +5,11 @@ import { applyQuickNoteRepolish } from '../../api/history';
 import { repolish } from '../../api/style-packs';
 import { copyTextToClipboard } from '../../api/files';
 import { AssistantMarkdown } from '../../components/chat/markdown';
-import { Hint } from '../../components/Tooltip';
-import { SelectLite } from '../../components/ui/SelectLite';
 import { Button as Btn } from '../../ui/controls/Button';
+import { CopyIconButton } from '../../ui/controls/CopyIconButton';
+import { Select } from '../../ui/controls/Select';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Pill } from '../../ui/controls/Pill';
 import {
   defaultPackId,
@@ -20,6 +22,13 @@ interface RepolishResult {
   /** Key of the result card. Repeated applies of the same style overwrite the previous one
    *  instead of stacking cards forever. */
   key: string;
+  tabLabel: string;
+  title: string;
+  text: string;
+}
+
+export interface ActiveRepolishSummary {
+  tabLabel: string;
   title: string;
   text: string;
 }
@@ -48,16 +57,16 @@ export function RepolishPanel({
   mobile,
   allPacks,
   packsError,
-  onClose,
   persistOnApply,
+  onActiveResultChange,
 }: {
   session: DictationSession;
   mobile: boolean;
   /** **All** style packs loaded at the History top level (including disabled); null = loading. */
   allPacks: StylePack[] | null;
   packsError: string | null;
-  onClose: () => void;
   persistOnApply: boolean;
+  onActiveResultChange?: (result: ActiveRepolishSummary | null) => void;
 }) {
   const { t } = useTranslation();
   const MODE_LABEL = useModeLabel();
@@ -74,8 +83,22 @@ export function RepolishPanel({
 
   useEffect(() => {
     if (!packs) return;
-    setSelectedPackId((current) => current || defaultPackId(packs));
-  }, [packs]);
+    setSelectedPackId((current) => {
+      if (current && packs.some((p) => p.id === current)) return current;
+      const original = resolveRepolishRetryPackIdWithFallback(session, allPacks, packs);
+      if (original && packs.some((p) => p.id === original)) return original;
+      return defaultPackId(packs);
+    });
+  }, [packs, allPacks, session]);
+
+  useEffect(() => {
+    const latest = results[0];
+    onActiveResultChange?.(
+      latest
+        ? { tabLabel: latest.tabLabel, title: latest.title, text: latest.text }
+        : null,
+    );
+  }, [results, onActiveResultChange]);
 
   const run = async (kind: 'retry' | 'apply') => {
     // Retry prefers the original pack that produced this entry; if deleted / old history / not
@@ -94,10 +117,14 @@ export function RepolishPanel({
       // Use allPacks rather than packs to look up the name: retrying with a disabled original
       // pack still shows its real name in the title.
       const pack = packId ? allPacks?.find((p) => p.id === packId) : undefined;
+      const tabLabel = pack
+        ? packDisplayName(pack, MODE_LABEL)
+        : t('history.repolish.retryResultTitle');
       const result: RepolishResult = {
         key: packId ?? '__retry__',
+        tabLabel,
         title: pack
-          ? t('history.repolish.resultTitle', { name: packDisplayName(pack, MODE_LABEL) })
+          ? t('history.repolish.resultTitle', { name: tabLabel })
           : t('history.repolish.retryResultTitle'),
         text,
       };
@@ -137,130 +164,99 @@ export function RepolishPanel({
     }
   };
 
-  return (
-    <div style={{ marginTop: 18, paddingTop: 14, borderTop: '0.5px solid var(--ol-line-soft)' }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-          flexWrap: 'wrap',
-          marginBottom: 12,
-        }}
-      >
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            fontSize: 12,
-            fontWeight: 'var(--ol-font-weight-semibold)',
-            color: 'var(--ol-ink-2)',
-          }}
-        >
-          <Hint content={t('history.repolish.hint')}>{t('history.repolish.title')}</Hint>
-        </span>
-        <span style={{ display: 'inline-flex', gap: 6 }}>
-          {results.length > 0 && (
-            <Btn size="sm" variant="ghost" onClick={() => setResults([])}>
-              {t('history.repolish.clear')}
+  if (results.length === 0) {
+    return (
+      <div className="ol-history-tab-center">
+        {!canRun ? (
+          <EmptyState
+            size="row"
+            kind="first-use"
+            title={t('emptyStates.firstUse.repolishNoTranscriptTitle')}
+          />
+        ) : (
+          <div className="ol-history-repolish-launch">
+            {packsError ? (
+              <EmptyState
+                size="row"
+                kind="failed"
+                title={t('emptyStates.failed.genericTitle')}
+                details={packsError}
+              />
+            ) : packs && packs.length > 0 ? (
+              <Select
+                value={selectedPackId}
+                onChange={setSelectedPackId}
+                ariaLabel={t('history.repolish.pickStyle')}
+                disabled={running !== null}
+                options={packs.map((pack) => ({
+                  value: pack.id,
+                  label: packDisplayName(pack, MODE_LABEL),
+                }))}
+                style={{ maxWidth: mobile ? 180 : 220, minWidth: 140, height: 34, fontSize: 13 }}
+              />
+            ) : null}
+            <Btn
+              icon="sparkle"
+              variant="secondary"
+              size="md"
+              disabled={running !== null || !canRun}
+              onClick={() => void run(selectedPackId ? 'apply' : 'retry')}
+            >
+              {running !== null ? t('history.repolish.applying') : t('history.repolish.title')}
             </Btn>
-          )}
-          <Btn size="sm" variant="ghost" onClick={onClose}>
-            {t('common.close')}
-          </Btn>
-        </span>
-      </div>
-
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          flexWrap: 'wrap',
-          marginBottom: results.length > 0 ? 14 : 0,
-        }}
-      >
-        {!canRun && (
-          <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginBottom: 10 }}>
-            {t('quickNote.repolishNeedsTranscript', 'Re-transcribe the audio before repolishing.')}
           </div>
         )}
-        <Btn
-          icon="refresh"
-          variant="ghost"
-          size="sm"
-          disabled={running !== null || !canRun}
-          onClick={() => void run('retry')}
-        >
-          {running === 'retry' ? t('history.repolish.retrying') : t('history.repolish.retry')}
-        </Btn>
-        <span style={{ width: 1, height: 18, background: 'var(--ol-line)' }} />
-        {packsError ? (
-          <span style={{ fontSize: 11, color: 'var(--ol-red, #ef4444)' }}>
-            {t('history.repolish.packsLoadFailed', { err: packsError })}
-          </span>
-        ) : packs && packs.length === 0 ? (
-          <span style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
-            {t('history.repolish.noPacks')}
-          </span>
-        ) : (
-          <>
-            {/* Use the official SelectLite consistently; no more mixing in a native <select>. */}
-            <SelectLite
-              value={selectedPackId}
-              onChange={setSelectedPackId}
-              ariaLabel={t('history.repolish.pickStyle')}
-              disabled={!packs || running !== null}
-              options={(packs ?? []).map((pack) => ({
-                value: pack.id,
-                label: packDisplayName(pack, MODE_LABEL),
-              }))}
-              style={{ maxWidth: mobile ? 160 : 220, minWidth: 0, height: 30, fontSize: 13 }}
-            />
-            <Btn
-              variant="ghost"
-              size="sm"
-              disabled={!selectedPackId || running !== null || !canRun}
-              onClick={() => void run('apply')}
-            >
-              {running === 'apply' ? t('history.repolish.applying') : t('history.repolish.apply')}
-            </Btn>
-          </>
-        )}
+        {error && (() => {
+          const friendly = toUserFacingError(error, 'generic');
+          return (
+            <div className="ol-history-tab-error">
+              <EmptyState
+                size="row"
+                kind="failed"
+                title={friendly.title}
+                details={friendly.details}
+              />
+            </div>
+          );
+        })()}
       </div>
+    );
+  }
 
-      {error && (
-        <div
-          style={{
-            marginTop: 10,
-            padding: '8px 10px',
-            borderRadius: 'var(--ol-control-radius)',
-            background: 'rgba(239,68,68,0.08)',
-            color: 'var(--ol-red, #ef4444)',
-            fontSize: 11.5,
-            lineHeight: 1.45,
-          }}
-        >
-          {error}
-        </div>
-      )}
-
-      {results.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1fr 1fr', gap: 12 }}>
-          {results.map((result) => (
-            <HistoryResultCard
-              key={result.key}
-              title={result.title}
-              text={result.text}
-              applyLabel={persistOnApply ? t('quickNote.applyResult', 'Apply to note') : undefined}
-              applying={applyingKey === result.key}
-              onApply={persistOnApply ? () => void applyResult(result) : undefined}
+  return (
+    <div className="ol-history-repolish-pane">
+      {error && (() => {
+        const friendly = toUserFacingError(error, 'generic');
+        return (
+          <div style={{ marginBottom: 10 }}>
+            <EmptyState
+              size="row"
+              kind="failed"
+              title={friendly.title}
+              details={friendly.details}
             />
-          ))}
-        </div>
-      )}
+          </div>
+        );
+      })()}
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: mobile || results.length === 1 ? '1fr' : '1fr 1fr',
+          gap: 12,
+        }}
+      >
+        {results.map((result) => (
+          <HistoryResultCard
+            key={result.key}
+            title={result.title}
+            text={result.text}
+            applyLabel={persistOnApply ? t('quickNote.applyResult', 'Apply to note') : undefined}
+            applying={applyingKey === result.key}
+            onApply={persistOnApply ? () => void applyResult(result) : undefined}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -313,20 +309,13 @@ export function HistoryResultCard({
           marginBottom: 10,
         }}
       >
-        <span style={{ display: 'flex', minWidth: 0 }} title={title}>
+        <span style={{ display: 'flex', minWidth: 0 }}>
           <Pill size="sm" tone="default" style={TRUNCATED_PILL_STYLE}>
             {title}
           </Pill>
         </span>
         {text.trim() && (
-          <Btn
-            icon={copied ? 'check' : 'copy'}
-            variant="ghost"
-            size="sm"
-            onClick={() => void onCopy()}
-          >
-            {copied ? t('common.copied') : t('common.copy')}
-          </Btn>
+          <CopyIconButton copied={copied} onClick={() => void onCopy()} />
         )}
         {onApply && text.trim() && (
           <Btn variant="ghost" size="sm" disabled={applying} onClick={onApply}>

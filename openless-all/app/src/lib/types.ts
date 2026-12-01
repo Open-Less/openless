@@ -48,6 +48,23 @@ export interface ActivityDay {
   durationMs?: number;
 }
 
+export type HistoryReferenceKind = 'text' | 'link' | 'image' | 'file' | 'directory';
+
+export interface HistoryReference {
+  sequence: number;
+  kind: HistoryReferenceKind;
+  /** 1-based image number within this history entry (1 -> 图片一 / Image 1). */
+  imageIndex?: number | null;
+  name?: string | null;
+  text?: string | null;
+  url?: string | null;
+  /** Safe single-segment archived filename inside OpenLess when still stored locally. */
+  storedFile?: string | null;
+  /** Token embedded in `finalText` (e.g. `file:///.../copy1.png`) so UI renders numbered image labels. */
+  renderedToken?: string | null;
+  sizeBytes?: number | null;
+}
+
 export interface DictationSession {
   id: string;
   createdAt: string; // ISO-8601
@@ -85,6 +102,8 @@ export interface DictationSession {
   asrMs: number | null;
   /** Measured duration of the LLM polish/translate call (ms). Null when no LLM call. */
   polishMs: number | null;
+  /** Copied texts, links, images, and files captured during this session. */
+  references?: HistoryReference[];
 }
 
 export interface DictionaryEntry {
@@ -512,6 +531,7 @@ export interface UserPreferences {
   /** Selection voice Q&A hotkey. null = not enabled. See issue #118. */
   qaHotkey: QaHotkeyBinding | null;
   qaCompanionKey: string;
+  dictationReferencesEnabled?: boolean;
   qaShortcutBehavior?: QaShortcutBehavior;
   /** Standalone quick-note hotkey. null = not configured. */
   quickNoteHotkey: ShortcutBinding | null;
@@ -882,6 +902,8 @@ export interface CapsulePayload {
   qa?: boolean;
   /** Session generation that owns this capsule frame. */
   sessionId?: string | null;
+  referenceCount?: number;
+  referenceNotice?: 'tooLarge' | 'captureFailed' | null;
   state: CapsuleState;
   level: number; // 0..1 RMS
   elapsedMs: number;

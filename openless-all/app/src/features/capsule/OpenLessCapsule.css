@@ -24,7 +24,7 @@
   box-shadow: inset 0 1px 0 var(--ol-pill-highlight);
   border: 1px solid var(--ol-pill-border);
   border-radius: inherit;
-  transition: box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: box-shadow var(--duration-hover) var(--ease-out);
 }
 /* Rightward-advancing uniform translucent water-wave progress fill inside the clipped pill. */
 .ol-capsule-wave-layer {
@@ -44,7 +44,9 @@
   width: 100%;
   transform: translate3d(-100%, 0, 0);
   will-change: transform;
-  animation: ol-wave-advance 4.2s cubic-bezier(0.22, 0.65, 0.36, 1) forwards;
+  /* Fast initial advance with continuous download-bar deceleration toward ~93%;
+     completion dynamically surges from the live position to 100%. */
+  animation: ol-wave-advance 4.2s cubic-bezier(0.16, 0.82, 0.3, 1) forwards;
 }
 .ol-capsule-wave-svg {
   position: absolute;
@@ -54,7 +56,7 @@
   height: 64px;
   display: block;
   will-change: transform;
-  animation: ol-wave-bob 3.2s linear infinite;
+  animation: ol-wave-bob 3.2s var(--ease-in-out) infinite;
 }
 .ol-capsule-wave-bubbles {
   position: absolute;
@@ -69,14 +71,14 @@
   background: radial-gradient(circle at 30% 30%, var(--ol-pill-wave-bubble), transparent 70%);
   opacity: 0;
   will-change: transform, opacity;
-  animation: ol-bubble-drift 2.8s ease-in-out infinite;
+  animation: ol-bubble-drift 2.8s var(--ease-in-out) infinite;
 }
 @keyframes ol-wave-advance {
   0% {
     transform: translate3d(-100%, 0, 0);
   }
   100% {
-    transform: translate3d(0%, 0, 0);
+    transform: translate3d(-7%, 0, 0);
   }
 }
 @keyframes ol-wave-bob {
@@ -116,7 +118,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: opacity 90ms linear 60ms;
+  transition: opacity var(--duration-exit-sm) var(--ease-out) 60ms;
 }
 .ol-default-recording[aria-hidden='true'] {
   opacity: 0;
@@ -136,8 +138,8 @@
   color: var(--ol-pill-cancel-ink);
   cursor: pointer;
   transition:
-    opacity 80ms linear,
-    background-color 100ms ease;
+    opacity var(--duration-exit-sm) var(--ease-out),
+    background-color var(--duration-hover) var(--ease-out);
 }
 .ol-default-cancel {
   left: 4px;
@@ -182,7 +184,7 @@
   font-size: 12px;
   font-weight: calc(500 + var(--ol-font-weight-offset));
   opacity: 1;
-  transition: opacity 80ms linear 120ms;
+  transition: opacity var(--duration-exit-sm) var(--ease-out) 120ms;
 }
 .ol-default-status[aria-hidden='true'] {
   opacity: 0;
@@ -211,7 +213,7 @@
   transform: scale(1);
   transform-origin: center center;
   will-change: transform, opacity;
-  animation: ol-char-wave-lens 0.95s cubic-bezier(0.22, 0.65, 0.36, 1) both;
+  animation: ol-char-wave-lens 0.68s var(--ease-in-out) both;
 }
 @keyframes ol-char-wave-lens {
   0% {
@@ -348,11 +350,11 @@
   cursor: pointer;
   transform-origin: center bottom;
   will-change: transform, opacity;
-  animation: ol-processing-rise 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ol-processing-rise var(--duration-sm) var(--ease-out) both;
 }
 .ol-processing-satellite[data-leaving='true'] {
   pointer-events: none;
-  animation: ol-processing-sink 220ms cubic-bezier(0.4, 0, 0.85, 0.6) forwards;
+  animation: ol-processing-sink var(--duration-exit-sm) var(--ease-in) forwards;
 }
 .ol-processing-satellite-label {
   display: block;

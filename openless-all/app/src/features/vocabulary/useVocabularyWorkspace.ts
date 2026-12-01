@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DictionaryEntry, VocabPreset } from '../../api/contracts';
 import { createDeletionBatch, IncompleteDeletion } from '../../api/deletion-batch';
@@ -10,7 +10,9 @@ import {
   updateVocab,
 } from '../../api/vocabulary';
 import { listenVocabularyChanges } from '../../api/vocabulary-events';
+import { readCachedVocabEntries, writeCachedVocabEntries } from '../../data/vocabulary';
 import { useExitMount } from '../../lib/useExitMount';
+import { motionDuration, motionEasing } from '../../lib/motionTiming';
 import { DEFAULT_VOCAB_PRESETS, loadVocabPresets } from '../../lib/vocabPresets';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 
@@ -19,10 +21,18 @@ const LEARNED_NOTE = '从手改中自动收集';
 
 type SourceFilter = 'all' | 'auto' | 'manual';
 
-export function useVocabularyWorkspace() {
+export function useVocabularyWorkspace(officialPresetsOnly = false) {
   const { t } = useTranslation();
-  const [entries, setEntries] = useState<DictionaryEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialEntries = readCachedVocabEntries();
+  const [entries, setEntriesRaw] = useState<DictionaryEntry[]>(() => initialEntries ?? []);
+  const setEntries: typeof setEntriesRaw = useCallback((value) => {
+    setEntriesRaw((current) => {
+      const next = typeof value === 'function' ? value(current) : value;
+      writeCachedVocabEntries(next);
+      return next;
+    });
+  }, []);
+  const [loading, setLoading] = useState(() => initialEntries === null);
 
   const [error, setError] = useState<string | null>(null);
   const [presets, setPresets] = useState<VocabPreset[]>(DEFAULT_VOCAB_PRESETS);
@@ -30,19 +40,14 @@ export function useVocabularyWorkspace() {
   // State added by the dictionary redesign
   const [filter, setFilter] = useState<SourceFilter>('all');
   const [query, setQuery] = useState('');
-  const [wordAdded, setWordAdded] = useState(false);
   const [editingEntry, setEditingEntry] = useState<DictionaryEntry | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
-  const [newWordOpen, setNewWordOpen] = useState(false);
-  const [newWordDraft, setNewWordDraft] = useState('');
-  const [newWordTemplateIds, setNewWordTemplateIds] = useState<string[]>([]);
   const { confirm, notify } = useInteraction('vocabulary');
   const readRequest = useRef(0);
   const deleting = useRef(false);
   const deleteRequest = useRef(false);
   const editMount = useExitMount(editingEntry !== null);
-  const newWordMount = useExitMount(newWordOpen);
 
   // When a mutation shifts rows, animate the remaining cards from their old positions.
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
@@ -58,6 +63,7 @@ export function useVocabularyWorkspace() {
     try {
       const data = await listVocab();
       if (request !== readRequest.current) return;
+      setError(null);
       setEntries(data);
       const ids = new Set(data.map((entry) => entry.id));
       setSelectedIds((current) => new Set([...current].filter((id) => ids.has(id))));
@@ -74,11 +80,18 @@ export function useVocabularyWorkspace() {
     let unlisten: (() => void) | undefined;
     void loadVocabPresets()
       .then((value) => {
-        if (!cancelled) setPresets(value);
+        if (!cancelled) {
+          setPresets(
+            officialPresetsOnly
+              ? value.filter((preset) => DEFAULT_VOCAB_PRESETS.some(({ id }) => id === preset.id))
+              : value,
+          );
+        }
       })
       .catch((error) => {
         if (!cancelled) setError(error instanceof Error ? error.message : String(error));
       });
+    void refresh();
     void listenVocabularyChanges(() => {
       if (!cancelled && !deleting.current) void refresh();
     })
@@ -86,16 +99,13 @@ export function useVocabularyWorkspace() {
         if (cancelled) stop();
         else unlisten = stop;
       })
-      .catch((error) => console.warn('[vocabulary] could not subscribe to changes', error))
-      .finally(() => {
-        if (!cancelled) void refresh();
-      });
+      .catch((error) => console.warn('[vocabulary] could not subscribe to changes', error));
     return () => {
       cancelled = true;
       readRequest.current++;
       unlisten?.();
     };
-  }, []);
+  }, [officialPresetsOnly]);
 
   const flashSaved = () => notify({ state: 'saved', message: t('common.saved') });
 
@@ -191,19 +201,12 @@ export function useVocabularyWorkspace() {
     }
   };
 
-  const addNewWord = async () => {
-    const phrase = newWordDraft.trim();
+  const addNewWord = async (phraseInput: string) => {
+    const phrase = phraseInput.trim();
     if (!phrase) return;
-    try {
-      const entry = await addVocab(phrase);
-      setEntries((prev) => [entry, ...prev]);
-      setNewWordDraft('');
-      setWordAdded(true);
-      window.setTimeout(() => setWordAdded(false), 700);
-      flashSaved();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+    const entry = await addVocab(phrase);
+    setEntries((prev) => [entry, ...prev]);
+    flashSaved();
   };
 
   /** Merges the selected templates' entries into the dictionary (enabling existing ones as
@@ -246,14 +249,11 @@ export function useVocabularyWorkspace() {
     return failures;
   };
 
-  const applyNewWordTemplates = async () => {
-    const selected = presets.filter((p) => newWordTemplateIds.includes(p.id));
+  const applyNewWordTemplates = async (selected: VocabPreset[]) => {
     if (selected.length === 0) return;
     const failures = await applyPresets(selected);
-    setNewWordTemplateIds([]);
-    setNewWordOpen(false);
     if (failures > 0) {
-      setError(`部分词条添加失败（${failures}）`);
+      setError(t('emptyStates.partialAddFailed', { count: failures }));
     } else {
       flashSaved();
     }
@@ -279,7 +279,7 @@ export function useVocabularyWorkspace() {
           { opacity: 1, transform: 'scale(1)' },
           { opacity: 0, transform: 'scale(0.92)' },
         ],
-        { duration: 140, easing: 'ease-out', fill: 'forwards' },
+        { duration: motionDuration.exitSm, easing: motionEasing('in'), fill: 'forwards' },
       ).finished;
     } catch {
       /* Reconcile the view even if the card animation is interrupted. */
@@ -341,7 +341,7 @@ export function useVocabularyWorkspace() {
       if (previous != null && Math.abs(previous - current) > 1) {
         element.animate(
           [{ transform: `translateY(${previous - current}px)` }, { transform: 'translateY(0)' }],
-          { duration: 280, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+          { duration: motionDuration.md, easing: motionEasing('move') },
         );
       }
     });
@@ -352,24 +352,19 @@ export function useVocabularyWorkspace() {
     t,
     loading,
     error,
+    refresh,
+    totalCount: entries.length,
     presets,
     filter,
     setFilter,
     query,
     setQuery,
-    wordAdded,
     setEditingEntry,
     editDraft,
     setEditDraft,
     editError,
     setEditError,
-    setNewWordOpen,
-    newWordDraft,
-    setNewWordDraft,
-    newWordTemplateIds,
-    setNewWordTemplateIds,
     editMount,
-    newWordMount,
     cardRefs,
     removingIds,
     selectedIds,

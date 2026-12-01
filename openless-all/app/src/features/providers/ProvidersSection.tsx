@@ -39,6 +39,7 @@ import { dismissNotification } from '../../lib/notifications';
 import { emitSaved } from '../../lib/savedEvent';
 import { useConservativeLayout, useLayoutStack } from '../../lib/useMobileLayout';
 import { Card } from '../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
 import { TextField } from '../../ui/controls/TextField';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
@@ -52,9 +53,9 @@ import { SiwcChannelFields } from './SiwcChannelFields';
 import {
   ChannelFormRow,
   ChannelSectionHeading,
-  iconBtnStyle,
   matchesEndpointPreset,
 } from './channelFieldsUi';
+import { Button } from '../../ui/controls/Button';
 export { ChannelFormRow, ChannelSectionHeading } from './channelFieldsUi';
 /** Channel-local form layout; do not change the shared settings row contract. */
 const channelSectionStyle: CSSProperties = {
@@ -1235,14 +1236,16 @@ function CatalogModelField({
               fontFamily: 'var(--ol-font-mono)',
             }}
           />
-          <button
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
             onClick={() => {
               onUserMutation?.();
               void loadModels(false);
             }}
             title={t('common.refresh')}
             aria-label={t('common.refresh')}
-            style={iconBtnStyle}
             disabled={status === 'loading'}
           >
             <Icon
@@ -1250,7 +1253,7 @@ function CatalogModelField({
               size={13}
               className={status === 'loading' ? 'ol-loading-spinner' : undefined}
             />
-          </button>
+          </Button>
           {trailing}
         </div>
         <span
@@ -1441,8 +1444,6 @@ function ProviderTools({
       if (modelWrite.current === write) modelWrite.current = null;
     });
   };
-
-  const actionStyle = compact ? { ...miniBtnStyle, boxShadow: 'none' } : miniBtnStyle;
   const resultMessage = message && (
     <span
       className="ol-provider-result ol-provider-result-inline"
@@ -1474,11 +1475,11 @@ function ProviderTools({
     />
   );
   const fetchButton = (
-    <button
+    <Button
+      variant="secondary"
+      size="sm"
       className="ol-channel-fetch-models"
-      type="button"
       onClick={modelsUrl ? () => void openExternal(modelsUrl) : loadModels}
-      style={actionStyle}
       disabled={disabled || status === 'loading'}
     >
       <Icon
@@ -1489,14 +1490,14 @@ function ProviderTools({
         }
       />
       {modelsUrl ? t('settings.providers.viewModels') : t('settings.providers.fetchModels')}
-    </button>
+    </Button>
   );
   const verifyButton = (
-    <button
+    <Button
+      variant="primary"
+      size="sm"
       className="ol-channel-verify"
-      type="button"
       onClick={validate}
-      style={{ ...actionStyle, color: 'var(--ol-blue)', borderColor: 'var(--ol-blue)' }}
       disabled={disabled || status === 'loading'}
     >
       <Icon
@@ -1509,7 +1510,7 @@ function ProviderTools({
       {status === 'loading' && operation === 'validate'
         ? t('settings.channels.verifying')
         : t('settings.channels.verify')}
-    </button>
+    </Button>
   );
   const validation = (
     <div className="ol-channel-validation-heading">
@@ -1628,24 +1629,6 @@ function providerErrorMessage(error: unknown, t: ReturnType<typeof useTranslatio
   }
   return t('common.operationFailed');
 }
-
-const miniBtnStyle: CSSProperties = {
-  height: 32,
-  padding: '0 12px',
-  border: '0.5px solid var(--ol-line-strong)',
-  borderRadius: 'var(--ol-control-radius)',
-  background: 'var(--ol-control-solid)',
-  boxShadow: '0 1px 2px rgba(0,0,0,0.04)',
-  color: 'var(--ol-ink-2)',
-  cursor: 'pointer',
-  flexShrink: 0,
-  fontSize: 12.5,
-  fontWeight: 'var(--ol-font-weight-medium)',
-  letterSpacing: '0.01em',
-  transition:
-    'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick), box-shadow 0.16s var(--ol-motion-quick)',
-};
-
 /** Compact configuration for the active multimodal pipeline. */
 export function OmniChannelSection() {
   const { t } = useTranslation();
@@ -1738,7 +1721,7 @@ export function OmniChannelSection() {
     return (
       <Card className="ol-omni-settings" padding={16}>
         <SectionTitle>{t('settings.providers.omniTitle')}</SectionTitle>
-        <p role="status">{t('common.loading')}</p>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} style={{ marginTop: 12 }} />
       </Card>
     );
   }

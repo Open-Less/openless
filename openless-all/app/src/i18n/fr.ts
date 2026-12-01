@@ -181,6 +181,10 @@ export const fr: typeof zhCN = {
     deviceReview:
       'Après restauration, vérifiez {{count}} réglages de l’appareil : raccourcis, chemins des modèles, microphones et autorisations système.',
     restoreMode: 'Mode de restauration',
+    keepLocal: 'Conserver les données locales et chiffrer vers le cloud',
+    keepLocalHint: 'Conserve les données de cet appareil, les chiffre pour remplacer le cloud et préserve les raccourcis des autres plateformes.',
+    latestTag: 'Plus récent',
+    platformKeysPreserved: 'Les raccourcis et boutons propres à cette plateforme sont conservés automatiquement.',
     merge: 'Fusionner et résoudre les conflits',
     replace: 'Remplacer les données locales synchronisées par le cloud',
     replaceWarning:
@@ -352,6 +356,11 @@ export const fr: typeof zhCN = {
     durationMinutes: '{{value}}min',
   },
   capsule: {
+    references: 'Pièces jointes',
+    referenceNotice: {
+      tooLarge: 'Élément trop volumineux',
+      captureFailed: 'Élément non capturé',
+    },
     emptyTranscript: 'Vide · Aucune voix',
     transcribing: 'Transcription',
     asking: 'Posez une question',
@@ -772,7 +781,7 @@ export const fr: typeof zhCN = {
       last30Days: '30 derniers jours',
       dailyAverage: '{{value}} / jour',
       minutes: '{{value}} min',
-      hoursMinutes: '{{hours}} h {{minutes}} min',
+      hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
       ariaLabel: 'Indicateur',
@@ -803,6 +812,10 @@ export const fr: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Reformulation de la sélection',
+    selectionPolishStyle: 'Reformulation de la sélection : {{style}}',
+    selectionVoiceEdit: 'Édition vocale de la sélection',
+    voiceEdit: 'Édition vocale',
     exportError: 'Impossible d’exporter l’enregistrement. Réessayez.',
     kicker: 'HISTORIQUE',
     title: 'Historique',
@@ -831,6 +844,7 @@ export const fr: typeof zhCN = {
     defaultSaveDirectory: 'Choisir à chaque export',
     saveDirectoryFailed: 'Impossible de modifier l’emplacement : {{err}}',
     retranscribe: 'Retranscrire',
+    retranscribeTab: 'Transcription',
     retranscribing: 'Transcription…',
     retranscribeFailed: 'Échec de la nouvelle transcription : {{err}}',
     retranscribeErrors: {
@@ -849,6 +863,11 @@ export const fr: typeof zhCN = {
     showRaw: 'Afficher la transcription brute',
     hideRaw: 'Masquer la transcription brute',
     rawLabel: 'Brut',
+    copiedContent: 'Contenu copié',
+    copiedImageLabel: 'Image {{index}}',
+    deleteCopiedImage: 'Supprimer l’image',
+    confirmDeleteCopiedImage: 'Supprimer « {{label}} » ? Seul l’espace réservé restera.',
+    previewCopiedImage: 'Afficher {{label}}',
     copyOriginal: 'Copier l’original',
     selectOriginals: 'Sélectionner les originaux',
     selectAllOriginals: 'Sélectionner tous les originaux',
@@ -874,6 +893,7 @@ export const fr: typeof zhCN = {
     backToList: 'Retour à la liste',
     repolish: {
       title: 'Améliorer à nouveau',
+      pendingTab: 'En attente',
       hint: 'Améliore à nouveau la transcription ci-dessus. Les résultats ne sont visibles que pendant cette visite et ne modifient pas l’entrée. Si le pack d’origine a été supprimé ou si l’entrée est antérieure aux packs de styles, le style actuel sera utilisé.',
       retry: 'Réessayer avec le même style',
       retrying: 'Nouvel essai…',
@@ -1307,6 +1327,10 @@ export const fr: typeof zhCN = {
       phoneTitle: 'Téléphone et saisie à distance',
       phoneDesc: 'Connecter un téléphone ou un autre appareil pour la saisie à distance.',
     },
+    dictationReferences: {
+      enabledLabel: 'Joindre des éléments pendant la dictée',
+      enabledDesc: 'Collecte les copies pendant l’enregistrement. Le texte est transmis au modèle de reformulation, qui choisit la position selon le sens et le moment de capture.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Stratégie de reformulation',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1314,6 +1338,7 @@ export const fr: typeof zhCN = {
       liveInputTitle: 'Insertion de texte',
       experiments: 'Configurer les fonctions expérimentales et les extensions.',
       voiceEnhancementTitle: 'Amélioration vocale et suppression de lecture',
+      dictationReferencesTitle: 'Pièces jointes de dictée',
       cursorContextTitle: 'Perception',
       startupDiagnosticsTitle: 'Diagnostic de démarrage',
       cursorContextHint:
@@ -1389,6 +1414,12 @@ export const fr: typeof zhCN = {
       exclamationsLess: 'Moins de points d’exclamation',
       terminalPunctuationMore: 'Utiliser la ponctuation finale',
       terminalPunctuationLess: 'Réduire la ponctuation finale',
+      listUsageMore: 'Préférer les listes',
+      listUsageLess: 'Préférer les lignes sans puces',
+      courteousToneMore: 'Préférer les salutations polies',
+      courteousToneLess: 'Préférer les salutations familières',
+      conciseWordingMore: 'Préférer les formulations concises',
+      conciseWordingLess: 'Préférer les formulations plus complètes',
 
       title: 'Habitudes d’expression',
       enabled: 'Apprendre les habitudes',
@@ -1748,7 +1779,7 @@ export const fr: typeof zhCN = {
       failureKeepsEnabled:
         'Un échec ne désactive pas ce service. Les requêtes utilisent le premier service activé et ne passent pas automatiquement au suivant.',
       reverify: 'Vérifier à nouveau',
-      elapsed: 'Durée : {{ms}} ms',
+      elapsed: 'Durée : {{ms}}\u00a0ms',
       staleResult: 'Le résultat date de plus de 24 heures',
       connectionTitle: 'Connexion au service',
       modelTitle: 'Réglages du modèle',
@@ -2422,7 +2453,7 @@ export const fr: typeof zhCN = {
       title: 'Saisie à distance',
       enableLabel: 'Activer la saisie à distance',
       enableDesc:
-        'Enregistrez depuis le navigateur d’un téléphone ou d’une tablette sur votre réseau local. Le texte est inséré au curseur de l’ordinateur. HTTPS est requis ; approuvez le certificat à la première visite.',
+        'Enregistrez depuis le navigateur d’un téléphone ou d’une tablette ; le texte est saisi au curseur de l’ordinateur.',
       portLabel: 'Port',
       defaultModeLabel: 'Mode d’enregistrement par défaut',
       modeToggle: 'Appuyer pour basculer',
@@ -2435,18 +2466,18 @@ export const fr: typeof zhCN = {
       securityHint:
         'Accessible uniquement sur le même réseau local, avec le code d’association. Désactivez-la lorsque vous ne l’utilisez pas.',
       certHint:
-        'Vérifiez l’empreinte du certificat racine avant de lui faire confiance la première fois. Les anciennes versions exigent un réglage unique ; ensuite la confiance est conservée après redémarrage ou changement d’adresse IP.',
+        'Vérifiez l’empreinte du certificat avant de lui faire confiance la première fois.',
       certFingerprintLabel: 'SHA-256 de la CA racine de cet ordinateur',
       certFingerprintCopy: 'Copier l’empreinte complète',
       certFingerprintCopied: 'Empreinte copiée',
       certFingerprintUnavailable:
         'L’empreinte complète n’est pas disponible. N’installez et n’approuvez aucun certificat téléchargé.',
       certVerifyHint:
-        'Avant d’activer la confiance complète, retrouvez le SHA-256 dans les détails du certificat du système du téléphone et comparez les 64 caractères avec cette valeur (espaces et deux-points ignorés). Une page web, le nom du profil ou un identifiant ne prouvent pas l’identité. Si l’empreinte diffère ou n’est pas entièrement visible, arrêtez et supprimez le profil téléchargé ou installé.',
+        'Comparez le SHA-256 des détails du certificat du téléphone avec les 64 caractères ci-dessus avant d’accorder votre confiance. En cas de différence ou si l’empreinte n’est pas affichée en entier, arrêtez et supprimez le certificat.',
       certProfileHint:
-        'Il ne doit y avoir exactement qu’un certificat racine. N’installez pas un profil contenant des certificats supplémentaires, un VPN ou des réglages de gestion d’appareils.',
+        'Le profil ne doit contenir que ce certificat racine.',
       certTrustWarning:
-        'Le téléchargement initial du certificat ne permet pas de vérifier l’identité de l’ordinateur : un appareil malveillant du réseau local pourrait remplacer le certificat racine par une attaque de l’homme du milieu. N’installez le certificat que sur un réseau domestique ou privé de confiance, jamais sur un réseau public ou partagé. La CA racine peut émettre des certificats et sa clé privée reste sur cet ordinateur ; supprimez-la de votre téléphone lorsque vous ne l’utilisez plus.',
+        'Installez-le uniquement sur un réseau privé de confiance et supprimez-le du téléphone quand vous n’en avez plus besoin.',
       certSetupLink: 'Copier le lien du certificat iPhone',
       waitingStart:
         'Le service ne fonctionne pas encore. Désactivez puis réactivez l’interrupteur, sans redémarrer l’application.',
@@ -2713,6 +2744,11 @@ export const fr: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Moteur d’inférence local',
+    sherpaEnginePreparing: 'Préparation…',
+    sherpaEngineVerifying: 'Vérification du téléchargement…',
+    sherpaEngineExtracting: 'Extraction des bibliothèques…',
+    sherpaEngineReady: 'Prêt',
     kicker: 'ASR LOCAL',
     title: 'Modèles',
     desc: 'Gérez les modèles de reconnaissance vocale de cet appareil.',

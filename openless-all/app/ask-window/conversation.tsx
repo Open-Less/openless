@@ -1,4 +1,5 @@
 import { AskNotice } from './notices';
+import { motionCurve, motionDuration } from '../src/lib/motionTiming';
 import { AiStatus, type AiStatusState } from '@/components/ui/ai-status';
 import { ArrowDown, ArrowUpRight, BookOpen } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
@@ -16,7 +17,6 @@ import {
 const FADE =
   'linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.04) 20px, rgba(0,0,0,0.15) 48px, rgba(0,0,0,0.35) 80px, rgba(0,0,0,0.6) 112px, rgba(0,0,0,0.85) 144px, black 176px, black calc(100% - 28px), transparent 100%)';
 
-export const SPRING = { type: 'spring', duration: 0.5, bounce: 0.15 } as const;
 
 const SEARCH_LABEL: Record<SearchStatus, string> = {
   idle: 'Not searched',
@@ -144,9 +144,9 @@ export function ConversationLayout({
                 return (
                   <motion.article
                     key={turn.turnId}
-                    initial={reduced ? false : { opacity: 0, y: 12, filter: 'blur(4px)' }}
+                    initial={{ opacity: 0, y: reduced ? 0 : 12, filter: reduced ? 'none' : 'blur(4px)' }}
                     animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                    transition={SPRING}
+                    transition={{ duration: (reduced ? motionDuration.reduced : motionDuration.md) / 1000, ease: motionCurve.out }}
                     className="flex flex-col gap-3"
                   >
                     <div
@@ -174,9 +174,9 @@ export function ConversationLayout({
                           <motion.p
                             key={turn.assistantMessage.messageId}
                             data-message-id={turn.assistantMessage.messageId}
-                            initial={reduced ? false : { opacity: 0, height: 0 }}
+                            initial={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
                             animate={{ opacity: 1, height: 'auto' }}
-                            transition={SPRING}
+                            transition={{ duration: (reduced ? motionDuration.reduced : motionDuration.md) / 1000, ease: motionCurve.out }}
                             className="assistant-text font-runde text-[15px] leading-6 whitespace-pre-wrap break-words"
                           >
                             {turn.assistantMessage.text}

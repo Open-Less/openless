@@ -1,0 +1,86 @@
+name: Focused Linux clipboard validation
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Strict Linux clippy and X11 regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: openless-all/app
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Create owned Linux validation scratch
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/openless-linux-validation.XXXXXX")
+          printf '%s\n' "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB" > "$scratch/owner"
+          mkdir "$scratch/tmp" "$scratch/reports"
+          echo "VALIDATION_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
+          git rev-parse HEAD | tee "$scratch/reports/source-sha.txt"
+      - uses: ./.github/actions/setup-linux-dependencies
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'openless-all/app -> target'
+          key: linux-validation
+          save-if: false
+      - name: Isolate restored Linux compile cache
+        run: |
+          set -euo pipefail
+          if [ -e target ]; then mv target "$VALIDATION_SCRATCH/target"; fi
+          echo "CARGO_TARGET_DIR=$VALIDATION_SCRATCH/target" >> "$GITHUB_ENV"
+          rustc --version | tee "$VALIDATION_SCRATCH/reports/toolchain.txt"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/cache-npm
+      - name: Verify CI scope contracts
+        run: |
+          set -euo pipefail
+          npm ci
+          node scripts/ci-consolidation.test.mjs
+          node scripts/ci-changed-areas.test.mjs
+      - name: Strict clippy for all Linux targets
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p openless-linux-egui --all-targets -- -D warnings 2>&1 | tee "$VALIDATION_SCRATCH/reports/clippy.log"
+      - name: Exercise successful and abandoned real X11 INCR transfers
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb xauth xclip
+          xvfb-run -a cargo test --locked -p openless-linux-egui --lib references_x11_ -- --ignored --test-threads=1 2>&1 | tee "$VALIDATION_SCRATCH/reports/x11.log"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.VALIDATION_SCRATCH != ''
+        with:
+          name: focused-linux-${{ github.sha }}
+          path: ${{ env.VALIDATION_SCRATCH }}/reports/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Clean owned Linux output and restored compile cache
+        if: always() && env.VALIDATION_SCRATCH != ''
+        run: |
+          set -euo pipefail
+          case "$VALIDATION_SCRATCH" in "${RUNNER_TEMP:?}"/openless-linux-validation.*) ;; *) exit 1 ;; esac
+          test ! -L "$VALIDATION_SCRATCH"
+          test "$(cat "$VALIDATION_SCRATCH/owner")" = "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB"
+          test "$PWD" = "$GITHUB_WORKSPACE/openless-all/app"
+          rm -rf -- "$VALIDATION_SCRATCH" target node_modules

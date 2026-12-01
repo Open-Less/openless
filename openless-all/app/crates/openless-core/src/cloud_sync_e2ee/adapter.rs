@@ -390,6 +390,9 @@ impl SyncServiceData for CoreSyncStore {
     fn device(&self) -> SourceDevice {
         CoreSyncStore::device(self)
     }
+    fn local_modified_at(&self) -> Option<String> {
+        CoreSyncStore::local_modified_at(self)
+    }
     fn custom_server_origin(&self) -> Option<String> {
         CoreSyncStore::custom_server_origin(self)
     }

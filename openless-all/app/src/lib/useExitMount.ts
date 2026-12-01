@@ -4,6 +4,7 @@
 
 import { useLayoutEffect, useState } from 'react';
 import { OVERLAY_EXIT_MS, useReducedMotion } from './motion';
+import { motionDuration } from './motionTiming';
 
 export function useExitMount(open: boolean, exitMs = OVERLAY_EXIT_MS) {
   const [mounted, setMounted] = useState(open);
@@ -16,13 +17,9 @@ export function useExitMount(open: boolean, exitMs = OVERLAY_EXIT_MS) {
       return;
     }
     if (!mounted) return;
-    if (reduced) {
-      setMounted(false);
-      return;
-    }
     const timer = window.setTimeout(() => {
       setMounted(false);
-    }, exitMs);
+    }, reduced ? Math.min(exitMs, motionDuration.reduced + 36) : exitMs);
     return () => window.clearTimeout(timer);
   }, [open, mounted, exitMs, reduced]);
   return { mounted: open || mounted, closing: !open };

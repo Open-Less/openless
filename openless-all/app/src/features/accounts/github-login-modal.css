@@ -1,0 +1,222 @@
+/* GitHub OAuth Device Flow modal — aligned with OpenLess structured dialog & official zinc/blue/ok tokens. */
+
+@keyframes ol-github-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+.ol-github-login-dialog {
+  width: min(440px, 100%);
+}
+
+.ol-github-login-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: var(--ol-dialog-inset) var(--ol-dialog-inset) 14px;
+}
+
+.ol-github-login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ol-github-login-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--ol-surface-2);
+  border: 0.5px solid var(--ol-line);
+  color: var(--ol-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ol-github-login-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: var(--ol-font-weight-semibold);
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  color: var(--ol-ink);
+  text-wrap: balance;
+}
+
+.ol-github-login-close {
+  border-radius: 999px !important;
+  width: 30px;
+  height: 30px;
+  padding: 0 !important;
+  flex-shrink: 0;
+}
+
+.ol-github-login-body {
+  padding: 4px var(--ol-dialog-inset) var(--ol-dialog-inset);
+  min-height: 224px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.ol-github-login-starting {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--ol-ink-3);
+  font-size: 13px;
+  text-align: center;
+}
+
+.ol-github-login-pending {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ol-github-login-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ol-ink-3);
+  text-wrap: pretty;
+}
+
+.ol-github-login-code-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--ol-radius);
+  border: 0.5px solid var(--ol-line-strong);
+  background: var(--ol-surface-2);
+}
+
+.ol-github-login-code {
+  font-family: var(--ol-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 24px;
+  font-weight: var(--ol-font-weight-bold);
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+  color: var(--ol-ink);
+  user-select: all;
+  min-width: 0;
+}
+
+.ol-github-login-copy-btn[data-copied='true'] {
+  color: var(--ol-ok);
+  border-color: var(--ol-pill-ok-border);
+  background: var(--ol-ok-soft);
+}
+
+.ol-github-login-status-row {
+  display: flex;
+  justify-content: center;
+}
+
+.ol-github-login-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: var(--ol-pill-radius);
+  background: var(--ol-blue-soft);
+  border: 0.5px solid var(--ol-pill-blue-border);
+  color: var(--ol-blue);
+  font-size: 12px;
+  font-weight: var(--ol-font-weight-medium);
+  line-height: 1.35;
+}
+
+.ol-github-login-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ol-blue);
+  flex-shrink: 0;
+  animation: ol-github-pulse 1.4s var(--ease-in-out) infinite;
+}
+
+.ol-github-login-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.ol-github-login-success {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px 8px;
+  text-align: center;
+}
+
+.ol-github-login-success-badge {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  background: var(--ol-ok-soft);
+  border: 0.5px solid var(--ol-pill-ok-border);
+  color: var(--ol-ok);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ol-github-login-success-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--ol-font-weight-semibold);
+  color: var(--ol-ink);
+  line-height: 1.4;
+  text-wrap: balance;
+}
+
+.ol-github-login-account-handle {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: var(--ol-pill-radius);
+  background: var(--ol-surface-2);
+  border: 0.5px solid var(--ol-line);
+  color: var(--ol-ink-2);
+  font-family: var(--ol-font-mono);
+  font-size: 12.5px;
+  font-weight: var(--ol-font-weight-medium);
+}
+
+.ol-github-login-error {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ol-github-login-dot {
+    animation: none;
+  }
+}

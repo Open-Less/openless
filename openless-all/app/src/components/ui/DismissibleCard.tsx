@@ -7,6 +7,7 @@ import {
   useComposedRefs,
   type HTMLMotionProps,
 } from 'framer-motion';
+import { useReducedMotion } from '../../lib/motion';
 
 export const DismissibleCard = forwardRef<
   HTMLDivElement,
@@ -25,6 +26,7 @@ export const DismissibleCard = forwardRef<
   const controls = useDragControls();
   const x = useMotionValue(0);
   const cancelled = useRef(false);
+  const reduced = useReducedMotion();
   return (
     <motion.div
       {...props}
@@ -48,14 +50,18 @@ export const DismissibleCard = forwardRef<
         cancelled.current = true;
       }}
       onDragEnd={(_, info) => {
+        const reset = () => {
+          if (reduced) x.jump(0);
+          else animate(x, 0, { type: 'spring', stiffness: 480, damping: 46, velocity: info.velocity.x });
+        };
         if (
           !cancelled.current &&
           (Math.abs(info.offset.x) > 120 ||
             (Math.abs(info.offset.x) > 40 && Math.abs(info.velocity.x) > 650))
         ) {
-          if (resetOnDismiss) animate(x, 0, { type: 'spring', stiffness: 480, damping: 46 });
+          if (resetOnDismiss) reset();
           onDismiss();
-        } else animate(x, 0, { type: 'spring', stiffness: 480, damping: 46 });
+        } else reset();
       }}
     />
   );

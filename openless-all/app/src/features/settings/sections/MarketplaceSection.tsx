@@ -13,7 +13,9 @@ import { Icon } from '../../../components/Icon';
 import { GithubLoginModal } from '../../accounts/GithubLoginModal';
 import { ExitPresence } from '../../../components/ui/Modal';
 import { Button as Btn } from '../../../ui/controls/Button';
+import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { Card } from '../../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../../ui/feedback/LoadingSkeleton';
 import { SectionTitle } from '../../../ui/layout/SectionTitle';
 import { marketplaceAuthStatus, marketplaceLogout } from '../../../api/marketplace';
 
@@ -44,7 +46,7 @@ export function MarketplaceSection() {
   if (!prefs) {
     return (
       <Card>
-        <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+        <SettingsRowsSkeleton rows={2} label={t('common.loading')} />
       </Card>
     );
   }
@@ -74,7 +76,7 @@ export function MarketplaceSection() {
             display: 'flex',
             alignItems: 'center',
             gap: 12,
-            padding: '10px 12px',
+            padding: '12px 14px',
             borderRadius: 'var(--ol-r-md)',
             background: 'var(--ol-surface-2)',
             border: '0.5px solid var(--ol-line)',
@@ -82,47 +84,54 @@ export function MarketplaceSection() {
         >
           <div
             style={{
-              width: 34,
-              height: 34,
-              borderRadius: 'var(--ol-radius)',
-              background: 'var(--ol-primary-solid-bg)',
-              color: 'var(--ol-primary-solid-ink)',
+              width: 38,
+              height: 38,
+              borderRadius: '999px',
+              background: 'var(--ol-blue-soft)',
+              border: '0.5px solid var(--ol-pill-blue-border)',
+              color: 'var(--ol-blue)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               flexShrink: 0,
             }}
           >
-            <Icon name="user" size={17} />
+            <Icon name="user" size={18} />
           </div>
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)' }}>
+            <div style={{ fontSize: 11.5, color: 'var(--ol-ink-3)' }}>
               {t('settings.marketplace.github.signedIn')}
             </div>
             <div
+              className="ol-text-ellipsis"
               style={{
                 fontSize: 13.5,
                 fontWeight: 'var(--ol-font-weight-semibold)',
                 color: 'var(--ol-ink)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
+                fontFamily: 'var(--ol-font-mono)',
               }}
             >
               @{login}
             </div>
           </div>
-          <Btn variant="ghost" size="sm" onClick={signOut}>
+          <Btn variant="secondary" size="sm" onClick={signOut}>
             {t('settings.marketplace.github.signOut')}
           </Btn>
         </div>
       ) : (
         /* ── Not signed in ──────────────────────────────────────────── */
-        <div>
-          <Btn variant="primary" size="sm" icon="user" onClick={() => setShowLogin(true)}>
-            {t('settings.marketplace.github.signIn')}
-          </Btn>
-        </div>
+        <EmptyState
+          size="card"
+          kind="no-access"
+          icon="lock"
+          iconTone="neutral"
+          title={t('emptyStates.noAccess.myPacksTitle')}
+          primaryAction={{
+            label: t('settings.marketplace.github.signIn'),
+            variant: 'primary',
+            onClick: () => setShowLogin(true),
+          }}
+        />
       )}
 
       <ExitPresence

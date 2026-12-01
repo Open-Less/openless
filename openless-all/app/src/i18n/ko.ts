@@ -179,6 +179,10 @@ export const ko: typeof zhCN = {
     deviceReview:
       '복원 후 단축키, 모델 경로, 마이크, 시스템 권한 등 기기 설정 {{count}}개를 확인하세요.',
     restoreMode: '복원 방식',
+    keepLocal: '로컬 데이터 유지 및 암호화 업로드로 클라우드 덮어쓰기',
+    keepLocalHint: '이 기기의 현재 데이터를 유지하고 암호화하여 클라우드를 덮어씁니다. 다른 플랫폼의 단축키 설정은 유지됩니다.',
+    latestTag: '최신',
+    platformKeysPreserved: '플랫폼 간 동기화 시 이 기기 플랫폼의 단축키와 버튼 설정은 자동으로 유지됩니다.',
     merge: '병합하고 충돌 해결',
     replace: '동기화 대상 로컬 데이터를 클라우드 데이터로 교체',
     replaceWarning:
@@ -330,6 +334,11 @@ export const ko: typeof zhCN = {
     durationMinutes: '{{value}}분',
   },
   capsule: {
+    references: '자료',
+    referenceNotice: {
+      tooLarge: '항목이 너무 큼',
+      captureFailed: '항목을 가져오지 못함',
+    },
     emptyTranscript: '빈 초안 · 음성 없음',
     transcribing: '변환 중',
     asking: '무엇이든 질문',
@@ -763,6 +772,10 @@ export const ko: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: '선택 영역 다듬기',
+    selectionPolishStyle: '선택 영역 다듬기: {{style}}',
+    selectionVoiceEdit: '선택 영역 음성 편집',
+    voiceEdit: '음성 편집',
     exportError: '녹음을 내보내지 못했습니다. 다시 시도해 주세요.',
     kicker: '기록',
     title: '기록',
@@ -791,6 +804,7 @@ export const ko: typeof zhCN = {
     defaultSaveDirectory: '내보낼 때마다 선택',
     saveDirectoryFailed: '저장 위치 업데이트 실패: {{err}}',
     retranscribe: '다시 인식',
+    retranscribeTab: '전사',
     retranscribing: '인식 중…',
     retranscribeFailed: '다시 인식 실패: {{err}}',
     retranscribeErrors: {
@@ -809,6 +823,11 @@ export const ko: typeof zhCN = {
     showRaw: '원문 보기',
     hideRaw: '원문 숨기기',
     rawLabel: '원문',
+    copiedContent: '복사한 내용',
+    copiedImageLabel: '이미지 {{index}}',
+    deleteCopiedImage: '이미지 삭제',
+    confirmDeleteCopiedImage: '“{{label}}”을(를) 삭제할까요? 기록에는 번호 자리만 남습니다.',
+    previewCopiedImage: '{{label}} 보기',
     copyOriginal: '원문 복사',
     selectOriginals: '원문 선택',
     selectAllOriginals: '모든 원문 선택',
@@ -833,6 +852,7 @@ export const ko: typeof zhCN = {
     backToList: '목록으로',
     repolish: {
       title: '다시 다듬기',
+      pendingTab: '미확정',
       hint: '위 원문으로 다듬기를 다시 실행합니다. 결과는 이번 조회에만 표시되며 기록에 반영되지 않습니다. 원래 스타일 팩이 삭제되었거나 오래된 기록인 경우, 다시 시도 시 현재 스타일을 사용합니다.',
       retry: '같은 스타일로 재시도',
       retrying: '재시도 중…',
@@ -1251,6 +1271,10 @@ export const ko: typeof zhCN = {
       phoneTitle: '휴대폰과 원격 입력',
       phoneDesc: '휴대폰이나 다른 기기를 연결해 원격으로 입력합니다.',
     },
+    dictationReferences: {
+      enabledLabel: '받아쓰는 중에 첨부',
+      enabledDesc: '녹음 중 클립보드 자료를 수집합니다. 텍스트 자료를 다듬기 모델에 전달하고 의미와 수집 시점을 바탕으로 삽입 위치를 정합니다.',
+    },
     advancedPages: {
       polishStrategyTitle: '다듬기 전략',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1258,6 +1282,7 @@ export const ko: typeof zhCN = {
       liveInputTitle: '텍스트 삽입',
       experiments: '실험 기능과 확장 옵션을 설정합니다.',
       voiceEnhancementTitle: '음성 향상과 재생 억제',
+      dictationReferencesTitle: '받아쓰기 첨부',
       cursorContextTitle: '인식',
       startupDiagnosticsTitle: '시작 진단',
       cursorContextHint:
@@ -1329,6 +1354,12 @@ export const ko: typeof zhCN = {
       exclamationsLess: '느낌표 줄이기',
       terminalPunctuationMore: '문장 끝 구두점 사용',
       terminalPunctuationLess: '문장 끝 구두점 줄이기',
+      listUsageMore: '목록 선호',
+      listUsageLess: '줄바꿈만 사용',
+      courteousToneMore: '정중한 호칭 선호',
+      courteousToneLess: '일상적인 호칭 선호',
+      conciseWordingMore: '간결한 표현 선호',
+      conciseWordingLess: '생략을 줄인 표현 선호',
 
       title: '표현 습관',
       enabled: '표현 습관 학습',
@@ -1677,7 +1708,7 @@ export const ko: typeof zhCN = {
       failureKeepsEnabled:
         '확인에 실패해도 이 서비스는 자동으로 꺼지지 않습니다. 요청은 켜진 목록의 첫 항목을 쓰며, 다음 항목으로 자동 전환되지 않습니다.',
       reverify: '다시 확인',
-      elapsed: '소요 시간 {{ms}} ms',
+      elapsed: '소요 시간 {{ms}}\u00a0ms',
       staleResult: '24시간이 지난 결과',
       connectionTitle: '서비스 연결',
       modelTitle: '모델 설정',
@@ -2300,7 +2331,7 @@ export const ko: typeof zhCN = {
       title: '원격 입력',
       enableLabel: '원격 입력 활성화',
       enableDesc:
-        '휴대폰/태블릿 브라우저를 PC에 연결해 녹음하고, 음성을 PC 커서 위치에 실시간으로 입력합니다(HTTPS 필요, 첫 접속 시 인증서를 신뢰해야 함)',
+        '휴대폰이나 태블릿 브라우저로 녹음하면 텍스트가 컴퓨터 커서 위치에 입력됩니다.',
       portLabel: '수신 포트',
       defaultModeLabel: '기본 녹음 방식',
       modeToggle: '탭하여 전환',
@@ -2313,18 +2344,18 @@ export const ko: typeof zhCN = {
       securityHint:
         '같은 LAN에서만 접속 가능하며 페어링 코드 입력이 필요합니다. 사용하지 않을 때는 끄는 것을 권장합니다.',
       certHint:
-        '처음 연결할 때 루트 인증서 지문을 확인한 후 신뢰하세요. 이전 버전에서는 한 번 설정해야 하며, 이후 재시작과 IP 변경 시 신뢰가 유지됩니다.',
+        '처음 연결할 때는 인증서 지문을 확인한 뒤 신뢰하세요.',
       certFingerprintLabel: '이 컴퓨터의 루트 CA SHA-256',
       certFingerprintCopy: '전체 지문 복사',
       certFingerprintCopied: '지문 복사됨',
       certFingerprintUnavailable:
         '전체 지문을 확인할 수 없습니다. 다운로드한 인증서를 설치하거나 신뢰하지 마세요.',
       certVerifyHint:
-        '휴대폰 시스템의 인증서 상세 정보에서 SHA-256을 찾아, 완전한 신뢰를 켜기 전에 공백과 콜론을 제외한 64자 전체를 이 값과 비교하세요. 웹 페이지, 프로파일 이름이나 식별자는 신원 증명이 아닙니다. 일치하지 않거나 전체 지문을 볼 수 없으면 중단하고 다운로드했거나 설치한 프로파일을 제거하세요.',
+        '휴대폰 인증서 상세 정보의 SHA-256이 위의 64자와 완전히 일치하는지 확인한 뒤 신뢰하세요. 다르거나 전체를 볼 수 없으면 중단하고 인증서를 제거하세요.',
       certProfileHint:
-        '프로파일에는 루트 인증서 한 개만 있어야 합니다. 추가 인증서, VPN 또는 기기 관리 설정이 있으면 설치하지 마세요.',
+        '프로파일에는 이 루트 인증서 한 개만 있어야 합니다.',
       certTrustWarning:
-        '최초 인증서 다운로드에서는 컴퓨터의 신원을 확인할 수 없으며, LAN의 악성 기기가 중간자 공격으로 루트 인증서를 바꿀 수 있습니다. 신뢰할 수 있는 가정용 또는 사설 네트워크에서만 설치하고 공용 또는 공유 네트워크에서는 진행하지 마세요. 루트 CA는 인증서를 발급할 수 있고 개인 키는 이 컴퓨터에 저장됩니다. 더 이상 사용하지 않으면 휴대폰에서 제거하세요.',
+        '신뢰할 수 있는 개인 네트워크에서만 설치하고, 사용하지 않으면 휴대폰에서 제거하세요.',
       certSetupLink: 'iPhone 인증서 링크 복사',
       waitingStart:
         '서비스가 아직 시작되지 않았습니다. 스위치를 끈 다음 다시 켜세요. 앱을 다시 시작하지 마세요.',
@@ -2573,6 +2604,11 @@ export const ko: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: '로컬 추론 엔진',
+    sherpaEnginePreparing: '준비 중…',
+    sherpaEngineVerifying: '다운로드 파일 확인 중…',
+    sherpaEngineExtracting: '라이브러리 압축 해제 중…',
+    sherpaEngineReady: '준비 완료',
     kicker: '로컬 ASR',
     title: '모델 설정',
     desc: '기기 내 음성 인식 모델 관리.',

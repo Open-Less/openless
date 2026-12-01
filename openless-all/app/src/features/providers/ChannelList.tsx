@@ -3,6 +3,9 @@
 // independently, supporting multiple accounts of the same provider.
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { useTranslation } from 'react-i18next';
 import { testLocalAsrChannel } from '../../api/local-asr';
 import {
@@ -83,6 +86,8 @@ export function ChannelList({
   const [channels, setChannels] = useState<Channel[]>([]);
   const [models, setModels] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloading, setReloading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   /** A draft card is created up front when creating (credentials must be written per channel id); the dialog edits it directly. */
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -106,9 +111,11 @@ export function ChannelList({
   }, [kind]);
 
   const refresh = useCallback(async () => {
+    setReloading(true);
     try {
       const list = await listChannels(kind);
       setChannels(list);
+      setLoadError(null);
       setLoaded(true);
       // Broadcast to the service tabs: language models / speech recognition are required config, and the
       // red/yellow status dots on the tabs must refresh after every add/remove/edit/enable toggle.
@@ -128,7 +135,10 @@ export function ChannelList({
       setModels(Object.fromEntries(entries));
     } catch (error) {
       console.error('[channels] failed to load', error);
+      setLoadError(error instanceof Error ? error.message : String(error));
       setLoaded(true);
+    } finally {
+      setReloading(false);
     }
   }, [kind]);
 
@@ -241,21 +251,25 @@ export function ChannelList({
   };
 
   const [orderNotice, setOrderNotice] = useState('');
-  const reorder = useSpringReorder(channels, (next) => {
-    setChannels(next);
-    setOrderNotice(t('uiRefinement.reordered'));
-    void reorderChannels(
-      kind,
-      next.map((channel) => channel.id),
-    )
-      .then(refresh)
-      .then(() => emitSaved('saved', t('common.saved')))
-      .catch((error) => {
-        console.error('[channels] reorder failed', error);
-        emitSaved('failed', t('common.operationFailed'));
-        void refresh();
-      });
-  });
+  const savingOrder = useRef(false);
+  const reorder = useSpringReorder(
+    channels,
+    (next) => {
+      savingOrder.current = true;
+      setChannels(next);
+      setOrderNotice(t('uiRefinement.reordered'));
+      void reorderChannels(kind, next.map((channel) => channel.id))
+        .then(refresh)
+        .then(() => emitSaved('saved', t('common.saved')))
+        .catch(async (error) => {
+          console.error('[channels] reorder failed', error);
+          emitSaved('failed', t('common.operationFailed'));
+          await refresh();
+        })
+        .finally(() => { savingOrder.current = false; });
+    },
+    (channel, neighbor) => !savingOrder.current && channel.enabled === neighbor.enabled,
+  );
 
   const editingChannel = channels.find((c) => c.id === (draftId ?? editingId)) ?? null;
   const isDraft = draftId != null;
@@ -314,7 +328,7 @@ export function ChannelList({
               fontWeight: 'var(--ol-font-weight-semibold)',
             }}
           >
-            {t(`settings.channels.${kind}Title`)}
+            <HeadingText>{t(`settings.channels.${kind}Title`)}</HeadingText>
           </h2>
           <p
             style={{ margin: '7px 0 0', fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.65 }}
@@ -336,14 +350,40 @@ export function ChannelList({
       <span className="ol-sr-only" aria-live="polite">
         {orderNotice}
       </span>
-      {loaded && channels.length === 0 && (
-        <div style={emptyStyle}>
-          <Icon
-            name={kind === 'llm' ? 'sparkle' : 'mic'}
-            size={24}
-            style={{ color: 'var(--ol-blue)', marginBottom: 10 }}
+      {loaded && loadError && channels.length === 0 && (() => {
+        const friendly = toUserFacingError(loadError, 'channels');
+        return (
+          <div style={{ paddingTop: 12 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon="circle-alert"
+              title={friendly.title}
+              details={friendly.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading: reloading,
+              }}
+            />
+          </div>
+        );
+      })()}
+      {loaded && !loadError && channels.length === 0 && (
+        <div style={{ paddingTop: 12 }}>
+          <EmptyState
+            size="card"
+            kind="first-use"
+            icon={kind === 'llm' ? 'sparkles' : 'mic'}
+            title={t('emptyStates.firstUse.channelsTitle')}
+            primaryAction={{
+              label: t('emptyStates.firstUse.channelsAdd'),
+              icon: 'plus',
+              disabled: creatingBusy || presets.length === 0,
+              onClick: () => void startCreate(),
+            }}
           />
-          <div>{t('settings.channels.empty')}</div>
         </div>
       )}
 
@@ -356,7 +396,7 @@ export function ChannelList({
         style={{
           display: 'flex',
           flexDirection: 'column',
-          gap: 6,
+          gap: 8,
           paddingTop: channels.length ? 12 : 0,
         }}
       >
@@ -425,6 +465,7 @@ export function ChannelList({
                   }}
                   onClick={(event) => event.stopPropagation()}
                   title={t('uiRefinement.reorderHint')}
+                  aria-keyshortcuts="ArrowUp ArrowDown"
                   aria-label={`${label} · ${t('settings.channels.dragHint')}`}
                 >
                   ⠿
@@ -508,54 +549,59 @@ export function ChannelList({
                     )}
                   </Btn>
                 )}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={!retired && channel.enabled}
-                  disabled={retired}
-                  aria-label={t('settings.channels.enabledFor', { name: label })}
-                  onClick={(event) => {
-                    void onToggle(channel, event.currentTarget);
-                  }}
-                  style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
-                >
-                  {/* Same track, knob and timing as the settings Toggle, in its small size. */}
-                  <span
-                    aria-hidden="true"
-                    className="ol-switch"
-                    data-size="sm"
-                    data-checked={channel.enabled && !retired ? '' : undefined}
+                {retired ? (
+                  <Tooltip content={t('experimentalAsr.retiredHint')} placement="bottom" wrap>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={false}
+                      disabled
+                      aria-label={t('settings.channels.enabledFor', { name: label })}
+                      style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
+                    >
+                      <span aria-hidden="true" className="ol-switch" data-size="sm">
+                        <span className="ol-switch-thumb" />
+                      </span>
+                      {t('settings.channels.enabled')}
+                    </button>
+                  </Tooltip>
+                ) : (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={channel.enabled}
+                    aria-label={t('settings.channels.enabledFor', { name: label })}
+                    onClick={(event) => {
+                      void onToggle(channel, event.currentTarget);
+                    }}
+                    style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
                   >
-                    <span className="ol-switch-thumb" />
-                  </span>
-                  {t('settings.channels.enabled')}
-                </button>
-                <button
-                  type="button"
+                    {/* Same track, knob and timing as the settings Toggle, in its small size. */}
+                    <span
+                      aria-hidden="true"
+                      className="ol-switch"
+                      data-size="sm"
+                      data-checked={channel.enabled ? '' : undefined}
+                    >
+                      <span className="ol-switch-thumb" />
+                    </span>
+                    {t('settings.channels.enabled')}
+                  </button>
+                )}
+                <Btn
+                  variant="secondary"
+                  size="sm"
                   className="ol-channel-edit-button"
                   onClick={() => setEditingId(channel.id)}
                 >
                   <Icon name="pencil" size={14} />
                   {t('settings.channels.edit')}
                   <Icon name="chevRight" size={14} />
-                </button>
+                </Btn>
               </div>
             </div>
           );
-          return retired ? (
-            <Tooltip
-              key={channel.id}
-              content={t('experimentalAsr.retiredHint')}
-              placement="bottom"
-              wrap
-              focusable
-              trigger={<span />}
-            >
-              {content}
-            </Tooltip>
-          ) : (
-            content
-          );
+          return content;
         })}
       </div>
 
@@ -694,16 +740,6 @@ export function ProvidersSection({
     </>
   );
 }
-
-const emptyStyle: CSSProperties = {
-  padding: '28px 20px',
-  textAlign: 'center',
-  fontSize: 13,
-  color: 'var(--ol-ink-3)',
-  lineHeight: 1.7,
-  borderTop: '1px solid var(--ol-line)',
-  borderBottom: '1px solid var(--ol-line)',
-};
 
 const ghostBtn: CSSProperties = {
   height: 32,

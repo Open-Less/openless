@@ -137,7 +137,7 @@ assert.doesNotMatch(
 
 const captureTargetInternal = kotlinFunctionBody(
   serviceSource,
-  'private fun captureSelectionTargetInternal(): String',
+  'private fun captureSelectionTargetInternal(strictInsertion: Boolean = false): String',
 );
 assert.match(
   captureTargetInternal,

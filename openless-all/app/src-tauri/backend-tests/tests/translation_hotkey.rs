@@ -49,12 +49,17 @@ mod ask_window {
 mod unicode_keystroke {
     pub fn is_secure_input_enabled() -> bool { false }
 }
+mod host_document {
+    pub mod macos {
+        pub fn record_learning_key(_: i64, _: u64, _: bool) {}
+    }
+}
 #[path = "../../src/mobile_stubs/combo_hotkey.rs"]
 mod combo_hotkey;
 #[path = "../../src/hotkey.rs"]
 mod hotkey;
-#[path = "../../src/recording_companion.rs"]
-mod recording_companion;
+#[path = "../../src/build_identity.rs"]
+mod build_identity;
 #[path = "../../src/side_aware_combo.rs"]
 mod side_aware_combo;
 #[path = "../../src/capsule_style_menu.rs"]

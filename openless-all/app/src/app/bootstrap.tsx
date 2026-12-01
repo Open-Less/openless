@@ -6,6 +6,7 @@ import { installImeEnterGuard } from '../lib/imeEnterGuard';
 import { initInteractionMode } from '../lib/interactionMode';
 import { afterPaint, markStartup } from '../lib/startupMetrics';
 import { initThemeMode } from '../lib/themeMode';
+import { installTruncationTooltips } from '../lib/truncationTooltip';
 import { initTypography } from '../lib/typography';
 import { getPreviewProfile } from '../preview/profiles';
 import { getRuntimeEnvironment } from '../runtime/environment';
@@ -40,6 +41,7 @@ export function bootstrap() {
   initInteractionMode();
   installImeEnterGuard();
   initTypography();
+  installTruncationTooltips();
   if (kind === 'main') applyFontScale(readFontScale());
   markStartup('frontend');
 
@@ -51,7 +53,9 @@ export function bootstrap() {
           kind={kind}
           os={environment.os}
           previewFrame={previewFrame}
-          previewOnboarding={environment.host === 'preview' && params.get('onboarding') === '1'}
+          previewOnboarding={
+            environment.host === 'preview' && ['1', 'tutorial'].includes(params.get('onboarding') ?? '')
+          }
           languageError={languageError}
         />
       </StrictMode>,

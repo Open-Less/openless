@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import type { DictationSession, PolishMode, StylePack } from '../../api/contracts';
 import { formatLocaleDecimal, formatLocaleNumber } from '../../lib/localeFormat';
 import { packDisplayName } from '../../lib/history-repolish';
+import { formatHistoryTextWithReferences } from './copiedMaterials';
 
 export function useModeLabel(): Record<PolishMode, string> {
   const { t } = useTranslation();
@@ -15,7 +16,7 @@ export function useModeLabel(): Record<PolishMode, string> {
 
 // Pill defaults to nowrap + flexShrink: 0; a long pack name would squeeze the buttons on the same
 // row out of shape (the "Copy" text wrapping vertically). Anywhere a pack name is shown, use a
-// shrinkable + ellipsis style, with the full name in the outer container's title for hover.
+// shrinkable + ellipsis style so the shared hover handler can expose the full name.
 export const TRUNCATED_PILL_STYLE = {
   minWidth: 0,
   maxWidth: '100%',
@@ -32,21 +33,31 @@ export const TRUNCATED_PILL_STYLE = {
 // packDisplayName; old history without stylePackId, or a deleted pack, falls back to the mode
 // name too.
 export function styleLabelFor(
-  session: DictationSession,
+  session: Pick<DictationSession, 'source' | 'stylePackId' | 'mode'>,
   allPacks: StylePack[] | null,
   modeLabel: Record<PolishMode, string>,
+  t: ReturnType<typeof useTranslation>['t'],
 ): string {
   const pack = session.stylePackId
     ? allPacks?.find((candidate) => candidate.id === session.stylePackId)
     : undefined;
+  if (session.source === 'selection_polish') {
+    return pack
+      ? t('history.selectionPolishStyle', { style: packDisplayName(pack, modeLabel) })
+      : t('history.selectionPolish');
+  }
+  if (session.source === 'selection_voice_edit') return t('history.selectionVoiceEdit');
+  if (session.source === 'voice_edit') return t('history.voiceEdit');
   return pack ? packDisplayName(pack, modeLabel) : modeLabel[session.mode];
 }
 
 export function historyTitle(
   session: DictationSession,
   t: ReturnType<typeof useTranslation>['t'],
+  locale = 'zh-CN',
 ): string {
-  const text = (session.finalText || session.rawTranscript).trim();
+  const raw = (session.finalText || session.rawTranscript).trim();
+  const text = formatHistoryTextWithReferences(raw, session.references, locale, t);
   if (text) return text.split(/\r?\n/, 1)[0];
   if (session.errorCode === 'recording') return t('quickNote.recording', 'Recording…');
   if (session.errorCode === 'cancelled') {
@@ -80,13 +91,21 @@ export function isUserCancelled(message: string): boolean {
   );
 }
 
+const NBSP = '\u00A0';
+
+function bindNumericUnit(text: string): string {
+  return text.replace(/(\d)\s+([^\d\s])/g, `$1${NBSP}$2`);
+}
+
 export function formatStepDuration(
   ms: number,
   t: ReturnType<typeof useTranslation>['t'],
   locale: string,
 ): string {
   if (ms < 1000)
-    return t('common.durationMillis', { value: formatLocaleNumber(Math.round(ms), locale) });
+    return bindNumericUnit(
+      t('common.durationMillis', { value: formatLocaleNumber(Math.round(ms), locale) }),
+    );
   return formatDuration(ms, t, locale);
 }
 
@@ -97,6 +116,11 @@ export function formatDuration(
 ): string {
   if (ms == null || ms <= 0) return '—';
   const sec = ms / 1000;
-  if (sec < 60) return t('common.durationSeconds', { value: formatLocaleDecimal(sec, locale) });
-  return t('common.durationMinutes', { value: formatLocaleDecimal(sec / 60, locale) });
+  if (sec < 60)
+    return bindNumericUnit(
+      t('common.durationSeconds', { value: formatLocaleDecimal(sec, locale) }),
+    );
+  return bindNumericUnit(
+    t('common.durationMinutes', { value: formatLocaleDecimal(sec / 60, locale) }),
+  );
 }

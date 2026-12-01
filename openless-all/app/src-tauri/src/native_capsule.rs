@@ -331,10 +331,17 @@ impl NativeCapsule {
         };
         let processing_jobs: Vec<_> = snapshot.processing_dictations.into_iter()
             .filter(|job| job.session_id.map(|id| id.to_string()) != payload.session_id).collect();
+        let reference_notice_meta = payload.session_id.as_deref().and_then(crate::dictation_references::notice_meta);
         let mut frame = Frame {
+            // The same immutable notice epoch/deadline is forwarded on repaint
+            // and preference refresh; the renderer expires its cached frame.
             session_id: payload.session_id.clone().unwrap_or_default(),
             sequence,
             state: CapsulePopupState {
+                reference_count: payload.reference_count,
+                reference_notice: payload.reference_notice.clone(),
+                reference_notice_id: reference_notice_meta.as_ref().map(|meta| meta.0.clone()),
+                reference_notice_expires_at_ms: reference_notice_meta.as_ref().map(|meta| meta.1),
                 phase: phase.into(),
                 text: payload.message.clone().unwrap_or_default(),
                 audio_level: (!payload.warming).then_some(payload.level),

@@ -4,6 +4,8 @@
 //! credentials, input, settings and resource adapters, then forwards commands
 //! and semantic events between that backend and the UI.
 
+extern crate self as openless_linux_egui;
+
 mod audio;
 mod audio_cue;
 mod audio_mute;
@@ -15,6 +17,8 @@ pub mod cloud_sync_ui;
 mod credentials;
 mod desktop;
 mod dictation_feedback;
+mod clipboard;
+pub mod dictation_references;
 mod fcitx5;
 pub mod frame_stats;
 mod host_actions;
@@ -55,7 +59,9 @@ pub use audio_cue::{play_cue_start, play_cue_stop, CueTone};
 pub use audio_mute::AudioMuteGuard;
 pub use audio_player::ClipPlayer;
 pub use backend::{LinuxBackendBuilder, LinuxBackendRuntime};
-pub use capabilities::{LinuxCapabilitySnapshot, LinuxDesktopSession, LinuxPlatformApi};
+pub use capabilities::{
+    LinuxCapabilitySnapshot, LinuxDesktopSession, LinuxPlatformApi, ASK_ANYTHING_AVAILABLE,
+};
 pub use credentials::LinuxCredentialStore;
 pub use desktop::{
     atomic_save, notify, open_external, open_local_file, validate_save_path, AutostartManager,
@@ -109,6 +115,8 @@ pub use popup::{
     ProtocolErrorKind as PopupProtocolErrorKind, QaPolishState, QaPopupState, MAX_JSONL_LINE_BYTES,
     POPUP_PROTOCOL_VERSION,
 };
+#[cfg(target_os = "linux")]
+pub use popup::reference_notice_for_paint;
 pub use popup_layer::{
     capsule_geometry, capsule_path_override, choose_capsule_path, detect_capsule_path,
     has_layer_shell, layer_shell_available, pointer_events, probe_layer_shell, run_layer_capsule,
@@ -268,6 +276,7 @@ impl LinuxHost {
                 self.backend.request_host_action(HostAction::FocusMain)?;
                 Ok(None)
             }
+            LinuxLaunchIntent::Cli(CliIntent::ToggleQa) if !ASK_ANYTHING_AVAILABLE => Ok(None),
             LinuxLaunchIntent::Cli(intent) => {
                 self.backend.dispatch_cli_intent(intent).await.map(Some)
             }
@@ -309,6 +318,7 @@ impl LinuxHost {
                 .await
                 .map(Some),
             LinuxHotkeyEvent::QuickNotePressed => Ok(None), // Host toggles the permanent recording.
+            LinuxHotkeyEvent::QaPressed if !ASK_ANYTHING_AVAILABLE => Ok(None),
             LinuxHotkeyEvent::QaPressed => {
                 // 用户报「选区助手快捷键打不开」时，这一行 + 宿主的 ShowQa/HideQa
                 // 日志能直接区分「键没到」和「到了但被隐藏」。

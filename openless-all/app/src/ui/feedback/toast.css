@@ -44,7 +44,6 @@
   --ol-toast-muted: #6e6d7b;
   --ol-toast-warning-text: #785600;
   --ol-toast-action-bg: #f4f4f9;
-  --ol-toast-action-hover: #ededf3;
   --ol-toast-shadow: drop-shadow(0 1px 1px rgb(0 0 0 / 5%)) drop-shadow(0 2px 5px rgb(0 0 0 / 6%));
   position: relative;
   flex-shrink: 0;
@@ -58,22 +57,21 @@
   --ol-toast-muted: #9b9aa7;
   --ol-toast-warning-text: #ffd60a;
   --ol-toast-action-bg: #2c2c2e;
-  --ol-toast-action-hover: #3a3a3c;
   --ol-toast-shadow: drop-shadow(0 1px 1px rgb(0 0 0 / 30%)) drop-shadow(0 2px 5px rgb(0 0 0 / 30%));
 }
 .ol-notification-card:not([aria-hidden]) {
   pointer-events: auto;
 }
 .ol-toast-panel {
+  --ol-toast-inset: 12px;
+  --ol-toast-radius: 24px;
+  --ol-toast-inner-radius: max(var(--ol-radius-min), calc(var(--ol-toast-radius) - var(--ol-toast-inset)));
   position: relative;
   box-sizing: border-box;
   background: var(--ol-toast-bg);
-}
-.ol-toast-outline {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  stroke: var(--ol-toast-line);
+  padding: var(--ol-toast-inset);
+  border-radius: var(--ol-toast-radius);
+  box-shadow: inset 0 0 0 1px var(--ol-toast-line);
 }
 .ol-toast-row {
   display: flex;
@@ -82,10 +80,13 @@
   min-height: 36px;
 }
 .ol-notification-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--ol-toast-inner-radius);
   position: relative;
   flex: none;
   color: white;
-  transition: background-color 200ms ease;
+  transition: background-color var(--duration-sm) var(--ease-out-strong);
 }
 .ol-notification-icon[data-tone='success'] {
   background: #34c759;
@@ -125,7 +126,7 @@
 @media (prefers-reduced-motion: no-preference) {
   .ol-toast-stroke {
     stroke-dasharray: var(--ol-toast-stroke-dashes);
-    animation: ol-toast-draw 240ms ease-out both;
+    animation: ol-toast-draw var(--duration-sm) var(--ease-out-strong) both;
   }
 }
 @keyframes ol-toast-draw {
@@ -213,7 +214,7 @@
 }
 .ol-notification-progress-value[data-determinate='false'] {
   width: 34%;
-  animation: ol-notification-indeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: ol-notification-indeterminate 1.15s linear infinite;
 }
 @keyframes ol-notification-indeterminate {
   from {
@@ -224,58 +225,26 @@
   }
 }
 .ol-notification-card .ol-notification-action {
-  --ol-corner-radius: 11px;
   flex: 0 1 auto;
-  min-height: 36px;
   max-width: 44%;
-  padding: 5px 14px;
-  background: var(--ol-toast-action-bg);
-  color: var(--ol-ink);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 18px;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-.ol-notification-card .ol-notification-action:hover:not(:disabled) {
-  background: var(--ol-toast-action-hover);
 }
 .ol-notification-action[data-action-disabled] {
   opacity: 0.52;
-}
-.ol-notification-card .ol-notification-action[data-action-style='cancel-icon'] {
-  display: grid;
-  flex: 0 0 36px;
-  place-items: center;
-  padding: 0;
 }
 .ol-notification-card .ol-notification-close {
   position: absolute;
   z-index: 1;
   top: -6px;
   left: -6px;
-  display: grid;
-  width: 20px;
-  height: 20px;
-  place-items: center;
-  padding: 0;
-  border-radius: 50% !important;
-  background: var(--ol-toast-bg);
-  color: var(--ol-toast-muted);
-  box-shadow: 0 0 0 1px var(--ol-toast-line);
-  cursor: pointer;
-}
-.ol-notification-card :is(.ol-notification-close, .ol-notification-action):focus-visible {
-  outline: 2px solid var(--ol-blue);
-  outline-offset: -2px;
 }
 @media (hover: hover) {
   .ol-notification-close {
     opacity: 0;
-    transition: opacity 150ms ease;
+    transition: opacity 60ms var(--ease-in);
   }
   .ol-notification-card:is(:hover, :focus-within) .ol-notification-close {
     opacity: 1;
+    transition: opacity 140ms var(--ease-out);
   }
 }
 @media (prefers-reduced-motion: reduce) {

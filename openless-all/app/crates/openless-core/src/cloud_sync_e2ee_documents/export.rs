@@ -184,6 +184,13 @@ pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedD
             .as_object_mut()
             .ok_or(DocumentError::InvalidDocument)?;
         history.insert("hasAudioRecording".into(), Value::Bool(false));
+        if let Some(references) = history.get_mut("references").and_then(Value::as_array_mut) {
+            for reference in references {
+                if let Some(obj) = reference.as_object_mut() {
+                    obj.remove("storedFile");
+                }
+            }
+        }
         documents.push(document(DocumentKind::History, id, entry.into_value()));
     }
     for entry in std::mem::take(&mut snapshot.activity) {

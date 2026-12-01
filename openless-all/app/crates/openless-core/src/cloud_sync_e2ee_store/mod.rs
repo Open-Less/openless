@@ -107,6 +107,27 @@ impl CoreSyncStore {
     pub fn device(&self) -> SourceDevice {
         self.inner.device.clone()
     }
+
+    /// Latest wall-clock modification timestamp across synced local config/data
+    /// files (excluding local dictation history). Used to recommend whether the
+    /// local or cloud bundle is newer when resolving a conflict.
+    pub fn local_modified_at(&self) -> Option<String> {
+        const SYNCED_FILES: &[&str] = &[
+            "preferences.json",
+            "style-packs.json",
+            "dictionary.json",
+            "correction-rules.json",
+            "vocab-presets.json",
+            "activity.json",
+            "app-style-routing.json",
+        ];
+        SYNCED_FILES
+            .iter()
+            .filter_map(|name| std::fs::metadata(self.inner.data_dir.join(name)).ok())
+            .filter_map(|meta| meta.modified().ok())
+            .max()
+            .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
+    }
     pub fn custom_server_origin(&self) -> Option<String> {
         self.inner
             .repositories
