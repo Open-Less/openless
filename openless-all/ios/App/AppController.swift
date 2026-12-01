@@ -246,6 +246,9 @@ final class AppController: ObservableObject {
     keyboardAudio.isBackgroundCaptureAvailable = { [weak self] in
       self?.preferences.backgroundKeepAlive == true && self?.keepAlive.isReady == true
     }
+    keyboardAudio.isKeepAliveEnabled = { [weak self] in
+      self?.preferences.backgroundKeepAlive == true
+    }
     keyboardAudio.onChange = { [weak self] in self?.publish(force: true) }
     keepAlive.onPrepareStart = { [weak self] in
       guard let self else { throw VoiceFailure.cancelled }

@@ -11,17 +11,6 @@ struct HomeView: View {
   var onOpenInstallation: () -> Void = {}
   @Environment(\.productDockClearance) private var dockClearance
 
-  private var brandHeader: some View {
-    HStack(spacing: 10) {
-      OpenLessMark(size: 30)
-      Text("OpenLess")
-        .font(.system(size: 20, weight: .semibold))
-        .tracking(-0.5)
-        .foregroundStyle(.primary)
-    }
-    .fixedSize()
-  }
-
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: AppDesign.Space.section) {
@@ -40,25 +29,17 @@ struct HomeView: View {
       Color.clear.frame(height: dockClearance)
     }
     .background(AppDesign.canvas)
-    .navigationBarTitleDisplayMode(.inline)
+    // Same as Settings: large title at top-left, collapsing to a centered inline title on scroll.
+    .navigationTitle("概览")
+    .navigationBarTitleDisplayMode(.large)
     .toolbar {
-      if #available(iOS 26.0, *) {
-        ToolbarItem(placement: .topBarLeading) {
-          brandHeader
-        }
-        .sharedBackgroundVisibility(.hidden)
-      } else {
-        ToolbarItem(placement: .topBarLeading) {
-          brandHeader
-        }
-      }
       ToolbarItem(placement: .topBarTrailing) {
         TopBarCircleButton(
           icon: .keyboardPlus,
           iconSize: 26,
           strokeWidth: 2.05,
           tint: AppDesign.accent,
-          secondaryTint: AppDesign.teal,
+          secondaryTint: AppDesign.iconSecondary,
           label: "添加与切换键盘",
           identifier: "keyboardSetup",
           action: onOpenInstallation

@@ -987,7 +987,7 @@ export const zhCN = {
       uploadIcon: '为「{{name}}」上传 SVG 图标',
       resetIcon: '恢复默认图标',
       iconSaved: '图标已保存',
-      iconInvalid: '请选择不含外部资源的有效 SVG 图标（最大 256 KB）。',
+      iconInvalid: '请选择不含外部资源的有效 SVG 图标（最大 256 KB）。',
       iconSaveFailed: '图标保存失败，请重试。',
 
       selectionListTitle: '选区书面润色风格',
@@ -1459,7 +1459,7 @@ export const zhCN = {
         spectrum: '输入／处理后频谱',
         spectrumHint:
           '对比录音处理前后的频谱。',
-        spectrumLegend: '灰色：输入 · 彩色：处理后 · 20 Hz–24 kHz',
+        spectrumLegend: '灰色：输入 · 彩色：处理后 · 20 Hz–24 kHz',
         spectrumWaiting: '等待录音',
         presets: '均衡器预设',
         choosePreset: '选择预设',
@@ -2582,7 +2582,7 @@ export const zhCN = {
     foundryPrepareModelSkipped: '模型已下载，跳过下载阶段',
     foundryPrepareDone: '已完成',
     foundryPrepareWaiting: '等待中',
-    foundryApproxSizeMb: '约 {{mb}} MB',
+    foundryApproxSizeMb: '约 {{mb}} MB',
     foundryLanguageLabel: '识别语言',
     foundryLanguageAuto: '自动',
     foundryLanguageZh: '中文 zh',

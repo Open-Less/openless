@@ -30,6 +30,7 @@ import WebKit
   private var firstFrameDeadline: Task<Void, Never>?
   private var loadDeadline: Task<Void, Never>?
   private var pendingStart = false
+  private var captureID: UUID?
   private var receivedFirstFrame = false
   private var captureStartedAt: TimeInterval = 0
   private var drainWaiters: [CheckedContinuation<Void, Never>] = []
@@ -83,21 +84,17 @@ import WebKit
     pendingStart = false
     loadDeadline?.cancel(); loadDeadline = nil
     firstFrameDeadline?.cancel(); firstFrameDeadline = nil
-    guard isCapturing else { return }
+    guard isCapturing, let captureID else { return }
     heartbeat?.invalidate(); heartbeat = nil
     isCapturing = false
     guard let webView else { return }
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       drainWaiters.append(continuation)
-      webView.evaluateJavaScript("stopCapture(); 0") { [weak self] _, _ in
-        Task { @MainActor [weak self] in
-          try? await Task.sleep(for: .milliseconds(120))
-          self?.resumeDrainWaiters()
-        }
-      }
+      webView.evaluateJavaScript("stopCapture('\(captureID.uuidString)'); 0", completionHandler: nil)
       Task { @MainActor [weak self] in
         try? await Task.sleep(for: .milliseconds(350))
-        self?.resumeDrainWaiters()
+        guard let self, self.captureID == captureID else { return }
+        self.teardown()
       }
     }
   }
@@ -107,12 +104,13 @@ import WebKit
     loadDeadline?.cancel(); loadDeadline = nil
     firstFrameDeadline?.cancel(); firstFrameDeadline = nil
     heartbeat?.invalidate(); heartbeat = nil
-    let wasCapturing = isCapturing
+    let endedID = captureID
+    captureID = nil
     isCapturing = false
     receivedFirstFrame = false
     resumeDrainWaiters()
-    if wasCapturing {
-      webView?.evaluateJavaScript("stopCapture(); 0", completionHandler: nil)
+    if let endedID {
+      webView?.evaluateJavaScript("stopCapture('\(endedID.uuidString)'); 0", completionHandler: nil)
     }
   }
 
@@ -135,20 +133,24 @@ import WebKit
     pendingStart = false
     loadDeadline?.cancel(); loadDeadline = nil
     isCapturing = true
+    let id = UUID()
+    captureID = id
     receivedFirstFrame = false
     captureStartedAt = ProcessInfo.processInfo.systemUptime
 
     heartbeat?.invalidate()
     heartbeat = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
       Task { @MainActor [weak self] in
-        _ = try? await self?.webView?.evaluateJavaScript("captureHeartbeat()")
+        guard let self, self.isCapturing, self.captureID == id else { return }
+        _ = try? await self.webView?.evaluateJavaScript("captureHeartbeat('\(id.uuidString)')")
       }
     }
     scheduleFirstFrameDeadline()
-    webView.evaluateJavaScript("startCapture(); 0") { [weak self] _, error in
+    webView.evaluateJavaScript("startCapture('\(id.uuidString)'); 0") { [weak self] _, error in
       if let error {
         Task { @MainActor [weak self] in
-          self?.reportFailure(.bridgeLoadFailed, "start failed: \(error.localizedDescription)")
+          guard let self, self.captureID == id else { return }
+          self.reportFailure(.bridgeLoadFailed, "start failed: \(error.localizedDescription)")
         }
       }
     }
@@ -186,8 +188,12 @@ import WebKit
     onFailure?(kind, detail)
   }
 
-  fileprivate func handle(_ body: Any) {
+  fileprivate func handle(_ body: Any, from sender: WKWebView?) {
+    guard let sender, sender === webView else { return }
     guard let message = body as? [String: Any], let type = message["type"] as? String else { return }
+    if type != "ready" {
+      guard let captureID, message["session"] as? String == captureID.uuidString else { return }
+    }
     switch type {
     case "ready":
       isReady = true
@@ -211,6 +217,7 @@ import WebKit
       let elapsedMs = UInt64(max(0, (ProcessInfo.processInfo.systemUptime - captureStartedAt) * 1000))
       onAudioChunk?(data, rms, elapsedMs)
     case "stopped":
+      captureID = nil
       resumeDrainWaiters()
     case "interrupted":
       let reason = message["reason"] as? String ?? "interrupted"
@@ -237,11 +244,13 @@ import WebKit
     }
     return btoa(binary);
   };
-  let lastHeartbeat = performance.now();
-  window.captureHeartbeat = () => { lastHeartbeat = performance.now(); };
-  let stopCapture = () => { post({ type: 'stopped' }); };
-  window.stopCapture = () => stopCapture();
-  window.startCapture = async () => {
+  let active = null;
+  window.captureHeartbeat = session => active?.session === session && active.heartbeat();
+  window.stopCapture = session => active?.session === session && active.stop();
+  window.startCapture = async session => {
+    active?.stop();
+    let lastHeartbeat = performance.now();
+    const emit = message => post({ ...message, session });
     let stopping = false, stream, context, source, processor, sink, watchdog;
     const audioSession = navigator.audioSession;
     const previousType = audioSession?.type ?? 'auto';
@@ -249,21 +258,24 @@ import WebKit
       if (stopping) return;
       stopping = true;
       clearInterval(watchdog);
+      if (context) context.onstatechange = null;
+      if (audioSession) audioSession.onstatechange = null;
       if (processor) { processor.onaudioprocess = null; processor.disconnect(); }
       source?.disconnect();
       sink?.disconnect();
       stream?.getTracks().forEach(track => track.stop());
       context?.close().catch(() => {});
       try { if (audioSession) audioSession.type = previousType; } catch (_) {}
-      if (notifyStopped) post({ type: 'stopped' });
+      if (active?.session === session) active = null;
+      if (notifyStopped) emit({ type: 'stopped' });
     };
     const interrupted = reason => {
       if (!stopping) {
         cleanup(false);
-        post({ type: 'interrupted', reason });
+        emit({ type: 'interrupted', reason });
       }
     };
-    stopCapture = () => cleanup(true);
+    active = { session, heartbeat: () => { lastHeartbeat = performance.now(); }, stop: () => cleanup(true) };
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw Object.assign(new Error('mediaDevices.getUserMedia unavailable'), { name: 'NotSupportedError' });
@@ -278,6 +290,7 @@ import WebKit
       // Defer AudioContext creation until capture starts so idle keyboard never takes audio focus.
       context = new AudioContext({ latencyHint: 'interactive' });
       await context.resume();
+      if (stopping) return;
       processor = context.createScriptProcessor(1024, 1, 1);
       sink = context.createGain();
       sink.gain.value = 0;
@@ -316,18 +329,18 @@ import WebKit
           }
         }
         if (written > 0) {
-          post({
+          emit({
             type: 'audio',
             data: encode(output.subarray(0, written)),
             rms: Math.sqrt(energy / input.length),
           });
         }
       };
-      post({ type: 'started', sampleRate: context.sampleRate });
+      emit({ type: 'started', sampleRate: context.sampleRate });
     } catch (error) {
       if (stopping) return;
       cleanup(false);
-      post({
+      emit({
         type: 'failed',
         name: error?.name || 'Error',
         message: error?.message || String(error),
@@ -351,19 +364,22 @@ extension KeyboardWebViewAudioCapture: WKUIDelegate, WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    guard self.webView === webView else { return }
     isReady = false
     reportFailure(.bridgeLoadFailed, error.localizedDescription)
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    guard self.webView === webView else { return }
     isReady = false
     reportFailure(.bridgeLoadFailed, error.localizedDescription)
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    guard self.webView === webView else { return }
     isReady = false
     reportFailure(.webContentTerminated, "web content process terminated")
-    webView.loadHTMLString(Self.page, baseURL: Self.bridgeOrigin)
+    if self.webView === webView { webView.loadHTMLString(Self.page, baseURL: Self.bridgeOrigin) }
   }
 }
 
@@ -373,6 +389,6 @@ private final class WeakCaptureMessageHandler: NSObject, WKScriptMessageHandler 
   init(_ target: KeyboardWebViewAudioCapture) { self.target = target }
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-    MainActor.assumeIsolated { target?.handle(message.body) }
+    MainActor.assumeIsolated { target?.handle(message.body, from: message.webView) }
   }
 }

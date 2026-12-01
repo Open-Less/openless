@@ -70,8 +70,16 @@ public struct VoiceCaptureCircuitBreakerState: Codable, Equatable, Sendable {
     return "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)-\(suffix)"
   }
 
+  /// A tripped state only blocks WebKit for this long. WebKit success is the only reset path,
+  /// and a tripped automatic route never reaches WebKit, so without this it stays on PiP for the build.
+  public static let tripCooldown: TimeInterval = 600
+
   public func normalized(for osVersionKey: String, now: Date = Date()) -> Self {
-    self.osVersionKey == osVersionKey ? self : Self(osVersionKey: osVersionKey, updatedAt: now)
+    guard self.osVersionKey == osVersionKey else { return Self(osVersionKey: osVersionKey, updatedAt: now) }
+    if isTripped, now.timeIntervalSince(updatedAt) >= Self.tripCooldown {
+      return Self(osVersionKey: osVersionKey, updatedAt: now)
+    }
+    return self
   }
 
   public mutating func recordSuccess(osVersionKey: String, now: Date = Date()) {
@@ -159,7 +167,7 @@ public enum VoiceCaptureRouter {
       return context.hostLive ? .wkWebViewHostRelay : .wkWebViewLocalSpeech
     }
     if context.preferredRoute == .automatic, context.osMajorVersion >= 26, !context.circuitBreaker.isTripped {
-      let raw = context.intent.kind == .dictation &&
+      let raw = context.intent.kind == .dictation && context.intent.targetLanguage == nil &&
         (context.intent.stylePackID == nil || context.intent.stylePackID == "builtin.raw")
       if raw && context.localSpeechReady { return .wkWebViewLocalSpeech }
       if context.hostLive { return .wkWebViewHostRelay }

@@ -12,6 +12,10 @@ struct VoiceCaptureRoutingTests {
     #expect(VoiceCaptureRouter.decide(context) == .wkWebViewLocalSpeech)
     context.localSpeechReady = false
     #expect(VoiceCaptureRouter.decide(context) == .wkWebViewHostRelay)
+    // iOS 26+ automatic keeps the WKWebView relay even when the host's background lease is ready.
+    context.hostBackgroundReady = true
+    #expect(VoiceCaptureRouter.decide(context) == .wkWebViewHostRelay)
+    context.hostBackgroundReady = false
     context.hostLive = false
     #expect(VoiceCaptureRouter.decide(context) == .pipSilentHandoff)
     context.localSpeechReady = true
@@ -78,6 +82,13 @@ struct VoiceCaptureRoutingTests {
     #expect(state.osVersionKey == "26.0-B" && state.isTripped)
     state.reset(osVersionKey: "26.0-B", now: now)
     #expect(state == upgrade)
+  }
+
+  @Test func trippedBreakerReopensWebKitAfterCooldown() {
+    let now = Date(timeIntervalSince1970: 100)
+    let state = VoiceCaptureCircuitBreakerState(osVersionKey: "26.0-A", isTripped: true, updatedAt: now)
+    #expect(state.normalized(for: "26.0-A", now: now.addingTimeInterval(599)).isTripped)
+    #expect(!state.normalized(for: "26.0-A", now: now.addingTimeInterval(600)).isTripped)
   }
 
   @Test func browserErrorsDistinguishExplicitDenialFromWebKitPolicy() {

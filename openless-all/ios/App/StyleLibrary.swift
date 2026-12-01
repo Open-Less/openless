@@ -223,7 +223,7 @@ final class StyleLibrary: ObservableObject {
 
   /// Loads installed styles and capabilities independently without racing Translation or Market reads (P1-3).
   func load(silent: Bool = false) async {
-    guard ready, !activityBusy else { return }
+    guard ready, !activityBusy, !localLoading else { return }
     let id = connectionID
     localRequestEpoch &+= 1
     let epoch = localRequestEpoch
@@ -252,7 +252,7 @@ final class StyleLibrary: ObservableObject {
   /// Dedicated independent loader for Translation Targets screen (#5).
   func loadTranslation(force: Bool = false) async {
     guard ready, !activityBusy else { return }
-    if !force && translation != nil && !translationLoading { return }
+    if !force && (translation != nil || translationLoading) { return }
     let id = connectionID
     translationRequestEpoch &+= 1
     let epoch = translationRequestEpoch

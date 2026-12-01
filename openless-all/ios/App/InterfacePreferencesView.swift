@@ -125,9 +125,6 @@ struct InterfacePreferencesView: View {
       .dockScrollClearance()
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
     .environment(\.locale, preferences.locale)
     .preferredColorScheme(preferences.colorScheme)
   }

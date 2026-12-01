@@ -3813,6 +3813,12 @@
       ],
       "translationSource": "Native iOS v15 UI & E2EE Cloud Sync localization"
     },
+    "当前版本无法恢复此备份中的部分数据。": {
+      "callsites": [
+        "App/AccountSettingsDTO.swift:255"
+      ],
+      "translationSource": "Encrypted sync restore compatibility"
+    },
     "当前同步服务配置不受支持或暂不可用。": {
       "callsites": [
         "App/AccountSettingsDTO.swift:241"

@@ -30,6 +30,8 @@ final class NoJumpAudioSession {
   private var mediaServicesAvailable = true
   private(set) var ownsAudioSession = false
   var isBackgroundCaptureAvailable: () -> Bool = { false }
+  /// Keep-alive setting. While on, the warm lease is not time-boxed, because releasing it stops PiP.
+  var isKeepAliveEnabled: () -> Bool = { false }
   var onChange: (() -> Void)?
   var onInterruption: (() -> Void)?
   var onIdleExpired: (() -> Void)?
@@ -42,7 +44,7 @@ final class NoJumpAudioSession {
     hasActivationIntent && permission() && unlocked() && !protectedDataUnavailable
       && !systemInterrupted && mediaServicesAvailable && playbackToken == nil
       && releaseTask == nil
-      && (foreground() || isBackgroundCaptureAvailable())
+      && (foreground() || (ownsAudioSession && isBackgroundCaptureAvailable()))
   }
   var generation: UUID? { isReady ? activationGeneration : nil }
   var diagnosticReport: String {
@@ -119,11 +121,10 @@ final class NoJumpAudioSession {
   /// background keyboard captures can start without cold-starting `.playAndRecord`.
   func preparePiPStart() throws {
     guard hasActivationIntent, permission(), unlocked(), !protectedDataUnavailable,
-      !systemInterrupted, mediaServicesAvailable else { throw VoiceFailure.cancelled }
+      !systemInterrupted, mediaServicesAvailable, playbackToken == nil else { throw VoiceFailure.cancelled }
     pipSettlement?.cancel(); pipSettlement = nil
     cancelIdleKeepAliveExpiry()
     if captureToken != nil { preparingPiP = true; return }
-    guard playbackToken == nil else { return }
     cancelIdleRelease()
     preparingPiP = false
     do {
@@ -256,8 +257,16 @@ final class NoJumpAudioSession {
   func releasePlayback(_ token: UUID) {
     guard playbackToken == token else { return }
     playbackToken = nil
-    cancelIdleKeepAliveExpiry()
-    releaseIdleAudio()
+    if shouldRetainWarmIdleAudio {
+      do {
+        try driver.preparePiP()
+        scheduleIdleKeepAliveExpiry()
+      } catch {
+        releaseIdleAudio()
+      }
+    } else {
+      releaseIdleAudio()
+    }
     onChange?()
   }
 
@@ -275,6 +284,7 @@ final class NoJumpAudioSession {
       guard let self, self.idleExpiryRevision == revision else { return }
       self.idleExpiryTask = nil
       guard self.captureToken == nil, self.playbackToken == nil, !self.preparingPiP else { return }
+      guard !self.isKeepAliveEnabled() else { return }
       NSLog("OPENLESS_AUDIO_IDLE_EXPIRED timeout=%.1fs %@", timeout, self.diagnosticReport)
       self.deactivate()
       self.onIdleExpired?()
@@ -364,8 +374,11 @@ final class NoJumpAudioSession {
   private func handleEvent(name: Notification.Name, interruption: UInt?, route: UInt?, appDeactivation: Bool) {
     NSLog("OPENLESS_AUDIO_EVENT name=%@ %@", name.rawValue, diagnosticReport)
     if name == UIApplication.protectedDataWillBecomeUnavailableNotification {
+      // Lock only blocks new starts. Releasing the warm session here stops the PiP keep-alive that depends on it.
       protectedDataUnavailable = true
-      interruptCapture()
+      if captureToken != nil { interruptCapture() }
+      onChange?()
+      return
     } else if name == UIApplication.protectedDataDidBecomeAvailableNotification {
       protectedDataUnavailable = false
     } else if name == AVAudioSession.mediaServicesWereLostNotification {

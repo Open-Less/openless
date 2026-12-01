@@ -14,7 +14,6 @@ struct AccountSettingsView: View {
   @EnvironmentObject private var interfacePreferences: InterfacePreferences
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @StateObject private var account: AccountSettings
-  @StateObject private var loadGate = DelayedLoadingGate()
   @StateObject private var operationGate = DelayedLoadingGate()
   @State private var connectedCoreID: ObjectIdentifier?
   @State private var visible = false
@@ -53,7 +52,8 @@ struct AccountSettingsView: View {
           Task { await account.load() }
         } label: {
           TurningRefreshIcon(
-            spinning: account.operation == .loading || account.operation == .syncing || account.operation == .refreshingMetadata,
+            spinning: account.operation == .syncing || account.operation == .refreshingMetadata
+              || (account.operation == .loading && account.error != nil),
             size: 18,
             strokeWidth: 2.0,
             color: .primary
@@ -71,11 +71,7 @@ struct AccountSettingsView: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-          if isInitialLoading {
-            if loadGate.visible {
-              accountLoadingSkeleton
-            }
-          } else {
+          if !isInitialLoading {
             AccountProfileHeader(status: account.status)
 
             if !account.ready || (account.status == nil && account.error != nil) {
@@ -135,9 +131,6 @@ struct AccountSettingsView: View {
       .dockScrollClearance()
     }
     .background(AppDesign.canvas)
-    .background(InteractivePopEnabler().frame(width: 0, height: 0))
-    .navigationBarBackButtonHidden(true)
-    .toolbar(.hidden, for: .navigationBar)
     .task(id: core.map(ObjectIdentifier.init)) {
       let nextID = core.map(ObjectIdentifier.init)
       if nextID != connectedCoreID {
@@ -146,7 +139,7 @@ struct AccountSettingsView: View {
       }
       account.setActivityBusy(isBusy)
       account.setLifecycle(visible: visible, foreground: scenePhase == .active)
-      if shouldReconcileStatus {
+      if account.ready {
         await account.load()
       }
     }
@@ -163,18 +156,11 @@ struct AccountSettingsView: View {
     .onAppear {
       visible = true
       account.setLifecycle(visible: true, foreground: scenePhase == .active)
-      loadGate.update(loading: isInitialLoading)
       operationGate.update(loading: nonRowFeedbackOperation != nil)
-      if account.ready, !account.blocked, shouldReconcileStatus {
-        Task { await account.load() }
-      }
     }
     .onDisappear {
       visible = false
       account.setLifecycle(visible: false, foreground: false)
-    }
-    .onChange(of: isInitialLoading) { loading in
-      loadGate.update(loading: loading)
     }
     .onChange(of: nonRowFeedbackOperation != nil) { active in
       operationGate.update(loading: active)
@@ -184,39 +170,17 @@ struct AccountSettingsView: View {
       if phase == .active, visible {
         if account.flow != nil {
           Task { await account.tick() }
-        } else if account.ready, !account.blocked, shouldReconcileStatus {
+        } else if account.ready, !account.blocked {
           Task { await account.load() }
         }
       }
     }
-    .onChange(of: isBusy) { busy in account.setActivityBusy(busy) }
-  }
-
-  private var shouldReconcileStatus: Bool {
-    account.status == nil
-      || account.needsStatusReconcile
-      || account.status?.isOfflineCached == true
-      || account.status?.authentication == .unverified
-  }
-
-  private var accountLoadingSkeleton: some View {
-    VStack(alignment: .leading, spacing: 20) {
-      VStack(spacing: 12) {
-        SkeletonBar(width: 84, height: 84)
-          .clipShape(Circle())
-        SkeletonBar(width: 132, height: 18)
-        SkeletonBar(width: 196, height: 13)
+    .onChange(of: isBusy) { busy in
+      account.setActivityBusy(busy)
+      if !busy && visible && scenePhase == .active && account.status == nil && account.error == nil {
+        Task { await account.load() }
       }
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 24)
-      .padding(.horizontal, 16)
-      .productCard(padding: 0)
-      .modifier(ShimmerModifier())
-
-      GroupedRowSkeletonList(count: 3)
     }
-    .accessibilityHidden(true)
-    .accessibilityIdentifier("accountLoadingSkeleton")
   }
 
   // MARK: - GitHub Account Section

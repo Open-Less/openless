@@ -165,7 +165,7 @@ import UIKit
     #expect(e.driver.calls.isEmpty)
   }
 
-  @Test func screenLockReleasesWarmIdleKeepAliveImmediately() async throws {
+  @Test func screenLockKeepsWarmKeepAliveSession() async throws {
     let e = AudioEnvironment()
     try await e.audio.activate()
     try e.audio.preparePiPStart()
@@ -173,10 +173,10 @@ import UIKit
     e.audio.settlePiPStart(pipActive: true)
     #expect(e.audio.ownsAudioSession && e.audio.isHoldingIdleKeepAlive)
 
+    // Lock only blocks new starts; the warm session must survive so video-call PiP keeps running.
     e.audio.handle(Notification(name: UIApplication.protectedDataWillBecomeUnavailableNotification))
-    #expect(!e.audio.ownsAudioSession)
-    #expect(!e.audio.isHoldingIdleKeepAlive)
-    #expect(e.driver.calls == ["preparePiP", "release"])
+    #expect(e.audio.ownsAudioSession)
+    #expect(e.driver.calls == ["preparePiP"])
   }
 
   @Test func interruptionStopsCaptureAndReleasesImmediatelyWithoutReopeningMic() async throws {

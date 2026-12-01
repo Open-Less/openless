@@ -133,7 +133,7 @@ export const fr: typeof zhCN = {
     cancelRequested: 'Annulation demandée. Fin de la tâche en cours.',
     done: 'Paramètres de synchronisation mis à jour.',
     restored: 'Données cloud restaurées. Vérifiez les réglages propres à cet appareil.',
-    retryAfter: 'Réessayez dans {{seconds}} secondes.',
+    retryAfter: 'Réessayez dans {{seconds}} secondes.',
     passwordWarning:
       'Conservez votre mot de passe. Il est irrécupérable ; sa perte peut rendre les données cloud illisibles.',
     consentTitle: 'Activer la synchronisation chiffrée de bout en bout',
@@ -426,8 +426,8 @@ export const fr: typeof zhCN = {
     title: 'Questions',
     headerHint: 'Posez une question à tout moment',
     thinking: 'Réflexion…',
-    thoughtLive: 'Réflexion ({{seconds}} s)',
-    thoughtDone: 'Réflexion terminée ({{seconds}} s)',
+    thoughtLive: 'Réflexion ({{seconds}} s)',
+    thoughtDone: 'Réflexion terminée ({{seconds}} s)',
     stop: 'Arrêter',
     error: 'Une erreur s’est produite. Réessayez.',
     errorRetry: 'Réessayer',
@@ -780,7 +780,7 @@ export const fr: typeof zhCN = {
       last7Days: '7 derniers jours',
       last30Days: '30 derniers jours',
       dailyAverage: '{{value}} / jour',
-      minutes: '{{value}} min',
+      minutes: '{{value}} min',
       hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
@@ -904,7 +904,7 @@ export const fr: typeof zhCN = {
       packsLoadFailed: 'Impossible de charger les packs de styles : {{err}}',
       failed: 'La nouvelle amélioration a échoué : {{err}}',
       timeout:
-        'Le fournisseur LLM n’a pas répondu sous 30 secondes. Choisissez un fournisseur plus rapide ou réessayez plus tard ; les modèles gratuits ont souvent une file d’attente.',
+        'Le fournisseur LLM n’a pas répondu sous 30 secondes. Choisissez un fournisseur plus rapide ou réessayez plus tard ; les modèles gratuits ont souvent une file d’attente.',
       resultTitle: 'Résultat de {{name}}',
       retryResultTitle: 'Résultat du nouvel essai',
       empty: '(le modèle a renvoyé un résultat vide)',
@@ -1439,14 +1439,14 @@ export const fr: typeof zhCN = {
         'Windows uniquement : près du curseur de texte ou du champ ; sinon, en bas à droite de l’écran de saisie d’origine. La position fixe utilise toujours la zone de travail de cet écran.',
       observationSeconds: 'Durée d’observation',
       observationSecondsHint:
-        'Observer le champ actuel pendant 10 à 60 secondes au maximum après la dictée.',
+        'Observer le champ actuel pendant 10 à 60 secondes au maximum après la dictée.',
       suggestionSeconds: 'Durée des suggestions',
       suggestionSecondsHint:
-        'Les suggestions non confirmées expirent après 5 à 60 secondes sans ajout au dictionnaire.',
+        'Les suggestions non confirmées expirent après 5 à 60 secondes sans ajout au dictionnaire.',
       maxPhraseChars: 'Longueur maximale',
       maxPhraseCharsHint:
         'Limiter le texte original et son remplacement à 2–32 caractères dans les suggestions automatiques. Les ajouts manuels ne sont pas concernés.',
-      seconds: '{{count}} s',
+      seconds: '{{count}} s',
       characters: '{{count}} caractères',
       reset: 'Réinitialiser les paramètres',
       saveError: 'Échec de l’enregistrement. Réessayez.',
@@ -1477,7 +1477,7 @@ export const fr: typeof zhCN = {
       cursorProbeLabel: 'Sonde du contexte du curseur',
       cursorProbeDesc:
         'Cliquez, puis passez à l’application cible et placez le curseur dans un champ avant la fin du décompte. La sonde lit le texte autour du curseur pour vérifier quelles applications sont lisibles et lesquelles sont bloquées par les protections. Une seule lecture, sans envoi à un fournisseur.',
-      cursorProbeBtn: 'Sonder dans 5 s',
+      cursorProbeBtn: 'Sonder dans 5 s',
       cursorProbeCountdown: 'Lecture dans {{n}}s…',
     },
     marketplace: {
@@ -1551,7 +1551,7 @@ export const fr: typeof zhCN = {
         'Une fois activé, l’ASR se connecte après l’arrêt et reçoit l’enregistrement complet. Le résultat arrive plus tard, mais la capture n’est pas perturbée par le délai de connexion ni par les variations du réseau pendant l’enregistrement.',
       lowLatencyDictationLabel: 'Capture à faible latence',
       lowLatencyDictationDesc:
-        'Garde un flux microphone prêt et conserve jusqu’à 500 ms en mémoire afin de réduire les mots perdus juste après le raccourci. Aucun audio n’est enregistré ni envoyé avant confirmation ; ce mode consomme davantage et maintient l’indicateur du microphone actif.',
+        'Garde un flux microphone prêt et conserve jusqu’à 500 ms en mémoire afin de réduire les mots perdus juste après le raccourci. Aucun audio n’est enregistré ni envoyé avant confirmation ; ce mode consomme davantage et maintient l’indicateur du microphone actif.',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',
@@ -1563,7 +1563,7 @@ export const fr: typeof zhCN = {
         spectrum: 'Input / processed spectrum',
         spectrumHint:
           'Compare le spectre de l’enregistrement avant et après traitement.',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: 'En attente d’enregistrement',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1959,12 +1959,12 @@ export const fr: typeof zhCN = {
       xfyunAppIdLabel: 'AppID',
       xfyunApiKeyLabel: 'Clé API',
       xfyunNote:
-        'Obtenez AppID et API Key sur la page du service ASR en temps réel d’iFlytek Open Platform. L’audio est en PCM mono 16 kHz / 16 bits. L’API standard n’accepte pas de paramètre de mots-clés ; configurez-les dans la console iFlytek. La langue par défaut est le chinois mandarin.',
+        'Obtenez AppID et API Key sur la page du service ASR en temps réel d’iFlytek Open Platform. L’audio est en PCM mono 16 kHz / 16 bits. L’API standard n’accepte pas de paramètre de mots-clés ; configurez-les dans la console iFlytek. La langue par défaut est le chinois mandarin.',
       tencentCloudAppIdLabel: 'AppID Tencent Cloud',
       tencentCloudSecretIdLabel: 'SecretID',
       tencentCloudSecretKeyLabel: 'SecretKey',
       tencentCloudNote:
-        'Utilise les identifiants du service de reconnaissance vocale de Tencent Cloud. Le modèle par défaut Hy-ASR-3.0-preview prend en charge le chinois, l’anglais et 20 dialectes ; Preview n’accepte que le PCM mono 16 kHz jusqu’à 60 secondes et ne gère pas encore le contexte ni le renforcement de mots-clés.',
+        'Utilise les identifiants du service de reconnaissance vocale de Tencent Cloud. Le modèle par défaut Hy-ASR-3.0-preview prend en charge le chinois, l’anglais et 20 dialectes ; Preview n’accepte que le PCM mono 16 kHz jusqu’à 60 secondes et ne gère pas encore le contexte ni le renforcement de mots-clés.',
       tencentTokenHubNote:
         'Seuls les modèles de langage disponibles en ligne sont listés. Certains modèles raisonnent toujours ; désactiver le raisonnement conserve le comportement fixe du modèle.',
       localAsrActiveNotice:
@@ -2049,7 +2049,7 @@ export const fr: typeof zhCN = {
       },
       bailianModelRealtimeHint: 'Modèle en temps réel : transcrit pendant que vous parlez.',
       bailianModelSyncFileHint:
-        'Modèle d’enregistrement synchrone : transcrit une fois l’enregistrement terminé (5 min maximum).',
+        'Modèle d’enregistrement synchrone : transcrit une fois l’enregistrement terminé (5 min maximum).',
       bailianModelAsyncFileHint:
         'Modèle de fichiers asynchrone : envoie l’enregistrement et attend la fin de la transcription.',
       appIdLabel: 'App ID',
