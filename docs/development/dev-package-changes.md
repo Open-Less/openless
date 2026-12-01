@@ -2,6 +2,20 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
+## 最新 iOS 开发包：6b948c39（2026-12-01，工作分支 `feat/ios-consolidated`）
+
+- `/tmp/openless-ipa-verify.SGM5Nr/OpenLess-iOS-Dev-6b948c39-unsigned.ipa`（已清理，未留存本机），207,323,599 字节；SHA256 `e21c011613b4efca35a3f6652f14ab3f59f945f3ce1a093cc8645947d1283dc0`，与云端 `SHA256SUMS.txt` 一致。构建提交 `6b948c3970b671e1ebeb5cb7b123626d9ab69fa2`，取自临时 CI 分支 `ci/ios-frontend-ui-6b948c39`（基于新收拢分支 `feat/ios-consolidated`）；[iOS Dev IPA Run 46580410919](https://github.com/Open-Less/openless/actions/runs/46580410919) 的 `iOS Unsigned Device IPA`（14 分 53 秒）与 `iOS Tests` 均成功。
+- `feat/ios-consolidated` 收拢范围：`feat/ios-frontend-ui`（含 `42ef1ac9` 起全部未合并 iOS UI 改动、桌面端排版、Rust Core 云同步修复）+ `origin/beta`（`2.0.3-Beta.5`，含修复 `Clippy mobile Core` 的 `70ba1738`）。未合并 `refactor/core-platform-decouple`、`refactor/mobile-platform-decouple`、`refactor/platform-linux` 三个核心平台重构分支（各带 11–21 个未进 `beta` 的提交，改动 iOS CoreHost 的 Rust 桥接，风险较高，留待后续单独处理）。
+- 相对 `42ef1ac9`（上一份已记录的 iOS 包）新增：
+  - **采集与 PiP**：WKWebView 熔断跳闸后 10 分钟自动恢复，不再永久退回 PiP；锁屏不再销毁 PiP 控制器、不释放保活音频会话；后台保活开启时不因 180 秒空闲关闭 PiP；解锁后仅在前台才自动重启 PiP，不再无操作弹窗。
+  - **底栏**：4+1 ⇄ 1+3 切换交接不再整条闪烁，Kubai 图标按所点 tab 播放对应动效；新增进入页面播放一次图标动效（设置页按行从上到下依次播放，概览/历史/词典页面图标进入时播放）。
+  - **统一 Toast**：撤销提示并入与结果提示、进度卡片同一顶层浮层，撤销动作带可见倒计时环；DeepSeek 等开发者配置在回到前台时静默刷新，不必手动重新进入设置页。
+  - **风格市场**：已安装风格卡片补齐按压反馈；详情页每次打开换新身份并在关闭时清空选中状态，修复退出后快速重开同一风格变白、按钮失效。
+  - **键盘**：语音插入后发送键保持蓝色（不再因文档标识的无意义重读被错误清除）；候选词上限 16→24，单字输入也给补全；候选条展开按钮触控区修正，新增竖向拖动展开/收起；逐键刷新改为仅在值变化时才更新，降低主线程开销。
+  - **添加键盘页**：右滑返回时为底层 tab 内容加遮罩并禁用其命中测试，不再露出下层界面。
+- 云端：`iOS Unsigned Device IPA` 与 `iOS Tests`（含此前因 `recording_overlap_tests.rs:1213` `await_holding_lock` 失败的 `Clippy mobile Core`）本轮均通过，该告警已随 `origin/beta` 的 `70ba1738` 修复。本地 SHA256 与云端一致，IPA 结构（`Payload/OpenLess.app/`、`OpenLessKeyboard.appex`、`Info.plist`）校验通过，`CFBundleIdentifier` `app.openless.ios`、`MinimumOSVersion` `16.0`。下载验证目录已清理，未安装或启动。尚未真机验证：微信切输入框后语音是否稳定、PiP 锁屏解锁后是否仍会弹窗、风格市场与词典的交互修复、键盘发热与候选展开手感、历史页大标题是否正常显示。
+- 本次所有改动均在 CLAUDE.md/AGENTS.md 要求下仅做本机逻辑检查（含单文件 `swift -frontend -parse` 语法校验），编译、测试、打包均由上方云端 Run 完成。
+
 ## 最新 iOS 开发包：42ef1ac9（2026-12-01，工作分支 `feat/ios-frontend-ui`）
 
 - `/Users/lvbaiqing/Downloads/OpenLess-iOS-Dev-42ef1ac9-unsigned.ipa`，208,165,887 字节；SHA256 `09fcb6acff74376e51d2a716d91b0edccd72e8d6b53991bacb15ab36290a855f`。构建提交 `42ef1ac90b0150d9d8ed2f05837af1f70c4a2976`，取自临时 CI 分支 `ci/ios-frontend-ui-42ef1ac9`；[iOS Dev IPA Run 46520710377](https://github.com/Open-Less/openless/actions/runs/46520710377) 的打包作业成功。
