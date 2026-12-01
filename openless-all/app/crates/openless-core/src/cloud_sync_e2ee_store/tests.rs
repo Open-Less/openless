@@ -1078,6 +1078,12 @@ async fn all_eleven_kinds_restore_stable_ids_credentials_icons_presets_and_forei
         &format!("override:{builtin}"),
         json!({"id":builtin,"origin":"override","name":"Override words","phrases":["three"],"enabled":true,"order":0}),
     );
+    set_doc(
+        &mut desired,
+        DocumentKind::VocabularyPresets,
+        "builtin:ai-research",
+        json!({"id":"ai-research","origin":"builtin_state","name":null,"phrases":[],"enabled":false,"order":0}),
+    );
     let icon = base64::engine::general_purpose::STANDARD.encode(png());
     let style = desired
         .documents

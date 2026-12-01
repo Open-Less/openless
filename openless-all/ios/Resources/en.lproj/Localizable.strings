@@ -1311,6 +1311,7 @@
 "开启端到端加密云同步？" = "Enable End-to-End Encrypted Sync?";
 "当前同步密码" = "Current sync password";
 "当前同步服务配置不受支持或暂不可用。" = "The current sync server configuration is unsupported or unavailable.";
+"当前版本无法恢复此备份中的部分数据。" = "This version cannot restore some of the data in this backup.";
 "待处理" = "Action needed";
 "待输入密码解锁" = "Enter password to unlock";
 "恢复与冲突合并" = "Restore & Merge Conflicts";

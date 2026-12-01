@@ -27,8 +27,8 @@ private enum HistoryChipFormatter {
 struct HistoryView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var library: ProductLibrary
+  @Binding var detailPath: [CoreHistoryEntry]
   var onSearchActiveChanged: (Bool) -> Void = { _ in }
-  var onDetailActiveChanged: (Bool) -> Void = { _ in }
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
   @ObservedObject private var peelCoordinator = PeelDeleteCoordinator.shared
@@ -41,7 +41,6 @@ struct HistoryView: View {
   @State private var datePreset: HistoryDatePreset = .all
   @State private var startDate = Calendar.current.date(byAdding: .day, value: -6, to: Date()) ?? Date()
   @State private var endDate = Date()
-  @State private var selectedDetailItem: CoreHistoryEntry?
   @State private var cardFrames: [String: CGRect] = [:]
   @State private var peelingCardIDs: Set<String> = []
 
@@ -241,15 +240,6 @@ struct HistoryView: View {
       )
     }
     .background(AppDesign.canvas)
-    .background(
-      NavigationRootObserver {
-        if selectedDetailItem != nil {
-          selectedDetailItem = nil
-        }
-        onDetailActiveChanged(false)
-      }
-      .frame(width: 0, height: 0)
-    )
     .navigationTitle("历史")
     .navigationBarTitleDisplayMode(.large)
     .toolbar {
@@ -280,30 +270,20 @@ struct HistoryView: View {
         )
       }
     }
-    .navigationDestinationCompat(item: $selectedDetailItem) { item in
+    .navigationDestination(for: CoreHistoryEntry.self) { item in
       HistoryDetailView(
         summary: item,
         library: library,
         controller: controller,
         onRequestDelete: {
-          selectedDetailItem = nil
+          guard detailPath.last == item else { return }
+          detailPath.removeLast()
           confirmDeleteEntry(item)
         }
       )
       .cardZoomNavigationTransition(sourceID: "hist-\(item.id)", in: historyZoomNS)
-      .onAppear { onDetailActiveChanged(true) }
-      .onDisappear {
-        if selectedDetailItem?.id == item.id {
-          selectedDetailItem = nil
-        }
-        onDetailActiveChanged(false)
-      }
     }
-    .onChange(of: selectedDetailItem != nil) { open in onDetailActiveChanged(open) }
-    .onDisappear {
-      onSearchActiveChanged(false)
-      if selectedDetailItem == nil { onDetailActiveChanged(false) }
-    }
+    .onDisappear { onSearchActiveChanged(false) }
     .task(id: query) {
       do { try await Task.sleep(for: .milliseconds(250)); try Task.checkCancellation() }
       catch { return }
@@ -315,7 +295,6 @@ struct HistoryView: View {
       if !query.isEmpty { Task { await library.searchHistory(query) } }
     }
     .onAppear {
-      if selectedDetailItem == nil { onDetailActiveChanged(false) }
       controller.refreshHistory()
     }
   }
@@ -397,8 +376,9 @@ struct HistoryView: View {
   }
 
   private func openDetail(_ item: CoreHistoryEntry) {
+    guard detailPath.isEmpty else { return }
     searchOpen = false
-    selectedDetailItem = item
+    detailPath.append(item)
   }
 
   private func presentLongPressMenu(for item: CoreHistoryEntry, rect: CGRect, index: Int) {

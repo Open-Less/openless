@@ -42,7 +42,7 @@ final class NoJumpAudioSession {
     hasActivationIntent && permission() && unlocked() && !protectedDataUnavailable
       && !systemInterrupted && mediaServicesAvailable && playbackToken == nil
       && releaseTask == nil
-      && (foreground() || isBackgroundCaptureAvailable())
+      && (foreground() || (ownsAudioSession && isBackgroundCaptureAvailable()))
   }
   var generation: UUID? { isReady ? activationGeneration : nil }
   var diagnosticReport: String {
@@ -119,11 +119,10 @@ final class NoJumpAudioSession {
   /// background keyboard captures can start without cold-starting `.playAndRecord`.
   func preparePiPStart() throws {
     guard hasActivationIntent, permission(), unlocked(), !protectedDataUnavailable,
-      !systemInterrupted, mediaServicesAvailable else { throw VoiceFailure.cancelled }
+      !systemInterrupted, mediaServicesAvailable, playbackToken == nil else { throw VoiceFailure.cancelled }
     pipSettlement?.cancel(); pipSettlement = nil
     cancelIdleKeepAliveExpiry()
     if captureToken != nil { preparingPiP = true; return }
-    guard playbackToken == nil else { return }
     cancelIdleRelease()
     preparingPiP = false
     do {
@@ -256,8 +255,16 @@ final class NoJumpAudioSession {
   func releasePlayback(_ token: UUID) {
     guard playbackToken == token else { return }
     playbackToken = nil
-    cancelIdleKeepAliveExpiry()
-    releaseIdleAudio()
+    if shouldRetainWarmIdleAudio {
+      do {
+        try driver.preparePiP()
+        scheduleIdleKeepAliveExpiry()
+      } catch {
+        releaseIdleAudio()
+      }
+    } else {
+      releaseIdleAudio()
+    }
     onChange?()
   }
 

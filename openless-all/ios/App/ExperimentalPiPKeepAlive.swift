@@ -52,8 +52,7 @@ struct PiPInlineSource: UIViewRepresentable {
   private var lockRecovery = PiPLockRecovery()
   private var audioPrepared = false
   private var inForeground = UIApplication.shared.applicationState == .active
-  private var didEnterBackgroundWhileArmed = false
-  private var contentTimer: Timer?
+  private var didRefreshOnBackground = false
   private var generation = UUID()
 
   var onChange: (() -> Void)?
@@ -173,7 +172,6 @@ struct PiPInlineSource: UIViewRepresentable {
     needsReestablish = true
     clearStartup()
     settleAudio()
-    updateContentRefresh()
     updateMountState()
     onChange?()
   }
@@ -230,19 +228,13 @@ struct PiPInlineSource: UIViewRepresentable {
   func foregroundChanged(_ foreground: Bool) {
     let entered = foreground && !inForeground
     inForeground = foreground
-    if !foreground && UIApplication.shared.applicationState == .background {
-      didEnterBackgroundWhileArmed = enabled || isActive
-    }
     guard enabled else {
-      didEnterBackgroundWhileArmed = false
-      updateContentRefresh()
       updateMountState()
       return
     }
     if foreground {
       protectedDataUnavailable = !UIApplication.shared.isProtectedDataAvailable
-      didEnterBackgroundWhileArmed = false
-      updateContentRefresh()
+      didRefreshOnBackground = false
       if isActive {
         installPostStartEnhancements()
       } else if entered && !inlineStartPending {
@@ -252,10 +244,7 @@ struct PiPInlineSource: UIViewRepresentable {
       if inlineStartPending && !isActive {
         scheduleStartTimeout(seconds: 5)
       }
-      if isReady && UIApplication.shared.applicationState == .background {
-        refreshTransparentLayer()
-      }
-      updateContentRefresh()
+      refreshBackgroundContentIfNeeded()
     }
     updateMountState()
     onChange?()
@@ -263,23 +252,19 @@ struct PiPInlineSource: UIViewRepresentable {
 
   private func didEnterBackground() {
     inForeground = false
-    if enabled || isActive {
-      didEnterBackgroundWhileArmed = true
-    }
     if enabled {
       if inlineStartPending && !isActive {
         scheduleStartTimeout(seconds: 5)
       }
-      if isReady { refreshTransparentLayer() }
+      refreshBackgroundContentIfNeeded()
     }
-    updateContentRefresh()
     updateMountState()
   }
 
   func stop() {
     explicitStop = true
     enabled = false
-    didEnterBackgroundWhileArmed = false
+    didRefreshOnBackground = false
     needsReestablish = false
     lockRecovery.reset()
     disposeController(stop: true)
@@ -357,7 +342,7 @@ struct PiPInlineSource: UIViewRepresentable {
   private func playbackChanged(_ identity: ObjectIdentifier) {
     guard matchesController(identity) else { return }
     if isReady { installPostStartEnhancements() }
-    updateContentRefresh()
+    refreshBackgroundContentIfNeeded()
     updateMountState()
     onChange?()
   }
@@ -388,7 +373,7 @@ struct PiPInlineSource: UIViewRepresentable {
 
   private func protectedDataChanged(locked: Bool) {
     protectedDataUnavailable = locked
-    updateContentRefresh()
+    if locked { didRefreshOnBackground = false }
     if locked {
       lockRecovery.didLock(generation: generation, active: isActive, recovering: isRecovering)
       if isRecovering && !isActive {
@@ -413,31 +398,10 @@ struct PiPInlineSource: UIViewRepresentable {
     }
   }
 
-  private func updateContentRefresh() {
-    let shouldRefresh = isReady && !inForeground
-      && (didEnterBackgroundWhileArmed || UIApplication.shared.applicationState == .background)
-    guard shouldRefresh else {
-      contentTimer?.invalidate()
-      contentTimer = nil
-      return
-    }
-    guard contentTimer == nil else { return }
-    let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-      Task { @MainActor [weak self] in
-        guard let self, self.isReady, !self.inForeground,
-          self.didEnterBackgroundWhileArmed || UIApplication.shared.applicationState == .background else {
-          self?.contentTimer?.invalidate()
-          self?.contentTimer = nil
-          return
-        }
-        self.refreshTransparentLayer()
-      }
-    }
-    contentTimer = timer
-    RunLoop.main.add(timer, forMode: .common)
-  }
-
-  private func refreshTransparentLayer() {
+  private func refreshBackgroundContentIfNeeded() {
+    guard isReady, !inForeground, !didRefreshOnBackground,
+          UIApplication.shared.applicationState == .background else { return }
+    didRefreshOnBackground = true
     pulseToggle.toggle()
     pulseView?.alpha = pulseToggle ? 0.01 : 0.02
     videoCallController?.view.layer.setNeedsDisplay()
@@ -460,7 +424,6 @@ struct PiPInlineSource: UIViewRepresentable {
   private func disposeController(stop: Bool) {
     generation = UUID()
     clearStartup()
-    contentTimer?.invalidate(); contentTimer = nil
     observations.removeAll()
     let old = controller
     controller = nil
@@ -481,7 +444,7 @@ struct PiPInlineSource: UIViewRepresentable {
     needsReestablish = false
     lastError = nil
     installPostStartEnhancements()
-    updateContentRefresh()
+    refreshBackgroundContentIfNeeded()
     updateMountState()
     settleAudio()
     NSLog("OPENLESS_PIP_STARTED %@", diagnosticReport)

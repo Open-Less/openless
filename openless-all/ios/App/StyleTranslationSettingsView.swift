@@ -9,21 +9,18 @@ struct StyleTranslationSettingsView: View {
   @ObservedObject var library: StyleLibrary
   @Binding var editing: Bool
   var isActive: Bool = true
+  var configurationRevision = 0
   var hapticsEnabled: Bool = true
   var onConfigureModels: (() -> Void)? = nil
 
   @ObservedObject private var dialogAPI = DialogAPI.shared
-  @StateObject private var loadGate = DelayedLoadingGate()
+  @Environment(\.scenePhase) private var scenePhase
   @State private var editMode: EditMode = .inactive
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.productDockClearance) private var dockClearance
 
   private var visibleTargets: [String] {
     (library.translation?.orderedTargets ?? []).filter { !dialogAPI.isOptimisticallyDeleted("tr-\($0)") }
-  }
-
-  private var isInitialLoading: Bool {
-    isActive && library.ready && library.translation == nil && library.translationError == nil
   }
 
   var body: some View {
@@ -102,21 +99,6 @@ struct StyleTranslationSettingsView: View {
 
         translationModelSection
       } else {
-        if loadGate.visible {
-          Section("目标语言") {
-            ForEach(0..<2, id: \.self) { idx in
-              HStack {
-                SkeletonBar(width: idx == 0 ? 116 : 88, height: 14)
-                Spacer()
-              }
-              .frame(minHeight: 34)
-              .modifier(ShimmerModifier())
-              .accessibilityHidden(true)
-            }
-          }
-          .accessibilityIdentifier("translationLoadingSkeleton")
-        }
-
         translationModelSection
       }
     }
@@ -130,9 +112,9 @@ struct StyleTranslationSettingsView: View {
     .refreshable {
       await library.loadTranslation(force: true)
     }
-    .task(id: "\(isActive)|\(library.ready)|\(library.activityBusy)") {
-      guard isActive, library.ready, !library.activityBusy else { return }
-      await library.loadTranslation()
+    .task(id: "\(isActive)|\(library.ready)|\(library.activityBusy)|\(scenePhase)|\(configurationRevision)") {
+      guard scenePhase == .active, isActive, library.ready, !library.activityBusy else { return }
+      await library.loadTranslation(force: true)
     }
     .onChange(of: editing) { next in
       if next {
@@ -159,31 +141,31 @@ struct StyleTranslationSettingsView: View {
         editing = false
       }
     }
-    .onChange(of: isInitialLoading) { loading in
-      loadGate.update(loading: loading)
-    }
     .onAppear {
       editMode = editing ? .active : .inactive
-      loadGate.update(loading: isInitialLoading)
     }
   }
 
   private var translationModelSection: some View {
     Section("翻译模型") {
-      HStack(spacing: 10) {
-        KubaiIconView(
-          library.capabilities?.llm.canAttemptTranslation == true ? .checkCircle : .sliders,
-          size: 17,
-          strokeWidth: 1.85,
-          color: library.capabilities?.llm.canAttemptTranslation == true ? AppDesign.success : AppDesign.ink2
-        )
-        Text(library.capabilities?.llm.canAttemptTranslation == true ? "已设置" : "尚未设置")
-          .font(.body)
-          .foregroundStyle(AppDesign.ink2)
-        Spacer()
+      if let llm = library.capabilities?.llm {
+        let configured = llm.providerConfiguredAndEnabled ?? (llm.configured && llm.providerSupported)
+        HStack(spacing: 10) {
+          KubaiIconView(configured ? .checkCircle : .sliders, size: 17, color: configured ? AppDesign.success : AppDesign.ink2)
+          Text(configured ? "已设置" : "尚未设置")
+            .font(.body)
+            .foregroundStyle(AppDesign.ink2)
+          Spacer(minLength: 8)
+          if configured && !llm.model.isEmpty {
+            Text(verbatim: llm.model)
+              .font(.subheadline)
+              .foregroundStyle(AppDesign.ink2)
+              .multilineTextAlignment(.trailing)
+          }
+        }
+        .frame(minHeight: 34)
+        .accessibilityIdentifier("translationAvailability")
       }
-      .frame(minHeight: 34)
-      .accessibilityIdentifier("translationAvailability")
 
       if let onConfigureModels {
         Button(action: onConfigureModels) {

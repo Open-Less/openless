@@ -12,6 +12,9 @@ struct VoiceCaptureRoutingTests {
     #expect(VoiceCaptureRouter.decide(context) == .wkWebViewLocalSpeech)
     context.localSpeechReady = false
     #expect(VoiceCaptureRouter.decide(context) == .wkWebViewHostRelay)
+    context.hostBackgroundReady = true
+    #expect(VoiceCaptureRouter.decide(context) == .pipDirect)
+    context.hostBackgroundReady = false
     context.hostLive = false
     #expect(VoiceCaptureRouter.decide(context) == .pipSilentHandoff)
     context.localSpeechReady = true

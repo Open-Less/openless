@@ -600,7 +600,8 @@ struct KubaiIconView: View {
     strokeWidth: CGFloat = 1.85,
     color: UIColor = .label,
     secondaryColor: UIColor? = nil,
-    renderingMode: UIImage.RenderingMode = .alwaysTemplate
+    renderingMode: UIImage.RenderingMode = .alwaysTemplate,
+    motionProgress: CGFloat = 0
   ) -> UIImage {
     let format = UIGraphicsImageRendererFormat()
     format.opaque = false
@@ -611,7 +612,8 @@ struct KubaiIconView: View {
       let cg = ctx.cgContext
       cg.setLineJoin(.round)
       cg.setLineWidth(strokeWidth * scale)
-      for layer in layers where !layer.hidden {
+      let turningPage = name == .book && motionProgress > 0 && motionProgress < 1
+      for layer in layers where !layer.hidden || (turningPage && layer.key == "leaf1") {
         let tint = layer.secondary ? (secondaryColor ?? color) : color
         var transform = CGAffineTransform(scaleX: scale, y: scale)
         if layer.halfScale {
@@ -622,6 +624,13 @@ struct KubaiIconView: View {
         }
         let p = SVGPathCache.cgPath(for: layer.d)
         let scaled = p.copy(using: &transform) ?? p
+        cg.saveGState()
+        if motionProgress > 0 {
+          cg.concatenate(dockMotion(name, key: layer.key, progress: motionProgress, scale: scale))
+          if layer.key == "leaf1" && turningPage {
+            cg.setAlpha(sin(.pi * motionProgress))
+          }
+        }
         cg.addPath(scaled)
         if layer.fill {
           cg.setFillColor(tint.cgColor)
@@ -631,9 +640,53 @@ struct KubaiIconView: View {
           cg.setStrokeColor(tint.cgColor)
           cg.strokePath()
         }
+        cg.restoreGState()
       }
     }
     return image.withRenderingMode(renderingMode)
+  }
+
+  /// Native tap versions of Kubai's line-icon motions, using the same named vector layers.
+  private static func dockMotion(_ name: KubaiIconName, key: String, progress: CGFloat, scale: CGFloat) -> CGAffineTransform {
+    let ease = progress * progress * (3 - 2 * progress)
+    let pulse = sin(.pi * ease)
+    func around(_ x: CGFloat, _ y: CGFloat, _ change: CGAffineTransform) -> CGAffineTransform {
+      CGAffineTransform(translationX: -x * scale, y: -y * scale)
+        .concatenating(change)
+        .concatenating(CGAffineTransform(translationX: x * scale, y: y * scale))
+    }
+
+    switch (name, key) {
+    case (.clock, "min"), (.clock, "hour"):
+      return around(12, 12.375, CGAffineTransform(rotationAngle: -2 * .pi * ease))
+    case (.clock, "arc"), (.clock, "head"):
+      return around(12.25, 12.375, CGAffineTransform(rotationAngle: -.pi / 7 * pulse)
+        .scaledBy(x: 1 - 0.06 * pulse, y: 1 - 0.06 * pulse))
+    case (.chart, "b0"), (.chart, "b1"), (.chart, "b2"):
+      let delay = key == "b0" ? 0.0 : key == "b1" ? 0.12 : 0.24
+      let phase = max(0, min(1, (progress - delay) / (0.76)))
+      return around(12, 17, CGAffineTransform(scaleX: 1, y: 1 - 0.85 * sin(.pi * phase)))
+    case (.book, "leaf1"):
+      return around(12, 12, CGAffineTransform(scaleX: cos(.pi * ease), y: 1))
+    case (.sliders, "k1"):
+      return CGAffineTransform(translationX: -7.7 * pulse * scale, y: 0)
+    case (.sliders, "k2"):
+      return CGAffineTransform(translationX: 7.7 * pulse * scale, y: 0)
+    case (.sparkles, "big"):
+      return around(11, 13, CGAffineTransform(scaleX: 1 - 0.18 * pulse, y: 1 - 0.18 * pulse))
+    case (.sparkles, "small"):
+      return around(19, 5, CGAffineTransform(rotationAngle: .pi / 4 * pulse)
+        .scaledBy(x: 1 + 0.18 * pulse, y: 1 + 0.18 * pulse))
+    case (.grid, "t0"), (.grid, "t1"), (.grid, "t2"), (.grid, "t3"):
+      return around(key == "t0" || key == "t2" ? 7 : 17, key == "t0" || key == "t1" ? 7 : 17,
+                    CGAffineTransform(scaleX: 1 - 0.24 * pulse, y: 1 - 0.24 * pulse))
+    case (.translate, "A"):
+      return CGAffineTransform(translationX: pulse * scale, y: -pulse * scale)
+    case (.translate, _):
+      return CGAffineTransform(translationX: -pulse * scale, y: pulse * scale)
+    default:
+      return .identity
+    }
   }
 }
 
