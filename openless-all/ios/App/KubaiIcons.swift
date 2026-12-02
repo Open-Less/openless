@@ -320,13 +320,13 @@ struct KubaiIconView: View {
 
 // MARK: - Exact 24x24 ViewBox SVG Path Primitives
 
-private enum KubaiPathElement {
+private nonisolated enum KubaiPathElement: Sendable {
   case move(to: CGPoint)
   case line(to: CGPoint)
   case curve(to: CGPoint, control1: CGPoint, control2: CGPoint)
 }
 
-private struct KubaiPathShape: Shape {
+private nonisolated struct KubaiPathShape: Shape {
   let elements: [KubaiPathElement]
 
   func path(in rect: CGRect) -> Path {
@@ -348,7 +348,7 @@ private struct KubaiPathShape: Shape {
   }
 }
 
-private struct KubaiRoundedRectShape: Shape {
+private nonisolated struct KubaiRoundedRectShape: Shape {
   let x: CGFloat
   let y: CGFloat
   let width: CGFloat
@@ -363,7 +363,7 @@ private struct KubaiRoundedRectShape: Shape {
   }
 }
 
-private struct KubaiCircleShape: Shape {
+private nonisolated struct KubaiCircleShape: Shape {
   let cx: CGFloat
   let cy: CGFloat
   let r: CGFloat
@@ -381,7 +381,7 @@ private struct KubaiCircleShape: Shape {
   }
 }
 
-private struct KubaiClockRingShape: Shape {
+private nonisolated struct KubaiClockRingShape: Shape {
   func path(in rect: CGRect) -> Path {
     let sx = rect.width / 24.0
     let sy = rect.height / 24.0
@@ -403,7 +403,7 @@ private struct KubaiClockRingShape: Shape {
   }
 }
 
-private struct KubaiBookShape: Shape {
+private nonisolated struct KubaiBookShape: Shape {
   func path(in rect: CGRect) -> Path {
     let sx = rect.width / 24.0
     let sy = rect.height / 24.0
@@ -434,7 +434,7 @@ private struct KubaiBookShape: Shape {
   }
 }
 
-private struct KubaiBigSparkleShape: Shape {
+private nonisolated struct KubaiBigSparkleShape: Shape {
   func path(in rect: CGRect) -> Path {
     let sx = rect.width / 24.0
     let sy = rect.height / 24.0
@@ -463,7 +463,7 @@ private struct KubaiBigSparkleShape: Shape {
   }
 }
 
-private struct KubaiSmallSparkleShape: Shape {
+private nonisolated struct KubaiSmallSparkleShape: Shape {
   func path(in rect: CGRect) -> Path {
     let sx = rect.width / 24.0
     let sy = rect.height / 24.0

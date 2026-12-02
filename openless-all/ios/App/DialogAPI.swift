@@ -393,16 +393,23 @@ private struct TopLiquidToastPill: View {
 /// Interpolates a single continuous RoundedRectangle path from the trigger geometry
 /// `(collapsedRect, startRadius)` to `(expandedRect, endRadius)` so background,
 /// border, and clipped menu rows expand together without translucent bleed or gaps.
-struct MorphingMenuRectShape: Shape {
+nonisolated struct MorphingMenuRectShape: InsettableShape {
   var progress: CGFloat
   let collapsedRect: CGRect
   let expandedRect: CGRect
   let startRadius: CGFloat
   let endRadius: CGFloat
+  var insetAmount: CGFloat = 0
 
   var animatableData: CGFloat {
     get { progress }
     set { progress = newValue }
+  }
+
+  func inset(by amount: CGFloat) -> MorphingMenuRectShape {
+    var copy = self
+    copy.insetAmount += amount
+    return copy
   }
 
   func path(in _: CGRect) -> Path {
@@ -411,10 +418,11 @@ struct MorphingMenuRectShape: Shape {
     let y = collapsedRect.minY + (expandedRect.minY - collapsedRect.minY) * t
     let w = max(1, collapsedRect.width + (expandedRect.width - collapsedRect.width) * t)
     let h = max(1, collapsedRect.height + (expandedRect.height - collapsedRect.height) * t)
-    let rawRadius = startRadius + (endRadius - startRadius) * t
-    let clampedRadius = min(rawRadius, min(w, h) * 0.5)
+    let rect = CGRect(x: x, y: y, width: w, height: h).insetBy(dx: insetAmount, dy: insetAmount)
+    let rawRadius = max(0, startRadius + (endRadius - startRadius) * t - insetAmount)
+    let clampedRadius = min(rawRadius, min(max(1, rect.width), max(1, rect.height)) * 0.5)
     return RoundedRectangle(cornerRadius: max(0, clampedRadius), style: .continuous)
-      .path(in: CGRect(x: x, y: y, width: w, height: h))
+      .path(in: rect)
   }
 }
 
@@ -685,7 +693,7 @@ private struct OptionalAccessibilityIdentifier: ViewModifier {
 
 // MARK: - Keyboard-Docked Compact Word Editor Panel (Matches Official Screenshot)
 
-private struct TopRoundedPanelShape: Shape {
+private nonisolated struct TopRoundedPanelShape: Shape {
   let radius: CGFloat
 
   func path(in rect: CGRect) -> Path {
@@ -881,7 +889,7 @@ private struct CompactWordEditorPanel: View {
         .fill(panelSurface)
         .overlay(
           TopRoundedPanelShape(radius: 24)
-            .strokeBorder(AppDesign.cardBorder, lineWidth: 0.5)
+            .stroke(AppDesign.cardBorder, lineWidth: 0.5)
         )
         .ignoresSafeArea(edges: .bottom)
     )

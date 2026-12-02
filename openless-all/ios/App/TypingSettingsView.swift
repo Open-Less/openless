@@ -34,7 +34,7 @@ struct TypingSettingsView: View {
               AppHaptics.selection()
               let items = KeyboardLanguage.allCases.map { lang in
                 DialogAPI.OriginMenuItem(
-                  title: lang.title,
+                  title: LocalizedStringKey(lang.title),
                   isSelected: controller.preferences.language == lang
                 ) {
                   controller.preferences.language = lang
