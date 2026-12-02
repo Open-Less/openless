@@ -1,9 +1,8 @@
 import Combine
 import Foundation
-import SwiftUI
 
 @MainActor
-private enum StyleLibraryDiskCache {
+enum StyleLibraryDiskCache {
   struct Payload: Codable {
     var snapshot: StyleLibrarySnapshot?
     var capabilities: StyleCapabilities?
@@ -14,26 +13,33 @@ private enum StyleLibraryDiskCache {
     var marketFetchedAt: Date?
   }
 
-  private static var memory: Payload?
-  private static var loadedFromDisk = false
+  private static var memoryByMode: [Bool: Payload] = [:]
+  private static var loadedFromDiskByMode: Set<Bool> = []
 
-  private static var fileURL: URL? {
-    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-      .appendingPathComponent("OpenLessStyleLibraryCache.json")
+  private static var currentDeveloperMode: Bool {
+    UserDefaults.standard.bool(forKey: "ol.ios.developerMode")
+  }
+
+  private static func fileURL(developerMode: Bool) -> URL? {
+    let filename = developerMode ? "OpenLessStyleLibraryCache.dev.json" : "OpenLessStyleLibraryCache.json"
+    return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+      .appendingPathComponent(filename)
   }
 
   static func load() -> Payload? {
-    if loadedFromDisk { return memory }
-    loadedFromDisk = true
-    guard let url = fileURL, let data = try? Data(contentsOf: url),
+    let mode = currentDeveloperMode
+    if loadedFromDiskByMode.contains(mode) { return memoryByMode[mode] }
+    loadedFromDiskByMode.insert(mode)
+    guard let url = fileURL(developerMode: mode), let data = try? Data(contentsOf: url),
           let decoded = try? JSONDecoder().decode(Payload.self, from: data) else {
       return nil
     }
-    memory = decoded
+    memoryByMode[mode] = decoded
     return decoded
   }
 
   static func update(_ mutate: (inout Payload) -> Void) {
+    let mode = currentDeveloperMode
     var current = load() ?? Payload(
       snapshot: nil,
       capabilities: nil,
@@ -44,10 +50,20 @@ private enum StyleLibraryDiskCache {
       marketFetchedAt: nil
     )
     mutate(&current)
-    memory = current
-    loadedFromDisk = true
-    if let url = fileURL, let data = try? JSONEncoder().encode(current) {
+    memoryByMode[mode] = current
+    loadedFromDiskByMode.insert(mode)
+    if let url = fileURL(developerMode: mode), let data = try? JSONEncoder().encode(current) {
       try? data.write(to: url, options: .atomic)
+    }
+  }
+
+  static func clearAll() {
+    memoryByMode.removeAll()
+    loadedFromDiskByMode.removeAll()
+    for mode in [false, true] {
+      if let url = fileURL(developerMode: mode) {
+        try? FileManager.default.removeItem(at: url)
+      }
     }
   }
 }
@@ -82,7 +98,6 @@ final class StyleLibrary: ObservableObject {
   // MARK: - Shared Mutations & Feedback
   @Published private(set) var operation: String?
   @Published private(set) var activityBusy = false
-  @Published private(set) var canCancelRead = false
   @Published private(set) var notice: String?
   @Published private(set) var activatingStyleID: String?
   @Published private(set) var silentReading = false
@@ -92,7 +107,6 @@ final class StyleLibrary: ObservableObject {
   private var request: Request?
   private var connectionID = UUID()
   private let persistentCacheEnabled: Bool
-  private var discardRead = false
   private var marketRequestEpoch: UInt64 = 0
   private var localRequestEpoch: UInt64 = 0
   private var translationRequestEpoch: UInt64 = 0
@@ -113,20 +127,6 @@ final class StyleLibrary: ObservableObject {
   init(request: @escaping Request) {
     persistentCacheEnabled = false
     self.request = request
-  }
-
-  private static func userFacingMutationError(_ error: Error) -> String {
-    let raw = error.localizedDescription.lowercased()
-    if raw.contains("developer mode required") {
-      return "请在开发者模式中配置文字模型后使用此风格。"
-    }
-    if raw.contains("recovery_required") || raw.contains("recoveryrequired") {
-      return "本机同步状态需要恢复，请前往账户与云同步处理。"
-    }
-    if raw.contains("recording or processing is active") {
-      return "语音活动进行中，请稍后重试。"
-    }
-    return "保存未完成，请重试。"
   }
 
   private func hydrateFromDiskCache() {
@@ -165,7 +165,7 @@ final class StyleLibrary: ObservableObject {
     marketPageLimit = marketPageSize; marketLoadingMore = false; marketHasMore = false
     localLoading = false; marketLoading = false; translationLoading = false
     installedError = nil; marketError = nil; translationError = nil
-    operation = nil; canCancelRead = false; activatingStyleID = nil; silentReading = false
+    operation = nil; activatingStyleID = nil; silentReading = false
     error = nil; notice = nil; pendingImport = nil
     if core != nil {
       hydrateFromDiskCache()
@@ -174,28 +174,17 @@ final class StyleLibrary: ObservableObject {
 
   func setActivityBusy(_ value: Bool) { activityBusy = value }
 
-  func cancelRead() {
-    guard canCancelRead else { return }
-    discardRead = true
-    canCancelRead = false
-    operation = nil
-    notice = "已取消"
-  }
-
-  private func beginMutation(_ title: String, read: Bool = false) -> UUID? {
+  private func beginMutation(_ title: String) -> UUID? {
     guard !blocked, activatingStyleID == nil else { return nil }
     operation = title
     error = nil
     notice = nil
-    discardRead = false
-    canCancelRead = read
     return connectionID
   }
 
   private func finishMutation(_ id: UUID) {
     if connectionID == id {
       operation = nil
-      canCancelRead = false
     }
   }
 
@@ -408,13 +397,19 @@ final class StyleLibrary: ObservableObject {
     do {
       struct Response: Decodable {}
       let _: Response = try await call(["action": "setStyleEnabled", "id": style.id, "enabled": enabled], id: id)
-      try await readInstalled(id)
     } catch {
       if connectionID == id && !(error is CancellationError) {
         snapshot = previous
         self.error = error.localizedDescription
         self.installedError = error.localizedDescription
-        DialogAPI.shared.showTransientNotice(Self.userFacingMutationError(error), isError: true)
+      }
+      return
+    }
+    do {
+      try await readInstalled(id)
+    } catch {
+      if connectionID == id && !(error is CancellationError) {
+        self.installedError = error.localizedDescription
       }
     }
   }
@@ -434,115 +429,104 @@ final class StyleLibrary: ObservableObject {
     do {
       struct Response: Decodable {}
       let _: Response = try await call(["action": "activateStyle", "id": style.id], id: id)
-      try await readInstalled(id)
     } catch {
       if connectionID == id && !(error is CancellationError) {
         snapshot = previous
         self.error = error.localizedDescription
         self.installedError = error.localizedDescription
-        DialogAPI.shared.showTransientNotice(Self.userFacingMutationError(error), isError: true)
+      }
+      return
+    }
+    do {
+      try await readInstalled(id)
+    } catch {
+      if connectionID == id && !(error is CancellationError) {
+        self.installedError = error.localizedDescription
       }
     }
   }
 
   /// Optimistically reorders translation targets in-place so consecutive taps glide cleanly; rolls back on failure.
-  func reorderTranslationTargetsOptimistic(_ targets: [String], animation: Animation? = nil) async {
+  func reorderTranslationTargetsOptimistic(_ targets: [String]) async {
     guard ready, !activityBusy else { return }
     let previous = translation
     if let current = translation {
-      withAnimation(animation) {
-        translation = current.replacing(orderedTargets: targets)
-      }
+      translation = current.replacing(orderedTargets: targets)
     }
     let id = connectionID
     translationRequestEpoch &+= 1
     let epoch = translationRequestEpoch
+    let committed: StyleTranslationConfiguration
     do {
-      let result: StyleTranslationConfiguration = try await call(
+      committed = try await call(
         ["action": "reorderTranslationTargets", "targets": targets],
         id: id
       )
-      guard connectionID == id && translationRequestEpoch == epoch else { return }
-      translation = result
-      translationError = nil
-      capabilities = try await call(["action": "capabilitySnapshot"], id: id)
     } catch {
       if connectionID == id && translationRequestEpoch == epoch && !(error is CancellationError) {
         translation = previous
         translationError = error.localizedDescription
-        DialogAPI.shared.showTransientNotice("排序保存失败，已恢复原顺序。", isError: true)
+      }
+      return
+    }
+    guard connectionID == id && translationRequestEpoch == epoch else { return }
+    translation = committed
+    translationError = nil
+    do {
+      let updatedCapabilities: StyleCapabilities = try await call(["action": "capabilitySnapshot"], id: id)
+      guard connectionID == id && translationRequestEpoch == epoch else { return }
+      capabilities = updatedCapabilities
+      if persistentCacheEnabled {
+        StyleLibraryDiskCache.update {
+          $0.translation = committed
+          $0.capabilities = updatedCapabilities
+        }
+      }
+    } catch {
+      if persistentCacheEnabled {
+        StyleLibraryDiskCache.update { $0.translation = committed }
       }
     }
   }
 
-  func remove(_ style: InstalledStyle) async {
-    guard style.canRemove else { return }
-    await mutate(["action": "removeStyle", "id": style.id])
+  @discardableResult
+  func remove(_ style: InstalledStyle) async -> Bool {
+    guard style.canRemove else { return false }
+    return await mutate(["action": "removeStyle", "id": style.id])
   }
 
   func install(_ styleID: String, displayName: String? = nil) async -> Bool {
     guard let id = beginMutation("正在安装风格…") else { return false }
     defer { finishMutation(id) }
-    let progressID = DialogAPI.shared.beginProgressNotification(
-      "style.install.\(styleID)",
-      icon: .sparkles,
-      title: displayName.map { "正在安装「\($0)」" } ?? "正在安装风格",
-      detail: "正在下载并校验…",
-      progress: 0.35
-    )
     do {
       struct Response: Decodable {}
       let _: Response = try await call(["action": "marketplaceInstall", "id": styleID], id: id)
-      localRequestEpoch &+= 1
-      try await readInstalled(id)
-      DialogAPI.shared.completeProgressNotification(
-        id: progressID,
-        title: "已安装到我的风格",
-        detail: displayName ?? styleID
-      )
-      return true
     } catch {
       if connectionID == id && !(error is CancellationError) {
         self.error = error.localizedDescription
         self.installedError = error.localizedDescription
-        DialogAPI.shared.completeProgressNotification(
-          id: progressID,
-          title: "安装未完成",
-          detail: "请检查网络后重试",
-          failed: true
-        )
-      } else {
-        DialogAPI.shared.dismissProgressNotification(id: progressID)
       }
       return false
     }
-  }
-
-  private func mutate(_ action: [String: Any], localStyleID: String? = nil) async {
-    let token: UUID
-    if let localStyleID {
-      guard !blocked, activatingStyleID == nil else { return }
-      error = nil
-      installedError = nil
-      discardRead = false
-      activatingStyleID = localStyleID
-      token = connectionID
-    } else {
-      guard let id = beginMutation("正在保存…") else { return }
-      token = id
-    }
-    let id = token
-    defer {
-      if localStyleID != nil {
-        if connectionID == id { activatingStyleID = nil }
-      } else {
-        finishMutation(id)
+    localRequestEpoch &+= 1
+    do {
+      try await readInstalled(id)
+    } catch {
+      if connectionID == id && !(error is CancellationError) {
+        self.installedError = error.localizedDescription
       }
     }
+    return true
+  }
+
+  @discardableResult
+  private func mutate(_ action: [String: Any]) async -> Bool {
+    guard let id = beginMutation("正在保存…") else { return false }
+    defer { finishMutation(id) }
     do {
       struct Response: Decodable {}
       let _: Response = try await call(action, id: id)
-      if localStyleID == nil { notice = "已保存" }
+      notice = "已保存"
       localRequestEpoch &+= 1
       do {
         try await readInstalled(id)
@@ -553,11 +537,13 @@ final class StyleLibrary: ObservableObject {
           self.installedError = message
         }
       }
+      return true
     } catch {
       if connectionID == id && !(error is CancellationError) {
         self.error = error.localizedDescription
         self.installedError = error.localizedDescription
       }
+      return false
     }
   }
 
@@ -565,14 +551,6 @@ final class StyleLibrary: ObservableObject {
     guard let source = pendingImport, let policy = snapshot?.archive,
           let id = beginMutation("正在导入风格包…") else { return }
     defer { finishMutation(id) }
-    let fileName = source.lastPathComponent
-    let progressID = DialogAPI.shared.beginProgressNotification(
-      "style.import",
-      icon: .doc,
-      title: "正在导入风格包",
-      detail: fileName,
-      progress: 0.25
-    )
     var staged: StyleArchiveImport.Staged?
     do {
       let copy = try await Task.detached { try StyleArchiveImport.stage(source: source, policy: policy) }.value
@@ -580,15 +558,9 @@ final class StyleLibrary: ObservableObject {
       try Task.checkCancellation()
       guard connectionID == id else { throw CancellationError() }
       guard !activityBusy else { throw DeveloperError.rejected("语音活动进行中，请稍后重试导入。") }
-      DialogAPI.shared.updateProgressNotification(id: progressID, detail: "正在解压与校验…", progress: 0.7)
       struct Response: Decodable {}
       let _: Response = try await call(["action": "importStyleArchive", "stagedFileName": copy.leaf], id: id)
       pendingImport = nil
-      DialogAPI.shared.completeProgressNotification(
-        id: progressID,
-        title: "已导入风格包",
-        detail: "可在我的风格中选择使用"
-      )
       localRequestEpoch &+= 1
       do {
         try await readInstalled(id)
@@ -603,14 +575,6 @@ final class StyleLibrary: ObservableObject {
       if connectionID == id && !(error is CancellationError) {
         self.error = error.localizedDescription
         self.installedError = error.localizedDescription
-        DialogAPI.shared.completeProgressNotification(
-          id: progressID,
-          title: "导入未完成",
-          detail: "请检查风格包后重试",
-          failed: true
-        )
-      } else {
-        DialogAPI.shared.dismissProgressNotification(id: progressID)
       }
     }
     if let staged {
@@ -622,18 +586,30 @@ final class StyleLibrary: ObservableObject {
     }
   }
 
-  func changeTranslationTargets(action: String, target: String? = nil, targets: [String]? = nil) async {
+  @discardableResult
+  func changeTranslationTargets(action: String, target: String? = nil, targets: [String]? = nil) async -> Bool {
     guard ["addTranslationTarget", "deleteTranslationTarget", "reorderTranslationTargets", "selectTranslationTarget"].contains(action),
-          let id = beginMutation("正在保存翻译目标…") else { return }
+          let id = beginMutation("正在保存翻译目标…") else { return false }
     defer { finishMutation(id) }
     var payload: [String: Any] = ["action": action]
     if let targets { payload["targets"] = targets }
     if let target { payload["target"] = target }
     translationRequestEpoch &+= 1
+    let result: StyleTranslationConfiguration
     do {
-      let result: StyleTranslationConfiguration = try await call(payload, id: id)
-      translation = result
-      translationError = nil
+      result = try await call(payload, id: id)
+    } catch {
+      if connectionID == id && !(error is CancellationError) {
+        if translation == nil {
+          translationError = error.localizedDescription
+        }
+        self.error = error.localizedDescription
+      }
+      return false
+    }
+    translation = result
+    translationError = nil
+    do {
       let updatedCapabilities: StyleCapabilities = try await call(["action": "capabilitySnapshot"], id: id)
       capabilities = updatedCapabilities
       if persistentCacheEnabled {
@@ -643,24 +619,32 @@ final class StyleLibrary: ObservableObject {
         }
       }
     } catch {
-      if connectionID == id && !(error is CancellationError) {
-        if translation == nil {
-          translationError = error.localizedDescription
-        }
-        self.error = error.localizedDescription
-        DialogAPI.shared.showTransientNotice(Self.userFacingMutationError(error), isError: true)
+      if persistentCacheEnabled {
+        StyleLibraryDiskCache.update { $0.translation = result }
       }
     }
+    return true
   }
 
   func setTranslationTarget(_ target: String) async {
     guard let id = beginMutation("正在保存翻译目标…") else { return }
     defer { finishMutation(id) }
     translationRequestEpoch &+= 1
+    let result: StyleTranslationConfiguration
     do {
-      let result: StyleTranslationConfiguration = try await call(["action": "setTranslationTarget", "targetLanguage": target], id: id)
-      translation = result
-      translationError = nil
+      result = try await call(["action": "setTranslationTarget", "targetLanguage": target], id: id)
+    } catch {
+      if connectionID == id && !(error is CancellationError) {
+        if translation == nil {
+          translationError = error.localizedDescription
+        }
+        self.error = error.localizedDescription
+      }
+      return
+    }
+    translation = result
+    translationError = nil
+    do {
       let updatedCapabilities: StyleCapabilities = try await call(["action": "capabilitySnapshot"], id: id)
       capabilities = updatedCapabilities
       if persistentCacheEnabled {
@@ -670,12 +654,8 @@ final class StyleLibrary: ObservableObject {
         }
       }
     } catch {
-      if connectionID == id && !(error is CancellationError) {
-        if translation == nil {
-          translationError = error.localizedDescription
-        }
-        self.error = error.localizedDescription
-        DialogAPI.shared.showTransientNotice(Self.userFacingMutationError(error), isError: true)
+      if persistentCacheEnabled {
+        StyleLibraryDiskCache.update { $0.translation = result }
       }
     }
   }

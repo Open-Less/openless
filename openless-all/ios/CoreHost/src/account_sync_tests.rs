@@ -1519,6 +1519,7 @@ fn account_sync_forwards_sanitized_sync_events_and_custom_sign_out_preserves_git
         pending_operation_id: None,
         last_error: None,
         recovery_required: false,
+        key_remembered: false,
         has_cloud_snapshot: Some(true),
         task_id: None,
         service_origin: DEFAULT_SYNC_SERVICE_ORIGIN.into(),

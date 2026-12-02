@@ -70,6 +70,7 @@ struct DeveloperChannel: Decodable, Identifiable {
     error = nil
   }
   func refresh(afterMutation: Bool = false) async {
+    guard core != nil else { return }
     guard afterMutation || (!refreshing && !busy) else { return }
     refreshRevision &+= 1
     let revision = refreshRevision
@@ -100,9 +101,6 @@ struct DeveloperChannel: Decodable, Identifiable {
     do {
       guard let core else { throw DeveloperError.unavailable }
       _ = try await core.control(action)
-      await refresh(afterMutation: true)
-      if changesRuntime { onConfigurationChange?(affectsSpeech) }
-      return true
     } catch {
       let message = error.localizedDescription
       await refresh(afterMutation: true)
@@ -110,6 +108,9 @@ struct DeveloperChannel: Decodable, Identifiable {
       self.error = "配置可能部分保存，请核对刷新后的状态。\n" + message
       return false
     }
+    await refresh(afterMutation: true)
+    if changesRuntime { onConfigurationChange?(affectsSpeech) }
+    return true
   }
   nonisolated static func affectsSpeechPreparation(_ action: [String: Any], currentPipeline: String?) -> Bool {
     if let kind = action["kind"] as? String { return kind != "llm" }

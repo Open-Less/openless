@@ -382,10 +382,10 @@ impl AccountSync {
                 "authState": auth,
                 "account": account,
                 "identityState": identity,
-                "capabilities": {"encryptedSync": true},
+                "capabilities": {"encryptedSync": false},
                 "sync": {
-                    "available": true,
-                    "reason": Value::Null,
+                    "available": false,
+                    "reason": "local_storage_unavailable",
                     "allowedDocuments": ALL_SYNC_DOCUMENTS,
                     "e2ee": {
                         "sequence": "0",
@@ -614,7 +614,7 @@ impl AccountSync {
                     "customServerConfigured": custom_server_origin.is_some(),
                     "customServerOrigin": custom_server_origin,
                     "autoSyncEnabled": e2ee.enabled,
-                    "keyRemembered": state.key_remembered,
+                    "keyRemembered": e2ee.key_remembered || state.key_remembered,
                     "consentVersion": CONSENT_VERSION,
                 }
             }))

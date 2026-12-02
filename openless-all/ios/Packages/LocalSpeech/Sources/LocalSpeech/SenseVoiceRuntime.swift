@@ -28,14 +28,16 @@ public final class LocalSpeechCancellation: @unchecked Sendable {
   }
 }
 
-private final class RecognizerHandle {
+private final class RecognizerHandle: @unchecked Sendable {
   let pointer: OpaquePointer
   init(_ pointer: OpaquePointer) { self.pointer = pointer }
   deinit { SherpaOnnxDestroyOfflineRecognizer(pointer) }
 }
 
-/// C handles never leave this actor. The extension does not link this module.
+/// C handles never leave this actor or its private serial decode queue.
+/// The keyboard extension does not link this module.
 public actor SenseVoiceRuntime {
+  private let decodeQueue = DispatchQueue(label: "ai.openless.ios.sensevoice.decode", qos: .userInitiated)
   private var recognizer: RecognizerHandle?
   private var language = ""
   public init() {}
@@ -72,40 +74,49 @@ public actor SenseVoiceRuntime {
     self.language = language
   }
 
-  public func recognize(pcm: Data, cancellation: LocalSpeechCancellation) throws -> String {
+  public func recognize(pcm: Data, cancellation: LocalSpeechCancellation) async throws -> String {
     try cancellation.check()
     guard let recognizer else { throw LocalSpeechError.initializationFailed }
     guard pcm.count % 2 == 0, pcm.count <= 16_000 * 2 * 30 * 60 else { throw LocalSpeechError.invalidAudio }
-    let chunkBytes = 16_000 * 2 * 20
-    var text = ""
-    for offset in stride(from: 0, to: pcm.count, by: chunkBytes) {
-      try cancellation.check()
-      let length = min(chunkBytes, pcm.count - offset)
-      let samples: [Float] = pcm.withUnsafeBytes { bytes in
-        (0..<(length / 2)).map {
-          Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + $0 * 2, as: Int16.self))) / 32768
+    let chunkBytes = 16_000 * 2 * 8
+    let activeLanguage = language
+    return try await withCheckedThrowingContinuation { continuation in
+      decodeQueue.async {
+        do {
+          var text = ""
+          for offset in stride(from: 0, to: pcm.count, by: chunkBytes) {
+            try cancellation.check()
+            let length = min(chunkBytes, pcm.count - offset)
+            let samples: [Float] = pcm.withUnsafeBytes { bytes in
+              (0..<(length / 2)).map {
+                Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + $0 * 2, as: Int16.self))) / 32768
+              }
+            }
+            guard let stream = SherpaOnnxCreateOfflineStream(recognizer.pointer) else {
+              throw LocalSpeechError.initializationFailed
+            }
+            defer { SherpaOnnxDestroyOfflineStream(stream) }
+            samples.withUnsafeBufferPointer { buffer in
+              SherpaOnnxAcceptWaveformOffline(stream, 16_000, buffer.baseAddress, Int32(buffer.count))
+            }
+            SherpaOnnxDecodeOfflineStream(recognizer.pointer, stream)
+            try cancellation.check()
+            if let result = SherpaOnnxGetOfflineStreamResult(stream) {
+              defer { SherpaOnnxDestroyOfflineRecognizerResult(result) }
+              if let value = result.pointee.text {
+                let segment = String(cString: value).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, !segment.isEmpty, activeLanguage == "en" { text += " " }
+                text += segment
+              }
+            }
+            guard text.utf8.count <= 128 * 1024 else { throw LocalSpeechError.resultTooLarge }
+          }
+          continuation.resume(returning: text)
+        } catch {
+          continuation.resume(throwing: error)
         }
       }
-      guard let stream = SherpaOnnxCreateOfflineStream(recognizer.pointer) else {
-        throw LocalSpeechError.initializationFailed
-      }
-      defer { SherpaOnnxDestroyOfflineStream(stream) }
-      samples.withUnsafeBufferPointer { buffer in
-        SherpaOnnxAcceptWaveformOffline(stream, 16_000, buffer.baseAddress, Int32(buffer.count))
-      }
-      SherpaOnnxDecodeOfflineStream(recognizer.pointer, stream)
-      try cancellation.check()
-      if let result = SherpaOnnxGetOfflineStreamResult(stream) {
-        defer { SherpaOnnxDestroyOfflineRecognizerResult(result) }
-        if let value = result.pointee.text {
-          let segment = String(cString: value).trimmingCharacters(in: .whitespacesAndNewlines)
-          if !text.isEmpty, !segment.isEmpty, language == "en" { text += " " }
-          text += segment
-        }
-      }
-      guard text.utf8.count <= 128 * 1024 else { throw LocalSpeechError.resultTooLarge }
     }
-    return text
   }
   public func release() { recognizer = nil; language = "" }
 }

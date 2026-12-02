@@ -179,6 +179,21 @@ struct DictusMicPill: View {
 
 // MARK: - Dictus 30-Bar CADisplayLink Waveform
 
+private final class WeakDisplayLinkProxy: NSObject {
+  private weak var target: KeyboardWaveformDriver?
+  init(_ target: KeyboardWaveformDriver) { self.target = target }
+
+  @objc func handleTick(_ link: CADisplayLink) {
+    MainActor.assumeIsolated { [weak target] in
+      if let target {
+        target.handleDisplayLink(link)
+      } else {
+        link.invalidate()
+      }
+    }
+  }
+}
+
 @MainActor
 final class KeyboardWaveformDriver: ObservableObject {
   @Published private(set) var displayLevels: [Float] = Array(repeating: 0, count: 30)
@@ -229,7 +244,8 @@ final class KeyboardWaveformDriver: ObservableObject {
     let shouldRun = isVisible && animation != .still
     if shouldRun {
       if displayLink == nil {
-        let link = CADisplayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        let proxy = WeakDisplayLinkProxy(self)
+        let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkProxy.handleTick(_:)))
         link.add(to: .main, forMode: .common)
         displayLink = link
       }
@@ -240,7 +256,7 @@ final class KeyboardWaveformDriver: ObservableObject {
     }
   }
 
-  @objc private func handleDisplayLink(_ link: CADisplayLink) {
+  fileprivate func handleDisplayLink(_ link: CADisplayLink) {
     let now = link.timestamp
     let elapsed = lastTickTime.map { now - $0 } ?? link.duration
     lastTickTime = now

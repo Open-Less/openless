@@ -1647,10 +1647,10 @@ pub(crate) async fn llm_channel_configured(
     if !has_model {
         return false;
     }
-    if matches!(
-        provider_type,
-        crate::polish::CODEX_OAUTH_PROVIDER_ID | crate::siwc::PROVIDER_ID
-    ) {
+    if provider_type == crate::siwc::PROVIDER_ID {
+        return credentials.siwc().is_some();
+    }
+    if provider_type == crate::polish::CODEX_OAUTH_PROVIDER_ID {
         return true;
     }
     let Ok(api_key) = read_channel_credential(
@@ -1661,7 +1661,7 @@ pub(crate) async fn llm_channel_configured(
     )
     .await
     else {
-        return true;
+        return false;
     };
     let Ok(endpoint) = read_channel_credential(
         credentials,
@@ -1671,7 +1671,7 @@ pub(crate) async fn llm_channel_configured(
     )
     .await
     else {
-        return true;
+        return false;
     };
     let api_key_blank = api_key.is_none_or(|value| value.trim().is_empty());
     if api_key_blank
@@ -1812,22 +1812,6 @@ pub(crate) async fn build_cloud_channel_provider(
         })?;
     crate::endpoint_security::validate_http_endpoint(&endpoint)
         .map_err(|error| map_llm_error(error.to_string()))?;
-    if provider_type == "gemini" {
-        let thinking_enabled = overrides_thinking_enabled(thinking, overrides);
-        let mut config =
-            crate::llm_gemini::GeminiConfig::new(api_key, model, endpoint.trim_end_matches('/'))
-                .with_thinking_enabled(thinking_enabled)
-                .with_max_output_tokens(overrides.and_then(|value| value.max_tokens));
-        if let Some(temperature) = overrides.and_then(|value| value.temperature()) {
-            config = config.with_temperature(temperature);
-        }
-        let provider = crate::llm_gemini::GeminiProvider::new(config);
-        return Ok(CloudPolisherProvider::Gemini(provider));
-    }
-
-    let protocol =
-        crate::llm_protocol::LlmProtocolConfig::load(credentials, channel_id, provider_type)
-            .await?;
     let configured_temperature = read_channel_credential(
         credentials,
         CredentialNamespace::Llm,
@@ -1840,12 +1824,6 @@ pub(crate) async fn build_cloud_channel_provider(
     .transpose()?
     .flatten();
     let strategy_temperature = overrides.and_then(|overrides| overrides.temperature());
-    let temperature = strategy_temperature.or_else(|| {
-        crate::polish::openai_compatible_temperature_for_provider(
-            provider_type,
-            configured_temperature,
-        )
-    });
     let extra_headers = read_channel_credential(
         credentials,
         CredentialNamespace::Llm,
@@ -1857,6 +1835,29 @@ pub(crate) async fn build_cloud_channel_provider(
     .map(parse_extra_headers)
     .transpose()?
     .unwrap_or_default();
+    if provider_type == "gemini" {
+        let thinking_enabled = overrides_thinking_enabled(thinking, overrides);
+        let mut config =
+            crate::llm_gemini::GeminiConfig::new(api_key, model, endpoint.trim_end_matches('/'))
+                .with_thinking_enabled(thinking_enabled)
+                .with_max_output_tokens(overrides.and_then(|value| value.max_tokens))
+                .with_extra_headers(extra_headers);
+        if let Some(temperature) = strategy_temperature.or(configured_temperature) {
+            config = config.with_temperature(temperature);
+        }
+        let provider = crate::llm_gemini::GeminiProvider::new(config);
+        return Ok(CloudPolisherProvider::Gemini(provider));
+    }
+
+    let protocol =
+        crate::llm_protocol::LlmProtocolConfig::load(credentials, channel_id, provider_type)
+            .await?;
+    let temperature = strategy_temperature.or_else(|| {
+        crate::polish::openai_compatible_temperature_for_provider(
+            provider_type,
+            configured_temperature,
+        )
+    });
     let config = crate::polish::OpenAICompatibleConfig::new(
         provider_type,
         "OpenLess LLM",

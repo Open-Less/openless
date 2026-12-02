@@ -30,6 +30,15 @@ public enum VoiceButtonPlacement: String, Codable, CaseIterable, Sendable {
     }
   }
 }
+public enum VoiceCaptureMode: String, Codable, CaseIterable, Sendable {
+  case webViewOnDemand, pipOnDemand
+  public var title: String {
+    switch self {
+    case .webViewOnDemand: "网页按需采集"
+    case .pipOnDemand: "画中画保活录音"
+    }
+  }
+}
 public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public var version = 1
   public var appearance: KeyboardAppearance = .voiceFirst
@@ -40,6 +49,8 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public var keyboardScale = 1.0
   public var experience: KeyboardExperience = .singleKeyboard
   public var voiceButtonPlacement: VoiceButtonPlacement = .toolbar
+  public var voiceCaptureMode: VoiceCaptureMode = .webViewOnDemand
+  public var pipDefaultHidden = true
   public var translationOutputLanguage: String?
   public var usesSpaceRecording: Bool { spaceHold == .recording }
   public var opensVoicePage: Bool { false }
@@ -62,6 +73,8 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     keyboardScale = KeyboardSizing.validScale(try values.decodeIfPresent(Double.self, forKey: .keyboardScale) ?? 1)
     experience = try values.decodeIfPresent(KeyboardExperience.self, forKey: .experience) ?? .singleKeyboard
     voiceButtonPlacement = try values.decodeIfPresent(VoiceButtonPlacement.self, forKey: .voiceButtonPlacement) ?? .toolbar
+    voiceCaptureMode = try values.decodeIfPresent(VoiceCaptureMode.self, forKey: .voiceCaptureMode) ?? .webViewOnDemand
+    pipDefaultHidden = try values.decodeIfPresent(Bool.self, forKey: .pipDefaultHidden) ?? true
     translationOutputLanguage = try values.decodeIfPresent(String.self, forKey: .translationOutputLanguage)
   }
 }

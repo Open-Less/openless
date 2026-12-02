@@ -279,6 +279,24 @@ final class GiellaKeyboardView: UIView,
     overlays[key.type] = nil
   }
 
+  func cancelActiveInteractions() {
+    if voiceMicHoldActive {
+      voiceMicHoldActive = false
+      delegate?.didEndVoiceMicHold(cancelled: true)
+    }
+    (longpressController as? DictusLongPressCursorMovementController)?.cancel()
+    longpressController = nil
+    currentlyLongpressedKey = nil
+    collectionView.alpha = 1.0
+    spaceHoldTouch = nil
+    activeTouch = nil
+    activeKey = nil
+    dismissOverlayTimer?.invalidate()
+    dismissOverlayTimer = nil
+    cancelKeyRepeat()
+    removeAllOverlays()
+  }
+
   func removeAllOverlays() {
     ghostKeyView?.removeFromSuperview()
     ghostKeyView = nil
@@ -428,10 +446,7 @@ final class GiellaKeyboardView: UIView,
   override func willMove(toWindow newWindow: UIWindow?) {
     super.willMove(toWindow: newWindow)
     if newWindow == nil {
-      cancelKeyRepeat()
-      removeAllOverlays()
-      activeTouch = nil
-      activeKey = nil
+      cancelActiveInteractions()
     }
   }
 

@@ -9635,6 +9635,280 @@
         "App/StyleLibrary.swift:127"
       ],
       "translationSource": "Native iOS translation"
+    },
+    "录音已开始，返回原应用即可继续": {
+      "callsites": [
+        "App/OpenLessApp.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "语音采集与保活": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "语音采集方式": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "默认隐藏悬浮窗": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "后台保活状态": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "立即激活": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "未开启": {
+      "callsites": [
+        "App/AppController.swift",
+        "App/Voice/PiPKeepAliveController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "核心录音启动失败，请重试。": {
+      "callsites": [
+        "App/AppController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "语音识别失败，请重试。": {
+      "callsites": [
+        "App/AppController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "当前正在通话中，请挂断后再录音。": {
+      "callsites": [
+        "App/Voice/OnDemandAudioController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "麦克风会话启动失败，请重试。": {
+      "callsites": [
+        "App/Voice/OnDemandAudioController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "无法挂载麦克风采集通道，请重试。": {
+      "callsites": [
+        "App/Voice/OnDemandAudioController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "无法启动麦克风采集，请重试。": {
+      "callsites": [
+        "App/Voice/OnDemandAudioController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "录音被系统音频打断。": {
+      "callsites": [
+        "App/Voice/OnDemandAudioController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "系统音频服务已重置，请重新开始录音。": {
+      "callsites": [
+        "App/Voice/OnDemandAudioController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "设备不支持画中画": {
+      "callsites": [
+        "App/Voice/PiPKeepAliveController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "等待退后台激活": {
+      "callsites": [
+        "App/Voice/PiPKeepAliveController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "请手动打开 OpenLess 完成设置。": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "语音采集引擎准备超时，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/WebViewAudioCapture.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "未能获取到麦克风声音，请检查麦克风权限后重试。": {
+      "callsites": [
+        "Keyboard/Voice/WebViewAudioCapture.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "请在系统设置中允许 OpenLess 使用麦克风。": {
+      "callsites": [
+        "Keyboard/Voice/WebViewAudioCapture.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "录音已中断，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/WebViewAudioCapture.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "语音采集进程已重置，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/WebViewAudioCapture.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "请先在系统设置中开启键盘「允许完全访问」。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "未识别到语音内容，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "共享存储不可用，请检查键盘「允许完全访问」。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "无法发送录音指令，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "无法启动主应用，请手动打开 OpenLess。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "语音处理超时，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "后台语音连接已中断，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "未能连接到 OpenLess 主应用，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "录音失败，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "请先在 OpenLess 中授予语音识别权限。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardSpeechRecognizer.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "网页按需采集": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "画中画保活录音": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift"
+      ],
+      "translationSource": "Native iOS dual-mode voice capture (WebView on-demand & PiP keep-alive)",
+      "resourceTable": "Localizable.strings"
+    },
+    "待写入原输入框，可先复制保留。": {
+      "callsites": [
+        "App/HistoryView.swift"
+      ],
+      "translationSource": "Native iOS UI state & coupling audit fixes",
+      "resourceTable": "Localizable.strings"
+    },
+    "麦克风权限": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS UI state & coupling audit fixes",
+      "resourceTable": "Localizable.strings"
+    },
+    "前往授权": {
+      "callsites": [
+        "App/KeyboardLayoutFeedbackView.swift"
+      ],
+      "translationSource": "Native iOS UI state & coupling audit fixes",
+      "resourceTable": "Localizable.strings"
+    },
+    "键盘布局与反馈 键盘设置 翻译输出语言 默认打字布局 键盘高度 大小 轻触反馈 震动 按键声音 语音采集 网页按需采集 麦克风 免跳转 后台保活 画中画 keyboard height layout haptics sound pip keep alive translation microphone": {
+      "callsites": [
+        "App/SettingsView.swift"
+      ],
+      "translationSource": "Native iOS Settings search keywords",
+      "resourceTable": "Localizable.strings"
     }
   },
   "infoPlistEntries": {

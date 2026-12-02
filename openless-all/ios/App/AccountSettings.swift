@@ -277,6 +277,12 @@ final class AccountSettings: ObservableObject {
     self.visible = visible
     self.foreground = foreground
     updateExpiry()
+    if visible, foreground, needsStatusReconcile, !blocked {
+      pendingSyncRefresh = true
+      Task { @MainActor [weak self] in
+        await self?.refreshFromSyncEvent()
+      }
+    }
   }
 
   private func updateExpiry() {
@@ -351,20 +357,18 @@ final class AccountSettings: ObservableObject {
     return data
   }
 
-  private func failure(_ message: String, id: UUID, showToast: Bool = true) {
+  private func failure(_ message: String, id: UUID) {
     if connectionID == id {
+      notice = nil
       error = message // Never reflect upstream text/codes/secrets.
-      if showToast && persistentCacheEnabled {
-        DialogAPI.shared.showTransientNotice(message, isError: true)
-      }
     }
   }
 
-  private func syncFailure(from err: Error, id: UUID, showToast: Bool = true) {
+  private func syncFailure(from err: Error, id: UUID) {
     if case DeveloperError.rejected(let code) = err {
-      failure(AccountSyncErrorCatalog.message(for: code), id: id, showToast: showToast)
+      failure(AccountSyncErrorCatalog.message(for: code), id: id)
     } else {
-      failure(AccountSyncErrorCatalog.message(for: "unknown"), id: id, showToast: showToast)
+      failure(AccountSyncErrorCatalog.message(for: "unknown"), id: id)
     }
   }
 
@@ -399,6 +403,7 @@ final class AccountSettings: ObservableObject {
   func load() async {
     guard !blocked else { return }
     let id = connectionID
+    notice = nil
     operation = .loading
     do {
       let decoded = try decodeStatus(await call("status", id: id, cancellable: true, timeout: operationTimeoutSeconds))
@@ -833,7 +838,7 @@ final class AccountSettings: ObservableObject {
         userInfo: ["senderID": observerToken]
       )
     } catch {
-      syncFailure(from: error, id: id, showToast: false)
+      syncFailure(from: error, id: id)
     }
     await finish(id)
     return succeeded

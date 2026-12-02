@@ -149,6 +149,15 @@ struct AccountStatus: Codable {
     return false
   }
 
+  var profileLogin: String? {
+    switch authentication {
+    case .verifiedLogin(let login), .cachedOfflineLogin(let login):
+      return login
+    default:
+      return nil
+    }
+  }
+
   var limitedScopeUnavailable: Bool {
     !sync.available && sync.reason == "sync_scope_unavailable"
   }
@@ -288,29 +297,36 @@ enum AccountSyncErrorCatalog {
 /// so Settings and Account views render immediately on frame 0 without flashing "未登录".
 @MainActor
 enum AccountProfileCache {
-  private static var memoryStatus: AccountStatus?
-  private static var loadedFromDisk = false
+  private static var memoryStatusByMode: [Bool: AccountStatus] = [:]
+  private static var loadedFromDiskByMode: Set<Bool> = []
 
-  private static var cacheURL: URL? {
-    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-      .appendingPathComponent("OpenLessAccountProfileCache.json")
+  private static var currentDeveloperMode: Bool {
+    UserDefaults.standard.bool(forKey: "ol.ios.developerMode")
+  }
+
+  private static func cacheURL(developerMode: Bool) -> URL? {
+    let filename = developerMode ? "OpenLessAccountProfileCache.dev.json" : "OpenLessAccountProfileCache.json"
+    return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+      .appendingPathComponent(filename)
   }
 
   static func load() -> AccountStatus? {
-    if loadedFromDisk { return memoryStatus }
-    loadedFromDisk = true
-    guard let url = cacheURL, let data = try? Data(contentsOf: url),
+    let mode = currentDeveloperMode
+    if loadedFromDiskByMode.contains(mode) { return memoryStatusByMode[mode] }
+    loadedFromDiskByMode.insert(mode)
+    guard let url = cacheURL(developerMode: mode), let data = try? Data(contentsOf: url),
           let decoded = try? JSONDecoder().decode(AccountStatus.self, from: data) else {
       return nil
     }
-    memoryStatus = decoded
+    memoryStatusByMode[mode] = decoded
     return decoded
   }
 
   static func save(_ status: AccountStatus, senderID: UUID) {
-    memoryStatus = status
-    loadedFromDisk = true
-    if let url = cacheURL, let data = try? JSONEncoder().encode(status) {
+    let mode = currentDeveloperMode
+    memoryStatusByMode[mode] = status
+    loadedFromDiskByMode.insert(mode)
+    if let url = cacheURL(developerMode: mode), let data = try? JSONEncoder().encode(status) {
       try? data.write(to: url, options: .atomic)
     }
     NotificationCenter.default.post(
@@ -318,5 +334,15 @@ enum AccountProfileCache {
       object: nil,
       userInfo: ["senderID": senderID]
     )
+  }
+
+  static func clearAll() {
+    memoryStatusByMode.removeAll()
+    loadedFromDiskByMode.removeAll()
+    for mode in [false, true] {
+      if let url = cacheURL(developerMode: mode) {
+        try? FileManager.default.removeItem(at: url)
+      }
+    }
   }
 }

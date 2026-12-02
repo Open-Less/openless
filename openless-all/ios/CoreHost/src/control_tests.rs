@@ -587,14 +587,15 @@ fn rewrite_uses_core_selection_prompt_and_returns_preview_without_insertion() {
         closed: AtomicBool::new(false),
     });
     let owner = Host {
-        account_sync: account_sync::AccountSync::new(backend.services().marketplace.clone(), store),
+        account_sync: account_sync::AccountSync::new(backend.services().marketplace.clone(), store.clone()),
+        credentials: store,
         backend,
         broker,
         admission: Mutex::new(None),
         executor: runtime.handle().clone(),
         developer_mode: true,
         recordings_directory: PathBuf::new(),
-        control_busy: AtomicBool::new(false),
+        control_busy: Arc::new(AtomicBool::new(false)),
     };
     let result = runtime
         .block_on(owner.control(control::ControlAction::Rewrite {

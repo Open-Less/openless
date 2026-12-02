@@ -899,12 +899,6 @@ fn parse_model_list(
                 !tokenhub_chat_only
                     || crate::provider_rules::tokenhub_chat_model_policy(name).is_some()
             })
-            .filter(|name| {
-                if !orcarouter_filter.is_some_and(|filter| filter.kind == ProviderKind::Asr) {
-                    return true;
-                }
-                name.to_ascii_lowercase().starts_with("google/gemini")
-            })
             .map(str::to_string)
             .collect::<Vec<_>>()
     };

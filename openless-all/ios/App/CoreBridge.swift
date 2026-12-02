@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-private enum KeychainAccessibilityUpgrader {
+private nonisolated enum KeychainAccessibilityUpgrader {
   private static let services = [
     "app.openless.ios.corehost.credentials.v1",
     "app.openless.ios.corehost.account.v1",
@@ -148,8 +148,9 @@ final class CoreBridge {
   private var concurrentWatchdogs: [String: Task<Void, Never>] = [:]
   private var queuedControls: [(id: String, command: [String: Any])] = []
   private var activeControlID: String?
+  private var activeControlCommand: [String: Any]?
+  private var activeControlBusyRetries = 0
   private var activeControlTimedOut = false
-  private var busyRetryPending = false
   private var closed = false
   private var mutationRequests: Set<String> = []
   /// True only while an exclusive local configuration mutation is running or queued;
@@ -158,7 +159,6 @@ final class CoreBridge {
   var onConfigurationMutation: (() -> Void)?
   var onEvent: ((CoreEvent) -> Void)?
   var onAudio: ((String, Data) -> Void)?
-  var onTransportFailure: ((String) -> Void)?
   var onAudioFailure: ((String, String) -> Void)?
 
   func setAudioSink(_ sink: (@Sendable (String, Data) -> NativeAudioDisposition)?) {
@@ -186,7 +186,9 @@ final class CoreBridge {
     }
     let bridge = CoreBridge(handle: handle, token: token)
     receivers[token] = bridge
-    KeychainAccessibilityUpgrader.upgradeIfNeeded()
+    Task.detached(priority: .utility) {
+      KeychainAccessibilityUpgrader.upgradeIfNeeded()
+    }
     return bridge
   }
   fileprivate func receive(_ data: Data) {
@@ -214,6 +216,26 @@ final class CoreBridge {
         finishHostSlotAndComplete(id, result: .success(data))
       } else {
         let message = event.message ?? "核心请求未成功"
+        if activeControlID == id,
+          message == "another control request is active",
+          activeControlBusyRetries < 3,
+          let retryCommand = activeControlCommand
+        {
+          let nextAttempt = activeControlBusyRetries + 1
+          controlWatchdog?.cancel()
+          controlWatchdog = nil
+          activeControlID = nil
+          activeControlCommand = nil
+          activeControlTimedOut = false
+          queuedControls.insert((id, retryCommand), at: 0)
+          controlWatchdog = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            guard let self, !self.closed else { return }
+            self.activeControlBusyRetries = nextAttempt
+            self.sendNextControl(preservingRetryCount: true)
+          }
+          return
+        }
         finishHostSlotAndComplete(id, result: .failure(DeveloperError.rejected(message)))
       }
       return
@@ -227,13 +249,14 @@ final class CoreBridge {
     concurrentWatchdogs.removeValue(forKey: id)?.cancel()
     let continuation = controls.removeValue(forKey: id)
     if mutationRequests.remove(id) != nil {
-      KeychainAccessibilityUpgrader.upgradeIfNeeded()
       onConfigurationMutation?()
     }
     if activeControlID == id {
       controlWatchdog?.cancel()
       controlWatchdog = nil
       activeControlID = nil
+      activeControlCommand = nil
+      activeControlBusyRetries = 0
       activeControlTimedOut = false
       sendNextControl()
     }
@@ -271,15 +294,19 @@ final class CoreBridge {
     controlWatchdog?.cancel()
     controlWatchdog = nil
     activeControlID = nil
+    activeControlCommand = nil
+    activeControlBusyRetries = 0
     activeControlTimedOut = false
     if mutationRequests.remove(id) != nil { onConfigurationMutation?() }
     sendNextControl()
   }
 
-  private func sendNextControl() {
+  private func sendNextControl(preservingRetryCount: Bool = false) {
     guard !closed, activeControlID == nil, !queuedControls.isEmpty else { return }
     let next = queuedControls.removeFirst()
     activeControlID = next.id
+    activeControlCommand = next.command
+    if !preservingRetryCount { activeControlBusyRetries = 0 }
     activeControlTimedOut = false
     controlWatchdog?.cancel()
     controlWatchdog = Task { [weak self] in
@@ -318,6 +345,7 @@ final class CoreBridge {
     } else {
       // Detach caller immediately on cancellation, while keeping the Host watchdog active
       // so a hung or dropped Rust reply can never wedge subsequent queued controls (P1-1).
+      _ = mutationRequests.remove(id)
       let continuation = controls.removeValue(forKey: id)
       continuation?.resume(throwing: CancellationError())
     }
@@ -386,6 +414,8 @@ final class CoreBridge {
     for task in concurrentWatchdogs.values { task.cancel() }
     concurrentWatchdogs.removeAll()
     activeControlID = nil
+    activeControlCommand = nil
+    activeControlBusyRetries = 0
     activeControlTimedOut = false
     queuedControls.removeAll()
     for id in Array(controls.keys) { completeQueuedControl(id, result: .failure(CancellationError())) }

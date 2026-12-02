@@ -11,14 +11,37 @@ public final class Mailbox: @unchecked Sendable {
 
   public init(url: URL) throws {
     databaseURL = url
+    try locked {
+      try openLocked()
+    }
+  }
+  deinit {
+    if let db { sqlite3_close_v2(db) }
+  }
+
+  /// Explicitly flushes WAL and releases the SQLite file lock so iOS background suspension
+  /// cannot trigger `0xDEAD10CC`. Subsequent calls lazily reopen the database on demand.
+  public func close(checkpoint: Bool = true) {
+    locked {
+      guard let handle = db else { return }
+      if checkpoint {
+        _ = sqlite3_wal_checkpoint_v2(handle, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+      }
+      sqlite3_close_v2(handle)
+      db = nil
+    }
+  }
+
+  private func openLocked() throws {
+    guard db == nil else { return }
     try FileManager.default.createDirectory(
-      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     guard
       sqlite3_open_v2(
-        url.path, &db, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
+        databaseURL.path, &db, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
         == SQLITE_OK
     else {
-      if let db { sqlite3_close(db) }
+      if let db { sqlite3_close_v2(db) }
       db = nil
       throw ContractError.database("open")
     }
@@ -33,12 +56,17 @@ public final class Mailbox: @unchecked Sendable {
             id TEXT PRIMARY KEY, payload BLOB NOT NULL, state TEXT NOT NULL, created REAL NOT NULL);
         """)
     } catch {
-      sqlite3_close(db)
+      sqlite3_close_v2(db)
       db = nil
       throw error
     }
   }
-  deinit { if let db { sqlite3_close(db) } }
+
+  private func ensureOpenLocked() throws {
+    if db == nil {
+      try openLocked()
+    }
+  }
 
   public func set<T: Encodable>(_ value: T, for key: String) throws {
     let data = try SharedContract.encode(value)
@@ -184,11 +212,13 @@ public final class Mailbox: @unchecked Sendable {
     return try body()
   }
   private func execute(_ sql: String) throws {
+    try ensureOpenLocked()
     guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
       throw ContractError.database("execute")
     }
   }
   private func prepare(_ sql: String) throws -> OpaquePointer {
+    try ensureOpenLocked()
     var stmt: OpaquePointer?
     guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
       throw ContractError.database("prepare")
@@ -197,12 +227,6 @@ public final class Mailbox: @unchecked Sendable {
   }
   private func done(_ stmt: OpaquePointer) throws {
     guard sqlite3_step(stmt) == SQLITE_DONE else { throw ContractError.database("write") }
-  }
-  private func scalar(_ sql: String) throws -> Int {
-    let stmt = try prepare(sql)
-    defer { sqlite3_finalize(stmt) }
-    guard sqlite3_step(stmt) == SQLITE_ROW else { throw ContractError.database("count") }
-    return Int(sqlite3_column_int64(stmt, 0))
   }
   private func bind(_ string: String, to stmt: OpaquePointer, at index: Int32) {
     _ = string.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }

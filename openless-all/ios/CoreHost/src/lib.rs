@@ -63,6 +63,24 @@ type PCMCallback = extern "C" fn(u64, *const c_char, *const u8, usize);
 const MAX_JSON: usize = 256 * 1024;
 const MAX_PCM: usize = 64 * 1024;
 
+fn lock_unpoison<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) struct ControlBusyGuard {
+    flag: Arc<AtomicBool>,
+}
+impl ControlBusyGuard {
+    pub(crate) fn try_acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        (!flag.swap(true, Ordering::AcqRel)).then(|| Self { flag: flag.clone() })
+    }
+}
+impl Drop for ControlBusyGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
+
 fn error(code: BackendErrorCode, message: &str) -> BackendError {
     BackendError::new(code, message)
 }
@@ -234,6 +252,7 @@ struct NativeTranscriber(Arc<Broker>);
 struct NativeSpeechSession {
     broker: Arc<Broker>,
     id: SessionId,
+    c_id: CString,
 }
 impl TranscriptionEngine for NativeTranscriber {
     fn start(
@@ -262,16 +281,17 @@ impl TranscriptionEngine for NativeTranscriber {
                 broker.partials.lock().unwrap().remove(&id);
                 return Err(err);
             }
-            Ok(Arc::new(NativeSpeechSession { broker, id }) as Arc<dyn TranscriptionSession>)
+            let c_id = CString::new(id.to_string())
+                .map_err(|_| error(BackendErrorCode::Internal, "invalid session id"))?;
+            Ok(Arc::new(NativeSpeechSession { broker, id, c_id }) as Arc<dyn TranscriptionSession>)
         })
     }
 }
 impl AudioConsumer for NativeSpeechSession {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        let callback = *self.broker.callbacks.lock().unwrap();
+        let callback = *lock_unpoison(&self.broker.callbacks);
         if let Some(callback) = callback {
-            let id = CString::new(self.id.to_string()).unwrap();
-            (callback.audio)(callback.context, id.as_ptr(), pcm.as_ptr(), pcm.len());
+            (callback.audio)(callback.context, self.c_id.as_ptr(), pcm.as_ptr(), pcm.len());
         }
     }
 }
@@ -427,13 +447,14 @@ struct Admission {
 }
 struct Host {
     account_sync: account_sync::AccountSync,
+    credentials: Arc<credentials::IosCredentialStore>,
     backend: Arc<OpenLessBackend>,
     broker: Arc<Broker>,
     admission: Mutex<Option<Admission>>,
     executor: Handle,
     developer_mode: bool,
     recordings_directory: PathBuf,
-    control_busy: AtomicBool,
+    control_busy: Arc<AtomicBool>,
 }
 struct Entry {
     host: Arc<Host>,
@@ -497,13 +518,16 @@ impl Host {
                 self.broker.emit(json!({"kind":"history","entries":entries}));
             }
             Command::ClearHistory => {
-                let admission = self.admission.lock().unwrap();
-                if admission.is_some() || self.control_busy.swap(true, Ordering::AcqRel) {
+                let admission = lock_unpoison(&self.admission);
+                if admission.is_some() {
                     return Err(error(BackendErrorCode::Busy, "recording or management is active"));
                 }
+                let Some(_busy_guard) = ControlBusyGuard::try_acquire(&self.control_busy) else {
+                    return Err(error(BackendErrorCode::Busy, "recording or management is active"));
+                };
                 drop(admission);
                 let result = self.clear_history_with_recordings();
-                self.control_busy.store(false, Ordering::Release);
+                drop(_busy_guard);
                 result?;
                 self.dispatch(Command::History)?;
             }
@@ -546,7 +570,7 @@ fn create(_config: Config, _callbacks: Callbacks) -> Result<u64, BackendError> {
 fn create_with_store(
     config: Config,
     callbacks: Callbacks,
-    credentials: Arc<dyn CredentialStore>,
+    credentials: Arc<credentials::IosCredentialStore>,
 ) -> Result<u64, BackendError> {
     let marketplace = openless_core::MarketplaceConfig::production().with_encrypted_sync(
         openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
@@ -566,54 +590,48 @@ fn reconcile_startup_defaults(
 ) -> Result<(), BackendError> {
     runtime.block_on(async {
         let channels = credentials.list_channels(ChannelKind::Asr).await?;
-        if channels.is_empty() || !developer_mode {
-            let native = channels
-                .into_iter()
-                .find(|c| c.provider_type == "ios-sensevoice");
-            let id = match native {
-                Some(channel) => channel.id,
-                None => match credentials
-                    .mutate_channel(ChannelMutation::Create {
-                        kind: ChannelKind::Asr,
-                        provider_type: "ios-sensevoice".into(),
-                        name: "SenseVoice (iOS)".into(),
-                    })
-                    .await?
-                {
-                    openless_core::credentials::ChannelMutationResult::Created(id) => id,
-                    _ => return Err(error(BackendErrorCode::Internal, "native channel missing")),
-                },
-            };
-            if credentials.active_provider(ProviderSlot::Asr).await? != id {
-                credentials
-                    .set_active_provider(ProviderSlot::Asr, id)
-                    .await?;
+        let existing_native = channels
+            .iter()
+            .find(|channel| channel.provider_type == "ios-sensevoice")
+            .map(|channel| channel.id.clone());
+        let id = if let Some(id) = existing_native {
+            id
+        } else {
+            match credentials
+                .mutate_channel(ChannelMutation::Create {
+                    kind: ChannelKind::Asr,
+                    provider_type: "ios-sensevoice".into(),
+                    name: "SenseVoice (iOS)".into(),
+                })
+                .await?
+            {
+                openless_core::credentials::ChannelMutationResult::Created(id) => id,
+                _ => return Err(error(BackendErrorCode::Internal, "native channel missing")),
             }
+        };
+        // Ordinary mode is isolated to the built-in local native ASR path.
+        // Developer mode preserves any already-configured active ASR channel.
+        if !developer_mode || channels.is_empty() {
+            credentials
+                .set_active_provider(ProviderSlot::Asr, id)
+                .await?;
         }
         Ok::<_, BackendError>(())
     })?;
     let has_saved_preferences = data_dir.join("preferences.json").is_file();
     let original_prefs: UserPreferences = repos.preferences.get();
     let mut prefs = original_prefs.clone();
-    if !has_saved_preferences {
-        // Entering developer mode does not opt the user into an unconfigured
-        // LLM. Later explicit choices remain untouched on every reload.
-        prefs.default_mode = PolishMode::Raw;
-        prefs.active_style_pack_id = "builtin.raw".into();
-        prefs.pipeline_mode = openless_core::shared_types::PipelineMode::Traditional;
-        prefs.multimodal_pipeline_enabled = false;
-    }
-    if !developer_mode {
-        // Core reconciles disabled selections to another enabled style. Keep
-        // ordinary mode raw even when this data root was used by a developer.
-        if !repos.style_packs.get("builtin.raw")?.enabled {
-            repos.style_packs.set_enabled("builtin.raw", true)?;
-        }
+    if !developer_mode || !has_saved_preferences {
+        // Ordinary mode enforces local raw dictation only; developer mode preserves
+        // persisted user/synced channel/style/pipeline choices across restarts.
         prefs.active_asr_provider = "ios-sensevoice".into();
         prefs.default_mode = PolishMode::Raw;
         prefs.active_style_pack_id = "builtin.raw".into();
         prefs.pipeline_mode = openless_core::shared_types::PipelineMode::Traditional;
         prefs.multimodal_pipeline_enabled = false;
+    }
+    if !developer_mode && !repos.style_packs.get("builtin.raw")?.enabled {
+        repos.style_packs.set_enabled("builtin.raw", true)?;
     }
     // iOS never streams insertion or performs desktop hardware side effects.
     // Do not overwrite developer channel/style/pipeline choices on reload.
@@ -697,12 +715,13 @@ fn reconcile_orphaned_sync_cache(
     )) else {
         return;
     };
-    let key_present = runtime
-        .block_on(credentials.read_sync_secret(account))
-        .ok()
-        .flatten()
-        .is_some();
-    if !key_present {
+    // Only purge orphaned `.enc` cache files when Keychain definitively reports `Ok(None)`.
+    // Never delete cache files on transient Keychain read errors (e.g. device locked).
+    let definitively_missing = matches!(
+        runtime.block_on(credentials.read_sync_secret(account)),
+        Ok(None)
+    );
+    if definitively_missing {
         for path in enc_files {
             let _ = std::fs::remove_file(path);
         }
@@ -712,9 +731,10 @@ fn reconcile_orphaned_sync_cache(
 fn create_with_marketplace(
     mut config: Config,
     callbacks: Callbacks,
-    credentials: Arc<dyn CredentialStore>,
+    ios_credentials: Arc<credentials::IosCredentialStore>,
     marketplace: openless_core::MarketplaceConfig,
 ) -> Result<u64, BackendError> {
+    let credentials: Arc<dyn CredentialStore> = ios_credentials.clone();
     if !config.data_dir.is_absolute() {
         return Err(error(
             BackendErrorCode::InvalidArgument,
@@ -791,7 +811,9 @@ fn create_with_marketplace(
             let cloud_llm = Arc::new(SharedCloudTextPolisher::new(credentials.clone()));
             for provider in SHARED_CLOUD_LLM_PROVIDER_TYPES
                 .iter()
-                .filter(|&&provider| provider != "codex_oauth")
+                .filter(|&&provider| {
+                    provider != "codex_oauth" && provider != openless_core::siwc::PROVIDER_ID
+                })
             {
                 polisher.register(*provider, cloud_llm.clone())?;
             }
@@ -844,7 +866,6 @@ fn create_with_marketplace(
             }))?;
             // Run Core journal recovery FIRST before any startup default writes.
             runtime.block_on(backend.start())?;
-            control::forward_previews(&backend, broker.clone(), runtime.handle());
 
             let recovery_pending = write_gate.recovery_required().unwrap_or(true)
                 || !write_gate
@@ -855,13 +876,20 @@ fn create_with_marketplace(
                     .cloud_sync_e2ee_status()
                     .is_ok_and(|status| status.recovery_required);
             if !recovery_pending {
-                reconcile_startup_defaults(
+                if let Err(err) = reconcile_startup_defaults(
                     &runtime,
                     &credentials,
                     &repos_for_startup,
                     &canonical_data_dir,
                     developer_mode,
-                )?;
+                ) {
+                    broker.close();
+                    let _ = runtime.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(2), backend.shutdown()).await
+                    });
+                    runtime.shutdown_timeout(Duration::from_secs(1));
+                    return Err(err);
+                }
                 let _ = runtime.block_on(backend.get_credentials_status());
                 // Before publishing the Host handle; never scan an active capture.
                 match recording_maintenance::at_startup(&backend, &recordings_directory) {
@@ -880,21 +908,24 @@ fn create_with_marketplace(
                     })),
                 }
             }
+            openless_core::net::set_use_system_proxy(backend.get_preferences().use_system_proxy);
+            control::forward_previews(&backend, broker.clone(), runtime.handle());
             backend
         }
     };
     let owner = Arc::new(Host {
         account_sync: account_sync::AccountSync::with_backend(backend.clone(), credentials),
+        credentials: ios_credentials,
         backend,
         broker,
         admission: Mutex::new(None),
         executor: runtime.handle().clone(),
         developer_mode,
         recordings_directory,
-        control_busy: AtomicBool::new(false),
+        control_busy: Arc::new(AtomicBool::new(false)),
     });
     let id = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    hosts().lock().unwrap().insert(
+    lock_unpoison(hosts()).insert(
         id,
         Entry {
             host: owner,

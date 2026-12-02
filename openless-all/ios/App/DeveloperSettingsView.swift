@@ -1,438 +1,411 @@
-import OpenLessShared
 import SwiftUI
 
 struct DeveloperSettingsView: View {
   @ObservedObject var controller: AppController
-  var isPresentedInSheet: Bool = false
-  var onModelConfigured: (@MainActor () -> Void)? = nil
+  @ObservedObject var dialogAPI: DialogAPI
 
-  @ObservedObject private var dialogAPI = DialogAPI.shared
-  @ObservedObject private var settings: DeveloperSettings
-  @State private var retryingConfiguration = false
-  @Environment(\.scenePhase) private var scenePhase
-  @Environment(\.dismiss) private var dismiss
-  @State private var pipeline = "traditional"
-  @State private var polish = false
-  @State private var hydratedDraft = false
+  struct EditorTarget: Identifiable {
+    let id = UUID()
+    let kind: String // "asr" | "llm" | "omni"
+    let channel: DeveloperChannel?
+  }
 
-  init(controller: AppController, isPresentedInSheet: Bool = false, onModelConfigured: (@MainActor () -> Void)? = nil) {
-    self.controller = controller
-    self.isPresentedInSheet = isPresentedInSheet
-    self.onModelConfigured = onModelConfigured
-    _settings = ObservedObject(wrappedValue: controller.developer)
+  @State private var editorTarget: EditorTarget?
+
+  private var config: DeveloperConfiguration? {
+    controller.developer.configuration
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      if isPresentedInSheet {
-        HStack {
-          Color.clear.frame(width: 44, height: 44)
-          Spacer()
-          Text("开发者模式").font(.system(size: 17, weight: .semibold))
-          Spacer()
-          LiquidGlassCircleButton(
-            icon: .check,
-            size: 44,
-            iconSize: 18,
-            strokeWidth: 2.3,
-            primaryFill: true,
-            label: "完成"
-          ) {
-            dismiss()
-          }
+    ScrollView {
+      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+        if let err = controller.developer.error {
+          Text(err)
+            .font(.footnote)
+            .foregroundStyle(AppDesign.danger)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .flatCard(padding: 12)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-      } else {
-        LiquidGlassSubpageNavBar(title: "开发者模式")
+
+        if let config {
+          pipelineSection(config)
+
+          if config.isOmni {
+            channelSection(title: "多模态音频模型（Omni）", kind: "omni", channels: config.omniConfigurations, activeID: config.active.omni, allowAdd: false)
+          } else {
+            channelSection(title: "语音识别（ASR）", kind: "asr", channels: config.channels.asr, activeID: config.active.asr, allowAdd: true)
+            channelSection(title: "文字处理（LLM）", kind: "llm", channels: config.channels.llm, activeID: config.active.llm, allowAdd: true)
+          }
+        } else {
+          ProgressView()
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 48)
+        }
+
+        exitDeveloperSection
       }
+      .padding(AppDesign.Space.page)
+      .padding(.bottom, 28)
+    }
+    .softScrollEdges([.top, .bottom])
+    .navigationTitle("开发者模式")
+    .navigationBarTitleDisplayMode(.inline)
+    .task {
+      await controller.developer.refresh()
+    }
+    .sheet(item: $editorTarget) { target in
+      if let config {
+        ProviderEditorSheet(
+          kind: target.kind,
+          existing: target.channel,
+          descriptors: config.providerDescriptors.filter { $0.kind == target.kind && $0.supported },
+          developer: controller.developer,
+          dialogAPI: dialogAPI
+        )
+        .presentationDetents([.large])
+        .sheetCornerRadius(AppDesign.Radius.sheet)
+      }
+    }
+  }
 
-      ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
-          if let configuration = settings.configuration {
-            SettingsCard(title: "处理方式") {
-              VStack(alignment: .leading, spacing: 14) {
-                OpenLessSegmentedControl(
-                  items: [("traditional", "语音转写"), ("multimodal", "音频模型")],
-                  selection: $pipeline,
-                  hapticsEnabled: controller.preferences.haptics
-                )
-                .accessibilityIdentifier("pipelinePicker")
-
-                if pipeline == "traditional" {
-                  Toggle("自动润色", isOn: $polish)
-                    .tint(AppDesign.accent)
-                    .accessibilityIdentifier("enablePolish")
-                    .onChange(of: polish) { next in
-                      guard hydratedDraft, settings.configuration?.polishEnabled != next else { return }
-                      commitPipelineChange(pipelineMode: pipeline, polishEnabled: next)
-                    }
-                }
-
-                Button("保存处理方式") {
-                  commitPipelineChange(pipelineMode: pipeline, polishEnabled: polish)
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppDesign.accent)
-                .accessibilityIdentifier("savePipeline")
-              }
-              .padding(16)
-              .onChange(of: pipeline) { next in
-                guard hydratedDraft, settings.configuration?.preferences.pipelineMode != next else { return }
-                commitPipelineChange(pipelineMode: next, polishEnabled: polish)
-              }
-            }
-
-            if pipeline == "traditional" {
-              channelSection("语音识别", kind: "asr", channels: configuration.channels.asr, active: configuration.active.asr)
-              channelSection("文字处理", kind: "llm", channels: configuration.channels.llm, active: configuration.active.llm)
-            } else {
-              channelSection("音频模型", kind: "omni", channels: configuration.omniConfigurations, active: configuration.active.omni)
-            }
-          } else if settings.error != nil {
-            EmptyState(
-              illustration: .alert,
-              size: .page,
-              title: "无法读取模型配置",
-              message: "本地提供商与密钥未受影响，请重试。",
-              actionTitle: "重试",
-              actionSecondary: true,
-              retrying: retryingConfiguration
-            ) {
+  private func pipelineSection(_ config: DeveloperConfiguration) -> some View {
+    let isOmni = config.isOmni
+    return VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "处理管线")
+      FlatGroupContainer {
+        VStack(spacing: 12) {
+          Picker("处理方式", selection: Binding(
+            get: { isOmni ? "multimodal" : "traditional" },
+            set: { mode in
               Task {
-                retryingConfiguration = true
-                await settings.refresh()
-                retryingConfiguration = false
+                let ok = await controller.developer.perform([
+                  "action": "updateSettings",
+                  "pipelineMode": mode,
+                  "polishEnabled": config.polishEnabled,
+                ])
+                if ok { dialogAPI.showToast("已切换处理管线", tone: .success) }
               }
             }
+          )) {
+            Text("传统模式（ASR + LLM）").tag("traditional")
+            Text("多模态音频模型").tag("multimodal")
           }
-
-          if settings.error != nil && settings.configuration != nil {
-            Text("暂时未能完成，请检查设置后重试。")
-              .font(.footnote)
-              .foregroundStyle(AppDesign.ink2)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .productCard(padding: 14)
-              .accessibilityIdentifier("developerError")
-          }
-
-          Button(role: .destructive) {
-            confirmExitDeveloper()
-          } label: {
-            Text("重载并退出开发者模式")
-              .foregroundStyle(AppDesign.danger)
-              .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-              .padding(.horizontal, 16)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .groupedInsetCard()
-          .accessibilityIdentifier("exitDeveloperMode")
+          .pickerStyle(.segmented)
         }
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 8)
-        .padding(.bottom, 24)
-      }
-      .dockScrollClearance()
-    }
-    .disabled(controller.restarting)
-    .background(AppDesign.canvas)
-    .navigationBarBackButtonHidden(isPresentedInSheet)
-    .toolbar(isPresentedInSheet ? .hidden : .automatic, for: .navigationBar)
-    .onAppear {
-      syncDraft()
-    }
-    .task(id: scenePhase) {
-      if scenePhase == .active { await settings.refresh() }
-    }
-    .onChange(of: settings.configuration?.preferences.pipelineMode) { _ in syncDraft() }
-    .onChange(of: settings.configuration?.polishEnabled) { _ in syncDraft() }
-  }
+        .padding(14)
 
-  private func syncDraft() {
-    guard let configuration = settings.configuration else { return }
-    hydratedDraft = false
-    pipeline = configuration.preferences.pipelineMode
-    polish = configuration.polishEnabled
-    DispatchQueue.main.async { hydratedDraft = true }
-  }
-
-  private func commitPipelineChange(pipelineMode: String, polishEnabled: Bool) {
-    Task { @MainActor in
-      if await settings.perform([
-        "action": "updateSettings",
-        "pipelineMode": pipelineMode,
-        "polishEnabled": polishEnabled,
-      ]) {
-        notifyIfTextModelReady()
-      } else {
-        syncDraft()
-        DialogAPI.shared.showTransientNotice("保存未完成，请重试。", isError: true)
-      }
-    }
-  }
-
-  private func notifyIfTextModelReady() {
-    guard isPresentedInSheet,
-          let cfg = settings.configuration,
-          cfg.developerMode,
-          cfg.preferences.pipelineMode == "traditional",
-          cfg.credentialsStatus.llmConfigured else { return }
-    onModelConfigured?()
-  }
-
-  private func confirmExitDeveloper() {
-    Task { @MainActor in
-      let accepted = await dialogAPI.confirm(
-        "dev.toggle",
-        title: "退出开发者模式？",
-        message: "退出将切换回默认本机识别并重载应用。",
-        confirmTitle: "重载并退出",
-        destructive: true
-      )
-      if accepted {
-        await controller.reloadDeveloperMode(false)
-      }
-    }
-  }
-
-  @ViewBuilder
-  private func channelSection(_ title: String, kind: String, channels: [DeveloperChannel], active: String) -> some View {
-    SettingsCard(title: title) {
-      if channels.isEmpty {
-        EmptyState(size: .row, title: "尚未添加提供商")
-      } else {
-        ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
-          if index > 0 { Divider().padding(.leading, 16) }
-          HStack(spacing: 12) {
-            NavigationLink {
-              ProviderEditor(
-                settings: settings,
-                kind: kind,
-                channel: channel,
-                autoActivateIfUnconfigured: isPresentedInSheet && kind == "llm",
-                onSaved: { notifyIfTextModelReady() }
-              )
-            } label: {
-              VStack(alignment: .leading, spacing: 3) {
-                Text(channel.title)
-                  .font(.body)
-                  .foregroundStyle(.primary)
-                  .lineLimit(1)
-                Text(channel.model.isEmpty ? channel.providerType : channel.model)
-                  .font(.caption.monospaced())
-                  .foregroundStyle(AppDesign.ink2)
-                  .lineLimit(1)
+        if !isOmni {
+          FlatRowDivider()
+          Toggle("自动润色", isOn: Binding(
+            get: { config.polishEnabled },
+            set: { next in
+              Task {
+                let ok = await controller.developer.perform([
+                  "action": "updateSettings",
+                  "pipelineMode": "traditional",
+                  "polishEnabled": next,
+                ], changesRuntime: false)
+                if ok { dialogAPI.showToast(next ? "已开启自动润色" : "已关闭自动润色", tone: .info) }
               }
-              .frame(maxWidth: .infinity, alignment: .leading)
+            }
+          ))
+          .font(.subheadline)
+          .padding(.horizontal, 16)
+          .frame(height: 50)
+        }
+      }
+    }
+  }
+
+  private func channelSection(
+    title: String,
+    kind: String,
+    channels: [DeveloperChannel],
+    activeID: String,
+    allowAdd: Bool
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: title, trailing: "\(channels.count)")
+      FlatGroupContainer {
+        ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
+          if index > 0 { FlatRowDivider() }
+          let isActive = channel.id == activeID
+          HStack(spacing: 12) {
+            Button {
+              AppHaptics.selection()
+              Task {
+                let ok = await controller.developer.perform([
+                  "action": "setActive",
+                  "kind": kind,
+                  "channelID": channel.id,
+                ])
+                if ok { dialogAPI.showToast("已选用 \(channel.title)", tone: .success) }
+              }
+            } label: {
+              HStack(spacing: 10) {
+                Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                  .font(.system(size: 20))
+                  .foregroundStyle(isActive ? AppDesign.accent : AppDesign.inkTertiary)
+
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(channel.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppDesign.ink)
+                  Text(channel.model.isEmpty ? channel.providerType : channel.model)
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.inkSecondary)
+                    .lineLimit(1)
+                }
+                Spacer()
+              }
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            FixedActionPill(
-              title: channel.id == active ? "已选用" : "使用",
-              active: channel.id == active,
-              disabled: channel.id == active || channel.supported == false,
-              width: 74
-            ) {
-              Task {
-                if await settings.perform(["action": "setActive", "kind": kind, "channelID": channel.id]),
-                   kind == "llm" {
-                  notifyIfTextModelReady()
-                }
-              }
+            Button {
+              editorTarget = EditorTarget(kind: kind, channel: channel)
+            } label: {
+              Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(AppDesign.inkSecondary)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(AppDesign.surfaceSecondary))
             }
+            .buttonStyle(.plain)
           }
           .padding(.horizontal, 16)
-          .padding(.vertical, 10)
+          .padding(.vertical, 12)
         }
-      }
-      if kind != "omni" {
-        Divider().padding(.leading, 16)
-        NavigationLink {
-          ProviderEditor(
-            settings: settings,
-            kind: kind,
-            channel: nil,
-            autoActivateIfUnconfigured: isPresentedInSheet && kind == "llm",
-            onSaved: { notifyIfTextModelReady() }
-          )
-        } label: {
-          HStack {
-            Text("添加提供商").foregroundStyle(AppDesign.accent)
-            Spacer()
-            KubaiIconView(.chevR, size: 14, strokeWidth: 2, color: AppDesign.ink3)
+
+        if allowAdd {
+          if !channels.isEmpty { FlatRowDivider() }
+          Button {
+            AppHaptics.selection()
+            editorTarget = EditorTarget(kind: kind, channel: nil)
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: "plus.circle.fill")
+                .foregroundStyle(AppDesign.accent)
+              Text("添加提供商")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppDesign.accent)
+              Spacer()
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 50)
+            .contentShape(Rectangle())
           }
-          .padding(.horizontal, 16)
-          .frame(minHeight: 48)
-          .contentShape(Rectangle())
+          .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("addProvider-" + kind)
       }
     }
   }
+
+  private var exitDeveloperSection: some View {
+    Button(role: .destructive) {
+      dialogAPI.confirm(
+        title: "重载并退出开发者模式",
+        message: "退出后将恢复普通模式的本地默认识别引擎。",
+        confirmTitle: "重载并退出",
+        destructive: true
+      ) {
+        Task { await controller.reloadDeveloperMode(false) }
+      }
+    } label: {
+      Text("重载并退出开发者模式")
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(AppDesign.danger)
+        .frame(maxWidth: .infinity)
+        .frame(height: 48)
+        .background(RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous).fill(AppDesign.surface))
+        .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous).strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
+    }
+    .buttonStyle(.plain)
+  }
 }
 
-private struct ProviderEditor: View {
-  @ObservedObject var settings: DeveloperSettings
-  let kind: String
-  let channel: DeveloperChannel?
-  var autoActivateIfUnconfigured: Bool = false
-  var onSaved: (@MainActor () -> Void)? = nil
-  @Environment(\.dismiss) private var dismiss
-  @ObservedObject private var dialogAPI = DialogAPI.shared
-  @State private var providerType = ""
-  @State private var name = ""
-  @State private var endpoint = ""
-  @State private var model = ""
-  @State private var apiKey = ""
-  @State private var extra: [String: String] = [:]
-  @State private var modelOptions: [String] = []
-  @State private var connectionResult: String?
-  @State private var testingConnection = false
-  @State private var loadingModels = false
-  @State private var savingChannel = false
+// MARK: - Add / Edit Provider Sheet (Fixes M10: strict URL & model validation)
 
-  private var providers: [DeveloperProvider] {
-    settings.configuration?.providerDescriptors.filter { $0.kind == kind && $0.supported } ?? []
+private struct ProviderEditorSheet: View {
+  let kind: String
+  let existing: DeveloperChannel?
+  let descriptors: [DeveloperProvider]
+  @ObservedObject var developer: DeveloperSettings
+  @ObservedObject var dialogAPI: DialogAPI
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var providerType: String
+  @State private var name: String
+  @State private var endpoint: String
+  @State private var model: String
+  @State private var apiKey = ""
+  @State private var showKey = false
+  @State private var fetchedModels: [String] = []
+  @State private var fetchingModels = false
+  @State private var validating = false
+
+  init(
+    kind: String,
+    existing: DeveloperChannel?,
+    descriptors: [DeveloperProvider],
+    developer: DeveloperSettings,
+    dialogAPI: DialogAPI
+  ) {
+    self.kind = kind
+    self.existing = existing
+    self.descriptors = descriptors
+    self.developer = developer
+    self.dialogAPI = dialogAPI
+    let initialType = existing?.providerType ?? descriptors.first?.providerType ?? "custom"
+    let descriptor = descriptors.first { $0.providerType == initialType }
+    _providerType = State(initialValue: initialType)
+    _name = State(initialValue: existing?.name ?? descriptor?.title ?? "")
+    _endpoint = State(initialValue: existing?.endpoint ?? descriptor?.defaultEndpoint ?? "")
+    _model = State(initialValue: existing?.model ?? descriptor?.defaultModel ?? "")
   }
-  private var selected: DeveloperProvider? { providers.first { $0.providerType == providerType } }
-  private var isNative: Bool { ["ios-sensevoice", "apple-speech"].contains(providerType) }
+
+  private var isLocalProvider: Bool {
+    ["ios-sensevoice", "apple-speech"].contains(providerType)
+  }
+
+  private var endpointError: String? {
+    guard !isLocalProvider else { return nil }
+    let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "请输入有效的 API 地址" }
+    guard let url = URL(string: trimmed),
+          let scheme = url.scheme?.lowercased(),
+          (scheme == "https" || scheme == "http"),
+          url.host != nil
+    else {
+      return "API 地址必须以 http:// 或 https:// 开头"
+    }
+    return nil
+  }
+
+  private var modelError: String? {
+    guard !isLocalProvider else { return nil }
+    if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return "请输入模型名称"
+    }
+    return nil
+  }
+
+  private var canSave: Bool {
+    endpointError == nil && modelError == nil && !developer.busy
+  }
 
   var body: some View {
-    VStack(spacing: 0) {
-      LiquidGlassSubpageNavBar(title: channel == nil ? "添加提供商" : "提供商配置")
-
+    NavigationStack {
       Form {
-        Section("提供商") {
-          Picker("协议", selection: $providerType) {
-            ForEach(providers) { Text($0.title).tag($0.providerType) }
+        Section("提供商类型") {
+          Picker("协议预设", selection: $providerType) {
+            ForEach(descriptors) { desc in
+              Text(desc.title).tag(desc.providerType)
+            }
           }
-          .pickerStyle(.navigationLink)
-          .disabled(channel != nil)
-          .accessibilityIdentifier("providerType")
-          TextField("名称", text: $name)
-            .accessibilityIdentifier("providerName")
+          .disabled(existing != nil)
+          .onChange(of: providerType) { next in
+            if existing == nil, let desc = descriptors.first(where: { $0.providerType == next }) {
+              name = desc.title
+              endpoint = desc.defaultEndpoint ?? ""
+              model = desc.defaultModel ?? ""
+            }
+          }
+
+          TextField("显示名称", text: $name)
         }
 
-        if !isNative {
-          Section("连接配置") {
-            TextField("API 地址", text: $endpoint)
-              .keyboardType(.URL)
+        if !isLocalProvider {
+          Section("接口配置") {
+            TextField("API 地址（https://…）", text: $endpoint)
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
-              .accessibilityIdentifier("providerEndpoint")
+              .keyboardType(.URL)
+            if let endpointError {
+              Text(endpointError).font(.caption).foregroundStyle(AppDesign.danger)
+            }
+
             TextField("模型 ID", text: $model)
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
-              .accessibilityIdentifier("providerModel")
-            SecureField(channel?.hasAPIKey == true ? "API Key（已保存，留空保留）" : "API Key", text: $apiKey)
-              .textInputAutocapitalization(.never)
-              .autocorrectionDisabled()
-              .accessibilityIdentifier("providerAPIKey")
-            if let channel {
+            if let modelError {
+              Text(modelError).font(.caption).foregroundStyle(AppDesign.danger)
+            }
+
+            HStack {
+              if showKey {
+                TextField(existing?.hasAPIKey == true ? "API Key（已保存，留空保留）" : "API Key", text: $apiKey)
+                  .textInputAutocapitalization(.never)
+                  .autocorrectionDisabled()
+              } else {
+                SecureField(existing?.hasAPIKey == true ? "API Key（已保存，留空保留）" : "API Key", text: $apiKey)
+              }
               Button {
-                loadingModels = true
-                Task {
-                  modelOptions = await settings.models(kind: kind, channelID: channel.id)
-                  loadingModels = false
-                }
+                showKey.toggle()
               } label: {
-                HStack(spacing: 8) {
-                  Text("获取模型列表")
-                  Spacer()
-                  if loadingModels { ProgressView().controlSize(.small) }
-                }
+                Image(systemName: showKey ? "eye.slash" : "eye")
+                  .foregroundStyle(AppDesign.inkSecondary)
               }
-              .disabled(loadingModels || settings.busy)
-              if !modelOptions.isEmpty {
-                Picker("可用模型", selection: $model) {
-                  ForEach(modelOptions, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.navigationLink)
-              }
+              .buttonStyle(.plain)
             }
           }
+        }
 
-          if !credentialFields.isEmpty {
-            Section("额外认证字段") {
-              ForEach(credentialFields, id: \.0) { account, title in
-                SecureField(
-                  title + "（留空保留）",
-                  text: Binding(get: { extra[account] ?? "" }, set: { extra[account] = $0 })
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+        if let existing, !isLocalProvider {
+          Section("连接与模型") {
+            Button {
+              fetchingModels = true
+              Task {
+                defer { fetchingModels = false }
+                fetchedModels = await developer.models(kind: kind, channelID: existing.id)
+                if fetchedModels.isEmpty {
+                  dialogAPI.showToast("未获取到可用模型列表", tone: .warning)
+                }
               }
-            }
-          }
-
-          if let channel {
-            Section {
+            } label: {
               HStack {
-                Button {
-                  testingConnection = true
-                  connectionResult = nil
-                  Task {
-                    let ok = await settings.validate(kind: kind, channelID: channel.id)
-                    testingConnection = false
-                    connectionResult = ok ? "连接成功" : nil
-                  }
-                } label: {
-                  HStack(spacing: 8) {
-                    Text("测试连接")
-                    if testingConnection { ProgressView().controlSize(.small) }
-                  }
-                }
-                .disabled(testingConnection || settings.busy)
+                Text("获取模型列表")
                 Spacer()
-                if let connectionResult {
-                  Text(LocalizedStringKey(connectionResult))
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(AppDesign.success)
+                if fetchingModels { ProgressView().controlSize(.small) }
+              }
+            }
+
+            if !fetchedModels.isEmpty {
+              Picker("选择模型", selection: $model) {
+                ForEach(fetchedModels, id: \.self) { m in
+                  Text(m).tag(m)
                 }
+              }
+            }
+
+            Button {
+              validating = true
+              Task {
+                defer { validating = false }
+                let ok = await developer.validate(kind: kind, channelID: existing.id)
+                dialogAPI.showToast(ok ? "连接验证通过" : "连接验证未通过", tone: ok ? .success : .error)
+              }
+            } label: {
+              HStack {
+                Text("测试连接")
+                Spacer()
+                if validating { ProgressView().controlSize(.small) }
               }
             }
           }
         }
 
-        if settings.error != nil {
+        if let existing, kind != "omni" {
           Section {
-            Text("暂时未能完成，请检查设置后重试。")
-              .foregroundStyle(AppDesign.ink2)
-              .font(.footnote)
-          }
-        }
-
-        Section {
-          Button {
-            savingChannel = true
-            Task {
-              await save()
-              savingChannel = false
-            }
-          } label: {
-            HStack(spacing: 8) {
-              Text("保存")
-                .fontWeight(.semibold)
-              if savingChannel { ProgressView().controlSize(.small) }
-            }
-          }
-          .disabled(selected == nil || name.trimmingCharacters(in: .whitespaces).isEmpty || savingChannel || settings.busy)
-          .accessibilityIdentifier("saveProvider")
-          if let channel, kind != "omni" {
             Button("删除提供商与密钥", role: .destructive) {
-              Task { @MainActor in
-                let accepted = await dialogAPI.confirm(
-                  "provider.delete",
-                  title: "删除提供商？",
-                  message: "将移除此配置及本机保存的密钥。",
-                  confirmTitle: "删除",
-                  destructive: true
-                )
-                guard accepted else { return }
-                if await settings.perform(["action": "deleteChannel", "kind": kind, "channelID": channel.id]) {
+              Task {
+                let ok = await developer.perform([
+                  "action": "deleteChannel",
+                  "kind": kind,
+                  "channelID": existing.id,
+                ])
+                if ok {
+                  dialogAPI.showToast("已删除提供商", tone: .info)
                   dismiss()
                 }
               }
@@ -440,85 +413,40 @@ private struct ProviderEditor: View {
           }
         }
       }
-      .scrollContentBackground(.hidden)
-    }
-    .background(AppDesign.canvas)
-    .onAppear {
-      providerType = channel?.providerType ?? providers.first?.providerType ?? ""
-      name = channel?.title ?? selected?.title ?? ""
-      endpoint = channel?.endpoint ?? selected?.defaultEndpoint ?? ""
-      model = channel?.model ?? selected?.defaultModel ?? ""
-      modelOptions = selected?.staticModels ?? []
-    }
-    .onChange(of: providerType) { _ in
-      guard channel == nil else { return }
-      name = selected?.title ?? providerType
-      endpoint = selected?.defaultEndpoint ?? ""
-      model = selected?.defaultModel ?? ""
-      apiKey = ""
-      extra = [:]
-    }
-    .onDisappear { apiKey = ""; extra = [:] }
-  }
-
-  private func save() async {
-    if !isNative {
-      guard let url = URL(string: endpoint), ["https", "http"].contains(url.scheme), url.host != nil else {
-        settings.error = "请输入有效的 HTTP 或 HTTPS API 地址。"
-        return
+      .navigationTitle(existing == nil ? "添加提供商" : "配置提供商")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("保存") {
+            save()
+          }
+          .disabled(!canSave)
+        }
       }
     }
-    var value: [String: Any] = [
+  }
+
+  private func save() {
+    var payload: [String: Any] = [
       "action": "saveChannel",
       "kind": kind,
       "providerType": providerType,
-      "name": name,
-      "endpoint": endpoint,
-      "model": model,
-      "credentialFields": extra.filter { !$0.value.isEmpty },
+      "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+      "endpoint": endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+      "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
     ]
-    if let channel { value["channelID"] = channel.id }
-    if !apiKey.isEmpty { value["apiKey"] = apiKey }
-    let previousIDs = Set((settings.configuration?.channels.llm ?? []).map(\.id))
-    if await settings.perform(value) {
-      if autoActivateIfUnconfigured && settings.configuration?.credentialsStatus.llmConfigured != true {
-        let targetID: String?
-        if let existing = channel?.id {
-          targetID = existing
-        } else {
-          targetID = settings.configuration?.channels.llm.first(where: { !previousIDs.contains($0.id) })?.id
-            ?? settings.configuration?.channels.llm.last?.id
-        }
-        if let targetID {
-          _ = await settings.perform(["action": "setActive", "kind": kind, "channelID": targetID])
-        }
+    if let existing { payload["channelID"] = existing.id }
+    let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedKey.isEmpty { payload["apiKey"] = trimmedKey }
+    Task {
+      let ok = await developer.perform(payload)
+      if ok {
+        dialogAPI.showToast("已保存提供商配置", tone: .success)
+        dismiss()
       }
-      apiKey = ""
-      extra = [:]
-      dismiss()
-      onSaved?()
-    }
-  }
-
-  private var credentialFields: [(String, String)] {
-    switch providerType {
-    case "volcengine":
-      [
-        ("volcengine.app_key", "App Key"),
-        ("volcengine.access_key", "Access Key"),
-        ("volcengine.resource_id", "Resource ID"),
-        ("volcengine.service", "Service"),
-        ("volcengine.auth_mode", "Auth Mode"),
-        ("volcengine.api_key", "API Key"),
-      ]
-    case "iflytek": [("xfyun.app_id", "App ID"), ("xfyun.api_key", "API Key")]
-    case "tencent-cloud":
-      [
-        ("tencent_cloud.app_id", "App ID"),
-        ("tencent_cloud.secret_id", "Secret ID"),
-        ("tencent_cloud.secret_key", "Secret Key"),
-      ]
-    default: []
     }
   }
 }

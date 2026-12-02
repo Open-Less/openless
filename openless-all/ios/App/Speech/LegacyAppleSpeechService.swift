@@ -15,6 +15,7 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
   private var lastFailure: String?
   private var finalReceived = false
   private var finishing = false
+  private var failureReported = false
   private var bytes: UInt64 = 0
   private(set) var sessionID: String?
 
@@ -37,7 +38,7 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
     request.taskHint = .dictation
     self.recognizer = recognizer
     self.request = request
-    transcript = ""; bytes = 0; finalReceived = false; finishing = false; lastFailure = nil
+    transcript = ""; bytes = 0; finalReceived = false; finishing = false; failureReported = false; lastFailure = nil
     sessionID = id
     recognition = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
       // Only value snapshots cross the legacy callback's unspecified queue.
@@ -53,7 +54,10 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
         } else if let message {
           self.lastFailure = message
           self.resolve(error: VoiceFailure.recognition(message))
-          failed(message)
+          if !self.finishing && !self.failureReported {
+            self.failureReported = true
+            failed(message)
+          }
         }
       }
     }
@@ -102,6 +106,6 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
     resolve(error: VoiceFailure.cancelled)
     recognition?.cancel(); recognition = nil
     request = nil; recognizer = nil
-    transcript = ""; bytes = 0; finishing = false; finalReceived = false; lastFailure = nil
+    transcript = ""; bytes = 0; finishing = false; failureReported = false; finalReceived = false; lastFailure = nil
   }
 }

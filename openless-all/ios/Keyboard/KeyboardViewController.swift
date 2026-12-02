@@ -45,7 +45,7 @@ final class KeyboardViewController: UIInputViewController {
   private var builtNeedsGlobe: Bool?
   private var builtLanguage: KeyboardLanguage?
   private var builtVoicePlacement: VoiceButtonPlacement?
-  private var disabledGestureHashes: Set<ObjectIdentifier> = []
+  private let disabledGestures = NSHashTable<UIGestureRecognizer>.weakObjects()
 
   // MARK: - Rime & Prediction State
   private var rime: OLRimeSession?
@@ -61,9 +61,10 @@ final class KeyboardViewController: UIInputViewController {
   )
   private var candidateAnchor: CandidateAnchor?
   private var lastEnglishPredictionAnchor: CandidateAnchor?
+  private var lastChinesePredictionAnchor: CandidateAnchor?
   private var hasNextPage = false
   private var hasMarkedText = false
-  private var selfEditing = false
+  private var selfEditSuppressionDepth = 0
   private var englishWord = ""
   private var lastEnglishCorrections: [String] = []
   private var lastSpaceTapUptime: TimeInterval = 0
@@ -73,7 +74,10 @@ final class KeyboardViewController: UIInputViewController {
   private var vocabularyRetryAfter = Date.distantPast
 
   // MARK: - Voice State
-  // TODO: voice capture rewrite — restore voice session state here.
+  private var voiceController: KeyboardVoiceController?
+  private var hasVoiceSession = false
+  private var voiceCaptureReady = false
+  private var suppressPreferencesSync = false
   private var localPhase: VoicePhase = .inactive {
     didSet {
       if localPhase == .error && oldValue != .error { voiceFailureFeedback() }
@@ -124,6 +128,7 @@ final class KeyboardViewController: UIInputViewController {
     hasDictationKey = true
 
     let kbInputView = KeyboardAudioInputView(frame: .zero, inputViewStyle: .keyboard)
+    kbInputView.allowsSelfSizing = true
     kbInputView.backgroundColor = .clear
     kbInputView.isOpaque = false
     kbInputView.clipsToBounds = false
@@ -191,8 +196,9 @@ final class KeyboardViewController: UIInputViewController {
     ])
 
     self.inputView = kbInputView
+    installInputViewHeightConstraint()
 
-    // TODO: voice capture rewrite — attach new voice capture host/webview here.
+    setupVoiceController()
     loadRime()
     reconnect()
   }
@@ -210,43 +216,58 @@ final class KeyboardViewController: UIInputViewController {
     keyboardIsVisible = true
     disableWindowGestureDelay()
     refreshConnectionIfNeeded(force: true)
+    if hasFullAccess, let mailbox {
+      try? mailbox.set(KeyboardExtensionStatus(hasFullAccess: true), for: KeyboardExtensionStatus.mailboxKey)
+    }
     rebuildKeyboardIfNeeded()
     giellaKeyboard?.updateTheme(DictusTheme.current(for: traitCollection))
     updateHeightConstraints()
     refreshSystemLexicon()
     readState()
-    changedInput()
-    updateReturnKey()
-    updateAutoCapitalization()
-    refreshTypingCandidates()
-    syncChromeState()
+    if let hostView = inputView {
+      voiceController?.handleKeyboardWillAppear(
+        in: hostView,
+        mode: preferences.voiceCaptureMode,
+        hasFullAccess: hasFullAccess
+      )
+    }
+    handleHostTextContextChange()
   }
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     if isFirstLayoutPass {
       isFirstLayoutPass = false
-      DispatchQueue.main.async { [weak self] in
-        self?.installInputViewHeightConstraint()
-      }
+      installInputViewHeightConstraint()
     }
   }
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     keyboardIsVisible = false
-    giellaKeyboard?.cancelKeyRepeat()
-    giellaKeyboard?.removeAllOverlays()
+    commitComposition()
+    if hasMarkedText {
+      textDocumentProxy.unmarkText()
+      hasMarkedText = false
+    }
+    giellaKeyboard?.cancelActiveInteractions()
+    holdVoiceActive = false
+    holdStartedOnBottomKey = false
+    voiceController?.handleKeyboardWillDisappear()
     chromeModel.waveformDriver.sync(status: .idle, isVisible: false)
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     restoreWindowGestureDelay()
+    if !localPhase.isBusy {
+      mailbox?.close(checkpoint: true)
+    }
   }
 
   override func didReceiveMemoryWarning() {
     super.didReceiveMemoryWarning()
+    voiceController?.handleMemoryWarning()
   }
 
   override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -267,19 +288,19 @@ final class KeyboardViewController: UIInputViewController {
 
   override func textDidChange(_ textInput: UITextInput?) {
     super.textDidChange(textInput)
-    changedInput()
-    updateReturnKey()
-    updateAutoCapitalization()
-    refreshTypingCandidates()
-    syncChromeState()
+    handleHostTextContextChange()
   }
 
   override func selectionDidChange(_ textInput: UITextInput?) {
     super.selectionDidChange(textInput)
-    changedInput()
+    handleHostTextContextChange()
+  }
+
+  private func handleHostTextContextChange() {
+    changedInput(sync: false)
     updateReturnKey()
     updateAutoCapitalization()
-    refreshTypingCandidates()
+    refreshTypingCandidates(sync: false)
     syncChromeState()
   }
 
@@ -289,19 +310,15 @@ final class KeyboardViewController: UIInputViewController {
     guard let gestures = view.window?.gestureRecognizers else { return }
     for gesture in gestures where gesture.delaysTouchesBegan {
       gesture.delaysTouchesBegan = false
-      disabledGestureHashes.insert(ObjectIdentifier(gesture))
+      disabledGestures.add(gesture)
     }
   }
 
   private func restoreWindowGestureDelay() {
-    guard !disabledGestureHashes.isEmpty, let gestures = view.window?.gestureRecognizers else {
-      disabledGestureHashes.removeAll()
-      return
-    }
-    for gesture in gestures where disabledGestureHashes.contains(ObjectIdentifier(gesture)) {
+    for gesture in disabledGestures.allObjects {
       gesture.delaysTouchesBegan = true
     }
-    disabledGestureHashes.removeAll()
+    disabledGestures.removeAllObjects()
   }
 
   // MARK: - Layout & Fixed Height (Zero Height Jump on Notices/Errors)
@@ -364,7 +381,6 @@ final class KeyboardViewController: UIInputViewController {
       hostingBottomExpanded?.isActive = true
     }
     inputView?.setNeedsLayout()
-    inputView?.layoutIfNeeded()
   }
 
   private func rebuildKeyboardIfNeeded(force: Bool = false) {
@@ -497,6 +513,7 @@ final class KeyboardViewController: UIInputViewController {
     lastFullAccess = hasFullAccess
     connectionRetryAfter = Date().addingTimeInterval(5)
     mailbox = hasFullAccess ? (try? SharedContainer.openMailbox()) : nil
+    suppressPreferencesSync = true
     if let data = UserDefaults.standard.data(forKey: SharedContract.preferencesKey),
       let prefs = try? SharedContract.decode(KeyboardPreferences.self, from: data), prefs.version == 1 {
       preferences = prefs
@@ -506,6 +523,8 @@ final class KeyboardViewController: UIInputViewController {
       preferences = saved
     }
     activeTranslationModeID = preferences.translationOutputLanguage
+    suppressPreferencesSync = false
+    voiceController?.attach(controller: self, mailbox: mailbox)
     observer = MailboxObserver(name: SharedContainer.stateNotification) { [weak self] in
       self?.readState()
     }
@@ -519,6 +538,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func savePreferences() {
+    guard !suppressPreferencesSync else { return }
     if let data = try? SharedContract.encode(preferences) {
       UserDefaults.standard.set(data, forKey: SharedContract.preferencesKey)
     }
@@ -565,6 +585,7 @@ final class KeyboardViewController: UIInputViewController {
         self.lexiconRequestPending = false
         self.predictionEngine.setSupplementaryEntries(prepared)
         self.lastEnglishPredictionAnchor = nil
+        self.lastChinesePredictionAnchor = nil
         guard self.keyboardIsVisible else { return }
         if self.preedit.isEmpty { self.refreshTypingCandidates() }
         else { self.updateCompositionCandidates() }
@@ -609,30 +630,36 @@ final class KeyboardViewController: UIInputViewController {
       (try? proposals.validate()) != nil, (try? words.validate()) != nil,
       proposals.generation == words.generation, !proposals.visible().isEmpty else {
       currentProposalGeneration = nil
-      chromeModel.vocabularyProposals = []
+      if !chromeModel.vocabularyProposals.isEmpty {
+        chromeModel.vocabularyProposals = []
+      }
       return
     }
     currentProposalGeneration = proposals.generation
-    chromeModel.vocabularyProposals = proposals.visible().map {
+    let mapped = proposals.visible().map {
       OpenLessVocabularyProposalChoice(id: $0.id, phrase: $0.phrase)
+    }
+    if chromeModel.vocabularyProposals != mapped {
+      chromeModel.vocabularyProposals = mapped
     }
   }
 
   private func sendVocabularyDecision(_ decision: VocabularyDecision) {
-    // TODO: voice capture rewrite — forward vocabulary decision through the new host channel.
-    _ = decision
+    voiceController?.sendVocabularyDecision(decision)
     chromeModel.vocabularyProposals = []
   }
 
   // MARK: - Typing, Editing & Candidates
 
-  private func changedInput() {
-    guard !selfEditing else { return }
+  private func changedInput(sync: Bool = true) {
+    guard selfEditSuppressionDepth == 0 else { return }
     guard let documentID = DocumentIdentity.read(from: textDocumentProxy) else {
       lastDocumentID = nil
+      lastChinesePredictionAnchor = nil
+      lastEnglishPredictionAnchor = nil
       _ = rime?.clearComposition()
       preedit = ""; rawInput = ""; candidates = []; hasMarkedText = false; hasNextPage = false
-      syncChromeState()
+      if sync { syncChromeState() }
       return
     }
     revision &+= 1
@@ -640,11 +667,13 @@ final class KeyboardViewController: UIInputViewController {
     if newlyAttached {
       if lastDocumentID != nil { voiceInsertedText = false }
       lastDocumentID = documentID
+      lastChinesePredictionAnchor = nil
+      lastEnglishPredictionAnchor = nil
       _ = rime?.clearComposition()
       preedit = ""; rawInput = ""; candidates = []; hasMarkedText = false; hasNextPage = false
       if chromeModel.areaMode == .candidatesExpanded { setAreaMode(.keys) }
     }
-    syncChromeState()
+    if sync { syncChromeState() }
   }
 
   private func handleCharacterInput(_ text: String) {
@@ -836,13 +865,18 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
-  private func edit(_ operation: () -> Void) {
-    guard DocumentIdentity.read(from: textDocumentProxy) != nil else { return }
+  @discardableResult
+  private func edit(_ operation: () -> Void) -> Bool {
+    guard DocumentIdentity.read(from: textDocumentProxy) != nil else { return false }
     undoRecord = nil
-    selfEditing = true
+    selfEditSuppressionDepth += 1
     operation()
-    selfEditing = false
     revision &+= 1
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.selfEditSuppressionDepth = max(0, self.selfEditSuppressionDepth - 1)
+    }
+    return true
   }
 
   private func commitComposition() {
@@ -922,9 +956,9 @@ final class KeyboardViewController: UIInputViewController {
     )
   }
 
-  private func refreshTypingCandidates() {
-    if preferences.language == .english { updateEnglishCandidates() }
-    else if preedit.isEmpty { updateChineseCandidates() }
+  private func refreshTypingCandidates(sync: Bool = true) {
+    if preferences.language == .english { updateEnglishCandidates(sync: sync) }
+    else if preedit.isEmpty { updateChineseCandidates(sync: sync) }
   }
 
   private func updateCompositionCandidates() {
@@ -942,10 +976,10 @@ final class KeyboardViewController: UIInputViewController {
     syncChromeState()
   }
 
-  private func updateEnglishCandidates() {
+  private func updateEnglishCandidates(sync: Bool = true) {
     guard predictionAllowed, let anchor = currentCandidateAnchor else {
       englishWord = ""; lastEnglishCorrections = []; candidates = []; candidateAnchor = nil
-      syncChromeState()
+      if sync { syncChromeState() }
       return
     }
     if lastEnglishPredictionAnchor == anchor, candidateAnchor == anchor { return }
@@ -966,18 +1000,21 @@ final class KeyboardViewController: UIInputViewController {
       candidates = predictionEngine.englishCandidates(for: input, corrections: corrections, completions: completions)
     }
     hasNextPage = false
-    syncChromeState()
+    if sync { syncChromeState() }
   }
 
-  private func updateChineseCandidates() {
+  private func updateChineseCandidates(sync: Bool = true) {
     guard preedit.isEmpty else { return }
-    candidateAnchor = predictionAllowed ? currentCandidateAnchor : nil
-    candidates = candidateAnchor.map { anchor in
+    let anchor = predictionAllowed ? currentCandidateAnchor : nil
+    if anchor != nil, lastChinesePredictionAnchor == anchor, candidateAnchor == anchor { return }
+    lastChinesePredictionAnchor = anchor
+    candidateAnchor = anchor
+    candidates = anchor.map { anchor in
       let nextIsHan = anchor.after.first?.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) } == true
       return nextIsHan ? [] : predictionEngine.chineseCandidates(before: anchor.before)
     } ?? []
     hasNextPage = false
-    syncChromeState()
+    if sync { syncChromeState() }
   }
 
   private func selectCandidate(at index: Int) {
@@ -1014,33 +1051,188 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
-  // MARK: - Voice Entry (Stubbed Pending Voice Capture Rewrite)
+  // MARK: - Voice Entry (Dual-Mode: Mode B WebView On-Demand + Mode A PiP Keep-Alive)
+
+  private func setupVoiceController() {
+    let controller = KeyboardVoiceController(
+      callbacks: .init(
+        onPhaseChanged: { [weak self] phase, hasSession, ready in
+          guard let self else { return }
+          let wasBusy = self.localPhase.isBusy
+          self.localPhase = phase
+          self.hasVoiceSession = hasSession
+          self.voiceCaptureReady = ready
+          if !phase.isBusy {
+            self.holdVoiceActive = false
+            self.holdStartedOnBottomKey = false
+            if wasBusy, let deferred = self.deferredPreferences {
+              self.deferredPreferences = nil
+              self.applyRemotePreferences(deferred)
+            }
+          }
+          self.syncChromeState()
+        },
+        onLevelChanged: { [weak self] rms in
+          self?.chromeModel.waveformDriver.pushLevel(rms)
+        },
+        onElapsedChanged: { [weak self] seconds in
+          guard let self else { return }
+          let floored = Double(max(0, Int(seconds)))
+          if self.chromeModel.elapsedSeconds != floored {
+            self.chromeModel.elapsedSeconds = floored
+          }
+        },
+        onPartialTranscript: { [weak self] text in
+          guard let self, self.chromeModel.partialTranscript != text else { return }
+          self.chromeModel.partialTranscript = text
+        },
+        onInsertText: { [weak self] text, requestedTarget in
+          self?.insertVoiceText(text, requestedTarget: requestedTarget) ?? false
+        },
+        onNotice: { [weak self] message in
+          self?.showNotice(message)
+        },
+        onCapabilitiesUpdated: { [weak self] capabilities in
+          guard let self else { return }
+          if self.cachedConfiguredCapabilities != capabilities {
+            self.cachedConfiguredCapabilities = capabilities
+            self.syncChromeState()
+          }
+        },
+        onOpenURL: { [weak self] url, completion in
+          guard let self else {
+            completion(false)
+            return
+          }
+          KeyboardOpenURLBridge.open(url, from: self, completion: completion)
+        },
+        currentTarget: { [weak self] in
+          self?.target
+        }
+      )
+    )
+    voiceController = controller
+    controller.attach(controller: self, mailbox: mailbox)
+  }
+
+  private func currentVoiceIntent() -> KeyboardVoiceIntent {
+    if let translationID = activeTranslationModeID,
+      configuredCapabilities?.canTranslate == true,
+      configuredCapabilities?.translationTargets.contains(where: { $0.id == translationID }) == true
+    {
+      return KeyboardVoiceIntent(kind: .translation, targetLanguage: translationID)
+    }
+    if let styleID = selectedStyleID,
+      configuredCapabilities?.styles.contains(where: { $0.id == styleID }) == true
+    {
+      return KeyboardVoiceIntent(kind: .dictation, stylePackID: styleID)
+    }
+    return KeyboardVoiceIntent(kind: .dictation)
+  }
+
+  private func beginVoiceCapture() {
+    guard let hostView = inputView else { return }
+    clearNotice()
+    commitComposition()
+    voiceFeedback(starting: true)
+    voiceController?.start(
+      mode: preferences.voiceCaptureMode,
+      language: preferences.language,
+      intent: currentVoiceIntent(),
+      capabilities: configuredCapabilities,
+      target: target,
+      hasFullAccess: hasFullAccess,
+      hostView: hostView
+    )
+  }
 
   private func handleMicTap() {
-    // TODO: voice capture rewrite
+    if localPhase == .recording {
+      voiceAction(.stop)
+    } else if localPhase == .starting {
+      voiceAction(.cancel)
+    } else if !localPhase.isBusy {
+      holdVoiceActive = false
+      holdStartedOnBottomKey = false
+      beginVoiceCapture()
+    }
   }
 
   private func handleMicHoldBegin(fromBottomKey: Bool) {
-    // TODO: voice capture rewrite
-    _ = fromBottomKey
-    holdVoiceActive = false
-    holdStartedOnBottomKey = false
+    guard !localPhase.isBusy else { return }
+    holdVoiceActive = true
+    holdStartedOnBottomKey = fromBottomKey
+    beginVoiceCapture()
   }
 
   private func handleMicHoldEnd(cancelled: Bool) {
-    // TODO: voice capture rewrite
-    _ = cancelled
+    guard holdVoiceActive else { return }
     holdVoiceActive = false
     holdStartedOnBottomKey = false
+    if cancelled || localPhase == .starting {
+      voiceAction(.cancel)
+    } else if localPhase == .recording {
+      voiceAction(.stop)
+    } else {
+      syncChromeState()
+    }
   }
 
   private func voiceAction(_ action: VoiceGesture.Action) {
-    // TODO: voice capture rewrite
-    _ = action
-    holdVoiceActive = false
-    holdStartedOnBottomKey = false
-    localPhase = .inactive
+    switch action {
+    case .start:
+      if !localPhase.isBusy {
+        beginVoiceCapture()
+      }
+    case .stop:
+      holdVoiceActive = false
+      holdStartedOnBottomKey = false
+      voiceFeedback(starting: false)
+      voiceController?.stop()
+    case .cancel:
+      holdVoiceActive = false
+      holdStartedOnBottomKey = false
+      voiceController?.cancel()
+    }
     syncChromeState()
+  }
+
+  @discardableResult
+  private func insertVoiceText(_ text: String, requestedTarget: InputTarget?) -> Bool {
+    guard !text.isEmpty else { return false }
+    commitComposition()
+    let hadSelection = textDocumentProxy.selectedText?.isEmpty == false
+    let inserted = edit {
+      textDocumentProxy.insertText(text)
+    }
+    guard inserted else { return false }
+    if let currentTarget = target ?? requestedTarget {
+      undoRecord = KeyboardUndoRecord(
+        target: currentTarget,
+        text: text,
+        before: textDocumentProxy.documentContextBeforeInput,
+        after: textDocumentProxy.documentContextAfterInput,
+        replacedSelection: hadSelection
+      )
+    }
+    markVoiceTextInserted()
+    updateAutoCapitalization()
+    refreshTypingCandidates(sync: false)
+    syncChromeState()
+    return true
+  }
+
+  private func applyRemotePreferences(_ saved: KeyboardPreferences) {
+    suppressPreferencesSync = true
+    let previousMode = preferences.voiceCaptureMode
+    preferences = saved
+    activeTranslationModeID = saved.translationOutputLanguage
+    suppressPreferencesSync = false
+    if previousMode != saved.voiceCaptureMode {
+      voiceController?.handleModeChanged(saved.voiceCaptureMode, hostView: inputView, hasFullAccess: hasFullAccess)
+    }
+    rebuildKeyboardIfNeeded()
+    updateHeightConstraints()
   }
 
   // MARK: - Shared State Sync
@@ -1049,12 +1241,18 @@ final class KeyboardViewController: UIInputViewController {
     let next = mailbox?.interfacePreferences(hasFullAccess: hasFullAccess) ?? SharedInterfacePreferences()
     let changed = next != interfacePreferences
     interfacePreferences = next
-    chromeModel.interfaceLanguage = next.language
+    if chromeModel.interfaceLanguage != next.language {
+      chromeModel.interfaceLanguage = next.language
+    }
     giellaKeyboard?.localizer = uiText
+    let desiredStyle: UIUserInterfaceStyle
     switch next.theme {
-    case .system: overrideUserInterfaceStyle = .unspecified
-    case .light: overrideUserInterfaceStyle = .light
-    case .dark: overrideUserInterfaceStyle = .dark
+    case .system: desiredStyle = .unspecified
+    case .light: desiredStyle = .light
+    case .dark: desiredStyle = .dark
+    }
+    if overrideUserInterfaceStyle != desiredStyle {
+      overrideUserInterfaceStyle = desiredStyle
     }
     if changed {
       rebuildKeyboardIfNeeded(force: true)
@@ -1070,12 +1268,10 @@ final class KeyboardViewController: UIInputViewController {
       saved.version == 1, saved != preferences {
       if localPhase.isBusy { deferredPreferences = saved }
       else {
-        preferences = saved
-        activeTranslationModeID = saved.translationOutputLanguage
-        rebuildKeyboardIfNeeded()
-        updateHeightConstraints()
+        applyRemotePreferences(saved)
       }
     }
+    voiceController?.refreshFromHost()
     syncChromeState()
   }
 
@@ -1109,7 +1305,7 @@ final class KeyboardViewController: UIInputViewController {
   // MARK: - Chrome State Sync
 
   private func currentVoicePresentation() -> KeyboardVoicePresentation {
-    KeyboardVoicePresentation(phase: localPhase, hasSession: false, captureReady: false)
+    KeyboardVoicePresentation(phase: localPhase, hasSession: hasVoiceSession, captureReady: voiceCaptureReady)
   }
 
   private func syncChromeState() {
@@ -1134,7 +1330,7 @@ final class KeyboardViewController: UIInputViewController {
 
     let caps = configuredCapabilities
     let catalog = caps?.styleCatalog ?? caps?.styles ?? []
-    chromeModel.availableStyles = catalog
+    let nextStyles = catalog
       .filter { $0.id != "builtin.raw" }
       .map { style in
         OpenLessStyleChoice(
@@ -1143,29 +1339,45 @@ final class KeyboardViewController: UIInputViewController {
           ready: caps?.styles.contains(where: { $0.id == style.id }) == true
         )
       }
-    chromeModel.translationTargets = (caps?.translationTargets ?? []).map {
+    if chromeModel.availableStyles != nextStyles {
+      chromeModel.availableStyles = nextStyles
+    }
+    let nextTranslations = (caps?.translationTargets ?? []).map {
       OpenLessTranslationChoice(id: $0.id, title: $0.title)
     }
-    chromeModel.canTranslate = caps?.canTranslate == true
-
-    if let trID = activeTranslationModeID,
-      let target = caps?.translationTargets.first(where: { $0.id == trID }) {
-      chromeModel.activeVoiceModeBadge = target.title
-    } else if let styleID = selectedStyleID,
-      let style = catalog.first(where: { $0.id == styleID }) {
-      chromeModel.activeVoiceModeBadge = style.title
-    } else {
-      chromeModel.activeVoiceModeBadge = nil
+    if chromeModel.translationTargets != nextTranslations {
+      chromeModel.translationTargets = nextTranslations
+    }
+    let nextCanTranslate = caps?.canTranslate == true
+    if chromeModel.canTranslate != nextCanTranslate {
+      chromeModel.canTranslate = nextCanTranslate
     }
 
-    chromeModel.canUndoVoice = !localPhase.isBusy && undoRecord?.matches(
+    let nextBadge: String?
+    if let trID = activeTranslationModeID,
+      let target = caps?.translationTargets.first(where: { $0.id == trID }) {
+      nextBadge = target.title
+    } else if let styleID = selectedStyleID,
+      let style = catalog.first(where: { $0.id == styleID }) {
+      nextBadge = style.title
+    } else {
+      nextBadge = nil
+    }
+    if chromeModel.activeVoiceModeBadge != nextBadge {
+      chromeModel.activeVoiceModeBadge = nextBadge
+    }
+
+    let nextCanUndo = !localPhase.isBusy && undoRecord?.matches(
       target: target,
       before: textDocumentProxy.documentContextBeforeInput,
       after: textDocumentProxy.documentContextAfterInput,
       selection: textDocumentProxy.selectedText
     ) == true
+    if chromeModel.canUndoVoice != nextCanUndo {
+      chromeModel.canUndoVoice = nextCanUndo
+    }
 
-    if presentation == .idle {
+    if presentation == .idle && !chromeModel.partialTranscript.isEmpty {
       chromeModel.partialTranscript = ""
     }
 
@@ -1227,9 +1439,11 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func openContainingApp(_ url: URL) {
-    // TODO: voice capture rewrite — open containing app when settings/voice deep link is wired.
-    _ = url
-    showNotice("请先在 OpenLess 中完成设置。")
+    KeyboardOpenURLBridge.open(url, from: self) { [weak self] opened in
+      if !opened {
+        self?.showNotice("请手动打开 OpenLess 完成设置。")
+      }
+    }
   }
 }
 

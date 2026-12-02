@@ -56,21 +56,32 @@ impl VaultStorage for KeychainStorage {
         }
     }
     fn save(&self, bytes: &[u8]) -> Result<(), BackendError> {
-        if security_framework::passwords::set_generic_password(self.service, &self.account, bytes)
-            .is_ok()
-        {
-            return Ok(());
-        }
-        // Recover from duplicate/stale-attribute Keychain collisions on iOS updates/re-signs.
-        let _ =
-            security_framework::passwords::delete_generic_password(self.service, &self.account);
-        security_framework::passwords::set_generic_password(self.service, &self.account, bytes)
-            .map_err(|err| {
-                error(
-                    BackendErrorCode::Platform,
-                    &format!("credential Keychain write failed ({})", err.code()),
+        match security_framework::passwords::set_generic_password(self.service, &self.account, bytes) {
+            Ok(()) => Ok(()),
+            // Only delete-and-reinsert on errSecDuplicateItem (-25299); never wipe the vault on
+            // transient lock errors such as errSecInteractionNotAllowed (-25308).
+            Err(err) if err.code() == -25299 => {
+                let _ = security_framework::passwords::delete_generic_password(
+                    self.service,
+                    &self.account,
+                );
+                security_framework::passwords::set_generic_password(
+                    self.service,
+                    &self.account,
+                    bytes,
                 )
-            })
+                .map_err(|retry_err| {
+                    error(
+                        BackendErrorCode::Platform,
+                        &format!("credential Keychain write failed ({})", retry_err.code()),
+                    )
+                })
+            }
+            Err(err) => Err(error(
+                BackendErrorCode::Platform,
+                &format!("credential Keychain write failed ({})", err.code()),
+            )),
+        }
     }
 }
 
@@ -213,6 +224,7 @@ impl IosCredentialStore {
             Some(Arc::new(KeychainStorage::shared_account())),
         )
     }
+    #[cfg(test)]
     pub(crate) fn open(storage: Arc<dyn VaultStorage>) -> Result<Self, BackendError> {
         Self::open_with_shared(storage, None)
     }
@@ -573,6 +585,18 @@ impl IosCredentialStore {
         })
     }
 }
+impl IosCredentialStore {
+    pub(super) fn clear_sync_secrets(&self) -> Result<(), BackendError> {
+        self.vault.update(|doc| {
+            doc.values.retain(|(k, _)| {
+                !(k.namespace == CredentialNamespace::Application
+                    && k.account.starts_with("cloud-sync.e2ee."))
+            });
+            Ok(())
+        })
+    }
+}
+
 impl CredentialStore for IosCredentialStore {
     fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
         *self
@@ -682,6 +706,13 @@ impl CredentialStore for IosCredentialStore {
         };
         let asr_type = provider_type(ChannelKind::Asr, &asr);
         let llm_type = provider_type(ChannelKind::Llm, &llm);
+        let omni_type = doc
+            .omni_channels
+            .iter()
+            .find(|c| c.id == omni)
+            .map(|c| c.provider_type.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| omni.clone());
         let read = |ns, id: &str, account: &str| {
             doc.values
                 .iter()
@@ -739,7 +770,7 @@ impl CredentialStore for IosCredentialStore {
             ),
             llm_configured: provider_rules::llm_configured(&llm_type, &configuration),
             omni_configured: pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal
-                && provider_rules::omni_configured(&omni, &configuration),
+                && provider_rules::omni_configured(&omni_type, &configuration),
             pipeline_mode,
             ..Default::default()
         };

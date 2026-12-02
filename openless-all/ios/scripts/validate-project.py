@@ -84,4 +84,4 @@ while offset < len(icon):
     offset += length + 12
 assert (root / "Resources/Rime/build/pinyin_simp.table.bin").is_file(), "Build licensed Rime assets first"
 assert not (root / "Config/Local.xcconfig").exists() or "YOUR_TEAM_ID" not in (root / "Config/Local.xcconfig").read_text()
-print("App/keyboard iOS 16, dual-mode voice privacy, transparent brand, App Groups and unverified-PiP boundaries passed.")
+print("App/keyboard iOS 16, voice privacy, transparent brand and App Groups boundaries passed.")

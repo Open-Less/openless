@@ -1883,39 +1883,6 @@ diff --git a/crates/openless-core/src/marketplace.rs b/crates/openless-core/src/
      async fn clear_authentication(&self) -> Result<(), BackendError> {
          self.auth_tombstoned.store(true, Ordering::Release);
          let remove_result = self.credential_store.remove(Self::token_key()?).await;
-@@ -974,30 +1058,9 @@
-                 pairs.append_pair("limit", &limit.to_string());
-             }
-         }
-+        let this = self.clone();
-         Box::pin(async move {
--            let response = crate::net::credential_http_for_url(url.as_str())
--                .get(url)
--                .timeout(Duration::from_secs(10))
--                .send()
--                .await
--                .map_err(|_| {
--                    BackendError::new(
--                        BackendErrorCode::Provider,
--                        "Marketplace list request failed",
--                    )
--                })?;
--            if response.status().is_redirection() {
--                return Err(BackendError::new(
--                    BackendErrorCode::Provider,
--                    "marketplace_public_redirect_rejected",
--                ));
--            }
--            if !response.status().is_success() {
--                return Err(BackendError::new(
--                    BackendErrorCode::Provider,
--                    format!("Marketplace list HTTP {}", response.status()),
--                ));
--            }
-+            let response = this.public_get(url, Duration::from_secs(15)).await?;
-             response.json().await.map_err(|_| {
-                 BackendError::new(BackendErrorCode::Provider, "parse Marketplace list failed")
-             })
 @@ -1169,4 +1232,11 @@
          let this = self.clone();
          Box::pin(async move { this.clear_authentication().await })

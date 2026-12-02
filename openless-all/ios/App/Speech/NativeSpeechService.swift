@@ -36,7 +36,7 @@ final class NativeSpeechService {
     // required and no cloud call is made merely by preparing microphone access.
   }
   func start(
-    id: String, provider: String, externalAudio: Bool = false,
+    id: String, provider: String,
     preview: @escaping @MainActor @Sendable (String) -> Void,
     failed: @escaping @MainActor @Sendable (String) -> Void
   ) async throws {
@@ -48,10 +48,8 @@ final class NativeSpeechService {
       try pcmBuffer.begin(id: id, forwardsToMain: provider == "apple-speech")
       if provider == "apple-speech" {
         try await apple.start(id: id, preview: preview, failed: failed)
-      } else if externalAudio {
-        try await prepareLocalModel(provider: provider)
       } else {
-        try await prepare(provider: provider, allowDownload: false)
+        try await prepareLocalModel(provider: provider)
       }
       guard session === current, !Task.isCancelled else { throw VoiceFailure.cancelled }
     } catch {
