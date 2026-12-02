@@ -67,6 +67,8 @@ final class OpenLessUITests: XCTestCase {
     phrase.tap()
     phrase.typeText(word)
     app.buttons["保存"].tap()
+    let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == 0"), object: phrase)
+    XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed, app.debugDescription)
     let entry = app.buttons[word]
     XCTAssertTrue(entry.waitForExistence(timeout: 8), app.debugDescription)
     capture(app, name: "vocabulary-after-core-save")
@@ -1225,7 +1227,8 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(app.staticTexts["10/20"].waitForExistence(timeout: 3))
     XCTAssertTrue(saveBtn.isEnabled)
     app.buttons["cancelVocabulary"].tap()
-    XCTAssertFalse(phrase.exists)
+    let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == 0"), object: phrase)
+    XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed, app.debugDescription)
 
     let vocabMenu = app.buttons["词典菜单"]
     XCTAssertTrue(vocabMenu.waitForExistence(timeout: 5), app.debugDescription)

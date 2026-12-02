@@ -272,6 +272,7 @@ struct DialogAPIHostModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
+      .accessibilityHidden(api.wordSheet != nil || api.originMenu != nil)
       .confirmationDialog(api.options?.title ?? "", isPresented: Binding(
         get: { api.options != nil },
         set: { if !$0 { api.options = nil } }
@@ -300,12 +301,14 @@ struct DialogAPIHostModifier: ViewModifier {
         OriginMenuOverlay(request: api.originMenu) {
           api.dismissOriginMenu()
         }
+        .allowsHitTesting(api.originMenu != nil)
         .zIndex(75)
       }
       .overlay {
         WordEditorOverlay(request: api.wordSheet) {
           api.wordSheet = nil
         }
+        .allowsHitTesting(api.wordSheet != nil)
         .zIndex(80)
       }
       .overlay(alignment: .top) {
@@ -538,34 +541,37 @@ private struct OriginMenuOverlay: View {
   private let verticalPadding: CGFloat = 6
 
   var body: some View {
-    GeometryReader { geo in
-      let containerGlobal = geo.frame(in: .global)
-      ZStack(alignment: .topLeading) {
-        if let current = activeRequest {
-          Color.black.opacity(backdropVisible ? (colorScheme == .dark ? 0.32 : 0.12) : 0)
-            .ignoresSafeArea()
-            .allowsHitTesting(request != nil)
-            .onTapGesture {
-              onDismiss()
-            }
+    ZStack(alignment: .topLeading) {
+      if let current = activeRequest ?? request {
+        GeometryReader { geo in
+          let containerGlobal = geo.frame(in: .global)
+          ZStack(alignment: .topLeading) {
+            Color.black.opacity(backdropVisible ? (colorScheme == .dark ? 0.32 : 0.12) : 0)
+              .ignoresSafeArea()
+              .allowsHitTesting(request != nil)
+              .onTapGesture {
+                onDismiss()
+              }
 
-          let layout = resolvedLayout(for: current, in: geo.size, containerGlobal: containerGlobal, safeTop: geo.safeAreaInsets.top)
-          MorphingMenuSurface(
-            progress: morphProgress,
-            collapsedRect: layout.collapsed,
-            expandedRect: layout.expanded,
-            startRadius: min(layout.collapsed.width, layout.collapsed.height) * 0.5,
-            endRadius: 24,
-            reduceMotion: reduceMotion
-          ) {
-            menuRows(for: current)
+            let layout = resolvedLayout(for: current, in: geo.size, containerGlobal: containerGlobal, safeTop: geo.safeAreaInsets.top)
+            MorphingMenuSurface(
+              progress: morphProgress,
+              collapsedRect: layout.collapsed,
+              expandedRect: layout.expanded,
+              startRadius: min(layout.collapsed.width, layout.collapsed.height) * 0.5,
+              endRadius: 24,
+              reduceMotion: reduceMotion
+            ) {
+              menuRows(for: current)
+            }
+            .allowsHitTesting(request != nil)
           }
-          .allowsHitTesting(request != nil)
+          .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
+        .ignoresSafeArea()
       }
-      .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
     }
-    .ignoresSafeArea()
+    .allowsHitTesting(request != nil)
     .onAppear {
       if request != nil {
         syncPresentation(request)
@@ -753,6 +759,7 @@ private struct WordEditorOverlay: View {
           .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
       }
     }
+    .allowsHitTesting(request != nil)
     .animation(
       AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion),
       value: request != nil

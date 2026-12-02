@@ -404,6 +404,9 @@ final class KeyboardViewController: UIInputViewController {
       hostingBottomExpanded?.isActive = true
     }
     inputView?.setNeedsLayout()
+    if inputView?.window != nil {
+      inputView?.layoutIfNeeded()
+    }
   }
 
   private func rebuildKeyboardIfNeeded(force: Bool = false) {
