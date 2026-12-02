@@ -1,4 +1,5 @@
 import { measureTabularDigit } from '../../lib/tabularTextMetrics';
+import { motionCurve } from '../../lib/motionTiming';
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'framer-motion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -546,13 +547,13 @@ function TranscriptGlyph({
           : {
               opacity: {
                 duration: INSERT_TEXT_MOTION.bornFadeMs / 1000,
-                ease: [0.22, 0.61, 0.36, 1],
+                ease: motionCurve.strong,
                 delay: birthDelay / 1000,
               },
               y: { type: 'spring', ...INSERT_TEXT_MOTION.charSpring, delay: birthDelay / 1000 },
               filter: {
                 duration: INSERT_TEXT_MOTION.bornFadeMs / 1000,
-                ease: [0.22, 0.61, 0.36, 1],
+                ease: motionCurve.strong,
                 delay: birthDelay / 1000,
               },
             }

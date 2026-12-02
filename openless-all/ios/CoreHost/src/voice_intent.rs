@@ -66,17 +66,19 @@ impl Host {
                     && Arc::ptr_eq(&active.execution, execution)
             })
     }
-    fn release_execution(&self, client: Uuid, execution: &Arc<Execution>) -> bool {
-        let mut admission = self.admission.lock().unwrap();
-        let matched = admission.as_ref().is_some_and(|active| {
-            active.client == client && Arc::ptr_eq(&active.execution, execution)
-        });
-        let publish = matched && !admission.as_ref().unwrap().cancelled;
-        if matched {
-            *admission = None;
-        }
-        drop(admission);
-        let _ = self.maintain_recordings_if_idle();
+    async fn release_execution(self: &Arc<Self>, client: Uuid, execution: &Arc<Execution>) -> bool {
+        let publish = {
+            let mut admission = lock_unpoison(&self.admission);
+            let matched = admission.as_ref().is_some_and(|active| {
+                active.client == client && Arc::ptr_eq(&active.execution, execution)
+            });
+            let publish = matched && !admission.as_ref().unwrap().cancelled;
+            if matched {
+                *admission = None;
+            }
+            publish
+        };
+        self.maintain_recordings_if_idle_async().await;
         publish
     }
     async fn intent_options(
@@ -229,11 +231,20 @@ impl Host {
                     execution.cancel_compose();
                     let _ = owner.backend.cancel_dictation(Some(session)).await;
                     execution.set_started(None);
-                    owner.release_execution(client, &execution);
+                    owner.release_execution(client, &execution).await;
+                    owner
+                        .broker
+                        .emit(json!({"kind":"cancelled","clientSessionID":client}));
                 }
                 Err(err) => {
                     execution.set_started(None);
-                    if owner.release_execution(client, &execution) { owner.failed(client, &err); }
+                    if owner.release_execution(client, &execution).await {
+                        owner.failed(client, &err);
+                    } else {
+                        owner
+                            .broker
+                            .emit(json!({"kind":"cancelled","clientSessionID":client}));
+                    }
                 }
             }
         });
@@ -271,14 +282,18 @@ impl Host {
                     Ok(event)
                 }
             }.await;
-            if owner.release_execution(client, &execution) {
+            if owner.release_execution(client, &execution).await {
                 match result { Ok(event) => owner.broker.emit(event), Err(err) => owner.failed(client, &err) }
+            } else {
+                owner
+                    .broker
+                    .emit(json!({"kind":"cancelled","clientSessionID":client}));
             }
         });
         Ok(())
     }
     pub(super) fn cancel_voice(self: &Arc<Self>, client: Uuid) -> Result<(), BackendError> {
-        let mut admission = self.admission.lock().unwrap();
+        let mut admission = lock_unpoison(&self.admission);
         let active = admission
             .as_mut()
             .filter(|active| active.client == client)
@@ -289,8 +304,8 @@ impl Host {
         active.cancelled = true;
         let execution = active.execution.clone();
         let finishing = active.finishing;
-        let started = execution.started.lock().unwrap().1.is_some();
-        let session = self.backend.snapshot().dictation.session_id;
+        let (start_settled, started_session) = *lock_unpoison(&execution.started);
+        let session = started_session.or_else(|| self.backend.snapshot().dictation.session_id);
         execution.cancel_compose();
         self.broker.abort_pending();
         drop(admission);
@@ -299,12 +314,13 @@ impl Host {
             if let Some(session) = session {
                 let _ = owner.backend.cancel_dictation(Some(session)).await;
             }
-            owner
-                .broker
-                .emit(json!({"kind":"cancelled","clientSessionID":client}));
-            // Starting/finishing owners release only after all their cleanup.
-            if started && !finishing {
-                owner.release_execution(client, &execution);
+            // Only release and emit `cancelled` here when neither start_voice nor stop_voice
+            // still owns cleanup; otherwise that owning task releases admission first and then emits `cancelled`.
+            if start_settled && !finishing {
+                owner.release_execution(client, &execution).await;
+                owner
+                    .broker
+                    .emit(json!({"kind":"cancelled","clientSessionID":client}));
             }
         });
         Ok(())

@@ -1,8 +1,10 @@
 import { Select as BaseSelect, type SelectRootActions } from '@base-ui/react/select';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useAppViewport, usePopupViewport } from '../layout/AppViewport';
 
 import { Icon } from '../../components/Icon';
+import { EmptyState } from '../feedback/EmptyState';
 
 interface SelectProps {
   value: string;
@@ -43,6 +45,7 @@ export function Select({
   popupStyle,
   popupClassName,
 }: SelectProps) {
+  const { t } = useTranslation();
   const { boundary, container } = usePopupViewport();
   const { modalStack } = useAppViewport();
   // Base UI defers a mouse-triggered opening until the next animation frame.
@@ -183,20 +186,28 @@ export function Select({
             style={popupStyle}
           >
             <BaseSelect.List className="ol-select-list">
-              {options.map((option) => (
-                <BaseSelect.Item
-                  key={option.value}
-                  value={option.value}
-                  disabled={option.disabled}
-                  className="ol-select-item"
-                >
-                  <BaseSelect.ItemText>{option.label}</BaseSelect.ItemText>
-                  {option.trailing && <span className="ol-select-trailing">{option.trailing}</span>}
-                  <BaseSelect.ItemIndicator className="ol-select-check">
-                    <Icon name="check" size={12} />
-                  </BaseSelect.ItemIndicator>
-                </BaseSelect.Item>
-              ))}
+              {options.length === 0 ? (
+                <EmptyState
+                  size="menu"
+                  kind="no-results"
+                  title={t('emptyStates.noOptionsAvailable')}
+                />
+              ) : (
+                options.map((option) => (
+                  <BaseSelect.Item
+                    key={option.value}
+                    value={option.value}
+                    disabled={option.disabled}
+                    className="ol-select-item"
+                  >
+                    <BaseSelect.ItemText>{option.label}</BaseSelect.ItemText>
+                    {option.trailing && <span className="ol-select-trailing">{option.trailing}</span>}
+                    <BaseSelect.ItemIndicator className="ol-select-check">
+                      <Icon name="check" size={12} />
+                    </BaseSelect.ItemIndicator>
+                  </BaseSelect.Item>
+                ))
+              )}
             </BaseSelect.List>
           </BaseSelect.Popup>
         </BaseSelect.Positioner>

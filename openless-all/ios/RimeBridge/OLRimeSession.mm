@@ -224,6 +224,25 @@ static NSUInteger liveSessions;
         }
     }
 }
+static NSString *olVocabularySchemaName(NSString *revision, NSArray<NSString *> *phrases) {
+    uint64_t hash = 14695981039346656037ULL;
+    auto mixString = [&](NSString *str) {
+        NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
+        const uint8_t *bytes = static_cast<const uint8_t *>(data.bytes);
+        for (NSUInteger i = 0; i < data.length; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ULL;
+        }
+        hash ^= 0xFF;
+        hash *= 1099511628211ULL;
+    };
+    mixString(revision ?: @"");
+    for (NSString *phrase in phrases) {
+        mixString(phrase);
+    }
+    return [NSString stringWithFormat:@"ol_vocabulary_%016llx", hash];
+}
+
 - (BOOL)applyPendingVocabulary:(NSError **)error {
     if (!_pendingPhrases || [self hasComposition]) return YES;
     // Admission can precede deferred deployment. Re-check the single-writer
@@ -236,8 +255,9 @@ static NSUInteger liveSessions;
     NSArray<NSString *> *phrases = _pendingPhrases;
     NSString *revision = _pendingRevision;
     _pendingPhrases = nil; _pendingRevision = nil;
-    // A unique dictionary identity avoids Rime's process-local dictionary cache.
-    NSString *name = [@"ol_vocabulary_" stringByAppendingString:[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""]];
+    // Deterministic hash avoids Rime's process-local cache when vocabulary changes while
+    // reusing already-compiled build artifacts on cold start so launch never stalls on deploy_schema.
+    NSString *name = olVocabularySchemaName(revision, phrases);
     NSMutableString *dictionary = [[NSString stringWithFormat:@"---\nname: %@\nversion: '1'\nsort: original\nuse_preset_vocabulary: false\n...\n", name] mutableCopy];
     NSMutableSet<NSString *> *seen = [NSMutableSet new];
     for (NSString *phrase in phrases) {
@@ -251,28 +271,37 @@ static NSUInteger liveSessions;
     NSMutableSet<NSString *> *keep = [NSMutableSet new];
     NSString *schemaID = @"pinyin_simp";
     if (seen.count) {
-        NSString *base = [NSString stringWithContentsOfFile:[_sharedPath stringByAppendingPathComponent:@"pinyin_simp.schema.yaml"] encoding:NSUTF8StringEncoding error:error];
-        if (!base || ![base containsString:@"translators: [punct_translator, script_translator]"]) success = NO;
-        NSString *schema = [base stringByReplacingOccurrencesOfString:@"schema_id: pinyin_simp" withString:[@"schema_id: " stringByAppendingString:name]];
-        schema = [schema stringByReplacingOccurrencesOfString:@"translators: [punct_translator, script_translator]" withString:@"translators: [punct_translator, script_translator, script_translator@base_pinyin]"];
-        // Rime deploy_schema compiles only translator/dictionary. Make our
-        // isolated dictionary primary; preserve the existing script translator and
-        // pinyin_simp personal learning under a named namespace.
-        schema = [schema stringByReplacingOccurrencesOfString:@"\ntranslator:\n" withString:@"\nbase_pinyin:\n"];
-        schema = [schema stringByAppendingFormat:@"\ntranslator:\n  dictionary: %@\n  enable_user_dict: false\n  enable_sentence: false\n  initial_quality: 100\n", name];
+        NSFileManager *fm = NSFileManager.defaultManager;
         NSString *dictPath = [_userPath stringByAppendingPathComponent:[name stringByAppendingString:@".dict.yaml"]];
         NSString *schemaPath = [_userPath stringByAppendingPathComponent:[name stringByAppendingString:@".schema.yaml"]];
-        if (success) success = [dictionary writeToFile:dictPath atomically:YES encoding:NSUTF8StringEncoding error:error]
-            && [schema writeToFile:schemaPath atomically:YES encoding:NSUTF8StringEncoding error:error];
-        if (success) {
-            try { success = rime_get_api()->deploy_schema(schemaPath.UTF8String); }
-            catch (const std::exception &) { success = NO; }
+        NSString *build = [_userPath stringByAppendingPathComponent:@"build"];
+        NSString *compiledTable = [build stringByAppendingPathComponent:[name stringByAppendingString:@".table.bin"]];
+        NSString *compiledSchema = [build stringByAppendingPathComponent:[name stringByAppendingString:@".schema.yaml"]];
+        BOOL alreadyCompiled = [fm fileExistsAtPath:dictPath]
+            && [fm fileExistsAtPath:schemaPath]
+            && [fm fileExistsAtPath:compiledTable]
+            && [fm fileExistsAtPath:compiledSchema];
+        if (!alreadyCompiled) {
+            NSString *base = [NSString stringWithContentsOfFile:[_sharedPath stringByAppendingPathComponent:@"pinyin_simp.schema.yaml"] encoding:NSUTF8StringEncoding error:error];
+            if (!base || ![base containsString:@"translators: [punct_translator, script_translator]"]) success = NO;
+            NSString *schema = [base stringByReplacingOccurrencesOfString:@"schema_id: pinyin_simp" withString:[@"schema_id: " stringByAppendingString:name]];
+            schema = [schema stringByReplacingOccurrencesOfString:@"translators: [punct_translator, script_translator]" withString:@"translators: [punct_translator, script_translator, script_translator@base_pinyin]"];
+            // Rime deploy_schema compiles only translator/dictionary. Make our
+            // isolated dictionary primary; preserve the existing script translator and
+            // pinyin_simp personal learning under a named namespace.
+            schema = [schema stringByReplacingOccurrencesOfString:@"\ntranslator:\n" withString:@"\nbase_pinyin:\n"];
+            schema = [schema stringByAppendingFormat:@"\ntranslator:\n  dictionary: %@\n  enable_user_dict: false\n  enable_sentence: false\n  initial_quality: 100\n", name];
+            if (success) success = [dictionary writeToFile:dictPath atomically:YES encoding:NSUTF8StringEncoding error:error]
+                && [schema writeToFile:schemaPath atomically:YES encoding:NSUTF8StringEncoding error:error];
+            if (success) {
+                try { success = rime_get_api()->deploy_schema(schemaPath.UTF8String); }
+                catch (const std::exception &) { success = NO; }
+            }
         }
         if (success) {
             schemaID = name;
             [keep addObject:dictPath]; [keep addObject:schemaPath];
-            NSString *build = [_userPath stringByAppendingPathComponent:@"build"];
-            for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:build error:nil]) {
+            for (NSString *file in [fm contentsOfDirectoryAtPath:build error:nil]) {
                 if ([file hasPrefix:name]) [keep addObject:[build stringByAppendingPathComponent:file]];
             }
         }

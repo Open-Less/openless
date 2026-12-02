@@ -1,12 +1,15 @@
-import { isHarmonyHost, invokeHarmony } from '../../lib/harmonyBridge';
 // GitHub login modal — the style marketplace and extension marketplace share one
 // login UI. GitHub OAuth Device Flow: start on open → show the user code and wait
 // for browser authorization → poll until authorized. All phases share one minHeight
 // container so the window size stays constant — no more small-then-larger jump.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { CircleCheckIcon, XIcon } from 'lucide-react';
+import { Icon } from '../../components/Icon';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import {
   githubDeviceFlowCancel,
   githubDeviceFlowPoll,
@@ -15,9 +18,12 @@ import {
   githubPollIntervalMs,
   githubSlowDownIntervalMs,
 } from '../../api/marketplace';
-import { openExternal } from '../../api/files';
+import { copyTextToClipboard, openExternal } from '../../api/files';
+import { isHarmonyHost, invokeHarmony } from '../../lib/harmonyBridge';
+import { isMobile } from '../../runtime/platform';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Modal } from '../../ui/overlays/Modal';
+import './github-login-modal.css';
 
 type Phase =
   | { kind: 'starting' }
@@ -178,8 +184,13 @@ export function GithubLoginModal({
   const copyCode = async () => {
     if (phase.kind !== 'pending') return;
     try {
-      if (isHarmonyHost) await invokeHarmony<void>('copy_text', { text: phase.userCode });
-      else await navigator.clipboard.writeText(phase.userCode);
+      if (isHarmonyHost) {
+        await invokeHarmony<void>('copy_text', { text: phase.userCode });
+      } else if (isMobile()) {
+        await navigator.clipboard.writeText(phase.userCode);
+      } else {
+        await copyTextToClipboard(phase.userCode);
+      }
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -194,179 +205,116 @@ export function GithubLoginModal({
       width="min(440px, 100%)"
       closing={closing}
       overlayClassName={overlayClassName}
+      cardClassName="ol-structured-dialog ol-github-login-dialog"
       labelledBy={titleId}
     >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 14,
-          gap: 12,
-        }}
-      >
-        <h2
-          id={titleId}
-          style={{ margin: 0, fontSize: 16, fontWeight: 'var(--ol-font-weight-demibold)' }}
-        >
-          {t('marketplace.oauth.title')}
-        </h2>
-        <button
-          type="button"
+      <div className="ol-github-login-header">
+        <div className="ol-github-login-brand">
+          <span className="ol-github-login-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" focusable="false">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+          </span>
+          <h2 id={titleId} className="ol-github-login-title">
+            <HeadingText>{t('marketplace.oauth.title')}</HeadingText>
+          </h2>
+        </div>
+        <Btn
+          variant="secondary"
+          size="sm"
+          iconOnly
+          className="ol-github-login-close"
           aria-label={t('common.close')}
           title={t('common.close')}
           onClick={close}
-          style={{
-            width: 28,
-            height: 28,
-            borderRadius: 'var(--ol-radius)',
-            display: 'inline-grid',
-            placeItems: 'center',
-            border: '0.5px solid var(--ol-line-strong)',
-            background: 'var(--ol-surface)',
-            color: 'var(--ol-ink-2)',
-            cursor: 'pointer',
-          }}
         >
           <XIcon size={15} strokeWidth={2} aria-hidden />
-        </button>
+        </Btn>
       </div>
 
       {/* Fixed min height — shared by all phases, keeping the window size constant. */}
-      <div style={{ minHeight: 220, display: 'flex', flexDirection: 'column' }}>
+      <div className="ol-github-login-body">
         {phase.kind === 'starting' && (
-          <div
-            style={{
-              flex: 1,
-              display: 'grid',
-              placeItems: 'center',
-              color: 'var(--ol-ink-3)',
-              fontSize: 13,
-            }}
-          >
-            {t('marketplace.oauth.generating')}
+          <div className="ol-github-login-starting" role="status">
+            <span className="ol-github-login-dot" aria-hidden="true" />
+            <span>{t('marketplace.oauth.generating')}</span>
           </div>
         )}
 
         {phase.kind === 'pending' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontSize: 13, color: 'var(--ol-ink-2)', lineHeight: 1.6 }}>
+          <div className="ol-github-login-pending">
+            <p className="ol-github-login-hint">
               {t('marketplace.oauth.browserHint', { uri: phase.verificationUri })}
-            </div>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 12,
-                padding: 18,
-                borderRadius: 'var(--ol-r-lg)',
-                border: '0.5px solid var(--ol-line-strong)',
-                background: 'var(--ol-surface-2)',
-              }}
-            >
-              <span
-                style={{
-                  fontFamily: 'var(--ol-font-mono)',
-                  fontSize: 22,
-                  fontWeight: 'var(--ol-font-weight-bold)',
-                  letterSpacing: 2,
-                  color: 'var(--ol-blue)',
-                }}
-              >
-                {phase.userCode}
-              </span>
-              <Btn variant="ghost" size="sm" onClick={() => void copyCode()}>
-                {copied ? t('marketplace.oauth.copied') : t('marketplace.oauth.copyBtn')}
-              </Btn>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+            </p>
+            <div className="ol-github-login-code-card">
+              <span className="ol-github-login-code">{phase.userCode}</span>
               <Btn
-                variant="ghost"
+                variant="secondary"
                 size="sm"
-                onClick={() => void openExternal(phase.verificationUri)}
+                className="ol-github-login-copy-btn"
+                data-copied={copied || undefined}
+                onClick={() => void copyCode()}
               >
-                {t('marketplace.oauth.openBrowserBtn')}
+                <Icon name={copied ? 'check' : 'copy'} size={14} />
+                <span>{copied ? t('marketplace.oauth.copied') : t('marketplace.oauth.copyBtn')}</span>
               </Btn>
+            </div>
+            <div className="ol-github-login-status-row" role="status" aria-live="polite">
+              <span className="ol-github-login-status-pill">
+                <span className="ol-github-login-dot" aria-hidden="true" />
+                <span>{t('marketplace.oauth.waiting')}</span>
+              </span>
+            </div>
+            <div className="ol-github-login-footer">
               <Btn variant="ghost" size="sm" onClick={close}>
                 {t('marketplace.oauth.cancelBtn')}
               </Btn>
+              <Btn
+                variant="primary"
+                size="sm"
+                onClick={() => void openExternal(phase.verificationUri)}
+              >
+                <Icon name="external" size={14} />
+                <span>{t('marketplace.oauth.openBrowserBtn')}</span>
+              </Btn>
             </div>
-            <div
-              style={{
-                fontSize: 11.5,
-                color: 'var(--ol-ink-4)',
-                textAlign: 'center',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-              }}
-            >
-              <span
-                style={{
-                  display: 'inline-block',
-                  width: 8,
-                  height: 8,
-                  borderRadius: 'var(--ol-radius)',
-                  background: 'var(--ol-blue)',
-                  animation: 'ol-pulse 1.4s ease-in-out infinite',
-                }}
-              />
-              {t('marketplace.oauth.waiting')}
-            </div>
-            <style>{`@keyframes ol-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }`}</style>
           </div>
         )}
 
         {phase.kind === 'success' && (
-          <div style={{ flex: 1, display: 'grid', placeItems: 'center', textAlign: 'center' }}>
-            <div style={{ display: 'grid', justifyItems: 'center' }}>
-              <CircleCheckIcon
-                size={30}
-                strokeWidth={1.8}
-                aria-hidden
-                style={{ color: 'var(--ol-ok, var(--ol-blue))', marginBottom: 10 }}
-              />
-              <div
-                style={{
-                  fontSize: 14,
-                  fontWeight: 'var(--ol-font-weight-demibold)',
-                  color: 'var(--ol-ink)',
-                }}
-              >
-                {t('marketplace.oauth.successAs', { login: phase.login })}
-              </div>
-            </div>
+          <div className="ol-github-login-success" role="status" aria-live="polite">
+            <span className="ol-github-login-success-badge" aria-hidden="true">
+              <CircleCheckIcon size={26} strokeWidth={2} />
+            </span>
+            <p className="ol-github-login-success-title">
+              <HeadingText>{t('marketplace.oauth.successAs', { login: phase.login })}</HeadingText>
+            </p>
+            <span className="ol-github-login-account-handle ol-text-ellipsis">@{phase.login}</span>
           </div>
         )}
 
-        {phase.kind === 'error' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div
-              style={{
-                padding: 12,
-                borderRadius: 'var(--ol-r-md)',
-                border: '0.5px solid color-mix(in srgb, var(--ol-err) 32%, transparent)',
-                background: 'color-mix(in srgb, var(--ol-err) 8%, transparent)',
-                color: 'var(--ol-err)',
-                fontSize: 12,
-                lineHeight: 1.6,
-                whiteSpace: 'pre-wrap',
-              }}
-            >
-              {phase.message}
+        {phase.kind === 'error' && (() => {
+          const friendly = toUserFacingError(phase.message, 'marketplace');
+          return (
+            <div className="ol-github-login-error">
+              <EmptyState
+                size="card"
+                kind="failed"
+                icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                title={friendly.title}
+                details={friendly.details}
+              />
+              <div className="ol-github-login-footer">
+                <Btn variant="ghost" size="sm" onClick={close}>
+                  {t('marketplace.oauth.closeBtn')}
+                </Btn>
+                <Btn variant="primary" size="sm" onClick={() => void begin()}>
+                  {t('marketplace.oauth.retryBtn')}
+                </Btn>
+              </div>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <Btn variant="ghost" size="sm" onClick={close}>
-                {t('marketplace.oauth.closeBtn')}
-              </Btn>
-              <Btn variant="blue" size="sm" onClick={() => void begin()}>
-                {t('marketplace.oauth.retryBtn')}
-              </Btn>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
     </Modal>
   );

@@ -325,6 +325,8 @@ pub(crate) fn compose_polish_prompts_for_input(
     }
     let user_prompt = if edit_plan_input {
         prompts::voice_edit_user_prompt(raw_text)
+    } else if style_system_prompt.contains(crate::dictation_references::MATERIAL_POLISH_INSTRUCTIONS) {
+        prompts::material_user_prompt(raw_text)
     } else {
         prompts::user_prompt(raw_text)
     };

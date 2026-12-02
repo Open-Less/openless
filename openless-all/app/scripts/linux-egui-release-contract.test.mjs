@@ -7,10 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const load = (path) => readFile(join(root, path), 'utf8');
-const [ci, tauri, pack, verify, gate, manifest, revisionFile, buildScript, host] =
+const [pack, verify, gate, manifest, revisionFile, buildScript, host] =
   await Promise.all([
-    load('.github/workflows/ci.yml'),
-    load('.github/workflows/release-tauri.yml'),
     load('openless-all/linux/scripts/package-linux-egui.sh'),
     load('openless-all/linux/scripts/verify-linux-egui-packages.sh'),
     load('openless-all/app/scripts/check-core-deps.ps1'),
@@ -19,16 +17,6 @@ const [ci, tauri, pack, verify, gate, manifest, revisionFile, buildScript, host]
     load('openless-all/linux/egui/build.rs'),
     load('openless-all/linux/egui/src/main.rs'),
   ]);
-for (const name of ['check-linux-egui.yml', 'release-linux-egui.yml']) {
-  assert.equal(
-    existsSync(join(root, '.github/workflows', name)),
-    false,
-    `${name}: Linux automation is paused`,
-  );
-}
-assert.doesNotMatch(ci, /linux-egui-package:|check-linux-egui\.yml/);
-assert.doesNotMatch(tauri, /release-linux-egui\.yml|LINUX_ACCEPTED_RELEASE_TAG|build-linux-egui:/);
-assert.doesNotMatch(ci, /libgtk-3|webkit2gtk|libwebkit/);
 assert.match(gate, /cargo tree --locked/);
 assert.match(gate, /tauri\|wry\|webkit2gtk/);
 

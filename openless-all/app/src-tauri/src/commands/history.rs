@@ -114,7 +114,9 @@ fn existing_recording_path(session_id: &str) -> Result<std::path::PathBuf, Strin
 fn remove_recording_files(session_id: &str) {
     if let Ok(candidates) = recording_path_candidates(session_id) {
         for path in candidates {
+            let raw_path = path.with_extension("raw.wav");
             let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(raw_path);
         }
     }
 }
@@ -144,6 +146,63 @@ fn remove_recording_files(session_id: &str) {
 /// - the IPC payload grows only 33% (~150 KB), still safe
 /// - the frontend needs no `ArrayBuffer → Blob → createObjectURL` chain
 /// - the export button sets the data URL as `<a>.href` to trigger a download
+/// Reads an archived history reference image as a base64 data URL.
+/// Returns `Ok(None)` when the image file is absent (deleted, expired, or from another device)
+/// so the History UI cleanly falls back to the numbered placeholder ("图片一").
+#[tauri::command]
+pub async fn read_history_reference_image(
+    core: CoreState<'_>,
+    session_id: String,
+    file_name: String,
+) -> Result<Option<String>, String> {
+    if !is_valid_session_id(&session_id) {
+        return Err("invalid session id".into());
+    }
+    let Some(mime) = openless_core::history::history_material_mime(&file_name) else {
+        return Err("invalid history image filename".into());
+    };
+    let Some(path) =
+        openless_core::history::history_material_file_path(core.data_dir(), &session_id, &file_name)
+    else {
+        return Err("invalid history image path".into());
+    };
+    let meta = match tokio::fs::symlink_metadata(&path).await {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("read image metadata failed: {err}")),
+    };
+    if !meta.is_file()
+        || meta.file_type().is_symlink()
+        || meta.len() > openless_core::dictation_references::MAX_BYTES
+    {
+        return Ok(None);
+    }
+    let data = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("read image failed: {err}")),
+    };
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &data);
+    Ok(Some(format!("data:{mime};base64,{b64}")))
+}
+
+/// Removes an archived image file from a history entry while keeping its numbered placeholder.
+#[tauri::command]
+pub fn delete_history_reference_image(
+    core: CoreState<'_>,
+    session_id: String,
+    sequence: u32,
+) -> Result<Option<DictationSession>, String> {
+    if !is_valid_session_id(&session_id) {
+        return Err("invalid session id".into());
+    }
+    core.delete_history_reference_image(&session_id, sequence)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn read_audio_recording(session_id: String) -> Result<String, String> {
     if !is_valid_session_id(&session_id) {
@@ -383,4 +442,38 @@ mod retranscription_path_tests {
         assert!(super::recording_path_candidates("../../victim").is_err());
         assert!(super::recording_path_candidates("not-a-session").is_err());
     }
+}
+
+// Explicit in-app history feedback never reads an external AX control.
+fn require_learning_window(window: &Window) -> Result<(), String> {
+    if window.label() == "main" { Ok(()) } else { Err("learningWindowDenied".into()) }
+}
+
+#[tauri::command]
+pub fn begin_history_learning(window: Window, core: CoreState<'_>, history_id: String)
+    -> Result<openless_core::api::history_learning::LearningSource, String> {
+    require_learning_window(&window)?;
+    core.begin_history_learning(&history_id).map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn submit_history_learning(window: Window, core: CoreState<'_>, token: String,
+    corrected_text: String, request_vocabulary: bool, request_expression: bool)
+    -> Result<openless_core::api::history_learning::LearningResult, String> {
+    require_learning_window(&window)?;
+    core.submit_history_learning(&token, corrected_text, request_vocabulary, request_expression).map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn accept_history_learning(window: Window, core: CoreState<'_>, token: String, candidate_id: String)
+    -> Result<bool, String> {
+    require_learning_window(&window)?;
+    core.accept_history_learning(&token, &candidate_id).map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn cancel_history_learning(window: Window, core: CoreState<'_>, token: String) -> Result<(), String> {
+    require_learning_window(&window)?;
+    core.cancel_history_learning(&token);
+    Ok(())
 }

@@ -45,7 +45,9 @@
 }
 .ol-settings-rail-label {
   min-width: 0;
-  overflow-wrap: break-word;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .ol-settings-surface[data-ol-mobile='true'] .ol-settings-rail-btn {
   white-space: nowrap;
@@ -56,6 +58,21 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
+  width: 100%;
+  max-width: calc(1000px + 56px);
+  margin-inline: auto;
+}
+.ol-settings-page-subtitle-wrap {
+  width: 100%;
+  max-width: calc(1000px + 56px);
+  margin-inline: auto;
+  flex-shrink: 0;
+}
+.ol-settings-page-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ol-ink-3);
 }
 .ol-settings-page-title-group {
   display: flex;
@@ -84,6 +101,17 @@
   font-size: 12px;
   text-align: end;
   overflow-wrap: anywhere;
+}
+.ol-settings-auto-save--pinned {
+  position: absolute;
+  inset-inline-end: var(--ol-grid-margin, 28px);
+  z-index: 2;
+  pointer-events: none;
+}
+.ol-settings-auto-save--spacer {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
 }
 
 .ol-settings-sections[data-section='appearance'] {

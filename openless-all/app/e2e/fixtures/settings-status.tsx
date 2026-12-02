@@ -2,7 +2,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
-import { mockSettings } from '../../src/lib/ipc/mock-data';
+import { mockSettings, mockSherpaEngine } from '../../src/lib/ipc/mock-data';
 import type { LocalAsrDownloadProgress } from '../../src/api/local-asr';
 import type { ExperimentalAsrModel, ExperimentalAsrStatus } from '../../src/lib/experimentalAsr';
 import {
@@ -203,6 +203,7 @@ mockIPC((command, args) => {
   if (command === 'set_remote_locale' || command === 'plugin:app|set_app_theme') return undefined;
   if (command === 'marketplace_auth_status') return { signedIn: true };
   if (command === 'cloud_sync_e2ee_status') return { ...status };
+  if (command === 'sherpa_engine_status') return mockSherpaEngine;
   if (command === 'experimental_asr_status') {
     experimentalReads++;
     return [...experimentalModels.values()];

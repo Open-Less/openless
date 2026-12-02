@@ -510,38 +510,86 @@ fn fcitx5_process_id() -> Option<u32> {
 #[derive(Debug, Clone)]
 pub struct Fcitx5TextInserter {
     clipboard_fallback: bool,
+    bound: Option<std::sync::Arc<FcitxTargetLease>>,
+}
+
+#[derive(Debug)]
+struct FcitxTargetLease { id: openless_core::SessionId, ticket: String, captured: std::sync::atomic::AtomicBool, released: std::sync::atomic::AtomicBool }
+impl FcitxTargetLease {
+    fn new(id: openless_core::SessionId) -> Self { Self { id, ticket: id.to_string(), captured: std::sync::atomic::AtomicBool::new(false), released: std::sync::atomic::AtomicBool::new(false) } }
+    fn claim_release(&self) -> Option<String> { (!self.released.swap(true, std::sync::atomic::Ordering::AcqRel)).then(|| self.ticket.clone()) }
+}
+impl Drop for FcitxTargetLease {
+    fn drop(&mut self) {
+        crate::dictation_references::retire(self.id);
+        #[cfg(target_os = "linux")]
+        if let Some(ticket) = self.claim_release() {
+            // Also release captures cancelled during context/credential waits,
+            // before an insertion session ever existed. Never block UI Drop.
+            let _ = std::thread::Builder::new().name("openless-target-release".into()).spawn(move || {
+                let _ = send_bool_message("CancelDictationTarget", |message| message.append1(ticket));
+            });
+        }
+    }
 }
 
 impl Fcitx5TextInserter {
     pub fn new(clipboard_fallback: bool) -> Self {
-        Self { clipboard_fallback }
+        Self { clipboard_fallback, bound: None }
     }
 }
 
 impl TextInserter for Fcitx5TextInserter {
+    fn capture_target_for_session(&self, session_id: openless_core::SessionId) -> Option<openless_core::CapturedTextTarget> {
+        let target = std::sync::Arc::new(FcitxTargetLease::new(session_id));
+        #[cfg(target_os = "linux")]
+        target.captured.store(send_bool_message_with_timeout("CaptureDictationTarget", |message| message.append1(target.ticket.clone()), Duration::from_millis(150)).unwrap_or(false), std::sync::atomic::Ordering::Release);
+        // Return a bound adapter even when capture failed: a later begin must
+        // fail/copy for this ticket, never recapture a newly focused window.
+        Some(openless_core::CapturedTextTarget {
+            inserter: std::sync::Arc::new(Self { bound: Some(target), ..self.clone() }),
+            host_context: std::sync::Arc::new(openless_core::NoopHostContextAdapter),
+        })
+    }
+    fn enrich_dictation_text(&self, session_id: openless_core::SessionId, text: String, duration_ms: u64) -> String {
+        crate::dictation_references::enrich(session_id, text, duration_ms)
+    }
+    fn dictation_references(&self, session_id: openless_core::SessionId) -> Vec<openless_core::dictation_references::Reference> {
+        crate::dictation_references::references(session_id)
+    }
     fn begin(
         &self,
         session_id: openless_core::SessionId,
-        _context: std::sync::Arc<openless_core::DictationContext>,
+        context: std::sync::Arc<openless_core::DictationContext>,
     ) -> BoxFuture<'static, Result<std::sync::Arc<dyn TextInsertionSession>, BackendError>> {
+        if self.bound.as_ref().is_some_and(|bound| bound.id != session_id || bound.released.load(std::sync::atomic::Ordering::Acquire)) {
+            return Box::pin(async { Err(BackendError::new(BackendErrorCode::InvalidState, "captured Fcitx target is no longer current for this session")) });
+        }
         let clipboard_fallback = self.clipboard_fallback;
+        let pre_captured = self.bound.is_some();
+        let target = self.bound.clone().unwrap_or_else(|| std::sync::Arc::new(FcitxTargetLease::new(session_id)));
         Box::pin(async move {
-            let ticket = session_id.to_string();
+            let ticket = target.ticket.clone();
             #[cfg(target_os = "linux")]
-            {
+            if !pre_captured {
                 let capture_ticket = ticket.clone();
+                let capture_owner = target.clone();
                 // A missing native target is a supported clipboard fallback,
                 // not permission to choose a new window after transcription.
                 let _ = tokio::task::spawn_blocking(move || {
-                    send_bool_message("CaptureDictationTarget", |message| {
+                    let captured = send_bool_message("CaptureDictationTarget", |message| {
                         message.append1(capture_ticket)
-                    })
+                    }).unwrap_or(false);
+                    capture_owner.captured.store(captured, std::sync::atomic::Ordering::Release);
                 })
                 .await;
             }
             Ok(std::sync::Arc::new(Fcitx5InsertionSession {
                 clipboard_fallback,
                 ticket,
+                target,
+                references_enabled: context.dictation_references_enabled,
+                restore_clipboard: context.insertion.restore_clipboard_after_paste,
                 closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }) as std::sync::Arc<dyn TextInsertionSession>)
         })
@@ -552,11 +600,16 @@ impl TextInserter for Fcitx5TextInserter {
 struct Fcitx5InsertionSession {
     clipboard_fallback: bool,
     ticket: String,
+    target: std::sync::Arc<FcitxTargetLease>,
+    references_enabled: bool,
+    restore_clipboard: bool,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Fcitx5InsertionSession {
     async fn write_chunk(&self, text: String) -> Result<InsertWriteResult, BackendError> {
+        if self.closed.load(std::sync::atomic::Ordering::Acquire) || self.target.released.load(std::sync::atomic::Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Cancelled, "Fcitx insertion session is closed")); }
+        if !self.target.captured.load(std::sync::atomic::Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Unsupported, "original Fcitx target was not captured")); }
         #[cfg(target_os = "linux")]
         {
             let expected = text.chars().count();
@@ -595,14 +648,24 @@ impl Fcitx5InsertionSession {
     }
 
     async fn insert_or_copy(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        if self.target.released.load(std::sync::atomic::Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Cancelled, "Fcitx target is released")); }
+        if !self.target.captured.load(std::sync::atomic::Ordering::Acquire) {
+            return if self.clipboard_fallback { self.copy_only(text).await } else { Err(BackendError::new(BackendErrorCode::Cancelled, "original Fcitx target was not captured")) };
+        }
         let clipboard_fallback = self.clipboard_fallback;
         Box::pin(async move {
             #[cfg(target_os = "linux")]
             {
                 let insertion_text = text.clone();
                 let ticket = self.ticket.clone();
+                let restore = self.restore_clipboard;
+                let plan = uuid::Uuid::parse_str(&ticket).ok().map(|id| crate::dictation_references::delivery_plan(openless_core::SessionId::from_uuid(id), &insertion_text))
+                    .filter(|parts| parts.iter().any(|p| matches!(p, openless_core::dictation_references::DeliveryPart::Image { .. })));
+                let material_delivery = plan.is_some();
                 let result = tokio::task::spawn_blocking(move || {
+                    if let Some(parts) = plan { return deliver_materials(&ticket, &parts, restore); }
                     commit_dictation_target(&ticket, &insertion_text)
+                        .map(|()| InsertOutcome::Inserted)
                 })
                 .await
                 .map_err(|error| {
@@ -611,9 +674,8 @@ impl Fcitx5InsertionSession {
                         format!("fcitx5 insertion task failed: {error}"),
                     )
                 })?;
-                if result.is_ok() {
-                    return Ok(InsertOutcome::Inserted);
-                }
+                let error = match result { Ok(outcome) => return Ok(outcome), Err(error) => error };
+                if material_delivery && matches!(error.code, BackendErrorCode::Cancelled | BackendErrorCode::OutcomeUnknown) { return Err(error); }
                 if clipboard_fallback {
                     tokio::task::spawn_blocking(move || copy_to_clipboard(&text))
                         .await
@@ -625,8 +687,7 @@ impl Fcitx5InsertionSession {
                         })??;
                     return Ok(InsertOutcome::CopiedFallback);
                 }
-                result?;
-                unreachable!()
+                Err(error)
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -665,6 +726,7 @@ impl Fcitx5InsertionSession {
 }
 
 impl TextInsertionSession for Fcitx5InsertionSession {
+    fn supports_streaming(&self) -> bool { !self.references_enabled && self.target.captured.load(std::sync::atomic::Ordering::Acquire) && !self.target.released.load(std::sync::atomic::Ordering::Acquire) }
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Box::pin(async {
@@ -721,9 +783,9 @@ impl TextInsertionSession for Fcitx5InsertionSession {
 
 impl Fcitx5InsertionSession {
     async fn release_target(&self) {
+        crate::dictation_references::retire(self.target.id);
         #[cfg(target_os = "linux")]
-        {
-            let ticket = self.ticket.clone();
+        if let Some(ticket) = self.target.claim_release() {
             let _ = tokio::task::spawn_blocking(move || {
                 send_bool_message("CancelDictationTarget", |message| message.append1(ticket))
             })
@@ -749,6 +811,85 @@ fn commit_dictation_target(ticket: &str, text: &str) -> Result<(), BackendError>
 }
 
 #[cfg(target_os = "linux")]
+fn clipboard_delivery_gate() -> &'static std::sync::Mutex<()> {
+    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    &GATE
+}
+#[cfg(target_os = "linux")]
+fn material_target_status(ticket: &str) -> Result<i32, BackendError> {
+    use dbus::blocking::BlockingSender;
+    let connection = dbus::blocking::Connection::new_session().map_err(dbus_error)?;
+    let message = dbus::Message::new_method_call(DESTINATION, OBJECT_PATH, INTERFACE, "MaterialTargetStatus").map_err(dbus_error)?.append1(ticket.to_owned());
+    connection.send_with_reply_and_block(message, TIMEOUT).map_err(dbus_error)?.read1::<i32>().map_err(dbus_error)
+}
+#[cfg(target_os = "linux")]
+fn wait_material_target(ticket: &str) -> bool {
+    for _ in 0..20 {
+        match material_target_status(ticket) { Ok(1) => return true, Ok(0) => std::thread::sleep(Duration::from_millis(10)), _ => return false }
+    }
+    false
+}
+#[cfg(target_os = "linux")]
+fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references::DeliveryPart], restore: bool) -> Result<InsertOutcome, BackendError> {
+    use openless_core::dictation_references::DeliveryPart;
+    let _delivery = clipboard_delivery_gate().lock().unwrap();
+    if !send_bool_message("BeginMaterialDelivery", |message| message.append1(ticket.to_owned()))? {
+        return Err(platform_error("original material target range is unavailable".into()));
+    }
+    let previous = crate::clipboard::snapshot().and_then(|snapshot| match snapshot.content { Some(openless_core::dictation_references::ClipboardContent::Text(text)) => Some(text), _ => None });
+    fn part_text(part: &DeliveryPart) -> &str {
+        match part {
+            DeliveryPart::Text(text) => text.as_str(),
+            DeliveryPart::Image { fallback, .. } => fallback.as_str(),
+        }
+    }
+    let full_text = parts.iter().map(part_text).collect::<String>();
+    let Some(mut receipt) = crate::clipboard::write_text_receipt(&full_text) else { return Err(platform_error("material clipboard offer unavailable".into())); };
+    let mut dispatched = false;
+    let mut image_attempt = false;
+    let recover = |from: usize, receipt: &crate::clipboard::Receipt| {
+        let remaining = parts[from..].iter().map(part_text).collect::<String>();
+        !remaining.is_empty() && crate::clipboard::write_text_if_owned(&remaining, receipt).is_some()
+    };
+    for (index, part) in parts.iter().enumerate() {
+        if !wait_material_target(ticket) || !crate::clipboard::owns(&receipt) {
+            let copied = recover(index, &receipt);
+            return if dispatched { Ok(InsertOutcome::PasteSent) } else if copied { Ok(InsertOutcome::CopiedFallback) }
+                else { Err(BackendError::new(BackendErrorCode::Cancelled, "material target or offer changed")) };
+        }
+        let fallback_text: Option<&str> = match part {
+            DeliveryPart::Text(text) => Some(text.as_str()),
+            DeliveryPart::Image { path, fallback } => {
+                if let Some(image_receipt) = crate::clipboard::write_image(path) {
+                    receipt = image_receipt;
+                    // The attributable offer must still be current immediately
+                    // before asking the plugin to dispatch to its checked range.
+                    if !crate::clipboard::owns(&receipt) { recover(index, &receipt); return Ok(InsertOutcome::PasteSent); }
+                    match send_bool_message("PasteDictationTarget", |message| message.append1(ticket.to_owned())) {
+                        Ok(true) => { dispatched = true; image_attempt = true; std::thread::sleep(Duration::from_millis(750)); None }
+                        Ok(false) => Some(fallback.as_str()),
+                        Err(_) => { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); } // Unknown dispatch: no retry.
+                    }
+                } else {
+                    Some(fallback.as_str())
+                }
+            }
+        };
+        let Some(text) = fallback_text else { continue; };
+        if text.is_empty() { continue; }
+        match send_bool_message("CommitDictationMaterial", |message| message.append2(ticket.to_owned(), text.to_owned())) {
+            Ok(true) => {}
+            Ok(false) => { let copied = recover(index, &receipt); return if dispatched { Ok(InsertOutcome::PasteSent) } else if copied { Ok(InsertOutcome::CopiedFallback) } else { Err(BackendError::new(BackendErrorCode::Cancelled, "original material range changed")) }; }
+            Err(_) => { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); }
+        }
+        dispatched = true;
+        if !wait_material_target(ticket) { recover(index + 1, &receipt); return Ok(InsertOutcome::PasteSent); }
+    }
+    if restore { if let Some(previous) = previous { let _ = crate::clipboard::write_text_if_owned(&previous, &receipt); } }
+    Ok(if image_attempt { InsertOutcome::PasteSent } else { InsertOutcome::Inserted })
+}
+
+#[cfg(target_os = "linux")]
 fn send_message(
     method: &str,
     append: impl FnOnce(dbus::Message) -> dbus::Message,
@@ -770,6 +911,14 @@ fn send_bool_message(
     method: &str,
     append: impl FnOnce(dbus::Message) -> dbus::Message,
 ) -> Result<bool, BackendError> {
+    send_bool_message_with_timeout(method, append, TIMEOUT)
+}
+#[cfg(target_os = "linux")]
+fn send_bool_message_with_timeout(
+    method: &str,
+    append: impl FnOnce(dbus::Message) -> dbus::Message,
+    timeout: Duration,
+) -> Result<bool, BackendError> {
     use dbus::blocking::BlockingSender;
     let connection = dbus::blocking::Connection::new_session().map_err(dbus_error)?;
     let message = dbus::Message::new_method_call(DESTINATION, OBJECT_PATH, INTERFACE, method)
@@ -777,7 +926,7 @@ fn send_bool_message(
             platform_error(format!("failed to build fcitx5 {method} call: {error}"))
         })?;
     let reply = connection
-        .send_with_reply_and_block(append(message), TIMEOUT)
+        .send_with_reply_and_block(append(message), timeout)
         .map_err(dbus_error)?;
     reply
         .read1::<bool>()
@@ -1325,6 +1474,11 @@ fn fcitx5_name_has_owner() -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn copy_to_clipboard(text: &str) -> Result<(), BackendError> {
+    let _delivery = clipboard_delivery_gate().lock().unwrap();
+    if crate::clipboard::write_text(text) { return Ok(()); }
+    if crate::clipboard::supported() { return Err(platform_error("native clipboard write failed".into())); }
+    // If native monitoring is unavailable, retain the existing Fcitx fallback.
+    // No unsupported clipboard source is advertised as collectable.
     use dbus::blocking::BlockingSender;
     let connection = dbus::blocking::Connection::new_session().map_err(dbus_error)?;
     let message =

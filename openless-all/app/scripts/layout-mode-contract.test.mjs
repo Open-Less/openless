@@ -52,7 +52,7 @@ assert.match(androidPermissions, /const rowJustify = layoutStack \? 'flex-start'
 assert.match(about, /ol-inline-composite/);
 assert.match(about, /compact=\{compactLayout\}/);
 assert.match(updateButton, /data-compact=\{compact \|\| undefined\}/);
-assert.match(updateButtonCss, /\.ol-check-update-button\s*\{[^}]*\bmin-width:\s*160px/);
+assert.match(updateButtonCss, /\.ol-check-update-button\s*\{[^}]*\bmin-width:\s*(?:min\()?160px/);
 assert.match(
   updateButtonCss,
   /\.ol-check-update-button\[data-compact\]\s*\{[^}]*\bmin-width:\s*32px/,

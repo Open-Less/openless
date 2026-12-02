@@ -964,8 +964,8 @@ fn recent_row(
         layout::ButtonKind::Ghost,
     )
     .clicked()
+        && openless_linux_egui::fcitx5_copy_to_clipboard(text).is_ok()
     {
-        ui.ctx().copy_text(text.to_string());
         ui.ctx().data_mut(|data| data.insert_temp(copied_id, now));
     }
 }

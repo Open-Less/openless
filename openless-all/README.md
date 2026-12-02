@@ -11,12 +11,12 @@ This directory contains the cross-platform OpenLess source tree. Start with the 
 | `app/crates/openless-core` | Framework-independent shared Rust core (dictation engine, ASR/LLM/Multimodal/DeepSeek-suite pipelines, style packs, dictionary, cloud sync, backend contract `2.0.0`). |
 | `app/crates/micyou-dsp`, `app/crates/micyou-infer` | Audio DSP preprocessing and inference crates. |
 | `app/crates/openless-capsule`, `app/native-capsule` | Native recording capsule state and platform UI support. |
-| `app/src` | Shared React + TypeScript frontend for Tauri desktop and Android. |
+| `app/src` | Shared React + TypeScript frontend for Tauri desktop/Android and HarmonyOS ArkWeb. |
 | `app/src-tauri` | macOS, Windows, and Android Tauri host, native adapters, and vendored crates (`src-tauri/vendor/`). |
 | `app/ask-window` | Standalone Ask Anything desktop window assets and bridge. |
 | `linux/egui` | Native Linux host and `egui`/`eframe` UI (no Tauri or WebKitGTK dependency). |
 | `android` | Android host packaging, manifest merges, and native glue. |
-| `harmony` | Native HarmonyOS ArkUI host and `harmony/rust` Node-API bridge. |
+| `harmony` | HarmonyOS ArkTS + ArkWeb host and `harmony/rust` Node-API bridge. |
 | `app/mobile-ime` | Shared native input-method core for Android and HarmonyOS. |
 | `windows/ime` | Windows TSF/IME integration scripts and helpers. |
 | `windows/nsis`, `windows/wix`, `windows/scripts` | Windows installer assets and build/acceptance tools. |
@@ -25,6 +25,23 @@ This directory contains the cross-platform OpenLess source tree. Start with the 
 | `ios/` | Native Swift iPhone app, Chinese/English keyboard extension, recording widget, and `CoreHost` Rust bridge. |
 
 > **No Git submodules required:** Patched crates under `app/src-tauri/vendor/` (`cpal`, `tauri-runtime-wry`) are vendored directly in the repository, so a fresh clone is ready to build.
+
+## Unified One-Command Build (`./build`)
+
+From the repository root, `./build` (or `.\build` on Windows) runs the same build, verification, and version-sync logic locally and in GitHub Actions:
+
+```bash
+./build macos                       # Build & ad-hoc sign macOS DMG (strips quarantine xattr)
+.\build windows --smoke             # Build Windows TSF IME + NSIS/MSI + installer smoke check
+./build android                     # Init scaffolding, merge manifests & build Android aarch64 APK
+./build ios                         # Bootstrap/reuse Rime & Core, validate & package unsigned IPA
+./build harmony                     # Verify HarmonyOS SDK, audit IPC & build unsigned HAP
+./build linux                       # Build Linux egui + Fcitx5 addon & verify .deb/.rpm
+./build macos --cloud --ref beta    # Trigger fast cloud build on GitHub Actions
+./scripts/bump-version.sh 2.0.4     # Sync VERSION + all 5 manifest/lockfile locations
+```
+
+See [`docs/development/cicd-and-releasing.md`](../docs/development/cicd-and-releasing.md) for CI/CD workflows, caching, and release distribution.
 
 ## Prerequisites & Quick Start (Desktop Tauri)
 
@@ -66,7 +83,7 @@ OPENLESS_LINUX_VERSION="$(node -p "require('./package.json').version.split('+')[
 bash ../linux/scripts/verify-linux-egui-packages.sh
 ```
 
-> Linux CI and automated release workflows remain paused while device/packaging acceptance is pending. Local scripts still produce verified `.deb` / `.rpm` packages and the Fcitx5 addon (AppImage is retired). See [`RELEASING.md`](../RELEASING.md) before distributing Linux packages.
+> Local scripts still produce verified `.deb` / `.rpm` packages and the Fcitx5 addon (AppImage is retired).
 
 ## macOS Build
 
@@ -136,15 +153,22 @@ powershell -ExecutionPolicy Bypass -File .\..\windows\scripts\windows-hotkey-inj
 
 ## Android Build
 
-See [`android/README.md`](android/README.md#build-and-ci) for Android SDK/NDK versions, generated Tauri Android scaffolding, APK builds across ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), and device verification.
+See [`android/README.md`](android/README.md#build-and-verification) for Android SDK/NDK versions, generated Tauri Android scaffolding, APK builds across ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), and device verification.
+
+## HarmonyOS Build
+
+Requirements: HarmonyOS Command Line Tools (`../harmony/scripts/prepare-harmony-sdk.sh` fetches the pinned archive with SHA-256 verification), Python 3, Node.js 22+, and `rustup target add aarch64-unknown-linux-ohos`.
+
+```bash
+cd openless-all/app
+bash ../harmony/scripts/build-harmony-app.sh
+```
+
+Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/`. The packaging script stages deliverables in `app/target/harmony-packages/`.
 
 ## iOS Build
 
 iOS (`ios/`) is a native Swift + Rust project targeting iOS 16+ (Recording Widget requires iOS 18+) with independent versioning. See the [iOS build & signing guide](ios/README.md#build-from-source) for bootstrapping dependencies, building `CoreHost` and Rime, personal Xcode signing, simulator runs, and unsigned IPA packaging.
-
-## Release Signing & Distribution
-
-Follow [`RELEASING.md`](../RELEASING.md) for version synchronization across all five release manifests, signing, notarization, CDN updater manifests, and channel promotion.
 
 ## Third-Party Components & Fonts
 

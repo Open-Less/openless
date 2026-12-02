@@ -341,8 +341,8 @@ pub(super) fn at_startup(
 }
 
 impl Host {
-    /// Uses the same admission mutex as Start and management dispatch. A query
-    /// during capture must neither scan the directory nor touch its journal.
+    /// Uses the same admission mutex as Start and management dispatch, but drops the
+    /// admission lock before scanning disk so FFI callers are never blocked by I/O.
     pub(super) fn maintain_recordings_if_idle(
         &self,
     ) -> Result<Option<MaintenanceReport>, BackendError> {
@@ -358,13 +358,22 @@ impl Host {
         {
             return Ok(None);
         }
-        if self.control_busy.swap(true, Ordering::AcqRel) {
+        let Some(_busy_guard) = ControlBusyGuard::try_acquire(&self.control_busy) else {
             return Ok(None);
-        }
-        let result = reconcile(&self.backend, &self.recordings_directory);
-        self.control_busy.store(false, Ordering::Release);
+        };
         drop(admission);
+        let result = reconcile(&self.backend, &self.recordings_directory);
         result.map(Some)
+    }
+
+    pub(super) async fn maintain_recordings_if_idle_async(self: &Arc<Self>) {
+        let owner = self.clone();
+        let _ = self
+            .executor
+            .spawn_blocking(move || {
+                let _ = owner.maintain_recordings_if_idle();
+            })
+            .await;
     }
 }
 

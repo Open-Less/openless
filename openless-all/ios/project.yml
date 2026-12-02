@@ -31,8 +31,6 @@ settings:
 packages:
   OpenLessShared:
     path: Packages/OpenLessShared
-  KeyboardKit:
-    path: .vendor/KeyboardKit
   LocalSpeech:
     path: Packages/LocalSpeech
 targets:
@@ -49,7 +47,6 @@ targets:
       - path: Resources/Brand.xcassets
       - path: Resources/Licenses
         type: folder
-      - path: Resources/KeepAliveCompatibility.json
       - path: Resources/SenseVoice
         type: folder
       - path: Resources/PrivacyInfo.xcprivacy
@@ -73,7 +70,6 @@ targets:
         NSMicrophoneUsageDescription: "仅在你点按或按住录音时采集声音，结束后立即释放麦克风。"
         NSSpeechRecognitionUsageDescription: "使用 Apple 语音识别将你主动录制的声音转换成文字。"
         UIBackgroundModes: [audio]
-        NSSupportsLiveActivities: true
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
@@ -89,42 +85,6 @@ targets:
       - package: LocalSpeech
       - target: OpenLessKeyboard
         embed: true
-      - target: OpenLessRecordingWidget
-        embed: true
-  OpenLessRecordingWidget:
-    type: app-extension
-    platform: iOS
-    deploymentTarget: "18.0"
-    sources:
-      - RecordingWidget
-      - PlatformShared/RecordingActivityIntent.swift
-      - PlatformShared/SharedContainer.swift
-      - path: Resources
-        includes: ["en.lproj/**", "zh-Hans.lproj/**"]
-        buildPhase: resources
-      - path: Resources/PrivacyInfo.xcprivacy
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: "$(OL_BUNDLE_ID).recording"
-        PRODUCT_NAME: OpenLessRecordingWidget
-        APPLICATION_EXTENSION_API_ONLY: YES
-        SKIP_INSTALL: YES
-        SWIFT_OBJC_BRIDGING_HEADER: RecordingWidget/BridgingHeader.h
-    info:
-      path: Config/RecordingWidget-Info.plist
-      properties:
-        CFBundleDisplayName: OpenLess
-        CFBundleShortVersionString: "$(MARKETING_VERSION)"
-        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        OLAppGroupIdentifier: "$(OL_APP_GROUP)"
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    entitlements:
-      path: Config/RecordingWidget.entitlements
-      properties:
-        com.apple.security.application-groups: ["$(OL_APP_GROUP)"]
-    dependencies:
-      - package: OpenLessShared
   OpenLessKeyboard:
     type: app-extension
     platform: iOS
@@ -159,6 +119,8 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         OLAppGroupIdentifier: "$(OL_APP_GROUP)"
+        NSMicrophoneUsageDescription: "仅在你点按或按住录音时采集声音，结束后立即释放麦克风。"
+        NSSpeechRecognitionUsageDescription: "使用 Apple 语音识别将你主动录制的声音转换成文字。"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).KeyboardViewController"
@@ -173,7 +135,9 @@ targets:
         com.apple.security.application-groups: ["$(OL_APP_GROUP)"]
     dependencies:
       - package: OpenLessShared
-      - package: KeyboardKit
+      - sdk: WebKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: Speech.framework
   OpenLessAppTests:
     type: bundle.unit-test
     platform: iOS

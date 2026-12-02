@@ -5,6 +5,7 @@ import { i18nReady } from '../../src/i18n';
 import { useSpringReorder } from '../../src/lib/useSpringReorder';
 import { initInteractionMode } from '../../src/lib/interactionMode';
 import { Toggle } from '../../src/ui/controls/SettingRow';
+import { Button } from '../../src/ui/controls/Button';
 import { Collapse, ExpandableText } from '../../src/components/ui/Disclosure';
 import { SelectLite } from '../../src/ui/controls/SelectLite';
 import { Select } from '../../src/ui/controls/Select';
@@ -43,6 +44,7 @@ function Fixture() {
       <div
         data-testid="reorder"
         ref={reorder.list}
+        className="ol-reorder-list"
         style={{ display: 'flex', flexDirection: 'column', gap: 8, width: 400 }}
       >
         {items.map((item) => (
@@ -124,6 +126,14 @@ function Fixture() {
       <LiveSelectFixture />
       <NoticeFixture />
       <ModalFixture />
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 16 }}>
+        <Button variant="primary" icon="plus">Material primary</Button>
+        <Button variant="secondary" size="lg" icon="plus">Material secondary</Button>
+        <Button variant="tertiary" size="sm">Material tertiary</Button>
+        <Button variant="ghost">Material ghost</Button>
+        <Button variant="text">Material text</Button>
+        <Button variant="primary" disabled>Material disabled</Button>
+      </div>
     </main>
   );
 }

@@ -37,9 +37,9 @@ public enum KeyboardVoicePresentation: Sendable, Equatable {
   public var title: String {
     switch self {
     case .idle: ""
-    case .preparing: "正在准备录音"
-    case .recording: "正在聆听"
-    case .processing: "thinking"
+    case .preparing: "准备中…"
+    case .recording: ""
+    case .processing: "处理中…"
     }
   }
 }

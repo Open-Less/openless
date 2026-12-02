@@ -1,0 +1,62 @@
+name: Setup Linux Native Build Dependencies
+description: Bounded, non-interactive Ubuntu system package installer for Linux egui/fcitx5 or Android host tools.
+inputs:
+  profile:
+    description: Package profile ('linux-egui' or 'android-host')
+    required: false
+    default: 'linux-egui'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Ubuntu packages (${{ inputs.profile }})
+      shell: bash
+      env:
+        INSTALL_PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        apt_opts=(
+          -o Acquire::Retries=3
+          -o Acquire::http::Timeout=20
+          -o Acquire::https::Timeout=20
+          -o Dpkg::Use-Pty=0
+        )
+        switch_to_canonical_mirror() {
+          sudo sed -i -E 's|https?://[^/]*(ec2\.archive\.ubuntu\.com\|azure\.archive\.ubuntu\.com)/ubuntu|http://archive.ubuntu.com/ubuntu|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+        }
+        for attempt in 1 2 3; do
+          if sudo timeout --kill-after=10s 90s apt-get "${apt_opts[@]}" update; then
+            break
+          fi
+          [ "$attempt" -lt 3 ] || exit 1
+          switch_to_canonical_mirror
+          sleep 3
+        done
+        if [ "$INSTALL_PROFILE" = "android-host" ]; then
+          candidate_pkgs=(libpulse0 libssl-dev)
+          for cmd_pkg in "gcc:build-essential" "cmake:cmake" "curl:curl" "file:file" "ninja:ninja-build" "pkg-config:pkg-config" "unzip:unzip" "wget:wget"; do
+            command -v "${cmd_pkg%%:*}" >/dev/null 2>&1 || candidate_pkgs+=("${cmd_pkg##*:}")
+          done
+        else
+          candidate_pkgs=(
+            appstream desktop-file-utils
+            fcitx5-modules-dev libasound2-dev libdbus-1-dev
+            libfcitx5config-dev libfcitx5core-dev libfcitx5utils-dev
+            liblzma-dev libpipewire-0.3-dev libpulse-dev libssl-dev
+            libwayland-dev libx11-dev libxkbcommon-dev rpm
+          )
+          for cmd_pkg in "gcc:build-essential" "cmake:cmake" "cpio:cpio" "file:file" "pkg-config:pkg-config" "rg:ripgrep"; do
+            command -v "${cmd_pkg%%:*}" >/dev/null 2>&1 || candidate_pkgs+=("${cmd_pkg##*:}")
+          done
+        fi
+        for attempt in 1 2 3; do
+          if sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 180s \
+            apt-get "${apt_opts[@]}" install -y --no-upgrade --no-install-recommends "${candidate_pkgs[@]}"; then
+            break
+          fi
+          [ "$attempt" -lt 3 ] || exit 1
+          switch_to_canonical_mirror
+          sudo timeout --kill-after=10s 90s apt-get "${apt_opts[@]}" update || true
+          sleep 3
+        done

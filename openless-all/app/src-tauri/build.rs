@@ -52,6 +52,13 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=14.0")
             .compile("openless_activity_app_icon");
+        println!("cargo:rerun-if-changed=src/macos_mic_mode.m");
+        cc::Build::new()
+            .file("src/macos_mic_mode.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=14.0")
+            .compile("openless_macos_mic_mode");
+        println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=WebKit");
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
@@ -67,8 +74,8 @@ fn main() {
         link_android_cpp_runtime();
     }
 
-    // `local_asr_sherpa`: targets that link sherpa-onnx for local ASR —
-    // Windows, and arm64 Android (see the Cargo.toml dependency comment).
+    // Windows downloads the native engine. Android arm64 links its packaged shared libraries.
+    // Both use the Sherpa model catalog and streaming provider.
     // classify_target_os() only names android/macos/linux, so Windows is
     // read from Cargo's own variable.
     println!("cargo::rustc-check-cfg=cfg(local_asr_sherpa)");

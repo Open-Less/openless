@@ -10,9 +10,11 @@ use openless_core::assistant_api::{
     AssistantContextProvider, AssistantContextQuery, AssistantContextResult,
 };
 use openless_core::{BackendError, BackendErrorCode};
+use openless_core::browser_scene::SceneAuthorization;
+use super::browser_context::BrowserReader;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[path = "context_native.rs"]
@@ -22,18 +24,19 @@ mod device;
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReadPermissions {
     pub browser_tab: bool,
+    pub browser_selection: bool,
     pub voice_history: bool,
 }
 
-#[derive(Clone)]
 struct BrowserSource {
-    pid: u32,
-    bundle_id: String,
+    reader: std::sync::Arc<dyn BrowserReader>,
+    grant: SceneAuthorization,
+    turn: Option<AskTurnKey>,
 }
 
 #[derive(Default)]
 pub(crate) struct DesktopContext {
-    state: Mutex<ContextState>,
+    state: std::sync::Arc<Mutex<ContextState>>,
     backend: Option<std::sync::Arc<openless_core::OpenLessBackend>>,
 }
 
@@ -46,6 +49,13 @@ struct ContextState {
     read_permissions: ReadPermissions,
     read_grant_epoch: u64,
     browser_sources: HashMap<Uuid, BrowserSource>,
+    browser_validity: HashMap<Uuid, std::sync::Arc<dyn BrowserReader>>,
+    browser_grant_epoch: u64,
+    browser_turns: HashMap<Uuid, AskTurnKey>,
+    manual_references: HashMap<Uuid, String>,
+    manual_owners: HashSet<Uuid>,
+    reference_turns: HashMap<Uuid, Option<AskTurnKey>>,
+    reference_epochs: HashMap<Uuid, SceneAuthorization>,
 }
 
 pub(crate) struct CapturedInvocation {
@@ -55,6 +65,52 @@ pub(crate) struct CapturedInvocation {
 }
 
 impl DesktopContext {
+    pub(crate) fn has_reference_scope(&self, conversation: Uuid) -> bool {
+        self.state.lock().reference_turns.contains_key(&conversation)
+    }
+    pub(crate) fn set_manual_reference(&self, conversation: Uuid, text: String) {
+        let mut state = self.state.lock();
+        state.manual_references.insert(conversation, text);
+        state.manual_owners.insert(conversation);
+        state.reference_turns.insert(conversation, None);
+        let grant = browser_grant(&state);
+        state.reference_epochs.insert(conversation, grant);
+    }
+
+    pub(crate) fn reference_submission_allowed(&self, conversation: Uuid) -> bool {
+        self.state.lock().reference_turns.get(&conversation).is_none_or(Option::is_none)
+    }
+
+    pub(crate) fn reference_snapshot(&self, conversation: Uuid) -> Option<serde_json::Value> {
+        let state = self.state.lock();
+        if !state.conversations.contains_key(&conversation) { return None; }
+        if let Some(text) = state.manual_references.get(&conversation) {
+            return Some(serde_json::json!({"source":"userProvided", "text":text, "characters":text.chars().count(), "temporary":true}));
+        }
+        if state.manual_owners.contains(&conversation) {
+            return Some(serde_json::json!({"source":"userProvided", "active":true, "temporary":true}));
+        }
+        if !state.read_permissions.browser_selection { return None; }
+        let reader = state.browser_validity.get(&conversation).cloned();
+        drop(state);
+        let text = reader?.selected_text()?;
+        Some(serde_json::json!({"source":"originalInputAccessibility", "text":text, "characters":text.chars().count(), "temporary":true}))
+    }
+
+    pub(crate) fn submission_guard(&self, conversation: Uuid) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
+        let state = self.state.clone();
+        let grant = {
+            let state = state.lock();
+            state.reference_epochs.get(&conversation).copied().unwrap_or_else(|| browser_grant(&state))
+        };
+        std::sync::Arc::new(move || {
+            let state = state.lock();
+            if !state.conversations.contains_key(&conversation) || browser_grant(&state) != grant { return false; }
+            let reader = state.browser_validity.get(&conversation).cloned();
+            drop(state);
+            reader.is_none_or(|reader| reader.is_current())
+        })
+    }
     pub(crate) fn with_backend(backend: std::sync::Arc<openless_core::OpenLessBackend>) -> Self {
         Self {
             backend: Some(backend),
@@ -66,10 +122,13 @@ impl DesktopContext {
         self.state.lock().read_permissions
     }
 
-    pub(crate) fn set_read_permissions(&self, permissions: ReadPermissions) {
+    pub(crate) fn set_read_permissions(&self, mut permissions: ReadPermissions) {
         let mut state = self.state.lock();
+        if !permissions.browser_tab || !state.authorization.app_metadata { permissions.browser_selection = false; }
         if state.read_permissions != permissions {
             state.read_grant_epoch += 1;
+            state.browser_grant_epoch += 1;
+            state.browser_sources.clear();
         }
         state.read_permissions = permissions;
         if !permissions.browser_tab {
@@ -77,15 +136,42 @@ impl DesktopContext {
         }
     }
 
-    pub(crate) fn bind_browser_source(&self, conversation_id: Uuid, pid: u32, bundle_id: &str) {
+    pub(crate) fn browser_authorization(&self) -> SceneAuthorization {
+        browser_grant(&self.state.lock())
+    }
+
+    pub(crate) fn browser_guard(&self, grant: SceneAuthorization) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
+        let state = self.state.clone();
+        std::sync::Arc::new(move || browser_grant(&state.lock()) == grant && grant.app_metadata && grant.browser_metadata)
+    }
+
+    /// Take once before submitting the external invocation's first Capture.
+    /// The guard always compares against this exact epoch, including regrants.
+    pub(crate) fn capture_browser_authorization(&self) -> Option<super::browser_capture::CaptureAuthorization> {
+        let grant = self.browser_authorization();
+        let authorization = super::browser_capture::CaptureAuthorization::new(grant, self.browser_guard(grant));
+        authorization.is_current().then_some(authorization)
+    }
+
+    pub(crate) fn bind_browser_reference(
+        &self, conversation_id: Uuid, grant: SceneAuthorization,
+        reader: std::sync::Arc<dyn BrowserReader>,
+    ) {
+        let has_quote = grant.selected_text && grant.app_metadata && grant.browser_metadata
+            && reader.selected_text().is_some();
         let mut state = self.state.lock();
-        if state.read_permissions.browser_tab && state.conversations.contains_key(&conversation_id)
+        if grant.app_metadata && grant.browser_metadata && browser_grant(&state) == grant
+            && state.conversations.contains_key(&conversation_id)
         {
+            state.browser_validity.insert(conversation_id, reader.clone());
+            if has_quote {
+                state.reference_turns.insert(conversation_id, None);
+                state.reference_epochs.insert(conversation_id, grant);
+            }
             state.browser_sources.insert(
                 conversation_id,
                 BrowserSource {
-                    pid,
-                    bundle_id: bundle_id.into(),
+                    reader, grant, turn: None,
                 },
             );
         }
@@ -139,11 +225,14 @@ impl DesktopContext {
         let mut state = self.state.lock();
         if state.authorization.app_metadata != authorization.app_metadata {
             state.app_grant_epoch += 1;
+            state.browser_grant_epoch += 1;
+            state.browser_sources.clear();
             for invocation in state.conversations.values_mut() {
                 *invocation = None;
             }
         }
         state.authorization = authorization;
+        if !authorization.app_metadata { state.read_permissions.browser_selection = false; }
     }
 
     pub(crate) fn record_external_app(
@@ -196,6 +285,12 @@ impl DesktopContext {
         let mut state = self.state.lock();
         state.conversations.remove(&conversation_id);
         state.browser_sources.remove(&conversation_id);
+        state.browser_validity.remove(&conversation_id);
+        state.browser_turns.remove(&conversation_id);
+        state.manual_references.remove(&conversation_id);
+        state.manual_owners.remove(&conversation_id);
+        state.reference_turns.remove(&conversation_id);
+        state.reference_epochs.remove(&conversation_id);
     }
 
     /// Call only from the external native invocation path, synchronously
@@ -260,7 +355,35 @@ impl DesktopContext {
     }
 }
 
+fn browser_grant(state: &ContextState) -> SceneAuthorization {
+    SceneAuthorization {
+        app_metadata: state.authorization.app_metadata,
+        browser_metadata: state.read_permissions.browser_tab,
+        selected_text: state.read_permissions.browser_selection,
+        epoch: state.browser_grant_epoch,
+    }
+}
+
 impl ContextProvider for DesktopContext {
+    fn begin_turn(&self, key: AskTurnKey) {
+        let mut state = self.state.lock();
+        // A late admitted-turn callback cannot recreate context after close.
+        if !state.conversations.contains_key(&key.conversation_id) {
+            return;
+        }
+        state.browser_turns.insert(key.conversation_id, key);
+        if let Some(turn) = state.reference_turns.get_mut(&key.conversation_id) {
+            if turn.is_none() { *turn = Some(key); }
+        }
+        if let Some(source) = state.browser_sources.get_mut(&key.conversation_id) {
+            if source.turn.is_none() {
+                source.turn = Some(key);
+            } else if source.turn != Some(key) {
+                state.browser_sources.remove(&key.conversation_id);
+            }
+        }
+    }
+
     fn context_for_turn(&self, conversation_id: Uuid) -> TurnContext {
         let state = self.state.lock();
         let invocation = state
@@ -273,6 +396,18 @@ impl ContextProvider for DesktopContext {
 }
 
 impl AssistantContextProvider for DesktopContext {
+    fn turn_reference(&self, key: AskTurnKey, cancellation: AskCancellation)
+        -> futures_util::future::BoxFuture<'_, Result<Option<AssistantContextResult>, BackendError>> {
+        Box::pin(async move {
+            let wanted = {
+                let state = self.state.lock();
+                state.manual_references.contains_key(&key.conversation_id)
+                    || (state.read_permissions.browser_selection && state.browser_sources.contains_key(&key.conversation_id))
+            };
+            if wanted { self.read(key, AssistantContextQuery::BrowserTab, cancellation).await.map(Some) }
+            else { Ok(None) }
+        })
+    }
     fn read(
         &self,
         key: AskTurnKey,
@@ -287,33 +422,56 @@ impl AssistantContextProvider for DesktopContext {
                 ));
             }
             if let AssistantContextQuery::BrowserTab = query {
-                let (source, epoch) = {
-                    let state = self.state.lock();
+                {
+                    let mut state = self.state.lock();
+                    if state.reference_turns.get(&key.conversation_id) == Some(&Some(key))
+                        && state.reference_epochs.get(&key.conversation_id) == Some(&browser_grant(&state)) {
+                        if let Some(text) = state.manual_references.remove(&key.conversation_id) {
+                            return Ok(AssistantContextResult::Available {
+                                data: serde_json::json!({"referenceType":"untrustedUserProvidedReference", "handling":openless_core::browser_scene::BROWSER_REFERENCE_RULE, "text":text}),
+                                source: "userProvided".into(), as_of: Local::now().to_rfc3339(),
+                            });
+                        }
+                    }
+                }
+                let (source, grant) = {
+                    let mut state = self.state.lock();
                     if !state.conversations.contains_key(&key.conversation_id) {
                         return Ok(unavailable("askConversationUnavailable"));
                     }
-                    if !state.read_permissions.browser_tab {
+                    let grant = browser_grant(&state);
+                    if !grant.app_metadata || !grant.browser_metadata {
                         return Ok(AssistantContextResult::Denied);
                     }
-                    if !cfg!(target_os = "macos") {
-                        return Ok(unavailable("browserTabUnsupported"));
+                    if state.browser_turns.get(&key.conversation_id) != Some(&key) {
+                        return Ok(unavailable("browserReferenceExpired"));
                     }
                     (
-                        state.browser_sources.get(&key.conversation_id).cloned(),
-                        state.read_grant_epoch,
+                        state.browser_sources.remove(&key.conversation_id)
+                            .filter(|source| source.turn == Some(key) && source.grant == grant),
+                        grant,
                     )
                 };
                 let Some(source) = source else {
                     return Ok(unavailable("noExternalBrowser"));
                 };
-                let reading = cancellation.clone();
+                let state = self.state.clone();
+                let upstream = cancellation.clone();
+                let reading = cancellation.clone().requiring(move || {
+                    if upstream.is_cancelled() { return false; }
+                    let state = state.lock();
+                    browser_grant(&state) == grant
+                        && state.browser_turns.get(&key.conversation_id) == Some(&key)
+                        && state.conversations.contains_key(&key.conversation_id)
+                });
                 let result = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err(BackendError::new(BackendErrorCode::Cancelled, "askCancelled")),
-                    result = tokio::task::spawn_blocking(move || device::browser_tab(source.pid, &source.bundle_id, &reading)) => result.unwrap_or(Err("browserReadFailed")),
+                    result = source.reader.read(key, grant, reading) => result,
                 };
+                let cancelled = cancellation.is_cancelled();
                 let state = self.state.lock();
-                if cancellation.is_cancelled() {
+                if cancelled {
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
                         "askCancelled",
@@ -322,17 +480,13 @@ impl AssistantContextProvider for DesktopContext {
                 if !state.conversations.contains_key(&key.conversation_id) {
                     return Ok(unavailable("askConversationUnavailable"));
                 }
-                if state.read_grant_epoch != epoch || !state.read_permissions.browser_tab {
+                if browser_grant(&state) != grant {
                     return Ok(AssistantContextResult::Denied);
                 }
-                return Ok(match result {
-                    Ok(data) => AssistantContextResult::Available {
-                        data,
-                        source: "browserAccessibility".into(),
-                        as_of: Local::now().to_rfc3339(),
-                    },
-                    Err(reason) => unavailable(reason),
-                });
+                if state.browser_turns.get(&key.conversation_id) != Some(&key) {
+                    return Ok(unavailable("browserReferenceExpired"));
+                }
+                return Ok(result);
             }
             if let AssistantContextQuery::VoiceHistory { ref query, limit } = query {
                 let epoch = {
@@ -349,17 +503,15 @@ impl AssistantContextProvider for DesktopContext {
                     state.read_grant_epoch
                 };
                 let rows = self.recent_voice(query, limit)?;
+                let cancelled = cancellation.is_cancelled();
                 let state = self.state.lock();
                 if state.read_grant_epoch != epoch
                     || !state.conversations.contains_key(&key.conversation_id)
                 {
                     return Ok(AssistantContextResult::Denied);
                 }
-                if cancellation.is_cancelled() {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Cancelled,
-                        "askCancelled",
-                    ));
+                if cancelled {
+                    return Err(BackendError::new(BackendErrorCode::Cancelled, "askCancelled"));
                 }
                 return Ok(AssistantContextResult::Available {
                     data: serde_json::json!({"entries":rows}),
@@ -630,6 +782,15 @@ mod native {
 }
 
 impl openless_core::ask::ContextProvider for DesktopContext {
+    fn has_turn_reference(&self, turn: AskTurnKey) -> bool {
+        self.state.lock().reference_turns.get(&turn.conversation_id) == Some(&Some(turn))
+    }
+    fn begin_turn(&self, turn: AskTurnKey) {
+        // StandaloneQaService owns admission and the real key. Both provider
+        // contracts must reach the same grant/turn state, never a no-op shim.
+        <Self as openless_core::ask_context::ContextProvider>::begin_turn(self, turn);
+    }
+
     fn recent_voice(
         &self,
         turn: AskTurnKey,
@@ -656,8 +817,9 @@ impl openless_core::ask::ContextProvider for DesktopContext {
                 state.read_grant_epoch
             };
             let rows = self.recent_voice(&selection, 4)?;
+            let cancelled = cancel.is_cancelled();
             let state = self.state.lock();
-            if cancel.is_cancelled() {
+            if cancelled {
                 return Err(BackendError::new(
                     BackendErrorCode::Cancelled,
                     "askCancelled",
@@ -746,6 +908,34 @@ mod tests {
 
     fn model_data(provider: &DesktopContext, conversation: Uuid) -> String {
         serde_json::to_string(&provider.context_for_turn(conversation).dynamic).unwrap()
+    }
+
+    #[test]
+    fn standalone_turn_hook_registers_active_and_leaves_no_marker_after_close() {
+        let provider = DesktopContext::default();
+        let key = AskTurnKey { conversation_id: Uuid::new_v4(), turn_id: Uuid::new_v4() };
+        provider.open_conversation(key.conversation_id);
+        let standalone: &dyn openless_core::ask::ContextProvider = &provider;
+
+        standalone.begin_turn(key);
+        {
+            let state = provider.state.lock();
+            assert!(state.conversations.contains_key(&key.conversation_id));
+            assert_eq!(state.browser_turns.get(&key.conversation_id), Some(&key));
+        }
+        provider.close_conversation(key.conversation_id);
+        {
+            let state = provider.state.lock();
+            assert!(!state.conversations.contains_key(&key.conversation_id));
+            assert!(!state.browser_turns.contains_key(&key.conversation_id));
+        }
+        // Inspect immediately after the late real trait-object callback.
+        // Deleting the production close guard would reinsert this marker.
+        standalone.begin_turn(key);
+        let state = provider.state.lock();
+        assert!(!state.browser_turns.contains_key(&key.conversation_id));
+        assert!(!state.conversations.contains_key(&key.conversation_id));
+        assert!(!state.browser_sources.contains_key(&key.conversation_id));
     }
 
     #[test]

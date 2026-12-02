@@ -1,41 +1,67 @@
 import AVFoundation
 import Combine
+import Foundation
 
+@MainActor
 final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
-  @Published private(set) var playing = false
+  @Published private(set) var isPlaying = false
+  @Published private(set) var currentTime: TimeInterval = 0
+  @Published private(set) var duration: TimeInterval = 0
   @Published private(set) var error: String?
-  private var player: AVAudioPlayer?
-  private var audioSessionToken: UUID?
 
-  func toggle(_ url: URL) {
-    if playing { stop(); return }
+  private var player: AVAudioPlayer?
+  private var timer: Timer?
+
+  func togglePlay(url: URL) {
+    if isPlaying {
+      stop()
+      return
+    }
     do {
-      audioSessionToken = try NoJumpAudioSession.shared.acquirePlayback()
-      let player = try AVAudioPlayer(contentsOf: url)
-      player.delegate = self
-      guard player.prepareToPlay(), player.play() else { throw VoiceFailure.cancelled }
-      self.player = player; playing = true; error = nil
-    } catch { self.error = "无法播放这段录音，请检查文件是否仍然存在。"; stop() }
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+      try session.setActive(true)
+      let audioPlayer = try AVAudioPlayer(contentsOf: url)
+      audioPlayer.delegate = self
+      audioPlayer.prepareToPlay()
+      guard audioPlayer.play() else {
+        error = "无法播放此录音"
+        return
+      }
+      player = audioPlayer
+      duration = audioPlayer.duration
+      currentTime = 0
+      isPlaying = true
+      error = nil
+      startTimer()
+    } catch {
+      self.error = error.localizedDescription
+      stop()
+    }
   }
+
   func stop() {
-    player?.stop(); player = nil; playing = false
-    if let token = audioSessionToken {
-      audioSessionToken = nil
-      NoJumpAudioSession.shared.releasePlayback(token)
+    timer?.invalidate()
+    timer = nil
+    player?.stop()
+    player = nil
+    isPlaying = false
+    currentTime = 0
+  }
+
+  private func startTimer() {
+    timer?.invalidate()
+    timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, let player = self.player else { return }
+        self.currentTime = player.currentTime
+      }
     }
   }
+
   nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-    let id = ObjectIdentifier(player)
     Task { @MainActor [weak self] in
-      guard let self, self.player.map(ObjectIdentifier.init) == id else { return }
-      self.stop()
-    }
-  }
-  nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
-    let id = ObjectIdentifier(player)
-    Task { @MainActor [weak self] in
-      guard let self, self.player.map(ObjectIdentifier.init) == id else { return }
-      self.error = "录音文件无法解码。"; self.stop()
+      self?.stop()
     }
   }
 }

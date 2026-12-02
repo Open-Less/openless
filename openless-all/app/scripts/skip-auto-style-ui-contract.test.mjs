@@ -20,7 +20,7 @@ assert.match(
 );
 assert.match(
   mockSettings,
-  /skipAutoStyleHotkey: \{\s*primary: getShortcutPlatform\(\)\.isMac \? 'LeftCommand' : ''/,
+  /skipAutoStyleHotkey: \{\s*primary: getShortcutPlatform\(\)\.isMac \? 'LeftOption' : ''/,
 );
 assert.match(mockSettings, /skipAutoStylePickerEnabled: false/);
 

@@ -136,10 +136,10 @@
   }
 }
 .olchat-shell-in {
-  animation: olchat-shell-in 0.34s var(--ol-motion-spring, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  animation: olchat-shell-in var(--duration-md) var(--ease-out) both;
 }
 
-/* 退场：关闭时后端先发 chat-panel:closing，前端加本类播 0.22s 退场，240ms 后
+/* 退场：关闭时后端先发 chat-panel:closing，前端加本类播退场，240ms 后
  * 窗口才真正 hide —— 「从哪里来回哪里去」，与入场对称。定义在 -in 之后，
  * 两类同时在场时以后者为准。 */
 @keyframes olchat-shell-out {
@@ -153,7 +153,7 @@
   }
 }
 .olchat-shell-out {
-  animation: olchat-shell-out 0.22s cubic-bezier(0.4, 0, 1, 1) both;
+  animation: olchat-shell-out var(--duration-exit-sm) var(--ease-in) both;
 }
 
 @keyframes olchat-enter {
@@ -167,7 +167,7 @@
   }
 }
 .olchat-enter {
-  animation: olchat-enter 0.3s var(--ol-motion-soft, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  animation: olchat-enter var(--duration-page-enter) var(--ease-out) both;
 }
 
 /* ─── 输入组环形跑光（语音状态唯一指示位 —— 用户拍板：录音/思考不进面板上部）──
@@ -240,13 +240,14 @@
   width: 6px;
   height: 12px;
   background: var(--color-foreground);
-  animation: olchat-pulse 0.9s ease-in-out infinite;
+  animation: olchat-pulse 0.9s var(--ease-in-out) infinite;
   border-radius: var(--ol-radius);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .olchat-shell-in,
-  .olchat-enter,
+  .olchat-enter { animation: ol-opacity-in var(--duration-reduced) var(--ease-out) both !important; }
+  .olchat-shell-out { animation: ol-opacity-out var(--duration-reduced) var(--ease-in) both !important; }
   .olchat-caret {
     animation: none;
   }
@@ -264,9 +265,6 @@
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
-}
-.olchat-answer :is(p, li) {
-  text-wrap: pretty;
 }
 /* Move the final pair as a unit; exceptionally long words may still wrap inside it
    at the container width rather than causing horizontal overflow on narrow screens. */
@@ -447,8 +445,8 @@
   background: #fff;
   box-shadow: 0 3px 12px rgba(25, 46, 80, 0.035);
   transition:
-    border-color 0.18s ease,
-    box-shadow 0.18s ease;
+    border-color var(--duration-hover) var(--ease-out),
+    box-shadow var(--duration-hover) var(--ease-out);
 }
 .olchat-composer[data-slot='input-group']:focus-within {
   border-color: #8ba9eb;
@@ -504,7 +502,6 @@
   line-height: 1.75;
 }
 @media (prefers-reduced-motion: reduce) {
-  .olchat-shell-out,
   .olchat-composer {
     animation: none;
     transition: none;

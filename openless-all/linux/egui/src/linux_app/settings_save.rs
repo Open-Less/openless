@@ -181,6 +181,9 @@ impl OpenLessEguiApp {
                 preferences.restore_clipboard_after_paste =
                     !preferences.restore_clipboard_after_paste;
             }
+            frontend::view_model::SettingsField::DictationReferences => {
+                preferences.dictation_references_enabled = !preferences.dictation_references_enabled;
+            }
             frontend::view_model::SettingsField::SystemProxy => {
                 preferences.use_system_proxy = !preferences.use_system_proxy;
             }
@@ -942,10 +945,14 @@ mod tests {
         external.microphone_device_name = "external microphone".into();
         let merged = openless_linux_egui::patch_preferences(&external, &edits).unwrap();
         draft.microphone_device_name = external.microphone_device_name;
+        // PreviewConfirm is a readable legacy value; deserialization normalizes it to DirectReplace.
+        draft.selection_polish_output_mode =
+            openless_core::shared_types::SelectionPolishOutputMode::DirectReplace;
         assert_eq!(
             serde_json::to_value(merged).unwrap(),
             serde_json::to_value(draft).unwrap()
         );
+        assert!(edits.contains_key("/selectionPolishOutputMode"));
         assert!(edits.contains_key("/hotkey/mode"));
     }
 

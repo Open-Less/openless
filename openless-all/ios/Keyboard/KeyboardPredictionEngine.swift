@@ -1,5 +1,50 @@
 import Foundation
 import SQLite3
+#if canImport(OpenLessShared)
+import OpenLessShared
+#else
+/// Standalone fallback used only when compiling KeyboardPredictionEngine outside OpenLessShared.
+private enum EnglishPredictionPolicy {
+  nonisolated private static let normalizations = [
+    "im": "I'm", "dont": "don't", "cant": "can't", "wont": "won't",
+    "didnt": "didn't", "isnt": "isn't", "arent": "aren't", "wasnt": "wasn't",
+    "werent": "weren't", "hasnt": "hasn't", "havent": "haven't", "couldnt": "couldn't",
+    "wouldnt": "wouldn't", "shouldnt": "shouldn't", "ive": "I've", "id": "I'd",
+    "ill": "I'll", "youre": "you're", "youve": "you've", "youll": "you'll",
+    "theyre": "they're", "theyve": "they've", "weve": "we've", "thats": "that's",
+    "whats": "what's", "hes": "he's", "shes": "she's", "lets": "let's",
+    "teh": "the", "recieve": "receive", "seperate": "separate",
+  ]
+  nonisolated private static let ambiguousContractions: Set<String> = ["cant", "wont", "id", "ill", "lets"]
+  nonisolated static func normalizationSuggestion(for key: String) -> String? { normalizations[key] }
+  nonisolated static func normalized(_ word: String) -> String {
+    word.replacingOccurrences(of: "’", with: "'")
+      .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
+  }
+  nonisolated static func isWordCharacter(_ character: Character) -> Bool {
+    character == "'" || character == "’" || character.isLetter && character.unicodeScalars.allSatisfy {
+      $0.isASCII || (0x00c0...0x024f).contains($0.value) || (0x0300...0x036f).contains($0.value)
+    }
+  }
+  nonisolated static func autoCorrection(for word: String, corrections: [String],
+    containsPersonalWord: Bool, containsDictionaryWord: Bool) -> String? {
+    let key = normalized(word)
+    guard (2...32).contains(key.count), word != word.uppercased(),
+      key == word.lowercased(), !ambiguousContractions.contains(key),
+      !containsPersonalWord, !containsDictionaryWord else { return nil }
+    return normalizations[key] ?? corrections.prefix(4).first {
+      !$0.isEmpty && $0.utf8.count <= 64 && $0.allSatisfy(isWordCharacter) && normalized($0) != key
+    }
+  }
+  nonisolated static func matchCase(of prefix: String, startsSentence: Bool, word: String) -> String {
+    if prefix.count > 1 && prefix == prefix.uppercased() { return word.uppercased() }
+    if startsSentence || prefix.first?.isUppercase == true {
+      return word.prefix(1).uppercased() + word.dropFirst()
+    }
+    return word == "i" ? "I" : word
+  }
+}
+#endif
 
 /// A read-only, bounded-cache statistical dictionary. No document or user words
 /// are persisted, and no network/full-access permission is required.
@@ -25,20 +70,15 @@ nonisolated final class KeyboardPredictionEngine {
     }
 
     static func isWordCharacter(_ character: Character) -> Bool {
-      character == "'" || character == "’" || character.isLetter && character.unicodeScalars.allSatisfy {
-        $0.isASCII || (0x00c0...0x024f).contains($0.value)
-          || (0x0300...0x036f).contains($0.value)
-      }
+      EnglishPredictionPolicy.isWordCharacter(character)
     }
   }
 
   private var database: OpaquePointer?
   private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
   private var supplementary: [SupplementaryEntry] = []
-
   private static func normalized(_ text: String) -> String {
-    text.replacingOccurrences(of: "’", with: "'")
-      .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
+    EnglishPredictionPolicy.normalized(text)
   }
 
   /// Supplementary words stay in memory and are never copied to the user dictionary.
@@ -69,6 +109,8 @@ nonisolated final class KeyboardPredictionEngine {
       let input = entry.input
       let reading = chinese ? entry.reading : nil
       if input == key || reading == key { exact.append(entry.text) }
+      // A single Latin letter (one pinyin initial, or one English letter) matches too much
+      // of the personal dictionary by prefix alone; require 2+ characters for a fuzzy match.
       else if key.count >= 2 && (input.hasPrefix(key) || reading?.hasPrefix(key) == true) {
         partial.append(entry.text)
       }
@@ -90,7 +132,7 @@ nonisolated final class KeyboardPredictionEngine {
   deinit { sqlite3_close(database) }
 
   func englishCandidates(
-    for input: EnglishInput, corrections: [String] = [], completions: [String] = [], limit: Int = 8
+    for input: EnglishInput, corrections: [String] = [], completions: [String] = [], limit: Int = 24
   ) -> [String] {
     let prefix = Self.normalized(input.prefix)
     guard limit > 0, prefix.count <= 32 else { return [] }
@@ -98,6 +140,7 @@ nonisolated final class KeyboardPredictionEngine {
     if !prefix.isEmpty { words.append(input.prefix) }
     let personal = supplementaryCandidates(for: input.prefix)
     words += personal
+    if let normalized = EnglishPredictionPolicy.normalizationSuggestion(for: prefix) { words.append(normalized) }
     words += corrections.prefix(2)
     // Explicit next-word predictions disappear at sentence boundaries. Empty
     // editors keep their mode toolbar, instead of inventing a first word.
@@ -108,7 +151,7 @@ nonisolated final class KeyboardPredictionEngine {
     }
     if !prefix.isEmpty {
       words += query(
-        "SELECT word FROM english WHERE word>=? AND word<? ORDER BY frequency DESC LIMIT 12",
+        "SELECT word FROM english WHERE word>=? AND word<? ORDER BY frequency DESC LIMIT 20",
         [prefix, prefix + "{"])
       words += completions
     }
@@ -119,20 +162,24 @@ nonisolated final class KeyboardPredictionEngine {
       guard personalCaseChange || seen.insert(word.lowercased()).inserted else { return nil }
       if word == input.prefix { return word }
       if personal.contains(word) { return word }
-      if input.prefix.count > 1 && input.prefix == input.prefix.uppercased() {
-        return word.uppercased()
-      }
-      if input.startsSentence || input.prefix.first?.isUppercase == true {
-        return word.prefix(1).uppercased() + word.dropFirst()
-      }
-      // The English first-person pronoun is capitalized even mid-sentence.
-      return word == "i" ? "I" : word
+      return EnglishPredictionPolicy.matchCase(of: input.prefix, startsSentence: input.startsSentence, word: word)
     }.prefix(max(0, limit)).map { $0 }
+  }
+
+  /// Corrections supplied by UIKit should be guesses for a word it flagged as misspelled.
+  func autoCorrectionCandidate(for input: EnglishInput, corrections: [String]) -> String? {
+    let prefix = Self.normalized(input.prefix)
+    guard (2...32).contains(prefix.count) else { return nil }
+    let personal = supplementary.contains { $0.input == prefix || Self.normalized($0.text) == prefix }
+    let dictionary = !query("SELECT word FROM english WHERE word=? LIMIT 1", [prefix]).isEmpty
+    guard let candidate = EnglishPredictionPolicy.autoCorrection(for: input.prefix, corrections: corrections,
+      containsPersonalWord: personal, containsDictionaryWord: dictionary) else { return nil }
+    return EnglishPredictionPolicy.matchCase(of: input.prefix, startsSentence: input.startsSentence, word: candidate)
   }
 
   /// Returns only the untyped suffix, not the whole phrase. Prefer the longest
   /// matching context; back off to shorter Han suffixes when needed.
-  func chineseCandidates(before context: String, limit: Int = 8) -> [String] {
+  func chineseCandidates(before context: String, limit: Int = 24) -> [String] {
     guard limit > 0 else { return [] }
     let tail = String(context.reversed().prefix(while: { character in
       character.unicodeScalars.count == 1 &&

@@ -6,9 +6,9 @@
   height: 32px;
   min-width: min(160px, 100%);
   max-width: 100%;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0.5px solid transparent;
-  border-radius: var(--ol-control-radius);
+  border-radius: var(--ol-corner-radius, var(--ol-control-radius));
   background: var(--ol-select-trigger-bg);
   color: var(--ol-ink);
   font: 12.5px var(--ol-font-sans);
@@ -45,7 +45,7 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   max-width: calc(var(--available-width, 100vw) / var(--ol-interface-scale, 1));
   max-height: calc(var(--available-height, 100vh) / var(--ol-interface-scale, 1));
   overflow: hidden;
-  padding: 4px;
+  padding: var(--ol-inset-unit);
   border: 0;
   border-radius: var(--ol-r-md);
   background: var(--ol-select-popover-bg);
@@ -59,14 +59,73 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   outline: none;
   transform-origin: var(--transform-origin);
   transition:
-    opacity 140ms ease-out,
-    transform 140ms var(--ol-motion-quick);
+    opacity var(--ol-m-menu-opacity, 170ms) var(--ease-out-strong),
+    transform var(--ol-m-menu-duration, 360ms) var(--ol-m-menu-curve, cubic-bezier(0.2, 1.45, 0.35, 1));
 }
+/* 2a: Menu / dropdown / popover below trigger (default & bottom). */
 .ol-select-popup[data-starting-style],
 .ol-select-popup[data-ending-style] {
   opacity: 0;
-  transform: scale(0.98);
+  transform: translate3d(0, calc(var(--ol-m-menu-offset, 6px) * -1), 0)
+    scale(var(--ol-m-menu-cross, 0.96), var(--ol-m-menu-squash, 0.86));
 }
+/* 2a flipped above trigger: offset points back down toward trigger. */
+.ol-select-positioner[data-side='top'] .ol-select-popup[data-starting-style],
+.ol-select-positioner[data-side='top'] .ol-select-popup[data-ending-style],
+.ol-select-popup[data-side='top'][data-starting-style],
+.ol-select-popup[data-side='top'][data-ending-style] {
+  transform: translate3d(0, var(--ol-m-menu-offset, 6px), 0)
+    scale(var(--ol-m-menu-cross, 0.96), var(--ol-m-menu-squash, 0.86));
+}
+/* 2b: Submenu / side popover opening to the right. */
+.ol-select-positioner[data-side='right'] .ol-select-popup,
+.ol-select-popup[data-side='right'] {
+  transform-origin: left center;
+  transition:
+    opacity var(--ol-m-submenu-opacity, 170ms) var(--ease-out-strong),
+    transform var(--ol-m-submenu-duration, 360ms) var(--ol-m-submenu-curve, cubic-bezier(0.2, 1.45, 0.35, 1));
+}
+.ol-select-positioner[data-side='right'] .ol-select-popup[data-starting-style],
+.ol-select-positioner[data-side='right'] .ol-select-popup[data-ending-style],
+.ol-select-popup[data-side='right'][data-starting-style],
+.ol-select-popup[data-side='right'][data-ending-style] {
+  transform: translate3d(calc(var(--ol-m-submenu-offset, 8px) * -1), 0, 0)
+    scale(var(--ol-m-submenu-squash, 0.88), var(--ol-m-submenu-cross, 0.98));
+}
+/* 2b flipped left: origin right center, offset +8px. */
+.ol-select-positioner[data-side='left'] .ol-select-popup,
+.ol-select-popup[data-side='left'] {
+  transform-origin: right center;
+  transition:
+    opacity var(--ol-m-submenu-opacity, 170ms) var(--ease-out-strong),
+    transform var(--ol-m-submenu-duration, 360ms) var(--ol-m-submenu-curve, cubic-bezier(0.2, 1.45, 0.35, 1));
+}
+.ol-select-positioner[data-side='left'] .ol-select-popup[data-starting-style],
+.ol-select-positioner[data-side='left'] .ol-select-popup[data-ending-style],
+.ol-select-popup[data-side='left'][data-starting-style],
+.ol-select-popup[data-side='left'][data-ending-style] {
+  transform: translate3d(var(--ol-m-submenu-offset, 8px), 0, 0)
+    scale(var(--ol-m-submenu-squash, 0.88), var(--ol-m-submenu-cross, 0.98));
+}
+/* 1c: Exit is shorter (150ms) on ease-in with zero bounce. */
+.ol-select-popup[data-ending-style] {
+  transition:
+    opacity var(--ol-m-menu-exit, 150ms) var(--ease-in),
+    transform var(--ol-m-menu-exit, 150ms) var(--ease-in);
+}
+/* 1e: Container leads, items follow 20ms behind, staggered up to 8 items. */
+.ol-select-popup:not([data-starting-style]):not([data-ending-style]) :is(.ol-select-item, .ol-action-menu-item) {
+  animation: ol-menu-item-in var(--ol-m-list-duration, 260ms) var(--ease-spring-soft)
+    var(--ol-item-delay, 20ms) backwards;
+}
+.ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(1) { --ol-item-delay: 20ms; }
+.ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(2) { --ol-item-delay: 40ms; }
+.ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(3) { --ol-item-delay: 60ms; }
+.ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(4) { --ol-item-delay: 80ms; }
+.ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(5) { --ol-item-delay: 100ms; }
+.ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(6) { --ol-item-delay: 120ms; }
+.ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(7) { --ol-item-delay: 140ms; }
+.ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(n + 8) { --ol-item-delay: 160ms; }
 .ol-select-list {
   /* Bound the first measurement too: positioning variables do not exist until
      Base UI measures the popup. An initially unbounded long list flips upward. */
@@ -100,7 +159,7 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   grid-template-columns: minmax(0, 1fr) auto 12px;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border-radius: var(--ol-r-sm);
   font-weight: var(--ol-font-weight-medium);
   outline: none;
@@ -156,7 +215,14 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .ol-select-popup {
-    transition: none;
+    transition: opacity var(--duration-reduced) var(--ease-out) !important;
+    transform: none !important;
+  }
+  .ol-select-popup[data-ending-style] {
+    transition-timing-function: var(--ease-in) !important;
+  }
+  .ol-select-popup :is(.ol-select-item, .ol-action-menu-item) {
+    animation: none !important;
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
@@ -165,4 +231,61 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
+}
+
+.ol-action-menu-trigger.ol-button {
+  --ol-button-radius-override: 50%;
+  inline-size: var(--ol-field-icon-size);
+  block-size: var(--ol-field-icon-size);
+  min-inline-size: var(--ol-field-icon-size);
+  min-block-size: var(--ol-field-icon-size);
+  padding: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  color: var(--ol-ink-2);
+}
+
+.ol-action-menu-popup {
+  width: max-content;
+  min-width: 156px;
+  max-width: min(280px, calc(100vw - 24px));
+  gap: 2px;
+}
+
+.ol-action-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--ol-line-soft);
+}
+
+.ol-action-menu-item {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 7px 10px;
+  text-align: left;
+  border-radius: var(--ol-r-sm);
+}
+
+.ol-action-menu-item[data-highlighted] {
+  background: var(--ol-select-option-hover-bg);
+}
+
+.ol-action-menu-item-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.ol-action-menu-item-label {
+  display: block;
+}
+
+.ol-action-menu-item-detail {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--ol-ink-4);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

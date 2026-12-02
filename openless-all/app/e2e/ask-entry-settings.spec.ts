@@ -11,15 +11,66 @@ declare global {
 
 const fixture = `${fixtureOrigin}/e2e/fixtures/ask-entry-settings.html`;
 
-async function openAskSettings(page: Page) {
+test('Ask entry and history settings are hidden during the temporary product hold', async ({ page }) => {
+  await page.goto(fixture);
   await page.getByRole('button', { name: 'General', exact: true }).click();
   await settleNavigation(page);
-  await page.locator('[data-ol-general-entry="askEntry"]').click();
-  await settleNavigation(page);
+  await expect(page.locator('[data-ol-general-entry="askEntry"]')).toHaveCount(0);
+  await expect(page.locator('[data-ol-general-entry="askHistory"]')).toHaveCount(0);
+});
+
+test('context permissions can be switched off again and retain their committed state', async ({ page }) => {
+  await page.goto(fixture);
+  await openAskSettings(page);
+  const context = page.getByRole('switch', { name: 'Share desktop app names with Ask' });
+  const browser = page.getByRole('switch', { name: 'Current browser tab', exact: true });
+  const voice = page.getByRole('switch', { name: 'Recent voice text', exact: true });
+  await browser.click(); await expect(browser).toBeChecked();
+  await browser.click(); await expect(browser).not.toBeChecked();
+  await voice.click(); await expect(voice).toBeChecked();
+  await voice.click(); await expect(voice).not.toBeChecked();
+  await context.click(); await expect(context).not.toBeChecked();
+  await context.click(); await expect(context).toBeChecked();
+  await context.click(); await expect(context).not.toBeChecked();
+  await page.reload(); await openAskSettings(page);
+  await expect(context).not.toBeChecked();
+  await expect(browser).not.toBeChecked();
+  await expect(voice).not.toBeChecked();
+});
+
+test('a deferred permission save keeps neighbouring switches steady and recovers from failure', async ({ page }) => {
+  await page.goto(`${fixture}?deferPermissions`);
+  await openAskSettings(page);
+  const browser = page.getByRole('switch', { name: 'Current browser tab', exact: true });
+  const voice = page.getByRole('switch', { name: 'Recent voice text', exact: true });
+  const opacity = () => voice.evaluate((node) => getComputedStyle(node).opacity);
+  const before = await opacity();
+  await browser.click();
+  await expect(browser).toBeChecked();
+  await expect(browser).toHaveAttribute('aria-busy', 'true');
+  expect(await opacity()).toBe(before);
+  await voice.press('Space');
+  expect(await page.evaluate(() => window.askEntrySettingsFixture.permissionWrites.length)).toBe(1);
+  await page.evaluate(() => window.askEntrySettingsFixture.finish(true));
+  await expect(browser).not.toBeChecked();
+  await expect(browser).not.toHaveAttribute('aria-busy', 'true');
+  expect(await opacity()).toBe(before);
+  await browser.click();
+  await page.evaluate(() => window.askEntrySettingsFixture.finish(false));
+  await expect(browser).toBeChecked();
+  await expect(browser).not.toHaveAttribute('aria-busy', 'true');
+  await browser.click();
+  await page.evaluate(() => window.askEntrySettingsFixture.finish(false));
+  await expect(browser).not.toBeChecked();
+});
+
+async function openAskSettings(page: Page) {
+  await page.evaluate(() => window.askEntrySettingsFixture.openControls());
   await expect(page.getByRole('heading', { name: 'Ask Anything', exact: true })).toBeVisible();
 }
 
 async function openIntentRouting(page: Page) {
+  await page.evaluate(() => window.askEntrySettingsFixture.closeControls());
   await page.getByRole('button', { name: 'Advanced features', exact: true }).click();
   await settleNavigation(page);
   await page.locator('[data-ol-advanced-entry="intentRouting"]').click();

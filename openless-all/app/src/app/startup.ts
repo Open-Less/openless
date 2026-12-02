@@ -13,11 +13,15 @@ import {
   saveGuideProgress,
   setDesktopOnboardingFinished,
 } from '../lib/desktopOnboarding';
+import { DESKTOP_GUIDE_TUTORIAL } from '../features/onboarding/tutorialManifest';
+import { APP_VERSION } from '../lib/appVersion';
+import { shouldPlayTutorial } from '../lib/tutorialRecords';
 import { withStartupDeadline } from '../lib/startupProbe';
+import { motionDuration } from '../lib/motionTiming';
 import { isTauriHost, type OS } from '../runtime/environment';
 import { getPlatformCapabilities, type PlatformCapabilities } from '../runtime/platform';
 
-type StartupGate = 'checking' | 'onboarding' | 'ready' | 'failed';
+type StartupGate = 'checking' | 'onboarding' | 'tutorial' | 'ready' | 'failed';
 const ANDROID_COMPLETION_KEY = 'openless.androidSetupWizardComplete';
 const WINDOWS_HOTKEY_POLL_DELAY_MS = 200;
 const WINDOWS_HOTKEY_POLL_ATTEMPTS = 50;
@@ -25,6 +29,20 @@ const WINDOWS_HOTKEY_POLL_ATTEMPTS = 50;
 import { loadMainShell } from './destinations';
 
 async function selectNativeDestination(os: OS, caps: PlatformCapabilities, signal: AbortSignal) {
+  const next = await selectBaseDestination(os, caps, signal);
+  // Users who finished setup in an earlier build still get the tutorial once.
+  if (next !== 'ready' || caps.platform === 'android') return next;
+  // An unreadable record must not replay the tutorial on every launch.
+  const persisted = await withStartupDeadline(getDesktopOnboardingState(), signal).catch(
+    () => null,
+  );
+  if (signal.aborted) return;
+  return persisted && shouldPlayTutorial(DESKTOP_GUIDE_TUTORIAL, APP_VERSION, persisted.tutorials)
+    ? 'tutorial'
+    : next;
+}
+
+async function selectBaseDestination(os: OS, caps: PlatformCapabilities, signal: AbortSignal) {
   if (caps.platform === 'android') {
     if (localStorage.getItem(ANDROID_COMPLETION_KEY) !== '1') return 'onboarding';
     const permission = await withStartupDeadline(checkMicrophonePermission(), signal);
@@ -87,11 +105,14 @@ function useNativeVisibility(os: OS, caps: PlatformCapabilities | null) {
     const frame = requestAnimationFrame(() => {
       void (async () => {
         // A failed read must not force-show the application during silent start.
-        const prefs = await getSettings().catch((error: unknown) => {
-          console.warn('[startup] failed to check silent start; keeping the window hidden', error);
-          return null;
-        });
-        if (!active || !prefs || prefs.startMinimized) return;
+        const [prefs, onboarding] = await Promise.all([
+          getSettings().catch((error: unknown) => {
+            console.warn('[startup] failed to check silent start; keeping the window hidden', error);
+            return null;
+          }),
+          getDesktopOnboardingState().catch(() => null),
+        ]);
+        if (!active || !prefs || (prefs.startMinimized && onboarding?.finished !== false)) return;
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         if (!active) return;
         const window = getCurrentWindow();
@@ -113,6 +134,10 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
   const [caps, setCaps] = useState<PlatformCapabilities | null>(null);
   const [error, setError] = useState<string>();
   const [onboardingHandoff, setOnboardingHandoff] = useState(false);
+  // Tutorial-only playback for users who completed setup in an earlier build.
+  const [tutorialOnly, setTutorialOnly] = useState(
+    () => !tauri && previewOnboarding && new URLSearchParams(location.search).get('onboarding') === 'tutorial',
+  );
   const destinationGeneration = useRef(0);
 
   useEffect(() => {
@@ -140,7 +165,13 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
     const current = () => !probe.signal.aborted && destinationGeneration.current === 0;
     void selectNativeDestination(os, caps, probe.signal)
       .then((next) => {
-        if (next && current()) setGate(next);
+        if (!next || !current()) return;
+        if (next === 'tutorial') {
+          setTutorialOnly(true);
+          setGate('onboarding');
+        } else {
+          setGate(next);
+        }
       })
       .catch((reason: unknown) => {
         if (!current()) return;
@@ -160,6 +191,7 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
         );
       }
       setOnboardingHandoff(false);
+      setTutorialOnly(false);
       setGate('onboarding');
     };
     window.addEventListener(REOPEN_ONBOARDING_EVENT, reopen);
@@ -168,7 +200,8 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
 
   useEffect(() => {
     if (!onboardingHandoff) return;
-    const timer = window.setTimeout(() => setOnboardingHandoff(false), reducedMotion ? 0 : 280);
+    const duration = reducedMotion ? motionDuration.reduced : motionDuration.pageExit;
+    const timer = window.setTimeout(() => setOnboardingHandoff(false), duration + 32);
     return () => window.clearTimeout(timer);
   }, [onboardingHandoff, reducedMotion]);
 
@@ -181,10 +214,10 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
     }
     if (generation !== destinationGeneration.current) return;
     startTransition(() => {
-      setOnboardingHandoff(caps?.platform !== 'android' && !reducedMotion);
+      setOnboardingHandoff(caps?.platform !== 'android');
       setGate('ready');
     });
   };
 
-  return { gate, caps, error, onboardingHandoff, completeOnboarding };
+  return { gate, caps, error, onboardingHandoff, tutorialOnly, completeOnboarding };
 }

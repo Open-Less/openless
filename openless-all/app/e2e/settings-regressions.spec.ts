@@ -151,17 +151,15 @@ test('settings retains the old title with its form and focuses a subpage after t
   await rail.getByRole('button', { name: '外观与语言', exact: true }).click();
   const outgoing = surfaces.filter({ has: page.locator('[data-section="general"]') });
   const incoming = surfaces.filter({ has: page.locator('[data-section="appearance"]') });
-  await expect(outgoing).toHaveAttribute('data-transition-phase', 'retained');
+  await expect(outgoing).toHaveAttribute('data-transition-phase', 'exit');
   await expect(incoming).toHaveAttribute('data-transition-phase', 'enter');
   await expect(outgoing.locator('h2')).toHaveText('通用');
   await expect(incoming.locator('h2')).toHaveText('外观与语言');
-  await expect(outgoing).toHaveCSS('opacity', '1');
-  await expect(outgoing).toHaveCSS('filter', 'none');
   const enteringOpacity = await incoming.evaluate((node) => Number(getComputedStyle(node).opacity));
   expect(enteringOpacity).toBeGreaterThan(0);
   expect(enteringOpacity).toBeLessThan(1);
   expect(await outgoing.evaluate((el) => (el as HTMLElement).inert)).toBe(true);
-  expect(await incoming.evaluate((el) => (el as HTMLElement).inert)).toBe(true);
+  expect(await incoming.evaluate((el) => (el as HTMLElement).inert)).toBe(false);
   await incoming.evaluate((el) =>
     el
       .getAnimations()

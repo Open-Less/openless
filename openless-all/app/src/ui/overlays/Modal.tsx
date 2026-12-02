@@ -6,7 +6,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { useOverlayMotion } from '../../lib/motion';
+import { useOverlayMotion, type MotionPoint, type OverlayMotionVariant } from '../../lib/motion';
 import { useExitMount } from '../../lib/useExitMount';
 import { PopupContainer, ViewportPortal, useAppViewport } from '../layout/AppViewport';
 import { DIALOG_LAYER, OPEN_POPUP, type ModalLayer } from './modalStack';
@@ -24,7 +24,8 @@ export interface ModalProps {
   describedBy?: string;
   initialFocus?: RefObject<HTMLElement>;
   focusKey?: number | string;
-  motionVariant?: 'card' | 'pop' | 'sheet' | 'side-panel';
+  motionVariant?: Exclude<OverlayMotionVariant, 'backdrop'>;
+  motionOrigin?: MotionPoint | null;
   backdrop?: 'default' | 'blur-only';
 }
 
@@ -42,6 +43,7 @@ export function Modal({
   initialFocus,
   focusKey,
   motionVariant = 'card',
+  motionOrigin,
   backdrop = 'default',
 }: ModalProps) {
   const { boundary, modalStack } = useAppViewport();
@@ -55,7 +57,7 @@ export function Modal({
   const registered = useRef<ModalLayer | null>(null);
 
   useOverlayMotion(overlayRef, closing, 'backdrop', backdrop === 'default');
-  useOverlayMotion(cardRef, closing, motionVariant);
+  useOverlayMotion(cardRef, closing, motionVariant, true, 'default', motionOrigin);
 
   useLayoutEffect(() => {
     if (!overlayRef.current || !cardRef.current) return;
@@ -117,6 +119,7 @@ export function Modal({
           <div
             ref={cardRef}
             className={['ol-dialog-card', cardClassName].filter(Boolean).join(' ')}
+            data-motion-variant={motionVariant}
             role="dialog"
             aria-labelledby={labelledBy}
             aria-describedby={describedBy}

@@ -29,3 +29,23 @@ export function stopMicrophoneLevelMonitor(): Promise<void> {
 export function isWaylandCliMode(): Promise<boolean> {
   return invokeOrMock('is_wayland_cli_mode', undefined, () => false);
 }
+
+export type MacosMicrophoneMode = 'standard' | 'wideSpectrum' | 'voiceIsolation' | 'unknown';
+
+export interface MacosMicrophoneModeSnapshot {
+  active: MacosMicrophoneMode;
+  preferred: MacosMicrophoneMode;
+  voiceIsolationActive: boolean;
+}
+
+export function getMacosMicrophoneMode(): Promise<MacosMicrophoneModeSnapshot> {
+  return invokeOrMock('get_macos_microphone_mode', undefined, () => ({
+    active: 'standard',
+    preferred: 'standard',
+    voiceIsolationActive: false,
+  }));
+}
+
+export function openMacosMicrophoneModePicker(): Promise<void> {
+  return invokeOrMock('open_macos_microphone_mode_picker', undefined, () => undefined);
+}

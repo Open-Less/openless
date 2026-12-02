@@ -472,7 +472,7 @@ fn shared_backend_from_stores(
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from),
         resource_dir: None,
-        platform: crate::types::PlatformCapabilities::current(),
+        platform: crate::build_identity::platform_capabilities(),
         locale,
     };
     if let Some(error) = startup_error {
@@ -1160,12 +1160,25 @@ impl Coordinator {
         }
     }
 
+    #[cfg(not(mobile))]
+    pub(crate) async fn dispatch_ask_arbitrated_press(
+        &self,
+        edge: openless_core::DictationHotkeyEdge,
+        still_held: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        if let Err(error) = dictation::dispatch_arbitrated_press(&self.inner, edge, still_held).await
+        {
+            log::warn!("[ask] ordinary Fn dispatch failed: {error}");
+        }
+    }
+
     fn present_core_capsule_at_revision(
         &self,
-        payload: CapsulePayload,
+        mut payload: CapsulePayload,
         expected_epoch: Option<u64>,
         captured_revision: u64,
     ) -> Option<u64> {
+        crate::dictation_references::project(&mut payload);
         let state = payload.state;
         // Core already owns this frame's translation, readiness, and session
         // ownership; the window layer must not rebuild it from stale late

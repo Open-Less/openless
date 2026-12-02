@@ -260,6 +260,7 @@ export function createModalStack() {
     refresh,
     isTop: (layer: ModalLayer) => top === layer,
     getActive: () => active,
+    getTopPriority: () => top?.priority ?? null,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {

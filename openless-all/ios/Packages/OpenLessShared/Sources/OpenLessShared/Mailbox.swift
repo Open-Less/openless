@@ -4,19 +4,44 @@ import Foundation
 /// Cross-process persistence. This lock protects the SQLite handle; SQLite WAL
 /// transactions provide the separate, process-to-process consistency boundary.
 public final class Mailbox: @unchecked Sendable {
+  public let databaseURL: URL
   private let lock = NSRecursiveLock()
   private var db: OpaquePointer?
   private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
   public init(url: URL) throws {
+    databaseURL = url
+    try locked {
+      try openLocked()
+    }
+  }
+  deinit {
+    if let db { sqlite3_close_v2(db) }
+  }
+
+  /// Explicitly flushes WAL and releases the SQLite file lock so iOS background suspension
+  /// cannot trigger `0xDEAD10CC`. Subsequent calls lazily reopen the database on demand.
+  public func close(checkpoint: Bool = true) {
+    locked {
+      guard let handle = db else { return }
+      if checkpoint {
+        _ = sqlite3_wal_checkpoint_v2(handle, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+      }
+      sqlite3_close_v2(handle)
+      db = nil
+    }
+  }
+
+  private func openLocked() throws {
+    guard db == nil else { return }
     try FileManager.default.createDirectory(
-      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     guard
       sqlite3_open_v2(
-        url.path, &db, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
+        databaseURL.path, &db, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
         == SQLITE_OK
     else {
-      if let db { sqlite3_close(db) }
+      if let db { sqlite3_close_v2(db) }
       db = nil
       throw ContractError.database("open")
     }
@@ -27,19 +52,21 @@ public final class Mailbox: @unchecked Sendable {
       try execute(
         """
         CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB NOT NULL);
-        CREATE TABLE IF NOT EXISTS commands (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
-            payload BLOB NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, deadline REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS insertions (
             id TEXT PRIMARY KEY, payload BLOB NOT NULL, state TEXT NOT NULL, created REAL NOT NULL);
         """)
     } catch {
-      sqlite3_close(db)
+      sqlite3_close_v2(db)
       db = nil
       throw error
     }
   }
-  deinit { if let db { sqlite3_close(db) } }
+
+  private func ensureOpenLocked() throws {
+    if db == nil {
+      try openLocked()
+    }
+  }
 
   public func set<T: Encodable>(_ value: T, for key: String) throws {
     let data = try SharedContract.encode(value)
@@ -62,56 +89,6 @@ public final class Mailbox: @unchecked Sendable {
       if result == SQLITE_DONE { return nil }
       guard result == SQLITE_ROW else { throw ContractError.database("read") }
       return try SharedContract.decode(type, from: blob(stmt, column: 0))
-    }
-  }
-  public func enqueue(_ command: VoiceCommand, now: Date = Date()) throws {
-    let payload = try SharedContract.encode(command)
-    try transaction {
-      // Match VoiceCommand.rejection's strict deadline boundary. Reclaim stale
-      // unclaimed commands even when the host has not run to claim/prune them.
-      let prune = try prepare("DELETE FROM commands WHERE consumed=0 AND deadline<?")
-      defer { sqlite3_finalize(prune) }
-      sqlite3_bind_double(prune, 1, now.timeIntervalSince1970)
-      try done(prune)
-      let count = try scalar("SELECT count(*) FROM commands WHERE consumed=0")
-      guard count < 256 else { throw ContractError.database("queue-full") }
-      let stmt = try prepare("INSERT OR IGNORE INTO commands(id,payload,deadline) VALUES(?,?,?)")
-      defer { sqlite3_finalize(stmt) }
-      bind(command.requestID.uuidString, to: stmt, at: 1)
-      bind(payload, to: stmt, at: 2)
-      sqlite3_bind_double(stmt, 3, command.deadline.timeIntervalSince1970)
-      try done(stmt)
-    }
-  }
-  /// Claims a batch before dispatch. A host crash must lead to a client timeout,
-  /// not blind replay of an operation which may already have opened the mic.
-  public func claimCommands(now: Date = Date()) throws -> [VoiceCommand] {
-    try transaction {
-      let stmt = try prepare(
-        "SELECT id,payload FROM commands WHERE consumed=0 ORDER BY sequence LIMIT 64")
-      defer { sqlite3_finalize(stmt) }
-      var rows: [(String, VoiceCommand?)] = []
-      while true {
-        let result = sqlite3_step(stmt)
-        if result == SQLITE_DONE { break }
-        guard result == SQLITE_ROW else { throw ContractError.database("commands") }
-        rows.append(
-          (
-            string(stmt, column: 0),
-            try? SharedContract.decode(VoiceCommand.self, from: blob(stmt, column: 1))
-          ))
-      }
-      for (id, _) in rows {
-        let update = try prepare("UPDATE commands SET consumed=1 WHERE id=?")
-        defer { sqlite3_finalize(update) }
-        bind(id, to: update, at: 1)
-        try done(update)
-      }
-      let prune = try prepare("DELETE FROM commands WHERE deadline<?")
-      defer { sqlite3_finalize(prune) }
-      sqlite3_bind_double(prune, 1, now.addingTimeInterval(-60).timeIntervalSince1970)
-      try done(prune)
-      return rows.compactMap(\.1)
     }
   }
   public func storeInsertion(_ insertion: InsertionRequest) throws {
@@ -145,12 +122,12 @@ public final class Mailbox: @unchecked Sendable {
   }
   /// Commits 'attempting' BEFORE UIKit is called. Retrying an uncertain write
   /// requires a separate explicit user action, never the same delivery ID.
-  public func claimInsertion(_ id: UUID, target: InputTarget, now: Date = Date()) throws
+  public func claimInsertion(_ id: UUID, target: InputTarget, allowAnyTarget: Bool = false, now: Date = Date()) throws
     -> InsertionRequest?
   {
     try transaction {
       guard var item = try insertion(id), item.state == .pending else { return nil }
-      guard item.target == target, now.timeIntervalSince(item.createdAt) <= 300,
+      guard (allowAnyTarget || item.target == target), now.timeIntervalSince(item.createdAt) <= 300,
         item.createdAt <= now.addingTimeInterval(2)
       else {
         try setInsertionState(id, .targetChanged)
@@ -200,48 +177,6 @@ public final class Mailbox: @unchecked Sendable {
   public func clearDeliveredInsertions() throws {
     try locked { try execute("DELETE FROM insertions WHERE state='submitted'") }
   }
-  public func requestHostVoice(_ request: HostVoiceActivation, now: Date = Date(), replacingUnresponsiveHost: Bool = false) throws {
-    guard request.phase == .requested, request.isValid(at: now) else { throw ContractError.invalidTransition }
-    try transaction {
-      if let current = try value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
-        current.isValid(at: now), [.starting, .recording, .processing].contains(current.phase) {
-        // A terminated host cannot finish its old request. Only a caller that
-        // already tried the live IPC handshake may replace it, and a renewed
-        // host snapshot wins this race inside the same SQLite transaction.
-        let snapshot = try value(VoiceSnapshot.self, for: SharedContract.snapshotKey)
-        guard replacingUnresponsiveHost, snapshot?.isFresh(at: now) != true else {
-          throw ContractError.invalidTransition
-        }
-      }
-      try set(request, for: HostVoiceActivation.mailboxKey)
-    }
-  }
-  public func updateHostVoice(_ value: HostVoiceActivation) throws {
-    try transaction {
-      guard let current = try self.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
-        current.id == value.id, current.phase != .consumed else { throw ContractError.invalidTransition }
-      try set(value, for: HostVoiceActivation.mailboxKey)
-    }
-  }
-  /// Bind a completed result to the currently attached input. One result can
-  /// create at most one durable delivery even if the extension restarts.
-  public func prepareHostVoiceInsertion(_ id: UUID, target: InputTarget, now: Date = Date()) throws -> InsertionRequest {
-    try transaction {
-      guard var handoff = try value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
-        handoff.id == id, handoff.isValid(at: now) else { throw ContractError.invalidTransition }
-      if let existing = handoff.insertionID, let record = try insertion(existing) {
-        guard record.target == target else { throw ContractError.invalidTransition }
-        return record
-      }
-      guard handoff.phase == .ready, let text = handoff.text,
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ContractError.invalidTransition }
-      let request = InsertionRequest(sessionID: id, target: target, text: text, now: now)
-      try storeInsertion(request)
-      handoff.phase = .consumed; handoff.insertionID = request.id
-      try set(handoff, for: HostVoiceActivation.mailboxKey)
-      return request
-    }
-  }
   public func discardInsertion(_ id: UUID) throws {
     try locked {
       let stmt = try prepare("DELETE FROM insertions WHERE id=?")
@@ -277,11 +212,13 @@ public final class Mailbox: @unchecked Sendable {
     return try body()
   }
   private func execute(_ sql: String) throws {
+    try ensureOpenLocked()
     guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
       throw ContractError.database("execute")
     }
   }
   private func prepare(_ sql: String) throws -> OpaquePointer {
+    try ensureOpenLocked()
     var stmt: OpaquePointer?
     guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
       throw ContractError.database("prepare")
@@ -290,12 +227,6 @@ public final class Mailbox: @unchecked Sendable {
   }
   private func done(_ stmt: OpaquePointer) throws {
     guard sqlite3_step(stmt) == SQLITE_DONE else { throw ContractError.database("write") }
-  }
-  private func scalar(_ sql: String) throws -> Int {
-    let stmt = try prepare(sql)
-    defer { sqlite3_finalize(stmt) }
-    guard sqlite3_step(stmt) == SQLITE_ROW else { throw ContractError.database("count") }
-    return Int(sqlite3_column_int64(stmt, 0))
   }
   private func bind(_ string: String, to stmt: OpaquePointer, at index: Int32) {
     _ = string.withCString { sqlite3_bind_text(stmt, index, $0, -1, transient) }

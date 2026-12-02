@@ -1,0 +1,289 @@
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import {
+  IOS_ROOT,
+  REPO_ROOT,
+  commandExists,
+  ensureScratchDir,
+  gitSha,
+  resolvePythonCommand,
+  runCommand,
+  writeGithubOutput,
+} from '../context.mjs';
+import { buildCargoEnv } from '../toolchain.mjs';
+import { readAllVersions } from '../version.mjs';
+
+export function hasCachedIosRime(target = 'device', iosRoot = IOS_ROOT) {
+  return (
+    existsSync(join(iosRoot, 'Frameworks', target, 'libOpenLessRime.a')) &&
+    existsSync(join(iosRoot, '.vendor', 'librime', 'src', 'rime_api.h')) &&
+    existsSync(join(iosRoot, 'Resources', 'Rime', 'build', 'pinyin_simp.table.bin')) &&
+    existsSync(join(iosRoot, 'Resources', 'Licenses', 'librime-LICENSE.txt')) &&
+    existsSync(join(iosRoot, 'Resources', 'Licenses', 'boost-LICENSE.txt')) &&
+    existsSync(join(iosRoot, 'Resources', 'Licenses', 'KeyboardKit-LICENSE.txt')) &&
+    existsSync(join(iosRoot, '.vendor', 'KeyboardKit', 'Package.swift'))
+  );
+}
+
+export function hasCachedXcodeGen(iosRoot = IOS_ROOT, env = process.env) {
+  const localBin = join(iosRoot, '.build-tools', 'XcodeGen', '.build', 'release', 'xcodegen');
+  const localPresets = join(iosRoot, '.build-tools', 'XcodeGen', 'SettingPresets', 'base.yml');
+  if (existsSync(localBin)) {
+    // XcodeGen resolves ../../SettingPresets relative to its executable; without
+    // SettingPresets/base.yml it silently drops CLANG_ENABLE_OBJC_ARC=YES.
+    return existsSync(localPresets);
+  }
+  return commandExists('xcodegen', env);
+}
+
+function sha256File(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+export function buildIos({
+  target = 'device',
+  mode = 'release',
+  signing = 'unsigned',
+  packageIpa = true,
+  outputDir = '',
+  dryRun = false,
+  env = process.env,
+} = {}) {
+  if (process.platform !== 'darwin' && !dryRun) {
+    throw new Error('iOS builds require a macOS host with Xcode.');
+  }
+
+  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode: 'test' });
+  const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
+
+  if (!dryRun && !commandExists('cmake', cargoEnv)) {
+    runCommand('brew', ['install', 'cmake'], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      title: 'Install CMake via Homebrew',
+    });
+  }
+
+  const rimeReady = !dryRun && hasCachedIosRime(target);
+  const xcodegenReady = !dryRun && hasCachedXcodeGen(IOS_ROOT, cargoEnv);
+
+  if (rimeReady && xcodegenReady) {
+    process.stdout.write(
+      `[ios] Reusing cached XcodeGen, KeyboardKit, and prebuilt Rime (${target})\n`,
+    );
+    runCommand(py.command, [...py.prefixArgs, 'scripts/prepare-core.py'], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Prepare isolated iOS mobile Core',
+    });
+  } else {
+    runCommand('bash', ['scripts/bootstrap.sh'], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Bootstrap iOS native dependencies (XcodeGen, librime, KeyboardKit, Boost)',
+    });
+  }
+
+  runCommand('bash', ['scripts/bootstrap-local-speech.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Prepare & verify local speech models and xcframeworks',
+  });
+
+  if (!rimeReady) {
+    runCommand('bash', ['scripts/build-rime.sh', 'host'], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Build Rime host deployer & table assets',
+    });
+    runCommand('bash', ['scripts/test-rime.sh'], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Verify Rime composition',
+    });
+    runCommand('bash', ['scripts/build-rime.sh', target], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: `Build libOpenLessRime.a (${target})`,
+    });
+  }
+
+  runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Build offline prediction lexicon',
+  });
+
+  runCommand('bash', ['scripts/build-core.sh', target], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: `Build libOpenLessCore.a (${target})`,
+  });
+
+  runCommand(py.command, [...py.prefixArgs, 'scripts/collect-rust-licenses.py'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Collect iOS Rust license attributions',
+  });
+
+  runCommand(py.command, [...py.prefixArgs, 'scripts/validate-project.py'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Validate iOS Xcode project & deployment floors',
+  });
+
+  const xcodeConfig = mode === 'debug' ? 'Debug' : 'Release';
+  const derivedData =
+    cargoEnv.OPENLESS_DERIVED_DATA || ensureScratchDir('openless-ios-derived-');
+  const shouldCleanDerived = !cargoEnv.OPENLESS_DERIVED_DATA;
+
+  try {
+    runCommand('bash', ['scripts/build.sh', target, xcodeConfig, signing], {
+      cwd: IOS_ROOT,
+      env: { ...cargoEnv, OPENLESS_DERIVED_DATA: derivedData },
+      dryRun,
+      title: `Build iOS app (${target}, ${xcodeConfig}, ${signing})`,
+    });
+
+    const sdk = target === 'simulator' ? 'iphonesimulator' : 'iphoneos';
+    const builtApp = join(derivedData, 'Build', 'Products', `${xcodeConfig}-${sdk}`, 'OpenLess.app');
+    const finalOutDir = resolve(outputDir || join(IOS_ROOT, '.build', 'artifacts'));
+
+    if (packageIpa && target === 'device' && signing === 'unsigned') {
+      const version = readAllVersions().packageJson;
+      const shortSha = gitSha().slice(0, 8) || 'local';
+      const ipaName = `OpenLess_${version}_ios_arm64-${shortSha}-unsigned.ipa`;
+      const ipaPath = join(finalOutDir, ipaName);
+      if (!dryRun) {
+        mkdirSync(finalOutDir, { recursive: true });
+        rmSync(ipaPath, { force: true });
+      }
+      runCommand(py.command, [...py.prefixArgs, 'scripts/package-ipa.py', builtApp, ipaPath], {
+        cwd: IOS_ROOT,
+        env: cargoEnv,
+        dryRun,
+        title: `Package & verify unsigned iOS IPA (${ipaName})`,
+      });
+      if (!dryRun) {
+        const digest = sha256File(ipaPath);
+        writeFileSync(join(finalOutDir, 'SHA256SUMS'), `${digest}  ${ipaName}\n`, 'utf8');
+        writeGithubOutput({ ipa_path: ipaPath, ipa_dir: finalOutDir }, env);
+      }
+      return { outDir: finalOutDir, ipaPath };
+    }
+    const savedAppPath = join(finalOutDir, 'OpenLess.app');
+    if (!dryRun && shouldCleanDerived && existsSync(builtApp)) {
+      mkdirSync(finalOutDir, { recursive: true });
+      rmSync(savedAppPath, { recursive: true, force: true });
+      cpSync(builtApp, savedAppPath, { recursive: true });
+      return { outDir: finalOutDir, appPath: savedAppPath };
+    }
+    return { outDir: finalOutDir, appPath: builtApp };
+  } finally {
+    if (!dryRun && shouldCleanDerived && existsSync(derivedData)) {
+      rmSync(derivedData, { recursive: true, force: true });
+    }
+  }
+}
+
+export function checkIos({ dryRun = false, env = process.env } = {}) {
+  if (process.platform !== 'darwin' && !dryRun) {
+    throw new Error('iOS checks require a macOS host with Xcode.');
+  }
+
+  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode: 'test' });
+  const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
+
+  runCommand(py.command, [...py.prefixArgs, 'openless-all/ios/scripts/prepare-core.py'], {
+    cwd: REPO_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Prepare isolated iOS mobile Core',
+  });
+
+  runCommand('swift', ['test', '--package-path', 'openless-all/ios/Packages/OpenLessShared'], {
+    cwd: REPO_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Run OpenLessShared SwiftPM tests',
+  });
+
+  runCommand(
+    'cargo',
+    [
+      'test',
+      '--manifest-path',
+      'openless-all/ios/CoreHost/Cargo.toml',
+      '--workspace',
+      '--lib',
+      '--locked',
+      '--timings',
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Run iOS CoreHost & mobile Core Rust unit tests',
+    },
+  );
+
+  runCommand(
+    'cargo',
+    [
+      'clippy',
+      '--manifest-path',
+      'openless-all/ios/CoreHost/Cargo.toml',
+      '-p',
+      'openless-core',
+      '--all-targets',
+      '--locked',
+      '--',
+      '-D',
+      'warnings',
+      '-A',
+      'clippy::collapsible_if',
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Lint iOS mobile Core with clippy',
+    },
+  );
+
+  runCommand(py.command, [...py.prefixArgs, 'scripts/test-interface-resources.py'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Verify iOS interface localization & resource contracts',
+  });
+  runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Build iOS prediction lexicon',
+  });
+  runCommand('bash', ['scripts/test-predictions.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Test iOS prediction engine',
+  });
+  runCommand('bash', ['scripts/test-audio.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Test iOS native audio pipeline',
+  });
+}

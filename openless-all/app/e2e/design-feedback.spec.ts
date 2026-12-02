@@ -245,14 +245,16 @@ test('selected segmented options and the overview heatmap stay visible', async (
   await expect(usageIndicator).toBeVisible();
   await expect(usageIndicator).toHaveCSS('background-color', surfaceColor);
   const usagePeriod = page.getByRole('group', { name: '统计时段' });
+  await expect(usagePeriod).toHaveCSS('border-radius', '24px');
   const usageSelected = usagePeriod.locator('.ol-segmented-option[aria-pressed="true"]');
   await expect(usageSelected).toBeVisible();
   const usagePeriodIndicator = usagePeriod.locator('.ol-segmented-indicator');
   await expect(usagePeriodIndicator).toHaveCSS('clip-path', 'none');
-  await expect(usagePeriodIndicator).toHaveCSS('border-radius', '12px');
+  await expect(usagePeriodIndicator).toHaveCSS('border-radius', '20px');
 
   await sidebar.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('button', { name: 'AI 与模型', exact: true }).click();
+  await expect(page.locator('.ol-service-pipeline-track')).toHaveCSS('border-radius', '24px');
   const pipelineOptions = page.locator('.ol-service-pipeline-track .ol-segmented-option');
   await expect(pipelineOptions).toHaveCount(3);
   for (const option of await pipelineOptions.all()) {
@@ -264,7 +266,7 @@ test('selected segmented options and the overview heatmap stay visible', async (
   );
   await expect(pipelineSelected).toBeVisible();
   await expect(pipelineSelected).toHaveCSS('clip-path', 'none');
-  await expect(pipelineSelected).toHaveCSS('border-radius', '12px');
+  await expect(pipelineSelected).toHaveCSS('border-radius', '20px');
   await expect(page.locator('.ol-service-pipeline-indicator')).toHaveCSS(
     'background-color',
     surfaceColor,
@@ -274,12 +276,12 @@ test('selected segmented options and the overview heatmap stay visible', async (
   await expect(page.locator('.ol-settings-surface')).toBeHidden();
   await sidebar.getByRole('button', { name: '概览', exact: true }).click();
   await expect(page.getByRole('heading', { name: '今日概览', exact: true })).toBeVisible();
-  const overviewSelected = page
-    .getByRole('group', { name: '统计周期' })
-    .locator('.ol-segmented-option[aria-pressed="true"]');
+  const overviewPeriod = page.getByRole('group', { name: '统计周期' });
+  await expect(overviewPeriod).toHaveCSS('border-radius', '24px');
+  const overviewSelected = overviewPeriod.locator('.ol-segmented-option[aria-pressed="true"]');
   await expect(overviewSelected).toBeVisible();
   await expect(overviewSelected).toHaveCSS('clip-path', 'none');
-  await expect(overviewSelected).toHaveCSS('border-radius', '12px');
+  await expect(overviewSelected).toHaveCSS('border-radius', '20px');
   const overviewIndicator = page
     .getByRole('group', { name: '统计周期' })
     .locator('.ol-segmented-indicator');

@@ -23,6 +23,7 @@ pub(crate) enum VocabularySourceFilter {
 )]
 pub(crate) enum ControlAction {
     AccountSync { request: Value },
+    ResetLocalSyncSecrets,
     VocabularyBridge { request: Value },
     Snapshot,
     AudioSettings,
@@ -166,7 +167,15 @@ fn extra_accounts(kind: ProviderKind) -> &'static [&'static str] {
             TENCENT_CLOUD_SECRET_ID_ACCOUNT,
             TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
         ],
-        ProviderKind::Llm => &[LLM_EXTRA_HEADERS_ACCOUNT, LLM_TEMPERATURE_ACCOUNT],
+        ProviderKind::Llm => &[
+            LLM_EXTRA_HEADERS_ACCOUNT,
+            LLM_TEMPERATURE_ACCOUNT,
+            "ark.request_format",
+            "ark.messages_thinking",
+            "ark.max_tokens",
+            "ark.thinking_budget",
+            "ark.service_tier",
+        ],
         ProviderKind::Omni => &[OMNI_EXTRA_HEADERS_ACCOUNT, OMNI_TEMPERATURE_ACCOUNT],
     }
 }
@@ -176,8 +185,59 @@ pub(super) fn supported(kind: ProviderKind, provider: &str) -> bool {
             ["ios-sensevoice", "apple-speech"].contains(&provider)
                 || SHARED_CLOUD_ASR_PROVIDER_TYPES.contains(&provider)
         }
-        ProviderKind::Llm => provider != "codex_oauth" && SHARED_CLOUD_LLM_PROVIDER_TYPES.contains(&provider),
+        ProviderKind::Llm => {
+            provider != "codex_oauth"
+                && provider != openless_core::siwc::PROVIDER_ID
+                && SHARED_CLOUD_LLM_PROVIDER_TYPES.contains(&provider)
+        }
         ProviderKind::Omni => SHARED_OMNI_PROVIDER_TYPES.contains(&provider),
+    }
+}
+
+fn requires_exclusive_control(action: &ControlAction) -> bool {
+    match action {
+        ControlAction::AudioSettings
+        | ControlAction::Snapshot
+        | ControlAction::Library
+        | ControlAction::SearchHistory { .. }
+        | ControlAction::HistoryDetail { .. }
+        | ControlAction::AudioAsset { .. }
+        | ControlAction::Vocabulary { .. }
+        | ControlAction::StyleLibrary
+        | ControlAction::StyleDetail { .. }
+        | ControlAction::CapabilitySnapshot
+        | ControlAction::TranslationConfiguration
+        | ControlAction::MarketplaceList { .. }
+        | ControlAction::MarketplaceDetail { .. }
+        | ControlAction::ListModels { .. }
+        | ControlAction::Validate { .. }
+        | ControlAction::Rewrite { .. } => false,
+        ControlAction::VocabularyBridge { request } => !matches!(
+            request.get("command").and_then(Value::as_str),
+            Some("snapshot" | "proposals")
+        ),
+        ControlAction::AccountSync { request } => matches!(
+            request.get("command").and_then(Value::as_str),
+            Some("applyRestore")
+        ),
+        _ => true,
+    }
+}
+
+fn classify_marketplace_error(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("rate_limited") || lower.contains("429") {
+        "rate_limited"
+    } else if lower.contains("timeout") || lower.contains("timed out") {
+        "timeout"
+    } else if lower.contains("archive") || lower.contains("checksum") || lower.contains("manifest") {
+        "archive_invalid"
+    } else if lower.contains("size limit") {
+        "response_too_large"
+    } else if lower.contains("redirect") {
+        "redirect_rejected"
+    } else {
+        "transport_failed"
     }
 }
 
@@ -197,7 +257,7 @@ impl Host {
         }
         let product_action = matches!(action,
             ControlAction::AudioSettings | ControlAction::UpdateAudioSettings { .. } |
-            ControlAction::AccountSync { .. } | ControlAction::VocabularyBridge { .. } | ControlAction::Library | ControlAction::SearchHistory { .. } | ControlAction::HistoryDetail { .. }
+            ControlAction::AccountSync { .. } | ControlAction::ResetLocalSyncSecrets | ControlAction::VocabularyBridge { .. } | ControlAction::Library | ControlAction::SearchHistory { .. } | ControlAction::HistoryDetail { .. }
             | ControlAction::DeleteHistory { .. } | ControlAction::ClearLibraryHistory
             | ControlAction::AudioAsset { .. } | ControlAction::Vocabulary { .. }
             | ControlAction::AddVocabulary { .. } | ControlAction::RemoveVocabulary { .. }
@@ -217,37 +277,56 @@ impl Host {
         }
         // Admission and management share a synchronous gate, including the
         // interval before Core has installed its own session. No start/save race.
-        let admission = self.admission.lock().unwrap();
+        let exclusive = requires_exclusive_control(&action);
+        let admission = lock_unpoison(&self.admission);
         if admission.is_some() && !matches!(action,
             ControlAction::AudioSettings | ControlAction::Snapshot | ControlAction::Library | ControlAction::SearchHistory { .. }
             | ControlAction::HistoryDetail { .. } | ControlAction::Vocabulary { .. }
             | ControlAction::StyleLibrary | ControlAction::StyleDetail { .. }
-            | ControlAction::CapabilitySnapshot | ControlAction::TranslationConfiguration) {
+            | ControlAction::CapabilitySnapshot | ControlAction::TranslationConfiguration
+            | ControlAction::AccountSync { .. }) {
             drop(admission);
             fail("recording or processing is active");
             return;
         }
-        if self.control_busy.swap(true, Ordering::AcqRel) {
+        if admission.is_some() && exclusive {
             drop(admission);
-            fail("another control request is active");
+            fail("recording or processing is active");
             return;
         }
+        let busy_guard = if exclusive {
+            match ControlBusyGuard::try_acquire(&self.control_busy) {
+                Some(guard) => Some(guard),
+                None => {
+                    drop(admission);
+                    fail("another control request is active");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         drop(admission);
         let owner = self.clone();
         let marketplace_action = matches!(action, ControlAction::MarketplaceList { .. }
             | ControlAction::MarketplaceDetail { .. } | ControlAction::MarketplaceInstall { .. });
         self.executor.spawn(async move {
             let result = owner.control(action).await;
-            // Release before invoking Swift so it can immediately send Start.
-            owner.control_busy.store(false, Ordering::Release);
+            // Release RAII guard before invoking Swift so it can immediately send Start.
+            drop(busy_guard);
             match result {
                 Ok(value) => owner.broker.emit(json!({"kind":"controlResult","requestID":request_id,"ok":true,"json":value.to_string()})),
                 // Provider errors can contain URLs/server responses. Never echo
-                // those across the FFI where a key could have been reflected.
-                Err(err) => owner.broker.emit(json!({"kind":"controlResult","requestID":request_id,"ok":false,
-                    "message":if marketplace_action && err.code == BackendErrorCode::Provider {
-                        "Marketplace request failed; network, server or archive verification may have failed".into()
-                    } else { public_error_message(&err) },"code":format!("{:?}",err.code)})),
+                // those across the FFI where a key could have been reflected,
+                // while preserving safe structured categories for marketplace UX.
+                Err(err) => {
+                    let message = if marketplace_action && err.code == BackendErrorCode::Provider {
+                        classify_marketplace_error(&err.message).to_string()
+                    } else {
+                        public_error_message(&err)
+                    };
+                    owner.broker.emit(json!({"kind":"controlResult","requestID":request_id,"ok":false,"message":message,"code":format!("{:?}",err.code)}));
+                }
             }
         });
     }
@@ -358,6 +437,10 @@ impl Host {
     }
     pub(super) async fn control(&self, action: ControlAction) -> Result<Value, BackendError> {
         match action {
+            ControlAction::ResetLocalSyncSecrets => {
+                self.credentials.clear_sync_secrets()?;
+                Ok(json!({"cleared": true}))
+            }
             ControlAction::AudioSettings => {
                 let prefs = self.backend.get_preferences();
                 Ok(json!({"enabled":prefs.audio_enhancement_enabled,"dsp":prefs.audio_dsp}))
@@ -555,11 +638,13 @@ impl Host {
                     preferences.active_style_pack_id = "builtin.light".into();
                     preferences.default_mode = PolishMode::Light;
                 }
+                let use_system_proxy = preferences.use_system_proxy;
                 let outcome = self.backend.update_settings(
                     preferences,
                     SettingsUpdateOptions::STRICT,
                     &NoopSettingsRuntime,
                 )?;
+                openless_core::net::set_use_system_proxy(use_system_proxy);
                 serde_json::to_value(outcome).map_err(|_| invalid("invalid settings result"))
             }
             ControlAction::ListModels { kind, channel_id } => {
@@ -664,6 +749,22 @@ impl Host {
     }
 }
 
+fn sync_state_reason(state: openless_core::cloud_sync_e2ee::SyncState) -> &'static str {
+    use openless_core::cloud_sync_e2ee::SyncState;
+    match state {
+        SyncState::Disabled => "disabled",
+        SyncState::SignInRequired => "sign_in_required",
+        SyncState::UnlockRequired => "unlock_required",
+        SyncState::Ready => "ready",
+        SyncState::Pending => "pending",
+        SyncState::Syncing => "syncing",
+        SyncState::Conflict => "conflict",
+        SyncState::Failed => "failed",
+        SyncState::OutcomeUnknown => "outcome_unknown",
+        SyncState::RecoveryRequired => "recovery_required",
+    }
+}
+
 pub(crate) fn forward_previews(
     backend: &Arc<OpenLessBackend>,
     broker: Arc<Broker>,
@@ -675,10 +776,47 @@ pub(crate) fn forward_previews(
         loop {
             let event = match subscription.recv().await {
                 Ok(event) => event,
-                Err(EventRecvError::Lagged(_)) => { texts.clear(); continue; },
+                Err(EventRecvError::Lagged(_)) => {
+                    texts.clear();
+                    if !broker.closed.load(Ordering::Acquire) {
+                        broker.emit(json!({
+                            "kind": "syncStateChanged",
+                            "event": "syncStateChanged",
+                            "reason": "lagged"
+                        }));
+                    }
+                    continue;
+                }
                 Err(_) => break,
             };
             if broker.closed.load(Ordering::Acquire) { break; }
+            match &event.kind {
+                BackendEventKind::CloudSyncStateChanged(sync_event) => {
+                    broker.emit(json!({
+                        "kind": "syncStateChanged",
+                        "event": "syncStateChanged",
+                        "reason": sync_state_reason(sync_event.status.sync_state)
+                    }));
+                    continue;
+                }
+                BackendEventKind::CloudSyncConflictDetected(_) => {
+                    broker.emit(json!({
+                        "kind": "syncStateChanged",
+                        "event": "syncStateChanged",
+                        "reason": "conflict_detected"
+                    }));
+                    continue;
+                }
+                BackendEventKind::CloudSyncRestoreCompleted(_) => {
+                    broker.emit(json!({
+                        "kind": "syncRestoreCommitted",
+                        "event": "syncRestoreCommitted",
+                        "reason": "restore_committed"
+                    }));
+                    continue;
+                }
+                _ => {}
+            }
             let Some(session) = event.session_id else { continue; };
             let (stage, delta) = match event.kind {
                 BackendEventKind::TranscriptDelta(delta) => ("asr", delta),

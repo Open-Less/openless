@@ -37,7 +37,7 @@ enum Engine {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     Unavailable,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    Sense(sherpa_onnx::OfflineRecognizer),
+    Sense(super::sherpa_engine::native::OfflineRecognizer),
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     Gemma(gemma::Handle),
 }
@@ -148,7 +148,7 @@ impl ExperimentalNativeRuntime {
                         // Bound offline attention memory; the experiment does not claim native streaming.
                         for chunk in samples.chunks(16_000 * 20) {
                             check()?;
-                            let stream = recognizer.create_stream();
+                            let stream = recognizer.create_stream().map_err(failure)?;
                             stream.accept_waveform(16_000, chunk);
                             let decode_started = std::time::Instant::now();
                             recognizer.decode(&stream);
@@ -190,6 +190,16 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
     fn unavailable_reason(&self, model: Model) -> Option<String> {
         Self::unavailable(model)
     }
+    fn ensure_engine(&self, model: Model) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async move {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if model == Model::SenseVoice {
+                super::sherpa_engine::prepare().await.map_err(failure)?;
+            }
+            let _ = model;
+            Ok(())
+        })
+    }
     fn install(
         &self,
         model: Model,
@@ -221,10 +231,12 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
         let generation = Arc::clone(&self.generation[index(model)]);
         let expected = generation.load(Ordering::Acquire);
         let work = Arc::clone(&self.work);
+        let engine_ready = self.ensure_engine(model);
         Box::pin(async move {
             if let Some(reason) = Self::unavailable(model) {
                 return Err(failure(reason));
             }
+            engine_ready.await?;
             tokio::task::spawn_blocking(move || {
                 let _background = compute_policy::BackgroundScope::enter();
                 // Live startup can overlap the preceding segment's inference.
@@ -249,24 +261,11 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                 let engine = match model {
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
                     Model::SenseVoice => {
-                        let mut config = sherpa_onnx::OfflineRecognizerConfig::default();
-                        // One CPU thread avoids a persistent ONNX worker pool and
-                        // keeps the cached model valid as the idle budget fluctuates.
-                        config.model_config.num_threads = 1;
-                        config.model_config.provider = Some("cpu".into());
-                        config.model_config.tokens =
-                            Some(directory.join("tokens.txt").to_string_lossy().into());
-                        config.model_config.sense_voice =
-                            sherpa_onnx::OfflineSenseVoiceModelConfig {
-                                model: Some(
-                                    directory.join("model.int8.onnx").to_string_lossy().into(),
-                                ),
-                                language: Some("auto".into()),
-                                use_itn: true,
-                            };
                         Engine::Sense(
-                            sherpa_onnx::OfflineRecognizer::create(&config)
-                                .ok_or_else(|| failure("Unable to load SenseVoice"))?,
+                            super::sherpa_engine::native::OfflineRecognizer::create(
+                                openless_core::SherpaModelFamily::SenseVoice,
+                                &directory,
+                            ).map_err(failure)?,
                         )
                     }
                     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -440,6 +439,11 @@ impl TranscriptionSession for ExperimentalSession {
 mod tests {
     use super::*;
     async fn smoke(model: Model, variable: &str) {
+        if model == Model::SenseVoice {
+            super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
+                .await
+                .unwrap();
+        }
         let directory = PathBuf::from(
             std::env::var_os(variable)
                 .expect("set the model-directory environment variable for this ignored smoke test"),
@@ -488,6 +492,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the pinned SenseVoice package and a 16 kHz Mandarin fixture"]
     async fn sensevoice_recognizes_mandarin() {
+        super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
+            .await
+            .unwrap();
         let directory = PathBuf::from(
             std::env::var_os("OPENLESS_SENSEVOICE_MODEL_DIR").expect("model directory"),
         );

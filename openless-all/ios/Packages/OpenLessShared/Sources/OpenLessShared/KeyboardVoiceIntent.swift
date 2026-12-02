@@ -84,15 +84,6 @@ public struct KeyboardVoiceStart: Equatable, Sendable {
     self.sourceLanguage = capabilities?.sourceLanguage
     self.language = language
   }
-  /// Current producers never downgrade an explicit user intent to legacy defaults.
-  public func attachMetadata(to command: inout VoiceCommand) -> Bool {
-    guard command.kind == .start || command.kind == .confirmGeneratedPreview,
-      let capabilityRevision, let sourceLanguage, !sourceLanguage.isEmpty else { return false }
-    command.intent = intent
-    command.capabilityRevision = capabilityRevision
-    command.sourceLanguage = sourceLanguage
-    return true
-  }
 }
 
 /// Selection is entered via the language affordance or a speech-press takeover.

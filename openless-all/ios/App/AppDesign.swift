@@ -1,191 +1,402 @@
+import OpenLessShared
 import SwiftUI
 import UIKit
 
-enum AppTheme: String, CaseIterable {
-  case system, light, dark
-  var title: String { switch self { case .system: "跟随系统"; case .light: "浅色"; case .dark: "深色" } }
-  var scheme: ColorScheme? { switch self { case .system: nil; case .light: .light; case .dark: .dark } }
-}
-
-/// Shared colors for product screens and controls.
+/// Unified design tokens aligned with `docs/design/mobile-design-summary.md` and
+/// `docs/design/mobile-ui-wireframe.html` (Apple Liquid Glass + Flat 2D Dark Mode).
 enum AppDesign {
-  static let canvas = Color(uiColor: UIColor { traits in
-    traits.userInterfaceStyle == .dark
-      ? UIColor(red: 0.075, green: 0.079, blue: 0.09, alpha: 1)
-      : UIColor(red: 0.975, green: 0.978, blue: 0.988, alpha: 1)
-  })
-  static let surface = Color(uiColor: .secondarySystemGroupedBackground)
-  static let accent = Color(uiColor: UIColor { traits in
-    traits.userInterfaceStyle == .dark
-      ? UIColor(red: 0.44, green: 0.62, blue: 1, alpha: 1)
-      : UIColor(red: 0.17, green: 0.37, blue: 0.93, alpha: 1)
-  })
-  static let outline = Color.primary.opacity(0.06)
-  static let accentSoft = accent.opacity(0.10)
-  static let success = Color(uiColor: .systemGreen)
-  static let danger = Color(uiColor: .systemRed)
-  /// 62pt dock + 8pt above + 8pt below.
-  static let dockClearance: CGFloat = 78
+  // MARK: - Brand & Semantic Colors
+
+  static var accent: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 10 / 255, green: 132 / 255, blue: 255 / 255, alpha: 1) // #0A84FF
+        : UIColor(red: 43 / 255, green: 94 / 255, blue: 237 / 255, alpha: 1)  // #2B5EED
+    })
+  }
+
+  static var accentSoft: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 10 / 255, green: 132 / 255, blue: 255 / 255, alpha: 0.16)
+        : UIColor(red: 43 / 255, green: 94 / 255, blue: 237 / 255, alpha: 0.10)
+    })
+  }
+
+  static var canvas: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor.black // Pure flat 2D #000000
+        : UIColor(red: 236 / 255, green: 238 / 255, blue: 242 / 255, alpha: 1) // #ECEEF2
+    })
+  }
+
+  static var surface: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 28 / 255, green: 28 / 255, blue: 30 / 255, alpha: 1) // #1C1C1E
+        : UIColor(red: 248 / 255, green: 249 / 255, blue: 251 / 255, alpha: 1) // #F8F9FB
+    })
+  }
+
+  static var surfaceSecondary: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 44 / 255, green: 44 / 255, blue: 46 / 255, alpha: 1) // #2C2C2E
+        : UIColor(red: 227 / 255, green: 230 / 255, blue: 236 / 255, alpha: 1) // #E3E6EC
+    })
+  }
+
+  static var surfaceTertiary: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 58 / 255, green: 58 / 255, blue: 60 / 255, alpha: 1) // #3A3A3C
+        : UIColor(red: 213 / 255, green: 217 / 255, blue: 226 / 255, alpha: 1) // #D5D9E2
+    })
+  }
+
+  static var ink: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor.white
+        : UIColor(red: 17 / 255, green: 24 / 255, blue: 39 / 255, alpha: 1) // #111827
+    })
+  }
+
+  static var inkSecondary: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 235 / 255, green: 235 / 255, blue: 245 / 255, alpha: 0.60)
+        : UIColor(red: 31 / 255, green: 41 / 255, blue: 55 / 255, alpha: 0.62)
+    })
+  }
+
+  static var inkTertiary: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 235 / 255, green: 235 / 255, blue: 245 / 255, alpha: 0.30)
+        : UIColor(red: 31 / 255, green: 41 / 255, blue: 55 / 255, alpha: 0.36)
+    })
+  }
+
+  static var cardBorder: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.08)
+        : UIColor(red: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.08)
+    })
+  }
+
+  static var separator: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 84 / 255, green: 84 / 255, blue: 88 / 255, alpha: 0.65)
+        : UIColor(red: 31 / 255, green: 41 / 255, blue: 55 / 255, alpha: 0.14)
+    })
+  }
+
+  static var success: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 48 / 255, green: 209 / 255, blue: 88 / 255, alpha: 1) // #30D158
+        : UIColor(red: 52 / 255, green: 199 / 255, blue: 89 / 255, alpha: 1) // #34C759
+    })
+  }
+
+  static var danger: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 255 / 255, green: 69 / 255, blue: 58 / 255, alpha: 1) // #FF453A
+        : UIColor(red: 255 / 255, green: 59 / 255, blue: 48 / 255, alpha: 1) // #FF3B30
+    })
+  }
+
+  static var teal: Color {
+    Color(UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 64 / 255, green: 203 / 255, blue: 224 / 255, alpha: 1) // #40CBE0
+        : UIColor(red: 48 / 255, green: 176 / 255, blue: 199 / 255, alpha: 1) // #30B0C7
+    })
+  }
+
+  static var manualGreen: Color {
+    Color(red: 36 / 255, green: 168 / 255, blue: 92 / 255)
+  }
+
+  static var dictusBlue: Color {
+    Color(red: 61 / 255, green: 126 / 255, blue: 255 / 255) // #3D7EFF
+  }
+
+  // MARK: - Spacing & Radii
+
   enum Space {
-    static let page: CGFloat = 20
+    static let page: CGFloat = 16
     static let section: CGFloat = 24
     static let card: CGFloat = 16
+    static let item: CGFloat = 12
+    static let dockClearance: CGFloat = 104
+    static let searchBarClearance: CGFloat = 84
   }
+
   enum Radius {
-    static let card: CGFloat = 18
+    static let card: CGFloat = 24
+    static let panel: CGFloat = 20
+    static let sheet: CGFloat = 28
+    static let control: CGFloat = 12
     static let tile: CGFloat = 12
-    static let icon: CGFloat = 10
+    static let inner: CGFloat = 8
+    static let chip: CGFloat = 6
+  }
+
+  enum Motion {
+    static let spring = Animation.spring(response: 0.36, dampingFraction: 0.82)
+    static let quickSpring = Animation.spring(response: 0.28, dampingFraction: 0.86)
+    static let menuOpen = Animation.spring(response: 0.38, dampingFraction: 0.78)
+    static let menuClose = Animation.spring(response: 0.27, dampingFraction: 0.90)
+    static let gentle = Animation.easeOut(duration: 0.22)
+
+    static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {
+      reduceMotion ? .easeOut(duration: 0.14) : animation
+    }
   }
 }
 
-/// Shared motion tokens. Reduce Motion keeps only a short opacity change.
-enum ProductMotion {
-  static let quick = Animation.easeOut(duration: 0.16)
-  static let standard = Animation.spring(response: 0.34, dampingFraction: 0.88)
-  static let reduced = Animation.easeOut(duration: 0.12)
-  static func resolve(_ animation: Animation, reduce: Bool) -> Animation { reduce ? reduced : animation }
-}
+// MARK: - Persistent Shared Background (Iron Law 01 & 08)
 
-/// Fades page content out behind the floating dock instead of letting it show through the glass.
-struct DockScrim: View {
+/// Decoupled persistent background layer covering the full viewport and safe areas.
+/// Light mode renders subtle sky-blue atmosphere over `#ECEEF2`; Dark mode renders pure flat `#000000`.
+struct PersistentAppBackground: View {
+  @Environment(\.colorScheme) private var colorScheme
+
   var body: some View {
-    LinearGradient(colors: [AppDesign.canvas.opacity(0), AppDesign.canvas.opacity(0.94), AppDesign.canvas],
-      startPoint: .top, endPoint: .bottom)
-      .frame(height: AppDesign.dockClearance + 28)
-      .allowsHitTesting(false).accessibilityHidden(true)
-      .ignoresSafeArea(edges: .bottom)
+    ZStack {
+      AppDesign.canvas
+      if colorScheme == .light {
+        RadialGradient(
+          colors: [
+            Color(red: 43 / 255, green: 94 / 255, blue: 237 / 255).opacity(0.085),
+            Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255).opacity(0.045),
+            Color.clear,
+          ],
+          center: UnitPoint(x: 0.5, y: 0.0),
+          startRadius: 20,
+          endRadius: 420
+        )
+      }
+    }
+    .ignoresSafeArea()
   }
 }
 
-struct IconTile: View {
-  let symbol: String
-  var size: CGFloat = 28
-  var tint: Color = AppDesign.accent
-  var body: some View {
-    Image(systemName: symbol).font(.system(size: size * 0.5, weight: .medium))
-      .foregroundStyle(tint).frame(width: size, height: size)
-      .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: size > 32 ? 12 : AppDesign.Radius.icon, style: .continuous))
-      .accessibilityHidden(true)
-  }
-}
+// MARK: - Flat 2D Card Surface Modifier
 
-struct EmptyState: View {
-  let symbol: String
-  let title: String
-  let message: String
-  var body: some View {
-    VStack(spacing: 10) {
-      Image(systemName: symbol).font(.system(size: 24, weight: .regular))
-        .foregroundStyle(AppDesign.accent).frame(width: 56, height: 56)
-        .background(AppDesign.accentSoft, in: Circle()).accessibilityHidden(true)
-      Text(LocalizedStringKey(title)).font(.headline)
-      Text(LocalizedStringKey(message)).font(.footnote).foregroundStyle(.secondary)
-        .multilineTextAlignment(.center).lineSpacing(3)
-    }.frame(maxWidth: .infinity).padding(.vertical, 48)
+struct FlatCardModifier: ViewModifier {
+  var cornerRadius: CGFloat = AppDesign.Radius.card
+  var padding: CGFloat = AppDesign.Space.card
+  @Environment(\.colorScheme) private var colorScheme
+
+  func body(content: Content) -> some View {
+    content
+      .padding(padding)
+      .background(
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          .fill(AppDesign.surface)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          .strokeBorder(AppDesign.cardBorder, lineWidth: 0.5)
+      )
+      .shadow(
+        color: colorScheme == .dark ? .clear : Color.black.opacity(0.04),
+        radius: colorScheme == .dark ? 0 : 10,
+        x: 0,
+        y: colorScheme == .dark ? 0 : 2
+      )
   }
 }
 
 extension View {
-  func productCard(padding: CGFloat = AppDesign.Space.card) -> some View {
-    self.padding(padding)
-      .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous).strokeBorder(AppDesign.outline, lineWidth: 0.5))
+  func flatCard(cornerRadius: CGFloat = AppDesign.Radius.card, padding: CGFloat = AppDesign.Space.card) -> some View {
+    modifier(FlatCardModifier(cornerRadius: cornerRadius, padding: padding))
   }
-}
 
-/// Feedback for occasional actions, not for individual keyboard keystrokes.
-struct PressFeedbackStyle: ButtonStyle {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
-      .opacity(configuration.isPressed ? 0.8 : 1)
-      .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
-  }
-}
-
-struct OpenLessMark: View {
-  var size: CGFloat = 40
-  var body: some View {
-    Image("OpenLessBrand").renderingMode(.original).resizable().scaledToFit()
-      .frame(width: size, height: size)
-      .clipShape(RoundedRectangle(cornerRadius: size * 0.22))
-      .accessibilityHidden(true)
-  }
-}
-
-struct ProductRow: View {
-  let title: String
-  let subtitle: String
-  let symbol: String
-  @Environment(\.dynamicTypeSize) private var typeSize
-  private var icon: some View {
-    Image(systemName: symbol).font(.system(size: 20, weight: .medium))
-      .foregroundStyle(AppDesign.accent).frame(width: 44, height: 44)
-      .background(AppDesign.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
-  }
-  private var chevron: some View {
-    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-      .foregroundStyle(.tertiary).accessibilityHidden(true)
-  }
-  private var details: some View {
-    VStack(alignment: .leading, spacing: 5) {
-      Text(LocalizedStringKey(title)).font(.body.weight(.semibold)).foregroundStyle(.primary)
-        .fixedSize(horizontal: false, vertical: true)
-      Text(LocalizedStringKey(subtitle)).font(.footnote).foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+  /// Applies SwiftUI's native soft scroll edge effect on iOS 26+ (zero hard divider lines).
+  @ViewBuilder
+  func softScrollEdges(_ edges: Edge.Set = [.top, .bottom]) -> some View {
+    if #available(iOS 26.0, *) {
+      self.scrollEdgeEffectStyle(.soft, for: edges)
+    } else {
+      self
     }
   }
+
+  /// Hides the default NavigationStack background so the persistent shared background shines through.
+  @ViewBuilder
+  func transparentNavigationCanvas() -> some View {
+    self
+      .scrollContentBackground(.hidden)
+      .background(Color.clear)
+  }
+
+  @ViewBuilder
+  func sheetCornerRadius(_ radius: CGFloat) -> some View {
+    if #available(iOS 16.4, *) {
+      self.presentationCornerRadius(radius)
+    } else {
+      self
+    }
+  }
+}
+
+// MARK: - Interface Preferences Modifier
+
+struct InterfacePreferenceModifier: ViewModifier {
+  @ObservedObject var preferences: InterfacePreferences
+
+  func body(content: Content) -> some View {
+    content
+      .environment(\.locale, preferences.locale)
+      .preferredColorScheme(preferences.colorScheme)
+  }
+}
+
+// MARK: - Brand Logo & Haptics
+
+struct OpenLessBrandMark: View {
+  var size: CGFloat = 34
+
   var body: some View {
     Group {
-      if typeSize.isAccessibilitySize {
-        VStack(alignment: .leading, spacing: 14) {
-          HStack { icon; Spacer(); chevron }
-          details
-        }
+      if let uiImage = UIImage(named: "OpenLessBrand") {
+        Image(uiImage: uiImage)
+          .resizable()
+          .scaledToFit()
       } else {
-        HStack(spacing: 14) { icon; details; Spacer(minLength: 4); chevron }
+        Image(systemName: "waveform.circle.fill")
+          .resizable()
+          .scaledToFit()
+          .foregroundStyle(AppDesign.accent)
       }
-    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+    .frame(width: size, height: size)
+    .clipShape(RoundedRectangle(cornerRadius: size >= 40 ? AppDesign.Radius.tile : AppDesign.Radius.inner, style: .continuous))
   }
 }
 
-/// Labels and menu values use separate lines at accessibility sizes instead
-/// of squeezing both into narrow, vertically broken columns.
-struct AdaptiveRow<Content: View>: View {
-  let title: String
-  var icon: String? = nil
-  var font: Font = .body
-  @ViewBuilder var content: Content
-  @Environment(\.dynamicTypeSize) private var typeSize
-  @ViewBuilder private var titleView: some View {
-    if let icon { SettingsLabel(title, symbol: icon).font(font) }
-    else { Text(LocalizedStringKey(title)).font(font) }
+enum AppHaptics {
+  static func selection() {
+    let gen = UISelectionFeedbackGenerator()
+    gen.selectionChanged()
   }
-  var body: some View {
-    if typeSize.isAccessibilitySize {
-      VStack(alignment: .leading, spacing: 10) {
-        titleView
-        content.frame(maxWidth: .infinity, alignment: .leading)
-      }
-    } else {
-      HStack {
-        titleView
-        Spacer()
-        content
-      }
-    }
+
+  static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+    let gen = UIImpactFeedbackGenerator(style: style)
+    gen.impactOccurred()
+  }
+
+  static func notify(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+    let gen = UINotificationFeedbackGenerator()
+    gen.notificationOccurred(type)
   }
 }
 
-struct SettingsCard<Content: View>: View {
+// MARK: - Reusable Flat 2D Section & Row Components
+
+struct FlatSectionHeader: View {
   let title: String
-  @ViewBuilder var content: Content
+  var trailing: String? = nil
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(LocalizedStringKey(title)).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-        .padding(.leading, 6).accessibilityAddTraits(.isHeader)
-      VStack(alignment: .leading, spacing: 16) { content }.productCard()
+    HStack(alignment: .firstTextBaseline) {
+      Text(title)
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(AppDesign.inkSecondary)
+      Spacer()
+      if let trailing {
+        Text(trailing)
+          .font(.footnote)
+          .foregroundStyle(AppDesign.inkTertiary)
+      }
     }
+    .padding(.horizontal, 6)
+    .padding(.bottom, 6)
+  }
+}
+
+struct FlatGroupContainer<Content: View>: View {
+  @ViewBuilder let content: Content
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    VStack(spacing: 0) {
+      content
+    }
+    .background(
+      RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous)
+        .fill(AppDesign.surface)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous)
+        .strokeBorder(AppDesign.cardBorder, lineWidth: 0.5)
+    )
+    .clipShape(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
+    .shadow(
+      color: colorScheme == .dark ? .clear : Color.black.opacity(0.035),
+      radius: colorScheme == .dark ? 0 : 8,
+      x: 0,
+      y: colorScheme == .dark ? 0 : 2
+    )
+  }
+}
+
+struct FlatRowDivider: View {
+  var leadingInset: CGFloat = 16
+  var body: some View {
+    Rectangle()
+      .fill(AppDesign.separator.opacity(0.45))
+      .frame(height: 0.5)
+      .padding(.leading, leadingInset)
+  }
+}
+
+struct FlatEmptyStateView: View {
+  let icon: String
+  let title: String
+  var subtitle: String? = nil
+  var actionTitle: String? = nil
+  var action: (() -> Void)? = nil
+
+  var body: some View {
+    VStack(spacing: 12) {
+      Image(systemName: icon)
+        .font(.system(size: 34, weight: .light))
+        .foregroundStyle(AppDesign.inkTertiary)
+        .padding(.bottom, 2)
+      Text(title)
+        .font(.headline)
+        .foregroundStyle(AppDesign.ink)
+      if let subtitle {
+        Text(subtitle)
+          .font(.subheadline)
+          .foregroundStyle(AppDesign.inkSecondary)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if let actionTitle, let action {
+        Button(action: action) {
+          Text(actionTitle)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(Capsule().fill(AppDesign.accent))
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 4)
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 44)
+    .padding(.horizontal, 24)
   }
 }

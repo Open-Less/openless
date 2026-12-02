@@ -11,9 +11,11 @@ import {
   type ReactNode,
 } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
+import { useTranslation } from 'react-i18next';
 import { usePopupViewport } from '../layout/AppViewport';
 
 import { Icon } from '../../components/Icon';
+import { EmptyState } from '../feedback/EmptyState';
 import { Select } from './Select';
 
 export interface SelectOption {
@@ -59,9 +61,11 @@ export function SelectLite({
   popupStyle,
   popupClassName,
   searchable = false,
-  searchPlaceholder = 'Search…',
-  emptyMessage = 'No matching options',
+  searchPlaceholder,
+  emptyMessage,
 }: SelectLiteProps) {
+  const { t } = useTranslation();
+  const resolvedSearchPlaceholder = searchPlaceholder ?? t('common.search');
   const open = useRef(false);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
@@ -88,7 +92,7 @@ export function SelectLite({
           disabled,
           style,
           ariaLabel,
-          searchPlaceholder,
+          searchPlaceholder: resolvedSearchPlaceholder,
           emptyMessage,
           open: controlledOpen,
           side,
@@ -138,6 +142,7 @@ function SearchableSelect({
   popupStyle,
   popupClassName,
 }: SelectLiteProps) {
+  const { t } = useTranslation();
   const { boundary, container } = usePopupViewport();
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -210,7 +215,18 @@ function SearchableSelect({
                 aria-label={searchPlaceholder}
               />
             </FieldFrame>
-            <Combobox.Empty className="ol-select-empty">{emptyMessage}</Combobox.Empty>
+            <Combobox.Empty className="ol-select-empty">
+              <EmptyState
+                size="menu"
+                kind="no-results"
+                title={
+                  emptyMessage ??
+                  (query.trim()
+                    ? t('emptyStates.noResults.optionsQuery', { query: query.trim() })
+                    : t('emptyStates.noOptionsAvailable'))
+                }
+              />
+            </Combobox.Empty>
             <Combobox.List className="ol-select-list">
               {(item: string) => {
                 const option = optionMap.get(item);

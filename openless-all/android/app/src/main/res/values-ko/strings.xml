@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="openless_shizuku_permission_rationale">OEM 설정에서 접근성을 수동으로 켜기 어려울 때 복구하려면 OpenLess에 Shizuku 권한이 필요합니다.</string>
+    <string name="openless_shizuku_permission_blocked">Shizuku 권한이 거부되었습니다. Shizuku를 열어 OpenLess를 수동으로 허용하세요.</string>
+    <string name="openless_shizuku_open_manager">Shizuku 열기</string>
+</resources>

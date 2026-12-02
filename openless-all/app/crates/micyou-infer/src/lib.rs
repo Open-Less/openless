@@ -294,7 +294,12 @@ impl Graph {
                 }
                 shape.push(d as u32);
             }
-            let numel = shape.iter().fold(1usize, |a, &d| a * d as usize);
+            let mut numel: usize = 1;
+            for &d in &shape {
+                numel = numel
+                    .checked_mul(d as usize)
+                    .ok_or(InferError::Truncated)?;
+            }
             slots.push(Slot {
                 kind,
                 shape: shape.into_boxed_slice(),
@@ -409,28 +414,61 @@ impl Graph {
                     return Err(InferError::BadSlot(sid));
                 }
             }
+            for &sid in op.ins.iter() {
+                if sid == NULL_SLOT {
+                    continue;
+                }
+                let s = &self.slots[sid as usize];
+                let root = &self.slots[s.root as usize];
+                let Some(end) = (root.off as usize).checked_add(s.numel) else {
+                    return Err(InferError::LayoutOverlap { op: oi });
+                };
+                match root.kind {
+                    SLOT_ARENA if end > self.arena_len => {
+                        return Err(InferError::LayoutOverlap { op: oi });
+                    }
+                    SLOT_CONST if end > self.const_data.len() => {
+                        return Err(InferError::Truncated);
+                    }
+                    _ => {}
+                }
+            }
             for &sid in op.outs.iter() {
                 if sid == NULL_SLOT {
                     continue;
                 }
-                let root = self.slots[sid as usize].root as usize;
-                if self.slots[root].kind != SLOT_ARENA {
-                    return Err(InferError::BadOperand("op output is not an ARENA slot"));
+                let s = &self.slots[sid as usize];
+                // `exec()` writes directly to `arena.add(slots[o].off)`, so op outputs must be concrete ARENA slots.
+                if s.kind != SLOT_ARENA {
+                    return Err(InferError::BadOperand("op output must be a concrete ARENA slot"));
                 }
-                let end = self.slots[root].off as usize + self.slots[sid as usize].numel;
+                let Some(end) = (s.off as usize).checked_add(s.numel) else {
+                    return Err(InferError::LayoutOverlap { op: oi });
+                };
                 if end > self.arena_len {
                     return Err(InferError::LayoutOverlap { op: oi });
                 }
             }
         }
-        #[cfg(debug_assertions)]
+        for &sid in self.inputs.iter().chain(self.outputs.iter()) {
+            if sid as usize >= self.slots.len() {
+                return Err(InferError::BadSlot(sid));
+            }
+            let s = &self.slots[sid as usize];
+            let root = &self.slots[s.root as usize];
+            if root.kind == SLOT_ARENA {
+                let end = (root.off as usize).checked_add(s.numel).unwrap_or(usize::MAX);
+                if end > self.arena_len {
+                    return Err(InferError::Truncated);
+                }
+            }
+        }
         self.validate_layout()?;
         Ok(())
     }
 
-    /// Debug-build check of the core soundness invariant: per op, output
-    /// regions never overlap input regions of the same op.
-    #[cfg(debug_assertions)]
+    /// One-time load-time soundness check (all build modes): per op, output
+    /// regions never overlap input regions (including aliased inputs) or other outputs.
     fn validate_layout(&self) -> Result<()> {
         for (oi, op) in self.ops.iter().enumerate() {
             let mut regions: Vec<(usize, usize, bool)> = Vec::new(); // (start, end, is_out)
@@ -439,11 +477,14 @@ impl Graph {
                     continue;
                 }
                 let s = &self.slots[sid as usize];
-                if s.kind != SLOT_ARENA {
+                let root = &self.slots[s.root as usize];
+                if root.kind != SLOT_ARENA {
                     continue;
                 }
-                let root = &self.slots[s.root as usize];
-                regions.push((root.off as usize, root.off as usize + s.numel, false));
+                let end = (root.off as usize)
+                    .checked_add(s.numel)
+                    .ok_or(InferError::LayoutOverlap { op: oi })?;
+                regions.push((root.off as usize, end, false));
             }
             for &sid in op.outs.iter() {
                 if sid == NULL_SLOT {
@@ -451,7 +492,10 @@ impl Graph {
                 }
                 let s = &self.slots[sid as usize];
                 let root = &self.slots[s.root as usize];
-                regions.push((root.off as usize, root.off as usize + s.numel, true));
+                let end = (root.off as usize)
+                    .checked_add(s.numel)
+                    .ok_or(InferError::LayoutOverlap { op: oi })?;
+                regions.push((root.off as usize, end, true));
             }
             for i in 0..regions.len() {
                 if !regions[i].2 {
@@ -461,8 +505,8 @@ impl Graph {
                     if i == j {
                         continue;
                     }
-                    // inputs may overlap each other (read-read is fine)
-                    if !regions[j].2 && regions[i].0 < regions[j].1 && regions[j].0 < regions[i].1 {
+                    // Outputs must never overlap inputs OR other outputs of the same op.
+                    if regions[i].0 < regions[j].1 && regions[j].0 < regions[i].1 {
                         return Err(InferError::LayoutOverlap { op: oi });
                     }
                 }

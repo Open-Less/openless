@@ -37,6 +37,8 @@ const assetsDest = join(genRoot, 'assets');
 const KOTLIN_FILES = [
   'OpenLessAppContext.kt',
   'OpenLessNative.kt',
+  'OpenLessProducerCaptureBridge.kt',
+  'OverlayProducerBinding.kt',
   'OpenLessPermissionBridge.kt',
   'MicrophonePermissionActivity.kt',
   'OpenLessAndroidPreferences.kt',
@@ -64,6 +66,26 @@ const KOTLIN_FILES = [
   'OpenLessMigrationBundlePolicy.kt',
   'OpenLessMigrationState.kt',
   'OpenLessImeService.kt',
+  'ImeGestureSession.kt',
+  'ImeKeyboardModels.kt',
+  'ImeTypingPanel.kt',
+  'ImeVoicePanel.kt',
+  'ImeModeBar.kt',
+  'ImeKeyboardHeader.kt',
+  'ImeVoiceUiState.kt',
+  'ImeVoiceFramePolicy.kt',
+  'ImeScopedFrameGate.kt',
+  'ImeInteractionPolicy.kt',
+  'ImeSurfaceLayout.kt',
+  'ImeSelectionPolicy.kt',
+  'ImeEditorFieldPolicy.kt',
+  'ImeSurfaceHost.kt',
+  'ImeDraftBar.kt',
+  'ImeKeyboardPreview.kt',
+  'ImeActionButton.kt',
+  'ImeCandidateStrip.kt',
+  'ImeClipboardPanel.kt',
+  'ImeStrokePanel.kt',
   'ImeLearningPolicy.kt',
   'DictationSpan.kt',
   'ImePrivacyPolicy.kt',
@@ -77,10 +99,11 @@ const KOTLIN_FILES = [
   'RimeUserDictionaryFile.kt',
   'KeyboardDataFile.kt',
   'OpenLessSettingsExport.kt',
-  'StrokePhraseRepository.kt',
+  'RimePrediction.kt',
   'StrokeUserFrequency.kt',
   'FrequencyStampCache.kt',
   'EnglishCandidateProvider.kt',
+  'LatestCandidateQuery.kt',
   'EnglishUserFrequency.kt',
   'EnglishAutoText.kt',
   'OpenLessRuntimeService.kt',
@@ -95,13 +118,25 @@ const KOTLIN_FILES = [
 ];
 
 const KOTLIN_TEST_FILES = [
+  'ImeGestureSessionTest.kt',
+  'ImeKeyboardModelsTest.kt',
+  'ImeVoiceUiStateTest.kt',
+  'ImeVoiceFramePolicyTest.kt',
+  'ImeVoiceEligibilityTest.kt',
+  'ImeScopedFrameGateTest.kt',
+  'ImeInteractionPolicyTest.kt',
+  'ImeSurfaceLayoutTest.kt',
+  'ImeSelectionPolicyTest.kt',
+  'ImeEditorFieldPolicyTest.kt',
   'ImeLearningPolicyTest.kt',
   'CloudNoteDeliveryTest.kt',
   'DictationSpanTest.kt',
   'ImePrivacyPolicyTest.kt',
   'ImeDraftReplacementTest.kt',
-  'StrokePhraseSuffixTest.kt',
+  'RimePredictionTest.kt',
+  'StrokePatternExpansionTest.kt',
   'EnglishAutoTextTest.kt',
+  'LatestCandidateQueryTest.kt',
   'InputLearningRulesTest.kt',
   'FrequencyStampCacheTest.kt',
   'RimePinyinDataTest.kt',
@@ -118,6 +153,16 @@ const KOTLIN_TEST_FILES = [
   'OpenLessAccessibilityComponentIdsTest.kt',
 ];
 const KOTLIN_ANDROID_TEST_FILES = [
+  'ImeTypingPanelInstrumentedTest.kt',
+  'ImeVoicePanelInstrumentedTest.kt',
+  'ImeRemainingPanelsInstrumentedTest.kt',
+  'ImeBridgeCompatibilityInstrumentedTest.kt',
+  'ImeSessionScopeInstrumentedTest.kt',
+  'ImeDraftBarInstrumentedTest.kt',
+  'ImeSurfaceHostInstrumentedTest.kt',
+  'ImeInteractionFeedbackInstrumentedTest.kt',
+  'ImeEditingSafetyInstrumentedTest.kt',
+  'ImePanelInteractionEdgeCasesInstrumentedTest.kt',
   'OpenLessRuntimeServiceInstrumentedTest.kt',
   'OpenLessClipboardHistoryInstrumentedTest.kt',
   'OpenLessCredentialVaultInstrumentedTest.kt',
@@ -505,19 +550,28 @@ function main() {
     copyDirectoryContents(androidAssetsRoot, assetsDest, dryRun);
   }
   // Generated projects survive upgrades. Retire only known obsolete files so
-  // an incremental build cannot keep packaging the removed pinyin engine.
+  // an incremental build cannot keep packaging the retired engines or word lists.
   for (const name of [
     'LitePinyinController.kt',
     'LitePinyinRepository.kt',
     'LitePinyinUserFrequency.kt',
     'LitePinyinLearnedPhrases.kt',
     'LegacyPinyinBackup.kt',
+    'StrokePhraseRepository.kt',
   ]) {
     const path = join(kotlinDest, name);
     if (dryRun) console.log(`[dry-run] Would remove retired source ${path}`);
     else rmSync(path, { force: true });
   }
+  const retiredTests = join(kotlinTestDest, 'StrokePhraseSuffixTest.kt');
+  if (dryRun) console.log(`[dry-run] Would remove retired test ${retiredTests}`);
+  else rmSync(retiredTests, { force: true });
   for (const name of [
+    'stroke.dict.tsv',
+    'stroke-frequency.tsv',
+    'english-frequency.tsv',
+    'english-frequency.LICENSE.txt',
+    'phrases.dict.tsv',
     'pinyin_chars.tsv',
     'pinyin_phrases.tsv',
     'pinyin_chars.LICENSE.txt',

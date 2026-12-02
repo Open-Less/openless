@@ -7,6 +7,7 @@ import { AndroidAudioEffects } from './AndroidAudioEffects';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
 import { SolidSlider } from '../../ui/controls/Slider';
+import { Button } from '../../ui/controls/Button';
 
 export function AudioDspSettings({
   value,
@@ -211,34 +212,38 @@ export function AudioDspSettings({
           {draft.processingOrder.map((stage, index) => (
             <li key={stage} style={{ fontSize: 12, marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ flex: 1, minWidth: 0 }}>{stageLabels[stage]}</span>
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
                 disabled={index === 0}
                 aria-label={`${label('up', 'Move up')} ${stageLabels[stage]}`}
                 onClick={() => moveStage(index, -1)}
               >
                 ↑
-              </button>{' '}
-              <button
-                type="button"
+              </Button>{' '}
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
                 disabled={index === draft.processingOrder.length - 1}
                 aria-label={`${label('down', 'Move down')} ${stageLabels[stage]}`}
                 onClick={() => moveStage(index, 1)}
               >
                 ↓
-              </button>
+              </Button>
             </li>
           ))}
         </ol>
       </details>
-      <button
-        type="button"
-        className="ol-pressable"
+      <Button
+        variant="secondary"
+        size="sm"
         style={{ marginTop: 14 }}
         onClick={() => save(defaultAudioDsp)}
       >
         {label('reset', 'Reset enhancement settings')}
-      </button>
+      </Button>
     </>
   );
   if (page) return body;

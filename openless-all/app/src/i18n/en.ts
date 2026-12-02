@@ -136,7 +136,7 @@ export const en: typeof zhCN = {
     cancelRequested: 'Cancellation requested. Waiting for the task to settle.',
     done: 'Sync settings updated.',
     restored: 'Cloud data restored. Review settings specific to this device.',
-    retryAfter: 'Try again in {{seconds}} seconds.',
+    retryAfter: 'Try again in {{seconds}}\u00a0seconds.',
     passwordWarning:
       'Keep your sync password safe. It cannot be recovered; losing it can make cloud data unreadable.',
     consentTitle: 'Enable end-to-end encrypted sync',
@@ -183,11 +183,18 @@ export const en: typeof zhCN = {
     deviceReview:
       'After restoring, review {{count}} device settings, including shortcuts, model paths, microphones and system permissions.',
     restoreMode: 'How to restore',
+    keepLocal: 'Keep local data and upload encrypted copy to cloud',
+    keepLocalHint:
+      'Keeps this device’s current data, encrypts and uploads it to replace cloud, while preserving other platforms’ keybindings.',
+    latestTag: 'Latest',
+    platformKeysPreserved:
+      'Platform-specific shortcuts and button bindings on this device are preserved automatically.',
     merge: 'Merge and resolve conflicts',
     replace: 'Replace synced local data with cloud data',
     replaceWarning:
       'This replaces local data within the sync scope. Choose merge if you need to keep local changes.',
-    mergeOverwriteDirection: 'For a conflict, choosing local replaces the cloud entry when the merge syncs. Choosing cloud replaces the local entry.',
+    mergeOverwriteDirection:
+      'For a conflict, choosing local replaces the cloud entry when the merge syncs. Choosing cloud replaces the local entry.',
     restoreCheck: 'I have reviewed the restore mode and conflict choices.',
     applyRestore: 'Confirm restore',
     conflictProgress: '{{selected}} of {{total}} conflicts resolved',
@@ -347,6 +354,11 @@ export const en: typeof zhCN = {
     durationMinutes: '{{value}}m',
   },
   capsule: {
+    references: 'Materials',
+    referenceNotice: {
+      tooLarge: 'Item too large',
+      captureFailed: 'Item not captured',
+    },
     emptyTranscript: 'Empty · No speech',
     transcribing: 'Transcribing',
     asking: 'Ask anything',
@@ -752,8 +764,8 @@ export const en: typeof zhCN = {
       last7Days: 'Last 7 days',
       last30Days: 'Last 30 days',
       dailyAverage: '{{value}} / day',
-      minutes: '{{value}} min',
-      hoursMinutes: '{{hours}} h {{minutes}} min',
+      minutes: '{{value}}\u00a0min',
+      hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
       ariaLabel: 'Metric',
@@ -783,6 +795,10 @@ export const en: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Selection polish',
+    selectionPolishStyle: 'Selection polish: {{style}}',
+    selectionVoiceEdit: 'Selection voice edit',
+    voiceEdit: 'Voice edit',
     exportError: 'Failed to export the recording. Please try again.',
     kicker: 'HISTORY',
     title: 'History',
@@ -811,10 +827,13 @@ export const en: typeof zhCN = {
     defaultSaveDirectory: 'Choose each time you export',
     saveDirectoryFailed: 'Failed to update save location: {{err}}',
     retranscribe: 'Retranscribe',
+    retranscribeTab: 'Transcript',
     retranscribing: 'Transcribing…',
     retranscribeFailed: 'Retranscribe failed: {{err}}',
     retranscribeErrors: {
       NoSpeech: 'The recognition service returned no text; the original recording is preserved',
+      CaptureFiltered:
+        'Input audio was gated or filtered before entering the recognition pipeline; the original recording is preserved',
       Missing: 'The original recording file is missing',
       InvalidAudio: 'The recording is empty or has an invalid audio format',
       Permission: 'Cannot read the recording; check file permissions',
@@ -826,9 +845,24 @@ export const en: typeof zhCN = {
       Provider: 'The recognition request failed; check the channel or network and retry',
       InvalidId: 'This recording has an invalid identifier',
     },
+    failedStatus: {
+      recordingFailed: 'Recording interrupted',
+      emptyTranscript: 'No speech recognized',
+      transcribeFailed: 'Transcription failed',
+      polishFailed: 'Processing failed',
+      insertFailed: 'Insertion failed',
+    },
+    audioRetranscribeHint: 'Original recording saved. You can play it back or retranscribe.',
+    audioPlayableHint: 'Original recording saved.',
+    audioUnavailableHint: 'No usable recording was saved, so it cannot be retranscribed.',
     showRaw: 'Show raw transcript',
     hideRaw: 'Hide raw transcript',
     rawLabel: 'Raw',
+    copiedContent: 'Copied content',
+    copiedImageLabel: 'Image {{index}}',
+    deleteCopiedImage: 'Delete image',
+    confirmDeleteCopiedImage: 'Delete “{{label}}”? Only the numbered placeholder will remain.',
+    previewCopiedImage: 'View {{label}}',
     copyOriginal: 'Copy original',
     selectOriginals: 'Select originals',
     selectAllOriginals: 'Select all originals',
@@ -853,6 +887,7 @@ export const en: typeof zhCN = {
     backToList: 'Back to list',
     repolish: {
       title: 'Re-polish',
+      pendingTab: 'Pending',
       hint: 'Run polish again on the transcript above. Results are shown for this visit only and are not written back to the record. When the original style pack was deleted or the record predates style packs, retry uses the current style.',
       retry: 'Retry with same style',
       retrying: 'Retrying…',
@@ -1214,7 +1249,8 @@ export const en: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: 'Share desktop app names with Ask',
-      description: 'When you open Ask, include the focused app and the names of open apps in the answer request. Window contents are not included.',
+      description:
+        'When you open Ask, include the focused app and the names of open apps in the answer request. Window contents are not included.',
       saveFailed: 'Could not update Ask’s desktop context permission.',
     },
     title: 'Ask anything',
@@ -1329,6 +1365,11 @@ export const en: typeof zhCN = {
       phoneTitle: 'Phone and remote input',
       phoneDesc: 'Connect a phone or another device for remote input.',
     },
+    dictationReferences: {
+      enabledLabel: 'Insert attachments while dictating',
+      enabledDesc:
+        'Collects clipboard materials while recording. Text is shared with the writing model, which chooses insertion positions from meaning and capture time.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Polish strategy',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1336,10 +1377,10 @@ export const en: typeof zhCN = {
       liveInputTitle: 'Text insertion',
       experiments: 'Configure experimental features and extensions.',
       voiceEnhancementTitle: 'Voice enhancement and playback suppression',
+      dictationReferencesTitle: 'Dictation attachments',
       cursorContextTitle: 'Awareness',
       startupDiagnosticsTitle: 'Startup diagnostics',
-      cursorContextHint:
-        'Enabled by default.',
+      cursorContextHint: 'Enabled by default.',
     },
     advancedGroups: {
       recording: 'Recording',
@@ -1353,11 +1394,16 @@ export const en: typeof zhCN = {
       exclamationsLess: 'Fewer exclamation marks',
       terminalPunctuationMore: 'Use terminal punctuation',
       terminalPunctuationLess: 'Use less terminal punctuation',
+      listUsageMore: 'Prefer lists',
+      listUsageLess: 'Prefer lines without bullets',
+      courteousToneMore: 'Prefer polite greetings',
+      courteousToneLess: 'Prefer casual greetings',
+      conciseWordingMore: 'Prefer concise wording',
+      conciseWordingLess: 'Prefer fuller wording',
 
       title: 'Expression habits',
       enabled: 'Learn expression habits',
-      description:
-        'Learn line-break and punctuation preferences for future polishing.',
+      description: 'Learn line-break and punctuation preferences for future polishing.',
       status: '{{count}} stable preferences',
       clear: 'Clear expression habits',
       error: 'Could not read or save expression habits. Try again.',
@@ -1390,8 +1436,7 @@ export const en: typeof zhCN = {
       title: 'Data storage',
       desc: 'Conversation history and context kept on this device.',
       cursorContextLabel: 'Cursor context (experimental)',
-      cursorContextDesc:
-        'Send text near the cursor to the model as a reference when polishing.',
+      cursorContextDesc: 'Send text near the cursor to the model as a reference when polishing.',
     },
     localMigration: {
       title: 'Local configuration migration',
@@ -1458,6 +1503,9 @@ export const en: typeof zhCN = {
       microphoneDialogTitle: 'Microphone',
       microphoneDialogDesc: 'Choose a microphone that can pick up your voice.',
       microphoneMonitorError: 'Failed to monitor input level: {{message}}',
+      macosVoiceIsolationTitle:
+        'macOS Voice Isolation is active and may gate out speech; switch to Standard mode',
+      macosVoiceIsolationAction: 'Change Mic Mode',
       capsuleLabel: 'Recording capsule',
       capsuleDesc: 'Show a translucent capsule at the bottom of the screen while recording.',
       capsuleTranscriptLabel: 'Show live transcript',
@@ -1482,19 +1530,17 @@ export const en: typeof zhCN = {
         'When enabled, ASR connects only after recording stops and receives the complete audio. Results arrive later, but connection delays and network instability during recording cannot interrupt capture.',
       lowLatencyDictationLabel: 'Low-latency capture',
       lowLatencyDictationDesc:
-        'Keep a microphone stream ready and retain up to 500 ms in memory so speech immediately after the hotkey is less likely to be missed. Audio is not saved or uploaded until you confirm recording; this uses more power and keeps the microphone indicator active.',
+        'Keep a microphone stream ready and retain up to 500\u00a0ms in memory so speech immediately after the hotkey is less likely to be missed. Audio is not saved or uploaded until you confirm recording; this uses more power and keeps the microphone indicator active.',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',
         systemAgc: 'System automatic gain',
         unavailable: 'Unavailable on this device',
-        androidEffectsHint:
-          'Use device echo cancellation, noise reduction and automatic gain.',
+        androidEffectsHint: 'Use device echo cancellation, noise reduction and automatic gain.',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
-        spectrumHint:
-          'Compare the recording spectrum before and after processing.',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumHint: 'Compare the recording spectrum before and after processing.',
+        spectrumLegend: 'Gray: input · Color: processed · 20\u00a0Hz–24\u00a0kHz',
         spectrumWaiting: 'Waiting for recording',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1508,10 +1554,8 @@ export const en: typeof zhCN = {
         aecOff: 'Off',
         aecLight: 'Light (low CPU)',
         aecModel: 'Model (stronger)',
-        aecModelHint:
-          'Stronger echo cancellation with higher CPU use.',
-        aecHint:
-          'Reduce speaker playback picked up by the microphone.',
+        aecModelHint: 'Stronger echo cancellation with higher CPU use.',
+        aecHint: 'Reduce speaker playback picked up by the microphone.',
         buffer: 'Output buffer',
         noise: 'Noise reduction',
         dereverb: 'Comb filter',
@@ -1520,20 +1564,17 @@ export const en: typeof zhCN = {
         agc: 'Automatic gain',
         vad: 'Speech gate',
         title: 'Speech enhancement settings',
-        description:
-          'Adjust noise reduction, echo cancellation, volume and equalization.',
+        description: 'Adjust noise reduction, echo cancellation, volume and equalization.',
         off: 'Off',
         spectral: 'Spectral subtraction',
         strength: 'Noise reduction strength',
         target: 'Target level',
         attack: 'Attack speed',
         decay: 'Release speed',
-        vadHint:
-          'Lower the volume of quiet passages.',
+        vadHint: 'Lower the volume of quiet passages.',
         threshold: 'Speech gate threshold',
         tone: 'Tone and room adjustments',
-        combHint:
-          'Adjust resonance and vocal tone.',
+        combHint: 'Adjust resonance and vocal tone.',
         preamp: 'Equalizer preamp',
         order: 'Processing order',
         up: 'Move up',
@@ -1558,6 +1599,9 @@ export const en: typeof zhCN = {
       recognitionGroupTitle: 'Monitoring and cues',
       feedbackGroupTitle: 'Monitoring and cues',
       insertGroupTitle: 'Insertion & clipboard',
+      insertAtCurrentCursorLabel: 'Skip original input field check',
+      insertAtCurrentCursorDesc:
+        'When enabled, inserts text wherever the cursor is when recording stops.',
       restoreClipboardLabel: 'Restore clipboard after insert',
       restoreClipboardDesc:
         'Restore your original clipboard after a successful paste (Windows / Linux only).',
@@ -1703,7 +1747,7 @@ export const en: typeof zhCN = {
       failureKeepsEnabled:
         'A failed check does not turn this service off. Requests still use the first enabled service and do not switch to the next one.',
       reverify: 'Check again',
-      elapsed: 'Took {{ms}} ms',
+      elapsed: 'Took {{ms}}\u00a0ms',
       staleResult: 'Result is over 24 hours old',
       connectionTitle: 'Service connection',
       modelTitle: 'Model settings',
@@ -1736,7 +1780,7 @@ export const en: typeof zhCN = {
       editTitle: 'Edit channel',
       providerLabel: 'Provider',
       nameLabel: 'Channel name (optional)',
-      namePlaceholder: 'e.g. SiliconFlow — main key',
+      namePlaceholder: 'e.g. SiliconFlow —\u00a0main key',
       create: 'Create',
       delete: 'Delete channel',
       deleteConfirm: 'Deleting also clears the keys stored for this channel.',
@@ -2348,8 +2392,7 @@ export const en: typeof zhCN = {
     remoteInput: {
       title: 'Remote Input',
       enableLabel: 'Enable remote input',
-      enableDesc:
-        "Record from a phone/tablet browser on your LAN; speech is typed at your computer's cursor (HTTPS required; trust the certificate on first visit)",
+      enableDesc: 'Record from a phone or tablet browser; text is typed at your computer’s cursor.',
       portLabel: 'Port',
       defaultModeLabel: 'Default recording mode',
       modeToggle: 'Tap to toggle',
@@ -2361,19 +2404,17 @@ export const en: typeof zhCN = {
       startError: 'Failed to start the remote input service: {{reason}}',
       securityHint:
         'Reachable only on the same LAN and requires the pairing code; turn it off when not in use.',
-      certHint:
-        'Verify the root certificate fingerprint before trusting it on first use. Older versions require one-time setup; subsequent restarts and IP changes preserve trust.',
+      certHint: 'Verify the certificate fingerprint before trusting it on first use.',
       certFingerprintLabel: "This computer's root CA SHA-256",
       certFingerprintCopy: 'Copy full fingerprint',
       certFingerprintCopied: 'Fingerprint copied',
       certFingerprintUnavailable:
         'The full fingerprint is unavailable. Do not install or trust a downloaded certificate.',
       certVerifyHint:
-        "Find SHA-256 in the phone's system certificate details and compare all 64 characters with this value (ignore spaces and colons) before enabling full trust. A web page, profile name or identifier cannot prove identity. If the fingerprint differs or cannot be viewed in full, stop and remove the downloaded or installed profile.",
-      certProfileHint:
-        'Expect exactly one root certificate. Do not install a profile containing additional certificates, VPN or device management settings.',
+        'Compare the SHA-256 in your phone’s certificate details with all 64 characters above before trusting. If it differs or cannot be fully viewed, stop and remove the certificate.',
+      certProfileHint: 'The profile should contain only this one root certificate.',
       certTrustWarning:
-        "The initial certificate download cannot verify the computer's identity; a malicious device on the LAN could replace the root certificate in a man-in-the-middle attack. Install it only on a trusted home or private network, never on a public or shared network. The root CA can issue certificates and its private key stays on this computer; remove it from your phone when no longer needed.",
+        'Install only on a trusted private network; remove the certificate from your phone when no longer needed.',
       certSetupLink: 'Copy iPhone certificate link',
       waitingStart:
         'The service is not running yet. Turn the switch off, then on again. Do not restart the app.',
@@ -2510,8 +2551,7 @@ export const en: typeof zhCN = {
       multimodal: 'Manage the experimental multimodal recognition switch.',
       debug: 'Keep debug recordings, inspect cursor context, and export logs.',
       voiceEnhancement: 'Advanced audio processing, noise reduction and playback echo suppression.',
-      cursorContext:
-        'Manage cursor context, correction learning and expression habits.',
+      cursorContext: 'Manage cursor context, correction learning and expression habits.',
       startupDiagnostics: 'Inspect startup timings, backend handshakes, and delayed probes.',
     },
     descriptions: {
@@ -2625,6 +2665,11 @@ export const en: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Local inference engine',
+    sherpaEnginePreparing: 'Preparing…',
+    sherpaEngineVerifying: 'Verifying download…',
+    sherpaEngineExtracting: 'Extracting libraries…',
+    sherpaEngineReady: 'Ready',
     kicker: 'LOCAL ASR',
     title: 'Models',
     desc: 'Manage on-device speech recognition models.',

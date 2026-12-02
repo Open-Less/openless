@@ -88,13 +88,17 @@ impl MacStreamingInput {
     pub(crate) fn spawn(
         target: SelectionInsertionTarget,
         newline_mode: MacosNewlineMode,
+        insert_at_current_cursor: bool,
         closed: Arc<AtomicBool>,
     ) -> Result<Self, BackendError> {
         Self::spawn_with_backend(
             move || NativeInput {
                 target,
                 newline_mode,
+                insert_at_current_cursor,
                 submitted_return: false,
+                has_posted: false,
+                input_epoch: None,
             },
             closed,
         )
@@ -211,7 +215,7 @@ trait InputBackend {
     type Delivery;
     fn restore_target(&mut self) -> bool;
     fn capture_delivery(&mut self) -> Option<Self::Delivery>;
-    fn is_focused(&mut self, delivery: &Self::Delivery) -> bool;
+    fn is_focused(&mut self, delivery: &mut Self::Delivery) -> bool;
     fn post(&mut self, text: &str) -> usize;
     fn record_posted(&mut self, delivery: &mut Self::Delivery, posted: &str);
     fn finish_delivery(&mut self, delivery: Self::Delivery) -> Result<(), BackendError>;
@@ -255,7 +259,7 @@ impl<B: InputBackend> InputState<B> {
         }
         if self
             .delivery
-            .as_ref()
+            .as_mut()
             .is_some_and(|delivery| !self.backend.is_focused(delivery))
         {
             return Err(BackendError::new(
@@ -287,25 +291,44 @@ impl<B: InputBackend> InputState<B> {
 struct NativeInput {
     target: SelectionInsertionTarget,
     newline_mode: MacosNewlineMode,
+    insert_at_current_cursor: bool,
     submitted_return: bool,
+    has_posted: bool,
+    input_epoch: Option<u64>,
 }
 
 impl InputBackend for NativeInput {
     type Delivery = KeyboardDelivery;
 
     fn restore_target(&mut self) -> bool {
+        if self.insert_at_current_cursor {
+            return !crate::selection::selection_insertion_target_is_cancelled(&self.target);
+        }
         crate::selection::reactivate_dictation_insertion_target(&self.target)
     }
 
     fn capture_delivery(&mut self) -> Option<Self::Delivery> {
+        if self.insert_at_current_cursor {
+            return None;
+        }
+        self.input_epoch = openless_core::dictation_references::observed_input_epoch();
         KeyboardDelivery::capture()
     }
 
-    fn is_focused(&mut self, delivery: &Self::Delivery) -> bool {
+    fn is_focused(&mut self, delivery: &mut Self::Delivery) -> bool {
         // Explicit Return mode can submit/replace the focused control. Preserve
         // its existing posted-input fallback after an actual submitting key;
         // the original application check still runs before every later batch.
-        self.submitted_return || delivery.is_focused()
+        if self.submitted_return {
+            return true;
+        }
+        if self.has_posted {
+            let no_user_input = self.input_epoch.is_some()
+                && openless_core::dictation_references::observed_input_epoch() == self.input_epoch;
+            delivery.reanchor_if_same_window(no_user_input)
+        } else {
+            delivery.is_focused()
+        }
     }
 
     fn post(&mut self, text: &str) -> usize {
@@ -320,6 +343,9 @@ impl InputBackend for NativeInput {
     }
 
     fn record_posted(&mut self, delivery: &mut Self::Delivery, posted: &str) {
+        if !posted.is_empty() {
+            self.has_posted = true;
+        }
         delivery.record_posted(posted, self.newline_mode);
         if self.newline_mode == MacosNewlineMode::Return && posted.contains('\n') {
             self.submitted_return = true;
@@ -382,7 +408,7 @@ mod tests {
             self.events.send("capture".into()).unwrap();
             self.observable.then(|| (Rc::new(()), String::new()))
         }
-        fn is_focused(&mut self, _: &Self::Delivery) -> bool {
+        fn is_focused(&mut self, _: &mut Self::Delivery) -> bool {
             self.focused
         }
         fn post(&mut self, text: &str) -> usize {

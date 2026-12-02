@@ -11,12 +11,12 @@
 | `app/crates/openless-core` | 框架无关的共享 Rust 核心（听写引擎、ASR / LLM / 多模态 / DeepSeek 大统一管线、风格包、词典、加密云同步与 `2.0.0` 后端契约）。 |
 | `app/crates/micyou-dsp`、`app/crates/micyou-infer` | 音频 DSP 前处理与推理支持库。 |
 | `app/crates/openless-capsule`、`app/native-capsule` | 原生语音胶囊状态与平台渲染支撑。 |
-| `app/src` | Tauri 桌面与 Android 共用的 React + TypeScript 前端界面。 |
+| `app/src` | Tauri 桌面/Android 与 HarmonyOS ArkWeb 共用的 React + TypeScript 前端界面。 |
 | `app/src-tauri` | macOS、Windows 与 Android 的 Tauri 宿主、原生适配层及内置 vendored 依赖（`src-tauri/vendor/`）。 |
 | `app/ask-window` | 桌面端独立「随便问」窗口界面与桥接代码。 |
 | `linux/egui` | Linux 原生宿主与 `egui` / `eframe` 界面（不依赖 Tauri 或 WebKitGTK）。 |
 | `android` | Android 宿主打包、清单合并与原生胶水代码。 |
-| `harmony` | HarmonyOS 原生 ArkUI 宿主及 `harmony/rust` Node-API 桥接。 |
+| `harmony` | HarmonyOS ArkTS + ArkWeb 宿主及 `harmony/rust` Node-API 桥接。 |
 | `app/mobile-ime` | Android 与 HarmonyOS 共享的移动端原生输入法核心。 |
 | `windows/ime` | Windows TSF / 输入法注册与测试脚本。 |
 | `windows/nsis`、`windows/wix`、`windows/scripts` | Windows 安装器资产与构建、验收工具。 |
@@ -25,6 +25,23 @@
 | `ios/` | 原生 Swift iPhone 应用、中英文键盘扩展、录制小组件与 `CoreHost` Rust 桥接。 |
 
 > **无需初始化 Git 子模块**：`app/src-tauri/vendor/` 中已直接包含 `cpal` 与 `tauri-runtime-wry` 的定制源码，克隆仓库后即可直接构建。
+
+## 统一一键构建入口（`./build`）
+
+在仓库根目录执行 `./build`（Windows 下执行 `.\build`），本地与 GitHub Actions 共享同一套构建、验收与版本同步逻辑：
+
+```bash
+./build macos                       # 构建并 ad-hoc 签名 macOS DMG（自动清除 quarantine 扩展属性）
+.\build windows --smoke             # 构建 Windows TSF 输入法 + NSIS/MSI 安装包并执行安装冒烟校验
+./build android                     # 自动初始化脚手架、合并清单并构建 Android aarch64 APK
+./build ios                         # 复用/准备 Rime 与 Core，校验并打包未签名 IPA
+./build harmony                     # 准备并校验 HarmonyOS SDK、审计 IPC 并产出未签名 HAP
+./build linux                       # 编译 Linux egui 与 Fcitx5 插件并打包校验 .deb/.rpm
+./build macos --cloud --ref beta    # 一键触发 GitHub Actions 云端快速构建
+./scripts/bump-version.sh 2.0.4     # 单点同步 VERSION 及全部 5 处清单/锁文件版本号
+```
+
+完整架构、缓存分层、CI 门禁与发布分发说明见 [`docs/development/cicd-and-releasing.md`](../docs/development/cicd-and-releasing.md)。
 
 ## 环境要求与快速启动（桌面 Tauri）
 
@@ -66,7 +83,7 @@ OPENLESS_LINUX_VERSION="$(node -p "require('./package.json').version.split('+')[
 bash ../linux/scripts/verify-linux-egui-packages.sh
 ```
 
-> Linux 自动化 CI 与发布工作流目前保持暂停；本地脚本仍可产出经校验的 `.deb` / `.rpm` 与 Fcitx5 插件（已停用 AppImage）。对外分发前请参照 [发布清单](../RELEASING.zh.md) 完成检验。
+> 本地脚本仍可产出经校验的 `.deb` / `.rpm` 与 Fcitx5 插件（已停用 AppImage）。
 
 ## macOS 构建
 
@@ -136,15 +153,22 @@ powershell -ExecutionPolicy Bypass -File .\..\windows\scripts\windows-hotkey-inj
 
 ## Android 构建
 
-Android SDK/NDK 依赖、脚手架生成、多架构 APK（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）构建与真机验证见 [Android 构建指南](android/README.zh.md#构建与-ci)。
+Android SDK/NDK 依赖、脚手架生成、多架构 APK（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）构建与真机验证见 [Android 构建指南](android/README.zh.md#构建与验证)。
+
+## HarmonyOS 构建
+
+依赖环境：HarmonyOS Command Line Tools（可用 `../harmony/scripts/prepare-harmony-sdk.sh` 按固定 SHA-256 拉取）、Python 3、Node.js 22+ 以及 `rustup target add aarch64-unknown-linux-ohos`。
+
+```bash
+cd openless-all/app
+bash ../harmony/scripts/build-harmony-app.sh
+```
+
+未签名 HAP 输出到 `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/`；打包脚本将交付文件暂存到 `app/target/harmony-packages/`。
 
 ## iOS 构建
 
 iOS 端（`ios/`）为独立的原生 Swift + Rust 工程，应用与键盘面向 iOS 16+（录制小组件需 iOS 18+），采用独立版本号。完整依赖拉取、`CoreHost` 与 Rime 构建、个人证书签名、模拟器调试与未签名 IPA 打包步骤见 [iOS 构建指南](ios/README.zh.md#从源码构建)。
-
-## 发布签名与分发
-
-正式版与 Beta 版的版本号同步、签名公证、CDN 更新清单及发布校验流程见 [维护者发布清单](../RELEASING.zh.md)。
 
 ## 第三方组件与字体署名
 

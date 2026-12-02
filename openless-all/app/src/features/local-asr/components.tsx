@@ -1,10 +1,13 @@
 import { SelectLite } from '../../ui/controls/SelectLite';
+import { HeadingText } from '../../ui/layout/HeadingText';
 // Presentational sub-components for the Local ASR page, extracted from
 // LocalAsr/index.tsx. Native state/actions stay in the parent; the catalog owns
 // only its engine filter, narrow-layout navigation and keyboard focus.
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Modal } from '../../ui/overlays/Modal';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { useTranslation } from 'react-i18next';
 import {
   type FoundryPrepareProgress,
@@ -14,6 +17,7 @@ import {
   type LocalAsrTestResult,
 } from '../../api/local-asr';
 import { Button as Btn } from '../../ui/controls/Button';
+import { BackButton } from '../../ui/controls/BackButton';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
@@ -144,7 +148,7 @@ export function FoundryPrepareProgressBlock({
         <div
           style={{
             fontSize: 11.5,
-            color: '#9b2c2c',
+            color: 'var(--ol-err)',
             lineHeight: 1.5,
           }}
         >
@@ -306,7 +310,7 @@ export function ModelRow({
               fontSize: 11,
               color: 'var(--ol-ink-4)',
               marginTop: 4,
-              wordBreak: 'break-all',
+              overflowWrap: 'anywhere',
             }}
           >
             {t('localAsr.modelDir')}: <code>{modelDir || '—'}</code>
@@ -697,12 +701,22 @@ export function ModelDetailPanel({
   testing: boolean;
 }) {
   const { t } = useTranslation();
-  if (!entry) return <p className="ol-model-muted">{t('localAsr.detailEmpty')}</p>;
+  if (!entry) {
+    return (
+      <EmptyState
+        size="page"
+        kind="first-use"
+        icon="hard-drive"
+        iconTone="neutral"
+        title={t('emptyStates.firstUse.localModelsDetailTitle')}
+      />
+    );
+  }
   return (
     <div className="ol-model-detail">
       <div className="ol-model-detail-heading">
         <span className="ol-model-eyebrow">{t('localAsr.detailsTitle')}</span>
-        <h3>{entry.displayName || entry.name}</h3>
+        <h3><HeadingText>{entry.displayName || entry.name}</HeadingText></h3>
         <ModelStatus entry={entry} />
       </div>
       <ModelFacts entry={entry} fileCount={fileCount} mirrorLabel={mirrorLabel} />
@@ -860,7 +874,7 @@ export function DownloadDialog({
       <div ref={dialogRef} className={`ol-model-dialog${stackLayout ? ' is-stacked' : ''}`}>
         <header className="ol-model-dialog-header">
           <div>
-            <h2 id={titleId}>{t('localAsr.downloadDialogTitle')}</h2>
+            <h2 id={titleId}><HeadingText>{t('localAsr.downloadDialogTitle')}</HeadingText></h2>
             <p id={descriptionId}>{t('localAsr.downloadDialogDesc')}</p>
             {mirror && (
               <label className="ol-model-dialog-mirror">
@@ -875,14 +889,16 @@ export function DownloadDialog({
               </label>
             )}
           </div>
-          <button
-            type="button"
+          <Btn
+            variant="tertiary"
+            size="sm"
+            iconOnly
             className="ol-model-close"
             aria-label={t('common.close')}
             onClick={onClose}
           >
             <Icon name="close" size={18} />
-          </button>
+          </Btn>
         </header>
         <div className={`ol-model-dialog-body${entries.length === 0 ? ' is-empty' : ''}`}>
           {(!stackLayout || !showDetails || !selected) && (
@@ -925,15 +941,52 @@ export function DownloadDialog({
                   />
                 ))}
                 {visibleEntries.length === 0 && (
-                  <div className="ol-model-catalog-empty">
-                    <Icon name="download" size={28} />
-                    <p className="ol-model-muted" role="status">
-                      {loading ? t('common.loading') : error || t('localAsr.catalogEmpty')}
-                    </p>
-                    <Btn disabled={loading} onClick={onRetryCatalog}>
-                      {t('localAsr.reloadCatalog')}
-                    </Btn>
-                  </div>
+                  loading ? (
+                    <div
+                      role="status"
+                      aria-busy="true"
+                      aria-label={t('common.loading')}
+                      style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12 }}
+                    >
+                      <div className="ol-skeleton" aria-hidden="true" style={{ height: 52, borderRadius: 'var(--ol-r-md)' }} />
+                      <div className="ol-skeleton" aria-hidden="true" style={{ height: 52, borderRadius: 'var(--ol-r-md)' }} />
+                    </div>
+                  ) : error ? (
+                    (() => {
+                      const friendly = toUserFacingError(error, 'models');
+                      return (
+                        <EmptyState
+                          size="page"
+                          kind="failed"
+                          icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                          title={friendly.title}
+                          description={friendly.description}
+                          details={friendly.details}
+                          primaryAction={{
+                            label: t('emptyStates.tryAgain'),
+                            onClick: onRetryCatalog,
+                            retry: true,
+                            loading,
+                          }}
+                        />
+                      );
+                    })()
+                  ) : (
+                    <EmptyState
+                      size="page"
+                      kind="first-use"
+                      wireframe="local-models"
+                      title={t('emptyStates.firstUse.localModelsTitle')}
+                      description={t('emptyStates.firstUse.localModelsDesc')}
+                      primaryAction={{
+                        label: t('emptyStates.firstUse.localModelsReload'),
+                        onClick: onRetryCatalog,
+                        retry: true,
+                        loading,
+                        variant: 'secondary',
+                      }}
+                    />
+                  )
                 )}
               </div>
             </div>
@@ -942,16 +995,19 @@ export function DownloadDialog({
             <section className="ol-model-catalog-detail">
               <div className="ol-model-catalog-content">
                 {stackLayout && (
-                  <button type="button" className="ol-model-back" onClick={showCatalog}>
-                    ← {t('localAsr.backToCatalog')}
-                  </button>
+                  <BackButton
+                    className="ol-model-back"
+                    onClick={showCatalog}
+                    label={t('localAsr.backToCatalog')}
+                    showLabel
+                  />
                 )}
                 {selected ? (
                   <>
                     <div className="ol-model-detail-heading">
                       <span className="ol-model-eyebrow">{ENGINE_LABELS[selected.engine]}</span>
                       <h3 ref={detailRef} tabIndex={-1}>
-                        {selected.name}
+                        <HeadingText>{selected.name}</HeadingText>
                       </h3>
                       <ModelStatus entry={selected} />
                     </div>
@@ -969,18 +1025,23 @@ export function DownloadDialog({
                         {t('common.loading')}
                       </p>
                     )}
-                    {hfCard?.status === 'error' && (
-                      <div className="ol-model-error">
-                        <p>{t('localAsr.hfCardFailed')}</p>
-                        <details>
-                          <summary>{t('localAsr.errorDetails')}</summary>
-                          <p>{hfCard.message}</p>
-                        </details>
-                        <Btn size="sm" onClick={() => onRetryCard(selected.id)}>
-                          {t('common.retry')}
-                        </Btn>
-                      </div>
-                    )}
+                    {hfCard?.status === 'error' && (() => {
+                      const friendly = toUserFacingError(hfCard.message, 'models');
+                      return (
+                        <EmptyState
+                          size="card"
+                          kind="failed"
+                          icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                          title={t('localAsr.hfCardFailed')}
+                          details={friendly.details}
+                          primaryAction={{
+                            label: t('emptyStates.tryAgain'),
+                            onClick: () => onRetryCard(selected.id),
+                            retry: true,
+                          }}
+                        />
+                      );
+                    })()}
                     {hfCard?.status === 'ok' && (
                       <div className="ol-model-description">
                         <h4>{t('localAsr.hfDescription')}</h4>

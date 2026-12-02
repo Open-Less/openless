@@ -5,19 +5,66 @@ import { ASK_ANYTHING_AVAILABLE } from '../src/lib/appVersion';
 
 const fixture = `${fixtureOrigin}/e2e/fixtures/refinements.html`;
 
-test('style and dictionary action buttons share the 12px button radius', async ({ page }) => {
+test('flat buttons scale with type and respond to hover, press, and keyboard', async ({ page }) => {
+  await page.goto(fixture);
+  const button = (variant: string) => page.getByRole('button', { name: `Material ${variant}`, exact: true });
+  const primary = button('primary');
+  const secondary = button('secondary');
+  await primary.scrollIntoViewIfNeeded();
+  await expect(primary).toHaveCSS('font-size', '14px');
+  await expect(primary).toHaveCSS('height', '40px');
+  await expect(primary).toHaveCSS('border-radius', '20px');
+  await expect(primary).toHaveCSS('padding-inline-start', '18px');
+  await expect(primary.locator('svg')).toHaveCSS('width', '16px');
+  await expect(primary).toHaveCSS('background-color', 'rgb(9, 9, 11)');
+  await expect(secondary).toHaveCSS('font-size', '16px');
+  expect(await secondary.evaluate((el) => el.getBoundingClientRect().height)).toBeCloseTo(40 * 16 / 14, 1);
+  expect(await secondary.evaluate((el) => parseFloat(getComputedStyle(el).borderRadius))).toBeCloseTo(20 * 16 / 14, 2);
+  const tertiary = button('tertiary');
+  expect(await tertiary.evaluate((el) => parseFloat(getComputedStyle(el).borderRadius))).toBeCloseTo(20 * 13 / 14, 2);
+  await expect(tertiary).toHaveCSS('background-color', 'rgb(244, 244, 245)');
+  await expect(button('ghost')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  for (const variant of ['primary', 'secondary', 'tertiary', 'ghost', 'text']) {
+    await expect(button(variant)).toHaveCSS('background-image', 'none');
+    await expect(button(variant)).toHaveCSS('box-shadow', 'none');
+  }
+  await primary.hover();
+  await expect(primary).not.toHaveCSS('background-color', 'rgb(9, 9, 11)');
+  await expect(primary).toHaveCSS('box-shadow', 'none');
+  await page.mouse.down();
+  await expect(primary).toHaveCSS('transform', 'matrix(1.018, 0, 0, 0.97, 0, 1)');
+  await expect(primary).toHaveCSS('background-image', 'none');
+  await expect(primary).toHaveCSS('box-shadow', 'none');
+  await page.mouse.up();
+  await button('text').hover();
+  await expect(button('text').locator('.ol-button-arrow')).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 2, 0)');
+  await expect(button('text').locator('.ol-button-label')).toHaveCSS('text-decoration-line', 'underline');
+  await primary.focus();
+  await page.keyboard.press('Tab');
+  await expect(secondary).toBeFocused();
+  await expect(secondary).toHaveCSS('outline-width', '2px');
+  await expect(button('disabled')).toBeDisabled();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await primary.hover();
+  await page.mouse.down();
+  await expect(primary).toHaveCSS('transform', 'none');
+  await page.mouse.up();
+});
+
+test('style and dictionary action buttons use the shared size-scaled material', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '风格', exact: true }).click();
   await page.getByRole('button', { name: '润色模式', exact: true }).click();
-  await expect(page.getByRole('button', { name: '导入 ZIP' })).toHaveCSS('border-radius', '12px');
-  await expect(page.getByRole('button', { name: '激活', exact: true }).first()).toHaveCSS(
-    'border-radius',
-    '12px',
-  );
+  const importZip = page.getByRole('button', { name: '导入 ZIP' });
+  await expect(importZip).toHaveAttribute('data-button-variant', 'primary');
+  await expect(importZip).toHaveCSS('border-radius', '20px');
+  await expect(importZip).toHaveCSS('height', '40px');
+  await expect(page.getByRole('button', { name: '激活', exact: true }).first()).toHaveAttribute('data-button-size', 'sm');
   await page.getByRole('button', { name: '词典', exact: true }).click();
   const dictionary = page.locator('[data-ol-page="vocab"]');
   await expect(dictionary).toHaveAttribute('data-transition-phase', 'settled');
-  await expect(dictionary.locator('.ol-action-button').first()).toHaveCSS('border-radius', '12px');
+  const select = dictionary.locator('.ol-vocab-select-mode');
+  expect(await select.evaluate((el) => parseFloat(getComputedStyle(el).borderRadius))).toBeCloseTo(20 * 13 / 14, 2);
 });
 
 async function openShortcuts(page: Page) {
@@ -324,7 +371,7 @@ for (const layout of ['desktop', 'narrow'] as const) {
   });
 }
 
-test('dragging makes a fractional gap, follows the pointer, reverses, cancels and keyboard reorders', async ({
+test('dragging closes the old slot, ripples around the landing line, and cancels or keyboard reorders', async ({
   page,
 }) => {
   await page.goto(fixture);
@@ -332,17 +379,24 @@ test('dragging makes a fractional gap, follows the pointer, reverses, cancels an
   const handle = page.getByRole('button', { name: 'Beta', exact: true });
   const rect = (await handle.boundingBox())!;
   const rowTop = (await row.boundingBox())!.y;
+  const rowWidth = (await row.boundingBox())!.width;
+  const line = page.locator('.ol-reorder-line[data-visible]');
   const third = page.locator('[data-row="Gamma"]');
   const initial = (await third.boundingBox())!.y;
+  await handle.hover();
+  await expect(handle).toHaveCSS('cursor', 'pointer');
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
   await page.mouse.down();
-  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2 + 36, { steps: 4 });
-  await page.waitForTimeout(200);
-  const half = (await third.boundingBox())!.y;
-  expect(initial - half).toBeGreaterThan(12);
-  expect(initial - half).toBeLessThan(62);
-  expect(Math.abs((await row.boundingBox())!.y - rowTop - 36)).toBeLessThan(1);
+  await expect(line).toHaveCount(0);
+  await expect(row).toHaveAttribute('data-reordering', 'active');
+  await expect(page.locator('body')).toHaveCSS('cursor', 'grabbing');
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2 + 60, { steps: 4 });
+  await expect(line).toBeVisible();
+  await expect.poll(async () => Math.abs((await row.boundingBox())!.width - rowWidth * 0.9)).toBeLessThan(1);
+  await expect.poll(async () => Math.abs((await row.boundingBox())!.y - rowTop - 60)).toBeLessThan(1);
+  await expect.poll(async () => initial - (await third.boundingBox())!.y).toBeGreaterThan(77);
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2, { steps: 4 });
+  await expect(line).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await expect(page.locator('[data-reordering]')).toHaveCount(0);
@@ -359,6 +413,7 @@ test('dragging makes a fractional gap, follows the pointer, reverses, cancels an
       .locator('[data-row]')
       .evaluateAll((elements) => elements.map((el) => el.getAttribute('data-row'))),
   ).toEqual(['Alpha', 'Gamma', 'Beta', 'Delta']);
+  await expect(handle).toBeFocused();
 });
 
 test('switch ripple never changes sibling state; keyboard and reduced motion suppress it', async ({
@@ -443,33 +498,54 @@ test('swipe departure is directional, removable and undoable', async ({ page }) 
   await expect(card).toBeVisible();
 });
 
-test('interface corners use continuous curves at the shared 16 px radius', async ({ page }) => {
+test('buttons and segmented controls use smooth corners where supported', async ({ page }) => {
   await page.goto(fixture);
-  const support = await page.evaluate(() => ({
-    native: CSS.supports('corner-shape', 'superellipse(1.5)'),
-    fallback: CSS.supports('clip-path', 'shape(from 0 0, line to 100% 0, close)'),
-    radius: getComputedStyle(document.documentElement).getPropertyValue('--ol-radius').trim(),
-  }));
-  expect(support.radius).toBe('16px');
-  const check = async (locator: import('@playwright/test').Locator) => {
-    if (support.native) {
-      await expect(locator).toHaveCSS('border-radius', '16px');
-      expect(
-        await locator.evaluate((node) => getComputedStyle(node).getPropertyValue('corner-shape')),
-      ).toContain('superellipse');
-    } else if (support.fallback) {
-      await expect(locator).toHaveCSS('border-radius', '0px');
-      expect(await locator.evaluate((node) => getComputedStyle(node).clipPath)).toMatch(/^shape\(/);
-    } else {
-      await expect(locator).toHaveCSS('border-radius', '16px');
-    }
-  };
-  const toggle = page.getByRole('switch', { name: 'Switch 0', exact: true });
-  await expect(toggle).toHaveCSS('border-radius', '999px');
-  await expect(toggle).toHaveCSS('clip-path', 'none');
-  const select = page.getByRole('combobox', { name: 'Long menu', exact: true });
-  await expect(select).toHaveCSS('border-radius', '16px');
-  await expect(select).toHaveCSS('clip-path', 'none');
+  const supportsCorners = await page.evaluate(() => CSS.supports('corner-shape', 'superellipse(1.5)'));
+  const track = page.getByRole('group', { name: 'Choices' });
+  const option = track.getByRole('button', { name: 'One', exact: true });
+  const indicator = track.locator('.ol-segmented-indicator');
+  const button = page.getByRole('button', { name: 'Material primary' });
+  await expect(track).toHaveCSS('border-radius', '24px');
+  await expect(option).toHaveCSS('border-radius', '20px');
+  await expect(indicator).toHaveCSS('border-radius', '20px');
+  for (const control of [track, option, indicator, button]) {
+    await expect(control).toHaveCSS('clip-path', 'none');
+    if (supportsCorners) await expect(control).toHaveCSS('corner-shape', 'superellipse(1.5)');
+  }
   await page.getByRole('button', { name: 'Open modal fixture', exact: true }).click();
-  await check(page.locator('.ol-dialog-card'));
+  const dialog = page.locator('.ol-dialog-card');
+  await expect(dialog).toHaveCSS('border-radius', '32px');
+  await expect(dialog).toHaveCSS('clip-path', 'none');
+  if (supportsCorners) await expect(dialog).toHaveCSS('corner-shape', 'superellipse(1.25)');
+});
+
+test('dark buttons use theme surfaces and readable foreground colors', async ({ page }) => {
+  await page.goto(fixture);
+  await page.locator('html').evaluate((root) => root.setAttribute('data-ol-theme', 'dark'));
+  const primary = page.getByRole('button', { name: 'Material primary' });
+  const secondary = page.getByRole('button', { name: 'Material secondary' });
+  const tertiary = page.getByRole('button', { name: 'Material tertiary' });
+  await expect(primary).toHaveCSS('background-color', 'rgb(59, 130, 246)');
+  await expect(primary).toHaveCSS('color', 'rgb(248, 251, 255)');
+  const contrast = await primary.evaluate((element) => {
+    const luminance = (color: string) => {
+      const channels = color.match(/[\d.]+/g)!.map((channel) => Number(channel) / 255);
+      return channels.reduce((sum, channel, index) => {
+        const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        return sum + linear * [0.2126, 0.7152, 0.0722][index];
+      }, 0);
+    };
+    const style = getComputedStyle(element);
+    return (luminance(style.color) + 0.05) / (luminance(style.backgroundColor) + 0.05);
+  });
+  expect(contrast).toBeGreaterThan(3.5);
+  await expect(secondary).toHaveCSS('background-color', 'rgb(42, 42, 46)');
+  await expect(secondary).toHaveCSS('border-top-color', 'rgb(63, 63, 70)');
+  await expect(secondary).toHaveCSS('color', 'rgb(250, 250, 250)');
+  await expect(tertiary).toHaveCSS('background-color', 'rgba(226, 232, 240, 0.1)');
+  await expect(tertiary).toHaveCSS('color', 'rgb(250, 250, 250)');
+  for (const button of [primary, secondary, tertiary]) {
+    await expect(button).toHaveCSS('background-image', 'none');
+    await expect(button).toHaveCSS('box-shadow', 'none');
+  }
 });

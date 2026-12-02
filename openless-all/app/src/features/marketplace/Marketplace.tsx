@@ -1,6 +1,11 @@
 import { TextField } from '../../ui/controls/TextField';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { AnimatePresence, motion } from 'framer-motion';
-import { useId } from 'react';
+import { useReducedMotion, type MotionPoint } from '../../lib/motion';
+import { staggerDelaySec } from '../../lib/motionStagger';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
+import { effectiveSpeed, scaledDuration, useMotionTokens } from '../../lib/motionTokens';
+import { useId, useState } from 'react';
 import { ExpandingSearch } from '../../components/ExpandingSearch';
 import { GithubLoginModal } from '../../components/GithubLoginModal';
 import { Icon } from '../../components/Icon';
@@ -13,13 +18,17 @@ import {
   isMarketplaceInstallErrorForPack,
 } from '../../lib/marketplaceInstall';
 import { Button as Btn } from '../../ui/controls/Button';
-import { Card } from '../../ui/layout/Card';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Pill } from '../../ui/controls/Pill';
 import { useMarketplaceWorkspace } from './useMarketplaceWorkspace';
 import './marketplace.css';
 
 export function Marketplace() {
+  const reducedMotion = useReducedMotion();
+  const motionTokens = useMotionTokens();
+  const [detailOrigin, setDetailOrigin] = useState<MotionPoint | null>(null);
   const uploadTitleId = useId();
   const {
     t,
@@ -37,6 +46,7 @@ export function Marketplace() {
     closeDetail,
     detail,
     detailLoading,
+    detailError,
     installingPackId,
     downloadingPackId,
     installError,
@@ -105,29 +115,15 @@ export function Marketplace() {
               justifyContent: 'flex-end',
             }}
           >
-            <button
-              type="button"
+            <Btn
+              variant="secondary"
+              size="sm"
               onClick={() => setShowMyPacks(true)}
               title={
                 authorizedLogin
                   ? t('marketplace.myPacks.buttonTitle', { login: authorizedLogin })
                   : t('marketplace.myPacks.buttonTitleEmpty')
               }
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                height: 30,
-                padding: '0 12px',
-                borderRadius: 'var(--ol-r-md)',
-                border: '0.5px solid var(--ol-line-strong)',
-                background: 'var(--ol-surface)',
-                color: 'var(--ol-ink-2)',
-                fontSize: 12,
-                fontWeight: 'var(--ol-font-weight-demibold)',
-                cursor: 'pointer',
-                boxShadow: '0 1px 2px rgba(15,17,22,0.04)',
-              }}
             >
               <span
                 style={{
@@ -144,7 +140,7 @@ export function Marketplace() {
                 {(authorizedLogin || '?').slice(0, 1).toUpperCase()}
               </span>
               <span>{t('marketplace.myPacks.buttonLabel')}</span>
-            </button>
+            </Btn>
           </div>
         }
       />
@@ -191,98 +187,157 @@ export function Marketplace() {
         />
       </div>
 
-      {loadError && (
-        <Card padding={16} style={{ marginBottom: 12, borderColor: 'var(--ol-err)' }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-            }}
-          >
-            <div style={{ fontSize: 12, color: 'var(--ol-err)', flex: 1, wordBreak: 'break-word' }}>
-              {t('marketplace.loadFailed', { err: loadError })}
-            </div>
-            <Btn variant="blue" size="sm" onClick={() => void refresh()}>
-              {t('common.retry') ?? '重试'}
-            </Btn>
+      {loadError && visibleItems.length > 0 && (() => {
+        const friendly = toUserFacingError(loadError, 'marketplace');
+        return (
+          <div style={{ marginBottom: 12 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+              title={friendly.title}
+              details={friendly.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading,
+              }}
+            />
           </div>
-        </Card>
-      )}
+        );
+      })()}
 
       {/* Card list / my packs */}
       <div style={{ flex: 1, overflow: 'auto' }} className="ol-thinscroll ol-scroll-fade">
         {(loading && items.length === 0) || (sort === 'liked' && !likesSettled) ? (
-          // Show loading only when there's no cached data; with a cache, render it directly and let the background refresh correct it
+          // Show card-grid skeleton immediately while remote marketplace data loads.
           <div
-            style={{
-              padding: 32,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 10,
-              color: 'var(--ol-ink-4)',
-              fontSize: 13,
-            }}
+            className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
+            data-columns={stackLayout ? '1' : undefined}
+            role="status"
+            aria-busy="true"
+            aria-label={t('common.loading')}
           >
-            <ThinkingDots size={18} />
-            {t('common.loading')}
+            {Array.from({ length: 6 }, (_, index) => (
+              <div
+                key={index}
+                className="ol-skeleton"
+                aria-hidden="true"
+                style={{ minHeight: 148, borderRadius: 'var(--ol-r-lg)' }}
+              />
+            ))}
           </div>
+        ) : loadError && visibleItems.length === 0 ? (
+          (() => {
+            const friendly = toUserFacingError(loadError, 'marketplace');
+            return (
+              <EmptyState
+                size="page"
+                kind="failed"
+                icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                title={friendly.title}
+                description={friendly.description}
+                details={friendly.details}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  onClick: () => void refresh(),
+                  retry: true,
+                  loading,
+                }}
+              />
+            );
+          })()
         ) : visibleItems.length === 0 ? (
-          <Card padding={28} style={{ textAlign: 'center' }}>
-            <div style={{ fontSize: 13, color: 'var(--ol-ink-3)', marginBottom: 6 }}>
-              {sort === 'liked' && t('marketplace.likedEmpty')}
-              {(sort === 'popular' || sort === 'new') && t('marketplace.empty')}
-            </div>
-            <div style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
-              {sort === 'liked' && t('marketplace.likedEmptyHint')}
-              {(sort === 'popular' || sort === 'new') && t('marketplace.emptyHint')}
-            </div>
-          </Card>
+          query.trim() ? (
+            <EmptyState
+              size="page"
+              kind="no-results"
+              wireframe="no-results"
+              title={t('emptyStates.noResults.marketplaceTitle', { query: query.trim() })}
+              description={t('emptyStates.noResults.marketplaceDesc')}
+              primaryAction={{
+                label: t('emptyStates.clearSearch'),
+                onClick: () => setQuery(''),
+              }}
+            />
+          ) : sort === 'liked' ? (
+            <EmptyState
+              size="page"
+              kind="first-use"
+              icon="heart"
+              title={t('emptyStates.firstUse.marketplaceLikedTitle')}
+              description={t('emptyStates.firstUse.marketplaceLikedDesc')}
+              primaryAction={{
+                label: t('emptyStates.firstUse.marketplaceBrowsePopular'),
+                onClick: () => setSort('popular'),
+              }}
+            />
+          ) : (
+            <EmptyState
+              size="page"
+              kind="first-use"
+              icon="sparkles"
+              title={t('emptyStates.firstUse.marketplaceCatalogTitle')}
+              description={t('emptyStates.firstUse.marketplaceCatalogDesc')}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading,
+                variant: 'secondary',
+              }}
+            />
+          )
         ) : (
           <div
             className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
             data-columns={stackLayout ? '1' : undefined}
           >
             <AnimatePresence mode="sync">
-              {visibleItems.map((p) => {
+              {visibleItems.map((p, index) => {
                 const isDownloading = downloadingPackId === p.id;
+                const enterDuration = reducedMotion
+                  ? motionDuration.reduced / 1000
+                  : scaledDuration(motionTokens.list.durationMs, 'list', motionTokens) / 1000;
+                const exitDuration = reducedMotion
+                  ? motionDuration.reduced / 1000
+                  : scaledDuration(motionTokens.list.exitMs, 'list', motionTokens) / 1000;
+                const delay = staggerDelaySec(
+                  index,
+                  motionTokens.list.staggerMs,
+                  motionTokens.list.staggerCap,
+                  effectiveSpeed('list', motionTokens),
+                  reducedMotion,
+                );
                 return (
                   <motion.article
-                    layout
-                    initial={{ opacity: 0, scale: 0.85 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.85 }}
+                    layout={reducedMotion ? false : 'position'}
+                    initial={{ opacity: 0, y: reducedMotion ? 0 : motionTokens.list.offset }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{
+                      opacity: 0,
+                      transition: { duration: exitDuration, ease: motionCurve.in },
+                    }}
                     transition={{
-                      layout: { type: 'spring', damping: 32, stiffness: 220 },
-                      opacity: { duration: 0.2 },
-                      scale: { duration: 0.2 },
+                      opacity: { duration: Math.min(enterDuration, enterDuration * 0.65), delay, ease: 'easeOut' },
+                      y: { duration: enterDuration, delay, ease: motionCurve.strong },
+                      layout: { duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000, ease: motionCurve.strong },
                     }}
                     key={p.id}
-                    style={{
-                      borderRadius: 'var(--ol-r-lg)',
-                      border: '0.5px solid var(--ol-line-strong)',
-                      background: 'var(--ol-surface)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden',
-                    }}
+                    className="ol-marketplace-card"
                   >
                     <button
                       type="button"
-                      onClick={() => void openDetail(p.id)}
-                      style={{
-                        width: '100%',
-                        flex: 1,
-                        textAlign: 'left',
-                        padding: 14,
-                        border: 'none',
-                        background: 'transparent',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
+                      className="ol-marketplace-card-trigger"
+                      onClick={(event) => {
+                        if (event.clientX || event.clientY) {
+                          setDetailOrigin({ x: event.clientX, y: event.clientY });
+                        } else {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          setDetailOrigin({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+                        }
+                        void openDetail(p.id);
                       }}
                     >
                       <div
@@ -294,15 +349,17 @@ export function Marketplace() {
                         }}
                       >
                         <span
+                          className="ol-text-heading"
                           style={{
                             fontSize: 14,
                             fontWeight: 'var(--ol-font-weight-semibold)',
-                            color: 'var(--ol-ink-1)',
+                            color: 'var(--ol-ink)',
                           }}
                         >
-                          {p.name}
+                          <HeadingText>{p.name}</HeadingText>
                         </span>
                         <span
+                          className="ol-text-mono"
                           style={{
                             fontSize: 10,
                             color: 'var(--ol-ink-4)',
@@ -313,6 +370,7 @@ export function Marketplace() {
                         </span>
                       </div>
                       <div
+                        className="ol-text-description"
                         style={{
                           fontSize: 12,
                           color: 'var(--ol-ink-3)',
@@ -346,18 +404,7 @@ export function Marketplace() {
                         ))}
                       </div>
                     </button>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        flexWrap: 'wrap',
-                        gap: 8,
-                        padding: '0 14px 12px',
-                        fontSize: 11,
-                        color: 'var(--ol-ink-4)',
-                      }}
-                    >
+                    <div className="ol-marketplace-card-footer">
                       <span
                         style={{
                           fontWeight: 'var(--ol-font-weight-medium)',
@@ -375,35 +422,21 @@ export function Marketplace() {
                             label={t('marketplace.likeBtn')}
                             onClick={() => void onLike(p.id, p.likeCount)}
                           />
-                          <span>↓ {p.downloadCount}</span>
+                          <span className="ol-text-numeric">↓ {p.downloadCount}</span>
                         </span>
-                        <button
-                          type="button"
+                        <Btn
+                          variant="secondary"
+                          size="sm"
                           disabled={downloadingPackId !== null}
                           aria-label={t('marketplace.downloadAria', { name: p.name })}
                           title={t('marketplace.downloadAria', { name: p.name })}
                           onClick={() => void onDownload(p)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            padding: '4px 7px',
-                            borderRadius: 'var(--ol-control-radius)',
-                            border: '0.5px solid var(--ol-line-strong)',
-                            background: 'var(--ol-surface-2)',
-                            color: 'var(--ol-ink-2)',
-                            cursor: downloadingPackId === null ? 'pointer' : 'not-allowed',
-                            opacity: downloadingPackId !== null && !isDownloading ? 0.5 : 1,
-                            fontSize: 10,
-                            fontWeight: 'var(--ol-font-weight-semibold)',
-                            whiteSpace: 'nowrap',
-                          }}
                         >
                           <Icon name="download" size={12} />
                           {isDownloading
                             ? t('marketplace.downloadingZipBtn')
                             : t('marketplace.downloadZipBtn')}
-                        </button>
+                        </Btn>
                       </div>
                     </div>
                   </motion.article>
@@ -414,15 +447,17 @@ export function Marketplace() {
         )}
       </div>
 
-      {/* Detail dialog */}
+      {/* Detail dialog — 2d click-on-content preview growing from click origin */}
       <PresenceModal
         open={Boolean(selectedId)}
+        motionVariant="preview"
+        motionOrigin={detailOrigin}
         zIndex={mobile || stackLayout ? 70 : 50}
         onClose={closeDetail}
         render={() =>
           selectedId && (
             <>
-              {detailLoading || !detail ? (
+              {detailLoading ? (
                 <div
                   style={{
                     padding: 32,
@@ -437,6 +472,25 @@ export function Marketplace() {
                   <ThinkingDots size={18} />
                   {t('common.loading')}
                 </div>
+              ) : !detail ? (
+                (() => {
+                  const friendly = toUserFacingError(detailError, 'marketplace');
+                  return (
+                    <EmptyState
+                      size="page"
+                      kind="failed"
+                      icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                      title={friendly.title}
+                      description={friendly.description}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void openDetail(selectedId),
+                        retry: true,
+                      }}
+                    />
+                  );
+                })()
               ) : (
                 <>
                   <div
@@ -455,7 +509,7 @@ export function Marketplace() {
                         fontWeight: 'var(--ol-font-weight-demibold)',
                       }}
                     >
-                      {detail.name}
+                      <HeadingText>{detail.name}</HeadingText>
                     </h2>
                     <Pill size="sm" tone="outline">
                       {detail.baseMode}
@@ -611,11 +665,11 @@ export function Marketplace() {
                   fontWeight: 'var(--ol-font-weight-demibold)',
                 }}
               >
-                {uploadOriginPackId
+                <HeadingText>{uploadOriginPackId
                   ? t('marketplace.upload.updateTitle', {
                       name: uploadTargetName ?? t('style.pack.title'),
                     })
-                  : t('marketplace.uploadTitle')}
+                  : t('marketplace.uploadTitle')}</HeadingText>
               </h2>
               <div style={{ fontSize: 12, color: 'var(--ol-ink-3)', marginBottom: 12 }}>
                 {uploadOriginPackId
@@ -624,16 +678,16 @@ export function Marketplace() {
               </div>
               <div className="ol-marketplace-upload-list ol-noscrollbar">
                 {localPacks.length === 0 ? (
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--ol-ink-4)',
-                      textAlign: 'center',
-                      padding: 20,
+                  <EmptyState
+                    size="card"
+                    kind="first-use"
+                    icon="folder-plus"
+                    title={t('emptyStates.firstUse.uploadNoLocalTitle')}
+                    primaryAction={{
+                      label: t('emptyStates.firstUse.openStylePacks'),
+                      onClick: () => setShowUpload(false),
                     }}
-                  >
-                    {t('marketplace.uploadNoLocal')}
-                  </div>
+                  />
                 ) : (
                   localPacks.map((p) => {
                     const recommended =
@@ -654,7 +708,7 @@ export function Marketplace() {
                         <span className="ol-marketplace-upload-check" aria-hidden="true">
                           {selected && <Icon name="check" size={12} />}
                         </span>
-                        <strong className="ol-marketplace-upload-name" title={p.name}>
+                        <strong className="ol-marketplace-upload-name">
                           {p.name}
                         </strong>
                         {recommended && (
@@ -719,28 +773,15 @@ export function Marketplace() {
                 />
                 {/* Username + login chip. Click → GitHub OAuth Device Flow.
                 Clicking again while signed in restarts the flow (account switch). */}
-                <button
-                  type="button"
+                <Btn
+                  variant="secondary"
+                  size="sm"
                   title={
                     authorizedLogin
                       ? t('marketplace.oauth.reloginTooltip', { login: authorizedLogin })
                       : t('marketplace.oauth.loginTooltip')
                   }
                   onClick={() => setShowLogin(true)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '5px 10px',
-                    borderRadius: 'var(--ol-r-md)',
-                    border: '0.5px solid var(--ol-line-strong)',
-                    background: authorizedLogin ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
-                    color: authorizedLogin ? 'var(--ol-blue)' : 'var(--ol-ink-3)',
-                    fontSize: 12,
-                    fontWeight: 'var(--ol-font-weight-demibold)',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
                 >
                   <span
                     style={{
@@ -759,29 +800,18 @@ export function Marketplace() {
                   <span>
                     {authorizedLogin ? `@${authorizedLogin}` : t('marketplace.oauth.loginBtn')}
                   </span>
-                </button>
+                </Btn>
                 {/* Close × */}
-                <button
-                  type="button"
+                <Btn
+                  variant="secondary"
+                  size="sm"
+                  iconOnly
                   aria-label={t('common.close')}
                   title={t('common.close')}
                   onClick={() => setShowMyPacks(false)}
-                  style={{
-                    flex: '0 0 30px',
-                    width: 30,
-                    height: 30,
-                    padding: 0,
-                    borderRadius: 'var(--ol-r-md)',
-                    display: 'inline-grid',
-                    placeItems: 'center',
-                    border: '0.5px solid var(--ol-line-strong)',
-                    background: 'var(--ol-surface)',
-                    color: 'var(--ol-ink-2)',
-                    cursor: 'pointer',
-                  }}
                 >
                   <Icon name="close" size={16} />
-                </button>
+                </Btn>
               </div>
 
               {/* Second row: count info (left) + refresh + upload (right). Counts use visibleMyPacks (withdrawn /
@@ -841,45 +871,76 @@ export function Marketplace() {
                   );
                 }
                 if (myPacksError && !hasLoadedAny) {
+                  const friendly = toUserFacingError(myPacksError, 'marketplace');
                   return (
-                    <div style={{ padding: '24px 12px', textAlign: 'center' }}>
-                      <div
-                        style={{ fontSize: 13, color: 'var(--ol-red, #ef4444)', marginBottom: 8 }}
-                      >
-                        {t('marketplace.myPacks.loadErrorTitle')}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 11.5,
-                          color: 'var(--ol-ink-4)',
-                          marginBottom: 12,
-                          wordBreak: 'break-word',
-                        }}
-                      >
-                        {myPacksError}
-                      </div>
-                      <Btn variant="blue" size="sm" onClick={() => void refreshMyPacks()}>
-                        {t('marketplace.myPacks.loadErrorRetry')}
-                      </Btn>
-                    </div>
+                    <EmptyState
+                      size="page"
+                      kind="failed"
+                      icon={friendly.isOffline ? 'wifi-off' : 'circle-alert'}
+                      title={friendly.title}
+                      description={friendly.description}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void refreshMyPacks(),
+                        retry: true,
+                        loading: myPacksLoading,
+                      }}
+                    />
                   );
                 }
                 if (visibleMyPacks.length === 0) {
+                  if (!marketplaceSignedIn) {
+                    return (
+                      <EmptyState
+                        size="page"
+                        kind="no-access"
+                        wireframe="locked-packs"
+                        title={t('emptyStates.noAccess.myPacksTitle')}
+                        description={t('emptyStates.noAccess.myPacksDesc')}
+                        primaryAction={{
+                          label: t('emptyStates.noAccess.signInGithub'),
+                          onClick: () => setShowLogin(true),
+                        }}
+                        secondaryAction={{
+                          label: t('emptyStates.noAccess.backToMarketplace'),
+                          onClick: () => setShowMyPacks(false),
+                        }}
+                      />
+                    );
+                  }
+                  if (myPacks.length === 0) {
+                    return (
+                      <EmptyState
+                        size="page"
+                        kind="first-use"
+                        icon="cloud-upload"
+                        title={t('emptyStates.firstUse.myPacksTitle')}
+                        description={t('emptyStates.firstUse.myPacksDesc')}
+                        primaryAction={{
+                          label: t('emptyStates.firstUse.myPacksUpload'),
+                          onClick: () => {
+                            setShowMyPacks(false);
+                            void openUploadPicker();
+                          },
+                        }}
+                      />
+                    );
+                  }
                   return (
-                    <div style={{ padding: '32px 12px', textAlign: 'center' }}>
-                      <div style={{ fontSize: 13, color: 'var(--ol-ink-3)', marginBottom: 6 }}>
-                        {marketplaceSignedIn
-                          ? myPacks.length === 0
-                            ? t('marketplace.myPacks.emptyTitle')
-                            : t('marketplace.myPacks.noMatch')
-                          : t('marketplace.myPacks.notLoggedIn')}
-                      </div>
-                      {marketplaceSignedIn && myPacks.length === 0 && (
-                        <div style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
-                          {t('marketplace.myPacks.emptyHint')}
-                        </div>
-                      )}
-                    </div>
+                    <EmptyState
+                      size="page"
+                      kind="no-results"
+                      wireframe="no-results"
+                      title={t('emptyStates.noResults.marketplaceTitle', {
+                        query: myPacksQuery.trim(),
+                      })}
+                      description={t('emptyStates.noResults.marketplaceDesc')}
+                      primaryAction={{
+                        label: t('emptyStates.clearSearch'),
+                        onClick: () => setMyPacksQuery(''),
+                      }}
+                    />
                   );
                 }
                 return null;

@@ -26,13 +26,14 @@ final class ProductLibrary: ObservableObject {
   private var vocabularySelection = VocabularySelection()
   private var vocabularyRequestID = UUID()
   private var refreshRequestID = UUID()
+  private var pendingRefresh = false
 
   func connect(_ core: CoreBridge?) {
     self.core = core; history = []; activity = []; styles = []; vocabulary = []
     vocabularyTotal = 0; canPolish = false; hasLoaded = false; error = nil
     vocabularyLoading = false; vocabularyLoaded = false; vocabularyError = nil
     vocabularySelection = VocabularySelection(); vocabularyRequestID = UUID()
-    loading = false; refreshRequestID = UUID()
+    loading = false; pendingRefresh = false; refreshRequestID = UUID()
     historyResults = []; historyQuery = ""; historySearching = false; historySearchError = nil; historySearchID = UUID()
   }
   private func request<T: Decodable>(_ action: [String: Any]) async throws -> T {
@@ -43,10 +44,23 @@ final class ProductLibrary: ObservableObject {
     return try JSONDecoder().decode(T.self, from: data)
   }
   func refresh() async {
-    guard !loading else { return }
+    if loading {
+      pendingRefresh = true
+      return
+    }
     loading = true
     let requestID = UUID(); refreshRequestID = requestID
-    defer { if refreshRequestID == requestID { loading = false } }
+    defer {
+      if refreshRequestID == requestID {
+        loading = false
+        if pendingRefresh {
+          pendingRefresh = false
+          Task { @MainActor [weak self] in
+            await self?.refresh()
+          }
+        }
+      }
+    }
     struct Snapshot: Decodable {
       let history: [CoreHistoryEntry]; let activity: [CoreActivityDay]
       let styles: [LibraryStyle]; let canPolish: Bool
@@ -58,6 +72,13 @@ final class ProductLibrary: ObservableObject {
     } catch is CancellationError {} catch {
       if refreshRequestID == requestID { self.error = error.localizedDescription }
     }
+  }
+  func clearHistorySearch() {
+    historySearchID = UUID()
+    historyResults = []
+    historyQuery = ""
+    historySearching = false
+    historySearchError = nil
   }
   func searchHistory(_ query: String) async {
     struct Result: Decodable { let entries: [CoreHistoryEntry] }
@@ -88,6 +109,7 @@ final class ProductLibrary: ObservableObject {
     return URL(fileURLWithPath: asset.path)
   }
   @discardableResult func mutate(_ action: [String: Any]) async -> Bool {
+    await waitWhileBusy()
     guard !busy else { return false }
     busy = true; error = nil; defer { busy = false }
     do {
@@ -99,12 +121,66 @@ final class ProductLibrary: ObservableObject {
     } catch is CancellationError { return false }
       catch { self.error = error.localizedDescription; return false }
   }
+
+  /// Transactionally deletes an exact snapshot of history entry IDs (and their
+  /// matching audio recordings) without disturbing newer recordings created
+  /// after confirmation.
+  @discardableResult func deleteHistoryEntries(_ ids: [String]) async -> Bool {
+    guard !ids.isEmpty else { return true }
+    await waitWhileBusy()
+    guard !busy else { return false }
+    busy = true; error = nil; defer { busy = false }
+    do {
+      guard let core else { throw DeveloperError.unavailable }
+      for id in ids {
+        _ = try await core.control(["action": "deleteHistory", "id": id])
+        guard self.core === core else { throw CancellationError() }
+      }
+      await refresh()
+      return true
+    } catch is CancellationError { return false }
+      catch { self.error = error.localizedDescription; await refresh(); return false }
+  }
+
+  /// Deletes a confirmed snapshot of vocabulary entries in one busy window.
+  @discardableResult func deleteVocabularyEntries(_ ids: [String]) async -> Bool {
+    guard !ids.isEmpty else { return true }
+    await waitWhileBusy()
+    guard !busy else { return false }
+    busy = true; vocabularyError = nil; defer { busy = false }
+    do {
+      guard let core else { throw DeveloperError.unavailable }
+      for id in ids {
+        _ = try await core.control(["action": "removeVocabulary", "id": id])
+        guard self.core === core else { throw CancellationError() }
+      }
+      await refresh()
+      return true
+    } catch is CancellationError { return false }
+      catch { self.vocabularyError = error.localizedDescription; await refresh(); return false }
+  }
+
+  private func waitWhileBusy() async {
+    for _ in 0..<25 where busy {
+      try? await Task.sleep(for: .milliseconds(80))
+    }
+  }
   func vocabularyMatches(query: String, source: VocabularySource) -> Bool {
     vocabularySelection == VocabularySelection(query: query, source: source)
   }
   func saveVocabulary(phrase: String, entryID: String?) async -> Bool {
     guard VocabularyInput.validationMessage(phrase) == nil else { return false }
-    return await mutate(VocabularyInput.saveRequest(phrase, entryID: entryID))
+    await waitWhileBusy()
+    guard !busy else { return false }
+    busy = true; vocabularyError = nil; defer { busy = false }
+    do {
+      guard let core else { throw DeveloperError.unavailable }
+      _ = try await core.control(VocabularyInput.saveRequest(phrase, entryID: entryID))
+      guard self.core === core else { throw CancellationError() }
+      await refresh()
+      return true
+    } catch is CancellationError { return false }
+      catch { self.vocabularyError = error.localizedDescription; return false }
   }
   func loadVocabulary(query: String = "", source: VocabularySource = .all, more: Bool = false) async {
     struct Page: Decodable { let entries: [CoreVocabularyEntry]; let total: Int }

@@ -28,6 +28,7 @@ import {
 } from '../../../api/local-asr';
 import { emitSaved } from '../../../lib/savedEvent';
 import { useLocalModelsNav } from './modelsNav';
+import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../../lib/experimentalAsr';
 import { getRuntimeOS } from '../../../runtime/environment';
 
@@ -198,9 +199,19 @@ export function LocalModelPicker({ providerType }: { providerType: string }) {
         {options === null ? (
           <span style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>{t('common.loading')}</span>
         ) : downloadedCount === 0 ? (
-          <span style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>
-            {t('localAsr.pickerNoModelDownloaded')}
-          </span>
+          <EmptyState
+            size="row"
+            kind="first-use"
+            title={t('emptyStates.firstUse.localPickerTitle')}
+            primaryAction={
+              openModels
+                ? {
+                    label: t('emptyStates.firstUse.localPickerManage'),
+                    onClick: openModels,
+                  }
+                : undefined
+            }
+          />
         ) : (
           <SelectLite
             value={activeModel}

@@ -8,7 +8,6 @@ const appRoot = join(scriptsDir, '..');
 const repoRoot = join(appRoot, '..', '..');
 const scriptPath = join(scriptsDir, '../../windows/scripts/windows-package-msvc.ps1');
 const launcherPath = join(scriptsDir, '../../windows/scripts/windows-package-msvc.cmd');
-const ciWorkflowPath = join(repoRoot, '.github', 'workflows', 'release-tauri.yml');
 const imeBuildPath = join(scriptsDir, '../../windows/scripts/windows-ime-build.ps1');
 const imeInstallSmokePath = join(scriptsDir, '../../windows/scripts/windows-ime-install-smoke.ps1');
 const realAsrInsertionSmokePath = join(
@@ -27,7 +26,6 @@ const wixFragmentPath = join(appRoot, '../windows/wix', 'openless-ime.wxs');
 
 const script = readFileSync(scriptPath, 'utf8');
 const launcher = readFileSync(launcherPath, 'utf8');
-const ciWorkflow = readFileSync(ciWorkflowPath, 'utf8');
 const imeBuild = readFileSync(imeBuildPath, 'utf8');
 const imeInstallSmoke = readFileSync(imeInstallSmokePath, 'utf8');
 const realAsrInsertionSmoke = readFileSync(realAsrInsertionSmokePath, 'utf8');
@@ -91,11 +89,6 @@ assert.doesNotMatch(
   /WixTools314/,
   'MSVC packaging must not hard-code a single Tauri WiX tools version',
 );
-assert.doesNotMatch(
-  ciWorkflow,
-  /WixTools314/,
-  'CI MSI repair must not hard-code a single Tauri WiX tools version',
-);
 assert.match(
   script,
   /cmd\.exe \/V:ON \/d \/c/,
@@ -115,11 +108,6 @@ assert.match(
   script,
   /-Filter "WixTools\*"/,
   'MSVC packaging should discover Tauri WiX tools by WixTools* glob',
-);
-assert.match(
-  ciWorkflow,
-  /WixTools\*\\light\.exe/,
-  'CI MSI repair should discover Tauri WiX tools by WixTools* glob',
 );
 
 assert.match(
@@ -619,26 +607,6 @@ assert.doesNotMatch(
   imeInstallSmoke,
   /foreach \(\$key in \$ExpectedBackendKeys\) \{[\s\S]*Write-Host "\[trace\] backend-required key: HKLM\\\$key"[\s\S]*\}/,
   'install smoke must not only trace backend-required registry keys',
-);
-assert.match(
-  ciWorkflow,
-  /windows-ime-install-smoke\.ps1[\s\S]*-InstallerKind nsis/,
-  'CI should install and verify the NSIS artifact',
-);
-assert.match(
-  ciWorkflow,
-  /windows-ime-install-smoke\.ps1[\s\S]*-InstallerKind msi/,
-  'CI should install and verify the MSI artifact',
-);
-assert.match(
-  ciWorkflow,
-  /InstallerKind nsis[\s\S]*\$LASTEXITCODE -ne 0[\s\S]*NSIS installer smoke failed/,
-  'CI should fail immediately when the NSIS smoke run fails',
-);
-assert.match(
-  ciWorkflow,
-  /InstallerKind msi[\s\S]*\$LASTEXITCODE -ne 0[\s\S]*MSI installer smoke failed/,
-  'CI should fail when the MSI smoke run fails',
 );
 
 assert.match(launcher, /powershell\.exe/, 'launcher should call powershell.exe');

@@ -102,8 +102,10 @@
   text-align: left;
   cursor: pointer;
 }
-.ol-model-choice:hover {
-  background: var(--ol-surface-2);
+@media (hover: hover) {
+  .ol-model-choice:hover {
+    background: var(--ol-surface-2);
+  }
 }
 .ol-model-choice[aria-pressed='true'] {
   background: var(--ol-surface);
@@ -111,9 +113,7 @@
   box-shadow: inset 3px 0 var(--ol-blue);
 }
 .ol-model-choice:focus-visible,
-.ol-model-filters button:focus-visible,
-.ol-model-close:focus-visible,
-.ol-model-back:focus-visible {
+.ol-model-filters button:focus-visible {
   outline: 2px solid var(--ol-blue);
   outline-offset: -2px;
 }
@@ -235,10 +235,7 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-model-librar
 }
 .ol-model-actions > button {
   max-width: 100%;
-  height: auto !important;
-  min-height: 34px;
-  white-space: normal !important;
-  overflow-wrap: anywhere;
+  height: auto;
 }
 .ol-model-detail > .ol-model-actions {
   margin-top: auto;
@@ -412,18 +409,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-model-librar
   color: var(--ol-ink);
   font: inherit;
 }
-.ol-model-close {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: var(--ol-control-radius);
-  background: var(--ol-surface-2);
-  color: var(--ol-ink-2);
-  cursor: pointer;
-}
 .ol-model-dialog-body {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -471,9 +456,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-model-librar
   z-index: 2;
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--ol-blue);
-}
-.ol-model-filters > :is(.ol-segmented-indicator, .ol-segmented-option) {
-  border-radius: var(--ol-r-sm);
 }
 .ol-model-filters > .ol-segmented-option {
   border: 1px solid var(--ol-line);
@@ -540,13 +522,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-model-librar
 }
 .ol-model-back {
   align-self: flex-start;
-  padding: 4px 0;
-  border: 0;
-  background: var(--ol-surface);
-  color: var(--ol-blue);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
 }
 .ol-model-dialog.is-stacked .ol-model-dialog-body {
   grid-template-columns: minmax(0, 1fr);

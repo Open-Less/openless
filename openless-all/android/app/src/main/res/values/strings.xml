@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenLess</string>
+    <string name="openless_accessibility_description">OpenLess uses accessibility to detect the keyboard and paste dictation results without switching your current keyboard.</string>
+    <string name="openless_ime_label">OpenLess Voice</string>
+    <string name="openless_shizuku_permission_rationale">OpenLess needs Shizuku authorization to optionally recover accessibility when OEM settings block manual toggles.</string>
+    <string name="openless_shizuku_permission_blocked">Shizuku authorization was denied. Open Shizuku and allow OpenLess manually.</string>
+    <string name="openless_shizuku_open_manager">Open Shizuku</string>
+</resources>
