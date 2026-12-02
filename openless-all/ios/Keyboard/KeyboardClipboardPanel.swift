@@ -61,7 +61,6 @@ struct KeyboardClipboardPanel: View {
     .padding(.vertical, 4)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .environment(\.locale, localizer.language.locale)
-    .accessibilityIdentifier("keyboardClipboardPanel")
   }
 
   private var header: some View {

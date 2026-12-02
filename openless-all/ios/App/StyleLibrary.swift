@@ -295,7 +295,7 @@ final class StyleLibrary: ObservableObject {
   /// and pull-up pagination that appends new items in place without moving existing cards.
   func searchMarket(query: String, force: Bool = false) async {
     struct Response: Decodable { let items: [MarketStyle] }
-    guard ready else { return }
+    guard ready, !activityBusy else { return }
     let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let id = connectionID
     marketRequestEpoch &+= 1
@@ -423,7 +423,9 @@ final class StyleLibrary: ObservableObject {
       try await readInstalled(id)
     } catch {
       if connectionID == id && !(error is CancellationError) {
-        self.installedError = error.localizedDescription
+        let message = "Core 已保存，但刷新失败；请刷新后再操作。\n" + error.localizedDescription
+        self.error = message
+        self.installedError = message
       }
     }
   }
@@ -455,7 +457,9 @@ final class StyleLibrary: ObservableObject {
       try await readInstalled(id)
     } catch {
       if connectionID == id && !(error is CancellationError) {
-        self.installedError = error.localizedDescription
+        let message = "Core 已保存，但刷新失败；请刷新后再操作。\n" + error.localizedDescription
+        self.error = message
+        self.installedError = message
       }
     }
   }
@@ -633,6 +637,9 @@ final class StyleLibrary: ObservableObject {
         }
       }
     } catch {
+      if connectionID == id && !(error is CancellationError) {
+        self.error = "已保存，但能力刷新失败；请刷新后再确认。\n" + error.localizedDescription
+      }
       if persistentCacheEnabled {
         StyleLibraryDiskCache.update { $0.translation = result }
       }
@@ -668,6 +675,9 @@ final class StyleLibrary: ObservableObject {
         }
       }
     } catch {
+      if connectionID == id && !(error is CancellationError) {
+        self.error = "已保存，但能力刷新失败；请刷新后再确认。\n" + error.localizedDescription
+      }
       if persistentCacheEnabled {
         StyleLibraryDiskCache.update { $0.translation = result }
       }

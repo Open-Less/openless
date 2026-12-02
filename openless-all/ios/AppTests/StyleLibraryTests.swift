@@ -63,7 +63,9 @@ struct StyleLibraryTests {
     let fixture = Fixture(), library: StyleLibrary
     library = fixture.library()
     await library.load()
-    #expect(fixture.names == ["styleLibrary", "capabilitySnapshot", "translationConfiguration"])
+    #expect(fixture.names == ["styleLibrary", "capabilitySnapshot"])
+    await library.loadTranslation(force: true)
+    #expect(fixture.names == ["styleLibrary", "capabilitySnapshot", "translationConfiguration", "capabilitySnapshot"])
     #expect(library.snapshot?.packs.count == 2)
     #expect(library.snapshot?.updateSupported == false)
     #expect(library.snapshot?.repeatImportBehavior == "uniqueId")
@@ -110,7 +112,7 @@ struct StyleLibraryTests {
     await library.searchMarket(query: "中文 & ?")
     #expect(fixture.names == ["marketplaceList"])
     #expect(fixture.actions.first?["query"] as? String == "中文 & ?")
-    #expect(fixture.actions.first?["limit"] as? Int == 50)
+    #expect(fixture.actions.first?["limit"] as? Int == 20)
     #expect(fixture.actions.first?["sort"] == nil)
     #expect(library.marketLoaded && library.market.isEmpty)
   }
@@ -134,13 +136,13 @@ struct StyleLibraryTests {
     #expect(!fixture.names.contains("removeStyle"))
     await library.remove(try #require(library.snapshot?.packs.last))
     #expect(library.snapshot?.activeStylePackId == "builtin.polish")
-    #expect(fixture.names.suffix(4) == ["removeStyle", "styleLibrary", "capabilitySnapshot", "translationConfiguration"])
+    #expect(fixture.names.suffix(3) == ["removeStyle", "styleLibrary", "capabilitySnapshot"])
   }
 
   @Test func saveErrorPreservesSnapshotAndSingleTargetUsesActualNativeName() async throws {
     let fixture = Fixture(), library: StyleLibrary
     fixture.target = "custom legacy"
-    library = fixture.library(); await library.load()
+    library = fixture.library(); await library.load(); await library.loadTranslation(force: true)
     #expect(library.translation?.targetLanguage == "custom legacy")
     #expect(library.translation?.maxTargets == 1)
     #expect(library.translation?.targetOrderingSupported == false)
@@ -160,7 +162,7 @@ struct StyleLibraryTests {
   func translationMutationsSendExactPayloadAndPublishCoreOrder(_ action: String) async throws {
     let fixture = Fixture()
     fixture.target = "English"; fixture.targets = ["中文", "English", "日本語"]
-    let library = fixture.library(); await library.load()
+    let library = fixture.library(); await library.load(); await library.loadTranslation(force: true)
     #expect(library.translation?.orderedTargets == ["中文", "English", "日本語"])
     #expect(library.capabilities?.llm.canAttemptTranslation == false)
     fixture.actions.removeAll(); fixture.developerMode = true
@@ -206,7 +208,7 @@ struct StyleLibraryTests {
   func rejectedTranslationMutationsPreserveTargetsSelectionAndCapabilities(_ action: String) async {
     let fixture = Fixture()
     fixture.target = "English"; fixture.targets = ["中文", "English", "日本語"]
-    let library = fixture.library(); await library.load()
+    let library = fixture.library(); await library.load(); await library.loadTranslation(force: true)
     fixture.actions.removeAll(); fixture.fail = action
     fixture.target = "日本語"; fixture.targets = ["日本語", "中文"]; fixture.developerMode = true
 
@@ -224,7 +226,7 @@ struct StyleLibraryTests {
   @Test func translationMutationsNeverWriteWhileActivityBusyOrDisconnected() async {
     let fixture = Fixture()
     fixture.target = "English"; fixture.targets = ["中文", "English"]
-    let library = fixture.library(); await library.load()
+    let library = fixture.library(); await library.load(); await library.loadTranslation(force: true)
     fixture.actions.removeAll(); library.setActivityBusy(true)
     for action in ["addTranslationTarget", "deleteTranslationTarget", "reorderTranslationTargets", "selectTranslationTarget"] {
       await library.changeTranslationTargets(action: action, target: "中文", targets: ["English", "中文"])
@@ -249,7 +251,7 @@ struct StyleLibraryTests {
       }
       return try await fixture.response(request)
     }
-    await library.load(); fixture.actions.removeAll()
+    await library.load(); await library.loadTranslation(force: true); fixture.actions.removeAll()
     let task = Task { await library.changeTranslationTargets(action: "reorderTranslationTargets", targets: ["English", "中文"]) }
     while continuation == nil { await Task.yield() }
     for action in ["addTranslationTarget", "deleteTranslationTarget", "reorderTranslationTargets", "selectTranslationTarget"] {
@@ -375,7 +377,7 @@ struct StyleLibraryTests {
     let fixture = Fixture(), library: StyleLibrary
     library = fixture.library(); await library.load()
     await library.install("market-id")
-    #expect(fixture.names.suffix(4) == ["marketplaceInstall", "styleLibrary", "capabilitySnapshot", "translationConfiguration"])
+    #expect(fixture.names.suffix(3) == ["marketplaceInstall", "styleLibrary", "capabilitySnapshot"])
     #expect(!fixture.names.contains("activateStyle"))
     #expect(library.snapshot?.activeStylePackId == "builtin.raw")
     #expect(library.capabilities?.llm.verification == "notRecorded")

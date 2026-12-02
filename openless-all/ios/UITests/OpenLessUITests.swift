@@ -1168,7 +1168,10 @@ final class OpenLessUITests: XCTestCase {
   }
 
   func testDesignFollowupNavigationMenusWordPanelAndPreview() {
-    let app = launch()
+    let app = XCUIApplication()
+    app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-ol.ios.interfaceLanguage", "zh-Hans"]
+    app.launch()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
     let dock = app.descendants(matching: .any)["primaryDock"].firstMatch
     XCTAssertTrue(dock.waitForExistence(timeout: 8))
 
@@ -1225,18 +1228,17 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertFalse(phrase.exists)
 
     let vocabMenu = app.buttons["词典菜单"]
-    if vocabMenu.waitForExistence(timeout: 3) {
-      vocabMenu.tap()
-      XCTAssertTrue(app.buttons["选择词条"].waitForExistence(timeout: 3))
-      app.buttons["选择词条"].tap()
-      if app.buttons["退出选择"].waitForExistence(timeout: 2) {
-        app.buttons["退出选择"].tap()
-      }
+    XCTAssertTrue(vocabMenu.waitForExistence(timeout: 5), app.debugDescription)
+    vocabMenu.tap()
+    XCTAssertTrue(app.buttons["选择词条"].waitForExistence(timeout: 3))
+    app.buttons["选择词条"].tap()
+    if app.buttons["退出选择"].waitForExistence(timeout: 2) {
+      app.buttons["退出选择"].tap()
     }
 
     // 5. Settings -> Keyboard Settings aligned preview, slider, space hold Origin-Morph picker, and back to Overview.
     tab3.tap()
-    let kbRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "键盘设置")).firstMatch
+    let kbRow = app.buttons["settings-keyboard"]
     show(kbRow, in: app)
     kbRow.tap()
     let slider = app.sliders["keyboardHeightSlider"]
