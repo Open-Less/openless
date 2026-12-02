@@ -4511,7 +4511,7 @@ dependencies = [
 
 [[package]]
 name = "openless"
-version = "2.0.4-Beta.1"
+version = "2.0.4"
 dependencies = [
  "anyhow",
  "arboard",
