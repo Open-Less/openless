@@ -6,11 +6,14 @@ import Testing
 struct KeyboardClipboardHistoryTests {
   @Test func duplicateTextMovesToFrontAndKeepsIdentityAndWhitespace() throws {
     var history = KeyboardClipboardHistory()
-    #expect(history.save(" 你好\nCafé  "))
+    let initial = history.save(" 你好\nCafé  ")
+    #expect(initial)
     let entry = try #require(history.entries.first)
-    #expect(history.save("something else"))
+    let separate = history.save("something else")
+    #expect(separate)
     let later = Date(timeIntervalSince1970: 800)
-    #expect(history.save(entry.text, at: later))
+    let duplicate = history.save(entry.text, at: later)
+    #expect(duplicate)
     #expect(history.entries.count == 2)
     #expect(history.entries.first?.id == entry.id)
     #expect(history.entries.first?.savedAt == later)
@@ -21,8 +24,10 @@ struct KeyboardClipboardHistoryTests {
 
   @Test func limitsCountAndBytesAndRejectsBlankAndOversizedEntries() {
     var history = KeyboardClipboardHistory()
-    #expect(!history.save("\t\n  "))
-    #expect(!history.save(String(repeating: "字", count: KeyboardClipboardHistory.maximumEntryBytes)))
+    let blank = history.save("\t\n  ")
+    let oversized = history.save(String(repeating: "字", count: KeyboardClipboardHistory.maximumEntryBytes))
+    #expect(!blank)
+    #expect(!oversized)
     for index in 0...KeyboardClipboardHistory.maximumEntries { history.save("Item \(index)") }
     #expect(history.entries.count == KeyboardClipboardHistory.maximumEntries)
     #expect(history.entries.last?.text == "Item 1")
