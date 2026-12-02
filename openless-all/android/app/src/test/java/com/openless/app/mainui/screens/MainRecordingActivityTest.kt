@@ -76,7 +76,13 @@ class MainRecordingActivityTest {
     private fun button(activity: MainActivity, label: String) = all(root(activity)).filterIsInstance<Button>().single { it.text.toString() == label }
     private fun dock(activity: MainActivity) = all(root(activity)).filterIsInstance<FloatingMainDock>().single()
     private fun tapDock(activity: MainActivity, label: String) {
-        all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == label }.performClick()
+        if (dock(activity).visibility != View.VISIBLE) { activity.onBackPressedDispatcher.onBackPressed(); settle() }
+        if (label == "History") {
+            ((dock(activity).getChildAt(1) as ViewGroup).getChildAt(0)).performClick()
+            settle()
+            val popup = org.robolectric.util.ReflectionHelpers.getField<android.widget.PopupWindow>(dock(activity), "menu")
+            all(popup.contentView).filterIsInstance<Button>().single { it.text == "History" }.performClick()
+        } else all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == label }.performClick()
         settle()
     }
     private fun grantPermissionResult(activity: MainActivity, allowed: Boolean) {

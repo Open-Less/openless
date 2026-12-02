@@ -62,6 +62,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var root: FrameLayout
     private lateinit var body: FrameLayout
+    private var edgeBack: com.openless.app.mainui.navigation.NativeEdgeBackGesture? = null
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean =
+        edgeBack?.dispatch(event) { super.dispatchTouchEvent(it) } ?: super.dispatchTouchEvent(event)
     private lateinit var dock: FloatingMainDock
     private lateinit var dockScrim: NativeBottomChrome
     private var startupScope: NativeCommandQueue.Scope? = null
@@ -126,6 +130,11 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         val theme = currentTheme
         root = FrameLayout(this).apply { setBackgroundColor(theme.canvas) }
         body = FrameLayout(this)
+        edgeBack = com.openless.app.mainui.navigation.NativeEdgeBackGesture(body, allowed = {
+            active && capabilities != null && !keyboardVisible && !modalVisible && noticeDialog == null &&
+                !historyDeleting && historyDeleteDialog == null && screen?.isBusy != true && screen?.hasModal != true &&
+                styleDetailView?.busy != true && (detailId != null || styleDetailId != null || settingsRoute != null || !MainDockModel.isRoot(destination, section))
+        }, pop = { onBackPressedDispatcher.onBackPressed() })
         root.addView(body, FrameLayout.LayoutParams(-1, -1))
         dockScrim = NativeBottomChrome(this, theme)
         root.addView(dockScrim, FrameLayout.LayoutParams(-1, dp(108), Gravity.BOTTOM))
@@ -156,6 +165,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         ViewCompat.requestApplyInsets(root)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (dock.closeMenu()) return
                 if (keyboardVisible) {
                     WindowCompat.getInsetsController(window, root).hide(WindowInsetsCompat.Type.ime())
                     return
@@ -199,6 +209,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         super.onPause()
     }
     override fun onStop() {
+        edgeBack?.reset()
         active = false
         recording?.setVisible(recordingVisibilityToken, false)
         main.removeCallbacks(refresh)
@@ -337,7 +348,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (detailId != null || styleDetailId != null || noticeDialog != null || screen?.hasModal == true || screen?.isBusy == true) return
         if (destination == next && (next != MainDestination.STYLE || section == nextSection)) return
         saveScroll()
-        backStack.addLast(routeKey())
+        if (MainDockModel.isRoot(next, nextSection) && MainDockModel.isRoot(destination, section)) backStack.clear()
+        else backStack.addLast(routeKey())
         while (backStack.size > 32) backStack.removeFirst()
         settingsRoute = null
         destination = next; section = nextSection
@@ -368,6 +380,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         val parts = key.split(':')
         destination = MainDestination.values().firstOrNull { it.name == parts.firstOrNull() } ?: MainDestination.OVERVIEW
         section = StyleSection.values().firstOrNull { it.name == parts.getOrNull(1) } ?: StyleSection.MY_STYLES
+        settingsRoute = if (destination == MainDestination.SETTINGS) NativeSettingsRoute.Page.values()
+            .firstOrNull { it.name == parts.getOrNull(2) }?.let { NativeSettingsRoute(it, parts.getOrNull(3)?.takeIf(String::isNotBlank)) } else null
     }
     private fun showRoute(resetScroll: Boolean) {
         val caps = capabilities ?: return
@@ -384,11 +398,13 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             settingsRoute = settingsRoute, openSettingsPage = ::openSettingsPage, accountFlow = accountFlow,
             marketState = marketState, openStyleDetail = ::openStyleDetail,
             theme = currentTheme, onThemeChanged = { mode -> setThemeMode(mode); showRoute(false) },
+            onBack = { onBackPressedDispatcher.onBackPressed() },
             modalChanged = { visible -> modalVisible = visible; updateDock() })
         uncertainMutation = false
         screen = next
         screenRouteKey = routeKey()
         body.addView(next.scroll, FrameLayout.LayoutParams(-1, -1))
+        body.addView(next.navigationBar, FrameLayout.LayoutParams(-1, dp(56), Gravity.TOP))
         if (detailId != null || styleDetailId != null) next.setBottomClearance(sourceClearance)
         if (detailId != null) showHistoryDetailPage()
         else if (styleDetailId != null) showStyleDetailPage()
@@ -419,6 +435,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         detailView?.let { animatePage(it, expand = true) }
     }
     private fun showHistoryDetailPage() {
+        screen?.navigationBar?.visibility = View.INVISIBLE
         screen?.scroll?.apply {
             visibility = View.INVISIBLE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -446,6 +463,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     private fun showStyleDetailPage() {
         val id = styleDetailId ?: return
+        screen?.navigationBar?.visibility = View.INVISIBLE
         screen?.scroll?.apply { visibility = View.INVISIBLE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         styleDetailView = NativeStyleDetailView(this, gateway, marketState, id, marketState.rows.firstOrNull { it.id == id },
             capabilities?.commands.orEmpty(), currentTheme, ::closeStyleDetail).also { body.addView(it, FrameLayout.LayoutParams(-1, -1)) }
@@ -455,7 +473,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (!active || styleDetailView?.busy == true) return
         styleDetailView?.let { it.dispose(); body.removeView(it) }
         styleDetailView = null; styleDetailId = null
-        showRoute(false)
+        screen?.scroll?.apply { visibility = View.VISIBLE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO }
+        screen?.navigationBar?.visibility = View.VISIBLE
+        screen?.refreshInstalledPresentation()
+        updateDock(); updateRecordingVisibility()
     }
     private fun confirmHistoryDelete() {
         val id = detailId ?: return
@@ -534,6 +555,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         detailView?.let { it.dispose(); body.removeView(it) }
         detailView = null
         detailId = null; detailRecord = null; detailScroll = 0
+        screen?.navigationBar?.visibility = View.VISIBLE
         screen?.scroll?.apply {
             visibility = View.VISIBLE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -586,14 +608,14 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun updateDock() {
         if (!::dock.isInitialized) return
         dock.bind(destination, section, enabled = capabilities != null && !modalVisible && detailId == null && styleDetailId == null)
-        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && styleDetailId == null && settingsRoute == null
+        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && styleDetailId == null && settingsRoute == null && MainDockModel.isRoot(destination, section)
         dock.setDockVisible(visible)
         dockScrim.visibility = if (visible) View.VISIBLE else View.GONE
         updateClearance()
     }
     private fun updateClearance() {
         if (!::dock.isInitialized) return
-        val clearance = if (dock.visibility == View.VISIBLE) dock.height + bottomInset + dp(16)
+        val clearance = if (dock.visibility == View.VISIBLE) bottomInset + maxOf(dp(MainUiSpace.DOCK_CLEARANCE), dock.height + dp(16))
             else if (keyboardVisible) 0 else bottomInset
         // Keep the source card/list geometry stable while a fullscreen detail covers it.
         if (detailId == null && styleDetailId == null) screen?.setBottomClearance(clearance)

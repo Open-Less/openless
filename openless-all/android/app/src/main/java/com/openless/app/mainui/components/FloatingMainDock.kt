@@ -52,6 +52,54 @@ class FloatingMainDock(
     private var transition: Morph? = null
     private var morph: ValueAnimator? = null
     private var lastWidth = 0
+    private var menu: android.widget.PopupWindow? = null
+
+    fun closeMenu(): Boolean {
+        val popup = menu ?: return false
+        popup.dismiss()
+        return true
+    }
+
+    private fun showMenu(anchor: View) {
+        if (closeMenu() || !dockEnabled) return
+        val content = MainUiViews.column(context, 8).apply {
+            background = dockGlass(context, theme, context.dp(26f))
+        }
+        val popup = android.widget.PopupWindow(content, context.dp(240), -2, true).apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = if (theme.canvas == Color.BLACK) 0f else context.dp(8f)
+        }
+        fun item(label: String, action: () -> Unit) {
+            content.addView(MainUiViews.action(context, label, theme, false) {
+                popup.dismiss()
+                action()
+            }, LinearLayout.LayoutParams(-1, context.dp(48)))
+        }
+        item(copy.marketplace) { sectionAction(StyleSection.MARKETPLACE) }
+        item(copy.translation) { sectionAction(StyleSection.TRANSLATION) }
+        item(copy.history) { destinationAction(MainDestination.HISTORY) }
+        menu = popup
+        anchor.animate().cancel()
+        anchor.rotation = if (nativeMotionEnabled()) 0f else 45f
+        if (nativeMotionEnabled()) anchor.animate().rotation(45f).setDuration(220).start()
+        popup.setOnDismissListener {
+            if (menu === popup) menu = null
+            anchor.animate().cancel()
+            if (nativeMotionEnabled() && anchor.isAttachedToWindow) anchor.animate().rotation(0f).setDuration(180).start()
+            else anchor.rotation = 0f
+        }
+        content.measure(MeasureSpec.makeMeasureSpec(context.dp(240), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        // A separate window is the Android portal: never clipped by cards or the Dock.
+        popup.showAsDropDown(anchor, anchor.width - context.dp(240), -anchor.height - content.measuredHeight - context.dp(12))
+        content.pivotX = context.dp(220f); content.pivotY = content.measuredHeight.toFloat()
+        if (nativeMotionEnabled()) {
+            content.scaleX = 0.8f; content.scaleY = 0.8f; content.alpha = 0f
+            content.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(270)
+                .setInterpolator(PathInterpolator(0.22f, 1f, 0.36f, 1f)).start()
+        }
+    }
 
     init {
         clipChildren = false
@@ -84,8 +132,9 @@ class FloatingMainDock(
                 background = ripple(Color.TRANSPARENT, context.dp(31f), null, theme.accent)
                 setOnClickListener {
                     if (!isEnabled || group != expanded || !isShown || transition != null) return@setOnClickListener
+                    if (entries.size == 1) { showMenu(this); return@setOnClickListener }
                     if (motionAllowed()) icon.bounce()
-                    entry.section?.let { if (section != it) sectionAction(it) }
+                    entry.section?.let { if (destination != MainDestination.STYLE || section != it) sectionAction(it) }
                     entry.destination?.let { if (destination != it) destinationAction(it) }
                 }
             }
@@ -265,7 +314,7 @@ class FloatingMainDock(
         shell.draw(canvas)
     }
     fun bind(destination: MainDestination, section: StyleSection = StyleSection.MY_STYLES, enabled: Boolean = true) {
-        val group = destination == MainDestination.STYLE
+        val group = false // Final mobile design: the four root tabs never rearrange.
         val change = group != expanded
         val outgoing = if (change && motionAllowed()) snapshot() else null
         val fromLenses = displayedLenses().map { it.copy(bounds = RectF(it.bounds)) }
@@ -287,10 +336,12 @@ class FloatingMainDock(
     private fun updateSelection(animate: Boolean) {
         for ((group, platters) in groups) for (platter in platters) for ((entry, button, icon) in platter.items) {
             val shown = group == expanded
-            val label = MainDockModel.label(entry, copy)
+            val fab = platter.items.size == 1
+            val label = if (fab) (if (java.util.Locale.getDefault().language == "zh") "更多功能" else "More actions") else MainDockModel.label(entry, copy)
+            icon.fab = fab
             if (button.text != label) button.text = label
             if (button.contentDescription != label) button.contentDescription = label
-            val selected = shown && MainDockModel.selected(entry, destination, section)
+            val selected = shown && !fab && MainDockModel.selected(entry, destination, section)
             button.isSelected = selected
             val usable = shown && dockEnabled && isEnabled && visibility == VISIBLE
             val interactive = usable && transition == null
@@ -355,6 +406,7 @@ class FloatingMainDock(
     fun setDockVisible(visible: Boolean) {
         visibility = if (visible) VISIBLE else GONE
         importantForAccessibility = if (visible) IMPORTANT_FOR_ACCESSIBILITY_NO else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        if (!visible) closeMenu()
         if (!visible && transition != null) finishMorph() else updateSelection(false)
     }
     override fun setEnabled(enabled: Boolean) {
@@ -362,6 +414,7 @@ class FloatingMainDock(
         if (childCount > 0) updateSelection(false)
     }
     override fun onDetachedFromWindow() {
+        closeMenu()
         finishMorph(); cancelLens()
         groups.values.flatten().flatMap { it.items }.forEach { it.icon.stopMotion() }
         super.onDetachedFromWindow()
@@ -374,6 +427,7 @@ private class DockIcon(private val destination: MainDestination?, private val se
         this.color = color; style = Paint.Style.STROKE; strokeWidth = 1.8f
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
+    var fab = false
     private var secondary = color
     private var scale = 1f
     private var motion: ValueAnimator? = null
@@ -393,6 +447,10 @@ private class DockIcon(private val destination: MainDestination?, private val se
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
         canvas.scale(scale, scale, 12f, 12f)
         when {
+            fab -> {
+                canvas.drawLine(5f, 12f, 19f, 12f, paint)
+                canvas.drawLine(12f, 5f, 12f, 19f, paint)
+            }
             destination == MainDestination.OVERVIEW -> {
                 canvas.drawLine(4f, 20f, 20f, 20f, paint)
                 canvas.drawLine(7f, 16f, 7f, 11f, paint)

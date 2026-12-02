@@ -167,7 +167,20 @@ internal class NativeChannelEditorView(
                     val key = if (endpoint) "endpoint" else "model"
                     if (!values.isNull(key)) fieldView.setText(values.optString(key))
                 }
+                if (channel == null && !field.secret) fieldView.setText(when {
+                    endpoint -> descriptor?.defaultEndpoint.orEmpty()
+                    model -> descriptor?.defaultModel.orEmpty()
+                    else -> ""
+                })
                 fieldsBody.addView(fieldView)
+                if (field.secret) {
+                    val reveal = MainUiViews.action(activity, t("显示密钥", "Show key"), theme, false) {
+                        val showing = fieldView.transformationMethod == null
+                        fieldView.transformationMethod = if (showing) android.text.method.PasswordTransformationMethod.getInstance() else null
+                        fieldView.setSelection(fieldView.text.length)
+                    }
+                    fieldsBody.addView(reveal)
+                }
                 field to fieldView
             }
             val field = fields.firstOrNull { it.first.account in setOf("asr.model", "ark.model_id", "omni.model") }?.second
@@ -207,6 +220,13 @@ internal class NativeChannelEditorView(
         button(form, t("保存配置", "Save configuration")) {
             val label = name.text.toString().trim()
             if (label.isEmpty()) { name.error = t("请输入名称", "Enter a name"); return@button }
+            val missing = fields.firstOrNull { (field, view) ->
+                !field.secret && view.text.toString().isBlank()
+            }
+            if (missing != null) {
+                missing.second.error = t("请填写地址与模型", "Enter the endpoint and model")
+                return@button
+            }
             val edits = fields.mapNotNull { (field, view) ->
                 view.text.toString().trim().takeIf { it.isNotEmpty() }?.let { field to it }
             }

@@ -294,9 +294,19 @@ class NativeMainActivityTest {
     private fun texts(view: View): List<String> = all(view).filterIsInstance<TextView>().map { it.text.toString() }
     private fun dock(activity: MainActivity) = all(root(activity)).filterIsInstance<FloatingMainDock>().single()
     private fun tapDock(activity: MainActivity, label: String) {
-        val button = all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == label }
-        assertTrue("Native dock button must be enabled", button.isEnabled)
-        assertTrue(button.performClick()); settle()
+        // Secondary pages have no Dock. Return through the real back dispatcher first.
+        repeat(4) { if (dock(activity).visibility != View.VISIBLE) { activity.onBackPressedDispatcher.onBackPressed(); settle() } }
+        if (label in listOf("History", "Market", "Translate")) {
+            val fab = (dock(activity).getChildAt(1) as android.widget.LinearLayout).getChildAt(0)
+            assertTrue(fab.performClick()); settle()
+            val popup = ReflectionHelpers.getField<android.widget.PopupWindow>(dock(activity), "menu")
+            assertTrue(button(popup.contentView, label).performClick()); settle()
+        } else {
+            val target = if (label == "Style") "My styles" else label
+            val button = all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == target }
+            assertTrue("Native dock button must be enabled", button.isEnabled)
+            assertTrue(button.performClick()); settle()
+        }
         mainLooper().idleFor(java.time.Duration.ofMillis(240)); settle()
     }
     private fun tapSettingsRow(activity: MainActivity, label: String) {
@@ -307,7 +317,7 @@ class NativeMainActivityTest {
     private fun latestDialog(): NativeSheetDialog = (ShadowDialog.getLatestDialog() as NativeSheetDialog).also { assertTrue(it.isShowing) }
     private fun addEditor(activity: MainActivity): NativeSheetDialog {
         tapDock(activity, "Words")
-        assertTrue(button(root(activity), "Add phrase").performClick())
+        assertTrue(button(root(activity), "Add phrase").performClick()); settle()
         val dialog = latestDialog()
         all(dialog.window!!.decorView).filterIsInstance<EditText>().first().setText("New native phrase")
         return dialog
@@ -340,7 +350,7 @@ class NativeMainActivityTest {
         assertEquals(1, all(root(activity)).filterIsInstance<MainRecordingCard>().size)
         assertNull(shadowOf(activity).lastRequestedPermission)
         button(dashboard, "View all history").performClick(); settle()
-        assertEquals("History", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
+        assertEquals(View.GONE, dock(activity).visibility)
         assertEquals(50, host.requests.last { it.first == "get_history_page" }.second.getInt("limit"))
     }
     @Test fun overviewLegacyFallbackPreviewsThreeAndRecentTapKeepsExistingDetailActions() {
@@ -391,9 +401,8 @@ class NativeMainActivityTest {
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertFalse(activity.isFinishing)
         assertTrue(all(root(activity)).none { it is NativeHistoryDetailView })
-        assertEquals(View.VISIBLE, dock(activity).visibility)
+        assertEquals(View.GONE, dock(activity).visibility)
         assertEquals(300, source.scrollY)
-        assertEquals("History", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertEquals("Home", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
@@ -430,7 +439,7 @@ class NativeMainActivityTest {
         assertEquals(View.GONE, dock(recreated).visibility)
         assertTrue(texts(detail(recreated)).contains(raw))
         recreated.onBackPressedDispatcher.onBackPressed(); settle()
-        assertEquals(View.VISIBLE, dock(recreated).visibility)
+        assertEquals(View.GONE, dock(recreated).visibility)
         assertEquals(sourceY, all(root(recreated)).filterIsInstance<ScrollView>().single().scrollY)
     }
     @Test fun detailRestoreFailureCanRetryAndMissingRecordStillHasCloseNavigation() {
@@ -451,7 +460,7 @@ class NativeMainActivityTest {
         assertTrue(texts(detail(recreated)).any { it.contains("no longer available") })
         assertTrue(all(detail(recreated)).filterIsInstance<Button>().none { it.text == "Copy result" })
         detail(recreated).closeButton.performClick(); settle()
-        assertEquals(View.VISIBLE, dock(recreated).visibility)
+        assertEquals(View.GONE, dock(recreated).visibility)
         assertFalse(recreated.isFinishing)
     }
     @Test fun closingDuringRestorationFencesPendingReadsAndNeverResurrectsDetail() {
@@ -477,7 +486,7 @@ class NativeMainActivityTest {
         detail(recreated).closeButton.performClick()
         settle()
         assertTrue(all(root(recreated)).none { it is NativeHistoryDetailView })
-        assertEquals(View.VISIBLE, dock(recreated).visibility)
+        assertEquals(View.GONE, dock(recreated).visibility)
         assertTrue(texts(root(recreated)).contains("Record 0"))
     }
     @Test fun detailPageCopiesFullTextsAndSharesBothThroughSystemChooserWithoutClosing() {
@@ -592,8 +601,8 @@ class NativeMainActivityTest {
         }
         assertTrue(appearance.performClick())
         val dialog = latestDialog()
+        assertThrows(IllegalStateException::class.java) { dialog.getButton(DialogInterface.BUTTON_POSITIVE) }
         dialog.listView.performItemClick(dialog.listView.getChildAt(1), 1, 1)
-        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         settle()
         assertFalse(dialog.isShowing)
         assertEquals(1, host.mutationArguments.size)
@@ -623,6 +632,55 @@ class NativeMainActivityTest {
         assertFalse(host.mutationArguments.any { it.optString("account").endsWith("api_key") })
         assertTrue(all(root(activity)).none { it is NativeChannelEditorView })
         assertEquals(View.GONE, dock(activity).visibility)
+    }
+    @Test fun vocabularyEditorRejectsCaseInsensitiveDuplicatesAndCountsUnicodeCharacters() {
+        val activity = start("vocabulary")
+        button(root(activity), "Add phrase").performClick(); settle()
+        val editor = latestDialog()
+        val phrase = all(editor.window!!.decorView).filterIsInstance<EditText>().first()
+        val submit = editor.getButton(DialogInterface.BUTTON_POSITIVE)
+        assertFalse(submit.isEnabled)
+        phrase.setText(" EXISTING PHRASE ")
+        assertFalse(submit.isEnabled)
+        assertNotNull(phrase.error)
+        phrase.setText("😀".repeat(20))
+        assertTrue(submit.isEnabled)
+        phrase.setText("😀".repeat(21))
+        assertFalse(submit.isEnabled)
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun providerRejectsEmptyModelAndInvalidEndpointWithoutSendingAnyWrites() {
+        host.settingsSupported = true; host.batchAPorts = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Added channel")
+        val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
+        val fields = all(form).filterIsInstance<EditText>()
+        val model = fields.single { it.contentDescription == "Model" }
+        val endpoint = fields.single { it.contentDescription == "Base URL" }
+        model.setText("")
+        button(form, "Save configuration").performClick(); settle()
+        assertNotNull(model.error)
+        assertTrue(host.mutationArguments.isEmpty())
+        model.setText("valid-model"); endpoint.setText("invalid")
+        button(form, "Save configuration").performClick(); settle()
+        assertNotNull(endpoint.error)
+        assertTrue(host.mutationArguments.isEmpty())
+        val key = fields.single { it.contentDescription == "API Key" }
+        key.setText("test-key")
+        button(form, "Show key").performClick()
+        assertNull(key.transformationMethod)
+        button(form, "Show key").performClick()
+        assertNotNull(key.transformationMethod)
+        assertFalse(key.isSaveEnabled)
+    }
+    @Test fun keyboardConfigurationAndSystemPickerAreReachableWithoutPersistingInTheView() {
+        val activity = start("settings")
+        tapSettingsRow(activity, "Keyboard and floating overlay")
+        tapSettingsRow(activity, "Keyboard layout and feedback")
+        assertEquals(com.openless.app.OpenLessKeyboardSettingsActivity::class.java.name,
+            shadowOf(activity).nextStartedActivity.component!!.className)
+        assertTrue(host.mutationArguments.isEmpty())
     }
     @Test fun overlayModeIsRevisionBoundAndAccountReadsRealStatusWithoutMutating() {
         host.settingsSupported = true; host.batchAPorts = true
@@ -664,6 +722,8 @@ class NativeMainActivityTest {
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertEquals("audio", all(root(activity)).filterIsInstance<EditText>().single().text.toString())
         assertTrue(texts(root(activity)).contains("Current"))
+        assertSame(search, all(root(activity)).filterIsInstance<EditText>().single())
+        assertSame(card, all(root(activity)).filterIsInstance<TextView>().single { it.text.toString() == "Actual market pack" }.parent.parent)
         assertEquals(2, host.commands.count { it == "list_native_marketplace" })
         tapDock(activity, "Words"); tapDock(activity, "Style"); tapDock(activity, "Market")
         assertEquals("audio", all(root(activity)).filterIsInstance<EditText>().single().text.toString())
@@ -683,7 +743,7 @@ class NativeMainActivityTest {
         assertEquals("h0", host.requests.single { it.first == "delete_native_history_entry" }.second.getString("id"))
         assertFalse(all(root(activity)).any { it is NativeHistoryDetailView })
         assertFalse(texts(root(activity)).contains("Record 0"))
-        assertEquals(View.VISIBLE, dock(activity).visibility)
+        assertEquals(View.GONE, dock(activity).visibility)
     }
     @Test fun existingVocabularyEditsPhraseAndNoteInOneCommandAndSearchesLegacyPreview() {
         host.batchAPorts = true
@@ -731,6 +791,8 @@ class NativeMainActivityTest {
         tapDock(activity, "History"); openRecord(activity)
         assertEquals(View.GONE, scrim.visibility)
         activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.GONE, scrim.visibility)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertEquals(View.VISIBLE, scrim.visibility)
     }
     @Test fun liveTranslationReadsSavedTargetAndChangesThroughRevisionBoundWrite() {
@@ -775,7 +837,7 @@ class NativeMainActivityTest {
         assertEquals("Phrase 2",host.requests.last{it.first=="get_native_vocabulary_page"}.second.getString("query"))
         assertTrue(host.requests.none{it.first=="get_native_vocabulary_page"&&it.second.getString("query")=="Phrase 1"})
         assertTrue(all(root(activity)).filterIsInstance<NativeVocabularyRow>().all{it.contentDescription.toString().startsWith("Phrase 2")})
-        field.setText("never dispatched");tapDock(activity,"History")
+        field.setText("never dispatched");tapDock(activity,"Settings")
         field.setText("late detached input")
         mainLooper().idleFor(java.time.Duration.ofMillis(300));settle()
         assertTrue(host.requests.none{it.first=="get_native_vocabulary_page"&&it.second.getString("query") in listOf("never dispatched","late detached input")})
@@ -948,7 +1010,7 @@ class NativeMainActivityTest {
         tapSettingsRow(activity, "Speech and language models"); assertTrue(texts(root(activity)).contains("Added channel"))
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         tapDock(activity, "Style"); assertTrue(texts(root(activity)).contains("Actual style"))
-        assertEquals(listOf("Words", "My styles", "Market", "Translate"),
+        assertEquals(listOf("Home", "Words", "My styles", "Settings", "More actions"),
             all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().map { it.text.toString() })
         assertEquals("My styles", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
@@ -970,14 +1032,14 @@ class NativeMainActivityTest {
     }
     @Test fun bindAndGroupReplacementMakeOldDockButtonsInert() {
         val activity = start()
-        val oldHistory = all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == "History" }
+        val oldHome = all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == "Home" }
         tapDock(activity, "Style")
-        assertFalse(oldHistory.isEnabled)
-        oldHistory.performClick(); settle()
+        assertTrue(oldHome.isEnabled)
+        assertSame(oldHome, all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().first())
         assertTrue(texts(root(activity)).contains("Actual style"))
         tapDock(activity, "Market")
         assertTrue(texts(root(activity)).any { it.contains("still being migrated") })
-        assertEquals("Market", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
+        assertEquals(View.GONE, dock(activity).visibility)
     }
     @Test fun vocabularySaveIsRealSingleMutationAndBusyModalCannotEscapeThroughBackOrDock() {
         val activity = start()
@@ -1021,15 +1083,13 @@ class NativeMainActivityTest {
         val activity=start("settings");tapSettingsRow(activity,"Appearance")
         tapSettingsRow(activity,"Appearance theme")
         var editor=latestDialog()
-        editor.listView.performItemClick(editor.listView.getChildAt(1),1,1)
         host.failSettingMutation=true
-        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick();settle()
+        editor.listView.performItemClick(editor.listView.getChildAt(1),1,1);settle()
         editor.onBackPressed();settle()
         assertFalse(editor.isShowing)
         host.failSettingMutation=false
         tapSettingsRow(activity,"Appearance theme");editor=latestDialog()
-        editor.listView.performItemClick(editor.listView.getChildAt(2),2,2)
-        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick();settle()
+        editor.listView.performItemClick(editor.listView.getChildAt(2),2,2);settle()
         assertEquals(2,host.mutationArguments.size)
         assertEquals(8L,host.mutationArguments.last().getLong("expectedRevision"))
         assertFalse(editor.isShowing)
@@ -1095,7 +1155,7 @@ class NativeMainActivityTest {
         assertTrue(texts(root(recreated)).contains("Record 0"))
         val restored = all(root(recreated)).filterIsInstance<ScrollView>().single()
         assertEquals(300, restored.scrollY)
-        assertEquals("History", all(dock(recreated)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
+        assertEquals(View.GONE, dock(recreated).visibility)
     }
     @Test fun settingsSubpageKeepsNavigationBarClearanceWithAndWithoutKeyboard() {
         host.settingsSupported=true
@@ -1140,7 +1200,7 @@ class NativeMainActivityTest {
     }
 
     @Test fun keyboardInsetsHideDockAndClearScrollTailThenRestoreMeasuredOverlayClearance() {
-        val activity = start("history")
+        val activity = start()
         val scroll = all(root(activity)).filterIsInstance<ScrollView>().single()
         val initial = scroll.paddingBottom
         assertTrue(initial >= dock(activity).height)
@@ -1188,9 +1248,9 @@ class NativeMainActivityTest {
     }
     @Test fun nativeBackRestoresPreviousDestinationRatherThanFinishingImmediately() {
         val activity = start()
-        tapDock(activity, "History"); tapDock(activity, "Settings")
+        tapDock(activity, "History")
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertFalse(activity.isFinishing)
-        assertEquals("History", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
+        assertEquals("Home", all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
     }
 }

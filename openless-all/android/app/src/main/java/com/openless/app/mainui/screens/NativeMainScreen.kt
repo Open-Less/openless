@@ -43,12 +43,55 @@ class NativeMainScreen(
     private val openStyleDetail: (NativeMarketPack) -> Unit = {},
     private val theme: MainUiTheme = MainUiTheme.from(activity),
     private val onThemeChanged: (String) -> Unit = {},
+    private val onBack: () -> Unit = {},
     private val modalChanged: (Boolean) -> Unit
 ) {
     private val copy = MainUiCopy()
     private val scope = gateway.openScope()
     val scroll = ScrollView(activity).apply { isFillViewport = true; clipToPadding = false }
     private val content = MainUiViews.column(activity, MainUiSpace.PAGE)
+    val navigationBar = android.widget.FrameLayout(activity)
+    private var largeTitle: android.widget.TextView? = null
+    private val compactTitle = MainUiViews.text(activity, "", 17f, theme.text, true).apply {
+        gravity = android.view.Gravity.CENTER
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private fun bindNavigation() {
+        navigationBar.removeAllViews()
+        val route = settingsRoute
+        val secondary = route != null || !MainDockModel.isRoot(destination, section)
+        compactTitle.text = route?.let { settingsTitle(it.page) } ?: title()
+        navigationBar.addView(compactTitle, android.widget.FrameLayout.LayoutParams(-1, -1).apply {
+            marginStart = activity.dp(64); marginEnd = activity.dp(64)
+        })
+        if (secondary) navigationBar.addView(MainUiViews.action(activity, "‹", theme, false) {
+            if (!isBusy && !hasModal) {
+                if (route != null) openSettingsPage(route.parent) else onBack()
+            }
+        }.apply {
+            textSize = 28f
+            contentDescription = t("返回", "Back")
+            background = dockGlass(activity, theme)
+            setPadding(0, 0, 0, 0)
+        }, android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
+            marginStart = activity.dp(16)
+        })
+        if (destination == MainDestination.VOCABULARY) navigationBar.addView(MainUiViews.action(activity, "+", theme, false) {
+            if (!isBusy && !hasModal) vocabularyEditor(null)
+        }.apply { contentDescription = t("添加词条", "Add phrase"); background = dockGlass(activity, theme) },
+            android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { marginEnd = activity.dp(16) })
+        fun progress() {
+            val p = (scroll.scrollY / activity.dp(36f)).coerceIn(0f, 1f)
+            compactTitle.alpha = p
+            largeTitle?.alpha = 1f - p
+            navigationBar.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(theme.canvas, (theme.canvas and 0x00ffffff) or ((p * 245).toInt() shl 24)))
+        }
+        scroll.setOnScrollChangeListener { _, _, _, _, _ -> progress() }
+        progress()
+    }
     private var dialog: NativeSheetDialog? = null
     private var mutationBusy = false
     private var mutationUncertain = false
@@ -98,6 +141,7 @@ class NativeMainScreen(
     private fun t(zh: String, en: String) = copy.text(zh, en)
 
     init {
+        scroll.setPadding(0, activity.dp(56), 0, 0)
         scroll.addView(content)
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore() }
         content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore() }
@@ -125,7 +169,7 @@ class NativeMainScreen(
     }
 
     fun setBottomClearance(px: Int) {
-        scroll.setPadding(0, 0, 0, px.coerceAtLeast(0))
+        scroll.setPadding(0, activity.dp(56), 0, px.coerceAtLeast(0))
     }
     fun dispose() {
         disposed = true
@@ -194,10 +238,10 @@ class NativeMainScreen(
         advancedView?.close(); advancedView = null
         marketView?.close(); marketView = null
         val route = settingsRoute
-        if (destination == MainDestination.SETTINGS && route != null) {
-            content.addView(MainUiViews.subpageHeader(activity, settingsTitle(route.page), theme) { openSettingsPage(route.parent) },
-                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
-        } else content.addView(MainUiViews.heading(activity, title(), theme), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(20) })
+        largeTitle = MainUiViews.heading(activity, route?.let { settingsTitle(it.page) } ?: title(), theme).also {
+            content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(20) })
+        }
+        bindNavigation()
         if (uncertainMutation) line(t("离开前的保存可能已经执行。本页已重新读取数据，请核对后再操作，不会自动重试。", "A save from the previous screen may already have completed. Data has been reloaded; check before acting. It will not be retried automatically."))
         when (destination) {
             MainDestination.OVERVIEW -> overview()
@@ -207,13 +251,14 @@ class NativeMainScreen(
             MainDestination.STYLE -> styles()
         }
     }
+    fun refreshInstalledPresentation() { marketView?.refreshInstalledPresentation() }
     private fun title(): String = when (destination) {
-        MainDestination.OVERVIEW -> "OpenLess"
+        MainDestination.OVERVIEW -> t("概览", "Overview")
         MainDestination.HISTORY -> t("历史记录", "History")
         MainDestination.VOCABULARY -> t("词典", "Vocabulary")
         MainDestination.SETTINGS -> t("设置", "Settings")
         MainDestination.STYLE -> when (section) {
-            StyleSection.MY_STYLES -> t("我的风格", "My styles")
+            StyleSection.MY_STYLES -> t("风格", "Styles")
             StyleSection.MARKETPLACE -> t("风格市场", "Marketplace")
             StyleSection.TRANSLATION -> t("翻译目标", "Translation")
         }
@@ -413,7 +458,44 @@ class NativeMainScreen(
         val editor = NativeSheetDialog.Builder(activity, theme).setTitle(if (row == null) t("添加词条", "Add phrase") else t("编辑词条", "Edit phrase"))
             .setView(fields).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
         showDialog(editor)
-        editor.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+        val submit = editor.getButton(DialogInterface.BUTTON_POSITIVE)
+        val counter = MainUiViews.text(activity, "", 13f, theme.secondaryText)
+        fields.addView(counter)
+        var knownPhrases: Set<String>? = null
+        fun validate(): Boolean {
+            val text = phrase.text.toString().trim()
+            val count = text.codePointCount(0, text.length)
+            counter.text = "$count / 20"
+            val original = row?.phrase?.trim()?.lowercase(java.util.Locale.ROOT)
+            val normalized = text.lowercase(java.util.Locale.ROOT)
+            val duplicate = normalized != original && knownPhrases?.contains(normalized) == true
+            val valid = knownPhrases != null && text.isNotEmpty() && !text.contains('\n') && !text.contains('\r') &&
+                (count <= 20 || text == row?.phrase) && !duplicate
+            phrase.error = when {
+                duplicate -> t("词条已存在", "Phrase already exists")
+                count > 20 && text != row?.phrase -> t("最多 20 个字符", "Use at most 20 characters")
+                else -> null
+            }
+            submit.isEnabled = valid && !mutationBusy && !mutationUncertain
+            return valid
+        }
+        phrase.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { validate() }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        validate()
+        if ("list_vocab" in capabilities.commands) gateway.invoke(scope, "list_vocab", decode = { value ->
+            val entries = value as org.json.JSONArray
+            (0 until entries.length()).map { entries.getJSONObject(it).getString("phrase").trim().lowercase(java.util.Locale.ROOT) }.toSet()
+        }) { result ->
+            if (disposed || dialog !== editor) return@invoke
+            result.fold({ knownPhrases = it; validate() }, {
+                status.text = t("无法核对现有词条，请关闭后重试。", "Could not check existing phrases. Close and retry.")
+            })
+        }
+        submit.setOnClickListener {
+            if (!validate()) return@setOnClickListener
             val text = phrase.text.toString().trim()
             if (text.isEmpty()) { phrase.error = t("请输入词条", "Enter a phrase"); return@setOnClickListener }
             if (text.contains('\n') || text.contains('\r') || text.toByteArray(Charsets.UTF_8).size > 512) {
@@ -587,23 +669,42 @@ class NativeMainScreen(
             mutate(dialog, status, command, JSONObject().put("id", id), { check(it is JSONObject && it.optString("id").isNotBlank()); true })
         }
     }
-    private fun editTheme(snapshot:NativeSettingsSnapshot) {
-        if(disposed||hasModal||mutationBusy)return
-        val values=arrayOf("system","light","dark")
-        val labels=values.map{when(it){"system"->t("跟随系统","System");"light"->t("浅色","Light");else->t("深色","Dark")}}.toTypedArray()
-        var selected=values.indexOf(snapshot.preferences.theme).coerceAtLeast(0)
-        val status=MainUiViews.text(activity,"",14f,theme.danger)
-        val dialog=NativeSheetDialog.Builder(activity, theme).setTitle(t("外观主题","Appearance theme"))
-            .setSingleChoiceItems(labels,selected){_,which->selected=which}
-            .setView(status).setNegativeButton(t("取消","Cancel"),null).setPositiveButton(t("保存","Save"),null).create()
-        showDialog(dialog)
-        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-            val args=NativeScreenData.themePatch(snapshot,values[selected])
-            if(args.getJSONObject("edits").length()==0){dialog.dismiss();return@setOnClickListener}
-            val mode = values[selected]
-            mutate(dialog,status,"update_setting_fields",args, { reply ->
-                check(NativeScreenData.settingsSnapshot(reply).let { it.revision > snapshot.revision && it.preferences.theme == mode }); true
-            }, afterSuccess = { onThemeChanged(mode) })
+    private fun editTheme(snapshot: NativeSettingsSnapshot) {
+        if (disposed || hasModal || mutationBusy) return
+        val values = arrayOf("system", "light", "dark")
+        val labels = arrayOf(t("跟随系统", "System"), t("浅色", "Light"), t("深色", "Dark"))
+        val status = MainUiViews.text(activity, "", 14f, theme.danger)
+        var choose: ((Int) -> Unit)? = null
+        val owner = NativeSheetDialog.Builder(activity, theme).setTitle(t("外观主题", "Appearance theme"))
+            .setSingleChoiceItems(labels, values.indexOf(snapshot.preferences.theme).coerceAtLeast(0)) { _, index -> choose?.invoke(index) }
+            .setView(status).setNegativeButton(t("关闭", "Close"), null).create()
+        showDialog(owner)
+        choose = select@{ index ->
+            if (disposed || mutationBusy || mutationUncertain || dialog !== owner) return@select
+            val mode = values[index]
+            val args = NativeScreenData.themePatch(snapshot, mode)
+            if (args.getJSONObject("edits").length() == 0) { owner.dismiss(); return@select }
+            mutationBusy = true
+            owner.listView.isEnabled = false
+            owner.setCancelable(false); owner.setCanceledOnTouchOutside(false)
+            owner.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled = false
+            status.text = t("正在保存…", "Saving…")
+            gateway.invoke(scope, "update_setting_fields", args, { reply ->
+                check(NativeScreenData.settingsSnapshot(reply).let { it.revision > snapshot.revision && it.preferences.theme == mode })
+            }) { result ->
+                if (disposed) return@invoke
+                mutationBusy = false
+                result.fold({
+                    dismissOwnedDialog(owner)
+                    onThemeChanged(mode)
+                    NativeToast.show(activity, t("已自动保存", "Saved automatically"), MainUiTheme.appearance(activity, mode))
+                }, {
+                    mutationUncertain = true
+                    owner.setCancelable(true); owner.setCanceledOnTouchOutside(true)
+                    owner.getButton(DialogInterface.BUTTON_NEGATIVE).isEnabled = true
+                    status.text = t("未能确认保存，请关闭后核对。不会自动重试。", "Save not confirmed. Close to check; it will not be retried automatically.")
+                })
+            }
         }
     }
     private fun editRetention(snapshot:NativeSettingsSnapshot) {
@@ -913,6 +1014,15 @@ class NativeMainScreen(
                 openSettingsPage(NativeSettingsRoute(target))
             }.also { content.addView(it) }
             return
+        }
+        val keyboard = group("键盘", "Keyboard")
+        row(keyboard, t("键盘布局与反馈", "Keyboard layout and feedback"),
+            subtitle = t("高度、按键震动、拼音与学习词库", "Height, haptics, Pinyin and learned dictionaries")) {
+            runCatching { activity.startActivity(Intent(activity, com.openless.app.OpenLessKeyboardSettingsActivity::class.java)) }
+                .onFailure { NativeToast.show(activity, t("无法打开键盘设置", "Could not open keyboard settings"), theme) }
+        }
+        row(keyboard, t("切换至 OpenLess 键盘", "Switch to OpenLess keyboard")) {
+            (activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
         }
         val permissions = group("输入法与权限", "Keyboard and permissions")
         val overlay = group("悬浮球", "Floating overlay")

@@ -25,10 +25,10 @@ class NativeBottomChrome(context: Context, theme: MainUiTheme) : View(context) {
 internal fun dockGlass(context: Context, theme: MainUiTheme, radius: Float = context.dp(31f)): LayerDrawable {
     val dark = Color.red(theme.canvas) < 64
     val material = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, if (dark)
-        intArrayOf(0xbb3d3e47.toInt(), 0xd12a2b32.toInt()) else
+        intArrayOf(0xeb1c1c1e.toInt(), 0xeb1c1c1e.toInt()) else
         intArrayOf(0xd9ffffff.toInt(), 0xb3f8f8ff.toInt())).apply { cornerRadius = radius }
     val sheen = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-        intArrayOf(if (dark) 0x24ffffff else 0x57ffffff, Color.TRANSPARENT)).apply {
+        intArrayOf(if (dark) Color.TRANSPARENT else 0x57ffffff, Color.TRANSPARENT)).apply {
         cornerRadius = radius
         gradientType = GradientDrawable.RADIAL_GRADIENT
         setGradientCenter(0.15f, 0.03f)

@@ -45,6 +45,13 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
     private val list = MainUiViews.column(context)
     private val feedback = MainUiViews.column(context)
     private val footer = MainUiViews.column(context)
+    private val badges = mutableMapOf<String, android.widget.TextView>()
+    fun refreshInstalledPresentation() { if (!closed) { drawRows(); updateFeedback() } }
+    private fun bindBadge(id: String, badge: android.widget.TextView) {
+        val installed = NativeScreenData.installedMatch(state.installed.takeIf { state.installedKnown }.orEmpty(), id)
+        badge.text = if (installed?.active == true) t("当前使用", "Current") else t("已安装", "Installed")
+        badge.visibility = if (installed == null) View.GONE else View.VISIBLE
+    }
     private var drawnRows: List<NativeMarketPack>? = null
     private var drawnInstalled: List<NativeStyle>? = null
     private var drawnInstalledKnown = false
@@ -140,9 +147,14 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
     }
     private fun drawRows() {
         if (drawnRows == state.rows && drawnInstalled == state.installed && drawnInstalledKnown == state.installedKnown) return
+        if (drawnRows == state.rows) {
+            badges.forEach { (id, badge) -> bindBadge(id, badge) }
+            drawnInstalled = state.installed; drawnInstalledKnown = state.installedKnown
+            return
+        }
         val oldRows = drawnRows
         val appendOnly = oldRows != null && drawnInstalled == state.installed && drawnInstalledKnown == state.installedKnown && state.rows.take(oldRows.size) == oldRows
-        if (!appendOnly) list.removeAllViews()
+        if (!appendOnly) { list.removeAllViews(); badges.clear() }
         val additions = if (appendOnly) state.rows.drop(checkNotNull(oldRows).size) else state.rows
         drawnRows = state.rows; drawnInstalled = state.installed; drawnInstalledKnown = state.installedKnown
         additions.forEach { pack ->
@@ -152,12 +164,12 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
                 head.addView(MainUiViews.text(context, pack.name, 17f, theme.text, true).apply {
                     maxLines = 1; ellipsize = TextUtils.TruncateAt.END
                 }, LayoutParams(0, -2, 1f))
-                NativeScreenData.installedMatch(state.installed.takeIf { state.installedKnown }.orEmpty(), pack.id)?.let { installed ->
-                    head.addView(MainUiViews.text(context, if (installed.active) t("当前使用", "Current") else t("已安装", "Installed"), 12f, theme.accent, true).apply {
-                        setPadding(context.dp(8), context.dp(2), context.dp(8), context.dp(2))
-                        background = rounded(theme.accentSoft, context.dp(14f))
-                    })
-                }
+                head.addView(MainUiViews.text(context, "", 12f, theme.accent, true).apply {
+                    setPadding(context.dp(8), context.dp(2), context.dp(8), context.dp(2))
+                    background = rounded(theme.accentSoft, context.dp(14f))
+                    badges[pack.id] = this
+                    bindBadge(pack.id, this)
+                })
                 addView(head)
                 addView(MainUiViews.text(context, pack.description, 15f, theme.secondaryText).apply {
                     maxLines = 2; ellipsize = TextUtils.TruncateAt.END

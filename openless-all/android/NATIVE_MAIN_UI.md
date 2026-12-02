@@ -21,8 +21,14 @@ being migrated. Keeping their classes/JNI names is not proof they work.
 
 ## Current implementation
 
-- Native five-destination shell, bottom content scrim, animated two-platter Dock,
-  route/style/scroll restoration, system/IME insets and native modal controls.
+- Native four-root shell (overview, vocabulary, styles, settings), a stable 4+1
+  Dock and a global menu for secondary history/market/translation routes. Root
+  pages retain 104dp Dock clearance plus system insets. Fixed navigation chrome,
+  scroll-linked titles, a single cancel-safe edge-back arbiter, non-blocking
+  below-navigation notices, route/style/scroll restoration and native modal
+  controls are present. See [the mobile UI alignment audit](MOBILE_UI_ALIGNMENT.md)
+  for tested changes and the substantial remaining design gaps; this is not full
+  iOS/prototype parity.
 - Real retained-history/activity reads, paged history details, vocabulary CRUD,
   style activation, independent marketplace list/detail/install pages, native
   settings and channel editing. The market query/sort/results survive tab and

@@ -24,7 +24,9 @@ class MainSettingsViewsTest {
 
     @Test fun groupedTokensAndInsetSeparatorsShareOneClippedCard() {
         assertEquals(16, MainUiSpace.PAGE)
-        assertEquals(Color.rgb(237, 236, 244), MainUiTheme.light().canvas)
+        assertEquals(Color.rgb(236, 238, 242), MainUiTheme.light().canvas)
+        assertEquals(Color.BLACK, MainUiTheme.dark().canvas)
+        assertEquals(Color.rgb(28, 28, 30), MainUiTheme.dark().surface)
         val group = MainSettingsGroup(context, "Privacy")
         group.addRow(MainSettingsRow(context, "Retention", "30 days"))
         group.addRow(MainSettingsRow(context, "Debug audio", "Off"))

@@ -186,12 +186,14 @@ object NativeToast {
             gravity = Gravity.CENTER
             setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
             background = dockGlass(context, theme)
-            elevation = context.dp(12f)
+            elevation = if (theme.canvas == Color.BLACK) 0f else context.dp(12f)
+            isClickable = false
+            isFocusable = false
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        val sysTop = ViewCompat.getRootWindowInsets(root)?.getInsets(WindowInsetsCompat.Type.systemBars())?.top ?: 0
+        val sysTop = ViewCompat.getRootWindowInsets(root)?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0
         root.addView(banner, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = sysTop + context.dp(12); marginStart = context.dp(20); marginEnd = context.dp(20)
+            topMargin = sysTop + context.dp(56); marginStart = context.dp(20); marginEnd = context.dp(20)
         })
         if (nativeMotionEnabled()) {
             banner.alpha = 0f; banner.translationY = -context.dp(8f)

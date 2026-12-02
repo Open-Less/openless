@@ -24,13 +24,13 @@ data class MainUiTheme(
 ) {
     companion object {
         fun light() = MainUiTheme(
-            Color.rgb(237, 236, 244), Color.WHITE, Color.rgb(24, 24, 27),
+            Color.rgb(236, 238, 242), Color.rgb(248, 249, 251), Color.rgb(24, 24, 27),
             Color.rgb(82, 82, 91), Color.rgb(43, 94, 237), Color.rgb(233, 239, 254),
             Color.rgb(228, 228, 231), Color.rgb(185, 28, 28)
         )
 
         fun dark() = MainUiTheme(
-            Color.rgb(19, 20, 23), Color.rgb(28, 28, 30), Color.rgb(244, 244, 245),
+            Color.BLACK, Color.rgb(28, 28, 30), Color.rgb(244, 244, 245),
             Color.rgb(180, 180, 189), Color.rgb(112, 158, 255), Color.rgb(37, 49, 75),
             Color.rgb(63, 63, 70), Color.rgb(255, 135, 135)
         )
@@ -54,9 +54,9 @@ object MainUiSpace {
     const val CARD_RADIUS = 24
     const val CONTROL_RADIUS = 12
     const val TOUCH_MIN = 48
-    const val DOCK_HEIGHT = 62
+    const val DOCK_HEIGHT = 56
     const val DOCK_GAP = 10
-    const val DOCK_CLEARANCE = 78
+    const val DOCK_CLEARANCE = 104
 }
 
 fun Context.dp(value: Int): Int =
