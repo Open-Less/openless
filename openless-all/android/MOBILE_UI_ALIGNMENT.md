@@ -4,7 +4,8 @@
 
 - 分支：`android-native-main-ui`；本轮开始时工作区干净。
 - 合入 `origin/beta` 的 `3ae4ba20e`，合并提交 `3b4bfb0e6`。
-- 唯一冲突是 `.github/workflows/android-apk.yml` 的修改/删除：采用上游删除。Android 构建和检查已迁入 `.github/workflows/build.yml`、`ci.yml` 和 `scripts/cicd/`，不恢复旧流程。
+- 唯一冲突是 `.github/workflows/android-apk.yml` 的修改/删除：采用上游删除，不恢复旧流程。**上游统一流水线未承接本独立原生 UI 工程**：`.github/workflows/build.yml`、`ci.yml` 经 `scripts/cicd/lib/platforms/android.mjs` 仍构建/检查旧 Tauri 工程 `openless-all/app/src-tauri/gen/android`。它们的成功不能证明本分支原生 UI 或 JNI 宿主已构建、测试或打包。
+- 独立原生工程使用 `openless-all/android/gradlew`（工程根为 `openless-all/android`）和 `openless-all/android/rust/Cargo.toml` 的 Rust host。无 JNI payload 的编译/JVM 检查与本地可安装包是两条不同入口；后者仅通过 `scripts/build-native-debug-acceptance.sh --accept-incomplete-native-debug` 的显式本地 debug 例外构建。完整命令和两条链路边界见 [NATIVE_MAIN_UI.md](NATIVE_MAIN_UI.md#build-entry-points-legacy-unified-ci-vs-standalone-native)。生产 APK/AAB 必须继续拒绝 `readyForDistribution=false`，debug acceptance 不是生产发布或统一 CI 的替代品。
 - 导航以 `docs/design/mobile-design-summary.md`、原型最终 `P01–P16` / 动效标记及 iOS `RootShellView.swift` 为准。盘点清单前部仍有旧的历史 Tab / 双底栏描述，不据此恢复旧设计。
 - 同时参考交互审查的 **2026-12-02 复核**（而非把初审缺陷全部当作仍未修复）。原型审查不等于原生或真机验收。
 - **本轮完成基础壳层及若干真实交互修复，不代表全部设计缺口已经补齐。** 当前宿主仍保持 `readyForDistribution=false`；未改发布门禁、安装 APK、授予权限或改动实机数据。

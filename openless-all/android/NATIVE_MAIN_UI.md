@@ -118,6 +118,35 @@ Packaging scans the actual native library's NUL-terminated metadata in bounded
 memory, rejects missing/invalid/duplicate/false metadata and refuses incomplete
 payloads. There is no `allowIncomplete` publishing switch.
 
+## Build entry points: legacy unified CI vs standalone native
+
+These are separate projects with the same application ID, not interchangeable
+checks or packaging routes:
+
+| Entry | Actual target | What success establishes |
+| --- | --- | --- |
+| `.github/workflows/build.yml`, `ci.yml` via `scripts/cicd/lib/platforms/android.mjs` | Legacy Tauri host and `openless-all/app/src-tauri/gen/android` | Legacy Android build/check results only; **not** coverage of this standalone UI or Rust host |
+| `openless-all/android/gradlew -p openless-all/android` | This standalone native Views project | Native Kotlin compilation and JVM tests; no native payload required for these tasks |
+| `cargo test --manifest-path openless-all/android/rust/Cargo.toml --locked` | This standalone Rust/JNI host and shared Core dependencies | Host tests on the build machine, not arm64 Android linking or device acceptance |
+| `openless-all/android/scripts/build-native-debug-acceptance.sh --accept-incomplete-native-debug` | This standalone Gradle project + freshly built arm64 Rust host + Rime/Sherpa libraries and data | Local, debug-signed acceptance APK only; retains `readyForDistribution=false` |
+
+From the **repository root**, with a complete JDK21, SDK and external cache
+variables configured as below, the explicit independent check commands are:
+
+```sh
+./openless-all/android/gradlew -p openless-all/android \
+  :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
+cargo test --manifest-path openless-all/android/rust/Cargo.toml --locked
+```
+
+These commands do not silently redirect into the generated Tauri project. This
+standalone target is **not wired into unified CI**; changing that coverage needs
+a separate integration and its upstream workflow contract tests. The local debug
+acceptance script explicitly refuses CI and release signing credentials. Its
+opt-in applies only to debug APK acceptance; production APK/AAB validators must
+continue rejecting an incomplete host. Do not flip host readiness or reuse the
+debug opt-in to satisfy a release gate.
+
 ## Local compile/test
 
 Use a complete JDK21, Android platform37 and the shared external caches. For
@@ -151,7 +180,12 @@ OPENLESS_ANDROID_JAVA_HOME=/absolute/path/to/full-jdk21 \
 ```
 
 By default the signed arm64-only APK and SHA-256 sidecar go to `/data`; override
-`OPENLESS_DEBUG_APK_OUTPUT` with a new absolute file path if necessary. All build
+`OPENLESS_DEBUG_APK_OUTPUT` with a new absolute file path if necessary. The script
+refuses an existing output path. To replace a named local acceptance APK, build
+to a new candidate path first, verify its size, signature, alignment, ZIP entries,
+JNI metadata and hash, then replace the named artifact and regenerate its SHA-256
+sidecar for the final pathname. Do not delete the last usable APK before the new
+candidate passes validation. All build
 logs and isolated strip/staging files stay under the external cache. The script
 keeps host readiness false, does not change production or AAB packaging gates,
 and does not install, grant permissions, switch IME or reset any data. See the
