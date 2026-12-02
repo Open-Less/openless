@@ -798,6 +798,16 @@ final class GiellaKeyboardView: UIView,
         if let label = key.accessibilityLabel(for: page, localizer: localizer) {
           kv.isAccessibilityElement = true
           kv.accessibilityLabel = label
+          switch key.type {
+          case .input(let character, _):
+            kv.accessibilityIdentifier = "keyboardKey-" + character.lowercased()
+          case .languageSwitch(let currentLanguage):
+            kv.accessibilityIdentifier = "keyboardLanguageToggle"
+            kv.accessibilityValue = currentLanguage
+            kv.accessibilityTraits = .button
+          default:
+            break
+          }
         } else if case .returnkey = key.type {
           kv.isAccessibilityElement = true
           kv.accessibilityLabel = returnKey.style.localizedLabel(localizer: localizer)

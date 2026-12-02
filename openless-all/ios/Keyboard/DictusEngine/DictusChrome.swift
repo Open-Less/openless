@@ -337,6 +337,8 @@ struct KeyboardWaveformView: View {
 enum OpenLessKeyboardAreaMode: Equatable {
   case keys
   case candidatesExpanded
+  case clipboard
+  case clipboardSearch
   case recording
 }
 
@@ -384,12 +386,15 @@ final class OpenLessKeyboardChromeModel: ObservableObject {
   @Published var interfaceLanguage: InterfaceLanguage = .system
 
   let waveformDriver = KeyboardWaveformDriver()
+  let clipboard = KeyboardClipboardPanelModel()
+  @Published var clipboardAvailable = false
 
   var localizer: InterfaceLocalizer { InterfaceLocalizer(language: interfaceLanguage) }
   func t(_ key: String) -> String { localizer.text(key) }
 
   // Callbacks wired by KeyboardViewController
   var onMicTap: () -> Void = {}
+  var onOpenClipboard: () -> Void = {}
   var onMicHoldStart: () -> Void = {}
   var onMicHoldEnd: (Bool) -> Void = { _ in }
   var onRecordingCancel: () -> Void = {}
@@ -593,6 +598,9 @@ struct OpenLessToolbarView: View {
       if !model.candidates.isEmpty {
         candidatesStrip
       } else {
+        if model.clipboardAvailable {
+          ClipboardIconButton("clipboard", title: model.t("剪贴板历史"), id: "keyboardClipboard", action: model.onOpenClipboard)
+        }
         idleLeftAndCenter
         Spacer(minLength: 4)
         modeSubmenuButton
@@ -739,6 +747,12 @@ struct OpenLessToolbarView: View {
 
       Divider()
 
+      if !model.hasFullAccess {
+        Button(action: model.onOpenClipboard) {
+          Label(model.t("剪贴板历史"), systemImage: "clipboard")
+        }
+      }
+
       Button {
         model.onSwapVoicePlacement()
       } label: {
@@ -781,6 +795,8 @@ struct OpenLessToolbarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(DictusGlassPressStyle())
+        .accessibilityLabel(Text(verbatim: model.t("返回")))
+        .accessibilityIdentifier("dismissKeyboardPredictions")
       }
       SharpCandidateStripView(
         candidates: model.candidates,
@@ -1005,11 +1021,18 @@ struct OpenLessKeyboardChrome: View {
         }
       }
       .opacity(model.areaMode == .recording ? 0 : 1)
-      .allowsHitTesting(model.areaMode != .recording)
+      .allowsHitTesting(model.areaMode == .keys || model.areaMode == .candidatesExpanded)
+      .opacity(model.areaMode == .clipboard || model.areaMode == .clipboardSearch ? 0 : 1)
+      .accessibilityHidden(model.areaMode != .keys && model.areaMode != .candidatesExpanded)
 
       if model.areaMode == .recording {
         OpenLessRecordingOverlay(model: model)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+      if model.areaMode == .clipboard {
+        KeyboardClipboardPanel(model: model.clipboard, localizer: model.localizer)
+      } else if model.areaMode == .clipboardSearch {
+        KeyboardClipboardSearchBar(model: model.clipboard, localizer: model.localizer)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

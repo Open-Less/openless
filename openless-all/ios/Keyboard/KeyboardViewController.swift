@@ -31,6 +31,19 @@ final class KeyboardViewController: UIInputViewController {
   private var observer: MailboxObserver?
   private var cachedConfiguredCapabilities: KeyboardVoiceCapabilities?
   private var currentProposalGeneration: UInt64?
+  private var clipboardStore: Mailbox?
+  private var clipboardDocumentID: UUID?
+  private var clipboardSearchLanguage: KeyboardLanguage?
+
+  private var clipboardPanel: KeyboardClipboardPanelModel { chromeModel.clipboard }
+  private var canUseClipboard: Bool {
+    guard hasFullAccess, textDocumentProxy.isSecureTextEntry != true else { return false }
+    let blockedContentTypes: [UITextContentType] = [.password, .newPassword, .oneTimeCode]
+    return !blockedContentTypes.contains(textDocumentProxy.textContentType ?? .init(rawValue: ""))
+  }
+
+  private var isSearchingClipboard: Bool { chromeModel.areaMode == .clipboardSearch }
+  private var clipboardLayoutLanguage: KeyboardLanguage { clipboardSearchLanguage ?? preferences.language }
 
   // MARK: - Dictus UI Hierarchy
   private let chromeModel = OpenLessKeyboardChromeModel()
@@ -245,6 +258,7 @@ final class KeyboardViewController: UIInputViewController {
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     keyboardIsVisible = false
+    closeClipboard(refresh: false)
     commitComposition()
     if hasMarkedText {
       textDocumentProxy.unmarkText()
@@ -352,15 +366,19 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func applyAreaModeLayout(_ mode: OpenLessKeyboardAreaMode) {
+    let gridHeight = computeKeyGridHeight()
     let totalHeight = computeTotalKeyboardHeight()
+    keyboardHeightConstraint?.constant = mode == .clipboardSearch
+      ? gridHeight - KeyboardClipboardSearchBar.candidateHeight : gridHeight
     switch mode {
-    case .keys:
+    case .keys, .clipboardSearch:
       giellaKeyboard?.isHidden = false
       giellaKeyboard?.alpha = 1
       hostingHeightConstraint?.constant = OpenLessToolbarView.toolbarHeight
+        + (mode == .clipboardSearch ? KeyboardClipboardSearchBar.candidateHeight : 0)
       hostingBottomExpanded?.isActive = false
       hostingBottomIdle?.isActive = true
-    case .candidatesExpanded:
+    case .candidatesExpanded, .clipboard:
       giellaKeyboard?.isHidden = true
       giellaKeyboard?.alpha = 1
       hostingHeightConstraint?.constant = totalHeight
@@ -385,17 +403,19 @@ final class KeyboardViewController: UIInputViewController {
 
   private func rebuildKeyboardIfNeeded(force: Bool = false) {
     let needsGlobe = needsInputModeSwitchKey
+    let language = clipboardLayoutLanguage
+    let placement: VoiceButtonPlacement = isSearchingClipboard ? .toolbar : preferences.voiceButtonPlacement
     guard force
       || builtNeedsGlobe != needsGlobe
-      || builtLanguage != preferences.language
-      || builtVoicePlacement != preferences.voiceButtonPlacement else { return }
+      || builtLanguage != language
+      || builtVoicePlacement != placement else { return }
     builtNeedsGlobe = needsGlobe
-    builtLanguage = preferences.language
-    builtVoicePlacement = preferences.voiceButtonPlacement
+    builtLanguage = language
+    builtVoicePlacement = placement
     let definition = OpenLessKeyboardLayouts.build(
-      language: preferences.language,
+      language: language,
       needsGlobe: needsGlobe,
-      voiceButtonPlacement: preferences.voiceButtonPlacement,
+      voiceButtonPlacement: placement,
       localizer: uiText
     )
     giellaKeyboard?.localizer = uiText
@@ -408,6 +428,7 @@ final class KeyboardViewController: UIInputViewController {
   // MARK: - Chrome Callbacks
 
   private func wireChromeCallbacks() {
+    wireClipboardCallbacks()
     chromeModel.onMicTap = { [weak self] in self?.handleMicTap() }
     chromeModel.onMicHoldStart = { [weak self] in self?.handleMicHoldBegin(fromBottomKey: false) }
     chromeModel.onMicHoldEnd = { [weak self] cancelled in self?.handleMicHoldEnd(cancelled: cancelled) }
@@ -492,6 +513,169 @@ final class KeyboardViewController: UIInputViewController {
     guard chromeModel.areaMode != mode else { return }
     chromeModel.areaMode = mode
     applyAreaModeLayout(mode)
+  }
+
+  // MARK: - Clipboard History
+
+  private func wireClipboardCallbacks() {
+    chromeModel.onOpenClipboard = { [weak self] in self?.openClipboard() }
+    clipboardPanel.onClose = { [weak self] in self?.closeClipboard() }
+    clipboardPanel.onSearch = { [weak self] in self?.beginClipboardSearch() }
+    clipboardPanel.onSearchDone = { [weak self] in self?.finishClipboardSearch() }
+    clipboardPanel.onClearQuery = { [weak self] in self?.clipboardPanel.query = "" }
+    clipboardPanel.onCandidate = { [weak self] in self?.selectClipboardCandidate(at: $0) }
+    clipboardPanel.onImport = { [weak self] in self?.saveClipboardItems($0) }
+    clipboardPanel.onInsert = { [weak self] in self?.insertClipboardEntry($0) }
+    clipboardPanel.onDelete = { [weak self] id in
+      self?.updateClipboard { $0.remove(id) }
+    }
+    clipboardPanel.onClearHistory = { [weak self] in
+      guard let self else { return }
+      if self.updateClipboard({ $0.clear() }) {
+        self.clipboardPanel.query = ""
+        self.clipboardPanel.page = .list
+      }
+    }
+  }
+
+  private func openClipboard() {
+    guard keyboardIsVisible, currentVoicePresentation() == .idle else { return }
+    guard hasFullAccess else {
+      showNotice("需要完全访问权限")
+      return
+    }
+    guard canUseClipboard,
+          clipboardDocumentID == nil, let document = DocumentIdentity.read(from: textDocumentProxy) else { return }
+    do {
+      let store = try SharedContainer.openKeyboardClipboard()
+      let history = try store.keyboardClipboardHistory()
+      commitComposition()
+      guard DocumentIdentity.read(from: textDocumentProxy) == document else { return }
+      giellaKeyboard?.cancelActiveInteractions()
+      clipboardPanel.reset()
+      clipboardPanel.history = history
+      clipboardStore = store
+      clipboardDocumentID = document
+      setAreaMode(.clipboard)
+    } catch {
+      showNotice("剪贴板历史暂不可用")
+    }
+  }
+
+  private func closeClipboard(refresh: Bool = true) {
+    guard clipboardDocumentID != nil else { return }
+    if isSearchingClipboard { _ = rime?.clearComposition() }
+    clipboardDocumentID = nil
+    clipboardSearchLanguage = nil
+    clipboardPanel.reset()
+    clipboardStore?.close()
+    clipboardStore = nil
+    setAreaMode(.keys)
+    rebuildKeyboardIfNeeded()
+    if refresh { handleHostTextContextChange() }
+  }
+
+  private func beginClipboardSearch() {
+    guard clipboardDocumentID != nil, canUseClipboard else { return }
+    clipboardPanel.feedback = nil
+    clipboardSearchLanguage = preferences.language
+    setAreaMode(.clipboardSearch)
+    rebuildKeyboardIfNeeded(force: true)
+  }
+
+  private func finishClipboardSearch() {
+    guard isSearchingClipboard else { return }
+    commitClipboardCandidate()
+    clipboardSearchLanguage = nil
+    setAreaMode(.clipboard)
+    rebuildKeyboardIfNeeded(force: true)
+  }
+
+  private func handleClipboardCharacter(_ text: String) {
+    guard let keyboard = giellaKeyboard else { return }
+    if clipboardLayoutLanguage == .chinese,
+       keyboard.page == .normal || keyboard.page == .shifted || keyboard.page == .capslock,
+       let rime, text.utf8.count == 1, let code = text.lowercased().utf8.first, (97...122).contains(code) {
+      let result = rime.processKey(Int32(code))
+      applyClipboardComposition(result)
+      if !result.handled { appendClipboardQuery(text) }
+    } else {
+      commitClipboardCandidate()
+      appendClipboardQuery(text)
+    }
+    if keyboard.page == .shifted { keyboard.page = .normal }
+  }
+
+  private func applyClipboardComposition(_ result: OLRimeSnapshot) {
+    appendClipboardQuery(result.committedText)
+    clipboardPanel.preedit = result.preedit
+    clipboardPanel.candidates = result.candidates
+  }
+
+  private func selectClipboardCandidate(at index: Int) {
+    guard isSearchingClipboard, clipboardPanel.candidates.indices.contains(index), let rime else { return }
+    applyClipboardComposition(rime.selectCandidate(UInt(index)))
+  }
+
+  private func commitClipboardCandidate() {
+    guard isSearchingClipboard, !clipboardPanel.preedit.isEmpty, let rime else { return }
+    let fallback = clipboardPanel.candidates.first ?? clipboardPanel.preedit
+    let result = rime.commitComposition()
+    appendClipboardQuery(result.committedText.isEmpty ? fallback : result.committedText)
+    _ = rime.clearComposition()
+    clipboardPanel.preedit = ""
+    clipboardPanel.candidates = []
+  }
+
+  private func appendClipboardQuery(_ suffix: String) {
+    guard !suffix.isEmpty else { return }
+    clipboardPanel.query = String((clipboardPanel.query + suffix).prefix(160))
+  }
+
+  @discardableResult
+  private func updateClipboard(_ change: (inout KeyboardClipboardHistory) -> Void) -> Bool {
+    guard let clipboardStore, canUseClipboard, keyboardIsVisible,
+          clipboardDocumentID == DocumentIdentity.read(from: textDocumentProxy) else { return false }
+    do {
+      clipboardPanel.history = try clipboardStore.updateKeyboardClipboardHistory(change)
+      clipboardPanel.feedback = nil
+      return true
+    } catch {
+      clipboardPanel.feedback = "剪贴板历史暂不可用"
+      return false
+    }
+  }
+
+  private func saveClipboardItems(_ items: [String]) {
+    guard chromeModel.areaMode == .clipboard, clipboardPanel.page == .list else { return }
+    var saved = false
+    let succeeded = updateClipboard { history in
+      for item in items.prefix(KeyboardClipboardHistory.maximumEntries).reversed() {
+        if history.save(item) { saved = true }
+      }
+    }
+    if succeeded {
+      if saved { clipboardPanel.query = "" }
+      clipboardPanel.feedback = saved ? "已保存到剪贴板历史" : "没有可保存的文字（每项上限 16 KB）"
+    }
+  }
+
+  private func insertClipboardEntry(_ entry: KeyboardClipboardEntry) {
+    guard let clipboardStore, canUseClipboard, keyboardIsVisible,
+          clipboardDocumentID == DocumentIdentity.read(from: textDocumentProxy) else { return }
+    do {
+      let history = try clipboardStore.keyboardClipboardHistory()
+      guard let current = history.entries.first(where: { $0.id == entry.id }) else {
+        clipboardPanel.history = history
+        clipboardPanel.page = .list
+        return
+      }
+      guard edit({ textDocumentProxy.insertText(current.text) }) else { return }
+      markVoiceTextInserted()
+      closeClipboard()
+    } catch {
+      clipboardPanel.feedback = "剪贴板历史暂不可用"
+    }
   }
 
   // MARK: - Connection & Preferences
@@ -594,7 +778,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func refreshRimeVocabulary() {
-    guard let rime else { return }
+    guard !isSearchingClipboard, let rime else { return }
     var phrases: [String] = []
     var revision = "unavailable"
     do {
@@ -677,6 +861,10 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func handleCharacterInput(_ text: String) {
+    if isSearchingClipboard {
+      handleClipboardCharacter(text)
+      return
+    }
     clearNotice()
     lastSpaceTapUptime = 0
     guard let keyboard = giellaKeyboard else { return }
@@ -704,6 +892,11 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func spaceTapped() {
+    if isSearchingClipboard {
+      if clipboardPanel.preedit.isEmpty { appendClipboardQuery(" ") }
+      else { commitClipboardCandidate() }
+      return
+    }
     clearNotice()
     if !preedit.isEmpty {
       commitComposition()
@@ -741,6 +934,10 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func pressReturn() {
+    if isSearchingClipboard {
+      finishClipboardSearch()
+      return
+    }
     guard primaryKeyEnabled else { return }
     if !preedit.isEmpty {
       commitRawComposition()
@@ -754,6 +951,12 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func toggleLanguage() {
+    if isSearchingClipboard {
+      commitClipboardCandidate()
+      clipboardSearchLanguage = clipboardLayoutLanguage == .chinese ? .english : .chinese
+      rebuildKeyboardIfNeeded()
+      return
+    }
     commitComposition()
     preferences.language = preferences.language == .chinese ? .english : .chinese
     englishWord = ""
@@ -779,7 +982,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func updateAutoCapitalization() {
-    guard let keyboard = giellaKeyboard,
+    guard !isSearchingClipboard, let keyboard = giellaKeyboard,
       preferences.language == .english,
       keyboard.page == .normal || keyboard.page == .shifted else { return }
     let type = textDocumentProxy.autocapitalizationType ?? .sentences
@@ -816,6 +1019,11 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func updateReturnKey() {
+    if isSearchingClipboard {
+      giellaKeyboard?.updateReturnKey(ReturnKeyAppearance(returnKeyTypeRawValue: UIReturnKeyType.search.rawValue,
+                                                          enablesReturnKeyAutomatically: false, hasText: true))
+      return
+    }
     let appearance = ReturnKeyAppearance(
       returnKeyTypeRawValue: textDocumentProxy.returnKeyType?.rawValue,
       enablesReturnKeyAutomatically: textDocumentProxy.enablesReturnKeyAutomatically,
@@ -889,6 +1097,16 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func deleteCharacter(byWord: Bool) -> DictusKeyRepeatOutcome {
+    if isSearchingClipboard {
+      if !clipboardPanel.preedit.isEmpty, let rime {
+        applyClipboardComposition(rime.processKey(0xff08))
+        return .deleted
+      }
+      let query = clipboardPanel.query
+      guard !query.isEmpty else { return .nothingToDelete }
+      clipboardPanel.query = String(query.dropLast(byWord ? max(1, wordDeleteLength(in: query)) : 1))
+      return .deleted
+    }
     guard DocumentIdentity.read(from: textDocumentProxy) != nil else { return .unavailable }
     let hasContent: Bool
     if !preedit.isEmpty || textDocumentProxy.selectedText?.isEmpty == false {
@@ -957,6 +1175,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func refreshTypingCandidates(sync: Bool = true) {
+    guard !isSearchingClipboard else { return }
     if preferences.language == .english { updateEnglishCandidates(sync: sync) }
     else if preedit.isEmpty { updateChineseCandidates(sync: sync) }
   }
@@ -1131,7 +1350,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func beginVoiceCapture() {
-    guard let hostView = inputView else { return }
+    guard !isSearchingClipboard, let hostView = inputView else { return }
     clearNotice()
     commitComposition()
     voiceFeedback(starting: true)
@@ -1159,7 +1378,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func handleMicHoldBegin(fromBottomKey: Bool) {
-    guard !localPhase.isBusy else { return }
+    guard !localPhase.isBusy, !isSearchingClipboard else { return }
     holdVoiceActive = true
     holdStartedOnBottomKey = fromBottomKey
     beginVoiceCapture()
@@ -1310,6 +1529,12 @@ final class KeyboardViewController: UIInputViewController {
 
   private func syncChromeState() {
     let presentation = currentVoicePresentation()
+    let clipboardAvailable = canUseClipboard && presentation == .idle
+    if chromeModel.clipboardAvailable != clipboardAvailable { chromeModel.clipboardAvailable = clipboardAvailable }
+    if let clipboardDocumentID,
+       !clipboardAvailable || DocumentIdentity.read(from: textDocumentProxy) != clipboardDocumentID {
+      closeClipboard(refresh: false)
+    }
     let dictusStatus: DictusDictationStatus
     switch presentation {
     case .idle: dictusStatus = .idle
@@ -1384,6 +1609,8 @@ final class KeyboardViewController: UIInputViewController {
     let nextAreaMode: OpenLessKeyboardAreaMode
     if presentation != .idle {
       nextAreaMode = .recording
+    } else if clipboardDocumentID != nil {
+      nextAreaMode = isSearchingClipboard ? .clipboardSearch : .clipboard
     } else if chromeModel.areaMode == .candidatesExpanded && !candidates.isEmpty {
       nextAreaMode = .candidatesExpanded
     } else {
@@ -1489,7 +1716,8 @@ extension KeyboardViewController: GiellaKeyboardViewDelegate {
       }
       keyboard.page = (keyboard.page == .normal) ? .shifted : .normal
     case .symbols:
-      commitComposition()
+      if isSearchingClipboard { commitClipboardCandidate() }
+      else { commitComposition() }
       keyboard.page = (keyboard.page == .symbols1 || keyboard.page == .symbols2) ? .normal : .symbols1
     case .shiftSymbols:
       keyboard.page = (keyboard.page == .symbols1) ? .symbols2 : .symbols1
@@ -1520,12 +1748,14 @@ extension KeyboardViewController: GiellaKeyboardViewDelegate {
   }
 
   func didMoveCursor(_ movement: Int) {
+    guard !isSearchingClipboard else { return }
     commitComposition()
     edit { textDocumentProxy.adjustTextPosition(byCharacterOffset: movement) }
   }
 
   func trackpadTextContext() -> (before: String, after: String) {
-    (
+    if isSearchingClipboard { return ("", "") }
+    return (
       textDocumentProxy.documentContextBeforeInput ?? "",
       textDocumentProxy.documentContextAfterInput ?? ""
     )

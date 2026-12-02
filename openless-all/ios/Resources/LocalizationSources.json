@@ -2,11 +2,15 @@
   "scope": "Original App, Keyboard, PlatformShared and shared Contract.swift Chinese static literal inventory, plus additive main-integrated video/preview/Rime keys from Artifacts/execution-wave3/localization-new-keys.json. Original key provenance is retained from its earlier snapshot; additive key callsites were verified against the main integration source. Not proof of runtime coverage. Additive recording widget and foreground handoff keys include RecordingWidget static literals; historical translations and provenance are retained.",
   "entries": {
     "未开启麦克风权限，无法进行语音转写": {
-      "callsites": ["App/VoiceSettingsView.swift:17"],
+      "callsites": [
+        "App/VoiceSettingsView.swift:17"
+      ],
       "translationSource": "Native iOS App redesign"
     },
     "采集与权限": {
-      "callsites": ["App/VoiceSettingsView.swift:125"],
+      "callsites": [
+        "App/VoiceSettingsView.swift:125"
+      ],
       "translationSource": "Native iOS App redesign"
     },
     "\nPiP 使用公开 AVSampleBufferDisplayLayer/ContentSource；未调用私有接口。": {
@@ -11580,6 +11584,91 @@
         "App/StyleMarketView.swift:233"
       ],
       "translationSource": "Native iOS App redesign"
+    },
+    "剪贴板历史": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:76",
+        "Keyboard/DictusEngine/DictusChrome.swift:602",
+        "Keyboard/DictusEngine/DictusChrome.swift:752"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "保存当前剪贴板": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:85"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "清空剪贴板历史": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:92",
+        "Keyboard/KeyboardClipboardPanel.swift:206"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "搜索剪贴板": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:109",
+        "Keyboard/KeyboardClipboardPanel.swift:233"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "清除搜索": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:124"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "点按粘贴按钮保存当前剪贴板文字": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:131"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "未找到匹配的剪贴板记录": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:131"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "插入到输入框": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:164",
+        "Keyboard/KeyboardClipboardPanel.swift:194"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "查看全文": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:172"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "清空剪贴板历史？": {
+      "callsites": [
+        "Keyboard/KeyboardClipboardPanel.swift:203"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "剪贴板历史暂不可用": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:561",
+        "Keyboard/KeyboardViewController.swift:639",
+        "Keyboard/KeyboardViewController.swift:672"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "已保存到剪贴板历史": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:654"
+      ],
+      "translationSource": "Native iOS clipboard history"
+    },
+    "没有可保存的文字（每项上限 16 KB）": {
+      "callsites": [
+        "Keyboard/KeyboardViewController.swift:654"
+      ],
+      "translationSource": "Native iOS clipboard history"
     }
   },
   "infoPlistEntries": {

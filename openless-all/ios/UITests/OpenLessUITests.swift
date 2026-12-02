@@ -1,6 +1,7 @@
 import XCTest
 import OpenLessShared
 import CoreFoundation
+import UIKit
 
 @MainActor
 final class OpenLessUITests: XCTestCase {
@@ -78,6 +79,58 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(entry.waitForExistence(timeout: 5))
     entry.tap()
     app.buttons["删除词条"].tap()
+  }
+
+  func testKeyboardClipboardSearchAndInsert() {
+    let app = XCUIApplication()
+    app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-ol.ios.interfaceLanguage", "zh-Hans"]
+    app.launch()
+    installKeyboard(in: app, fullAccess: true)
+    app.buttons["dockTab-3"].tap()
+    let keyboardSettings = app.buttons["settings-keyboard"]
+    show(keyboardSettings, in: app)
+    keyboardSettings.tap()
+    let editor = openEditor(app)
+    selectOpenLess(app)
+    restoreKeyboardToolbar(in: app)
+
+    let openClipboard = app.buttons["keyboardClipboard"]
+    XCTAssertTrue(openClipboard.waitForExistence(timeout: 8), app.debugDescription)
+    openClipboard.tap()
+    let importText = app.buttons["keyboardClipboardImport"]
+    XCTAssertTrue(importText.waitForExistence(timeout: 5))
+    let startingValue = editor.value as? String
+    let suffix = UUID().uuidString.prefix(6)
+    let first = "clipboard fox \(suffix)"
+    let second = "clipboard fern \(suffix)"
+    for text in [first, second] {
+      UIPasteboard.general.string = text
+      importText.tap()
+      XCTAssertTrue(app.buttons.matching(identifier: "keyboardClipboardEntry")
+        .matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: 8))
+    }
+
+    app.buttons["keyboardClipboardClose"].tap()
+    XCTAssertTrue(openClipboard.waitForExistence(timeout: 5))
+    openClipboard.tap()
+
+    app.buttons["keyboardClipboardSearch"].tap()
+    // Select the Latin layout for this query, regardless of the host keyboard's default.
+    let language = app.buttons["keyboardLanguageToggle"]
+    XCTAssertTrue(language.exists)
+    if language.value as? String == "中" { language.tap() }
+    for letter in "fox" { app.descendants(matching: .any)["keyboardKey-\(letter)"].firstMatch.tap() }
+    XCTAssertTrue(app.staticTexts["keyboardClipboardQuery"].exists)
+    app.buttons["keyboardClipboardSearchDone"].tap()
+    XCTAssertEqual(editor.value as? String, startingValue)
+    let entry = app.buttons.matching(identifier: "keyboardClipboardEntry")
+      .matching(NSPredicate(format: "label CONTAINS %@", first)).firstMatch
+    XCTAssertTrue(entry.waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons.matching(identifier: "keyboardClipboardEntry")
+      .matching(NSPredicate(format: "label CONTAINS %@", second)).firstMatch.exists)
+    entry.tap()
+    expectValue(first, on: editor)
+    capture(app, name: "keyboard-clipboard-pasted-to-host")
   }
   private func show(_ element: XCUIElement, in app: XCUIApplication, attempts: Int = 8) {
     for _ in 0..<attempts {

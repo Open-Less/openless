@@ -56,6 +56,17 @@ enum SharedContainer {
     }
     return store
   }
+
+  static func openKeyboardClipboard() throws -> Mailbox {
+    guard let location = location() else { throw ContractError.unavailable }
+    var directory = location.directory.appendingPathComponent("keyboard-clipboard", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                            attributes: [.protectionKey: FileProtectionType.complete])
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try directory.setResourceValues(values)
+    return try Mailbox(url: directory.appendingPathComponent("history.sqlite"))
+  }
   static func post(_ name: String) { notify_post(name) }
 }
 

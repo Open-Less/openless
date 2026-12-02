@@ -91,6 +91,25 @@ public final class Mailbox: @unchecked Sendable {
       return try SharedContract.decode(type, from: blob(stmt, column: 0))
     }
   }
+
+  private static let keyboardClipboardKey = "keyboard.clipboard.v1"
+
+  public func keyboardClipboardHistory() throws -> KeyboardClipboardHistory {
+    try value(KeyboardClipboardHistory.self, for: Self.keyboardClipboardKey) ?? .init()
+  }
+
+  /// Serialize read-modify-write across keyboard instances in different hosts.
+  public func updateKeyboardClipboardHistory(
+    _ change: (inout KeyboardClipboardHistory) -> Void
+  ) throws -> KeyboardClipboardHistory {
+    try transaction {
+      var history = try keyboardClipboardHistory()
+      let original = history
+      change(&history)
+      if history != original { try set(history, for: Self.keyboardClipboardKey) }
+      return history
+    }
+  }
   public func storeInsertion(_ insertion: InsertionRequest) throws {
     guard insertion.text.utf8.count <= SharedContract.maxTextBytes else {
       throw ContractError.tooLarge

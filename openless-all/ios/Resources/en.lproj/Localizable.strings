@@ -1820,3 +1820,18 @@
 "（无内容）" = "No content";
 "（无提示词正文）" = "No prompt available";
 "（暂无提示词预览）" = "No prompt preview";
+
+// Keyboard clipboard history
+"剪贴板历史" = "Clipboard History";
+"保存当前剪贴板" = "Save current clipboard";
+"清空剪贴板历史" = "Clear clipboard history";
+"搜索剪贴板" = "Search clipboard";
+"清除搜索" = "Clear search";
+"点按粘贴按钮保存当前剪贴板文字" = "Tap Paste to save the current clipboard text";
+"未找到匹配的剪贴板记录" = "No matching clipboard entries";
+"插入到输入框" = "Insert into the text field";
+"查看全文" = "View full text";
+"清空剪贴板历史？" = "Clear clipboard history?";
+"剪贴板历史暂不可用" = "Clipboard history is temporarily unavailable";
+"已保存到剪贴板历史" = "Saved to clipboard history";
+"没有可保存的文字（每项上限 16 KB）" = "No text to save (16 KB per entry)";

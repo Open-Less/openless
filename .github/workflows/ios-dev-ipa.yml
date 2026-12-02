@@ -109,6 +109,7 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/openless-ui.xcresult" \
             -parallel-testing-enabled NO -collect-test-diagnostics never \
             -only-testing:OpenLessUITests/OpenLessUITests/testLiquidGlassDockSearchAndVocabulary \
+            -only-testing:OpenLessUITests/OpenLessUITests/testKeyboardClipboardSearchAndInsert \
             -only-testing:OpenLessAppTests CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test
       - name: Upload simulator test results
         if: always()
