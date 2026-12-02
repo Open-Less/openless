@@ -7,6 +7,51 @@ import {
   isCi,
 } from './context.mjs';
 
+const OPTIONAL_SIGNING_ENV_KEYS = [
+  'APPLE_CERTIFICATE',
+  'APPLE_CERTIFICATE_PASSWORD',
+  'APPLE_SIGNING_IDENTITY',
+  'APPLE_ID',
+  'APPLE_PASSWORD',
+  'APPLE_TEAM_ID',
+  'APPLE_PROVIDER_SHORT_NAME',
+  'APPLE_API_KEY',
+  'APPLE_API_ISSUER',
+  'APPLE_API_KEY_PATH',
+  'TAURI_SIGNING_PRIVATE_KEY',
+  'TAURI_SIGNING_PRIVATE_KEY_PASSWORD',
+  'ANDROID_KEYSTORE_BASE64',
+  'ANDROID_KEYSTORE_PASSWORD',
+  'ANDROID_KEY_ALIAS',
+  'ANDROID_KEY_PASSWORD',
+  'HARMONY_RELEASE_CERT_BASE64',
+  'HARMONY_RELEASE_PROFILE_BASE64',
+  'HARMONY_RELEASE_KEYSTORE_BASE64',
+  'HARMONY_RELEASE_KEYSTORE_PASSWORD',
+  'HARMONY_RELEASE_KEY_PASSWORD',
+  'HARMONY_TEST_CERT_BASE64',
+  'HARMONY_TEST_PROFILE_BASE64',
+  'HARMONY_TEST_KEYSTORE_BASE64',
+  'HARMONY_TEST_KEYSTORE_PASSWORD',
+  'HARMONY_TEST_KEY_PASSWORD',
+  'APPGALLERY_CLIENT_ID',
+  'APPGALLERY_CLIENT_SECRET',
+  'APPGALLERY_APP_ID',
+];
+
+export function sanitizeSigningEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of OPTIONAL_SIGNING_ENV_KEYS) {
+    if (key in env && (env[key] === undefined || String(env[key]).trim() === '')) {
+      delete env[key];
+    }
+  }
+  if (!env.TAURI_SIGNING_PRIVATE_KEY) {
+    delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
+  }
+  return env;
+}
+
 export function buildNpmEnv(baseEnv = process.env) {
   return {
     ...baseEnv,
@@ -23,9 +68,10 @@ export function buildCargoEnv({
   platform = process.platform,
   mode = 'release',
 } = {}) {
+  const sanitized = sanitizeSigningEnv(baseEnv);
   const env = {
-    ...baseEnv,
-    CARGO_TERM_COLOR: baseEnv.CARGO_TERM_COLOR ?? 'always',
+    ...sanitized,
+    CARGO_TERM_COLOR: sanitized.CARGO_TERM_COLOR ?? 'always',
   };
 
   const memGib = Math.floor(totalmem() / 1024 ** 3);

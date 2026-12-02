@@ -32,10 +32,9 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install Rust toolchain (${{ inputs.toolchain }})
+    - name: Install Rust toolchain (1.99.0)
       uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
       with:
-        toolchain: ${{ inputs.toolchain }}
         targets: ${{ inputs.targets }}
         components: ${{ inputs.components }}
 

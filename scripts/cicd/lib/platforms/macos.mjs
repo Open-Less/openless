@@ -9,14 +9,33 @@ import {
   isCi,
   runCommand,
 } from '../context.mjs';
-import { buildCargoEnv } from '../toolchain.mjs';
+import { buildCargoEnv, sanitizeSigningEnv } from '../toolchain.mjs';
+import { readAllVersions } from '../version.mjs';
 import { ensureFrontendDist, ensureNodeModules, runFrontendChecks } from './frontend.mjs';
 
-function setupAppleSigningKeychain(env, dryRun) {
-  const certBase64 = env.APPLE_CERTIFICATE || '';
-  const certPassword = env.APPLE_CERTIFICATE_PASSWORD || '';
+export function setupAppleSigningKeychain(env, dryRun) {
+  const sanitized = sanitizeSigningEnv(env);
+  const certBase64 = sanitized.APPLE_CERTIFICATE || '';
+  const certPassword = sanitized.APPLE_CERTIFICATE_PASSWORD || '';
+  const childEnv = { ...sanitized };
+  // Never forward raw PKCS#12 env vars to Tauri Bundler: when unset/empty, Tauri
+  // treats an empty string as a 0-byte PKCS#12 payload and fails codesign; when
+  // set, we import into an isolated keychain below and pass APPLE_SIGNING_IDENTITY.
+  delete childEnv.APPLE_CERTIFICATE;
+  delete childEnv.APPLE_CERTIFICATE_PASSWORD;
+
   if (!certBase64 || !certPassword) {
-    return { env: { ...env, APPLE_SIGNING_IDENTITY: env.APPLE_SIGNING_IDENTITY || '-' }, cleanup: () => {} };
+    delete childEnv.APPLE_ID;
+    delete childEnv.APPLE_PASSWORD;
+    delete childEnv.APPLE_TEAM_ID;
+    delete childEnv.APPLE_PROVIDER_SHORT_NAME;
+    delete childEnv.APPLE_API_KEY;
+    delete childEnv.APPLE_API_ISSUER;
+    delete childEnv.APPLE_API_KEY_PATH;
+    return {
+      env: { ...childEnv, APPLE_SIGNING_IDENTITY: childEnv.APPLE_SIGNING_IDENTITY || '-' },
+      cleanup: () => {},
+    };
   }
 
   const scratch = ensureScratchDir('openless-apple-keychain-');
@@ -91,7 +110,7 @@ function setupAppleSigningKeychain(env, dryRun) {
       }
       identity = match[1];
     }
-    return { env: { ...env, APPLE_SIGNING_IDENTITY: identity }, cleanup };
+    return { env: { ...childEnv, APPLE_SIGNING_IDENTITY: identity }, cleanup };
   } catch (err) {
     cleanup();
     throw err;
@@ -183,6 +202,7 @@ export function buildMacos({
       const appPath = join(macBundleDir, 'OpenLess.app');
       runMacosBundleSmoke({
         appPath,
+        expectedVersion: readAllVersions().tauriConf,
         arch: updaterArch,
         dryRun,
       });

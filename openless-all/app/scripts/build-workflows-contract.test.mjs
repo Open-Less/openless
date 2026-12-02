@@ -113,6 +113,13 @@ for (const actionName of readdirSync(actionsDir)) {
         /@[0-9a-f]{40}$/,
         `Third-party action in composite action ${actionName} must be SHA-pinned: ${step.uses}`,
       );
+      if (step.uses.startsWith('dtolnay/rust-toolchain@') && step.uses !== 'dtolnay/rust-toolchain@master') {
+        assert.equal(
+          'toolchain' in (step.with ?? {}),
+          false,
+          `Branch-pinned dtolnay/rust-toolchain in ${actionName} does not accept with.toolchain`,
+        );
+      }
     }
     if (step.run) {
       assert.doesNotMatch(

@@ -15,6 +15,8 @@ import {
   writeSha256Sums,
   writeUpdaterManifest,
 } from '../../../scripts/cicd/lib/release/manifest.mjs';
+import { setupAppleSigningKeychain } from '../../../scripts/cicd/lib/platforms/macos.mjs';
+import { buildCargoEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
 
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-release-test-'));
 try {
@@ -168,6 +170,44 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
     { encoding: 'utf8', env: pyEnv },
   );
   assert.equal(pyUnit.status, 0, pyUnit.stderr);
+
+  // 5. Empty-string secret env sanitization (prevents Tauri Bundler 0-byte PKCS#12 import failure)
+  const sanitized = sanitizeSigningEnv({
+    APPLE_CERTIFICATE: '',
+    APPLE_CERTIFICATE_PASSWORD: '   ',
+    APPLE_ID: '',
+    TAURI_SIGNING_PRIVATE_KEY: '',
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: 'secret-without-key',
+    KEEP_ME: '1',
+  });
+  assert.equal('APPLE_CERTIFICATE' in sanitized, false);
+  assert.equal('APPLE_CERTIFICATE_PASSWORD' in sanitized, false);
+  assert.equal('APPLE_ID' in sanitized, false);
+  assert.equal('TAURI_SIGNING_PRIVATE_KEY' in sanitized, false);
+  assert.equal('TAURI_SIGNING_PRIVATE_KEY_PASSWORD' in sanitized, false);
+  assert.equal(sanitized.KEEP_ME, '1');
+
+  const cargoSanitized = buildCargoEnv({
+    baseEnv: { APPLE_CERTIFICATE: '', TAURI_SIGNING_PRIVATE_KEY: '' },
+    platform: 'macos',
+    mode: 'fast',
+  });
+  assert.equal('APPLE_CERTIFICATE' in cargoSanitized, false);
+  assert.equal('TAURI_SIGNING_PRIVATE_KEY' in cargoSanitized, false);
+
+  const adhocSigning = setupAppleSigningKeychain(
+    {
+      APPLE_CERTIFICATE: '',
+      APPLE_CERTIFICATE_PASSWORD: '',
+      APPLE_ID: 'leftover@example.com',
+      APPLE_TEAM_ID: 'TEAM123',
+    },
+    true,
+  );
+  assert.equal(adhocSigning.env.APPLE_SIGNING_IDENTITY, '-');
+  assert.equal('APPLE_CERTIFICATE' in adhocSigning.env, false);
+  assert.equal('APPLE_ID' in adhocSigning.env, false);
+  assert.equal('APPLE_TEAM_ID' in adhocSigning.env, false);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
