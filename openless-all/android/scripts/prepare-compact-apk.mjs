@@ -251,9 +251,40 @@ function sha256(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
 }
 
+function comparablePath(value) {
+  const normalized = resolve(value);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
 function isSameOrInside(candidate, parent) {
-  if (candidate === parent) return true;
-  return candidate.startsWith(`${parent}${sep}`);
+  const comparableCandidate = comparablePath(candidate);
+  const comparableParent = comparablePath(parent);
+  if (comparableCandidate === comparableParent) return true;
+  return comparableCandidate.startsWith(`${comparableParent}${sep}`);
+}
+
+// Canonicalize unresolved targets through their nearest existing ancestor so
+// symlinked aliases (for example /var versus /private/var on macOS) cannot
+// bypass the source/target containment guard.
+function canonicalizeForComparison(path) {
+  let cursor = resolve(path);
+  const suffix = [];
+  while (true) {
+    let linkStat = null;
+    try {
+      linkStat = lstatSync(cursor);
+    } catch {}
+    if (linkStat?.isSymbolicLink()) {
+      throw new Error(`stageStrippedNativeLibs: symlinked path component is not supported: ${cursor}`);
+    }
+    if (existsSync(cursor)) break;
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    suffix.unshift(basename(cursor));
+    cursor = parent;
+  }
+  const canonicalBase = realpathSync(cursor);
+  return suffix.reduce((current, part) => join(current, part), canonicalBase);
 }
 
 function resolveRealPath(targetAbs) {
@@ -285,7 +316,7 @@ function assertPathArguments(sourceRoot, targetRoot, stripPath) {
   if (existsSync(targetAbs) && lstatSync(targetAbs).isSymbolicLink()) {
     throw new Error(`stageStrippedNativeLibs: target must not be a symlink: ${targetAbs}`);
   }
-  const targetReal = resolveRealPath(targetAbs);
+  const targetReal = canonicalizeForComparison(targetAbs);
   if (targetReal === sourceReal) {
     throw new Error('stageStrippedNativeLibs: source and target resolve to the same directory');
   }
@@ -305,8 +336,9 @@ function snapshotSourceFiles(root) {
       if (linkStat.isSymbolicLink()) {
         const real = realpathSync(absolute);
         const stat = statSync(real);
-        if (stat.isDirectory()) visit(real, relative);
-        else {
+        if (stat.isDirectory()) {
+          throw new Error(`stageStrippedNativeLibs: symlinked directories are not supported: ${absolute}`);
+        } else {
           files.push({
             relative,
             readFrom: real,
@@ -348,6 +380,25 @@ function verifySourceUnchanged(files) {
       throw new Error(`stageStrippedNativeLibs: source file changed during staging: ${file.sourcePath}`);
     }
   }
+}
+
+function writeCleanupPendingReceipt(targetAbs, backupRoot, metadata) {
+  const receipt = `${JSON.stringify(metadata, null, 2)}\n`;
+  const candidates = [
+    join(targetAbs, MARKER_FILE),
+    `${targetAbs}.cleanup-pending.json`,
+    `${backupRoot}.cleanup-pending.json`,
+  ];
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      writeFileSync(candidate, receipt);
+      return candidate;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error('unable to write cleanup receipt');
 }
 
 /**
@@ -408,6 +459,7 @@ export async function stageStrippedNativeLibs(sourceRoot, targetRoot, stripPath)
         sourceLinks: file.sourceLinks,
       })),
       noSizeGuarantee: true,
+      cleanupPending: null,
     };
     writeFileSync(join(tempRoot, MARKER_FILE), `${JSON.stringify(metadata, null, 2)}\n`);
 
@@ -422,11 +474,53 @@ export async function stageStrippedNativeLibs(sourceRoot, targetRoot, stripPath)
     try {
       renameSync(tempRoot, targetAbs);
     } catch (error) {
-      if (backupRoot) renameSync(backupRoot, targetAbs);
+      if (backupRoot) {
+        try {
+          renameSync(backupRoot, targetAbs);
+          backupRoot = null;
+        } catch (restoreError) {
+          // Keep a usable staging target even if the old directory cannot be
+          // restored immediately; the backup remains available for cleanup.
+          try {
+            renameSync(tempRoot, targetAbs);
+            metadata.cleanupPending = {
+              backupRoot,
+              error: restoreError.message,
+            };
+            writeFileSync(join(targetAbs, MARKER_FILE), `${JSON.stringify(metadata, null, 2)}\n`);
+          } catch {
+            // Preserve the original installation error below.
+          }
+          throw new Error(`staging replacement failed and rollback failed: ${error.message}; ${restoreError.message}`);
+        }
+      }
       throw error;
     }
     if (backupRoot) {
-      rmSync(backupRoot, { recursive: true, force: true });
+      try {
+        rmSync(backupRoot, { recursive: true, force: true });
+      } catch (error) {
+        metadata.cleanupPending = {
+          backupRoot,
+          error: error.message,
+        };
+        try {
+          writeCleanupPendingReceipt(targetAbs, backupRoot, metadata);
+        } catch (receiptError) {
+          // If no receipt location is writable, restore the old helper-owned
+          // target instead of leaving a published target plus an untracked backup.
+          try {
+            const failedTarget = `${targetAbs}.cleanup-failed-${process.pid}-${Date.now()}`;
+            renameSync(targetAbs, failedTarget);
+            renameSync(backupRoot, targetAbs);
+            rmSync(failedTarget, { recursive: true, force: true });
+            backupRoot = null;
+          } catch (restoreError) {
+            throw new Error(`cleanup receipt write failed: ${receiptError.message}; restore failed: ${restoreError.message}`);
+          }
+          throw new Error(`cleanup receipt write failed: ${receiptError.message}; restored previous target`);
+        }
+      }
       backupRoot = null;
     }
     return metadata;

@@ -26,6 +26,8 @@ class OpenLessOverlayStateTest {
             overlayRecordingFrameAction(ownsSession = false, processing = false, message = "voice edit capture failed"),
         )
         assertFalse(shouldAutoCancelOwnedSession(ownsSession = false))
+        assertFalse(canControlOverlayRecording(ownsSession = false))
+        assertTrue(canControlOverlayRecording(ownsSession = true))
     }
 
     @Test
@@ -57,6 +59,12 @@ class OpenLessOverlayStateTest {
         assertFalse(ownership.owned)
         ownership.markStarted()
         assertTrue(ownership.owned)
+        assertFalse(ownership.matches("before-start-ack"))
+        assertFalse(ownership.canControl(null))
+        ownership.bindSession("overlay-session")
+        assertTrue(ownership.matches("overlay-session"))
+        assertFalse(ownership.matches(null))
+        assertFalse(ownership.matches("ime-session"))
         // 终态/失败/手动手势都走同一个 release，后续外部帧只会镜像。
         ownership.release()
         assertFalse(ownership.owned)

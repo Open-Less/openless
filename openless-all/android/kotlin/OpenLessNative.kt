@@ -18,10 +18,11 @@ object OpenLessNative {
     /** Core command envelope (ok/value/error); must run off the UI thread. */
     @JvmStatic external fun nativeInvoke(command: String, argsJson: String): String
 
-    @JvmStatic external fun nativeStartDictation()
+    @JvmStatic external fun nativeStartDictation(startGeneration: Long)
+    @JvmStatic external fun nativeCancelDictationStart(startGeneration: Long)
 
 
-    @JvmStatic external fun nativeStartDictationWithTranslation(translation: Boolean)
+    @JvmStatic external fun nativeStartDictationWithTranslation(translation: Boolean, startGeneration: Long)
 
     @JvmStatic external fun nativeStopDictation()
 
@@ -29,10 +30,12 @@ object OpenLessNative {
 
 
     @JvmStatic external fun nativeStopDictationWithTranslation(translation: Boolean)
+    @JvmStatic external fun nativeStopDictationWithSession(sessionId: String, translation: Boolean, raw: Boolean, quickNote: Boolean)
 
     @JvmStatic external fun nativeStopDictationAsQuickNote()
 
     @JvmStatic external fun nativeCancelDictation()
+    @JvmStatic external fun nativeCancelDictationSession(sessionId: String)
     @JvmStatic external fun nativeObserveVocabularyText(generation: Long, text: String): Boolean
     @JvmStatic external fun nativeVocabularyObservationActive(generation: Long): Boolean
     @JvmStatic external fun nativeVocabularyObservationRemainingMs(generation: Long): Long
