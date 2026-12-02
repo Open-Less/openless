@@ -5438,6 +5438,7 @@ impl TauriTextInsertionSession {
                     let observe = self.context.insertion.observe_edits;
                     let restore = self.context.insertion.restore_clipboard_after_paste;
                     let shortcut = self.context.insertion.paste_shortcut;
+                    let target = self.insertion_target.clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         crate::host_document::insert_with_delivery_check(
                             &text,
@@ -5455,7 +5456,9 @@ impl TauriTextInsertionSession {
                             },
                             || {
                                 let inserter = crate::insertion::TextInserter::new();
-                                inserter.insert_guarded(&text, restore, shortcut, None, || true)
+                                inserter.insert_guarded(&text, restore, shortcut, None, || {
+                                    crate::selection::windows_foreground_window_matches(&target)
+                                })
                             },
                         )
                     })

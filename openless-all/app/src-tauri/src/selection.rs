@@ -1096,8 +1096,24 @@ pub(crate) fn reactivate_dictation_insertion_target(target: &SelectionInsertionT
     reactivate_insertion_target(target, false)
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_target_matches_for_reactivation(
+    captured_window: usize,
+    captured_pid: u32,
+    current_window: usize,
+    current_pid: u32,
+    exact_match: bool,
+    strict_control: bool,
+) -> bool {
+    if strict_control {
+        exact_match
+    } else {
+        current_window == captured_window && current_pid == captured_pid
+    }
+}
+
 fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control: bool) -> bool {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = strict_control;
     #[cfg(target_os = "windows")]
     {
@@ -1109,8 +1125,24 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
         let Some(captured) = target.windows else {
             return false;
         };
+        // Ordinary dictation (strict_control = false) in WebView2 / Electron / Chromium apps
+        // (e.g. Magpie, VS Code) keeps the same top-level HWND while child focus HWNDs shift
+        // across renderer sub-windows. When the original window is already foreground, return
+        // immediately without calling SetForegroundWindow or sleeping 80ms.
+        if capture_windows_selection_target().is_some_and(|current| {
+            windows_target_matches_for_reactivation(
+                captured.foreground_window,
+                captured.foreground_process_id,
+                current.foreground_window,
+                current.foreground_process_id,
+                current == captured,
+                strict_control,
+            )
+        }) {
+            return true;
+        }
         if captured.foreground_process_id == std::process::id() {
-            return capture_windows_selection_target().as_ref() == Some(&captured);
+            return false;
         }
         unsafe {
             let foreground = HWND(captured.foreground_window as *mut _);
@@ -1121,6 +1153,14 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
             let _ = SetForegroundWindow(foreground);
         }
         std::thread::sleep(Duration::from_millis(80));
+        if !strict_control
+            && capture_windows_selection_target().is_some_and(|current| {
+                current.foreground_window == captured.foreground_window
+                    && current.foreground_process_id == captured.foreground_process_id
+            })
+        {
+            return true;
+        }
         // Windows' focus-stealing rules may reject SetForegroundWindow. Recovery counts only if
         // the exact same window/control fingerprint is re-captured; do not blindly paste into the
         // current app just because the activation call returned.
@@ -2632,5 +2672,28 @@ mod tests {
         assert!(!macos_should_reactivate_target(self_pid, Some(1156), self_pid));
         // Reactivating an external app (e.g. Orca) after switching away stays allowed.
         assert!(macos_should_reactivate_target(1156, Some(9999), self_pid));
+    }
+
+    #[test]
+    fn windows_reactivation_allows_same_top_level_window_for_dictation_only() {
+        // Ordinary dictation (strict_control = false) accepts child HWND focus shifts within
+        // the same top-level window (e.g. WebView2 / Electron apps like Magpie).
+        assert!(windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x1001, 4242, false, false
+        ));
+        // Selection replacement (strict_control = true) still requires an exact fingerprint.
+        assert!(!windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x1001, 4242, false, true
+        ));
+        assert!(windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x1001, 4242, true, true
+        ));
+        // Different top-level window or PID is rejected in both modes.
+        assert!(!windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x2002, 4242, false, false
+        ));
+        assert!(!windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x1001, 9999, false, false
+        ));
     }
 }
