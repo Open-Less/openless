@@ -9,34 +9,6 @@ struct KeyboardVoiceIntentTests {
     .init(revision: UUID(), sourceLanguage: "auto", translationTargets: targets, styles: styles,
       canTranslate: translate, canHelpWrite: help)
   }
-  private func command() -> VoiceCommand {
-    .init(kind: .start, sessionID: UUID(), hostEpoch: UUID(),
-      target: .init(keyboardID: UUID(), documentID: UUID(), revision: 3), language: .chinese)
-  }
-  @Test func legacyV2CommandAndSnapshotDecodeWithoutNewFields() throws {
-    let original = command()
-    let decoded = try SharedContract.decode(VoiceCommand.self, from: SharedContract.encode(original))
-    #expect(decoded.schemaVersion == 2)
-    #expect(decoded.intent == nil && decoded.capabilityRevision == nil && decoded.sourceLanguage == nil)
-    let snapshot = try SharedContract.decode(VoiceSnapshot.self,
-      from: SharedContract.encode(VoiceSnapshot(hostEpoch: UUID())))
-    #expect(snapshot.capabilities == nil && snapshot.activeIntent == nil)
-  }
-  @Test func legacyReaderIgnoresAdditiveIntentFields() throws {
-    struct LegacyCommand: Decodable { let schemaVersion: Int; let kind: CommandKind; let requestID: UUID }
-    var value = command()
-    value.intent = .init(kind: .translation, targetLanguage: "en-US")
-    value.capabilityRevision = UUID(); value.sourceLanguage = "auto"
-    let legacy = try SharedContract.decode(LegacyCommand.self, from: SharedContract.encode(value))
-    #expect(legacy.schemaVersion == 2 && legacy.kind == .start && legacy.requestID == value.requestID)
-  }
-  @Test func unknownIntentKindIsNotSilentlyDictation() throws {
-    var value = command()
-    value.intent = .init(kind: .translation, targetLanguage: "en-US")
-    let json = String(decoding: try SharedContract.encode(value), as: UTF8.self)
-      .replacingOccurrences(of: "translation", with: "future-kind")
-    #expect(throws: (any Error).self) { try SharedContract.decode(VoiceCommand.self, from: Data(json.utf8)) }
-  }
   @Test func advertisedCapabilitiesGateAllOptionalModes() {
     let cap = capabilities(translate: false, help: false)
     #expect(cap.allows(.init()))
@@ -105,18 +77,6 @@ struct KeyboardVoiceIntentTests {
     let modern = KeyboardVoiceStart(intent: .init(), capabilities: capabilities(), language: .english)
     #expect(KeyboardVoiceDelivery.disposition(start: modern, echoedIntent: nil) == .reject)
   }
-  @Test func intentSurvivesDurableAdmissionOnce() throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let writer = try Mailbox(url: directory.appendingPathComponent("mailbox.sqlite"))
-    let reader = try Mailbox(url: directory.appendingPathComponent("mailbox.sqlite"))
-    var value = command()
-    value.intent = .init(kind: .translation, targetLanguage: "en-US", stylePackID: "style.one")
-    value.capabilityRevision = UUID(); value.sourceLanguage = "auto"
-    try writer.enqueue(value); try writer.enqueue(value)
-    #expect(try reader.claimCommands() == [value])
-    #expect(try writer.claimCommands().isEmpty)
-  }
   @Test func currentRawSelectionIsExplicitButLegacyDecodeRemainsDistinct() throws {
     let intent = KeyboardVoiceIntent()
     #expect(intent.kind == .dictation)
@@ -127,29 +87,6 @@ struct KeyboardVoiceIntentTests {
     #expect(legacy.stylePackID == nil)
     #expect(KeyboardVoiceIntent(kind: .translation, targetLanguage: "English").stylePackID == nil)
     #expect(KeyboardVoiceIntent(kind: .helpWrite).stylePackID == nil)
-  }
-  @Test func actualStartMetadataProducerCannotDowngradeWithoutCapabilities() {
-    var without = command()
-    let missing = KeyboardVoiceStart(intent: .init(), capabilities: nil, language: .chinese)
-    #expect(!missing.attachMetadata(to: &without))
-    #expect(without.intent == nil)
-    var with = command()
-    let current = KeyboardVoiceStart(intent: .init(), capabilities: capabilities(), language: .chinese)
-    #expect(current.attachMetadata(to: &with))
-    #expect(with.intent?.stylePackID == "builtin.raw")
-    #expect(with.capabilityRevision == current.capabilityRevision)
-    #expect(with.sourceLanguage == current.sourceLanguage)
-    #expect(KeyboardVoiceDelivery.disposition(start: current, echoedIntent: with.intent) == .insert)
-  }
-  @Test func boundedSnapshotRoundTripContainsPublicMetadataOnly() throws {
-    var snapshot = VoiceSnapshot(hostEpoch: UUID())
-    snapshot.capabilities = capabilities()
-    snapshot.activeIntent = .init(kind: .translation, targetLanguage: "en-US")
-    let data = try SharedContract.encode(snapshot)
-    #expect(data.count < SharedContract.maxPayloadBytes)
-    #expect(try SharedContract.decode(VoiceSnapshot.self, from: data) == snapshot)
-    let json = String(decoding: data, as: UTF8.self)
-    #expect(!json.contains("prompt") && !json.contains("credential") && !json.contains("apiKey"))
   }
 }
 

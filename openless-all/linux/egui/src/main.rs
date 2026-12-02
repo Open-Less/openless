@@ -46,7 +46,7 @@ mod linux_app {
         LinuxBackendBuilder, LinuxCapabilitySnapshot, LinuxHotkeyEvent, LinuxLaunchIntent,
         LinuxNativeRuntime, LinuxResourceLayout, Notification, PopupActionGuard, PopupChatMessage,
         PopupKind, PopupState, PopupSupervisor, PopupSupervisorEvent, PopupToHost,
-        SingleInstanceBroker, SingleInstanceRole, POPUP_PROTOCOL_VERSION,
+        SingleInstanceBroker, SingleInstanceRole, ASK_ANYTHING_AVAILABLE, POPUP_PROTOCOL_VERSION,
     };
     use window::*;
 
@@ -1345,15 +1345,20 @@ mod linux_app {
             }
         }
 
+        fn qa_panel_accepts_input(&self) -> bool {
+            self.qa_visible
+                && !self.polish_result_visible
+                && (ASK_ANYTHING_AVAILABLE || self.qa_edit.instruction_mode)
+        }
+
         fn show_qa_popup(&mut self) {
-            // 收起状态或润色结果模式下不得用 QA 快照把面板拉回来。
-            if !self.qa_visible || self.polish_result_visible {
+            if !self.qa_panel_accepts_input() {
                 return;
             }
-            self.ensure_popup(PopupKind::Qa);
             let Some(state) = self.qa_state.clone() else {
                 return;
             };
+            self.ensure_popup(PopupKind::Qa);
             self.send_popup(
                 PopupKind::Qa,
                 HostToPopup::QaSnapshot {
@@ -1679,6 +1684,16 @@ mod linux_app {
                     suggestions: Vec::new(),
                 },
             );
+            self.sync_reference_feedback(session_id);
+        }
+
+        fn sync_reference_feedback(&mut self, session_id: openless_core::SessionId) {
+            let feedback = openless_linux_egui::dictation_references::feedback(session_id);
+            self.send_popup(PopupKind::Capsule, HostToPopup::References {
+                version: POPUP_PROTOCOL_VERSION, session_id: session_id.to_string(),
+                sequence: self.last_event_sequence.saturating_mul(2).saturating_add(1), count: feedback.count, notice: feedback.notice,
+                notice_id: feedback.notice_id, expires_at_ms: feedback.expires_at_ms,
+            });
         }
 
         fn show_capsule_popup(&mut self) {
@@ -1867,8 +1882,9 @@ mod linux_app {
             match event {
                 PopupSupervisorEvent::Message(PopupToHost::SubmitQa {
                     session_id, text, ..
-                }) if self.expected_popup_session(PopupKind::Qa).as_deref()
-                    == Some(session_id.as_str()) =>
+                }) if self.qa_panel_accepts_input()
+                    && self.expected_popup_session(PopupKind::Qa).as_deref()
+                        == Some(session_id.as_str()) =>
                 {
                     if let Some(backend) = self.backend() {
                         // 空态面板没有 Core 会话：仍然允许发送，由 Core 在
@@ -1901,8 +1917,9 @@ mod linux_app {
                 PopupSupervisorEvent::Message(PopupToHost::ToggleQaRecording {
                     session_id,
                     ..
-                }) if self.expected_popup_session(PopupKind::Qa).as_deref()
-                    == Some(session_id.as_str()) =>
+                }) if self.qa_panel_accepts_input()
+                    && self.expected_popup_session(PopupKind::Qa).as_deref()
+                        == Some(session_id.as_str()) =>
                 {
                     if let Some(backend) = self.backend() {
                         let context = self
@@ -3731,6 +3748,7 @@ mod linux_app {
                             },
                         );
                         // 终态：按 Tauri 时序安排自动收起，否则药丸会一直贴在屏幕上。
+                        self.sync_reference_feedback(session_id);
                         self.schedule_capsule_dismissal(&session_id.to_string(), state.phase);
                     }
                 }
@@ -4036,10 +4054,13 @@ mod linux_app {
             } else {
                 log::info!("[hotkey] QA panel toggle: showing");
                 if let Some(backend) = self.backend() {
-                    self.qa_visible = true;
                     // `show()` 只发 HostAction::ShowQa：Core 仍停在 Idle，不录音。
                     self.spawn_hotkey(async move {
-                        backend.services().qa.show().await?;
+                        let qa = &backend.services().qa;
+                        if !ASK_ANYTHING_AVAILABLE {
+                            qa.set_edit_instruction_mode(true).await?;
+                        }
+                        qa.show().await?;
                         Ok(String::new())
                     });
                 }
@@ -4131,7 +4152,7 @@ mod linux_app {
                 // 这条缺失正是「选区助手里开始录音后，按语音热键完全没反应」的成因：
                 // 原来一律送 Core 听写，Core 因 QA 正忙而拒绝，界面自然没反应。
                 LinuxHotkeyEvent::DictationPressed { .. }
-                    if self.qa_visible && self.dictation_is_idle() =>
+                    if self.qa_panel_accepts_input() && self.dictation_is_idle() =>
                 {
                     log::info!(
                         "[hotkey] dictation hotkey while the QA panel is visible: toggling QA recording"
@@ -4211,7 +4232,7 @@ mod linux_app {
                     }
                     LocalHotkey::Dictation
                         if edge.kind == LocalHotkeyEdgeKind::Pressed
-                            && self.qa_visible
+                            && self.qa_panel_accepts_input()
                             && self.qa_state.is_some()
                             && self.dictation_is_idle() =>
                     {
@@ -4345,15 +4366,14 @@ mod linux_app {
                 native.host_actions().drain(|action| actions.push(action));
                 for intent in launch_intents {
                     log::info!("[ui-host] launch intent from the user: {intent:?}");
-                    // CLI 的 ToggleQa 与「按一次 QA 热键」等价（Tauri
-                    // `dispatch_cli_intent` 把 ToggleQa 直接转给 `handle_qa_hotkey_pressed`），
-                    // 所以它既不拉起主窗口，也不走 Core 的 ToggleQa（那条是“切换录音”）。
+                    // The Ask launcher intent never opens the edit-only panel.
                     if matches!(
                         intent,
                         LinuxLaunchIntent::Cli(openless_core::CliIntent::ToggleQa)
                     ) {
-                        log::info!("[ui-host] CLI intent toggles the QA panel");
-                        self.toggle_qa_panel();
+                        if ASK_ANYTHING_AVAILABLE {
+                            self.toggle_qa_panel();
+                        }
                         continue;
                     }
                     launch_intent_window_requested = true;
@@ -5581,6 +5601,8 @@ mod linux_app {
                     _ => 0,
                 };
                 s.restore_clipboard = prefs.restore_clipboard_after_paste;
+                s.dictation_references = prefs.dictation_references_enabled;
+                s.references_supported = openless_linux_egui::dictation_references::supported();
                 s.silence_auto_stop = prefs.silence_auto_stop_enabled;
                 s.silence_seconds =
                     prefs.silence_auto_stop_seconds.round().clamp(1.0, 5.0) as usize;
@@ -5903,10 +5925,8 @@ mod linux_app {
                 })
                 .collect();
 
-            // Translation and selection-ask are always wired through Core; the
-            // pages only render state that is already loaded.
             vm.translation_unsupported = false;
-            vm.selection_unsupported = false;
+            vm.selection_unsupported = !ASK_ANYTHING_AVAILABLE;
 
             // Marketplace: wired through Core; the list loads lazily on first visit.
             vm.marketplace_unsupported = false;
@@ -9144,6 +9164,14 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
                 if message
                     .content_kind()
                     .is_some_and(|message_kind| message_kind != self.kind)
+                    || (!ASK_ANYTHING_AVAILABLE
+                        && matches!(
+                            &message,
+                            HostToPopup::QaSnapshot {
+                                edit_instruction_mode: false,
+                                ..
+                            }
+                        ))
                 {
                     continue;
                 }
@@ -9985,6 +10013,7 @@ Internal flags (set by OpenLess itself, not for regular use):
         let tray_available = tray.is_some();
         let native = (|| {
             let mut config = backend_config()?;
+            openless_linux_egui::dictation_references::initialize(&config.data_dir);
             match openless_linux_egui::init_file_logger(&config.data_dir) {
                 Ok(_) => log::info!("[startup] single-instance lock acquired; running as primary"),
                 Err(error) => eprintln!("OpenLess file logger unavailable: {error}"),
@@ -10303,6 +10332,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 .unwrap();
             let mut app = OpenLessEguiApp::new(tokio.clone(), Ok(native), None, true);
             app.qa_visible = true;
+            app.qa_edit.instruction_mode = true;
             app.qa_state = Some(QaStateEvent::simple(QaStateKind::Idle));
             let submission = PopupToHost::SubmitQa {
                 version: POPUP_PROTOCOL_VERSION,
@@ -11858,6 +11888,7 @@ Internal flags (set by OpenLess itself, not for regular use):
                 pipeline_mode: None,
                 asr_ms: None,
                 polish_ms: None,
+                references: Vec::new(),
             }
         }
 

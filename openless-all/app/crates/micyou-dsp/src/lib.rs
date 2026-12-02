@@ -914,9 +914,11 @@ pub struct DspProcessor {
     #[cfg(feature = "noise-suppression")]
     far_end: FarEndBuffer,
 
-    // Speexdsp-style NS
+    // Speexdsp-style NS (independent per-channel state prevents stereo cross-contamination)
     #[cfg(feature = "dsp")]
-    speex_ns: SpeexStyleNS,
+    speex_ns_left: SpeexStyleNS,
+    #[cfg(feature = "dsp")]
+    speex_ns_right: SpeexStyleNS,
     // Equalizer
     equalizer: EqualizerEffect,
     // Dereverb state
@@ -1052,7 +1054,9 @@ impl DspProcessor {
             far_end: FarEndBuffer::new(),
 
             #[cfg(feature = "dsp")]
-            speex_ns: SpeexStyleNS::new(),
+            speex_ns_left: SpeexStyleNS::new(),
+            #[cfg(feature = "dsp")]
+            speex_ns_right: SpeexStyleNS::new(),
             equalizer: EqualizerEffect::new(),
             dereverb_buffer_left: vec![0.0; 480],
             dereverb_buffer_right: vec![0.0; 480],
@@ -1578,28 +1582,27 @@ impl DspProcessor {
     fn apply_speex(&mut self, data: &mut Vec<f32>, channels: usize, intensity: f32) {
         let input_len = data.len();
 
-        // Stereo: separate channels, process each independently, re-interleave
-        if channels >= 2 && input_len >= 2 {
-            let frames = input_len / 2;
+        // Stereo: separate channels, process each with independent state, re-interleave
+        if channels >= 2 && input_len >= channels {
+            let frames = input_len / channels;
             let mut left: Vec<f32> = Vec::with_capacity(frames);
             let mut right: Vec<f32> = Vec::with_capacity(frames);
             for i in 0..frames {
-                left.push(data[i * 2]);
-                right.push(data[i * 2 + 1]);
+                left.push(data[i * channels]);
+                right.push(data[i * channels + 1]);
             }
 
-            self.speex_ns.process(&mut left, intensity);
-            self.speex_ns.process(&mut right, intensity);
+            self.speex_ns_left.process(&mut left, intensity);
+            self.speex_ns_right.process(&mut right, intensity);
 
-            // Re-interleave
-            data.clear();
+            // Re-interleave in place preserving any extra channels if channels > 2
             for i in 0..frames {
-                data.push(left[i]);
-                data.push(right[i]);
+                data[i * channels] = left[i];
+                data[i * channels + 1] = right[i];
             }
         } else {
             // Mono
-            self.speex_ns.process(data, intensity);
+            self.speex_ns_left.process(data, intensity);
         }
     }
 

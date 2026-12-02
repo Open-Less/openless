@@ -132,6 +132,13 @@ pub(crate) fn catalog_entries() -> Vec<ModelCatalogEntry> {
 pub trait ExperimentalAsrRuntime: Send + Sync {
     /// Stable reason code when unsupported, None when the runtime can be tried.
     fn unavailable_reason(&self, model: ExperimentalAsrModel) -> Option<String>;
+    /// A shared engine may need installation before an explicit model download.
+    fn ensure_engine(
+        &self,
+        _model: ExperimentalAsrModel,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Optional module setup downloads code/dependencies, but must not load models.
     fn install(
         &self,
@@ -457,6 +464,9 @@ impl ExperimentalAsrService {
             biased;
             _ = cancel.wait_for(|cancelled| *cancelled) => return Ok(()),
             result = async {
+                if self.slots.lock().unwrap()[model.index()].saved.install_pending {
+                    self.runtime.ensure_engine(model).await?;
+                }
                 if !self.store.is_installed(&model.target())? {
                     if !self.slots.lock().unwrap()[model.index()].saved.download_pending {
                         return Err(error("Model files are missing; explicit download is required"));

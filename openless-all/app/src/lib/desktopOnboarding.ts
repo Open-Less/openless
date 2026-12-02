@@ -2,6 +2,11 @@ import type { CredentialsStatus } from './types';
 import { invokeOrMock } from './ipc/shared';
 import { areProvidersConfigured, PROVIDER_SETUP_PROMPT_DEFERRED_KEY } from './providerSetup';
 import { HOTKEY_MODE_MIGRATION_DEFERRED_KEY } from './hotkeyMigration';
+import {
+  parseTutorialRecords,
+  type TutorialGate,
+  type TutorialRecords,
+} from './tutorialRecords';
 
 export const DESKTOP_ONBOARDING_KEY = 'ol.desktopOnboarding.v1';
 export const REOPEN_ONBOARDING_EVENT = 'openless:reopen-onboarding';
@@ -9,21 +14,60 @@ export const ONBOARDING_SESSION_KEY = 'ol.onboardingFinishedThisSession';
 
 export interface DesktopOnboardingState {
   finished: boolean;
+  /** Tutorials already shown on this device, from the native desktop-onboarding.json. */
+  tutorials: TutorialRecords;
+}
+
+// Browser preview has no native file; it keeps the same shape in localStorage.
+const PREVIEW_TUTORIALS_KEY = 'ol.previewTutorialRecords';
+
+function previewTutorials(): TutorialRecords {
+  try {
+    return parseTutorialRecords(JSON.parse(localStorage.getItem(PREVIEW_TUTORIALS_KEY) ?? 'null'));
+  } catch {
+    return {};
+  }
 }
 
 export function getDesktopOnboardingState(): Promise<DesktopOnboardingState> {
   return invokeOrMock<unknown>('get_desktop_onboarding_state', undefined, () => ({
     finished: false,
-  })).then((value) => ({
-    finished:
-      typeof value === 'object' && value !== null && 'finished' in value
-        ? (value as { finished?: unknown }).finished === true
-        : false,
-  }));
+    tutorials: previewTutorials(),
+  })).then((value) => {
+    const state = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+    return { finished: state.finished === true, tutorials: parseTutorialRecords(state.tutorials) };
+  });
 }
 
 export function setDesktopOnboardingFinished(finished: boolean): Promise<void> {
   return invokeOrMock('set_desktop_onboarding_finished', { finished }, () => undefined);
+}
+
+/** Records that a tutorial was shown; the native file keeps it across WebView resets. */
+export function markTutorialSeen(
+  gate: Pick<TutorialGate, 'id' | 'revision'>,
+  appVersion: string,
+  options: { skipped?: boolean } = {},
+): Promise<void> {
+  const skipped = options.skipped === true;
+  const completedAt = new Date().toISOString();
+  return invokeOrMock(
+    'mark_tutorial_seen',
+    { id: gate.id, revision: gate.revision, appVersion, skipped, completedAt },
+    () => {
+      try {
+        localStorage.setItem(
+          PREVIEW_TUTORIALS_KEY,
+          JSON.stringify({
+            ...previewTutorials(),
+            [gate.id]: { revision: gate.revision, appVersion, completedAt, skipped },
+          }),
+        );
+      } catch {
+        /* preview only */
+      }
+    },
+  );
 }
 export const GUIDE_STEPS = [
   'welcome',
@@ -33,9 +77,24 @@ export const GUIDE_STEPS = [
   'recognition',
   'polish',
   'shortcut',
+  'tutorialShortcut',
+  'tutorialAdvanced',
+  'tutorialMaterials',
   'finish',
 ] as const;
 export type GuideStep = (typeof GUIDE_STEPS)[number];
+/** Presentation-only pages after configuration; they never gate completion. */
+export const GUIDE_TUTORIAL_STEPS = [
+  'tutorialShortcut',
+  'tutorialAdvanced',
+  'tutorialMaterials',
+] as const satisfies readonly GuideStep[];
+export type GuideTutorialStep = (typeof GUIDE_TUTORIAL_STEPS)[number];
+export function isTutorialStep(step: GuideStep): step is GuideTutorialStep {
+  return (GUIDE_TUTORIAL_STEPS as readonly GuideStep[]).includes(step);
+}
+/** Step ids saved by earlier builds, mapped to where the same position now lives. */
+const LEGACY_STEPS: Record<string, GuideStep> = { features: 'tutorialShortcut' };
 export type GuideAnswer = 'done' | 'later';
 export interface GuideProgress {
   version: 1;
@@ -53,7 +112,8 @@ export function parseGuideProgress(raw: string | null): GuideProgress | null {
   if (!raw) return null;
   try {
     const value = JSON.parse(raw);
-    if (value?.version !== 1 || !GUIDE_STEPS.includes(value.step)) return null;
+    const step: GuideStep | undefined = LEGACY_STEPS[value?.step] ?? value?.step;
+    if (value?.version !== 1 || !step || !GUIDE_STEPS.includes(step)) return null;
     const answers: GuideProgress['answers'] = {};
     for (const step of GUIDE_STEPS) {
       if (value.answers?.[step] === 'done' || value.answers?.[step] === 'later') {
@@ -62,7 +122,7 @@ export function parseGuideProgress(raw: string | null): GuideProgress | null {
     }
     return {
       version: 1,
-      step: value.step,
+      step,
       answers,
       name: typeof value.name === 'string' ? value.name.slice(0, 40) : '',
       finished: value.finished === true,

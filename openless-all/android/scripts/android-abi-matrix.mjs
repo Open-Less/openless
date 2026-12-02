@@ -1,5 +1,5 @@
 /**
- * Android ABI matrix helpers for CI (#1103).
+ * Android ABI matrix helpers (#1103).
  *
  * CLI target names match `tauri android build --target`.
  * Gradle ABI folder names match APK lib/ layout.

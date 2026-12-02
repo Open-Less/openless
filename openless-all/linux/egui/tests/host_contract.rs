@@ -41,6 +41,7 @@ fn history_session(id: &str) -> DictationSession {
         pipeline_mode: None,
         asr_ms: None,
         polish_ms: None,
+        references: Vec::new(),
     }
 }
 
@@ -357,6 +358,10 @@ fn linux_public_settings_contract_is_validated_transactional_and_runtime_backed(
         primary: "LeftShift".to_string(),
         modifiers: Vec::new(),
     };
+    valid.translation_hotkey = ShortcutBinding {
+        primary: "RightAlt".to_string(),
+        modifiers: Vec::new(),
+    };
 
     host.update_settings_strict(valid, 0).unwrap();
 
@@ -396,7 +401,7 @@ fn linux_public_settings_contract_is_validated_transactional_and_runtime_backed(
         primary: "F9".to_string(),
         modifiers: vec!["ctrl".to_string()],
     };
-    runtime_failure.launch_at_login = true;
+    runtime_failure.launch_at_login = !saved.launch_at_login;
     let error = host
         .update_preference_fields(&std::collections::BTreeMap::from([
             (
@@ -422,7 +427,7 @@ fn linux_public_settings_contract_is_validated_transactional_and_runtime_backed(
     drop(applied);
     assert_eq!(
         effects.launch_at_login.lock().unwrap().as_slice(),
-        [true, false],
+        [!saved.launch_at_login, saved.launch_at_login],
         "a later commit failure must restore the previous launch-at-login state"
     );
 

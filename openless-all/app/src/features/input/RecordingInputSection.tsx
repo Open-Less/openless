@@ -7,6 +7,8 @@ import { useTranslation } from 'react-i18next';
 import { CapsuleStylePreview } from '../../components/OpenLessCapsule';
 import { parseCapsuleStyle } from '../../lib/capsuleLayout';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { playRecordStartCue } from '../../lib/audioCue';
 import { defaultDictationHotkey } from '../../lib/hotkey';
 import { getSherpaOnnxAsrCatalog } from '../../api/local-asr';
@@ -19,11 +21,14 @@ import {
 import { isTauriHost } from '../../runtime/environment';
 import {
   getAutostartEnabled,
+  getMacosMicrophoneMode,
   getVoiceActivationState,
   listMicrophoneDevices,
   listenMicrophoneDeviceChanges,
   listenVoiceActivationChanges,
+  openMacosMicrophoneModePicker,
   setAutostartEnabled,
+  type MacosMicrophoneModeSnapshot,
 } from '../../api/input';
 import { setDictationHotkey } from '../../api/hotkeys';
 import {
@@ -48,6 +53,7 @@ import { useHotkeySettings } from '../../data/preferences';
 import { SelectLite } from '../../components/ui/SelectLite';
 
 import { Card } from '../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Segmented } from '../../components/ui/Segmented';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
@@ -81,11 +87,13 @@ export function RecordingInputSection({
   const [microphoneDevices, setMicrophoneDevices] = useState<MicrophoneDevice[]>([]);
   const [microphoneDevicesLoaded, setMicrophoneDevicesLoaded] = useState(false);
   const [microphoneDevicesError, setMicrophoneDevicesError] = useState<string | null>(null);
+  const [macosMicMode, setMacosMicMode] = useState<MacosMicrophoneModeSnapshot | null>(null);
   const [voiceActivationModelMissing, setVoiceActivationModelMissing] = useState(false);
   const [voiceActivationState, setVoiceActivationState] =
     useState<VoiceActivationStateSnapshot | null>(null);
   const voiceActivationStateObservedRef = useRef(false);
   const deviceReadRevision = useRef(0);
+  const micModeTimersRef = useRef<number[]>([]);
   const microphoneAccess = useMicrophoneAccess(surface === 'microphone');
   const microphoneAvailable =
     microphoneAccess.status === 'granted' || microphoneAccess.status === 'notApplicable';
@@ -125,27 +133,52 @@ export function RecordingInputSection({
     [],
   );
 
+  const loadMacosMicMode = useCallback(
+    async (signal?: { cancelled: boolean }) => {
+      if (os !== 'mac') return;
+      try {
+        const mode = await getMacosMicrophoneMode();
+        if (!signal?.cancelled) setMacosMicMode(mode);
+      } catch {
+        // Ignore on unsupported hosts/previews.
+      }
+    },
+    [os],
+  );
+
   useEffect(() => {
     if (surface !== 'microphone' || !microphoneAvailable) return;
     const signal = { cancelled: false };
     let unlisten: (() => void) | undefined;
+    const onFocus = () => {
+      if (!signal.cancelled) void loadMacosMicMode(signal);
+    };
+    window.addEventListener('focus', onFocus);
     void (async () => {
       try {
         const stop = await listenMicrophoneDeviceChanges(() => {
-          if (!signal.cancelled) void loadMicrophoneDevices(signal, { showLoading: false });
+          if (!signal.cancelled) {
+            void loadMicrophoneDevices(signal, { showLoading: false });
+            void loadMacosMicMode(signal);
+          }
         });
         if (signal.cancelled) stop();
         else unlisten = stop;
       } catch (error) {
         console.warn('[settings] microphone device subscription failed', error);
       }
-      if (!signal.cancelled) await loadMicrophoneDevices(signal);
+      if (!signal.cancelled) {
+        await Promise.all([loadMicrophoneDevices(signal), loadMacosMicMode(signal)]);
+      }
     })();
     return () => {
       signal.cancelled = true;
+      window.removeEventListener('focus', onFocus);
       unlisten?.();
+      for (const timer of micModeTimersRef.current) window.clearTimeout(timer);
+      micModeTimersRef.current = [];
     };
-  }, [loadMicrophoneDevices, surface, microphoneAvailable]);
+  }, [loadMacosMicMode, loadMicrophoneDevices, surface, microphoneAvailable]);
 
   useEffect(() => {
     if (!isTauriHost() || os !== 'win') {
@@ -248,7 +281,7 @@ export function RecordingInputSection({
   if (!prefs || !capability) {
     return (
       <Card>
-        <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+        <SettingsRowsSkeleton rows={4} label={t('common.loading')} />
       </Card>
     );
   }
@@ -277,6 +310,8 @@ export function RecordingInputSection({
     savePrefs({ ...prefs, lowLatencyDictationEnabled });
   const onMicrophoneDeviceChange = (microphoneDeviceName: string) =>
     savePrefs({ ...prefs, microphoneDeviceName });
+  const onInsertAtCurrentCursorChange = (insertAtCurrentCursor: boolean) =>
+    savePrefs({ ...prefs, insertAtCurrentCursor });
   const onRestoreClipboardChange = (restoreClipboardAfterPaste: boolean) =>
     savePrefs({ ...prefs, restoreClipboardAfterPaste });
   const onPasteShortcutChange = (pasteShortcut: PasteShortcut) =>
@@ -468,7 +503,13 @@ export function RecordingInputSection({
             desc={t('settings.recording.microphoneDesc')}
           >
             <div
-              style={{ display: 'flex', flexDirection: 'column', gap: 4, width: 200, maxWidth: '100%' }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                width: microphoneAvailable ? 200 : 'min(100%, 360px)',
+                maxWidth: '100%',
+              }}
             >
               {microphoneAvailable ? (
                 <MicrophoneSelect
@@ -477,41 +518,82 @@ export function RecordingInputSection({
                   onSelect={onMicrophoneDeviceChange}
                   onOpen={() => {
                     void loadMicrophoneDevices(undefined, { showLoading: false });
+                    void loadMacosMicMode();
                   }}
                 />
               ) : (
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  style={{ minHeight: 32 }}
-                  disabled={microphoneAccess.status === 'loading' && !microphoneAccess.error}
-                  onClick={
-                    microphoneAccess.error || microphoneAccess.status === 'noDevice'
-                      ? microphoneAccess.refresh
-                      : microphoneAccess.request
+                <EmptyState
+                  size="row"
+                  kind={microphoneAccess.error ? 'failed' : 'no-access'}
+                  title={
+                    microphoneAccess.error
+                      ? toUserFacingError(microphoneAccess.error, 'generic').title
+                      : microphoneAccess.status === 'noDevice'
+                        ? t('emptyStates.noAccess.micMissingTitle')
+                        : t('emptyStates.noAccess.micDeniedTitle')
                   }
-                >
-                  {t(
-                    microphoneAccess.error || microphoneAccess.status === 'noDevice'
-                      ? 'common.retry'
-                      : microphoneAccess.status === 'loading'
-                        ? 'settings.permissions.checking'
-                        : microphoneAccess.status === 'denied' ||
-                            microphoneAccess.status === 'restricted'
-                          ? 'settings.permissions.openSystem'
-                          : 'settings.permissions.grant',
-                  )}
-                </Btn>
+                  details={microphoneAccess.error || null}
+                  primaryAction={{
+                    label:
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice'
+                        ? t('emptyStates.tryAgain')
+                        : microphoneAccess.status === 'loading'
+                          ? t('settings.permissions.checking')
+                          : microphoneAccess.status === 'denied' ||
+                              microphoneAccess.status === 'restricted'
+                            ? t('emptyStates.noAccess.openSystemSettings')
+                            : t('emptyStates.noAccess.grantPermission'),
+                    disabled: microphoneAccess.status === 'loading' && !microphoneAccess.error,
+                    loading: microphoneAccess.status === 'loading' && !microphoneAccess.error,
+                    retry: Boolean(
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice',
+                    ),
+                    onClick:
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice'
+                        ? microphoneAccess.refresh
+                        : microphoneAccess.request,
+                  }}
+                />
               )}
-              {(microphoneAccess.error || microphoneDevicesError) && (
-                <div style={{ fontSize: 11, color: 'var(--ol-err)', lineHeight: 1.5 }}>
-                  {t('settings.recording.microphoneLoadError', {
-                    message: microphoneAccess.error || microphoneDevicesError,
-                  })}
-                </div>
-              )}
+              {microphoneAvailable &&
+                microphoneDevicesError &&
+                (() => {
+                  const friendly = toUserFacingError(microphoneDevicesError, 'generic');
+                  return (
+                    <EmptyState
+                      size="row"
+                      kind="failed"
+                      title={friendly.title}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void loadMicrophoneDevices(),
+                        retry: true,
+                      }}
+                    />
+                  );
+                })()}
             </div>
           </SettingRow>
+          {os === 'mac' && microphoneAvailable && macosMicMode?.voiceIsolationActive && (
+            <EmptyState
+              size="row"
+              kind="failed"
+              style={{ marginTop: 10 }}
+              title={t('settings.recording.macosVoiceIsolationTitle')}
+              primaryAction={{
+                label: t('settings.recording.macosVoiceIsolationAction'),
+                onClick: () => {
+                  void openMacosMicrophoneModePicker().finally(() => {
+                    for (const timer of micModeTimersRef.current) window.clearTimeout(timer);
+                    micModeTimersRef.current = [450, 1500, 3500].map((delay) =>
+                      window.setTimeout(() => void loadMacosMicMode(), delay),
+                    );
+                  });
+                },
+              }}
+            />
+          )}
         </Card>
       )}
 
@@ -782,24 +864,9 @@ export function RecordingInputSection({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Toggle on={prefs.audioCueOnRecord} onToggle={onAudioCueChange} />
-              <button
-                type="button"
-                onClick={() => playRecordStartCue()}
-                style={{
-                  padding: '5px 12px',
-                  fontSize: 12,
-                  fontWeight: 'var(--ol-font-weight-medium)',
-                  fontFamily: 'inherit',
-                  border: '0.5px solid var(--ol-line-strong)',
-                  borderRadius: 'var(--ol-control-radius)',
-                  background: 'var(--ol-surface-2)',
-                  color: 'var(--ol-ink-2)',
-                  cursor: 'default',
-                  transition: 'background 0.16s var(--ol-motion-quick)',
-                }}
-              >
+              <Btn variant="secondary" size="sm" onClick={() => playRecordStartCue()}>
                 {t('settings.recording.audioCuePreview')}
-              </button>
+              </Btn>
             </div>
           </SettingRow>
         </Card>
@@ -808,6 +875,15 @@ export function RecordingInputSection({
       {surface === 'text' && showDesktopInsert && (
         <Card>
           <SectionTitle>{t('settings.recording.insertGroupTitle')}</SectionTitle>
+          <SettingRow
+            label={t('settings.recording.insertAtCurrentCursorLabel')}
+            desc={t('settings.recording.insertAtCurrentCursorDesc')}
+          >
+            <Toggle
+              on={Boolean(prefs.insertAtCurrentCursor)}
+              onToggle={onInsertAtCurrentCursorChange}
+            />
+          </SettingRow>
           <SettingRow
             label={t('settings.recording.restoreClipboardLabel')}
             desc={t('settings.recording.restoreClipboardDesc')}

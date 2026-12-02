@@ -18,8 +18,14 @@ pub(crate) struct CapsuleHitTestRect {
     pub(crate) bottom: i32,
 }
 
+impl CapsuleHitTestRect {
+    pub(crate) fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+}
+
 struct CapsuleHitTestState {
-    rect: CapsuleHitTestRect,
+    rects: Vec<CapsuleHitTestRect>,
     no_activate: bool,
 }
 
@@ -43,17 +49,16 @@ unsafe extern "system" fn capsule_hit_test_subclass_proc(
     }
 
     if msg == WM_NCHITTEST {
-        let control = state.rect;
         let screen_x = (lparam.0 as i32 & 0xffff) as u16 as i16 as i32;
         let screen_y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
         let mut rect = RECT::default();
         if GetWindowRect(hwnd, &mut rect).is_ok() {
             let client_x = screen_x - rect.left;
             let client_y = screen_y - rect.top;
-            if client_x < control.left
-                || client_x >= control.right
-                || client_y < control.top
-                || client_y >= control.bottom
+            if !state
+                .rects
+                .iter()
+                .any(|control| control.contains(client_x, client_y))
             {
                 return LRESULT(HTTRANSPARENT as isize);
             }
@@ -63,18 +68,26 @@ unsafe extern "system" fn capsule_hit_test_subclass_proc(
 }
 
 /// Called on the window's owning thread by the capsule/card layout paths.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn install_capsule_hit_test_proc(
     hwnd: HWND,
     rect: CapsuleHitTestRect,
 ) -> windows::core::Result<()> {
-    install_capsule_hit_test_proc_with_activation(hwnd, rect, false)
+    install_capsule_hit_test_rects(hwnd, vec![rect])
+}
+
+pub(crate) fn install_capsule_hit_test_rects(
+    hwnd: HWND,
+    rects: Vec<CapsuleHitTestRect>,
+) -> windows::core::Result<()> {
+    install_capsule_hit_test_proc_with_activation(hwnd, rects, false)
 }
 
 pub(crate) fn install_capsule_card_hit_test_proc(
     hwnd: HWND,
     rect: CapsuleHitTestRect,
 ) -> windows::core::Result<()> {
-    install_capsule_hit_test_proc_with_activation(hwnd, rect, true)
+    install_capsule_hit_test_proc_with_activation(hwnd, vec![rect], true)
 }
 
 /// Release the card's activation policy without replacing its subclass chain.
@@ -96,7 +109,7 @@ pub(crate) fn set_capsule_no_activate(hwnd: HWND, no_activate: bool) {
 
 fn install_capsule_hit_test_proc_with_activation(
     hwnd: HWND,
-    rect: CapsuleHitTestRect,
+    rects: Vec<CapsuleHitTestRect>,
     no_activate: bool,
 ) -> windows::core::Result<()> {
     if hwnd.0.is_null() {
@@ -116,10 +129,10 @@ fn install_capsule_hit_test_proc_with_activation(
         )
         .as_bool()
         {
-            *(data as *mut CapsuleHitTestState) = CapsuleHitTestState { rect, no_activate };
+            *(data as *mut CapsuleHitTestState) = CapsuleHitTestState { rects, no_activate };
             return Ok(());
         }
-        let data = Box::into_raw(Box::new(CapsuleHitTestState { rect, no_activate }));
+        let data = Box::into_raw(Box::new(CapsuleHitTestState { rects, no_activate }));
         if !SetWindowSubclass(
             hwnd,
             Some(capsule_hit_test_subclass_proc),
@@ -336,6 +349,32 @@ mod tests {
         assert_eq!(window.hit_test(1, 1), HTCLIENT as isize);
         window.send_probe();
         assert_eq!(window.probe.messages.get(), 1);
+    }
+
+    #[test]
+    fn multi_rect_hit_test_passes_gaps_between_pill_and_status_lane() {
+        let window = TestWindow::new();
+        install_capsule_hit_test_rects(
+            window.hwnd,
+            vec![
+                CapsuleHitTestRect {
+                    left: 10,
+                    right: 80,
+                    top: 5,
+                    bottom: 20,
+                },
+                CapsuleHitTestRect {
+                    left: 25,
+                    right: 65,
+                    top: 60,
+                    bottom: 85,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(window.hit_test(40, 12), HTCLIENT as isize);
+        assert_eq!(window.hit_test(40, 70), HTCLIENT as isize);
+        assert_eq!(window.hit_test(40, 40), HTTRANSPARENT as isize);
     }
 
     #[test]

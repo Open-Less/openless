@@ -67,7 +67,7 @@ fn skip_auto_style_defaults_and_conflicts_cover_every_owner() {
     assert_eq!(
         defaults.skip_auto_style_hotkey.primary,
         if cfg!(target_os = "macos") {
-            "LeftCommand"
+            "LeftOption"
         } else if cfg!(target_os = "windows") {
             ""
         } else {

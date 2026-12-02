@@ -46,6 +46,14 @@ pub struct CapturedTextTarget {
 }
 
 pub trait HostContextAdapter: Send + Sync {
+    /// Optional structured text from this session's frozen original control.
+    /// Called only with cursor-context consent. No native identity or scene
+    /// metadata belongs in this value. Legacy hosts keep the existing capture.
+    fn capture_document_context(
+        &self,
+    ) -> BoxFuture<'static, Option<crate::host_document::CursorContext>> {
+        Box::pin(async { None })
+    }
     /// Local destination evidence from capture time. This is deliberately kept
     /// separate from HostContextCapture, whose text may be sent to a model.
     fn target_identity(&self) -> Option<crate::host_document::target::HostTargetIdentity> {
@@ -66,6 +74,12 @@ pub trait HostContextAdapter: Send + Sync {
     /// Hosts without a trusted control label/role leave this unavailable.
     fn input_location(&self) -> Option<String> {
         None
+    }
+    /// Optional blocking-host implementation. The result is trusted semantic
+    /// vocabulary only; URL/title/page text require a separate per-turn grant.
+    fn capture_input_location(&self) -> BoxFuture<'static, Option<String>> {
+        let location = self.input_location();
+        Box::pin(async move { location })
     }
     /// Capture foreground application metadata for attribution and input policy.
     /// `include_cursor=false` forbids reading document/AX text, not querying the
@@ -322,8 +336,25 @@ pub enum EngineProgress {
 }
 
 pub trait EngineProgressSink: Send + Sync {
+    /// Snapshot after recorder stop has frozen the last clipboard revision.
+    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError>;
 }
+
+/// Async hook invoked by two-stage [`DictationEngine`] implementations after
+/// transcription completes and before polishing begins.
+///
+/// The hook acquires the backend's strict FIFO delivery turn (waiting for all
+/// earlier submitted segments to complete polishing, insertion, and history
+/// persistence), refreshes the session context (e.g., latest `prior_turns`),
+/// prepares deferred text insertion, and returns `Some(context)` only when the
+/// session context actually changed (or `None` when unchanged).
+pub type BeforePolishHook = Box<
+    dyn FnOnce(
+            SessionId,
+        ) -> BoxFuture<'static, Result<Option<Arc<DictationContext>>, BackendError>>
+        + Send,
+>;
 
 pub trait DictationEngine: Send + Sync + 'static {
     /// Begin host-owned, memory-only capture as soon as a physical generation
@@ -371,6 +402,35 @@ pub trait DictationEngine: Send + Sync + 'static {
         session_id: SessionId,
         progress: std::sync::Arc<dyn EngineProgressSink>,
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>>;
+
+    /// Finalize transcription concurrently when supported, then invoke
+    /// `before_polish` to enter the backend's strict FIFO delivery turn and
+    /// receive refreshed context (such as newly persisted `prior_turns`) before
+    /// polishing begins.
+    ///
+    /// Engines that do not split transcription and polishing (such as Omni or
+    /// legacy test doubles) inherit this default, which acquires the FIFO turn
+    /// first, refreshes context when supported, and delegates to [`Self::finish`].
+    fn finish_with_polish_gate(
+        self: Arc<Self>,
+        session_id: SessionId,
+        progress: std::sync::Arc<dyn EngineProgressSink>,
+        before_polish: BeforePolishHook,
+    ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
+        Box::pin(async move {
+            if let Some(refreshed) = before_polish(session_id)
+                .await
+                .map_err(EngineFailure::from)?
+            {
+                match self.update_context(session_id, refreshed).await {
+                    Ok(()) => {}
+                    Err(error) if error.code == BackendErrorCode::Unsupported => {}
+                    Err(error) => return Err(EngineFailure::from(error)),
+                }
+            }
+            self.finish(session_id, progress).await
+        })
+    }
 
     /// Retain an early stop request, preserving PCM and stop errors for finish().
     /// Returns false until the session is registered, or for legacy engines.
@@ -860,6 +920,10 @@ pub trait TextPolisher: Send + Sync {
 }
 
 pub trait TextInserter: Send + Sync {
+    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
+    /// Optional desktop reference enrichment after all text processing, before history/delivery.
+    /// Other hosts retain exact legacy behavior without implementing this hook.
+    fn enrich_dictation_text(&self, _session_id: SessionId, text: String, _duration_ms: u64) -> String { text }
     /// Desktop keyboard/input-source preparation must run in the serialized
     /// processing lane, so a recording never owns another segment's native state.
     fn defer_preparation_until_stop(&self) -> bool {
@@ -919,6 +983,13 @@ pub trait TextInsertionSession: Send + Sync {
 /// document baseline. Keeping that decision here prevents macOS AX code from
 /// owning vocabulary policy or accepting a report from a stale generation.
 pub trait EditObservationSink: Send + Sync {
+    /// Snapshot-based native evidence may propose confirmed words only.
+    /// Expression samples need the explicit history feedback choice.
+    fn publish_vocabulary_only(&self, edit: crate::host_document::EditPair) -> bool {
+        let _ = edit;
+        false
+    }
+
     fn observation_id(&self) -> Option<u64> {
         None
     }

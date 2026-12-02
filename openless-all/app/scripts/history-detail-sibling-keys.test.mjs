@@ -78,7 +78,10 @@ for (const { expression } of detailKeys) {
  * `String(item.id)` can't bypass the uniqueness check.
  */
 function evaluateKey(expression, itemId) {
-  const value = Function('item', `'use strict'; return (${expression});`)({ id: itemId });
+  const value = Function('item', 'repolishRunKey', `'use strict'; return (${expression});`)(
+    { id: itemId },
+    0,
+  );
   if (value === undefined) {
     throw new Error(`历史详情面板的 key \`${expression}\` 求值为 undefined`);
   }

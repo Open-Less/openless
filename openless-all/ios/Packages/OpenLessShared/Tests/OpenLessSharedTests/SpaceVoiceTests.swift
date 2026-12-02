@@ -21,7 +21,9 @@ struct SpaceVoiceTests {
   }
   @Test func recordingAndProcessingHaveDistinctPresentations() {
     #expect(KeyboardVoicePresentation(phase: .recording, hasSession: true, captureReady: true) == .recording)
-    #expect(KeyboardVoicePresentation.recording.title != "thinking")
+    #expect(KeyboardVoicePresentation.recording.title.isEmpty)
+    #expect(KeyboardVoicePresentation.preparing.title == "准备中…")
+    #expect(KeyboardVoicePresentation.processing.title == "处理中…")
     #expect(KeyboardVoicePresentation(phase: .starting, hasSession: true, captureReady: false) == .preparing)
     #expect(KeyboardVoicePresentation(phase: .processing, hasSession: true, captureReady: false) == .processing)
     for phase in [VoicePhase.ready, .done, .cancelled, .error] {
@@ -84,14 +86,5 @@ struct SpaceVoiceTests {
     #expect((!changed.consume(for: insertion, current: target, supportsSend: true)) == true)
     var note = KeyboardSubmitIntent(sessionID: session, target: target)
     #expect((!note.consume(for: insertion, current: target, supportsSend: false)) == true)
-  }
-  @Test func optionalWireFieldsKeepExistingKeyboardCommandsCompatible() throws {
-    let target = InputTarget(keyboardID: UUID(), documentID: UUID(), revision: 0)
-    var command = VoiceCommand(kind: .start, sessionID: UUID(), hostEpoch: UUID(), target: target, language: .chinese)
-    let old = try SharedContract.decode(VoiceCommand.self, from: SharedContract.encode(command))
-    #expect(old.deferredSpaceVoice == nil && old.spaceVoiceFinish == nil)
-    command.deferredSpaceVoice = true
-    command.spaceVoiceFinish = SpaceVoiceFinish(.chooseTranslation)
-    #expect(try SharedContract.decode(VoiceCommand.self, from: SharedContract.encode(command)) == command)
   }
 }

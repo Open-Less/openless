@@ -4,7 +4,7 @@
  * release (and optionally debug) APK builds.
  *
  * Passwords stay in process env (never literals in Gradle DSL). When
- * OPENLESS_SIGN_DEBUG=true (CI signed_debug dispatch), also wires the debug
+ * OPENLESS_SIGN_DEBUG=true, also wires the debug
  * buildType to openlessRelease so a debug APK can overlay-install over a
  * matching release-signed package while keeping the debug artifact name.
  */

@@ -76,7 +76,7 @@ def app_groups(bundle, metadata):
     candidates = [expected]
     bundle_id = metadata.get("CFBundleIdentifier", "")
     point = metadata.get("NSExtension", {}).get("NSExtensionPointIdentifier")
-    suffixes = {"com.apple.keyboard-service": ".keyboard", "com.apple.widgetkit-extension": ".recording"}
+    suffixes = {"com.apple.keyboard-service": ".keyboard"}
     if point is None and bundle_id:
         candidates.append("group." + bundle_id)
     elif point in suffixes and bundle_id.endswith(suffixes[point]):
@@ -87,6 +87,8 @@ def app_groups(bundle, metadata):
 
 
 info = bundle_info(app)
+if "NSSupportsLiveActivities" in info:
+    parser.error("NSSupportsLiveActivities must not be declared after RecordingWidget removal")
 for key, pattern in [("CFBundleShortVersionString", r"\d+\.\d+\.\d+"),
                      ("CFBundleVersion", r"[1-9]\d*")]:
     if not re.fullmatch(pattern, str(info.get(key, ""))):
@@ -102,12 +104,11 @@ for name in icon_files:
         parser.error(f"The compiled SpringBoard icon is missing: {name}")
 
 extensions = list((app / "PlugIns").glob("*.appex"))
-if len(extensions) != 2:
-    parser.error(f"Expected exactly one keyboard and one recording widget, found {len(extensions)} extensions")
+if len(extensions) != 1:
+    parser.error(f"Expected exactly one keyboard extension, found {len(extensions)} extensions")
 identified = {}
 expected_extensions = {
     "com.apple.keyboard-service": ".keyboard",
-    "com.apple.widgetkit-extension": ".recording",
 }
 for extension in extensions:
     metadata = bundle_info(extension, assets=False)
@@ -121,30 +122,12 @@ for extension in extensions:
         parser.error(f"Unexpected extension bundle identifier: {extension}")
     identified[point] = (extension, metadata)
 keyboard, keyboard_info = identified["com.apple.keyboard-service"]
-widget, widget_info = identified["com.apple.widgetkit-extension"]
 require_file(keyboard / "Assets.car")
-if widget_info.get("MinimumOSVersion") != "18.0":
-    parser.error("The recording control widget must have an iOS 18.0 deployment floor")
-if "NSMicrophoneUsageDescription" in widget_info or "NSSpeechRecognitionUsageDescription" in widget_info:
-    parser.error("The recording widget must not own microphone or speech permissions")
+if not keyboard_info.get("NSMicrophoneUsageDescription") or not keyboard_info.get("NSSpeechRecognitionUsageDescription"):
+    parser.error("Keyboard extension must declare microphone and speech usage descriptions for Mode 1 capture")
 groups = app_groups(app, info)
-for extension, metadata in [(keyboard, keyboard_info), (widget, widget_info)]:
-    if app_groups(extension, metadata) != groups:
-        parser.error(f"Embedded extension App Group differs from the app: {extension}")
-for path in widget.rglob("*"):
-    if path.name == "SenseVoice" or path.suffix == ".onnx" or "openlesscore" in path.name.lower():
-        parser.error(f"Speech model or Core library must not be bundled in the recording widget: {path}")
-widget_natives = [widget / widget_info["CFBundleExecutable"], *widget.rglob("*.dylib")]
-for framework in widget.rglob("*.framework"):
-    metadata = bundle_info(framework, assets=False)
-    widget_natives.append(framework / metadata["CFBundleExecutable"])
-for native in widget_natives:
-    symbols = subprocess.run(["xcrun", "nm", "-g", str(native)], capture_output=True,
-                             text=True, check=True).stdout
-    links = subprocess.run(["xcrun", "otool", "-L", str(native)], capture_output=True,
-                           text=True, check=True).stdout
-    if re.search(r"\b_?ol_ios_|openless_core|OpenLessCore", symbols + links):
-        parser.error(f"The recording widget must not link the native speech Core: {native}")
+if app_groups(keyboard, keyboard_info) != groups:
+    parser.error(f"Embedded extension App Group differs from the app: {keyboard}")
 require_file(keyboard / "Rime/build/pinyin_simp.table.bin")
 require_file(keyboard / "Prediction/manifest.json")
 require_file(keyboard / "Prediction/lexicon.sqlite3")
@@ -168,6 +151,6 @@ if (keyboard / "SenseVoice").exists():
     parser.error("The speech model must not be bundled inside the keyboard")
 subprocess.run([sys.executable, str(Path(__file__).with_name("validate-deployment.py")), "--app", str(app)], check=True)
 if args.unsigned_device:
-    print(f"Unsigned device structure verified: {info['CFBundleIdentifier']}; app/keyboard iOS 16, widget iOS 18, declared App Group IDs, icon, Rime and pinned speech resources. Signed entitlements, provisioning and iPhone installation are NOT verified.")
+    print(f"Unsigned device structure verified: {info['CFBundleIdentifier']}; app/keyboard iOS 16, declared App Group IDs, icon, Rime and pinned speech resources. Signed entitlements, provisioning and iPhone installation are NOT verified.")
 else:
-    print(f"Product verified: {info['CFBundleIdentifier']}; app/keyboard iOS 16, recording widget iOS 18, matching product App Groups, icon, Rime and pinned local speech resources.")
+    print(f"Product verified: {info['CFBundleIdentifier']}; app/keyboard iOS 16, matching product App Groups, icon, Rime and pinned local speech resources.")

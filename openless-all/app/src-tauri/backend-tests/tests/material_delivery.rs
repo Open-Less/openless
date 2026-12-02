@@ -1,0 +1,418 @@
+//! Exercise the production ordered transaction without a real user's clipboard.
+mod types { pub use openless_core::shared_types::InsertStatus; }
+#[path = "../../src/insertion/clipboard_delivery.rs"]
+mod clipboard_delivery;
+#[path = "../../src/insertion/material_delivery.rs"]
+mod material_delivery;
+use clipboard_delivery::{ClipboardDelivery, DispatchError};
+use material_delivery::{MaterialClipboard, MaterialTarget, TargetContinuity};
+use openless_core::dictation_references::DeliveryPart;
+use std::{path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
+use types::InsertStatus;
+struct Board {
+    value: String, revision: u64, sent: Vec<String>, reject_image: bool,
+    unknown: Option<usize>, external: bool, target: Arc<AtomicBool>, change_target: bool,
+    receipt: Option<(u64, String)>, foreign_after_write: bool, image_not_sent: bool,
+    cursor: Arc<Mutex<(u64, u64)>>, reselect_after: Option<usize>,
+    activity: Arc<AtomicU64>, navigate_after: Option<usize>,
+    text_writes: usize, image_writes: usize,
+}
+impl Default for Board {
+    fn default() -> Self { Self { value: "original".into(), revision: 1, sent: vec![], reject_image: false,
+        unknown: None, external: false, target: Arc::new(AtomicBool::new(true)), change_target: false,
+        receipt: None, foreign_after_write: false, image_not_sent: false, cursor: Arc::new(Mutex::new((0, 0))), reselect_after: None,
+        activity: Arc::new(AtomicU64::new(0)), navigate_after: None, text_writes: 0, image_writes: 0 } }
+}
+impl ClipboardDelivery for Board {
+    fn text(&mut self) -> Result<Option<String>, String> { Ok(Some(self.value.clone())) }
+    fn set_text(&mut self, text: &str) -> Result<(), String> {
+        self.text_writes += 1;
+        self.value = text.into(); self.revision += 1; self.receipt = Some((self.revision, self.value.clone()));
+        if self.foreign_after_write { self.value = "external B".into(); self.revision += 1; }
+        Ok(())
+    }
+    fn sequence(&self) -> Option<u64> { Some(self.revision) }
+    fn owned_sequence(&self) -> Option<u64> { self.receipt.as_ref().map(|r| r.0) }
+    fn owns_write(&mut self, receipt: Option<u64>) -> bool { self.receipt.as_ref().is_some_and(|(r, value)| Some(*r) == receipt && *r == self.revision && value == &self.value) }
+    fn paste(&mut self) -> Result<(), DispatchError> {
+        if self.image_not_sent && self.value.starts_with("image:") { return Err(DispatchError::NotSent); }
+        self.sent.push(self.value.clone());
+        if self.unknown == Some(self.sent.len()) { Err(DispatchError::OutcomeUnknown) } else { Ok(()) }
+    }
+    fn wait_for_consumption(&mut self) {
+        let mut cursor = self.cursor.lock().unwrap();
+        let delta = self.sent.last().map(|text| if text.starts_with("image:") { 1 } else { text.encode_utf16().count() as u64 }).unwrap_or(0);
+        *cursor = (cursor.0 + delta, 0);
+        if self.reselect_after == Some(self.sent.len()) { *cursor = (999, 5); }
+        if self.navigate_after == Some(self.sent.len()) { self.activity.fetch_add(1, Ordering::AcqRel); }
+        if self.external { self.value = "new user copy".into(); self.revision += 1; }
+        if self.change_target { self.target.store(false, Ordering::Release); }
+    }
+}
+impl MaterialClipboard for Board {
+    fn set_image(&mut self, path: &Path) -> Result<(), String> {
+        self.image_writes += 1;
+        if self.reject_image { return Err("unsupported image".into()); }
+        self.value = format!("image:{}", path.display()); self.revision += 1; self.receipt = Some((self.revision, self.value.clone()));
+        if self.foreign_after_write { self.value = "external B".into(); self.revision += 1; }
+        Ok(())
+    }
+}
+fn parts() -> Vec<DeliveryPart> {
+    vec![
+        DeliveryPart::Text("speech before".into()),
+        DeliveryPart::Image { path: "/owned/copy.png".into(), fallback: " /owned/copy.png".into() },
+        DeliveryPart::Text(" speech after".into()),
+    ]
+}
+struct Gate(Arc<AtomicBool>);
+impl MaterialTarget for Gate {
+    fn before(&mut self) -> bool { self.0.load(Ordering::Acquire) }
+    fn after(&mut self, _: &DeliveryPart) -> bool { self.before() }
+}
+#[test]
+fn native_image_dispatch_omits_local_path_when_pasted_and_falls_back_when_rejected() {
+    let mut board = Board::default();
+    let cursor = board.cursor.clone();
+    let continuity = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || Some(0));
+    assert_eq!(material_delivery::deliver(&mut board, &parts(), true, continuity), InsertStatus::PasteSent);
+    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png", " speech after"]);
+    assert_eq!(board.value, "original");
+    let mut unsupported = Board { reject_image: true, ..Default::default() };
+    let gate = Gate(unsupported.target.clone());
+    assert_eq!(material_delivery::deliver(&mut unsupported, &parts(), false, gate), InsertStatus::PasteSent);
+    assert_eq!(unsupported.sent, ["speech before", " /owned/copy.png", " speech after"]);
+}
+#[test]
+fn unknown_dispatch_new_user_copy_or_target_change_never_replays_or_writes_remaining_parts() {
+    let mut unknown = Board { unknown: Some(2), ..Default::default() };
+    let gate = Gate(unknown.target.clone());
+    assert_eq!(material_delivery::deliver(&mut unknown, &parts(), true, gate), InsertStatus::PasteSent);
+    assert_eq!(unknown.sent.len(), 2);
+    let mut external = Board { external: true, ..Default::default() };
+    let gate = Gate(external.target.clone());
+    material_delivery::deliver(&mut external, &parts(), true, gate);
+    assert_eq!(external.sent, ["speech before"]);
+    assert_eq!(external.value, "new user copy");
+    let mut moved = Board { change_target: true, ..Default::default() };
+    let target = moved.target.clone();
+    material_delivery::deliver(&mut moved, &parts(), true, Gate(target));
+    assert_eq!(moved.sent, ["speech before"]);
+}
+#[test]
+fn write_receipt_never_adopts_external_B_and_definite_image_not_sent_keeps_path() {
+    let mut replaced = Board { foreign_after_write: true, ..Default::default() };
+    let gate = Gate(replaced.target.clone());
+    assert_eq!(material_delivery::deliver(&mut replaced, &parts(), false, gate), InsertStatus::NotRequested);
+    assert!(replaced.sent.is_empty()); assert_eq!(replaced.value, "external B");
+    let mut image_replaced = Board { foreign_after_write: true, ..Default::default() };
+    let gate = Gate(image_replaced.target.clone());
+    let image_first = vec![
+        DeliveryPart::Image { path: "/owned/copy.png".into(), fallback: "/owned/copy.png".into() },
+        DeliveryPart::Text(" after".into()),
+    ];
+    material_delivery::deliver(&mut image_replaced, &image_first, false, gate);
+    assert!(image_replaced.sent.is_empty()); assert_eq!(image_replaced.value, "external B");
+    let mut rejected = Board { image_not_sent: true, ..Default::default() };
+    let gate = Gate(rejected.target.clone());
+    material_delivery::deliver(&mut rejected, &parts(), false, gate);
+    assert_eq!(rejected.sent, ["speech before", " /owned/copy.png", " speech after"]);
+}
+#[test]
+fn same_control_user_reselection_stops_segments_and_copies_only_remaining_text() {
+    let mut board = Board { reselect_after: Some(1), ..Default::default() };
+    let cursor = board.cursor.clone();
+    let target = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || Some(0));
+    material_delivery::deliver(&mut board, &parts(), false, target);
+    assert_eq!(board.sent, ["speech before"]);
+    assert_eq!(board.value, " /owned/copy.png speech after");
+    assert!(!board.value.contains("speech before"));
+}
+#[test]
+fn physical_navigation_cannot_masquerade_as_a_one_unit_image_advance() {
+    let mut board = Board { navigate_after: Some(2), ..Default::default() };
+    let cursor = board.cursor.clone();
+    let activity = board.activity.clone();
+    let target = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || Some(activity.load(Ordering::Acquire)));
+    material_delivery::deliver(&mut board, &parts(), false, target);
+    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png"]);
+    assert_eq!(board.value, " speech after");
+}
+#[test]
+fn unobservable_browser_caret_delivers_image_without_extra_text_and_respects_input_activity() {
+    let short_parts = vec![
+        DeliveryPart::Text("看这张图".into()),
+        DeliveryPart::Image {
+            path: "/Users/demo/openless/copy/copy1.png".into(),
+            fallback: " file:///Users/demo/openless/copy/copy1.png".into(),
+        },
+        DeliveryPart::Text(" 谢谢".into()),
+    ];
+    let mut board = Board::default();
+    let continuity = TargetContinuity::new(None, || true, || None, || Some(0));
+    assert_eq!(material_delivery::deliver(&mut board, &short_parts, true, continuity), InsertStatus::PasteSent);
+    assert_eq!(board.sent, ["看这张图", "image:/Users/demo/openless/copy/copy1.png", " 谢谢"]);
+    assert!(!board.sent.iter().any(|s| s.contains("file:///")));
+
+    // When image paste fails, emit only the short link.
+    let mut rejected = Board { image_not_sent: true, ..Default::default() };
+    let continuity = TargetContinuity::new(None, || true, || None, || Some(0));
+    assert_eq!(material_delivery::deliver(&mut rejected, &short_parts, false, continuity), InsertStatus::PasteSent);
+    assert_eq!(rejected.sent, ["看这张图", " file:///Users/demo/openless/copy/copy1.png", " 谢谢"]);
+
+    // Physical input activity mid-delivery still aborts safely.
+    let mut navigated = Board { navigate_after: Some(2), ..Default::default() };
+    let activity = navigated.activity.clone();
+    let continuity = TargetContinuity::new(None, || true, || None, || Some(activity.load(Ordering::Acquire)));
+    assert_eq!(material_delivery::deliver(&mut navigated, &short_parts, false, continuity), InsertStatus::PasteSent);
+    assert_eq!(navigated.sent, ["看这张图", "image:/Users/demo/openless/copy/copy1.png"]);
+    assert_eq!(navigated.value, " 谢谢");
+}
+
+#[test]
+fn rich_editor_caret_normalization_and_transient_none_deliver_all_segments() {
+    let mut board = Board::default();
+    let positions = Arc::new(Mutex::new(std::collections::VecDeque::from([
+        // Part 0 before: matches initial (0, 0).
+        Some((0, 0)),
+        // Part 0 after ("speech before", len 13): editor normalized to +12 (still >= 0, sel=0).
+        Some((12, 0)),
+        // Part 1 before: async layout settled to (12, 0).
+        Some((12, 0)),
+        // Part 1 after (image): rich attachment inserted 2 units.
+        Some((14, 0)),
+        // Part 2 before: transient None from WebView AX.
+        None,
+        // Part 2 after (" speech after"): transient None from WebView AX.
+        None,
+    ])));
+    let pos_read = positions.clone();
+    let target = TargetContinuity::new(
+        Some((0, 0)),
+        || true,
+        move || pos_read.lock().unwrap().pop_front().flatten(),
+        || Some(0),
+    );
+    assert_eq!(material_delivery::deliver(&mut board, &parts(), false, target), InsertStatus::PasteSent);
+    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png", " speech after"]);
+}
+
+#[test]
+fn missing_monitor_uses_path_only_and_unknown_text_recovers_only_following_segments() {
+    let mut board = Board::default();
+    let cursor = board.cursor.clone();
+    let target = TargetContinuity::new(Some((0, 0)), || true, || Some(*cursor.lock().unwrap()), || None);
+    material_delivery::deliver(&mut board, &parts(), false, target);
+    assert_eq!(board.sent, ["speech before", " /owned/copy.png", " speech after"]);
+    let cursor = Arc::new(Mutex::new((5, 0)));
+    let read = cursor.clone();
+    let mut target = TargetContinuity::new(Some((5, 0)), || true, || Some(*read.lock().unwrap()), || None);
+    assert!(!target.after(&DeliveryPart::Image { path: "/owned/x.png".into(), fallback: "/owned/x.png".into() }));
+    *cursor.lock().unwrap() = (6, 0);
+    assert!(!target.after(&DeliveryPart::Image { path: "/owned/x.png".into(), fallback: "/owned/x.png".into() }));
+    let mut unknown = Board { unknown: Some(1), ..Default::default() };
+    let gate = Gate(unknown.target.clone());
+    material_delivery::deliver(&mut unknown, &parts(), false, gate);
+    assert_eq!(unknown.sent, ["speech before"]);
+    assert_eq!(unknown.value, " /owned/copy.png speech after");
+    assert!(!unknown.value.contains("speech before"));
+}
+
+use openless_core::{
+    BackendConfig, BackendDependencies, BackendError, BackendErrorCode, BackendEventKind,
+    DictationContext, DictationEngine, DictationPhase, EngineFailure, EngineProgressSink,
+    EngineResult, HistoryInsertStatus, InMemoryCredentialStore, InsertOutcome, InsertWriteResult,
+    OpenLessBackend, SessionId, TextInserter, TextInsertionSession, TokioTaskSpawner,
+};
+use futures_util::future::BoxFuture;
+use openless_core::testing::{FixtureDictationEngine, RecordingHostActions};
+
+const ENRICHED: &str = "speech before\n/owned/copy.png speech after";
+
+fn target_unavailable() -> BackendError {
+    BackendError::new(BackendErrorCode::Platform, "original text insertion target is unavailable")
+}
+
+#[derive(Clone)]
+struct FinalMaterialInserter {
+    board: Arc<Mutex<Board>>,
+    activation_succeeds: bool,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl TextInserter for FinalMaterialInserter {
+    fn enrich_dictation_text(&self, _: SessionId, text: String, _: u64) -> String {
+        assert_eq!(text, "speech before");
+        ENRICHED.into()
+    }
+
+    fn begin(&self, _: SessionId, _: Arc<DictationContext>)
+        -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>>
+    {
+        let session = self.clone();
+        Box::pin(async move { Ok(Arc::new(session) as Arc<dyn TextInsertionSession>) })
+    }
+}
+
+impl TextInsertionSession for FinalMaterialInserter {
+    fn supports_streaming(&self) -> bool { false }
+
+    fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+        panic!("image material sessions must not stream into the destination");
+    }
+
+    fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.calls.lock().unwrap().push("copy");
+        let board = self.board.clone();
+        Box::pin(async move { board.lock().unwrap().set_text(&text).map_err(|e| BackendError::new(BackendErrorCode::Platform, e)) })
+    }
+
+    fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+        let session = self.clone();
+        Box::pin(async move {
+            assert_eq!(text, ENRICHED);
+            // This is the same upstream gate called by Tauri insert_final,
+            // before its ordered transaction or ordinary-text fallback.
+            let prepared = material_delivery::prepare(parts(), || {
+                session.calls.lock().unwrap().push("activate");
+                if session.activation_succeeds { Ok(()) } else { Err(target_unavailable()) }
+            })?.expect("fixture contains an image");
+            session.calls.lock().unwrap().push("transaction");
+            let mut board = session.board.lock().unwrap();
+            let gate = Gate(board.target.clone());
+            match material_delivery::deliver(&mut *board, &prepared, true, gate) {
+                InsertStatus::PasteSent => Ok(InsertOutcome::PasteSent),
+                status => panic!("unexpected fixture transaction status: {status:?}"),
+            }
+        })
+    }
+
+    fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.calls.lock().unwrap().push("cancel");
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct CopyDuringProcessing {
+    engine: FixtureDictationEngine,
+    board: Arc<Mutex<Board>>,
+}
+
+impl DictationEngine for CopyDuringProcessing {
+    fn start(&self, id: SessionId, context: Arc<DictationContext>, progress: Arc<dyn EngineProgressSink>)
+        -> BoxFuture<'static, Result<(), BackendError>>
+    { self.engine.start(id, context, progress) }
+
+    fn finish(&self, id: SessionId, progress: Arc<dyn EngineProgressSink>)
+        -> BoxFuture<'static, Result<EngineResult, EngineFailure>>
+    {
+        let result = self.engine.finish(id, progress);
+        let board = self.board.clone();
+        Box::pin(async move {
+            // A stable user copy after capture, before the model result reaches
+            // final insertion. It is deliberately not one of our write receipts.
+            { let mut board = board.lock().unwrap(); board.value = "external B".into(); board.revision += 1; board.receipt = None; }
+            result.await
+        })
+    }
+
+    fn update_context(&self, id: SessionId, context: Arc<DictationContext>) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.engine.update_context(id, context)
+    }
+    fn feed_audio(&self, id: SessionId, pcm: &[u8]) -> Result<(), BackendError> { self.engine.feed_audio(id, pcm) }
+    fn cancel(&self, id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> { self.engine.cancel(id) }
+}
+
+#[tokio::test]
+async fn upstream_activation_failure_preserves_new_copy_and_full_failed_history() {
+    let data = tempfile::tempdir().unwrap();
+    let board = Arc::new(Mutex::new(Board::default()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let backend = OpenLessBackend::new(
+        BackendConfig { data_dir: data.path().into(), ..Default::default() },
+        BackendDependencies {
+            host_actions: Arc::new(RecordingHostActions::default()),
+            text_inserter: Arc::new(FinalMaterialInserter { board: board.clone(), activation_succeeds: false, calls: calls.clone() }),
+            dictation_engine: Arc::new(CopyDuringProcessing { engine: FixtureDictationEngine::successful("raw speech", "speech before"), board: board.clone() }),
+            task_spawner: Arc::new(TokioTaskSpawner),
+            credential_store: Arc::new(InMemoryCredentialStore::default()),
+            voice_activation_runtime: None,
+            services: openless_core::BackendServices::unsupported(),
+            local_asr_runtime: None, selection_runtime: None, selection_polisher: None,
+            qa_runtime: None, marketplace_config: None,
+        },
+    ).unwrap();
+    let mut prefs = backend.get_preferences();
+    prefs.dictation_references_enabled = true;
+    backend.update_settings(prefs, openless_core::SettingsUpdateOptions::STRICT, &openless_core::NoopSettingsRuntime).unwrap();
+    backend.start().await.unwrap();
+    let mut events = backend.subscribe();
+    backend.start_dictation().await.unwrap();
+    assert_eq!(backend.stop_dictation().await.unwrap_err(), target_unavailable());
+    assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
+    // Core retries native cleanup only on Windows, where a composition can
+    // remain open after finalization errors. macOS already settled its barrier.
+    let expected_calls = if cfg!(target_os = "windows") { vec!["activate", "cancel"] } else { vec!["activate"] };
+    assert_eq!(*calls.lock().unwrap(), expected_calls);
+    {
+        let board = board.lock().unwrap();
+        assert_eq!(board.value, "external B");
+        assert_eq!(board.revision, 2);
+        assert_eq!((board.text_writes, board.image_writes), (0, 0));
+        assert!(board.sent.is_empty());
+    }
+    let history = backend.list_history().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].raw_transcript, "raw speech");
+    assert_eq!(history[0].final_text, ENRICHED);
+    assert_eq!(history[0].insert_status, HistoryInsertStatus::Failed);
+    assert_eq!(history[0].error_code.as_deref(), Some("insertFailed"));
+    loop {
+        match events.try_recv() {
+            Ok(event) => assert!(!matches!(event.kind, BackendEventKind::InsertFallback(_) | BackendEventKind::DictationCompleted(_))),
+            Err(openless_core::EventRecvError::Empty) => break,
+            Err(error) => panic!("unexpected event loss: {error}"),
+        }
+    }
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn upstream_successful_activation_reaches_ordered_transaction() {
+    let board = Arc::new(Mutex::new(Board { value: "external B".into(), ..Default::default() }));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let session = FinalMaterialInserter { board: board.clone(), activation_succeeds: true, calls: calls.clone() };
+    assert_eq!(session.finish(ENRICHED.into()).await.unwrap(), InsertOutcome::PasteSent);
+    assert_eq!(*calls.lock().unwrap(), ["activate", "transaction"]);
+    let board = board.lock().unwrap();
+    assert_eq!(board.sent, ["speech before", "image:/owned/copy.png", " speech after"]);
+    assert_eq!(board.value, "external B");
+}
+
+#[test]
+fn text_only_final_plan_keeps_the_existing_ordinary_insertion_path() {
+    assert!(material_delivery::prepare(vec![DeliveryPart::Text("ordinary transcript".into())], || {
+        panic!("text-only delivery must retain its existing activation/fallback path")
+    }).unwrap().is_none());
+}
+
+#[test]
+fn switching_to_sibling_window_of_same_process_blocks_text_and_image_delivery() {
+    let mut board = Board::default();
+    let captured_pid = 4242i32;
+    let captured_window = 1001u32;
+    // Simulate switching from Window A (1001) to Window B (2002) of the same PID.
+    let current_pid = captured_pid;
+    let current_window = 2002u32;
+    let continuity = TargetContinuity::new(
+        Some((0, 0)),
+        move || current_pid == captured_pid && current_window == captured_window,
+        || Some((0, 0)),
+        || Some(0),
+    );
+    let status = material_delivery::deliver(&mut board, &parts(), true, continuity);
+    assert_eq!(status, InsertStatus::NotRequested);
+    assert!(board.sent.is_empty(), "neither text nor image may paste into Window B");
+    assert_eq!((board.text_writes, board.image_writes), (0, 0));
+    assert_eq!(board.value, "original");
+}

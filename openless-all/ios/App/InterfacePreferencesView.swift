@@ -1,58 +1,109 @@
 import OpenLessShared
 import SwiftUI
 
-/// Observe presentation changes without replacing RootView or its active speech state.
-struct InterfacePreferenceModifier: ViewModifier {
-  @ObservedObject var preferences: InterfacePreferences
-  func body(content: Content) -> some View {
-    content
-      .environmentObject(preferences)
-      .environment(\.locale, preferences.locale)
-      .preferredColorScheme(preferences.colorScheme)
+extension InterfaceLanguage {
+  var displayTitle: String {
+    switch self {
+    case .system: "跟随系统"
+    case .simplifiedChinese: "简体中文"
+    case .english: "English"
+    }
+  }
+}
+
+extension InterfaceTheme {
+  var displayTitle: String {
+    switch self {
+    case .system: "跟随系统"
+    case .light: "浅色"
+    case .dark: "深色"
+    }
   }
 }
 
 struct InterfacePreferencesView: View {
   @ObservedObject var preferences: InterfacePreferences
+  @ObservedObject var dialogAPI: DialogAPI
 
   var body: some View {
-    Form {
-      Section {
-        Picker(selection: Binding(get: { preferences.language }, set: { preferences.language = $0 })) {
-          Text(preferences.localizer.text("跟随系统")).tag(InterfaceLanguage.system)
-          Text(verbatim: "简体中文").tag(InterfaceLanguage.simplifiedChinese)
-          Text(verbatim: "English").tag(InterfaceLanguage.english)
-        } label: { Text(preferences.localizer.text("界面语言")) }
-          .pickerStyle(.navigationLink)
-          .accessibilityIdentifier("interfaceLanguagePicker")
-      } header: {
-        Text(preferences.localizer.text("界面语言"))
-      } footer: {
-        Text(preferences.localizer.text("仅更改界面文字，不会更改语音识别方式、翻译目标或键盘布局。"))
-      }
-      Section {
-        Picker(selection: Binding(get: { preferences.theme }, set: { preferences.theme = $0 })) {
-          Text(preferences.localizer.text("跟随系统")).tag(InterfaceTheme.system)
-          Text(preferences.localizer.text("浅色")).tag(InterfaceTheme.light)
-          Text(preferences.localizer.text("深色")).tag(InterfaceTheme.dark)
-        } label: { Text(preferences.localizer.text("应用与键盘外观")) }
-          .pickerStyle(.navigationLink)
-          .accessibilityIdentifier("interfaceThemePicker")
-      } header: {
-        Text(preferences.localizer.text("外观"))
-      } footer: {
-        Text(preferences.localizer.text("允许完全访问时，键盘使用相同的界面语言与深浅色偏好；否则跟随系统。基础打字不需要完全访问。"))
-      }
-      if preferences.sharingFailed {
-        Section {
-          Label(preferences.localizer.text("偏好已保存在应用中，但未能同步到键盘。"), systemImage: "exclamationmark.triangle")
-          Button(preferences.localizer.text("重试同步外观偏好")) { preferences.retrySharing() }
+    ScrollView {
+      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+        VStack(alignment: .leading, spacing: 0) {
+          FlatSectionHeader(title: "界面语言")
+          FlatGroupContainer {
+            ForEach(Array(InterfaceLanguage.allCases.enumerated()), id: \.element) { index, lang in
+              if index > 0 { FlatRowDivider() }
+              Button {
+                AppHaptics.selection()
+                preferences.language = lang
+                dialogAPI.showToast("已切换界面语言：\(lang.displayTitle)", tone: .success)
+              } label: {
+                HStack {
+                  Text(lang.displayTitle)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppDesign.ink)
+                  Spacer()
+                  if preferences.language == lang {
+                    Image(systemName: "checkmark")
+                      .font(.subheadline.weight(.semibold))
+                      .foregroundStyle(AppDesign.accent)
+                  }
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 50)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+
+        VStack(alignment: .leading, spacing: 0) {
+          FlatSectionHeader(title: "应用与键盘外观")
+          FlatGroupContainer {
+            ForEach(Array(InterfaceTheme.allCases.enumerated()), id: \.element) { index, theme in
+              if index > 0 { FlatRowDivider() }
+              Button {
+                AppHaptics.selection()
+                preferences.theme = theme
+                dialogAPI.showToast("外观已设为\(theme.displayTitle)", tone: .success)
+              } label: {
+                HStack {
+                  Text(theme.displayTitle)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppDesign.ink)
+                  Spacer()
+                  if preferences.theme == theme {
+                    Image(systemName: "checkmark")
+                      .font(.subheadline.weight(.semibold))
+                      .foregroundStyle(AppDesign.accent)
+                  }
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 50)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+
+        if preferences.sharingFailed {
+          Button {
+            preferences.retrySharing()
+          } label: {
+            Text("重试同步外观至键盘扩展")
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(AppDesign.accent)
+          }
+          .padding(.horizontal, 6)
         }
       }
+      .padding(AppDesign.Space.page)
+      .padding(.bottom, 24)
     }
-    .navigationTitle(preferences.localizer.text("界面语言与外观"))
+    .softScrollEdges([.top, .bottom])
+    .navigationTitle("界面语言与外观")
     .navigationBarTitleDisplayMode(.inline)
-    .environment(\.locale, preferences.locale)
-    .preferredColorScheme(preferences.colorScheme)
   }
 }

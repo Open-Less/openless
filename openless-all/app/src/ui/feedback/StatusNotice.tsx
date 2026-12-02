@@ -1,6 +1,9 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { ToastVariant } from '../../api/interaction';
 import { useReducedMotion } from '../../lib/motion';
+import { sampleSpring, supportsCssLinearEasing } from '../../lib/motionSpring';
+import { motionDuration, motionEasing } from '../../lib/motionTiming';
+import { getMotionTokens, scaledDuration } from '../../lib/motionTokens';
 import { useAppViewport } from '../layout/AppViewport';
 import './toast.css';
 
@@ -50,7 +53,7 @@ export function StatusNotice({
   useLayoutEffect(() => {
     const card = ref.current;
     if (!card) return;
-    if (reduced || typeof card.animate !== 'function') {
+    if (typeof card.animate !== 'function') {
       interrupted.current = null;
       if (present) return;
       let cancelled = false;
@@ -63,36 +66,77 @@ export function StatusNotice({
       };
     }
     let animation: Animation | undefined;
+    let opacityAnimation: Animation | undefined;
     let cancelled = false;
     let previousSize = '';
+    const previousWillChange = card.style.willChange;
     const stop = () => {
+      if (opacityAnimation) {
+        opacityAnimation.cancel();
+        opacityAnimation = undefined;
+      }
       if (!animation) return;
       animation.onfinish = null;
       animation.cancel();
       animation = undefined;
+      card.style.willChange = previousWillChange;
     };
     const run = (initial: boolean) => {
       const from = animation ? paintedFrame(card) : interrupted.current;
       interrupted.current = null;
       stop();
+      const tokens = getMotionTokens();
       const box = card.getBoundingClientRect();
-      const style = getComputedStyle(card);
-      // CSS zoom changes the painted distance, while translateY is in local CSS pixels.
-      const scale = box.height / parseFloat(style.height) || 1;
-      const top = boundary?.getBoundingClientRect().top ?? 0;
+      // 2i: Enter from top edge 12px out and scale(0.96) on spring (stiffness 600, damping 30).
       const hidden: NoticeFrame = {
-        transform: `translate3d(0, ${Math.min(-2, (top - box.bottom - 2) / scale)}px, 0)`,
-        opacity: present ? '1' : '0',
+        transform: reduced
+          ? 'none'
+          : `translate3d(0, ${-tokens.toast.offset}px, 0) scale(${tokens.toast.startScale})`,
+        opacity: '0',
       };
       previousSize = `${box.width}:${box.height}:${boundary?.clientHeight}`;
-      animation = card.animate(
-        [from ?? (initial && present ? hidden : visible), present ? visible : hidden],
-        {
-          duration: present ? 220 : 230,
-          easing: present ? 'cubic-bezier(0.16, 1, 0.3, 1)' : 'cubic-bezier(0.28, 0.5, 0.57, 1)',
+      const startFrame = from && reduced ? { ...from, transform: 'none' } : from ?? (initial && present ? hidden : visible);
+      const endFrame = present ? visible : hidden;
+      const sampled = sampleSpring({
+        stiffness: tokens.toast.stiffness,
+        damping: tokens.toast.damping,
+        mass: 1,
+      });
+      const duration = reduced
+        ? motionDuration.reduced
+        : present
+          ? scaledDuration(sampled.durationMs, 'toast', tokens)
+          : scaledDuration(tokens.toast.exitMs, 'toast', tokens);
+      const easing = reduced
+        ? motionEasing(present ? 'out' : 'in')
+        : present
+          ? supportsCssLinearEasing()
+            ? sampled.linear
+            : motionEasing('strong')
+          : motionEasing('in');
+
+      card.style.willChange = reduced ? 'opacity' : 'transform, opacity';
+      if (present && !reduced) {
+        animation = card.animate(
+          [{ transform: startFrame.transform }, { transform: endFrame.transform }],
+          { duration, easing, fill: 'both' },
+        );
+        opacityAnimation = card.animate(
+          [{ opacity: startFrame.opacity }, { opacity: endFrame.opacity }],
+          {
+            duration: scaledDuration(Math.min(120, Math.round(sampled.durationMs * 0.4)), 'toast', tokens),
+            easing: 'ease-out',
+            fill: 'both',
+          },
+        );
+        opacityAnimation.id = 'ol-notice-enter-opacity';
+      } else {
+        animation = card.animate([startFrame, endFrame], {
+          duration,
+          easing,
           fill: 'both',
-        },
-      );
+        });
+      }
       animation.id = present ? 'ol-notice-enter' : 'ol-notice-exit';
       const current = animation;
       // A retargeted or unmounted card must not keep a pending finished callback.
@@ -102,6 +146,7 @@ export function StatusNotice({
         if (present) stop();
         else {
           observer.disconnect();
+          card.style.willChange = previousWillChange;
           exit.current?.();
         }
       };

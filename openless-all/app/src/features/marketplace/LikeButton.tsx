@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Button } from '../../ui/controls/Button';
 
 interface LikeButtonProps {
   liked: boolean;
@@ -12,15 +13,16 @@ interface LikeButtonProps {
 export function LikeButton({ liked, count, label, compact = false, onClick }: LikeButtonProps) {
   const [pulse, setPulse] = useState(0);
   return (
-    <button
-      type="button"
+    <Button
+      variant={compact ? 'ghost' : 'secondary'}
+      size="sm"
       className={compact ? 'ol-like ol-like-compact' : 'ol-like'}
       data-on={liked ? 'true' : undefined}
       aria-pressed={liked}
       aria-label={label}
       onClick={(event) => {
         event.stopPropagation();
-        if (!liked) setPulse((current) => current + 1);
+        setPulse((current) => current + 1);
         onClick();
       }}
     >
@@ -36,7 +38,7 @@ export function LikeButton({ liked, count, label, compact = false, onClick }: Li
         {pulse > 0 && liked && <span key={`bloom-${pulse}`} className="ol-like-bloom" />}
       </span>
       <span className="ol-like-count">{count}</span>
-    </button>
+    </Button>
   );
 }
 

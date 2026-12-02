@@ -453,7 +453,7 @@ fn handle_selection_workspace_hotkey_pressed(inner: &Arc<Inner>) {
                 let message = match error.message.as_str() {
                     "selectionPolishWriteUnconfirmed" => crate::selection::uncertain_write_message(&locale),
                     "selectionPolishNoSelection" | "selected text must not be empty" => {
-                        "未选中内容"
+                        crate::selection::no_selection_message(&locale)
                     }
                     "selectionPolishSelectionTooLong" => {
                         "无法完整读取选区，未替换"
@@ -2279,6 +2279,7 @@ fn emit_fn_recording_pressed(inner: &Arc<Inner>) {
 }
 
 pub(super) fn reset_shortcut_held_state(inner: &Arc<Inner>) {
+    inner.window_hotkey_press_id.store(0, Ordering::SeqCst);
     if let Some(monitor) = inner.hotkey.lock().as_ref() {
         monitor.reset_held_state();
     }
@@ -2355,42 +2356,62 @@ pub(super) async fn handle_window_hotkey_event(
 
     #[cfg(target_os = "windows")]
     {
-        if !window_hotkey_fallback_enabled() {
-            if event_type == "keydown" && !repeat {
-                log::info!(
-                    "[window-hotkey] ignored because Windows lifecycle owner is the low-level hook"
-                );
-            }
-            return Ok(());
-        }
-
         let Some(trigger) = crate::shortcut_binding::legacy_modifier_trigger(
             &hotkey_runtime_target(inner).dictation,
         ) else {
             return Ok(());
         };
         if !window_key_matches_trigger(trigger, &key, &code) {
+            if event_type == "keydown" && !is_window_modifier_key(&key, &code) {
+                let press_id = inner.window_hotkey_press_id.swap(0, Ordering::SeqCst);
+                if press_id != 0 {
+                    log::info!(
+                        "[window-hotkey] companion key pressed during fallback; aborting trigger code={code}"
+                    );
+                    super::dictation::handle_trigger_combined_async(
+                        inner,
+                        crate::hotkey::HotkeyCombinedEdge {
+                            at: std::time::Instant::now(),
+                            press_id,
+                        },
+                    )
+                    .await;
+                }
+            }
             return Ok(());
         }
 
+        // The Windows low-level hook normally consumes matched modifier keys before
+        // WebView2 sees them. If MainWindow still receives the key event while the
+        // low-level hook does not hold the trigger, accept it as a non-duplicating
+        // foreground fallback so dictation works inside OpenLess's own window too.
+        let explicit_fallback = window_hotkey_fallback_enabled();
         match event_type.as_str() {
             "keydown" => {
-                if repeat {
+                if repeat || low_level_trigger_held(inner) {
+                    return Ok(());
+                }
+                let press_id = crate::hotkey::next_press_id();
+                if inner
+                    .window_hotkey_press_id
+                    .compare_exchange(0, press_id, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     return Ok(());
                 }
                 log::info!(
-                    "[window-hotkey] pressed trigger={trigger:?} code={code} repeat={repeat}"
+                    "[window-hotkey] fallback pressed trigger={trigger:?} code={code} repeat={repeat} explicit={explicit_fallback}"
                 );
-                let press_id = crate::hotkey::next_press_id();
-                inner
-                    .window_hotkey_press_id
-                    .store(press_id, Ordering::SeqCst);
                 handle_pressed_edge(inner, std::time::Instant::now(), press_id).await;
             }
             "keyup" => {
-                log::info!("[window-hotkey] released trigger={trigger:?} code={code}");
                 let press_id = inner.window_hotkey_press_id.swap(0, Ordering::SeqCst);
-                handle_released_edge(inner, std::time::Instant::now(), press_id).await;
+                if press_id != 0 {
+                    log::info!(
+                        "[window-hotkey] fallback released trigger={trigger:?} code={code} explicit={explicit_fallback}"
+                    );
+                    handle_released_edge(inner, std::time::Instant::now(), press_id).await;
+                }
             }
             _ => {}
         }
@@ -2398,6 +2419,35 @@ pub(super) async fn handle_window_hotkey_event(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn low_level_trigger_held(inner: &Arc<Inner>) -> bool {
+    inner
+        .hotkey
+        .lock()
+        .as_ref()
+        .is_some_and(|monitor| monitor.is_trigger_held())
+}
+
+#[cfg(target_os = "windows")]
+fn is_window_modifier_key(key: &str, code: &str) -> bool {
+    matches!(
+        key,
+        "Control" | "Alt" | "AltGraph" | "Shift" | "Meta" | "CapsLock"
+    ) || matches!(
+        code,
+        "ControlLeft"
+            | "ControlRight"
+            | "AltLeft"
+            | "AltRight"
+            | "ShiftLeft"
+            | "ShiftRight"
+            | "MetaLeft"
+            | "MetaRight"
+            | "CapsLock"
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) fn window_hotkey_fallback_enabled() -> bool {
     crate::types::HotkeyCapability::current().explicit_fallback_available
 }
@@ -2828,6 +2878,8 @@ pub(crate) mod windows_less_computer_tests {
             fixture_coordinator(crate::types::HotkeyMode::Toggle, std::time::Duration::ZERO);
         coordinator.inner.host.begin_insert_fallback_card();
         let expected = CapsulePayload {
+            reference_count: 0,
+            reference_notice: None,
             session_id: None,
             state: CapsuleState::Recording,
             level: 0.0,
@@ -3443,5 +3495,49 @@ mod tests {
 
         drop(tx);
         handle.join().unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_window_hotkey_companion_key_cancels_async_without_blocking_runtime() {
+        let coordinator = coordinator_in_processing();
+        let inner = Arc::clone(&coordinator.inner);
+        inner.hotkey_runtime_target.lock().dictation = crate::types::ShortcutBinding {
+            primary: "alt-left".into(),
+            modifiers: vec![],
+        };
+        let press_id = crate::hotkey::next_press_id();
+        inner
+            .window_hotkey_press_id
+            .store(press_id, Ordering::SeqCst);
+
+        // Press a non-modifier companion key while the foreground fallback holds Left Alt.
+        // This runs inside a live Tokio task, so calling `block_on` would panic.
+        handle_window_hotkey_event(
+            &inner,
+            "keydown".into(),
+            "k".into(),
+            "KeyK".into(),
+            false,
+        )
+        .await
+        .expect("companion key cancellation must complete asynchronously");
+
+        assert_eq!(
+            inner.window_hotkey_press_id.load(Ordering::SeqCst),
+            0,
+            "companion key must clear the active fallback press id"
+        );
+
+        // Releasing Left Alt afterwards must be a safe no-op and not panic.
+        handle_window_hotkey_event(
+            &inner,
+            "keyup".into(),
+            "Alt".into(),
+            "AltLeft".into(),
+            false,
+        )
+        .await
+        .expect("modifier keyup after combo cancellation must succeed");
     }
 }

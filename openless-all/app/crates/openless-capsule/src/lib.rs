@@ -29,6 +29,14 @@ mod theme;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapsulePopupState {
+    #[serde(default)]
+    pub reference_count: u32,
+    #[serde(default)]
+    pub reference_notice: Option<String>,
+    #[serde(default)]
+    pub reference_notice_id: Option<String>,
+    #[serde(default)]
+    pub reference_notice_expires_at_ms: Option<u64>,
     pub phase: String,
     pub text: String,
     pub audio_level: Option<f32>,
@@ -58,11 +66,36 @@ pub struct CapsulePopupState {
     pub style_pack_name: Option<String>,
 }
 
+#[cfg(feature = "ui")]
+pub fn reference_notice_for_paint<'a>(ctx: &egui::Context, state: &'a CapsulePopupState) -> Option<&'a str> {
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    reference_notice_for_paint_at(ctx, state, wall, std::time::Instant::now())
+}
+#[cfg(feature = "ui")]
+fn reference_notice_for_paint_at<'a>(ctx: &egui::Context, state: &'a CapsulePopupState, wall_ms: u64, now: std::time::Instant) -> Option<&'a str> {
+    let notice = state.reference_notice.as_deref()?;
+    let id = state.reference_notice_id.as_deref()?;
+    let expires = state.reference_notice_expires_at_ms?;
+    let key = egui::Id::unique(("openless-material-notice-deadline", id));
+    let deadline = ctx.data_mut(|data| data.get_temp::<std::time::Instant>(key).unwrap_or_else(|| {
+        // Calibrate once from the source deadline, then use a local monotonic
+        // deadline. Repaint, repeated frames and clock changes cannot restart it.
+        let deadline = now + std::time::Duration::from_millis(expires.saturating_sub(wall_ms).min(3000));
+        data.insert_temp(key, deadline); deadline
+    }));
+    let remaining = deadline.checked_duration_since(now).filter(|duration| !duration.is_zero())?;
+    ctx.request_repaint_after(remaining);
+    Some(notice)
+}
+
 /// Copy shared with the WebView capsule (`src/i18n/*.ts`, `capsule.*`).
 /// `inserted` keeps the i18next `{{count}}` placeholder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CapsuleLabels {
+    pub materials: String,
+    pub material_too_large: String,
+    pub material_capture_failed: String,
     pub thinking: String,
     pub transcribing: String,
     pub empty_transcript: String,
@@ -86,7 +119,20 @@ impl Default for CapsuleLabels {
 }
 
 impl CapsuleLabels {
+    pub fn reference_label(&self, count: u32, notice: Option<&str>) -> String {
+        let count = (count > 0).then(|| self.materials.replace("{{count}}", &count.to_string()));
+        let notice = notice.map(|notice| if notice == "tooLarge" { self.material_too_large.as_str() } else { self.material_capture_failed.as_str() });
+        match (count, notice) { (Some(count), Some(notice)) => format!("{count} · {notice}"), (Some(count), None) => count, (None, Some(notice)) => notice.into(), _ => String::new() }
+    }
     pub fn for_locale(locale: &str) -> Self {
+        let material_labels = if locale.starts_with("zh-TW") || locale.starts_with("zh-HK") { ["素材", "素材過大", "擷取失敗"] }
+            else if locale.starts_with("zh") { ["素材", "素材过大", "采集失败"] }
+            else if locale.starts_with("ja") { ["素材", "素材が大きすぎます", "取得に失敗"] }
+            else if locale.starts_with("ko") { ["자료", "자료가 너무 큽니다", "수집 실패"] }
+            else if locale.starts_with("de") { ["Materialien", "Material zu groß", "Erfassung fehlgeschlagen"] }
+            else if locale.starts_with("fr") { ["Documents", "Document trop volumineux", "Échec de collecte"] }
+            else if locale.starts_with("es") { ["Materiales", "Material demasiado grande", "Error de captura"] }
+            else { ["Materials", "Material too large", "Capture failed"] };
         let labels: [&str; 11] = if locale.starts_with("zh-TW") || locale.starts_with("zh-HK") {
             [
                 "thinking",
@@ -203,6 +249,9 @@ impl CapsuleLabels {
         let [thinking, using, cancelled, error, inserted, translate_to, translating, polishing, replaced, no_selection, polish_failed] =
             labels.map(String::from);
         Self {
+            materials: material_labels[0].into(),
+            material_too_large: material_labels[1].into(),
+            material_capture_failed: material_labels[2].into(),
             thinking,
             empty_transcript: match locale {
                 _ if locale.starts_with("zh") && !locale.starts_with("zh-TW") && !locale.starts_with("zh-HK") => "空稿 · 未识别到语音",
@@ -239,6 +288,38 @@ impl CapsuleLabels {
             replaced,
             no_selection,
             polish_failed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod material_feedback_tests {
+    use super::*;
+    #[cfg(feature = "ui")]
+    #[test]
+    fn cached_native_notice_expires_without_a_new_host_frame_or_model_event() {
+        let context = egui::Context::default();
+        let state = CapsulePopupState { reference_notice: Some("captureFailed".into()), reference_notice_id: Some("recording-A-notice-1".into()), reference_notice_expires_at_ms: Some(4000), ..Default::default() };
+        let now = std::time::Instant::now();
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 1000, now), Some("captureFailed"));
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 3000, now + std::time::Duration::from_secs(2)), Some("captureFailed"));
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 4000, now + std::time::Duration::from_secs(3)), None);
+        assert_eq!(reference_notice_for_paint_at(&context, &state, 900, now + std::time::Duration::from_secs(4)), None, "a repeated cached frame and wall-clock rollback must not restart expiry");
+    }
+    #[test]
+    fn native_material_feedback_roundtrips_and_has_all_eight_locales() {
+        let state = CapsulePopupState { reference_count: 3, reference_notice: Some("tooLarge".into()), phase: "recording".into(), ..Default::default() };
+        let restored: CapsulePopupState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(restored.reference_count, 3);
+        assert_eq!(restored.reference_notice.as_deref(), Some("tooLarge"));
+        for locale in ["zh-CN", "zh-TW", "en", "ja", "ko", "de", "fr", "es"] {
+            let labels = CapsuleLabels::for_locale(locale);
+            let label = labels.reference_label(restored.reference_count, restored.reference_notice.as_deref());
+            assert!(!label.contains('3'), "{locale}: {label}");
+            assert!(label.contains(&labels.material_too_large));
+            assert!(!label.contains("tooLarge"));
+            assert!(!labels.material_capture_failed.is_empty());
+            assert!(labels.reference_label(0, None).is_empty());
         }
     }
 }

@@ -215,9 +215,9 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
      ) -> Result<SessionId, BackendError> {
          let DictationReservation {
              session_id,
-@@ -8765,7 +8943,17 @@
-                 return Err(error);
-             }
+@@ -9021,7 +9167,17 @@
+             self.reset_dictation_session(session_id);
+             return Err(error);
          }
 -        let context = match self
 +        let captured = match raw_provider {
@@ -282,7 +282,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
      async fn capture_dictation_context(
          &self,
          options: &DictationStartOptions,
-@@ -10480,6 +10700,11 @@
+@@ -10786,6 +11006,11 @@
              assigned_ids.iter().map(String::as_str), active_id, &preferences.active_style_pack_id,
          )?;
          let mut captured_options = options.clone();
@@ -291,7 +291,7 @@ diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
 +                crate::settings::validate_session_translation_target(&preferences, target)?,
 +            );
 +        }
-         if !preferences.cursor_context_enabled {
+         if !allow_document_context {
              // This switch controls document text, including text supplied by
              // callers. Front-application metadata is still needed for history,
 @@ -14018,6 +14243,285 @@
@@ -1101,8 +1101,8 @@ diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-cor
 diff --git a/crates/openless-core/src/dictation_engine.rs b/crates/openless-core/src/dictation_engine.rs
 --- a/crates/openless-core/src/dictation_engine.rs
 +++ b/crates/openless-core/src/dictation_engine.rs
-@@ -1217,6 +1217,13 @@
-             let skips_polish_for_short_text = context.skips_polish_for_short_text(&transcript.text);
+@@ -1224,6 +1224,13 @@
+                 !materials.has_text_materials() && context.skips_polish_for_short_text(&transcript.text);
              // Optional polish may be skipped after fallback; an explicit translation is still required.
              let translation_active = context.polish.translation_active;
 +            // Explicit per-session translation must not succeed with untransformed text.
@@ -1115,7 +1115,7 @@ diff --git a/crates/openless-core/src/dictation_engine.rs b/crates/openless-core
              let uses_polisher = !strategy_skips
                  && context.uses_llm_polisher()
                  && !transcript.text.trim().is_empty()
-@@ -1288,6 +1295,16 @@
+@@ -1301,6 +1308,16 @@
                          )
                          .await
                  };
@@ -1130,7 +1130,7 @@ diff --git a/crates/openless-core/src/dictation_engine.rs b/crates/openless-core
 +                    }
 +                });
                  let result = match output {
-                     Ok(text) => (text, false),
+                     Ok(text) => (text, false, true),
                      // Offline after local recognition: the raw transcript is the
 @@ -4561,6 +4578,37 @@
      }
@@ -1664,6 +1664,237 @@ diff --git a/crates/openless-core/src/shared_types.rs b/crates/openless-core/src
              chinese_script_preference: ChineseScriptPreference::Auto,
              output_language_preference: OutputLanguagePreference::Auto,
              qa_hotkey: default_qa_hotkey(),
+diff --git a/crates/openless-core/src/cloud_sync_e2ee/service.rs b/crates/openless-core/src/cloud_sync_e2ee/service.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee/service.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee/service.rs
+@@ -843,10 +843,20 @@
+         } else {
+             let (token, account) = self
+                 .0
+                 .marketplace
+                 .sync_identity()
+                 .await
+-                .map_err(|_| error("sign_in_required"))?;
++                .map_err(|err| match err.code {
++                    crate::BackendErrorCode::PermissionDenied => error("sign_in_required"),
++                    crate::BackendErrorCode::Cancelled => error("account_changed"),
++                    crate::BackendErrorCode::Provider
++                        if err.message == "github_identity_rate_limited" =>
++                    {
++                        error("rate_limited")
++                    }
++                    crate::BackendErrorCode::Provider => error("transport_failed"),
++                    _ => error("sign_in_required"),
++                })?;
+             self.check_cancelled()?;
+             let session = transport
+                 .exchange(token.expose_secret(), &account.github_id)
+diff --git a/crates/openless-core/src/domains.rs b/crates/openless-core/src/domains.rs
+--- a/crates/openless-core/src/domains.rs
++++ b/crates/openless-core/src/domains.rs
+@@ -1520,6 +1520,12 @@
+     Error { message: String },
+ }
+ 
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct VerifiedGithubIdentity {
++    pub github_id: u64,
++    pub login: String,
++}
++
+ pub trait MarketplaceApi: Send + Sync {
+     fn list(
+         &self,
+@@ -1557,6 +1563,16 @@
+         flow_id: Option<String>,
+     ) -> BoxFuture<'static, Result<(), BackendError>>;
+     fn logout(&self) -> BoxFuture<'static, Result<(), BackendError>>;
++    fn verify_github_identity(
++        &self,
++    ) -> BoxFuture<'static, Result<VerifiedGithubIdentity, BackendError>> {
++        Box::pin(async {
++            Err(BackendError::new(
++                BackendErrorCode::Unsupported,
++                "verify_github_identity is not configured",
++            ))
++        })
++    }
+ }
+ 
+ pub trait CodingAgentApi: Send + Sync {
+diff --git a/crates/openless-core/src/marketplace.rs b/crates/openless-core/src/marketplace.rs
+--- a/crates/openless-core/src/marketplace.rs
++++ b/crates/openless-core/src/marketplace.rs
+@@ -463,56 +463,140 @@
+     /// Establish the numeric identity used to bind encrypted snapshots. The
+     /// stored display login is never an authorization or account-isolation key.
+     pub(crate) async fn sync_identity(
+         &self,
+     ) -> Result<(SecretValue, crate::cloud_sync_e2ee_protocol::types::Account), BackendError> {
+         use crate::cloud_sync_e2ee_protocol::types::{Account, GithubId};
+-        use futures_util::StreamExt;
++        let (token, identity) = self.fetch_github_identity().await?;
++        let github_id = GithubId::parse(&identity.github_id.to_string()).map_err(|_| {
++            BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_invalid_response",
++            )
++        })?;
++        Ok((
++            token,
++            Account {
++                github_id,
++                login: identity.login,
++            },
++        ))
++    }
++
++    async fn fetch_github_identity(
++        &self,
++    ) -> Result<(SecretValue, crate::domains::VerifiedGithubIdentity), BackendError> {
+         let token = self.read_access_token().await?;
+         let response = crate::net::credential_http_for_url(self.config.github_user_url.as_str())
+             .get(self.config.github_user_url.clone())
+             .header("Accept", "application/vnd.github+json")
+             .header("User-Agent", "OpenLess-encrypted-sync")
+             .timeout(Duration::from_secs(15))
+             .bearer_auth(token.expose_secret())
+             .send()
+             .await
+-            .map_err(|_| Self::authentication_required())?;
+-        if !response.status().is_success() {
+-            return Err(Self::authentication_required());
++            .map_err(|_| {
++                BackendError::new(
++                    BackendErrorCode::Provider,
++                    "github_identity_network_unavailable",
++                )
++            })?;
++        let status = response.status();
++        if status == reqwest::StatusCode::UNAUTHORIZED {
++            return match self.read_access_token().await {
++                Ok(current) if current == token => Err(BackendError::new(
++                    BackendErrorCode::PermissionDenied,
++                    "github_token_revoked",
++                )),
++                _ => Err(BackendError::new(
++                    BackendErrorCode::Cancelled,
++                    "github_token_changed",
++                )),
++            };
++        }
++        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
++            return Err(BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_rate_limited",
++            ));
++        }
++        if status == reqwest::StatusCode::FORBIDDEN {
++            let rate_limited = response
++                .headers()
++                .get("x-ratelimit-remaining")
++                .and_then(|v| v.to_str().ok())
++                == Some("0")
++                || response.headers().contains_key("retry-after");
++            let reason = if rate_limited {
++                "github_identity_rate_limited"
++            } else {
++                "github_identity_forbidden"
++            };
++            return Err(BackendError::new(BackendErrorCode::Provider, reason));
++        }
++        if !status.is_success() {
++            return Err(BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_upstream_error",
++            ));
+         }
+         let mut bytes = Vec::new();
+         let mut stream = response.bytes_stream();
+         while let Some(chunk) = stream.next().await {
+-            let chunk = chunk.map_err(|_| Self::authentication_required())?;
++            let chunk = chunk.map_err(|_| {
++                BackendError::new(
++                    BackendErrorCode::Provider,
++                    "github_identity_network_unavailable",
++                )
++            })?;
+             if bytes.len().saturating_add(chunk.len()) > 16 * 1024 {
+-                return Err(Self::authentication_required());
++                return Err(BackendError::new(
++                    BackendErrorCode::Provider,
++                    "github_identity_invalid_response",
++                ));
+             }
+             bytes.extend_from_slice(&chunk);
+         }
+         #[derive(serde::Deserialize)]
+         struct User {
+             id: u64,
+             login: String,
+         }
+-        let user: User =
+-            serde_json::from_slice(&bytes).map_err(|_| Self::authentication_required())?;
+-        if user.login.is_empty()
+-            || user.login.len() > 128
+-            || self.read_access_token().await? != token
+-        {
+-            return Err(Self::authentication_required());
++        let user: User = serde_json::from_slice(&bytes).map_err(|_| {
++            BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_invalid_response",
++            )
++        })?;
++        if user.login.is_empty() || user.login.len() > 128 {
++            return Err(BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_invalid_response",
++            ));
+         }
+-        let github_id =
+-            GithubId::parse(&user.id.to_string()).map_err(|_| Self::authentication_required())?;
++        match self.read_access_token().await {
++            Ok(current) if current == token => {}
++            _ => {
++                return Err(BackendError::new(
++                    BackendErrorCode::Cancelled,
++                    "github_token_changed",
++                ));
++            }
++        }
+         Ok((
+             token,
+-            Account {
+-                github_id,
++            crate::domains::VerifiedGithubIdentity {
++                github_id: user.id,
+                 login: user.login,
+             },
+         ))
+     }
+ 
++    async fn verify_github_identity_impl(
++        &self,
++    ) -> Result<crate::domains::VerifiedGithubIdentity, BackendError> {
++        Ok(self.fetch_github_identity().await?.1)
++    }
++
+     async fn clear_authentication(&self) -> Result<(), BackendError> {
+         self.auth_tombstoned.store(true, Ordering::Release);
+         let remove_result = self.credential_store.remove(Self::token_key()?).await;
+@@ -1169,4 +1232,11 @@
+         let this = self.clone();
+         Box::pin(async move { this.clear_authentication().await })
+     }
++
++    fn verify_github_identity(
++        &self,
++    ) -> BoxFuture<'static, Result<crate::domains::VerifiedGithubIdentity, BackendError>> {
++        let this = self.clone();
++        Box::pin(async move { this.verify_github_identity_impl().await })
++    }
+ }
 diff --git a/crates/openless-core/tests/linux_archive_ranges.rs b/crates/openless-core/tests/linux_archive_ranges.rs
 --- a/crates/openless-core/tests/linux_archive_ranges.rs
 +++ b/crates/openless-core/tests/linux_archive_ranges.rs

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { readAudioRecording } from '../../api/history';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { errorMessage } from './presentation';
 import { audioBytes } from './audio';
 
@@ -107,15 +109,39 @@ export function AudioRecordingPlayer({
             console.error('[history] <audio> decode/play failed', { code, detail });
             clearBlobUrl();
             setStatus('error');
-            setErrorText(t('history.audioDecodeFailed', { err: detail }));
+            setErrorText(detail);
           }}
         />
       </div>
     );
   }
-  return status === 'loading' || status === 'error' ? (
-    <div style={{ marginBottom: 14, fontSize: 11, color: 'var(--ol-err)' }}>
-      {status === 'loading' ? t('history.audioLoading') : errorText}
-    </div>
-  ) : null;
+  if (status === 'loading') {
+    return (
+      <div
+        role="status"
+        style={{ marginBottom: 14, fontSize: 12, color: 'var(--ol-ink-4)' }}
+      >
+        {t('history.audioLoading')}
+      </div>
+    );
+  }
+  if (status === 'error') {
+    const friendly = toUserFacingError(errorText, 'audio');
+    return (
+      <div style={{ marginBottom: 14 }}>
+        <EmptyState
+          size="row"
+          kind="failed"
+          title={friendly.title}
+          details={friendly.details}
+          primaryAction={{
+            label: t('emptyStates.tryAgain'),
+            onClick: () => void load(),
+            retry: true,
+          }}
+        />
+      </div>
+    );
+  }
+  return null;
 }

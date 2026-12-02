@@ -48,6 +48,9 @@ esac
 if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || [ -n "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]; then
   TAURI_BUILD_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
 fi
+if [ "${OPENLESS_SKIP_BEFORE_BUILD:-0}" = "1" ] && [ -f "dist/index.html" ]; then
+  TAURI_BUILD_ARGS+=(--config '{"build":{"beforeBuildCommand":""}}')
+fi
 APP_VERSION="$(node -p "require('./package.json').version")"
 DMG_PATH="$DMG_DIR/OpenLess_${APP_VERSION}_${MAC_BUNDLE_ARCH}.dmg"
 

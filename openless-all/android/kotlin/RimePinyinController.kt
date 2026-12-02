@@ -2,12 +2,20 @@ package com.openless.app
 
 import android.content.Context
 import android.os.Handler
+import android.os.Build
+import android.os.Trace
 import android.os.Looper
 import android.util.Log
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+
+// Perfetto sections carry no arguments, text, or key values. No per-key file log.
+private inline fun <T> imeStage(name: String, action: () -> T): T {
+    Trace.beginSection(name)
+    try { return action() } finally { Trace.endSection() }
+}
 
 /** The common Rime engine owns composition; the host owns target-editor writes. */
 internal class RimePinyinController(context: Context) {
@@ -29,12 +37,8 @@ internal class RimePinyinController(context: Context) {
     private var pending = ""
     private var pendingLiteral = ""
     private var commit: (String) -> Boolean = { false }
-    private var onCommitted: ((String) -> Unit)? = null
-    private val confirmedText = StringBuilder()
-    val associationLearning = TypedContinuationHistory()
-    private var associationEpoch = 0L
+    @Volatile private var predictionContext = ""
     fun bindCommit(handler: (String) -> Boolean) { commit = handler }
-    fun bindAfterCommit(handler: (String) -> Unit) { onCommitted = handler }
     fun currentEncoding(): String = encoding
     fun currentPreedit(): String = preeditText.ifEmpty { encoding }
     fun statusHint(): String? = statusHint
@@ -49,7 +53,7 @@ internal class RimePinyinController(context: Context) {
         var accepted = false
         if (!main.post {
             if (!delivery.compareAndSet(0, 1)) { ready.countDown(); return@post }
-            try { if (epoch == generation) accepted = runCatching(action).getOrDefault(false) }
+            try { if (epoch == generation) accepted = imeStage("OL.ime.editor") { runCatching(action).getOrDefault(false) } }
             finally { delivery.set(2); ready.countDown() }
         }) return false
         if (!ready.await(5, TimeUnit.SECONDS)) {
@@ -68,7 +72,10 @@ internal class RimePinyinController(context: Context) {
                 if (epoch == generation && revision == requestId && !OpenLessRime.isReady) update(candidates)
             }
         }
+        val traceQueue = Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()
+        if (traceQueue) Trace.beginAsyncSection("OL.ime.queue", revision.toInt())
         worker.execute {
+            if (Build.VERSION.SDK_INT >= 29 && traceQueue) Trace.endAsyncSection("OL.ime.queue", revision.toInt())
             try {
                 if (epoch != generation) return@execute
                 OpenLessRime.initialize(context)
@@ -82,10 +89,8 @@ internal class RimePinyinController(context: Context) {
                     sessionGeneration = OpenLessRime.sessionGeneration
                     session = OpenLessRime.request("create", "", if (learning) "learning" else "private").getString("session")
                 }
-                var committedNow: String? = null
                 if (pending.isNotEmpty()) {
                     check(deliver(pending, epoch)) { "Editor write failed" }
-                    committedNow = pending
                     OpenLessRime.request("ack", session); pending = ""
                 }
                 if (pendingLiteral.isNotEmpty()) {
@@ -94,7 +99,7 @@ internal class RimePinyinController(context: Context) {
                 }
                 // Inspect the native composition on the worker, after all earlier keys.
                 // UI snapshots may lag behind fast typing or an in-flight commit.
-                var state = OpenLessRime.request("state", session)
+                var state = imeStage("OL.ime.state") { OpenLessRime.request("state", session) }
                 val composing = state.optString("input").isNotEmpty()
                 val nativeOperation = when (operation) {
                     "backspace", "space", "confirmFirst" -> if (composing) "key" else "state"
@@ -114,14 +119,13 @@ internal class RimePinyinController(context: Context) {
                     if (operation == "space") check(deliver(" ", epoch)) { "Editor write failed" }
                     else check(onEditor(epoch) { emptyAction?.invoke(); true }) { "Editor unavailable" }
                 } else {
-                    state = OpenLessRime.request(nativeOperation, session, nativeArgument)
+                    state = imeStage("OL.ime.operation") { OpenLessRime.request(nativeOperation, session, nativeArgument) }
                 }
                 if (operation == "literal" && nativeOperation == "confirm") pendingLiteral = argument
                 if (rawBeforeClear.isNotEmpty()) pendingLiteral = rawBeforeClear
                 pending = state.optString("commit")
                 if (pending.isNotEmpty()) {
                     check(deliver(pending, epoch)) { "Editor write failed" }
-                    committedNow = pending
                     state = OpenLessRime.request("ack", session); pending = ""
                 }
                 if (pendingLiteral.isNotEmpty()) {
@@ -129,19 +133,25 @@ internal class RimePinyinController(context: Context) {
                     pendingLiteral = ""
                 }
                 if (epoch != generation || revision != requestId) return@execute
-                state = OpenLessRime.request("candidates", session)
+                state = imeStage("OL.ime.candidates") { OpenLessRime.request("candidates", session) }
                 val input = state.optString("input")
                 val preedit = state.optString("preedit").ifEmpty { input }
                 val rows = state.optJSONArray("candidates")
                 val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
-                val committedForHook = committedNow
+                val contextForPrediction = predictionContext
+                val ranked = if (input.isNotEmpty() && learning &&
+                    OpenLessAndroidPreferences.strokeAssociationEnabled(context)) {
+                    RimePrediction.rank(result, contextForPrediction)
+                } else result
                 main.post {
                     if (epoch != generation || revision != requestId) return@post
+                    val displayed = if (predictionContext == contextForPrediction) ranked else result
                     statusHint = null
+                    // Keep the native order for selection indices; only reorder the visible list.
                     encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
-                    candidateRevision = state.optLong("revision"); update(result)
-                    if (committedForHook != null && input.isEmpty()) onCommitted?.invoke(committedForHook)
-                    scheduleCloud(input, result, epoch, revision, update)
+                    candidateRevision = state.optLong("revision")
+                    imeStage("OL.ime.renderCandidates") { update(displayed) }
+                    scheduleCloud(input, displayed, epoch, revision, update)
                 }
             } catch (error: Throwable) {
                 Log.e("OpenLessRime", "engine request failed: ${error.javaClass.simpleName}: ${error.message}", error)
@@ -255,18 +265,8 @@ internal class RimePinyinController(context: Context) {
         }, 180)
     }
     fun recordCommittedText(text: String) {
-        if (!learning) return
-        confirmedText.append(text)
-        if (confirmedText.length > StrokeInputController.MAX_ASSOCIATION_CONTEXT)
-            confirmedText.delete(0, confirmedText.length - StrokeInputController.MAX_ASSOCIATION_CONTEXT)
+        if (learning) predictionContext = RimePrediction.append(predictionContext, text)
     }
-    /** What was committed just before the next commit, for StrokePhraseRepository.recordTypedContinuation(). */
-    fun associationContext(): String = confirmedText.toString()
-    fun resetAssociationContext() { confirmedText.clear(); associationLearning.reset(); associationEpoch++ }
-    fun queryAssociations(repository: StrokePhraseRepository, update: (List<StrokePhraseRepository.Candidate>) -> Unit) {
-        val text = confirmedText.toString()
-        if (text.isEmpty()) { update(emptyList()); return }
-        val epoch = ++associationEpoch
-        repository.searchAsync(text) { result -> if (epoch == associationEpoch) update(result) }
-    }
+    fun associationContext(): String = predictionContext
+    fun resetAssociationContext() { predictionContext = "" }
 }

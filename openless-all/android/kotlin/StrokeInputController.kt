@@ -5,20 +5,12 @@ import android.view.View
 /** Stroke engine/session adapter. UI components do not own input or learning. */
 internal class StrokeInputController(private val service: OpenLessImeService) {
     private val strokeRepository by lazy { StrokeInputRepository(service) }
-    // internal, not private: Pinyin mode's own post-commit association
-    // (RimePinyinController) reuses this exact instance rather than loading
-    // a second copy of the same ~220k-entry phrase index — association data
-    // is keyed by confirmed on-screen Chinese text, not by how it was
-    // typed, so it's equally valid for either input mode.
-    internal val phraseRepository by lazy { StrokePhraseRepository(service) }
 
     private var strokeCode = ""
     private var strokeQueryEpoch = 0L
     private val wordSegments = mutableListOf<String>()
     private var lastStrokeCandidates: List<String> = emptyList()
     private var confirmedText = ""
-    private val associationLearning = TypedContinuationHistory()
-    private var phraseQueryEpoch = 0L
     private var panel: ImeStrokePanel? = null
     private var candidateEntries = emptyList<CandidateSpec>()
     private var inputGeneration = 0L
@@ -43,16 +35,9 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         listOf("*", "+", "=", "/", "_"),
     )
 
-    /** Warm the offline stroke index and phrase-association trie while the IME is idle — see OpenLessImeService.onCreate(). */
-    fun preloadAsync() {
-        strokeRepository.preloadAsync()
-        phraseRepository.preloadAsync()
-    }
+    fun preloadAsync() = strokeRepository.preloadAsync()
 
-    fun shutdown() {
-        strokeRepository.shutdown()
-        phraseRepository.shutdown()
-    }
+    fun shutdown() = strokeRepository.shutdown()
 
     /** Explicit mode switches discard pending composition, never carrying segments into a later mode. */
     fun resetForModeSwitch() {
@@ -61,7 +46,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         candidateEntries = emptyList()
         wordSegments.clear()
         lastStrokeCandidates = emptyList()
-        associationLearning.reset()
         strokeNumberMode = false
         numberSymbolMode = false
         symbolPageIndex = 0
@@ -69,19 +53,16 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         strokeCode = ""
         strokeQueryEpoch++
         confirmedText = ""
-        phraseQueryEpoch++
     }
 
     /** Matches onStartInput()'s own old inline reset exactly — a fresh input session also drops any in-progress word segments/candidates, but leaves the punctuation rail's page alone. */
     fun resetForNewInputSession() {
         ++inputGeneration
         panel?.cancelInteractions()
-        associationLearning.reset()
         strokeNumberMode = false
         numberSymbolMode = false
         symbolPageIndex = 0
         confirmedText = ""
-        phraseQueryEpoch++
         strokeCode = ""
         strokeQueryEpoch++
         wordSegments.clear()
@@ -93,18 +74,11 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
     /**
      * The host emptied the field (e.g. a chat app's send button): start over
      * — no association context, no half-typed code or 分词 segments, and an
-     * empty code row and candidate row. The candidate overlay entries are
-     * shared with the English panel, so they're only touched while this
-     * panel is the one showing.
+     * empty code row and candidate row.
      */
     fun clearAfterFieldEmptied() {
-        associationLearning.reset()
-        if (service.inputMode == OpenLessImeService.InputMode.STROKE) {
-            abandonComposition()
-        } else {
-            confirmedText = ""
-            phraseQueryEpoch++
-        }
+        confirmedText = ""
+        if (service.inputMode == OpenLessImeService.InputMode.STROKE) abandonComposition()
     }
 
     fun buildStrokeView(): View = buildPanel()
@@ -164,8 +138,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             "segment" -> segmentStroke()
             "script" -> {
                 service.toggleScriptPreference()
-                if (strokeCode.isNotEmpty() || wordSegments.isNotEmpty()) renderCandidateRow(lastStrokeCandidates)
-                else refreshAssociations()
+                renderCandidateRow(lastStrokeCandidates)
             }
             "space" -> commitDirect(" ")
             "backspace" -> if (strokeNumberMode) service.deleteBackward() else deleteStroke()
@@ -194,7 +167,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
     private fun appendStroke(stroke: String) {
         if (strokeCode.length >= 32) return
         if (strokeCode.isEmpty()) {
-            phraseQueryEpoch++
             lastStrokeCandidates = emptyList()
             renderCandidateRow(emptyList())
         }
@@ -223,7 +195,11 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             renderCandidateRow(emptyList())
             return
         }
-        strokeRepository.searchAsync(code) { result ->
+        val context = if (service.personalizedLearningAllowed() &&
+            OpenLessAndroidPreferences.strokeAssociationEnabled(service)) {
+            RimePrediction.append(confirmedText, wordSegments.joinToString(""))
+        } else ""
+        strokeRepository.searchAsync(code, context) { result ->
             if (query != strokeQueryEpoch || service.inputMode != OpenLessImeService.InputMode.STROKE) return@searchAsync
             lastStrokeCandidates = result
             renderCandidateRow(result)
@@ -267,54 +243,13 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
     private fun commitWord(word: String): Boolean {
         if (word.isEmpty() || service.isSensitiveField(service.currentInputEditorInfo)) return false
         val connection = service.currentInputConnection ?: return false
-        val contextBeforeCommit = confirmedText.takeLast(MAX_ASSOCIATION_CONTEXT)
         if (!connection.commitText(service.outputScript(word), 1)) return false
-        if (service.personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(service)) {
-            phraseRepository.recordTypedContinuation(associationLearning.advance(contextBeforeCommit, word))
-        } else {
-            associationLearning.reset()
-        }
-        if (service.personalizedLearningAllowed()) confirmedText = (confirmedText + word).takeLast(MAX_ASSOCIATION_CONTEXT)
+        confirmedText = if (service.personalizedLearningAllowed()) RimePrediction.append(confirmedText, word) else ""
         clearStrokes()
-        refreshAssociations()
         return true
     }
 
-    private fun refreshAssociations() {
-        if (!service.personalizedLearningAllowed() || !OpenLessAndroidPreferences.strokeAssociationEnabled(service)) {
-            populateCandidateRow(emptyList())
-            return
-        }
-        val context = confirmedText.takeLast(MAX_ASSOCIATION_CONTEXT)
-        val query = ++phraseQueryEpoch
-        if (context.isEmpty()) return
-        phraseRepository.searchAsync(context) { result ->
-            if (query != phraseQueryEpoch || service.inputMode != OpenLessImeService.InputMode.STROKE || confirmedText.takeLast(MAX_ASSOCIATION_CONTEXT) != context) return@searchAsync
-            val specs = result.map { candidate ->
-                val matchedPrefix = candidate.matchedPrefix.ifEmpty { context }
-                val displayText = service.outputScript(candidate.text)
-                CandidateSpec(displayText) { commitAssociation(candidate.text, matchedPrefix) }
-            }
-            populateCandidateRow(specs)
-        }
-    }
-
-    private fun commitAssociation(displayText: String, matchedContext: String) {
-        if (service.isSensitiveField(service.currentInputEditorInfo) || !displayText.startsWith(matchedContext)) return
-        val suffix = displayText.removePrefix(matchedContext)
-        val connection = service.currentInputConnection ?: return
-        if (suffix.isNotEmpty() && !connection.commitText(service.outputScript(suffix), 1)) return
-        if (service.personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(service)) {
-            phraseRepository.recordUsage(matchedContext, displayText)
-        }
-        associationLearning.reset()
-        confirmedText = (confirmedText + suffix).takeLast(MAX_ASSOCIATION_CONTEXT)
-        clearStrokes()
-        refreshAssociations()
-    }
-
     private fun deleteStroke() {
-        associationLearning.reset()
         if (strokeCode.isNotEmpty()) {
             strokeCode = strokeCode.dropLast(1)
             strokeQueryEpoch++
@@ -331,13 +266,8 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             renderCandidateRow(emptyList())
         } else {
             service.deleteBackward()
-            if (confirmedText.isNotEmpty()) {
-                confirmedText = confirmedText.dropLast(1)
-                phraseQueryEpoch++
-                refreshAssociations()
-            } else {
-                populateCandidateRow(emptyList())
-            }
+            confirmedText = ""
+            populateCandidateRow(emptyList())
         }
     }
 
@@ -358,21 +288,12 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
      * meaning nothing. Same as pinyin abandoning its encoding on punctuation.
      */
     private fun abandonComposition() {
-        associationLearning.reset()
         clearStrokes()
         confirmedText = ""
-        phraseQueryEpoch++
     }
 
     private fun commitDirect(text: String) {
         abandonComposition()
         service.currentInputConnection?.commitText(text, 1)
-    }
-
-    // internal, not private: RimePinyinController's own association context
-    // buffer reuses the same cap for consistency (see phraseRepository's own
-    // doc comment on why the two share one StrokePhraseRepository instance).
-    internal companion object {
-        const val MAX_ASSOCIATION_CONTEXT = 8
     }
 }

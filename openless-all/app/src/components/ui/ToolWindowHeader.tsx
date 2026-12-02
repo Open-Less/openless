@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { X } from 'lucide-react';
+import { Button } from '../../ui/controls/Button';
 
 /** Shared chrome for native utility windows; controls never become drag targets. */
 export function ToolWindowHeader({
@@ -26,13 +28,15 @@ export function ToolWindowHeader({
         {icon}
       </div>
       <div className="ol-tool-heading" {...drag}>
-        <h1 {...drag}>{title}</h1>
+        <h1 {...drag}><HeadingText>{title}</HeadingText></h1>
         <div className="ol-tool-description" {...drag}>
           {description}
         </div>
       </div>
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="sm"
+        iconOnly
         className="ol-tool-close"
         onClick={onClose}
         onMouseDown={(event) => {
@@ -44,7 +48,7 @@ export function ToolWindowHeader({
         title={closeLabel}
       >
         <X size={16} strokeWidth={1.8} />
-      </button>
+      </Button>
     </header>
   );
 }

@@ -1,0 +1,815 @@
+// Ported directly from getdictus/dictus-ios (MIT License):
+// DictusKeyboard/Vendored/Views/KeyboardView.swift (GiellaKeyboardView)
+import OpenLessShared
+import UIKit
+
+nonisolated enum DictusKeyRepeatOutcome: Sendable {
+  case deleted
+  case nothingToDelete
+  case unavailable
+}
+
+@MainActor
+protocol GiellaKeyboardViewDelegate: AnyObject {
+  func didSwipeKey(_ key: DictusKeyDefinition)
+  func didTriggerKey(_ key: DictusKeyDefinition)
+  func didTriggerDoubleTap(forKey key: DictusKeyDefinition)
+  func didTriggerHoldKey(_ key: DictusKeyDefinition)
+  func didTriggerRepeat(_ key: DictusKeyDefinition, wordMode: Bool) -> DictusKeyRepeatOutcome
+  func didMoveCursor(_ movement: Int)
+  func trackpadTextContext() -> (before: String, after: String)
+  func didTriggerKeyFeedback(for key: DictusKeyDefinition)
+  func didBeginVoiceMicHold()
+  func didEndVoiceMicHold(cancelled: Bool)
+  func didTriggerKeyboardButton(sender: UIView, forEvent event: UIEvent)
+}
+
+@MainActor
+final class GiellaKeyboardView: UIView,
+  UICollectionViewDataSource,
+  UICollectionViewDelegate,
+  UICollectionViewDelegateFlowLayout,
+  DictusLongPressOverlayDelegate,
+  DictusLongPressCursorMovementDelegate,
+  UIGestureRecognizerDelegate
+{
+  private static let pauseBeforeRepeatTimeInterval: TimeInterval = 0.5
+  private static let keyRepeatTimeInterval: TimeInterval = 0.1
+  private static let wordModeRepeatTimeInterval: TimeInterval = 0.35
+  private static let overlayDismissDelay: TimeInterval = 0.04
+  private static let wordModeThreshold = 20
+  private static let keyHoldDelay: TimeInterval = 0.5
+  private static let micHoldDelay: TimeInterval = 0.28
+
+  private var theme: DictusTheme
+  private var definition: DictusKeyboardDefinition
+  var localizer: InterfaceLocalizer = InterfaceLocalizer(language: .system)
+  weak var delegate: GiellaKeyboardViewDelegate?
+
+  private var ghostKeyView: DictusGhostKeyView?
+  private let reuseIdentifier = "cell"
+  private let collectionView: UICollectionView
+  private let layout = UICollectionViewFlowLayout()
+
+  private var longpressController: DictusLongPressBehaviorProvider?
+  private var currentlyLongpressedKey: DictusKeyDefinition?
+  private weak var activeTouch: UITouch?
+  private weak var spaceHoldTouch: UITouch?
+  private var voiceMicHoldActive = false
+  private var voiceMicHoldStartPoint: CGPoint = .zero
+
+  var page: DictusKeyboardPage = .normal {
+    didSet {
+      guard page != oldValue else { return }
+      update()
+    }
+  }
+
+  private(set) var returnKeyAppearance: ReturnKeyAppearance = .standard
+  private(set) var voiceRecording: Bool = false
+
+  private var currentPage: [[DictusKeyDefinition]] {
+    switch page {
+    case .symbols1: definition.layout.symbols1
+    case .symbols2: definition.layout.symbols2
+    case .shifted, .capslock: definition.layout.shifted
+    case .normal: definition.layout.normal
+    }
+  }
+
+  private var popupSizingRow: [DictusKeyDefinition]? {
+    currentPage.first
+  }
+
+  private var keyboardButtonExtraButton: UIButton?
+  private var keyboardButtonFrame: CGRect? {
+    didSet {
+      guard keyboardButtonFrame != oldValue else { return }
+      if let frame = keyboardButtonFrame {
+        let button = keyboardButtonExtraButton ?? makeKeyboardButton()
+        button.frame = frame
+        button.isHidden = false
+      } else {
+        keyboardButtonExtraButton?.isHidden = true
+      }
+    }
+  }
+
+  private func makeKeyboardButton() -> UIButton {
+    let button = UIButton()
+    button.backgroundColor = .clear
+    button.isAccessibilityElement = true
+    button.accessibilityLabel = localizer.text("切换键盘")
+    button.addTarget(self, action: #selector(handleGlobeButtonTouch(_:forEvent:)), for: .allTouchEvents)
+    addSubview(button)
+    keyboardButtonExtraButton = button
+    return button
+  }
+
+  @objc private func handleGlobeButtonTouch(_ sender: UIView, forEvent event: UIEvent) {
+    delegate?.didTriggerKeyboardButton(sender: sender, forEvent: event)
+  }
+
+  private lazy var longpressGestureRecognizer: UILongPressGestureRecognizer = {
+    let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(touchesFoundLongpress(_:)))
+    recognizer.cancelsTouchesInView = false
+    recognizer.delaysTouchesBegan = false
+    recognizer.delaysTouchesEnded = false
+    recognizer.delegate = self
+    return recognizer
+  }()
+
+  init(definition: DictusKeyboardDefinition, theme: DictusTheme) {
+    self.definition = definition
+    self.theme = theme
+    collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+    super.init(frame: .zero)
+
+    update()
+    collectionView.delegate = self
+    collectionView.dataSource = self
+    collectionView.translatesAutoresizingMaskIntoConstraints = false
+    collectionView.register(KeyCell.self, forCellWithReuseIdentifier: reuseIdentifier)
+    collectionView.isUserInteractionEnabled = false
+    collectionView.isScrollEnabled = false
+    collectionView.showsHorizontalScrollIndicator = false
+    collectionView.showsVerticalScrollIndicator = false
+    collectionView.backgroundColor = .clear
+    if #available(iOS 26.0, *) {
+      collectionView.topEdgeEffect.isHidden = true
+      collectionView.bottomEdgeEffect.isHidden = true
+      collectionView.leftEdgeEffect.isHidden = true
+      collectionView.rightEdgeEffect.isHidden = true
+    }
+
+    addSubview(collectionView)
+    collectionView.dictusFill(superview: self)
+    addGestureRecognizer(longpressGestureRecognizer)
+    isMultipleTouchEnabled = true
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func updateTheme(_ theme: DictusTheme) {
+    self.theme = theme
+    update()
+  }
+
+  func updateDefinition(_ definition: DictusKeyboardDefinition) {
+    cancelKeyRepeat()
+    removeAllOverlays()
+    self.definition = definition
+    update()
+  }
+
+  func update() {
+    backgroundColor = theme.backgroundColor
+    keyboardButtonFrame = nil
+    calculateRows()
+  }
+
+  func updateReturnKey(_ appearance: ReturnKeyAppearance) {
+    guard appearance != returnKeyAppearance else { return }
+    returnKeyAppearance = appearance
+    for section in 0..<currentPage.count {
+      for row in 0..<currentPage[section].count {
+        let key = currentPage[section][row]
+        guard case .returnkey = key.type else { continue }
+        let indexPath = IndexPath(row: row, section: section)
+        guard let cell = collectionView.cellForItem(at: indexPath) as? KeyCell else { continue }
+        let isPressed = activeKey?.indexPath == indexPath
+        cell.configure(
+          page: page, key: key, theme: theme, traits: traitCollection,
+          returnKey: appearance, voiceRecording: voiceRecording, localizer: localizer,
+          capInsets: capInsets(at: indexPath)
+        )
+        cell.keyView?.active = isPressed
+      }
+    }
+  }
+
+  func updateVoiceRecording(_ recording: Bool) {
+    guard recording != voiceRecording else { return }
+    voiceRecording = recording
+    for section in 0..<currentPage.count {
+      for row in 0..<currentPage[section].count {
+        let key = currentPage[section][row]
+        guard case .voiceMic = key.type else { continue }
+        let indexPath = IndexPath(row: row, section: section)
+        guard let cell = collectionView.cellForItem(at: indexPath) as? KeyCell else { continue }
+        cell.configure(
+          page: page, key: key, theme: theme, traits: traitCollection,
+          returnKey: returnKeyAppearance, voiceRecording: voiceRecording, localizer: localizer,
+          capInsets: capInsets(at: indexPath)
+        )
+      }
+    }
+  }
+
+  // MARK: - Overlays
+
+  private(set) var overlays: [DictusKeyType: DictusKeyOverlayView] = [:]
+
+  override var bounds: CGRect {
+    didSet {
+      guard bounds.size != oldValue.size else { return }
+      update()
+    }
+  }
+
+  private func showOverlay(forKeyAtIndexPath indexPath: IndexPath) {
+    guard let keyCell = collectionView.cellForItem(at: indexPath) as? KeyCell,
+      let keyView = keyCell.keyView,
+      keyCell.subviews.first?.subviews.first?.subviews.first != nil else { return }
+    let key = currentPage[indexPath.section][indexPath.row]
+    removeAllOverlays()
+
+    let ghost = DictusGhostKeyView(keyView: keyView, in: self)
+    ghostKeyView = ghost
+    ghost.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(ghost)
+    ghost.leftAnchor.constraint(equalTo: leftAnchor, constant: ghost.frame.minX).dictusEnable(priority: .required)
+    ghost.topAnchor.constraint(equalTo: topAnchor, constant: ghost.frame.minY).dictusEnable(priority: .required)
+    ghost.widthAnchor.constraint(equalToConstant: ghost.frame.width).dictusEnable(priority: .required)
+    ghost.heightAnchor.constraint(equalToConstant: ghost.frame.height).dictusEnable(priority: .required)
+
+    let overlay = DictusKeyOverlayView(ghostKeyView: ghost, key: key, theme: theme)
+    overlay.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(overlay)
+    applyOverlayConstraints(to: overlay, ghostKeyView: ghost)
+    overlays[key.type] = overlay
+    overlay.clipsToBounds = false
+
+    let container = UIView()
+    container.backgroundColor = .clear
+    container.translatesAutoresizingMaskIntoConstraints = false
+    let labelHeight = longpressKeySize().height
+    overlay.overlayContentView.addSubview(container)
+
+    let label = UILabel(frame: .zero)
+    label.clipsToBounds = false
+    if case let .input(title, _) = key.type { label.text = title }
+    label.textColor = theme.textColor
+    label.font = page == .normal ? theme.popupLowerKeyFont : theme.popupCapitalKeyFont
+    label.textAlignment = .center
+    label.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(label)
+    label.dictusCenterIn(superview: container)
+
+    container.heightAnchor.constraint(equalToConstant: labelHeight).dictusEnable(priority: .required)
+    container.dictusFill(superview: overlay.overlayContentView)
+  }
+
+  private func applyOverlayConstraints(to overlay: DictusKeyOverlayView, ghostKeyView: DictusGhostKeyView) {
+    guard let superview else { return }
+    overlay.heightAnchor.constraint(greaterThanOrEqualTo: ghostKeyView.heightAnchor).dictusEnable(priority: .defaultHigh)
+    overlay.widthAnchor.constraint(greaterThanOrEqualTo: ghostKeyView.widthAnchor, constant: theme.popupCornerRadius * 2).dictusEnable(priority: .required)
+    overlay.bottomAnchor.constraint(equalTo: ghostKeyView.contentView.bottomAnchor, constant: 0.5).dictusEnable(priority: .defaultHigh)
+    overlay.centerXAnchor.constraint(equalTo: ghostKeyView.centerXAnchor).dictusEnable(priority: .defaultHigh)
+    overlay.leftAnchor.constraint(greaterThanOrEqualTo: ghostKeyView.leftAnchor).dictusEnable(priority: .defaultHigh)
+    overlay.leftAnchor.constraint(greaterThanOrEqualTo: superview.leftAnchor).dictusEnable(priority: .required)
+    overlay.rightAnchor.constraint(lessThanOrEqualTo: ghostKeyView.rightAnchor).dictusEnable(priority: .defaultHigh)
+    overlay.rightAnchor.constraint(lessThanOrEqualTo: superview.rightAnchor).dictusEnable(priority: .required)
+  }
+
+  func removeOverlay(forKey key: DictusKeyDefinition) {
+    ghostKeyView?.removeFromSuperview()
+    ghostKeyView = nil
+    overlays[key.type]?.removeFromSuperview()
+    overlays[key.type] = nil
+  }
+
+  func cancelActiveInteractions() {
+    if voiceMicHoldActive {
+      voiceMicHoldActive = false
+      delegate?.didEndVoiceMicHold(cancelled: true)
+    }
+    (longpressController as? DictusLongPressCursorMovementController)?.cancel()
+    longpressController = nil
+    currentlyLongpressedKey = nil
+    collectionView.alpha = 1.0
+    spaceHoldTouch = nil
+    activeTouch = nil
+    activeKey = nil
+    dismissOverlayTimer?.invalidate()
+    dismissOverlayTimer = nil
+    cancelKeyRepeat()
+    removeAllOverlays()
+  }
+
+  func removeAllOverlays() {
+    ghostKeyView?.removeFromSuperview()
+    ghostKeyView = nil
+    for overlay in overlays.values { overlay.removeFromSuperview() }
+    overlays = [:]
+  }
+
+  // MARK: - LongPress Delegates
+
+  func longpress(didCreateOverlayContentView contentView: UIView) {
+    if overlays.first?.value.overlayContentView == nil, let activeKey {
+      showOverlay(forKeyAtIndexPath: activeKey.indexPath)
+    }
+    guard let overlayContentView = overlays.first?.value.overlayContentView else { return }
+    overlayContentView.subviews.forEach { $0.removeFromSuperview() }
+    overlayContentView.addSubview(contentView)
+    contentView.setContentCompressionResistancePriority(.required, for: .vertical)
+    contentView.dictusFill(superview: overlayContentView)
+
+    if activeKey != nil, let values = (longpressController as? DictusLongPressOverlayController)?.longpressValues {
+      let count = values.count
+      let w = count > theme.popupLongpressKeysPerRow
+        ? longpressKeySize().width * ceil(CGFloat(count) / 2.0) + theme.keyHorizontalMargin
+        : longpressKeySize().width * CGFloat(count) + theme.keyHorizontalMargin
+      let h = count > theme.popupLongpressKeysPerRow ? longpressKeySize().height * 2 : longpressKeySize().height
+      contentView.widthAnchor.constraint(equalToConstant: w).dictusEnable(priority: .required)
+      contentView.heightAnchor.constraint(equalToConstant: h).dictusEnable(priority: .required)
+    } else {
+      contentView.heightAnchor.constraint(equalToConstant: longpressKeySize().height).dictusEnable(priority: .required)
+    }
+    contentView.layoutIfNeeded()
+  }
+
+  func longpressDidCancel() {
+    longpressController = nil
+    currentlyLongpressedKey = nil
+    collectionView.alpha = 1.0
+  }
+
+  func longpress(didSelectKey key: DictusKeyDefinition) {
+    delegate?.didTriggerKey(key)
+    longpressController = nil
+    currentlyLongpressedKey = nil
+  }
+
+  func longpressFrameOfReference() -> CGRect { bounds }
+
+  func longpressKeySize() -> CGSize {
+    let width = bounds.size.width / CGFloat(popupSizingRow?.count ?? 10)
+    let height = max(24.0, ((bounds.size.height / CGFloat(max(1, currentPage.count))) - theme.popupCornerRadius * 2) * 0.6)
+    return CGSize(width: width, height: height)
+  }
+
+  func longpress(movedCursor: Int) { delegate?.didMoveCursor(movedCursor) }
+  func longpressTextContext() -> (before: String, after: String) { delegate?.trackpadTextContext() ?? ("", "") }
+
+  // MARK: - UIGestureRecognizerDelegate
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    guard gestureRecognizer === longpressGestureRecognizer, longpressGestureRecognizer.numberOfTouches == 0 else { return true }
+    var delay = Self.keyHoldDelay
+    var onSpace = false
+    if let indexPath = collectionView.indexPathForItem(at: clampedPoint(touch.location(in: collectionView))) {
+      let type = currentPage[indexPath.section][indexPath.row].type
+      if case .spacebar = type {
+        onSpace = true
+        delay = TrackpadCursor.holdDelay
+      } else if case .voiceMic = type {
+        delay = Self.micHoldDelay
+      }
+    }
+    longpressGestureRecognizer.minimumPressDuration = delay
+    longpressGestureRecognizer.allowableMovement = TrackpadCursor.holdSlop
+    spaceHoldTouch = onSpace ? touch : nil
+    return true
+  }
+
+  // MARK: - Touch Handling
+
+  private struct KeyTriggerTiming {
+    let time: TimeInterval
+    let key: DictusKeyDefinition
+    static let doubleTapTime: TimeInterval = 0.4
+  }
+
+  private var keyTriggerTiming: KeyTriggerTiming?
+  private var keyRepeatTimer: Timer?
+  private var dismissOverlayTimer: Timer?
+  private var deleteRepeatCount = 0
+
+  struct ActiveKey: Hashable {
+    let key: DictusKeyDefinition
+    let indexPath: IndexPath
+    static func == (lhs: ActiveKey, rhs: ActiveKey) -> Bool { lhs.key.type == rhs.key.type && lhs.indexPath == rhs.indexPath }
+    func hash(into hasher: inout Hasher) { hasher.combine(key.type); hasher.combine(indexPath) }
+  }
+
+  private var activeKey: ActiveKey? {
+    willSet {
+      dismissOverlayTimer?.invalidate()
+      dismissOverlayTimer = nil
+      if let activeKey, let cell = collectionView.cellForItem(at: activeKey.indexPath) as? KeyCell,
+        newValue?.indexPath != activeKey.indexPath {
+        cell.keyView?.active = false
+      }
+      if newValue == nil, let activeKey {
+        dismissOverlayTimer = Timer.scheduledTimer(withTimeInterval: Self.overlayDismissDelay, repeats: false) { [weak self] _ in
+          Task { @MainActor [weak self] in self?.removeOverlay(forKey: activeKey.key) }
+        }
+        stopKeyRepeat()
+      }
+      if let key = newValue, key.key.type.supportsRepeatTrigger, keyRepeatTimer == nil {
+        keyRepeatTimer = makeKeyRepeatTimer(timeInterval: Self.pauseBeforeRepeatTimeInterval)
+      }
+    }
+    didSet {
+      if let activeKey, let cell = collectionView.cellForItem(at: activeKey.indexPath) as? KeyCell,
+        activeKey.indexPath != oldValue?.indexPath {
+        cell.keyView?.active = true
+        if case .input = activeKey.key.type, !shouldUseiPadLayout {
+          showOverlay(forKeyAtIndexPath: activeKey.indexPath)
+        }
+      }
+    }
+  }
+
+  private func makeKeyRepeatTimer(timeInterval: TimeInterval) -> Timer {
+    Timer.scheduledTimer(withTimeInterval: timeInterval, repeats: true) { [weak self] timer in
+      guard let self else { timer.invalidate(); return }
+      MainActor.assumeIsolated {
+        self.keyRepeatTimerDidTrigger()
+      }
+    }
+  }
+
+  private func stopKeyRepeat() {
+    keyRepeatTimer?.invalidate()
+    keyRepeatTimer = nil
+    deleteRepeatCount = 0
+  }
+
+  func cancelKeyRepeat() {
+    stopKeyRepeat()
+    activeKey = nil
+  }
+
+  override func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    if newWindow == nil {
+      cancelActiveInteractions()
+    }
+  }
+
+  /// Resolves an indexPath at `point`, snapping outer `.spacer` margins (left of A / right of L)
+  /// to the adjacent edge letter just like Apple's native iOS keyboard hit model.
+  private func resolvedIndexPath(at rawPoint: CGPoint) -> IndexPath? {
+    let point = clampedPoint(rawPoint)
+    guard let indexPath = collectionView.indexPathForItem(at: point),
+          indexPath.section < currentPage.count,
+          indexPath.row < currentPage[indexPath.section].count else { return nil }
+    let row = currentPage[indexPath.section]
+    if row[indexPath.row].type != .spacer {
+      return indexPath
+    }
+    if indexPath.row == 0, row.count > 1, row[1].type != .spacer {
+      return IndexPath(row: 1, section: indexPath.section)
+    }
+    if indexPath.row == row.count - 1, row.count > 1, row[row.count - 2].type != .spacer {
+      return IndexPath(row: row.count - 2, section: indexPath.section)
+    }
+    return nil
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with _: UIEvent?) {
+    if let longpressController, let touch = touches.first {
+      longpressController.touchesBegan(touch.location(in: collectionView))
+      return
+    }
+    // Fast multi-touch rollover: commit the previous touch-up key immediately before activating the new key.
+    if let key = activeKey?.key {
+      if key.type.triggersOnTouchUp { delegate?.didTriggerKey(key) }
+      activeTouch = nil
+      activeKey = nil
+    }
+    handleTouches(touches)
+  }
+
+  private func handleTouches(_ touches: Set<UITouch>) {
+    for touch in touches {
+      guard let indexPath = resolvedIndexPath(at: touch.location(in: collectionView)) else { continue }
+      let key = currentPage[indexPath.section][indexPath.row]
+      guard key.type != .spacer else { continue }
+
+      if case .spacebar = key.type {
+        spaceHoldTouch = touch
+      }
+
+      delegate?.didTriggerKeyFeedback(for: key)
+
+      if key.type.supportsDoubleTap {
+        let now = Date.timeIntervalSinceReferenceDate
+        if let timing = keyTriggerTiming,
+           timing.key.type == key.type,
+           max(0.0, now - timing.time) < KeyTriggerTiming.doubleTapTime {
+          delegate?.didTriggerDoubleTap(forKey: key)
+          keyTriggerTiming = nil
+          return
+        }
+        keyTriggerTiming = KeyTriggerTiming(time: now, key: key)
+      }
+
+      if !key.type.isInputKey { removeAllOverlays() }
+      if key.type.triggersOnTouchDown { delegate?.didTriggerKey(key) }
+
+      let isSymbols = key.type == .symbols || key.type == .shiftSymbols
+      if (key.type.triggersOnTouchUp || key.type.supportsRepeatTrigger || key.type.triggersOnTouchDown) && !isSymbols {
+        activeTouch = touch
+        activeKey = ActiveKey(key: key, indexPath: indexPath)
+      }
+    }
+  }
+
+  private func clampedPoint(_ point: CGPoint) -> CGPoint {
+    let margin: CGFloat = 4.0
+    return CGPoint(
+      x: min(max(point.x, margin), max(margin, collectionView.bounds.width - margin)),
+      y: min(max(point.y, margin), max(margin, collectionView.bounds.height - margin))
+    )
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if voiceMicHoldActive { return }
+    if let trackpad = longpressController as? DictusLongPressCursorMovementController {
+      trackpad.touchesMoved(touches, with: event, in: collectionView)
+      return
+    }
+    if let longpressController, let touch = touches.first {
+      longpressController.touchesMoved(touch.location(in: collectionView))
+      return
+    }
+    guard activeKey != nil else { return }
+    for touch in touches {
+      if let owner = activeTouch, owner !== touch { continue }
+      if let indexPath = resolvedIndexPath(at: touch.location(in: collectionView)) {
+        let key = currentPage[indexPath.section][indexPath.row]
+        if key.type != .spacer { activeKey = ActiveKey(key: key, indexPath: indexPath) }
+      } else {
+        activeTouch = nil
+        activeKey = nil
+      }
+    }
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with _: UIEvent?) {
+    if voiceMicHoldActive {
+      voiceMicHoldActive = false
+      delegate?.didEndVoiceMicHold(cancelled: true)
+    }
+    (longpressController as? DictusLongPressCursorMovementController)?.cancel()
+    longpressController = nil
+    if activeTouch == nil || touches.contains(where: { $0 === activeTouch }) {
+      activeTouch = nil
+      activeKey = nil
+    }
+    if touches.contains(where: { $0 === spaceHoldTouch }) {
+      spaceHoldTouch = nil
+    }
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with _: UIEvent?) {
+    if touches.contains(where: { $0 === spaceHoldTouch }) {
+      spaceHoldTouch = nil
+    }
+    if voiceMicHoldActive {
+      voiceMicHoldActive = false
+      let endPoint = touches.first?.location(in: self) ?? voiceMicHoldStartPoint
+      let dragUp = voiceMicHoldStartPoint.y - endPoint.y > 56
+      let dragLeft = voiceMicHoldStartPoint.x - endPoint.x > 72
+      activeTouch = nil
+      activeKey = nil
+      delegate?.didEndVoiceMicHold(cancelled: dragUp || dragLeft)
+      return
+    }
+    if let trackpad = longpressController as? DictusLongPressCursorMovementController, !trackpad.owns(touches) { return }
+    if let longpressController, let touch = touches.first {
+      longpressController.touchesEnded(touch.location(in: collectionView))
+      removeAllOverlays()
+      activeTouch = nil
+      activeKey = nil
+      return
+    }
+    // Ignore touch-up from an already-committed rollover thumb so it never triggers or cancels the active thumb.
+    if let owner = activeTouch, !touches.contains(where: { $0 === owner }) {
+      return
+    }
+    if let activeKey, activeKey.key.type.triggersOnTouchUp {
+      delegate?.didTriggerKey(activeKey.key)
+    }
+    activeTouch = nil
+    activeKey = nil
+  }
+
+  @objc private func touchesFoundLongpress(_ recognizer: UILongPressGestureRecognizer) {
+    let point = clampedPoint(recognizer.location(in: collectionView))
+    if recognizer.state == .began, longpressController == nil, !voiceMicHoldActive,
+      let indexPath = collectionView.indexPathForItem(at: point) {
+      let key = currentPage[indexPath.section][indexPath.row]
+      currentlyLongpressedKey = key
+      switch key.type {
+      case let .input(string, _):
+        guard let values = longpressKeys(for: string) else { break }
+        let controller = DictusLongPressOverlayController(key: key, page: page, theme: theme, longpressValues: values)
+        controller.delegate = self
+        longpressController = controller
+        controller.touchesBegan(recognizer.location(in: collectionView))
+      case .spacebar:
+        let trackpad = DictusLongPressCursorMovementController(touch: spaceHoldTouch, keyboardWidth: bounds.width)
+        trackpad.delegate = self
+        longpressController = trackpad
+        activeKey = nil
+        trackpad.showBlankKeys(over: collectionView)
+        collectionView.alpha = 0
+        trackpad.touchesBegan(recognizer.location(in: collectionView))
+      case .voiceMic:
+        voiceMicHoldActive = true
+        voiceMicHoldStartPoint = recognizer.location(in: self)
+        activeKey = nil
+        delegate?.didBeginVoiceMicHold()
+      case .backspace:
+        break
+      default:
+        delegate?.didTriggerHoldKey(key)
+      }
+    } else if voiceMicHoldActive, recognizer.state == .ended || recognizer.state == .cancelled {
+      voiceMicHoldActive = false
+      let endPoint = recognizer.location(in: self)
+      let cancelled = recognizer.state == .cancelled
+        || (voiceMicHoldStartPoint.y - endPoint.y > 56)
+        || (voiceMicHoldStartPoint.x - endPoint.x > 72)
+      delegate?.didEndVoiceMicHold(cancelled: cancelled)
+    }
+  }
+
+  private func keyRepeatTimerDidTrigger() {
+    guard let activeKey, activeKey.key.type.supportsRepeatTrigger else { return }
+    deleteRepeatCount += 1
+    let wordMode = deleteRepeatCount > Self.wordModeThreshold
+    let outcome = delegate?.didTriggerRepeat(activeKey.key, wordMode: wordMode) ?? .unavailable
+    switch outcome {
+    case .deleted:
+      delegate?.didTriggerKeyFeedback(for: activeKey.key)
+    case .nothingToDelete:
+      stopKeyRepeat()
+      return
+    case .unavailable:
+      break
+    }
+    if let timer = keyRepeatTimer {
+      if timer.timeInterval == Self.pauseBeforeRepeatTimeInterval {
+        keyRepeatTimer?.invalidate()
+        keyRepeatTimer = makeKeyRepeatTimer(timeInterval: Self.keyRepeatTimeInterval)
+      } else if deleteRepeatCount == Self.wordModeThreshold + 1 && timer.timeInterval == Self.keyRepeatTimeInterval {
+        keyRepeatTimer?.invalidate()
+        keyRepeatTimer = makeKeyRepeatTimer(timeInterval: Self.wordModeRepeatTimeInterval)
+      }
+    }
+  }
+
+  private func longpressKeys(for key: String) -> [DictusKeyDefinition]? {
+    guard var keys = definition.longPress[key.lowercased()]?.map({ DictusKeyDefinition(type: .input(key: $0, alternate: nil)) }) else {
+      return nil
+    }
+    if page == .shifted || page == .capslock {
+      keys = keys.map { item in
+        if case let .input(char, alt) = item.type {
+          return DictusKeyDefinition(type: .input(key: KeyCaseTransform.uppercased(char), alternate: alt))
+        }
+        return item
+      }
+    }
+    if !shouldUseiPadLayout {
+      let original = DictusKeyDefinition(type: .input(key: key, alternate: nil))
+      if !keys.contains(where: { $0.type == original.type }) {
+        keys = [original] + keys
+      }
+    }
+    return keys
+  }
+
+  // MARK: - UICollectionView (Exact Apple/Dictus KeyPlaneGeometry)
+
+  private var rowNumberOfUnits: [CGFloat] = []
+  private var planeSlots: [[KeyPlaneSlot]]?
+
+  private func keyPlaneSlots() -> [[KeyPlaneSlot]]? {
+    let device = DictusDeviceContext.current
+    guard device.isPhone, !shouldUseiPadLayout, bounds.width > 0, bounds.height > 0 else { return nil }
+    let geometry = KeyPlaneGeometry.apple(
+      .forScreen(device.screenSize),
+      device.isLandscape ? .landscape : .portrait
+    )
+    return geometry.layout(
+      rows: currentPage.map { row in row.map { $0.size.width } },
+      width: bounds.width,
+      height: bounds.height
+    )
+  }
+
+  private func capInsets(at indexPath: IndexPath) -> UIEdgeInsets? {
+    guard let slots = planeSlots, indexPath.section < slots.count,
+      indexPath.row < slots[indexPath.section].count else { return nil }
+    let slot = slots[indexPath.section][indexPath.row]
+    return UIEdgeInsets(
+      top: slot.cap.minY - slot.hit.minY,
+      left: slot.cap.minX - slot.hit.minX,
+      bottom: slot.hit.maxY - slot.cap.maxY,
+      right: slot.hit.maxX - slot.cap.maxX
+    )
+  }
+
+  private func calculateRows() {
+    rowNumberOfUnits = currentPage.map { row in row.reduce(0.0) { $0 + $1.size.width } }
+    planeSlots = keyPlaneSlots()
+    collectionView.reloadData()
+  }
+
+  func numberOfSections(in _: UICollectionView) -> Int { currentPage.count }
+  func collectionView(_: UICollectionView, numberOfItemsInSection section: Int) -> Int { currentPage[section].count }
+
+  func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    let key = currentPage[indexPath.section][indexPath.row]
+    if key.type == .keyboard { keyboardButtonFrame = cell.frame }
+    if let keyCell = cell as? KeyCell {
+      keyCell.keyView?.active = activeKey?.indexPath == indexPath
+    }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+    let cell = collectionView.dequeueReusableCell(withReuseIdentifier: reuseIdentifier, for: indexPath) as! KeyCell
+    let key = currentPage[indexPath.section][indexPath.row]
+    cell.configure(
+      page: page, key: key, theme: theme, traits: traitCollection,
+      returnKey: returnKeyAppearance, voiceRecording: voiceRecording, localizer: localizer,
+      capInsets: capInsets(at: indexPath)
+    )
+    return cell
+  }
+
+  func collectionView(_: UICollectionView, layout _: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
+    if let slots = planeSlots, indexPath.section < slots.count, indexPath.row < slots[indexPath.section].count {
+      let row = slots[indexPath.section]
+      let hit = row[indexPath.row].hit
+      let width = indexPath.row == row.count - 1 ? hit.width - 0.01 : hit.width
+      return CGSize(width: max(1, width), height: max(1, hit.height))
+    }
+    let key = currentPage[indexPath.section][indexPath.row]
+    let units = indexPath.section < rowNumberOfUnits.count ? max(1, rowNumberOfUnits[indexPath.section]) : 10
+    let width = key.size.width * (max(1, bounds.size.width - 1) / units)
+    let height = max(1, bounds.size.height) / CGFloat(max(1, currentPage.count))
+    return CGSize(width: width, height: height)
+  }
+
+  func collectionView(_: UICollectionView, layout _: UICollectionViewLayout, minimumInteritemSpacingForSectionAt _: Int) -> CGFloat { 0 }
+  func collectionView(_: UICollectionView, layout _: UICollectionViewLayout, minimumLineSpacingForSectionAt _: Int) -> CGFloat { 0 }
+
+  final class KeyCell: UICollectionViewCell {
+    var keyView: DictusKeyView?
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      contentView.clipsToBounds = false
+      contentView.translatesAutoresizingMaskIntoConstraints = false
+      contentView.dictusFill(superview: self)
+    }
+
+    func configure(
+      page: DictusKeyboardPage,
+      key: DictusKeyDefinition,
+      theme: DictusTheme,
+      traits: UITraitCollection,
+      returnKey: ReturnKeyAppearance,
+      voiceRecording: Bool,
+      localizer: InterfaceLocalizer,
+      capInsets: UIEdgeInsets?
+    ) {
+      contentView.subviews.forEach { $0.removeFromSuperview() }
+      keyView = nil
+      if case .spacer = key.type {
+        let empty = UIView(frame: .zero)
+        empty.translatesAutoresizingMaskIntoConstraints = false
+        empty.backgroundColor = .clear
+        contentView.addSubview(empty)
+        empty.dictusFill(superview: contentView)
+      } else {
+        let kv = DictusKeyView(
+          page: page, key: key, theme: theme, traits: traits,
+          returnKey: returnKey, voiceRecording: voiceRecording, localizer: localizer, capInsets: capInsets
+        )
+        if let label = key.accessibilityLabel(for: page, localizer: localizer) {
+          kv.isAccessibilityElement = true
+          kv.accessibilityLabel = label
+        } else if case .returnkey = key.type {
+          kv.isAccessibilityElement = true
+          kv.accessibilityLabel = returnKey.style.localizedLabel(localizer: localizer)
+          kv.accessibilityTraits = returnKey.isEnabled ? .keyboardKey : [.keyboardKey, .notEnabled]
+        }
+        kv.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(kv)
+        kv.dictusFill(superview: contentView)
+        keyView = kv
+      }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  }
+}

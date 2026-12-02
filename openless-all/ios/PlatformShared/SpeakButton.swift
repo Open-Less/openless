@@ -1,6 +1,30 @@
 import OpenLessShared
 import UIKit
 
+/// Canonical UIKit motion tokens shared by the host app and keyboard extension,
+/// mirroring `ProductMotion`'s cubic-bezier definitions.
+@MainActor
+enum PlatformMotion {
+  static let durationWaveform: TimeInterval = 0.09
+  static let durationSmOut: TimeInterval = 0.16
+  static let durationMove: TimeInterval = 0.24
+
+  /// `--ease-out`: cubic-bezier(0, 0, .58, 1)
+  static var easeOut: UICubicTimingParameters {
+    UICubicTimingParameters(controlPoint1: CGPoint(x: 0.0, y: 0.0), controlPoint2: CGPoint(x: 0.58, y: 1.0))
+  }
+  /// `--ease-in-out`: cubic-bezier(.42, 0, .58, 1)
+  static var easeInOut: UICubicTimingParameters {
+    UICubicTimingParameters(controlPoint1: CGPoint(x: 0.42, y: 0.0), controlPoint2: CGPoint(x: 0.58, y: 1.0))
+  }
+
+  static func moveAnimator(duration: TimeInterval = durationMove, animations: @escaping () -> Void) -> UIViewPropertyAnimator {
+    let animator = UIViewPropertyAnimator(duration: duration, timingParameters: easeInOut)
+    animator.addAnimations(animations)
+    return animator
+  }
+}
+
 /// Shared UIKit control so the main-app trial and keyboard use identical touch
 /// arbitration. Layout changes never replace the currently tracked control.
 final class SpeakButton: UIControl {
@@ -166,7 +190,7 @@ final class SpeakButton: UIControl {
     idleContent.isHidden = busy || recording
     label.isHidden = !busy
     waves.isHidden = !recording
-    label.text = localizer.text(phase == .starting ? "准备中…" : phase == .awaitingInsertion ? "等待插入" : "thinking")
+    label.text = localizer.text(phase == .starting ? "准备中…" : phase == .awaitingInsertion ? "等待插入" : "处理中…")
     ring.isHidden = presentation == .standard || !recording
     let amplitude = CGFloat(VoiceWaveform.amplitude(rms: level))
     let ringScale = UIAccessibility.isReduceMotionEnabled ? 1 : 1 + amplitude * 0.12
@@ -190,7 +214,7 @@ final class SpeakButton: UIControl {
     idleTitle.textColor = preparationColor ?? .systemBackground
     bars.forEach { $0.backgroundColor = .white }
     shape.alpha = isTracking ? (pressInside ? 0.6 : 0.35) : (available || phase.isBusy || onUnavailable != nil ? 1 : 0.55)
-    accessibilityLabel = localizer.text(recording ? "结束录音" : busy ? (label.text ?? "thinking") : idleLabel)
+    accessibilityLabel = localizer.text(recording ? "结束录音" : busy ? (label.text ?? "处理中…") : idleLabel)
     accessibilityTraits = available || phase == .recording || phase == .starting || (!phase.isBusy && onUnavailable != nil)
       ? .button : [.button, .notEnabled]
     accessibilityHint = localizer.text(!available && !phase.isBusy && onUnavailable != nil
@@ -212,7 +236,7 @@ final class SpeakButton: UIControl {
       if UIAccessibility.isReduceMotionEnabled || !changed {
         animations()
       } else {
-        let next = UIViewPropertyAnimator(duration: 0.2, curve: .easeOut, animations: animations)
+        let next = PlatformMotion.moveAnimator(duration: PlatformMotion.durationMove, animations: animations)
         animator = next
         next.startAnimation()
       }
@@ -228,7 +252,7 @@ final class SpeakButton: UIControl {
         waves.layoutIfNeeded()
       } else {
         UIView.animate(
-          withDuration: 0.08, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]
+          withDuration: PlatformMotion.durationWaveform, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
         ) { self.waves.layoutIfNeeded() }
       }
     }
@@ -305,6 +329,7 @@ final class SpeakButton: UIControl {
     animation.fromValue = -shape.bounds.width
     animation.toValue = shape.bounds.width
     animation.duration = 1.35
+    animation.timingFunction = CAMediaTimingFunction(name: .linear)
     animation.repeatCount = .infinity
     processingSweep.add(animation, forKey: "openless.processingSweep")
   }

@@ -12,6 +12,7 @@ import { openSystemSettings } from '../../api/permissions';
 import { ProvidersSection } from '../providers/ChannelList';
 import { getPlatformCapabilities } from '../../runtime/platform';
 import { DesktopOnboarding } from './DesktopOnboarding';
+import { Button } from '../../ui/controls/Button';
 
 interface OnboardingProps {
   onComplete: () => void | Promise<void>;
@@ -45,15 +46,15 @@ export function Onboarding({ onComplete }: OnboardingProps) {
     return readError ? (
       <OnboardingSurface>
         <p role="alert">{t('desktopGuide.saveError')}</p>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
           onClick={() => {
             setReadError(false);
             setAttempt((value) => value + 1);
           }}
         >
           {t('common.refresh')}
-        </button>
+        </Button>
       </OnboardingSurface>
     ) : (
       <OnboardingLoading label={t('common.loading')} />
@@ -189,25 +190,22 @@ function AndroidOnboarding({ onComplete }: OnboardingProps) {
         </div>
 
         <div style={{ display: 'flex', gap: 10, width: '100%' }}>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             onClick={() => setStepIndex((value) => Math.max(value - 1, 0))}
             disabled={isFirst}
-            style={{
-              ...secondaryButtonStyle,
-              opacity: isFirst ? 0.45 : 1,
-            }}
+            style={{ flex: 1 }}
           >
             {t('onboarding.androidBack')}
-          </button>
-          <button type="button" onClick={goNext} style={primaryButtonStyle}>
+          </Button>
+          <Button variant="primary" onClick={goNext} style={{ flex: 1 }}>
             {isLast ? t('onboarding.androidFinish') : t('onboarding.androidNext')}
-          </button>
+          </Button>
         </div>
 
-        <button type="button" onClick={onComplete} style={plainButtonStyle}>
+        <Button variant="ghost" onClick={onComplete} style={{ width: '100%' }}>
           {t('onboarding.androidContinue')}
-        </button>
+        </Button>
       </div>
     </OnboardingSurface>
   );
@@ -304,18 +302,14 @@ function AndroidMicrophoneStep() {
           label={granted ? t('settings.permissions.granted') : t('settings.permissions.denied')}
         />
       </div>
-      <button
-        type="button"
+      <Button
+        variant="primary"
         onClick={request}
         disabled={busy || granted}
-        style={{
-          ...primaryButtonStyle,
-          width: '100%',
-          opacity: busy || granted ? 0.55 : 1,
-        }}
+        style={{ width: '100%' }}
       >
         {granted ? t('onboarding.actionGranted') : t('onboarding.actionRequestMic')}
-      </button>
+      </Button>
     </AndroidStepCard>
   );
 }
@@ -385,7 +379,7 @@ function BrandHeader({
         style={{
           width: compact ? 48 : 52,
           height: compact ? 48 : 52,
-          borderRadius: compact ? 12 : 13,
+          borderRadius: 'var(--ol-control-radius)',
           flexShrink: 0,
         }}
       />
@@ -437,44 +431,3 @@ function StatusBadge({ granted, label }: { granted: boolean; label: string }) {
     </span>
   );
 }
-
-const primaryButtonStyle = {
-  flex: 1,
-  minHeight: 42,
-  padding: '10px 14px',
-  fontSize: 13,
-  fontWeight: 'var(--ol-font-weight-semibold)',
-  fontFamily: 'inherit',
-  border: 0,
-  borderRadius: 'var(--ol-r-md)',
-  background: 'var(--ol-primary-solid-bg)',
-  color: 'var(--ol-primary-solid-ink)',
-  cursor: 'default',
-} as const;
-
-const secondaryButtonStyle = {
-  flex: 1,
-  minHeight: 42,
-  padding: '10px 14px',
-  fontSize: 13,
-  fontWeight: 'var(--ol-font-weight-semibold)',
-  fontFamily: 'inherit',
-  border: '0.5px solid var(--ol-line-strong)',
-  borderRadius: 'var(--ol-r-md)',
-  background: 'var(--ol-surface)',
-  color: 'var(--ol-ink-2)',
-  cursor: 'default',
-} as const;
-
-const plainButtonStyle = {
-  width: '100%',
-  padding: '10px 14px',
-  fontSize: 12.5,
-  fontWeight: 'var(--ol-font-weight-medium)',
-  fontFamily: 'inherit',
-  border: 0,
-  borderRadius: 'var(--ol-control-radius)',
-  background: 'transparent',
-  color: 'var(--ol-ink-4)',
-  cursor: 'default',
-} as const;

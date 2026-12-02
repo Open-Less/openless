@@ -2,6 +2,12 @@ export const mockCredentialValues = new Map<string, string>([
   ['orcarouter-asr:asr.endpoint', 'https://api.orcarouter.ai/v1'],
   ['orcarouter-asr:asr.model', 'google/gemini-2.5-flash'],
 ]);
+import { SHERPA_REPOSITORY, type SherpaEngineStatus } from '../sherpaEngine';
+
+export const mockSherpaEngine: SherpaEngineStatus = {
+  phase: 'ready', revision: 0, percent: 100, downloadedBytes: 0, totalBytes: 0,
+  repositoryUrl: SHERPA_REPOSITORY, error: null,
+};
 import type {
   CorrectionRule,
   DictionaryEntry,
@@ -38,7 +44,7 @@ export let mockSettings: UserPreferences = {
     formal: '输出适合工作沟通与邮件场景的正式表达，不扩写事实。',
   },
   customStylePrompts: { raw: '', light: '', structured: '', formal: '' },
-  launchAtLogin: false,
+  launchAtLogin: true,
   showCapsule: true,
   capsuleStyle: 'classic',
   capsuleDisplayMode: 'cursorScreen',
@@ -68,6 +74,7 @@ export let mockSettings: UserPreferences = {
   activeOmniProvider: 'custom',
   llmThinkingEnabled: false,
   useSystemProxy: true,
+  insertAtCurrentCursor: false,
   restoreClipboardAfterPaste: true,
   pasteShortcut: 'ctrlV',
   allowNonTsfInsertionFallback: true,
@@ -79,6 +86,7 @@ export let mockSettings: UserPreferences = {
   workingLanguages: ['简体中文'],
   translationTargetLanguage: '',
   qaCompanionKey: 'Space',
+  dictationReferencesEnabled: true,
   qaHotkey: null,
   quickNoteHotkey: null,
   selectionPolishStylePackId: 'builtin.light',
@@ -96,7 +104,7 @@ export let mockSettings: UserPreferences = {
   qaSaveHistory: false,
   customComboHotkey: null,
   skipAutoStyleHotkey: {
-    primary: getShortcutPlatform().isMac ? 'LeftCommand' : '',
+    primary: getShortcutPlatform().isMac ? 'LeftOption' : '',
     modifiers: [],
   },
   skipAutoStylePickerEnabled: false,
@@ -134,7 +142,7 @@ export let mockSettings: UserPreferences = {
   polishSkipMaxChars: 0,
   polishStrategyEnabled: false,
   polishStrategyScript: '',
-  startMinimized: false,
+  startMinimized: true,
   themeMode: readPreviewThemePreference(),
   updateChannel: 'stable',
   updateChannelExplicit: false,
@@ -144,8 +152,8 @@ export let mockSettings: UserPreferences = {
   windowsCompositionInput: false,
   macosCompositionInput: false,
   cursorContextEnabled: true,
-  vocabularyLearningEnabled: false,
-  expressionLearningEnabled: false,
+  vocabularyLearningEnabled: true,
+  expressionLearningEnabled: true,
   vocabularyLearningSettings: {
     observationSeconds: 60,
     suggestionSeconds: 10,
@@ -157,8 +165,8 @@ export let mockSettings: UserPreferences = {
   conservativeLayout: false,
   autoUpdateCheck: true,
   historyMaxEntries: null,
-  recordAudioForDebug: false,
-  debugArchiveProcessed: false,
+  recordAudioForDebug: true,
+  debugArchiveProcessed: true,
   debugArchiveRaw: false,
   audioRecordingMaxEntries: null,
   quickNoteExportDirectory: '',

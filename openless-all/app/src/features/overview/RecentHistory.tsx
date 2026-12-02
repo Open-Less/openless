@@ -5,20 +5,27 @@ import { copyTextToClipboard } from '../../api/files';
 import { formatHistoryTime, formatLocaleDecimal } from '../../lib/localeFormat';
 import { useInitialListRows } from '../../lib/useInitialListRows';
 import { Button } from '../../ui/controls/Button';
+import { CopyIconButton } from '../../ui/controls/CopyIconButton';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Pill } from '../../ui/controls/Pill';
 import { Card } from '../../ui/layout/Card';
+import { HeadingText } from '../../ui/layout/HeadingText';
 
 export function RecentHistory({
   history,
   historyError,
   onOpenHistory,
+  onOpenShortcuts,
   onRetry,
   loading,
+  retrying = false,
 }: {
   history: DictationSession[];
   historyError: boolean;
   loading: boolean;
+  retrying?: boolean;
   onOpenHistory?: () => void;
+  onOpenShortcuts?: () => void;
   onRetry: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -53,13 +60,14 @@ export function RecentHistory({
         }}
       >
         <span
+          className="ol-text-heading"
           style={{
             fontSize: 13,
             fontWeight: 'var(--ol-font-weight-semibold)',
             color: 'var(--ol-ink-2)',
           }}
         >
-          {t('overview.recentTitle')}
+          <HeadingText>{t('overview.recentTitle')}</HeadingText>
         </span>
         <Button size="sm" variant="ghost" disabled={!onOpenHistory} onClick={onOpenHistory}>
           {t('overview.recentAll')}
@@ -71,24 +79,52 @@ export function RecentHistory({
         style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}
       >
         {historyError ? (
-          <div className="ol-overview-recent-error">
-            <span>{t('overview.recentLoadFailed')}</span>
-            <Button size="sm" variant="ghost" onClick={onRetry}>
-              {t('overview.historyRetry')}
-            </Button>
+          <div style={{ padding: 14 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon="circle-alert"
+              title={t('emptyStates.failed.overviewRecentTitle')}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: onRetry,
+                retry: true,
+                loading: retrying,
+              }}
+              style={{ border: 'none', background: 'transparent', padding: '6px 4px' }}
+            />
           </div>
         ) : (
           <>
-            {(loading || history.length === 0) && (
+            {loading && (
               <div
-                style={{
-                  padding: 24,
-                  textAlign: 'center',
-                  fontSize: 12,
-                  color: 'var(--ol-ink-4)',
-                }}
+                role="status"
+                aria-busy="true"
+                aria-label={t('common.loading')}
+                style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 14 }}
               >
-                {t(loading ? 'common.loading' : 'overview.recentEmptyHint')}
+                <div className="ol-skeleton" aria-hidden="true" style={{ height: 42, borderRadius: 'var(--ol-control-radius)' }} />
+                <div className="ol-skeleton" aria-hidden="true" style={{ height: 42, borderRadius: 'var(--ol-control-radius)' }} />
+                <div className="ol-skeleton" aria-hidden="true" style={{ height: 42, borderRadius: 'var(--ol-control-radius)' }} />
+              </div>
+            )}
+            {!loading && history.length === 0 && (
+              <div style={{ padding: 14 }}>
+                <EmptyState
+                  size="card"
+                  kind="first-use"
+                  icon="mic"
+                  title={t('emptyStates.firstUse.recentTitle')}
+                  primaryAction={
+                    onOpenShortcuts
+                      ? {
+                          label: t('emptyStates.firstUse.viewShortcuts'),
+                          onClick: onOpenShortcuts,
+                        }
+                      : undefined
+                  }
+                  style={{ border: 'none', background: 'transparent', padding: '6px 4px' }}
+                />
               </div>
             )}
             {rows.map((s) => (
@@ -143,7 +179,7 @@ const RecentRow = memo(function RecentRow({
     <div
       data-overview-record={session.id}
       style={{
-        padding: '12px 18px',
+        padding: '12px 16px',
         borderBottom: '0.5px solid var(--ol-line-soft)',
         display: 'flex',
         gap: 12,
@@ -192,15 +228,7 @@ const RecentRow = memo(function RecentRow({
         <span style={{ fontSize: 12, color: 'var(--ol-ink-4)', fontFamily: 'var(--ol-font-mono)' }}>
           {formatDuration(session.durationMs ?? 0, t, locale)}
         </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          icon={copied ? 'check' : 'copy'}
-          onClick={() => void onCopy()}
-          style={{ padding: '3px 8px' }}
-        >
-          {copied ? t('common.copied') : t('common.copy')}
-        </Button>
+        <CopyIconButton copied={copied} onClick={() => void onCopy()} />
       </div>
     </div>
   );

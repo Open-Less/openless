@@ -49,6 +49,8 @@ pub struct GeminiConfig {
     pub thinking_enabled: bool,
     /// Optional per-request output token cap selected by the polish strategy.
     pub max_output_tokens: Option<u32>,
+    /// Optional channel-configured extra HTTP headers.
+    pub extra_headers: Vec<(String, String)>,
 }
 
 impl GeminiConfig {
@@ -65,6 +67,7 @@ impl GeminiConfig {
             request_timeout_secs: DEFAULT_REQUEST_TIMEOUT_SECS,
             thinking_enabled: false,
             max_output_tokens: None,
+            extra_headers: Vec::new(),
         }
     }
 
@@ -80,6 +83,14 @@ impl GeminiConfig {
 
     pub fn with_max_output_tokens(mut self, max_tokens: Option<u32>) -> Self {
         self.max_output_tokens = max_tokens;
+        self
+    }
+
+    pub fn with_extra_headers(
+        mut self,
+        extra_headers: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        self.extra_headers = extra_headers.into_iter().collect();
         self
     }
 }
@@ -384,6 +395,9 @@ impl GeminiProvider {
         if !self.config.api_key.trim().is_empty() {
             request = request.header("x-goog-api-key", self.config.api_key.as_str());
         }
+        for (name, value) in &self.config.extra_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
         request.json(body)
     }
 
@@ -393,6 +407,7 @@ impl GeminiProvider {
         body: &Value,
         sse: bool,
     ) -> Result<reqwest::Response, LLMError> {
+        crate::polish::check_document_dispatch()?;
         self.build_request(&self.client, url, body, sse)
             .send()
             .await

@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$ArtifactsRoot = "",
   [switch]$SkipRustInstall,
   [switch]$SkipNpmCi,
@@ -174,10 +174,29 @@ function Repair-TauriMsiBundle {
   $locale = Join-Path $wixRoot "locale.wxl"
   $msiPath = Get-MsiPath
 
-  foreach ($requiredPath in @($mainObject, $imeObject, $locale, $env:OPENLESS_IME_DLL_X64, $env:OPENLESS_IME_DLL_X86)) {
+  foreach ($requiredPath in @($mainObject, $locale, $env:OPENLESS_IME_DLL_X64, $env:OPENLESS_IME_DLL_X86)) {
     if ([string]::IsNullOrWhiteSpace($requiredPath) -or -not (Test-Path $requiredPath)) {
       throw "Cannot repair Tauri MSI bundle because a required file is missing: $requiredPath"
     }
+  }
+
+  if (-not (Test-Path $imeObject)) {
+    $wxs = Join-Path $appRoot "..\windows\wix\openless-ime.wxs"
+    if (-not (Test-Path -LiteralPath $wxs -PathType Leaf)) {
+      throw "Cannot repair Tauri MSI bundle because WiX fragment is missing: $wxs"
+    }
+    $candle = Find-WixTool "candle.exe"
+    $version = (Get-Content (Join-Path $appRoot "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
+    $renderedWxs = Join-Path $wixRoot "openless-ime.rendered.wxs"
+    $wxsContent = (Get-Content -LiteralPath $wxs -Raw).Replace("{{version}}", $version)
+    Set-Content -LiteralPath $renderedWxs -Value $wxsContent -Encoding utf8
+    & $candle -nologo -arch x64 -ext WixUIExtension -ext WixUtilExtension -out $imeObject $renderedWxs
+    if ($LASTEXITCODE -ne 0) {
+      throw "WiX candle.exe failed with exit code $LASTEXITCODE."
+    }
+  }
+  if (-not (Test-Path $imeObject)) {
+    throw "Cannot repair Tauri MSI bundle because a required file is missing: $imeObject"
   }
 
   $bundleDir = Split-Path -Parent $msiPath
@@ -188,7 +207,6 @@ function Repair-TauriMsiBundle {
   # -sice:ICE80：x86 IME DLL 与 x64 一起装进 INSTALLDIR\windows-ime\，
   # 32-bit Component 落在 64-bit Directory 下是 ICE80 的告警，但本场景路径
   # 绝对指向、不依赖 SysWOW64 重定向，是 Microsoft 文档允许的合法用法。
-  # 与 .github/workflows/release-tauri.yml 的 light 调用保持一致。
   & $light -nologo -sice:ICE80 -ext WixUIExtension -ext WixUtilExtension -loc $locale -out $msiPath $mainObject $imeObject
   if ($LASTEXITCODE -ne 0) {
     throw "WiX light.exe failed with exit code $LASTEXITCODE."
@@ -323,7 +341,6 @@ try {
 
   $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
   Invoke-OpenLessImeBuild
-  . (Join-Path $PSScriptRoot "prepare-windows-sherpa.ps1") -AppRoot $appRoot
   Invoke-MsvcBuild -VsDevCmd $vsDevCmd -CargoBin $cargoBin
   Copy-WindowsArtifacts
 } finally {

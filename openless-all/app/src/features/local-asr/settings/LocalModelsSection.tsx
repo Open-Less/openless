@@ -14,6 +14,7 @@ import { LocalAsr } from '..';
 import { getRuntimeOS } from '../../../runtime/environment';
 import { getPlatformCapabilities } from '../../../runtime/platform';
 import { Card } from '../../../ui/layout/Card';
+import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { ExperimentalSectionTitle } from '../../../ui/layout/ExperimentalSectionTitle';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 import { useHotkeySettings } from '../../../data/preferences';
@@ -68,12 +69,24 @@ export function LocalModelsSection() {
         </div>
       </div>
 
-      {!platformSupported ? (
+      {platformCaps === null ? (
         <div
-          style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.6, padding: '8px 0' }}
+          role="status"
+          aria-busy="true"
+          aria-label={t('common.loading')}
+          style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '6px 0' }}
         >
-          {t('settings.advanced.platformNotSupported')}
+          <div className="ol-skeleton" aria-hidden="true" style={{ height: 44, borderRadius: 'var(--ol-control-radius)' }} />
+          <div className="ol-skeleton" aria-hidden="true" style={{ height: 92, borderRadius: 'var(--ol-r-md)' }} />
         </div>
+      ) : !platformSupported ? (
+        <EmptyState
+          size="card"
+          kind="no-access"
+          icon="cpu"
+          iconTone="neutral"
+          title={t('emptyStates.noAccess.localModelsUnsupportedTitle')}
+        />
       ) : (
         /* Model catalog / management dashboard (model selection · download · cleanup · delete · test · mirror source).
            Usage entry: pick a local provider under "AI Providers → ASR speech transcription",

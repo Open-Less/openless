@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { DownloadStatusContent } from '../../api/interaction';
 import { useReducedMotion } from '../../lib/motion';
+import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
 import './download-status.css';
 
 export function downloadPercentParts(percent: number, locale?: string) {
@@ -31,15 +32,14 @@ export function downloadStatusMessage(status: DownloadStatusContent) {
 
 function PhaseText({ text }: { text: string }) {
   const reduced = useReducedMotion();
-  if (reduced) return text;
   return (
     <AnimatePresence initial={false} mode="wait">
       <motion.span
         key={text}
         className="ol-download-phase-text"
-        initial={{ opacity: 0, filter: 'blur(1.2px)' }}
-        animate={{ opacity: 1, filter: 'none', transition: { duration: 0.12, ease: 'easeOut' } }}
-        exit={{ opacity: 0, filter: 'blur(1.2px)', transition: { duration: 0.12, ease: 'easeIn' } }}
+        initial={{ opacity: 0, filter: reduced ? 'none' : 'blur(1.2px)' }}
+        animate={{ opacity: 1, filter: 'none', transition: { duration: (reduced ? motionDuration.reduced : motionDuration.sm) / 1000, ease: motionCurve.strong } }}
+        exit={{ opacity: 0, filter: reduced ? 'none' : 'blur(1.2px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
       >
         {text}
       </motion.span>
@@ -65,7 +65,7 @@ function RollingDownloadPercent({ percent, locale }: { percent: number; locale?:
     // including inside the notification's smaller inherited line-height.
     const animation = node.animate(
       [{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }],
-      { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      { duration: motionDuration.sm, easing: motionEasing('move') },
     );
     return () => animation.cancel();
   }, [digits, reduced]);

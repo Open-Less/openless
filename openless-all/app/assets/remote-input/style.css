@@ -43,14 +43,16 @@
     0 0 0 0.5px rgba(0, 0, 0, 0.06);
 
   /* 圆角 */
+  --inset: 4px;
+  --card-inset: 20px;
   --control-radius: 8px;
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 14px;
-  --r-xl: 18px;
+  --r-sm: var(--inset);
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
   --bubble-radius: var(--r-lg);
   --modal-radius: var(--r-xl);
-  --r-2xl: 22px;
+  --r-2xl: 32px;
   --r-pill: 999px;
 
   /* 字体 */
@@ -58,6 +60,35 @@
     system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', Roboto, Helvetica, Arial, sans-serif;
 
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@supports (corner-shape: superellipse(1.25)) {
+  :where(*) {
+    corner-shape: superellipse(1.25);
+  }
+  :where(.record-btn, .record-btn-ring, .level-wrap, .level-bar, .status-bar, .dots i, .insert-track),
+  .insert-track::after {
+    corner-shape: round;
+  }
+}
+
+:where(h1, h2, h3) {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+:where(p, li) {
+  text-wrap: pretty;
+}
+:where(button, .help-link) {
+  white-space: nowrap;
+}
+:where(html:lang(zh)) {
+  text-autospace: normal;
+  text-spacing-trim: trim-start;
+}
+:where(input, textarea, code, pre) {
+  text-autospace: no-autospace;
+  text-spacing-trim: initial;
 }
 
 [data-ol-theme='dark'] {
@@ -127,7 +158,7 @@ body {
   flex: 1;
   flex-direction: column;
   padding: 24px 20px;
-  animation: fadeIn 0.25s ease;
+  animation: fadeIn var(--duration-sm) var(--ease-out);
 }
 .screen.active {
   display: flex;
@@ -171,10 +202,11 @@ body {
 
 /* ===== 卡片 ===== */
 .card {
+  --card-inner-radius: max(var(--inset), calc(var(--r-2xl) - var(--card-inset)));
   background: var(--surface);
   border: 0.5px solid var(--line);
   border-radius: var(--r-2xl);
-  padding: 22px 20px;
+  padding: var(--card-inset);
   box-shadow: var(--shadow-lg);
 }
 .card-center {
@@ -198,12 +230,12 @@ body {
   color: var(--ink);
   background: var(--surface-2);
   border: 1.5px solid var(--line-strong);
-  border-radius: var(--r-lg);
+  border-radius: var(--card-inner-radius, var(--r-md));
   outline: none;
   font-variant-numeric: tabular-nums;
   transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
+    border-color var(--duration-hover) var(--ease-out),
+    box-shadow var(--duration-hover) var(--ease-out);
 }
 .pin-input::placeholder {
   color: var(--ink-4);
@@ -226,12 +258,12 @@ body {
   font-weight: 600;
   color: var(--on-accent);
   border: none;
-  border-radius: var(--r-lg);
+  border-radius: var(--card-inner-radius, var(--r-md));
   cursor: pointer;
   transition:
-    transform 0.08s ease,
-    background 0.15s ease,
-    opacity 0.15s ease;
+    transform var(--duration-hover) var(--ease-out),
+    background var(--duration-hover) var(--ease-out),
+    opacity var(--duration-hover) var(--ease-out);
 }
 .btn:active {
   transform: scale(0.98);
@@ -259,7 +291,7 @@ body {
 /* ===== 连接帮助(配对屏) ===== */
 .help {
   margin-top: 18px;
-  padding: 16px 16px 18px;
+  padding: 16px;
   border-radius: var(--r-xl);
   background: var(--surface-2);
   border: 0.5px solid var(--line);
@@ -361,8 +393,8 @@ body {
   border-radius: var(--control-radius);
   cursor: pointer;
   transition:
-    background 0.15s ease,
-    color 0.15s ease;
+    background var(--duration-hover) var(--ease-out),
+    color var(--duration-hover) var(--ease-out);
 }
 .mode-btn.active {
   background: var(--accent-solid-bg);
@@ -398,9 +430,9 @@ body {
   justify-content: center;
   gap: 6px;
   transition:
-    transform 0.1s ease,
-    box-shadow 0.2s ease,
-    background 0.2s ease;
+    transform var(--duration-hover) var(--ease-out),
+    box-shadow var(--duration-hover) var(--ease-out),
+    background var(--duration-hover) var(--ease-out);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -421,7 +453,7 @@ body {
   height: 60px;
   object-fit: contain;
   line-height: 1;
-  transition: transform 0.15s ease;
+  transition: transform var(--duration-hover) var(--ease-out);
 }
 .record-btn-label {
   font-size: 14px;
@@ -434,7 +466,7 @@ body {
 .record-btn.recording {
   background: linear-gradient(180deg, #f87171 0%, #dc2626 100%);
   box-shadow: 0 16px 36px -10px rgba(220, 38, 38, 0.5);
-  animation: breathe 1.6s ease-in-out infinite;
+  animation: breathe 1.6s var(--ease-in-out) infinite;
 }
 .record-btn.recording .record-btn-label {
   color: var(--on-accent);
@@ -442,7 +474,7 @@ body {
 .record-btn.recording .record-btn-ring {
   opacity: 1;
   border-color: rgba(220, 38, 38, 0.4);
-  animation: pulseRing 1.6s ease-out infinite;
+  animation: pulseRing 1.6s var(--ease-out) infinite;
 }
 
 @keyframes breathe {
@@ -487,7 +519,7 @@ body {
   overflow: hidden;
   /* 平时淡化成一个浅凹槽;录音时才高亮(下方规则),避免像一根无意义的白条 */
   opacity: 0.45;
-  transition: opacity 0.2s ease;
+  transition: opacity var(--duration-sm) var(--ease-out);
 }
 .record-btn.recording ~ .level-wrap {
   opacity: 1;
@@ -497,7 +529,7 @@ body {
   width: 0%;
   border-radius: var(--r-pill);
   background: linear-gradient(90deg, var(--ok), var(--blue));
-  transition: width 0.08s linear;
+  transition: width 80ms var(--ease-in-out);
 }
 
 /* ===== 状态条 ===== */
@@ -551,7 +583,7 @@ body {
   border-radius: 50%;
   background: currentColor;
   display: inline-block;
-  animation: dotPulse 1.2s infinite ease-in-out both;
+  animation: dotPulse 1.2s infinite var(--ease-in-out) both;
 }
 .dots i:nth-child(1) {
   animation-delay: -0.32s;
@@ -579,7 +611,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  animation: fadeIn 0.25s ease;
+  animation: fadeIn var(--duration-sm) var(--ease-out);
 }
 .result-text {
   padding: 12px 16px;
@@ -592,7 +624,7 @@ body {
   color: var(--ink);
   text-align: left;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   /* 结果文字允许选中复制(其余 UI 默认禁选) */
   user-select: text;
   -webkit-user-select: text;
@@ -611,8 +643,8 @@ body {
   border-radius: var(--r-lg);
   cursor: pointer;
   transition:
-    background 0.15s ease,
-    color 0.15s ease;
+    background var(--duration-hover) var(--ease-out),
+    color var(--duration-hover) var(--ease-out);
 }
 .result-copy:active {
   background: var(--accent-solid-bg);
@@ -656,7 +688,7 @@ body {
   height: 24px;
   border-radius: 999px;
   background: var(--line-strong);
-  transition: background 0.2s ease;
+  transition: background var(--duration-hover) var(--ease-out);
   flex: none;
 }
 .insert-track::after {
@@ -669,7 +701,7 @@ body {
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  transition: transform 0.2s ease;
+  transition: transform var(--duration-sm) var(--ease-out-strong);
 }
 .insert-switch:checked ~ .insert-track {
   background: var(--blue);
@@ -680,6 +712,13 @@ body {
 .insert-switch:focus-visible ~ .insert-track {
   outline: 2px solid var(--blue);
   outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; }
+  .record-btn, .record-btn-ring, .dots i { animation: none !important; }
+  .screen, .result-wrap { animation: ol-opacity-in var(--duration-reduced) var(--ease-out) both; }
+  .level-wrap { transition: opacity var(--duration-reduced) var(--ease-out) !important; }
 }
 .wake-lock-hint {
   margin: 7px auto 0;

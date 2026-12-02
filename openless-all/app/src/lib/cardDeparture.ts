@@ -1,4 +1,5 @@
 import { keyboardInteraction } from './interactionMode';
+import { motionDuration, motionEasing } from './motionTiming';
 const pending = new WeakSet<HTMLElement>();
 /** Small compositor-only arc toward the card's own delete affordance; never blocks Undo. */
 export async function cardDeparture(element: HTMLElement | undefined) {
@@ -28,7 +29,7 @@ export async function cardDeparture(element: HTMLElement | undefined) {
           offset: 1,
         },
       ],
-      { duration: 240, easing: 'cubic-bezier(0.23, 1, 0.32, 1)', fill: 'forwards' },
+      { duration: motionDuration.exitSm, easing: motionEasing('in'), fill: 'forwards' },
     );
     await animation.finished.catch(() => {});
     // Retain the invisible endpoint while AnimatePresence removes the node.

@@ -1,12 +1,13 @@
 .ol-field {
-  --ol-corner-radius: 12px;
+  --ol-field-radius: var(--ol-inset-control-radius, var(--ol-control-radius));
+  --ol-corner-radius: var(--ol-field-radius);
   display: flex;
   align-items: center;
   box-sizing: border-box;
   min-width: 0;
   width: 100%;
   height: 36px;
-  padding-inline: 11px;
+  padding-inline: 12px;
   gap: 8px;
   border: 1px solid transparent;
   border-radius: var(--ol-corner-radius);
@@ -15,8 +16,8 @@
   font-size: 13.5px;
   cursor: text;
   transition:
-    background-color 160ms var(--ol-motion-quick),
-    border-color 160ms var(--ol-motion-quick);
+    background-color var(--duration-hover) var(--ease-out),
+    border-color var(--duration-hover) var(--ease-out);
 }
 .ol-field:focus-within {
   border-color: var(--ol-blue);
@@ -84,10 +85,10 @@
   pointer-events: none;
 }
 .ol-field:has(> .ol-field-visibility) {
-  padding-inline-end: 3px;
+  padding-inline-end: var(--ol-inset-unit);
 }
 .ol-field > .ol-field-visibility {
-  --ol-corner-radius: 8px;
+  --ol-corner-radius: max(var(--ol-radius-min), calc(var(--ol-field-radius) - var(--ol-inset-unit)));
   display: grid;
   flex: 0 0 30px;
   height: min(30px, 100%);
@@ -97,10 +98,12 @@
   border-radius: var(--ol-corner-radius);
   background: transparent;
   color: var(--ol-ink-3);
-  transition: color 160ms var(--ol-motion-quick);
+  transition: color var(--duration-hover) var(--ease-out);
 }
-.ol-field > .ol-field-visibility:hover:not(:disabled) {
-  color: var(--ol-ink);
+@media (hover: hover) {
+  .ol-field > .ol-field-visibility:hover:not(:disabled) {
+    color: var(--ol-ink);
+  }
 }
 .ol-field > .ol-field-visibility:focus-visible {
   outline: 2px solid var(--ol-blue);

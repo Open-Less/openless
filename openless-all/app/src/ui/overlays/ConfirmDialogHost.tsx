@@ -1,10 +1,13 @@
 import { useId, useRef, useState, useSyncExternalStore } from 'react';
+import { HeadingText } from '../layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { KubaiLineIcon } from '../../components/KubaiLineIcon';
 import { Dialog, DialogAction, DialogBody, DialogFooter, DialogHeader } from './Dialog';
 import { ExitPresence } from './Modal';
 import { REQUEST_LAYER } from './modalStack';
 import type { InteractionController } from './interactionController';
+import { Button } from '../controls/Button';
 
 export function ConfirmDialogHost({ controller }: { controller: InteractionController }) {
   const request = useSyncExternalStore(
@@ -74,7 +77,7 @@ export function ConfirmDialogHost({ controller }: { controller: InteractionContr
             {custom ? (
               <>
                 <DialogHeader>
-                  <h2 id={titleId}>{request.options.title}</h2>
+                  <h2 id={titleId}><HeadingText>{request.options.title}</HeadingText></h2>
                 </DialogHeader>
                 <DialogBody>
                   {request.options.description != null && (
@@ -92,31 +95,37 @@ export function ConfirmDialogHost({ controller }: { controller: InteractionContr
                 aria-busy={busy}
               >
                 <DialogHeader>
-                  <div>
+                  <div className="ol-confirm-dialog-heading">
                     <span className="ol-confirm-dialog-icon" aria-hidden="true">
-                      <Icon
-                        name={
-                          request.kind === 'confirm'
-                            ? (request.options.icon ?? (danger ? 'alert' : 'info'))
-                            : 'info'
-                        }
-                        size={18}
-                      />
+                      {request.kind === 'confirm' && request.options.icon === 'trash' ? (
+                        <KubaiLineIcon name="trash" size={17} />
+                      ) : (
+                        <Icon
+                          name={
+                            request.kind === 'confirm'
+                              ? (request.options.icon ?? (danger ? 'alert' : 'info'))
+                              : 'info'
+                          }
+                          size={18}
+                        />
+                      )}
                     </span>
                     <h2 id={titleId} className="ol-confirm-dialog-title">
-                      {request.options.title}
+                      <HeadingText>{request.options.title}</HeadingText>
                     </h2>
                   </div>
                   {danger && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
                       className="ol-dialog-icon-close"
                       aria-label={t('common.close')}
                       disabled={busy}
                       onClick={cancel}
                     >
                       <Icon name="close" size={16} />
-                    </button>
+                    </Button>
                   )}
                 </DialogHeader>
                 <DialogBody>
@@ -133,32 +142,31 @@ export function ConfirmDialogHost({ controller }: { controller: InteractionContr
                 </DialogBody>
                 <DialogFooter>
                   {request.kind === 'warning' ? (
-                    <button
+                    <DialogAction
                       ref={leastDestructive}
-                      type="button"
-                      className="ol-pressable ol-action-button ol-dialog-action ol-dialog-action--primary"
                       onClick={() => void accept()}
                     >
                       {request.options.dismissLabel ?? t('common.close')}
-                    </button>
+                    </DialogAction>
                   ) : (
                     <>
-                      <button
+                      <DialogAction
                         ref={leastDestructive}
-                        type="button"
-                        className="ol-pressable ol-action-button ol-dialog-action ol-dialog-action--neutral ol-confirm-cancel"
+                        tone="neutral"
+                        className="ol-confirm-cancel"
                         disabled={busy}
                         onClick={cancel}
                       >
                         {request.options.cancelLabel ?? t('common.cancel')}
-                      </button>
+                      </DialogAction>
                       <DialogAction
                         tone={danger ? 'danger' : 'primary'}
                         className={danger ? 'ol-confirm-danger' : 'ol-confirm-primary'}
                         disabled={busy}
                         onClick={() => void accept()}
                       >
-                        {request.options.confirmLabel ?? t('common.confirmAction')}
+                        {danger && <KubaiLineIcon name="trash" size={14} />}
+                        <span>{request.options.confirmLabel ?? t('common.confirmAction')}</span>
                       </DialogAction>
                     </>
                   )}

@@ -10,6 +10,8 @@ pub mod foundry_runtime;
 #[cfg(target_os = "windows")]
 mod native_model_receipt;
 pub mod sherpa;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) mod sherpa_engine;
 pub mod sherpa_provider;
 pub mod sherpa_runtime;
 pub mod test_run;

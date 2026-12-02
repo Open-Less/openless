@@ -153,6 +153,8 @@ pub struct DictationPolishContext {
     pub cursor_context: Option<String>,
     /// Newest-first turns captured when the session starts.
     pub prior_turns: Vec<PolishHistoryTurn>,
+    /// Structured request-only text; never persisted or used as the transcript.
+    pub document_context: Option<crate::host_document::CursorContext>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +171,7 @@ pub struct DictationInsertionContext {
     pub save_streamed_text_to_clipboard: bool,
     /// Show the live transcript as an underlined composition in the target (Windows TSF).
     pub composition_input: bool,
+    pub insert_at_current_cursor: bool,
     pub restore_clipboard_after_paste: bool,
     pub paste_shortcut: PasteShortcut,
     pub windows_insertion_mode: WindowsInsertionMode,
@@ -209,9 +212,12 @@ pub struct RecordingPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictationContext {
+    /// Frozen opt-in consumed only by desktop clipboard adapters.
+    pub dictation_references_enabled: bool,
     /// Owned start-time alternatives. Later preference, routing and pack edits
     /// cannot change either side of the toggle or a submitted parallel segment.
     pub(crate) style_choices: DictationStyleChoices,
+    pub(crate) document_permission: Option<crate::host_document::permission::DocumentPermit>,
     pub(crate) input_app: Option<crate::app_style_routing::InputApp>,
     /// Annotated built-in Raw prompt, captured before any later prompt changes.
     pub(crate) raw_passthrough_prompt: Option<String>,
@@ -381,6 +387,7 @@ impl DictationContext {
             input_app: None,
             audio_source: options.audio_source,
             output_target: options.output_target,
+            dictation_references_enabled: preferences.dictation_references_enabled,
             normal_archive_successful_recording: preferences.record_audio_for_debug,
             recording: RecordingPlan {
                 microphone_device_name: non_blank(&preferences.microphone_device_name),
@@ -435,8 +442,10 @@ impl DictationContext {
             unconfigured_llm_raw: None,
             raw_passthrough_prompt: None,
             expression_instructions: None,
+            document_permission: None,
             omni,
             polish: DictationPolishContext {
+                document_context: None,
                 input_scene_prefix: None,
                 mode: style_pack.base_mode,
                 style_pack_id: style_pack.id.clone(),
@@ -488,7 +497,9 @@ impl DictationContext {
                 // settings cannot bypass the regular final/streaming insertion protocol.
                 composition_input: cfg!(target_os = "windows")
                     && preferences.windows_composition_input
-                    && preferences.windows_insertion_mode == WindowsInsertionMode::Tsf,
+                    && preferences.windows_insertion_mode == WindowsInsertionMode::Tsf
+                    && !preferences.insert_at_current_cursor,
+                insert_at_current_cursor: preferences.insert_at_current_cursor,
                 restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
                 paste_shortcut: preferences.paste_shortcut,
                 windows_insertion_mode: preferences.windows_insertion_mode,
@@ -652,6 +663,7 @@ impl DictationContext {
     }
 
     pub fn effective_polish_prompts(&self, raw_text: &str) -> (String, String) {
+        let cursor_context = self.request_cursor_context();
         let style_system_prompt = if self.polish.translation_active {
             crate::prompt_compose::build_polish_translate_system_prompt(
                 &self.polish.style_system_prompt,
@@ -669,7 +681,7 @@ impl DictationContext {
             self.polish.chinese_script_preference,
             self.polish.output_language_preference,
             self.polish.front_app.as_deref(),
-            self.polish.cursor_context.as_deref(),
+            cursor_context.as_deref(),
             !self.polish.prior_turns.is_empty(),
             self.polish.edit_plan_input,
         );
@@ -679,6 +691,32 @@ impl DictationContext {
             user
         };
         (self.with_input_scene_prefix(system), user)
+    }
+
+    pub(crate) fn request_cursor_context(&self) -> Option<String> {
+        if self.document_permission.as_ref().is_some_and(|permit| !permit.is_valid()) {
+            return None;
+        }
+        self.polish.document_context.as_ref()
+            .filter(|context| !context.is_empty())
+            .map(crate::host_document::CursorContext::request_input)
+            .or_else(|| self.polish.cursor_context.clone())
+    }
+
+    pub(crate) fn discard_invalid_document_context(&mut self) {
+        if self.document_permission.as_ref().is_some_and(|permit| !permit.is_valid()) {
+            self.polish.document_context = None;
+            self.polish.cursor_context = None;
+        }
+    }
+
+    pub(crate) fn document_request_permit(
+        &self,
+    ) -> Option<crate::host_document::permission::DocumentPermit> {
+        let has_data = self.polish.document_context.as_ref().is_some_and(|context| !context.is_empty())
+            || self.polish.cursor_context.as_ref().is_some_and(|text| !text.trim().is_empty());
+        self.document_permission.as_ref()
+            .filter(|permit| has_data && permit.is_valid()).cloned()
     }
 
     /// Prepend metadata only for actual foreground-app dictation output.

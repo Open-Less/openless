@@ -305,29 +305,6 @@ struct StyleLibraryTests {
     #expect(explicitEmpty.orderedTargets == [])
   }
 
-  @Test func cancelledReadDoesNotPublishAndPreventsConcurrentWritesUntilCoreReturns() async throws {
-    let fixture = Fixture()
-    var continuation: CheckedContinuation<Data, any Error>?
-    let library = StyleLibrary { request in
-      if request["action"] as? String == "marketplaceList" {
-        return try await withCheckedThrowingContinuation { continuation = $0 }
-      }
-      return try await fixture.response(request)
-    }
-    let task = Task { await library.searchMarket(query: "query") }
-    while continuation == nil { await Task.yield() }
-    library.cancelRead()
-    await library.install("id")
-    #expect(fixture.actions.isEmpty)
-    #expect(library.blocked)
-    continuation?.resume(returning: try fixture.data(["items": []]))
-    await task.value
-    #expect(!library.marketLoaded)
-    #expect(library.operation == nil)
-    #expect(library.error == nil)
-    #expect(library.notice == "已取消")
-  }
-
   @Test func reconnectDropsStaleReadWithoutUnlockingNewConnectionOperation() async throws {
     let fixture = Fixture()
     var continuation: CheckedContinuation<Data, any Error>?

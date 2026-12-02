@@ -399,6 +399,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var latinInputMode = LatinInputMode.ENGLISH
     private val rimePinyinController by lazy { RimePinyinController(this) }
     private var pinyinComposingActive = false
+    /**
+     * The connection that owns the live pinyin composing span (null when none).
+     * A composing span belongs to exactly one text target: clearing it through
+     * whatever `currentInputConnection` happens to be after a target flip
+     * (draft -> host field, or field A -> field B) writes an empty composing
+     * span into the *new* editor and wipes its selection/composing (PR1508 P1).
+     */
+    private var pinyinComposingConnection: android.view.inputmethod.InputConnection? = null
     private var quickChipPayload: String? = null
     private var quickChipLabel: String? = null
     private var quickChipExpiresAtMs: Long = 0L
@@ -510,7 +518,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var englishUi = false
     private val simplifiedToTraditional by lazy { Transliterator.getInstance("Hans-Hant") }
     // Packaged as an asset (not a drawable resource) so it survives the
-    // gen/android scaffolding copy step the same way the stroke dictionaries do.
+    // gen/android scaffolding copy step the same way the Rime assets do.
     private val brandLogoBitmap: android.graphics.Bitmap? by lazy {
         try {
             assets.open("openless_wordmark.png").use { android.graphics.BitmapFactory.decodeStream(it) }
@@ -711,7 +719,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      */
     private fun toggleLatinInputMode() {
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         latinInputMode = latinInputMode.toggled()
@@ -773,7 +781,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         OpenLessOverlayBridge.imeListener = this
         OpenLessOverlayBridge.imeSessionListener = ::onImeSessionEvent
         startRuntimeService()
-        // Pre-warm offline stroke, phrase association, and Rime pinyin engines off the UI thread.
+        // Pre-warm the Rime stroke and pinyin engines off the UI thread.
         strokeController.preloadAsync()
         rimePinyinController.preload()
         clipboardManager.addPrimaryClipChangedListener(clipboardHistoryListener)
@@ -1081,7 +1089,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         saveInputMode(selected)
         englishLayer = EnglishLayer.LETTERS
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
@@ -1369,18 +1377,32 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (allowed && !preedit.isNullOrEmpty()) {
             connection.setComposingText(preedit, 1)
             pinyinComposingActive = true
+            pinyinComposingConnection = connection
         } else {
             clearPinyinComposingInEditor()
         }
     }
 
+    /**
+     * Clears the composing span, but only on the connection that owns it and
+     * only while that connection is still the current target. When the target
+     * has already flipped we drop the bookkeeping instead of writing an empty
+     * span into the new connection: that is what used to delete the host
+     * field's selected text when a pinyin draft was closed (PR1508 P1).
+     */
     private fun clearPinyinComposingInEditor() {
         if (!pinyinComposingActive) return
+        val owner = pinyinComposingConnection
+        dropPinyinComposingState()
+        if (owner == null || owner !== currentInputConnection) return
+        owner.setComposingText("", 1)
+        owner.finishComposingText()
+    }
+
+    /** Forgets the composition without touching any editor (e.g. after commitText already resolved it). */
+    private fun dropPinyinComposingState() {
         pinyinComposingActive = false
-        currentInputConnection?.let { connection ->
-            connection.setComposingText("", 1)
-            connection.finishComposingText()
-        }
+        pinyinComposingConnection = null
     }
 
     private fun clearPinyinEncoding() {
@@ -1777,6 +1799,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun englishSuggestionsEnabled(): Boolean =
         getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("english_suggestions_enabled", true)
 
+    private fun invalidateEnglishCandidates() {
+        englishCandidateQueryEpoch++
+        if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
+    }
+
     /**
      * Re-queries EnglishCandidateProvider for the current englishComposingWord
      * prefix (or clears the bar if suggestions are off / nothing is being
@@ -1786,14 +1813,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      */
     private fun updateEnglishCandidates() {
         val epoch = ++englishCandidateQueryEpoch
-        if (typingPanel == null) return
-        if (!personalizedLearningAllowed() || !englishSuggestionsEnabled()) {
-            renderEnglishCandidates(emptyList())
-            return
-        }
         val prefix = englishComposingWord.toString()
-        if (prefix.isEmpty()) {
-            renderEnglishCandidates(emptyList())
+        if (typingPanel == null || prefix.isEmpty() || !personalizedLearningAllowed() || !englishSuggestionsEnabled()) {
+            if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
+            if (typingPanel != null) renderEnglishCandidates(emptyList())
             return
         }
         englishCandidateProvider.queryTopN(prefix, ENGLISH_CANDIDATE_QUERY_LIMIT) { results ->
@@ -1915,58 +1938,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     /**
-     * Post-commit "what word comes next" suggestions — reuses
-     * StrokeInputController's own phraseRepository instance (same ~220k-
-     * entry index, same user-frequency store Stroke mode already tunes) so
-     * a word committed via Pinyin can suggest a continuation the same way
-     * Stroke's own commits do, and vice versa. Gated by the same
-     * strokeAssociationEnabled preference Stroke's own refreshAssociations()
-     * checks — this is explicitly the same feature, not a parallel one.
-     */
-    private fun refreshPinyinAssociations() {
-        if (!personalizedLearningAllowed() || !OpenLessAndroidPreferences.strokeAssociationEnabled(this)) {
-            renderPinyinAssociations(emptyList())
-            return
-        }
-        rimePinyinController.queryAssociations(strokeController.phraseRepository) { results ->
-            // isEmpty(): guards against the case where the user already
-            // started typing a fresh encoding by the time this async result
-            // lands — associationEpoch alone only protects against a STALE
-            // association query, not against a completely different
-            // encoding query having taken over the candidate row since.
-            if (latinInputMode == LatinInputMode.PINYIN && rimePinyinController.isEmpty()) renderPinyinAssociations(results)
-        }
-    }
-
-    /** Same row/candidateItemView() machinery as renderPinyinCandidates(), but no encoding label (there's no in-progress encoding here) and suffix-based commit (see selectPinyinAssociation()) instead of committing the whole label — mirrors StrokeInputController.refreshAssociations() exactly. */
-    private fun renderPinyinAssociations(candidates: List<StrokePhraseRepository.Candidate>) {
-        populateLatinCandidateRow(
-            candidates.map { candidate -> LatinCandidate(outputScript(candidate.text), longPress = null) { selectPinyinAssociation(candidate) } },
-        )
-    }
-
-    /**
-     * Only the part of the association candidate not already on screen gets
-     * committed — matches StrokeInputController.commitAssociation() exactly
-     * (same StrokePhraseRepository.Candidate type). candidate.matchedPrefix
-     * is always populated by StrokePhraseRepository.find() before a
-     * candidate is ever returned from searchAsync(), so it's trusted
-     * directly here rather than re-deriving the query context.
-     */
-    private fun selectPinyinAssociation(candidate: StrokePhraseRepository.Candidate) {
-        if (isSensitiveField(currentInputEditorInfo) || !candidate.text.startsWith(candidate.matchedPrefix)) return
-        val suffix = candidate.text.removePrefix(candidate.matchedPrefix)
-        val connection = currentInputConnection ?: return
-        if (suffix.isNotEmpty() && !connection.commitText(outputScript(suffix), 1)) return
-        if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
-            strokeController.phraseRepository.recordUsage(candidate.matchedPrefix, candidate.text)
-        }
-        rimePinyinController.recordCommittedText(suffix)
-        performKeyHaptic()
-        refreshPinyinAssociations()
-    }
-
-    /**
      * Backspace, everywhere it's wired up in this service. deleteSurroundingText()
      * alone only ever removes characters relative to the cursor position — it does
      * not reliably consume an active selection (behavior varies by target app), so
@@ -2033,28 +2004,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         autoShift = false
         clearEnglishAutoText()
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
         rimePinyinController.setLearningAllowed(personalizedLearningAllowed())
-        rimePinyinController.bindAfterCommit {
-            if (inputMode == InputMode.ENGLISH && latinInputMode == LatinInputMode.PINYIN && rimePinyinController.isEmpty()) {
-                refreshPinyinAssociations()
-            }
-        }
         rimePinyinController.bindCommit { text ->
             if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) false
             else if (currentInputConnection?.commitText(text, 1) == true) {
-                pinyinComposingActive = false
-                // Typing an offered association out by hand counts as picking it.
-                if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
-                    strokeController.phraseRepository.recordTypedContinuation(
-                        rimePinyinController.associationLearning.advance(rimePinyinController.associationContext(), text),
-                    )
-                } else {
-                    rimePinyinController.associationLearning.reset()
-                }
+                dropPinyinComposingState()
                 rimePinyinController.recordCommittedText(text)
                 performKeyHaptic()
                 true
@@ -2168,7 +2126,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         closeDraft()
         cancelImeSession()
         revokeProducerTarget()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         englishComposingWord.clear()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
@@ -2238,7 +2196,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         rimePinyinController.resetAssociationContext()
         if (inputMode != InputMode.ENGLISH) return
         if (latinInputMode == LatinInputMode.PINYIN) {
-            if (rimePinyinController.isEmpty()) renderPinyinAssociations(emptyList())
+            if (rimePinyinController.isEmpty()) renderPinyinCandidates(emptyList())
         } else if (englishComposingWord.isNotEmpty()) {
             englishComposingWord.clear()
             updateEnglishCandidates()
@@ -2876,7 +2834,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun resetEditingStateForTargetChange() {
         clearEnglishAutoText()
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
@@ -2971,6 +2929,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return
         }
         currentInputConnection?.finishComposingText()
+        dropPinyinComposingState()
         val text = edit.text.toString()
         if (text.isBlank()) {
             showDraftMessage(ui("内容为空，无法确认", "Nothing to confirm"), isError = true)
@@ -3093,6 +3052,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** Takes the bar down and hands the keys back to the host field. Never submits or writes anything. */
     private fun closeDraft() {
         if (draftEdit == null) return
+        // A pinyin composition belongs to the draft's connection: clear it while
+        // that connection is still the current target, before the target flips
+        // back to the host field (clearing afterwards would hit the host).
+        clearPinyinComposingInEditor()
         draftToken++
         draftEdit = null
         draftConnection = null

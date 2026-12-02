@@ -1,11 +1,13 @@
 import { TextField } from '../../ui/controls/TextField';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 // Remote input: on the LAN, a phone/tablet browser opens a recording page and streams voice
 // back to the PC in real time, reusing the existing "record -> ASR -> polish -> insert at
 // cursor" pipeline. This is already a second-level page, so the controls stay expanded:
 // start/stop switch, listening port, access URLs (one-click copy, with pairing
 // code), pairing code (resettable), default recording mode, and certificate/security notes.
 
-import { useState, type CSSProperties } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../data/preferences';
 import { Segmented } from '../../components/ui/Segmented';
@@ -18,6 +20,8 @@ import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { regenerateRemotePin } from '../../api/input';
 import { useRemoteInputStatus } from './useRemoteInputStatus';
 import { getRemoteInputViewState } from './remoteInputViewState';
+import { Button } from '../../ui/controls/Button';
+import { PageSkeleton } from '../../components/ui/PageSkeleton';
 
 export function RemoteInputSection() {
   const { t, i18n } = useTranslation();
@@ -31,7 +35,7 @@ export function RemoteInputSection() {
   // not restart the backend service repeatedly on intermediate port values.
   const [portDraft, setPortDraft] = useState<string | null>(null);
 
-  if (!prefs) return null;
+  if (!prefs) return <PageSkeleton rows={3} />;
   const enabled = prefs.remoteInputEnabled;
   const mode = prefs.remoteInputDefaultMode ?? 'toggle';
   const viewState = getRemoteInputViewState(enabled, status, startError);
@@ -58,18 +62,6 @@ export function RemoteInputSection() {
       void updatePrefs((current) => ({ ...current, remoteInputPort: port })).catch(() => {});
     }
   };
-
-  const smallBtn: CSSProperties = {
-    padding: '4px 10px',
-    borderRadius: 'var(--ol-control-radius)',
-    fontSize: 12,
-    cursor: 'pointer',
-    border: '0.5px solid var(--ol-line-strong)',
-    background: 'var(--ol-surface-2)',
-    color: 'var(--ol-ink)',
-    flexShrink: 0,
-  };
-
   return (
     <Card>
       <SectionTitle>{t('settings.remoteInput.title')}</SectionTitle>
@@ -136,18 +128,19 @@ export function RemoteInputSection() {
                   >
                     {formattedFingerprint}
                   </code>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => void copy('ca-fingerprint', formattedFingerprint)}
-                    style={{ ...smallBtn, marginTop: 6 }}
+                    style={{ marginTop: 6 }}
                   >
                     {copied === 'ca-fingerprint'
                       ? t('settings.remoteInput.certFingerprintCopied')
                       : t('settings.remoteInput.certFingerprintCopy')}
-                  </button>
+                  </Button>
                 </>
               ) : (
-                <p role="alert" style={{ color: 'var(--ol-red)', margin: 0 }}>
+                <p role="alert" style={{ color: 'var(--ol-err)', margin: 0 }}>
                   {t('settings.remoteInput.certFingerprintUnavailable')}
                 </p>
               )}
@@ -179,32 +172,35 @@ export function RemoteInputSection() {
                         fontFamily: 'monospace',
                         fontSize: 12.5,
                         color: 'var(--ol-ink-2)',
-                        wordBreak: 'break-all',
+                        overflowWrap: 'anywhere',
                       }}
                     >
                       {u}
                     </span>
-                    <button
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      iconOnly
                       onClick={() =>
                         void copy(u, `${u}\n${t('settings.remoteInput.pinLabel')}：${status.pin}`)
                       }
                       title={t('settings.remoteInput.urlLabel')}
-                      style={smallBtn}
                     >
                       {copied === u ? '✓' : '⧉'}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       disabled={!canVerifyCertificate}
                       onClick={() => {
                         const link = `${u}/cert.mobileconfig`;
                         void copy(link, link);
                       }}
-                      style={smallBtn}
                     >
                       {copied === `${u}/cert.mobileconfig`
                         ? '✓'
                         : t('settings.remoteInput.certSetupLink')}
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
@@ -222,7 +218,9 @@ export function RemoteInputSection() {
               >
                 {status.pin}
               </code>
-              <button
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={async () => {
                   try {
                     // Update local state directly from the command's returned new PIN; the
@@ -235,10 +233,9 @@ export function RemoteInputSection() {
                     console.warn('regenerateRemotePin failed', e);
                   }
                 }}
-                style={smallBtn}
               >
                 {t('settings.remoteInput.regeneratePin')}
-              </button>
+              </Button>
             </div>
           </SettingRow>
           {viewState === 'stale' && (
@@ -264,13 +261,26 @@ export function RemoteInputSection() {
         </div>
       )}
 
-      {enabled && startError != null && (
-        <div style={{ fontSize: 12, color: 'var(--ol-red, #ef4444)', marginTop: 8 }}>
-          {startError.reason === 'port-in-use'
-            ? t('settings.remoteInput.portInUse', { port: startError.port })
-            : t('settings.remoteInput.startError', { reason: startError.reason })}
-        </div>
-      )}
+      {enabled && startError != null && (() => {
+        const isPortInUse = startError.reason === 'port-in-use';
+        const friendly = isPortInUse
+          ? {
+              title: t('emptyStates.failed.remoteInputPortTitle'),
+              details: t('settings.remoteInput.portInUse', { port: startError.port }),
+            }
+          : toUserFacingError(startError.reason, 'remoteInput');
+        return (
+          <div style={{ marginTop: 10 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon="circle-alert"
+              title={friendly.title}
+              details={friendly.details}
+            />
+          </div>
+        );
+      })()}
 
       <div
         style={{

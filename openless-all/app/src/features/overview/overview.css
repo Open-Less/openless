@@ -45,11 +45,6 @@
   color: var(--ol-ink-3);
 }
 
-/* The dashboard radius must not clip card controls or focus rings. */
-.ol-overview-dashboard .ol-card {
-  border-radius: 28px !important;
-  clip-path: none !important;
-}
 .ol-overview-heatmap {
   width: 100%;
   min-width: 0;
@@ -59,7 +54,7 @@
 }
 .ol-overview-activity :is(.ol-gha-heading-row, .ol-gha-months, .ol-gha-panel-header) {
   opacity: 1;
-  transition: opacity 160ms ease-out 40ms;
+  transition: opacity var(--duration-exit-sm) var(--ease-out-strong) 40ms;
 }
 html[data-ol-main-content-covered]
   .ol-overview-activity
@@ -234,7 +229,7 @@ html[data-ol-main-content-covered]
   }
   .ol-overview-period {
     grid-column: span 7;
-    padding: 8px !important;
+    --ol-card-padding: 8px !important;
   }
   .ol-overview-recent-card {
     grid-column: span 5;
@@ -244,7 +239,7 @@ html[data-ol-main-content-covered]
     margin-bottom: 4px;
   }
   .ol-overview-period .ol-segmented-option {
-    padding: 2px 5px;
+    padding: 4px 8px;
     font-size: 11px;
   }
   .ol-overview-period-summary {
@@ -332,22 +327,13 @@ html[data-ol-main-content-covered]
 }
 .ol-overview-service-icon {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  cursor: pointer;
-  color: var(--ol-ok);
+  --ol-button-ink: var(--ol-ok);
 }
 .ol-overview-service[data-status='missing'] .ol-overview-service-icon {
-  color: var(--ol-warn);
+  --ol-button-ink: var(--ol-warn);
 }
 .ol-overview-service[data-status='failed'] .ol-overview-service-icon {
-  color: var(--ol-err);
-}
-.ol-overview-service-icon:disabled {
-  cursor: default;
-  opacity: 0.45;
+  --ol-button-ink: var(--ol-err);
 }
 .ol-overview-service-badge {
   position: absolute;
