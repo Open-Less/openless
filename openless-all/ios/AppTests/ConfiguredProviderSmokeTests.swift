@@ -288,7 +288,8 @@ nonisolated final class ConfiguredProviderSmokeTests: XCTestCase {
     struct SaveOut: Decodable { let channelID: String }
     let ch1 = try JSONDecoder().decode(SaveOut.self, from: try XCTUnwrap(ch1Data)).channelID
     createdIDs.append(ch1)
-    XCTAssertTrue(await developer.perform(["action": "setActive", "kind": "llm", "channelID": ch1]))
+    let ch1Activated = await developer.perform(["action": "setActive", "kind": "llm", "channelID": ch1])
+    XCTAssertTrue(ch1Activated)
     _ = try await bridge.control(["action": "activateStyle", "id": "builtin.light"])
     await styleLibrary.refreshCapabilities()
     XCTAssertEqual(styleLibrary.capabilities?.llm.model, "model-a")
@@ -317,7 +318,7 @@ nonisolated final class ConfiguredProviderSmokeTests: XCTestCase {
     XCTAssertEqual(developer.configuration?.channels.llm.first(where: { $0.id == ch1 })?.model, "model-a")
 
     // Same-channel edit A -> B sends model-b on next call and updates StyleLibrary capabilities.
-    XCTAssertTrue(await developer.perform([
+    let ch1Updated = await developer.perform([
       "action": "saveChannel",
       "kind": "llm",
       "channelID": ch1,
@@ -325,7 +326,8 @@ nonisolated final class ConfiguredProviderSmokeTests: XCTestCase {
       "name": "Bridge Test 1",
       "endpoint": server1.endpoint,
       "model": "model-b",
-    ]))
+    ])
+    XCTAssertTrue(ch1Updated)
     await styleLibrary.refreshCapabilities()
     XCTAssertEqual(styleLibrary.capabilities?.llm.model, "model-b")
 
@@ -359,7 +361,8 @@ nonisolated final class ConfiguredProviderSmokeTests: XCTestCase {
     ])
     let ch2 = try JSONDecoder().decode(SaveOut.self, from: try XCTUnwrap(ch2Data)).channelID
     createdIDs.append(ch2)
-    XCTAssertTrue(await developer.perform(["action": "setActive", "kind": "llm", "channelID": ch2]))
+    let ch2Activated = await developer.perform(["action": "setActive", "kind": "llm", "channelID": ch2])
+    XCTAssertTrue(ch2Activated)
 
     // Reopen CoreBridge at same directory + DeveloperSettings refresh.
     await bridge.close()
