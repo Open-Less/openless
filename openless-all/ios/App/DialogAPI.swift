@@ -429,21 +429,32 @@ nonisolated struct MorphingMenuRectShape: InsettableShape {
   }
 }
 
+private struct MorphMenuOpacityFade: ViewModifier, Animatable {
+  var progress: CGFloat
+  var reduceMotion: Bool
+
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
+
+  func body(content: Content) -> some View {
+    let p = max(0, min(1, progress))
+    let opacity = reduceMotion ? Double(p) : Double(min(1, max(0, (p - 0.14) / 0.52)))
+    content.opacity(opacity)
+  }
+}
+
 /// Shared menu container whose surface fill, blur material, border, and clipped content
 /// morph inside one geometric shape across opening, mid-frames, closing, and rapid re-taps.
-struct MorphingMenuSurface<Content: View>: View, Animatable {
-  var progress: CGFloat
+struct MorphingMenuSurface<Content: View>: View {
+  let progress: CGFloat
   let collapsedRect: CGRect
   let expandedRect: CGRect
   var startRadius: CGFloat = 22
   var endRadius: CGFloat = 26
   var reduceMotion: Bool
   @ViewBuilder let content: () -> Content
-
-  var animatableData: CGFloat {
-    get { progress }
-    set { progress = newValue }
-  }
 
   @Environment(\.colorScheme) private var colorScheme
 
@@ -465,9 +476,6 @@ struct MorphingMenuSurface<Content: View>: View, Animatable {
 
   var body: some View {
     let effectiveProgress = reduceMotion ? 1 : max(0, min(1, progress))
-    let itemOpacity = reduceMotion
-      ? Double(progress)
-      : Double(min(1, max(0, (effectiveProgress - 0.14) / 0.52)))
     let contentScale = reduceMotion ? 1.0 : (0.94 + 0.06 * effectiveProgress)
 
     ZStack(alignment: .topLeading) {
@@ -481,7 +489,7 @@ struct MorphingMenuSurface<Content: View>: View, Animatable {
       content()
         .frame(width: expandedRect.width, height: expandedRect.height, alignment: .topLeading)
         .scaleEffect(contentScale, anchor: .topTrailing)
-        .opacity(itemOpacity)
+        .modifier(MorphMenuOpacityFade(progress: progress, reduceMotion: reduceMotion))
         .offset(x: expandedRect.minX, y: expandedRect.minY)
     }
     .clipShape(shape)
@@ -533,6 +541,7 @@ private struct OriginMenuOverlay: View {
   @State private var activeRequest: DialogAPI.OriginMenuRequest?
   @State private var morphProgress: CGFloat = 0
   @State private var backdropVisible = false
+  @State private var presentTask: Task<Void, Never>?
   @State private var teardownTask: Task<Void, Never>?
   @State private var itemPulseTrigger = 0
 
@@ -542,7 +551,7 @@ private struct OriginMenuOverlay: View {
 
   var body: some View {
     ZStack(alignment: .topLeading) {
-      if let current = activeRequest ?? request {
+      if let current = activeRequest {
         GeometryReader { geo in
           let containerGlobal = geo.frame(in: .global)
           ZStack(alignment: .topLeading) {
@@ -583,6 +592,8 @@ private struct OriginMenuOverlay: View {
   }
 
   private func syncPresentation(_ next: DialogAPI.OriginMenuRequest?) {
+    presentTask?.cancel()
+    presentTask = nil
     teardownTask?.cancel()
     teardownTask = nil
 
@@ -593,10 +604,20 @@ private struct OriginMenuOverlay: View {
       if !alreadyVisible {
         morphProgress = 0
         backdropVisible = false
-      }
-      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
-        morphProgress = 1
-        backdropVisible = true
+        let targetID = next.id
+        presentTask = Task { @MainActor in
+          await Task.yield()
+          guard !Task.isCancelled, activeRequest?.id == targetID else { return }
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
+            morphProgress = 1
+            backdropVisible = true
+          }
+        }
+      } else {
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
+          morphProgress = 1
+          backdropVisible = true
+        }
       }
     } else if activeRequest != nil {
       let activeID = activeRequest?.id
@@ -671,7 +692,8 @@ private struct OriginMenuOverlay: View {
     let menuH = verticalPadding * 2 + CGFloat(req.items.count) * itemHeight + CGFloat(dividerCount) * dividerHeight
     let menuW = min(req.width, max(160, size.width - 28))
 
-    let fallbackAnchor = CGRect(x: size.width - 58, y: max(54, safeTop + 6), width: 44, height: 44)
+    let resolvedTop = max(safeTop, 58)
+    let fallbackAnchor = CGRect(x: size.width - 58, y: resolvedTop + 6, width: 44, height: 44)
     let localAnchor: CGRect = {
       guard let rect = req.anchorRect, rect.width > 1, rect.height > 1 else { return fallbackAnchor }
       return CGRect(
@@ -694,7 +716,7 @@ private struct OriginMenuOverlay: View {
     let expandedX = max(14, min(size.width - menuW - 14, localAnchor.maxX - menuW))
     let prefersAbove = (localAnchor.maxY + menuH + 24) > size.height
     let rawExpandedY = prefersAbove ? (localAnchor.maxY - menuH) : localAnchor.minY
-    let expandedY = max(safeTop + 8, min(size.height - menuH - 20, rawExpandedY))
+    let expandedY = max(resolvedTop + 8, min(size.height - menuH - 20, rawExpandedY))
     let expandedRect = CGRect(x: expandedX, y: expandedY, width: menuW, height: menuH)
     return (collapsedRect, expandedRect)
   }

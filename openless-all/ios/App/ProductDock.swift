@@ -74,6 +74,7 @@ struct ProductDock: View {
   @Environment(\.appAccent) private var accent
   @State private var fabMounted = false
   @State private var fabProgress: CGFloat = 0
+  @State private var fabPresentTask: Task<Void, Never>?
   @State private var fabTeardownTask: Task<Void, Never>?
   @State private var fabPulseTrigger = 0
   @State private var fabMenuSize: CGSize = CGSize(width: 224, height: 210)
@@ -147,6 +148,8 @@ struct ProductDock: View {
   }
 
   private func syncFABMorph(open: Bool) {
+    fabPresentTask?.cancel()
+    fabPresentTask = nil
     fabTeardownTask?.cancel()
     fabTeardownTask = nil
     if open {
@@ -155,9 +158,17 @@ struct ProductDock: View {
       fabPulseTrigger &+= 1
       if !alreadyMounted {
         fabProgress = 0
-      }
-      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
-        fabProgress = 1
+        fabPresentTask = Task { @MainActor in
+          await Task.yield()
+          guard !Task.isCancelled, fabOpen else { return }
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
+            fabProgress = 1
+          }
+        }
+      } else {
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
+          fabProgress = 1
+        }
       }
     } else if fabMounted {
       withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuClose, reduceMotion: reduceMotion)) {

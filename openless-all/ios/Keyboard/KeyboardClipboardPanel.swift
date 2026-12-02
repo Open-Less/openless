@@ -129,6 +129,15 @@ struct KeyboardClipboardPanel: View {
       let entries = model.history.matching(model.query)
       if entries.isEmpty {
         emptyMessage(model.history.entries.isEmpty ? "点按粘贴按钮保存当前剪贴板文字" : "未找到匹配的剪贴板记录")
+      } else if entries.count <= 2 {
+        VStack(spacing: 1) {
+          ForEach(entries) { entry in
+            entryRow(entry)
+            if entry.id != entries.last?.id { Divider() }
+          }
+          Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       } else {
         ClipboardResultsView(
           entries: entries,
@@ -146,6 +155,46 @@ struct KeyboardClipboardPanel: View {
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       }
+    }
+  }
+
+  private func entryRow(_ entry: KeyboardClipboardEntry) -> some View {
+    HStack(spacing: 4) {
+      Button { model.onInsert(entry) } label: {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(verbatim: entry.text)
+            .font(.subheadline)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+          Text(entry.savedAt, format: .dateTime.month().day().hour().minute())
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 7)
+        .padding(.leading, 8)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(Text(verbatim: localizer.text("插入到输入框")))
+      .accessibilityIdentifier("keyboardClipboardEntry")
+
+      Menu {
+        Button {
+          model.feedback = nil
+          model.page = .preview(entry)
+        } label: {
+          Label(localizer.text("查看全文"), systemImage: "doc.text")
+        }
+        Button(role: .destructive) { model.onDelete(entry.id) } label: {
+          Label(localizer.text("删除"), systemImage: "trash")
+        }
+      } label: {
+        Image(systemName: "ellipsis")
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .accessibilityLabel(Text(verbatim: localizer.text("更多操作")))
     }
   }
 
