@@ -11,6 +11,25 @@ pub(crate) mod recorder {
 pub mod pcm {
     pub use openless_core::asr::pcm::*;
 }
+pub(crate) mod persistence {
+    use anyhow::{Context, Result};
+    use std::path::PathBuf;
+
+    #[allow(dead_code)]
+    pub(crate) fn data_dir() -> Result<PathBuf> {
+        let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
+        Ok(PathBuf::from(appdata).join("OpenLess"))
+    }
+}
+
+#[allow(dead_code, unused_imports)]
+#[path = "../src/polish.rs"]
+pub(crate) mod polish;
+
+#[allow(dead_code)]
+#[path = "../src/asr/local/sherpa_engine/mod.rs"]
+pub(crate) mod sherpa_engine;
+
 pub use openless_tauri_shared::asr_local::blocking_decode;
 pub use openless_tauri_shared::asr_local::sherpa;
 #[path = "../src/asr/local/sherpa_provider.rs"]
