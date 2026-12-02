@@ -15,6 +15,7 @@ import {
   writeSha256Sums,
   writeUpdaterManifest,
 } from '../../../scripts/cicd/lib/release/manifest.mjs';
+import { hasCachedIosRime } from '../../../scripts/cicd/lib/platforms/ios.mjs';
 import { setupAppleSigningKeychain } from '../../../scripts/cicd/lib/platforms/macos.mjs';
 import { buildCargoEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
 
@@ -208,6 +209,25 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   assert.equal('APPLE_CERTIFICATE' in adhocSigning.env, false);
   assert.equal('APPLE_ID' in adhocSigning.env, false);
   assert.equal('APPLE_TEAM_ID' in adhocSigning.env, false);
+
+  // 6. iOS warm-cache readiness requires librime headers (rime_api.h) alongside libOpenLessRime.a
+  const fakeIosRoot = join(sandbox, 'ios-cache-root');
+  for (const rel of [
+    'Frameworks/device/libOpenLessRime.a',
+    'Resources/Rime/build/pinyin_simp.table.bin',
+    'Resources/Licenses/librime-LICENSE.txt',
+    'Resources/Licenses/boost-LICENSE.txt',
+    'Resources/Licenses/KeyboardKit-LICENSE.txt',
+    '.vendor/KeyboardKit/Package.swift',
+  ]) {
+    const p = join(fakeIosRoot, rel);
+    mkdirSync(join(p, '..'), { recursive: true });
+    writeFileSync(p, 'stub');
+  }
+  assert.equal(hasCachedIosRime('device', fakeIosRoot), false, 'Must reject warm cache missing rime_api.h');
+  mkdirSync(join(fakeIosRoot, '.vendor/librime/src'), { recursive: true });
+  writeFileSync(join(fakeIosRoot, '.vendor/librime/src/rime_api.h'), '// header\n');
+  assert.equal(hasCachedIosRime('device', fakeIosRoot), true, 'Must accept complete warm cache with rime_api.h');
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

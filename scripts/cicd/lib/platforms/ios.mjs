@@ -14,14 +14,15 @@ import {
 import { buildCargoEnv } from '../toolchain.mjs';
 import { readAllVersions } from '../version.mjs';
 
-function hasCachedIosRime(target = 'device') {
+export function hasCachedIosRime(target = 'device', iosRoot = IOS_ROOT) {
   return (
-    existsSync(join(IOS_ROOT, 'Frameworks', target, 'libOpenLessRime.a')) &&
-    existsSync(join(IOS_ROOT, 'Resources', 'Rime', 'build', 'pinyin_simp.table.bin')) &&
-    existsSync(join(IOS_ROOT, 'Resources', 'Licenses', 'librime-LICENSE.txt')) &&
-    existsSync(join(IOS_ROOT, 'Resources', 'Licenses', 'boost-LICENSE.txt')) &&
-    existsSync(join(IOS_ROOT, 'Resources', 'Licenses', 'KeyboardKit-LICENSE.txt')) &&
-    existsSync(join(IOS_ROOT, '.vendor', 'KeyboardKit', 'Package.swift'))
+    existsSync(join(iosRoot, 'Frameworks', target, 'libOpenLessRime.a')) &&
+    existsSync(join(iosRoot, '.vendor', 'librime', 'src', 'rime_api.h')) &&
+    existsSync(join(iosRoot, 'Resources', 'Rime', 'build', 'pinyin_simp.table.bin')) &&
+    existsSync(join(iosRoot, 'Resources', 'Licenses', 'librime-LICENSE.txt')) &&
+    existsSync(join(iosRoot, 'Resources', 'Licenses', 'boost-LICENSE.txt')) &&
+    existsSync(join(iosRoot, 'Resources', 'Licenses', 'KeyboardKit-LICENSE.txt')) &&
+    existsSync(join(iosRoot, '.vendor', 'KeyboardKit', 'Package.swift'))
   );
 }
 

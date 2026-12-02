@@ -80,6 +80,13 @@ for (const wfName of workflowFiles) {
           /@[0-9a-f]{40}$/,
           `Third-party action in ${qualified} must be pinned to a 40-char commit SHA: ${step.uses}`,
         );
+        if (step.uses.startsWith('microsoft/setup-msbuild@')) {
+          assert.equal(
+            'msbuild-version' in (step.with ?? {}),
+            false,
+            `setup-msbuild v2 in ${qualified} uses vs-version, not msbuild-version`,
+          );
+        }
       }
 
       if (step.run) {

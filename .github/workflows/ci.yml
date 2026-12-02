@@ -162,8 +162,6 @@ jobs:
           python-version: '3.x'
 
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
-        with:
-          msbuild-version: '17.x'
 
       - uses: ./.github/actions/setup-rust
         with:
@@ -390,11 +388,13 @@ jobs:
           path: |
             openless-all/ios/.build-tools/XcodeGen/.build/release/xcodegen
             openless-all/ios/.vendor/KeyboardKit
+            openless-all/ios/.vendor/librime/src
             openless-all/ios/.vendor/local-speech
+            openless-all/ios/.vendor/prediction-sources
             openless-all/ios/Frameworks/device/libOpenLessRime.a
             openless-all/ios/Resources/Rime/build
             openless-all/ios/Resources/Licenses
-          key: ios-native-v2-${{ steps.xcode.outputs.version }}-${{ hashFiles('openless-all/ios/scripts/bootstrap.sh', 'openless-all/ios/scripts/bootstrap-local-speech.sh', 'openless-all/ios/scripts/build-rime.sh', 'openless-all/ios/Resources/Rime/*.yaml') }}
+          key: ios-native-v3-${{ steps.xcode.outputs.version }}-${{ hashFiles('openless-all/ios/scripts/bootstrap.sh', 'openless-all/ios/scripts/bootstrap-local-speech.sh', 'openless-all/ios/scripts/build-rime.sh', 'openless-all/ios/scripts/build-predictions.py', 'openless-all/ios/Resources/Rime/*.yaml') }}
 
       - uses: ./.github/actions/setup-rust
         with:
@@ -418,7 +418,9 @@ jobs:
           path: |
             openless-all/ios/.build-tools/XcodeGen/.build/release/xcodegen
             openless-all/ios/.vendor/KeyboardKit
+            openless-all/ios/.vendor/librime/src
             openless-all/ios/.vendor/local-speech
+            openless-all/ios/.vendor/prediction-sources
             openless-all/ios/Frameworks/device/libOpenLessRime.a
             openless-all/ios/Resources/Rime/build
             openless-all/ios/Resources/Licenses
