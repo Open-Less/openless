@@ -15,7 +15,7 @@ import {
   writeSha256Sums,
   writeUpdaterManifest,
 } from '../../../scripts/cicd/lib/release/manifest.mjs';
-import { hasCachedIosRime } from '../../../scripts/cicd/lib/platforms/ios.mjs';
+import { hasCachedIosRime, hasCachedXcodeGen } from '../../../scripts/cicd/lib/platforms/ios.mjs';
 import { setupAppleSigningKeychain } from '../../../scripts/cicd/lib/platforms/macos.mjs';
 import { buildCargoEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
 
@@ -228,6 +228,17 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   mkdirSync(join(fakeIosRoot, '.vendor/librime/src'), { recursive: true });
   writeFileSync(join(fakeIosRoot, '.vendor/librime/src/rime_api.h'), '// header\n');
   assert.equal(hasCachedIosRime('device', fakeIosRoot), true, 'Must accept complete warm cache with rime_api.h');
+
+  mkdirSync(join(fakeIosRoot, '.build-tools/XcodeGen/.build/release'), { recursive: true });
+  writeFileSync(join(fakeIosRoot, '.build-tools/XcodeGen/.build/release/xcodegen'), 'bin');
+  assert.equal(
+    hasCachedXcodeGen(fakeIosRoot, { PATH: '' }),
+    false,
+    'Must reject cached xcodegen binary when SettingPresets/base.yml is missing',
+  );
+  mkdirSync(join(fakeIosRoot, '.build-tools/XcodeGen/SettingPresets'), { recursive: true });
+  writeFileSync(join(fakeIosRoot, '.build-tools/XcodeGen/SettingPresets/base.yml'), 'CLANG_ENABLE_OBJC_ARC: YES\n');
+  assert.equal(hasCachedXcodeGen(fakeIosRoot, { PATH: '' }), true);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

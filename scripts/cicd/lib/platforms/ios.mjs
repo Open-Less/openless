@@ -26,6 +26,17 @@ export function hasCachedIosRime(target = 'device', iosRoot = IOS_ROOT) {
   );
 }
 
+export function hasCachedXcodeGen(iosRoot = IOS_ROOT, env = process.env) {
+  const localBin = join(iosRoot, '.build-tools', 'XcodeGen', '.build', 'release', 'xcodegen');
+  const localPresets = join(iosRoot, '.build-tools', 'XcodeGen', 'SettingPresets', 'base.yml');
+  if (existsSync(localBin)) {
+    // XcodeGen resolves ../../SettingPresets relative to its executable; without
+    // SettingPresets/base.yml it silently drops CLANG_ENABLE_OBJC_ARC=YES.
+    return existsSync(localPresets);
+  }
+  return commandExists('xcodegen', env);
+}
+
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
@@ -55,10 +66,7 @@ export function buildIos({
   }
 
   const rimeReady = !dryRun && hasCachedIosRime(target);
-  const xcodegenReady =
-    !dryRun &&
-    (existsSync(join(IOS_ROOT, '.build-tools', 'XcodeGen', '.build', 'release', 'xcodegen')) ||
-      commandExists('xcodegen', cargoEnv));
+  const xcodegenReady = !dryRun && hasCachedXcodeGen(IOS_ROOT, cargoEnv);
 
   if (rimeReady && xcodegenReady) {
     process.stdout.write(

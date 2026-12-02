@@ -127,7 +127,7 @@ gh workflow run build.yml --ref beta -f platform=macos
 | --- | --- | --- | --- |
 | **Node / npm 依赖包** | `node-cache-<OS>-<arch>-npm-<deps_hash>`（剥离根包 `version` 后计算锁文件依赖哈希） | `main`/`beta` 读写；PR 只读恢复 | 改版本号**绝不击穿**三端 npm 缓存；前端 `dist/` 在 Ubuntu 编译一次后通过 Artifact 分发给 macOS/Windows/Android，消除每轮 5–7 次重复 `tsc + vite build` |
 | **Rust 编译缓存** | `v2-rust` + 固定 `1.99.0` 编译器 + 目标三元组与 Profile 环境变量哈希 | `main`/`beta` 读写；PR 只读恢复 | 统一固定 `1.99.0` 同时覆盖 MSRV 门禁与常规测试/发版，消除旧体系双倍 MSRV 虚拟机与 1.65 GiB 重复缓存 |
-| **iOS 原生依赖缓存** | `ios-native-v2-<xcode>-<hash(bootstrap, local-speech, build-rime, Rime/*.yaml)>` | 仅缓存编译产物（`xcodegen`、`libOpenLessRime.a`、Rime 词表、已校验本地语音框架），不缓存 Boost 源码包与 CMake 中间 `.o` | 热缓存跳过 XcodeGen 编译、Boost 解压与双端 C++ `librime` 重编 |
+| **iOS 原生依赖缓存** | `ios-native-v4-<xcode>-<hash(bootstrap, local-speech, build-rime, build-predictions, Rime/*.yaml)>` | 缓存编译产物与编译期必需头/预设/词源（`xcodegen` 及 `SettingPresets`、`libOpenLessRime.a`、`librime/src` 头文件、Rime 词表、预测词源、已校验本地语音框架），不缓存 Boost 源码包与 CMake 中间 `.o` | 热缓存跳过 XcodeGen 编译、Boost 解压与双端 C++ `librime` 重编 |
 | **Android / Harmony 移动端缓存** | Gradle 只读恢复 + `mobile-rime-ndk26-<abi>-<hash>` + `harmony-rime-v1-<hash>`；Harmony 2.1 GB SDK 走高速直连校验不占缓存配额 | `main`/`beta` 写入；`distribute.yml` 每日及 PR 关闭时自动淘汰过期代数与空缓存，严守 8 GiB 水位线 | 避免突破 GitHub 10 GiB 上限导致核心 Rust 缓存被 LRU 驱逐 |
 
 ## 6. 签名、安装验收与苹果端隔离属性处理
