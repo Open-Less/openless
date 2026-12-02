@@ -200,26 +200,22 @@ struct HistoryView: View {
             ToolbarSymbol(name: "xmark", label: "退出选择")
           }
         } else {
-          Menu {
-            Button {
-              AppHaptics.selection()
-              setSelectionMode(true)
-            } label: {
-              Label("选择记录", systemImage: "checkmark.circle")
-            }
-
-            Button {
-              dialogAPI.presentSheet {
-                HistoryDateFilterSheet(applied: $dateFilter, entries: baseEntries.filter { !hiddenIDs.contains($0.id) })
-                  .presentationDetents([.medium, .large])
-              }
-            } label: {
-              Label("按日期筛选", systemImage: "calendar")
-            }
-
+          Button {
+            AppHaptics.selection()
+            var items: [DialogAPI.OriginMenuItem] = [
+              .init(title: "选择记录", glyph: .checklist) {
+                AppHaptics.selection()
+                setSelectionMode(true)
+              },
+              .init(title: "按日期筛选", glyph: .clock) {
+                dialogAPI.presentSheet {
+                  HistoryDateFilterSheet(applied: $dateFilter, entries: baseEntries.filter { !hiddenIDs.contains($0.id) })
+                    .presentationDetents([.medium, .large])
+                }
+              },
+            ]
             if !controller.library.history.isEmpty {
-              Divider()
-              Button(role: .destructive) {
+              items.append(.init(title: "清空历史", glyph: .trash, role: .destructive, isDividerBefore: true) {
                 dialogAPI.confirm(
                   title: "清空全部历史记录",
                   message: "将移除所有历史记录及关联录音，此操作不可撤销。",
@@ -233,13 +229,13 @@ struct HistoryView: View {
                     }
                   }
                 }
-              } label: {
-                Label("清空历史", systemImage: "trash")
-              }
+              })
             }
+            dialogAPI.presentOriginMenu(anchorID: "history.more", width: 204, items: items)
           } label: {
             ToolbarSymbol(name: "ellipsis", label: "更多操作")
           }
+          .originMenuAnchor("history.more", dialogAPI: dialogAPI)
         }
       }
   }

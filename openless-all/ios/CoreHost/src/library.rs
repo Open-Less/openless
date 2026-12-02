@@ -86,6 +86,82 @@ impl Host {
         // A preview never overwrites the original record or inserts into an app.
         Ok(json!({"text":text}))
     }
+
+    pub(super) async fn process_transcript(
+        &self,
+        raw_text: String,
+        intent: Option<voice_intent::VoiceIntent>,
+    ) -> Result<Value, BackendError> {
+        let trimmed = raw_text.trim();
+        if trimmed.is_empty() || raw_text.len() > 128 * 1024 {
+            return Err(error(
+                BackendErrorCode::InvalidArgument,
+                "nonempty bounded transcript required",
+            ));
+        }
+        let options =
+            voice_intent::resolve_dictation_options(&self.backend, self.developer_mode, intent)?;
+        if options.output_target == openless_core::dictation_context::DictationOutputTarget::AskComposer {
+            let prepared = self.backend.services().auxiliary.prepare_voice_compose().await?;
+            let preview = prepared.compose(raw_text).await?;
+            return Ok(json!({
+                "text": preview.text,
+                "stylePackId": options.style_pack_id,
+                "mode": "helpWrite",
+                "translationActive": false
+            }));
+        }
+        let context = Arc::new(self.backend.capture_host_dictation_context(options.clone()).await?);
+        if options.translation_requested {
+            if !context.uses_llm_polisher() && !context.polish.translation_active {
+                return Ok(json!({
+                    "text": raw_text,
+                    "stylePackId": context.polish.style_pack_id,
+                    "mode": context.polish.mode,
+                    "translationActive": false
+                }));
+            }
+            let output = self
+                .polisher
+                .polish(
+                    SessionId::new(),
+                    context.clone(),
+                    raw_text,
+                    Arc::new(TranscriptDiscardSink),
+                )
+                .await?;
+            return Ok(json!({
+                "text": output.text,
+                "stylePackId": context.polish.style_pack_id,
+                "mode": context.polish.mode,
+                "translationActive": context.polish.translation_active,
+                "translationTargetLanguage": context.polish.translation_target_language
+            }));
+        }
+        let text = self
+            .backend
+            .services()
+            .auxiliary
+            .repolish(RepolishRequest {
+                raw_text,
+                style_pack_id: Some(context.polish.style_pack_id.clone()),
+                front_app: None,
+            })
+            .await?;
+        Ok(json!({
+            "text": text,
+            "stylePackId": context.polish.style_pack_id,
+            "mode": context.polish.mode,
+            "translationActive": false
+        }))
+    }
+}
+
+struct TranscriptDiscardSink;
+impl openless_core::ports::TextStreamSink for TranscriptDiscardSink {
+    fn publish(&self, _chunk: openless_core::ports::TextStreamChunk) -> Result<(), BackendError> {
+        Ok(())
+    }
 }
 
 fn history_matches(entry: &DictationSession, query: &str) -> bool {

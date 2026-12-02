@@ -126,7 +126,18 @@ struct StyleLibraryView: View {
   private var llmNoticeBanner: some View {
     Button {
       AppHaptics.selection()
-      router.push(.developerMode)
+      if controller.developerMode {
+        router.push(.developerMode)
+      } else {
+        dialogAPI.confirm(
+          title: "智能润色尚未开启",
+          message: "请在设置中开启开发者模式并配置文字模型后使用润色风格。",
+          confirmTitle: "前往设置",
+          destructive: false
+        ) {
+          router.select(.settings)
+        }
+      }
     } label: {
       HStack(spacing: 12) {
         Image(systemName: "wand.and.stars")
@@ -212,8 +223,14 @@ struct StyleLibraryView: View {
         } else {
           Button {
             AppHaptics.selection()
-            Task { await styleLibrary.activate(style) }
+            Task {
+              await styleLibrary.activate(style)
+              if styleLibrary.installedError == nil && styleLibrary.snapshot?.activeStylePackId == style.id {
+                dialogAPI.showToast("已切换至「\(style.name)」", tone: .success)
+              }
+            }
           } label: {
+            let canUse = styleLibrary.capabilities?.canActivate(style) == true
             Group {
               if isActivating {
                 ProgressView().controlSize(.small)
@@ -222,7 +239,7 @@ struct StyleLibraryView: View {
                   .font(.footnote.weight(.semibold))
               }
             }
-            .foregroundStyle(isActive ? AppDesign.accent : AppDesign.ink)
+            .foregroundStyle(isActive ? AppDesign.accent : (canUse ? AppDesign.ink : AppDesign.inkTertiary))
             .padding(.horizontal, 14)
             .frame(minHeight: 32)
             .background(Capsule().fill(isActive ? AppDesign.accentSoft : AppDesign.surfaceSecondary))
@@ -368,23 +385,27 @@ struct InstalledStyleDetailView: View {
           }
 
           if let installed {
+            let canActivate = styleLibrary.capabilities?.canActivate(installed) == true
             VStack(spacing: 10) {
               Button {
                 AppHaptics.selection()
                 Task {
                   await styleLibrary.activate(installed)
-                  dialogAPI.showToast("已切换至「\(installed.name)」", tone: .success)
+                  if styleLibrary.installedError == nil && styleLibrary.snapshot?.activeStylePackId == installed.id {
+                    dialogAPI.showToast("已切换至「\(installed.name)」", tone: .success)
+                  }
                 }
               } label: {
-                Text(isActive ? "当前使用中" : "使用此风格")
+                Text(isActive ? "当前使用中" : (canActivate ? "使用此风格" : "需配置文字模型"))
                   .font(.callout.weight(.semibold))
                   .foregroundStyle(.white)
                   .frame(maxWidth: .infinity)
                   .frame(height: 50)
-                  .background(RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous).fill(isActive ? AppDesign.inkTertiary : AppDesign.accent))
+                  .background(RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous).fill((isActive || !canActivate) ? AppDesign.inkTertiary : AppDesign.accent))
               }
               .buttonStyle(.plain)
-              .disabled(isActive || styleLibrary.blocked)
+              .disabled(isActive || !canActivate || styleLibrary.blocked)
+              .accessibilityIdentifier("styleActivate-\(installed.id)")
 
               if installed.canRemove {
                 Button(role: .destructive) {

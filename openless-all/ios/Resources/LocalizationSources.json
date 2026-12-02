@@ -11669,6 +11669,48 @@
         "Keyboard/KeyboardViewController.swift:654"
       ],
       "translationSource": "Native iOS clipboard history"
+    },
+    "智能润色尚未开启": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "请在设置中开启开发者模式并配置文字模型后使用润色风格。": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "前往设置": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "需配置文字模型": {
+      "callsites": [
+        "App/StyleLibraryView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "后台未唤醒，已插入原文；开启画中画可自动润色。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "润色超时，已保留原文。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "润色失败，已保留原文。": {
+      "callsites": [
+        "Keyboard/Voice/KeyboardVoiceController.swift"
+      ],
+      "translationSource": "Native iOS design followup"
     }
   },
   "infoPlistEntries": {

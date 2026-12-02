@@ -52,6 +52,11 @@ pub(crate) enum ControlAction {
     ClearLibraryHistory,
     AudioAsset { id: String },
     RepolishHistory { id: String, style_pack_id: String },
+    ProcessTranscript {
+        raw_text: String,
+        #[serde(default)]
+        intent: Option<voice_intent::VoiceIntent>,
+    },
     Vocabulary {
         #[serde(default)] offset: usize,
         #[serde(default)] query: String,
@@ -212,7 +217,8 @@ fn requires_exclusive_control(action: &ControlAction) -> bool {
         | ControlAction::MarketplaceDetail { .. }
         | ControlAction::ListModels { .. }
         | ControlAction::Validate { .. }
-        | ControlAction::Rewrite { .. } => false,
+        | ControlAction::Rewrite { .. }
+        | ControlAction::ProcessTranscript { .. } => false,
         ControlAction::VocabularyBridge { request } => !matches!(
             request.get("command").and_then(Value::as_str),
             Some("snapshot" | "proposals")
@@ -501,6 +507,9 @@ impl Host {
                 Ok(json!({"path":path}))
             }
             ControlAction::RepolishHistory { id, style_pack_id } => self.repolish_history(&id, style_pack_id).await,
+            ControlAction::ProcessTranscript { raw_text, intent } => {
+                self.process_transcript(raw_text, intent).await
+            }
             ControlAction::Vocabulary { offset, query, source } => {
                 if query.len() > 512 { return Err(invalid("search query too long")); }
                 let query = query.trim().to_lowercase();

@@ -35,9 +35,10 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
   public let styleCatalog: [KeyboardVoiceOption]?
   public let canTranslate: Bool
   public let canHelpWrite: Bool
+  public var activeStyleID: String?
   public init(revision: UUID, sourceLanguage: String, translationTargets: [KeyboardVoiceOption],
     styles: [KeyboardVoiceOption], canTranslate: Bool, canHelpWrite: Bool,
-    styleCatalog: [KeyboardVoiceOption]? = nil) {
+    styleCatalog: [KeyboardVoiceOption]? = nil, activeStyleID: String? = nil) {
     self.revision = revision
     self.sourceLanguage = sourceLanguage
     self.translationTargets = translationTargets
@@ -45,6 +46,7 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
     self.styleCatalog = styleCatalog
     self.canTranslate = canTranslate
     self.canHelpWrite = canHelpWrite
+    self.activeStyleID = activeStyleID
   }
   /// Transport bounds, not a product limit on configured languages. Oversize snapshots fail closed.
   public var isValid: Bool {

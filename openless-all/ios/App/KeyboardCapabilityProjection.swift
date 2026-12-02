@@ -14,7 +14,10 @@ struct KeyboardCapabilityProjection: Decodable {
     let workingLanguages: [String]
   }
   struct Pack: Decodable { let id: String; let name: String; let enabled: Bool }
-  struct Library: Decodable { let packs: [Pack] }
+  struct Library: Decodable {
+    let packs: [Pack]
+    let activeStylePackId: String?
+  }
   let developerMode: Bool
   let llm: LLM
   let translation: Translation
@@ -24,12 +27,20 @@ struct KeyboardCapabilityProjection: Decodable {
     let targets = translation.effectiveTargetLanguages.map { KeyboardVoiceOption(id: $0, title: $0) }
     let choices = styles.packs.filter { $0.enabled && ($0.id == "builtin.raw" || canProcess) }
       .map { KeyboardVoiceOption(id: $0.id, title: $0.name) }
+    let resolvedActiveStyle: String? = {
+      guard let active = styles.activeStylePackId,
+            choices.contains(where: { $0.id == active }) else {
+        return choices.contains(where: { $0.id == "builtin.raw" }) ? "builtin.raw" : nil
+      }
+      return active
+    }()
     var value = KeyboardVoiceCapabilities(revision: revision,
       sourceLanguage: SpeechRecognitionDefaults.automaticMixedLanguage,
       translationTargets: targets, styles: choices,
       canTranslate: developerMode && llm.canAttemptTranslation && !targets.isEmpty,
       canHelpWrite: developerMode && llm.canAttemptHelpWrite,
-      styleCatalog: styles.packs.filter(\.enabled).map { KeyboardVoiceOption(id: $0.id, title: $0.name) })
+      styleCatalog: styles.packs.filter(\.enabled).map { KeyboardVoiceOption(id: $0.id, title: $0.name) },
+      activeStyleID: resolvedActiveStyle)
     value.supportsSpaceVoice = true
     return value.isValid ? value : nil
   }

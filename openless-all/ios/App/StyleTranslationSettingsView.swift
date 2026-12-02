@@ -135,10 +135,13 @@ struct StyleTranslationSettingsView: View {
           }
           .buttonStyle(.plain)
         } else {
-          Menu {
-            ForEach(orderedTargets, id: \.self) { code in
-              Button {
-                AppHaptics.selection()
+          Button {
+            AppHaptics.selection()
+            let items = orderedTargets.map { code in
+              DialogAPI.OriginMenuItem(
+                title: LocalizedStringKey(catalogByCode[code] ?? code),
+                isSelected: code == currentDefaultCode
+              ) {
                 Task {
                   let success = await styleLibrary.changeTranslationTargets(action: "selectTranslationTarget", target: code)
                   if success {
@@ -148,14 +151,9 @@ struct StyleTranslationSettingsView: View {
                     dialogAPI.showToast(styleLibrary.error ?? "无法保存翻译目标", tone: .error)
                   }
                 }
-              } label: {
-                if code == currentDefaultCode {
-                  Label(catalogByCode[code] ?? code, systemImage: "checkmark")
-                } else {
-                  Text(catalogByCode[code] ?? code)
-                }
               }
             }
+            dialogAPI.presentOriginMenu(anchorID: "translation.defaultTarget", width: 210, items: items)
           } label: {
             HStack {
               Text("默认输出语言")
@@ -173,6 +171,8 @@ struct StyleTranslationSettingsView: View {
             .frame(height: 50)
             .contentShape(Rectangle())
           }
+          .buttonStyle(.plain)
+          .originMenuAnchor("translation.defaultTarget", dialogAPI: dialogAPI)
         }
       }
     }

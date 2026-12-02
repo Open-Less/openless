@@ -46,13 +46,13 @@ enum FABAction: String, Identifiable {
     }
   }
 
-  var symbol: String {
+  var glyph: KubaiGlyph {
     switch self {
-    case .market: "square.grid.2x2"
-    case .translation: "character.bubble"
-    case .history: "clock"
-    case .addWord: "plus"
-    case .importStyle: "square.and.arrow.down"
+    case .market: .grid
+    case .translation: .translate
+    case .history: .clock
+    case .addWord: .plus
+    case .importStyle: .badgePlus
     }
   }
 }
@@ -72,6 +72,11 @@ struct ProductDock: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.appAccent) private var accent
+  @State private var fabMounted = false
+  @State private var fabProgress: CGFloat = 0
+  @State private var fabTeardownTask: Task<Void, Never>?
+  @State private var fabPulseTrigger = 0
+  @State private var fabMenuSize: CGSize = CGSize(width: 224, height: 210)
 
   private var contextualAction: FABAction? {
     switch selectedTab {
@@ -92,10 +97,10 @@ struct ProductDock: View {
 
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
-      if fabOpen {
-        Color.black.opacity(colorScheme == .dark ? 0.36 : 0.14)
+      if fabMounted {
+        Color.black.opacity((colorScheme == .dark ? 0.36 : 0.14) * Double(fabProgress))
           .ignoresSafeArea()
-          .transition(.opacity)
+          .allowsHitTesting(fabOpen)
           .onTapGesture {
             closeFAB()
           }
@@ -106,29 +111,65 @@ struct ProductDock: View {
           primaryCapsule
           Color.clear.frame(width: 56, height: 56).allowsHitTesting(false).accessibilityHidden(true)
         }
-        LiquidGlassGroup(spacing: reduceMotion ? 0 : 28) {
-          VStack(alignment: .trailing, spacing: 10) {
-            if fabOpen {
-              fabFlyoutMenu
-                .liquidGlassID("fab-menu", in: fabNS)
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.25, anchor: .bottomTrailing).combined(with: .opacity))
-            }
 
-            fabButton
-              .liquidGlassID("fab-trigger", in: fabNS)
+        if fabMounted {
+          let menuW = max(212, fabMenuSize.width)
+          let menuH = max(140, fabMenuSize.height)
+          let totalH = menuH + 10 + 56
+          let collapsedRect = CGRect(x: menuW - 56, y: totalH - 56, width: 56, height: 56)
+          let expandedRect = CGRect(x: 0, y: 0, width: menuW, height: menuH)
+          MorphingMenuSurface(
+            progress: fabProgress,
+            collapsedRect: collapsedRect,
+            expandedRect: expandedRect,
+            startRadius: 28,
+            endRadius: 26,
+            reduceMotion: reduceMotion
+          ) {
+            fabFlyoutMenu
           }
+          .frame(width: menuW, height: totalH, alignment: .bottomTrailing)
+          .allowsHitTesting(fabOpen)
+          .zIndex(1)
         }
-        .zIndex(1)
+
+        fabButton
+          .zIndex(2)
       }
       .frame(maxWidth: 520)
       .padding(.horizontal, 14)
       .padding(.bottom, 8)
       .frame(maxWidth: .infinity)
     }
-    .animation(
-      AppDesign.Motion.resolve(fabOpen ? AppDesign.Motion.menuOpen : AppDesign.Motion.menuClose, reduceMotion: reduceMotion),
-      value: fabOpen
-    )
+    .onChange(of: fabOpen) { open in
+      syncFABMorph(open: open)
+    }
+  }
+
+  private func syncFABMorph(open: Bool) {
+    fabTeardownTask?.cancel()
+    fabTeardownTask = nil
+    if open {
+      let alreadyMounted = fabMounted
+      fabMounted = true
+      fabPulseTrigger &+= 1
+      if !alreadyMounted {
+        fabProgress = 0
+      }
+      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
+        fabProgress = 1
+      }
+    } else if fabMounted {
+      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuClose, reduceMotion: reduceMotion)) {
+        fabProgress = 0
+      }
+      fabTeardownTask = Task { @MainActor in
+        let delayMs = reduceMotion ? 160 : 300
+        try? await Task.sleep(for: .milliseconds(delayMs))
+        guard !Task.isCancelled, !fabOpen else { return }
+        fabMounted = false
+      }
+    }
   }
 
   private var primaryCapsule: some View {
@@ -184,16 +225,22 @@ struct ProductDock: View {
   private var fabButton: some View {
     Button {
       AppHaptics.impact(.light)
-      withAnimation(AppDesign.Motion.resolve(fabOpen ? AppDesign.Motion.menuClose : AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
-        fabOpen.toggle()
-      }
+      fabOpen.toggle()
     } label: {
-      Image(systemName: "plus")
-        .font(.system(size: 22, weight: .semibold))
-        .foregroundStyle(AppDesign.ink)
-        .rotationEffect(.degrees(fabOpen ? 45 : 0))
-        .frame(width: 56, height: 56)
-        .contentShape(Circle())
+      KubaiIconView(
+        glyph: .plus,
+        size: 22,
+        lineWidth: 2.0,
+        rotationDegrees: fabOpen ? 45 : 0,
+        pulseTrigger: fabPulseTrigger
+      )
+      .foregroundStyle(AppDesign.ink)
+      .animation(
+        AppDesign.Motion.resolve(fabOpen ? AppDesign.Motion.menuOpen : AppDesign.Motion.menuClose, reduceMotion: reduceMotion),
+        value: fabOpen
+      )
+      .frame(width: 56, height: 56)
+      .contentShape(Circle())
     }
     .buttonStyle(.plain)
     .liquidGlassCircle(interactive: true)
@@ -217,10 +264,15 @@ struct ProductDock: View {
           onFABAction(item)
         } label: {
           HStack(spacing: 12) {
-            Image(systemName: item.symbol)
-              .font(.system(size: 16, weight: .semibold))
-              .foregroundStyle(index == 0 && contextualAction != nil ? accent.foreground : AppDesign.ink)
-              .frame(width: 22)
+            KubaiIconView(
+              glyph: item.glyph,
+              size: 20,
+              lineWidth: index == 0 && contextualAction != nil ? 2.0 : 1.85,
+              pulseTrigger: fabPulseTrigger,
+              waveDelay: reduceMotion ? 0 : Double(index) * 0.042 + 0.04
+            )
+            .foregroundStyle(index == 0 && contextualAction != nil ? accent.foreground : AppDesign.ink)
+            .frame(width: 22)
             Text(item.title)
               .font(.callout.weight(.medium))
               .foregroundStyle(AppDesign.ink)
@@ -237,13 +289,21 @@ struct ProductDock: View {
     .padding(.vertical, 6)
     .frame(idealWidth: 224, maxWidth: 280)
     .fixedSize(horizontal: true, vertical: false)
-    .liquidGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
+    .background(
+      GeometryReader { geo in
+        Color.clear
+          .onAppear {
+            if geo.size.width > 10 && geo.size.height > 10 { fabMenuSize = geo.size }
+          }
+          .onChange(of: geo.size) { newSize in
+            if newSize.width > 10 && newSize.height > 10 { fabMenuSize = newSize }
+          }
+      }
+    )
   }
 
   private func closeFAB() {
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuClose, reduceMotion: reduceMotion)) {
-      fabOpen = false
-    }
+    fabOpen = false
   }
 }
 

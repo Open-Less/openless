@@ -1835,3 +1835,10 @@
 "剪贴板历史暂不可用" = "Clipboard history is temporarily unavailable";
 "已保存到剪贴板历史" = "Saved to clipboard history";
 "没有可保存的文字（每项上限 16 KB）" = "No text to save (16 KB per entry)";
+"智能润色尚未开启" = "Smart polish is not enabled yet";
+"请在设置中开启开发者模式并配置文字模型后使用润色风格。" = "Enable Developer Mode in Settings and configure an LLM provider to use polish styles.";
+"前往设置" = "Open Settings";
+"需配置文字模型" = "LLM Setup Required";
+"后台未唤醒，已插入原文；开启画中画可自动润色。" = "Host app was asleep so raw text was inserted; enable PiP for automatic polishing.";
+"润色超时，已保留原文。" = "Polishing timed out; raw text inserted.";
+"润色失败，已保留原文。" = "Polishing failed; raw text inserted.";

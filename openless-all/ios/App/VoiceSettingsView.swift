@@ -323,26 +323,39 @@ struct AudioEnhancementView: View {
     VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "降噪与增益")
       FlatGroupContainer {
-        HStack {
-          Text("降噪算法")
-            .font(.subheadline)
-            .foregroundStyle(AppDesign.ink)
-          Spacer()
-          Picker("降噪算法", selection: Binding(
-            get: { payload?.dsp.noiseReduction ?? "rnnoise" },
-            set: { next in
-              payload?.dsp.noiseReduction = next
+        Button {
+          AppHaptics.selection()
+          let current = payload?.dsp.noiseReduction ?? "rnnoise"
+          let items = nrOptions.map { opt in
+            DialogAPI.OriginMenuItem(
+              title: LocalizedStringKey(opt.title),
+              isSelected: current == opt.id
+            ) {
+              payload?.dsp.noiseReduction = opt.id
               scheduleAutoSave()
             }
-          )) {
-            ForEach(nrOptions, id: \.id) { opt in
-              Text(opt.title).tag(opt.id)
-            }
           }
-          .pickerStyle(.menu)
+          dialogAPI.presentOriginMenu(anchorID: "voice.noiseReduction", width: 204, items: items)
+        } label: {
+          let currentTitle = nrOptions.first(where: { $0.id == (payload?.dsp.noiseReduction ?? "rnnoise") })?.title ?? "RNNoise"
+          HStack {
+            Text("降噪算法")
+              .font(.subheadline)
+              .foregroundStyle(AppDesign.ink)
+            Spacer()
+            Text(LocalizedStringKey(currentTitle))
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(AppDesign.accent)
+            Image(systemName: "chevron.up.chevron.down")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(AppDesign.inkTertiary)
+          }
+          .padding(.horizontal, 16)
+          .frame(height: 50)
+          .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .frame(height: 50)
+        .buttonStyle(.plain)
+        .originMenuAnchor("voice.noiseReduction", dialogAPI: dialogAPI)
 
         if payload?.dsp.noiseReduction != "off" {
           FlatRowDivider()

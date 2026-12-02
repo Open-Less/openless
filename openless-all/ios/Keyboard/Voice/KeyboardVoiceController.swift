@@ -39,7 +39,17 @@ final class KeyboardVoiceController {
   private var localRecognizer: (any KeyboardAudioRecognizer)?
   private var localSessionID: UUID?
   private var localTarget: InputTarget?
+  private var localIntent: KeyboardVoiceIntent?
+  private var localCapabilities: KeyboardVoiceCapabilities?
   private var localStopTask: Task<Void, Never>?
+
+  // Mode B optional Host-App polish/translation bridge
+  private var transcriptSessionID: UUID?
+  private var transcriptRawText: String?
+  private var transcriptTarget: InputTarget?
+  private var transcriptAcked = false
+  private var transcriptAckTask: Task<Void, Never>?
+  private var transcriptTimeoutTask: Task<Void, Never>?
 
   // Mode A (PiP + Main App on-demand)
   private var remoteSessionID: UUID?
@@ -124,6 +134,8 @@ final class KeyboardVoiceController {
     activeMode = mode
     switch mode {
     case .webViewOnDemand:
+      localIntent = intent
+      localCapabilities = capabilities
       startModeBWebView(language: language, target: target, hostView: hostView)
     case .pipOnDemand:
       startModeAPiP(intent: intent, capabilities: capabilities, target: target)
@@ -237,11 +249,28 @@ final class KeyboardVoiceController {
       do {
         let text = try await recognizer?.finish() ?? ""
         guard self.localSessionID == sessionID else { return }
-        self.finishLocalSession()
-        if !text.isEmpty {
-          _ = self.callbacks.onInsertText(text, target)
-        } else {
+        let intent = self.localIntent
+        let caps = self.localCapabilities
+        guard !text.isEmpty else {
+          self.finishLocalSession()
           self.callbacks.onNotice("未识别到语音内容，请重试。")
+          return
+        }
+        let needsCoreProcessing = self.mailbox != nil && (
+          (intent?.kind ?? .dictation) != .dictation
+            || (intent?.stylePackID ?? "builtin.raw") != "builtin.raw"
+        )
+        if needsCoreProcessing, let intent {
+          self.startTranscriptProcessing(
+            sessionID: sessionID,
+            rawText: text,
+            target: target,
+            intent: intent,
+            capabilities: caps
+          )
+        } else {
+          self.finishLocalSession()
+          _ = self.callbacks.onInsertText(text, target)
         }
       } catch {
         guard self.localSessionID == sessionID else { return }
@@ -251,9 +280,12 @@ final class KeyboardVoiceController {
   }
 
   private func cancelModeBWebView() {
+    cancelPendingTranscriptProcessing()
     localStopTask?.cancel(); localStopTask = nil
     localSessionID = nil
     localTarget = nil
+    localIntent = nil
+    localCapabilities = nil
     webViewCapture.cancel()
     let recognizer = localRecognizer
     localRecognizer = nil
@@ -269,15 +301,103 @@ final class KeyboardVoiceController {
   }
 
   private func finishLocalSession() {
+    cancelPendingTranscriptProcessing()
     localStopTask = nil
     localSessionID = nil
     localTarget = nil
+    localIntent = nil
+    localCapabilities = nil
     hasActiveSession = false
     captureReady = false
     callbacks.onLevelChanged(0)
     callbacks.onElapsedChanged(0)
     callbacks.onPartialTranscript("")
     setPhase(.inactive)
+  }
+
+  private func startTranscriptProcessing(
+    sessionID: UUID,
+    rawText: String,
+    target: InputTarget?,
+    intent: KeyboardVoiceIntent,
+    capabilities: KeyboardVoiceCapabilities?
+  ) {
+    guard let mailbox else {
+      finishLocalSession()
+      _ = callbacks.onInsertText(rawText, target)
+      return
+    }
+    localStopTask = nil
+    localSessionID = nil
+    localTarget = nil
+    localIntent = nil
+    localCapabilities = nil
+    transcriptSessionID = sessionID
+    transcriptRawText = rawText
+    transcriptTarget = target
+    transcriptAcked = false
+    hasActiveSession = true
+    captureReady = false
+    callbacks.onLevelChanged(0)
+    setPhase(.processing)
+
+    let command = VoiceIPCCommand(
+      action: .processTranscript,
+      sessionID: sessionID,
+      target: target,
+      intent: intent,
+      capabilityRevision: capabilities?.revision,
+      rawText: rawText
+    )
+    do {
+      try mailbox.set(command, for: VoiceIPCCommand.mailboxKey)
+      SharedContainer.post(SharedContainer.voiceCommandNotification)
+    } catch {
+      finishTranscriptFallback(notice: nil)
+      return
+    }
+
+    transcriptAckTask?.cancel()
+    transcriptAckTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(550))
+      guard !Task.isCancelled, let self,
+            self.transcriptSessionID == sessionID, !self.transcriptAcked else { return }
+      self.refreshFromHost()
+      guard self.transcriptSessionID == sessionID, !self.transcriptAcked else { return }
+      self.finishTranscriptFallback(notice: "后台未唤醒，已插入原文；开启画中画可自动润色。")
+    }
+
+    transcriptTimeoutTask?.cancel()
+    transcriptTimeoutTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(20))
+      guard !Task.isCancelled, let self, self.transcriptSessionID == sessionID else { return }
+      self.finishTranscriptFallback(notice: "润色超时，已保留原文。")
+    }
+  }
+
+  private func cancelPendingTranscriptProcessing() {
+    transcriptAckTask?.cancel(); transcriptAckTask = nil
+    transcriptTimeoutTask?.cancel(); transcriptTimeoutTask = nil
+    transcriptSessionID = nil
+    transcriptRawText = nil
+    transcriptTarget = nil
+    transcriptAcked = false
+  }
+
+  private func finishTranscriptFallback(notice: String?) {
+    let rawText = transcriptRawText
+    let target = transcriptTarget
+    cancelPendingTranscriptProcessing()
+    hasActiveSession = false
+    callbacks.onPartialTranscript("")
+    callbacks.onElapsedChanged(0)
+    setPhase(.inactive)
+    if let rawText, !rawText.isEmpty {
+      _ = callbacks.onInsertText(rawText, target)
+    }
+    if let notice {
+      callbacks.onNotice(notice)
+    }
   }
 
   private func failLocalSession(_ message: String) {
@@ -464,6 +584,34 @@ final class KeyboardVoiceController {
       return
     }
 
+    // Handle Mode B post-ASR transcript processing response from awake Host App.
+    if let pendingTranscriptID = transcriptSessionID, snapshot.sessionID == pendingTranscriptID {
+      if snapshot.phase == .processing {
+        transcriptAcked = true
+        transcriptAckTask?.cancel(); transcriptAckTask = nil
+      }
+      if let insertionID = snapshot.insertionID, insertionID != lastClaimedInsertionID {
+        let targetOverride = transcriptTarget
+        if claimAndInsert(insertionID: insertionID, expectedSession: pendingTranscriptID, fallbackTarget: targetOverride) {
+          lastClaimedInsertionID = insertionID
+          cancelPendingTranscriptProcessing()
+          hasActiveSession = false
+          callbacks.onPartialTranscript("")
+          callbacks.onElapsedChanged(0)
+          setPhase(.inactive)
+          return
+        }
+      }
+      if snapshot.phase == .error {
+        finishTranscriptFallback(notice: snapshot.errorMessage ?? "润色失败，已保留原文。")
+        return
+      }
+      if snapshot.phase == .done {
+        finishTranscriptFallback(notice: nil)
+        return
+      }
+    }
+
     // Attempt to claim any pending insertion belonging to our active remote session (or fresh handoff).
     if let insertionID = snapshot.insertionID, insertionID != lastClaimedInsertionID {
       if claimAndInsert(insertionID: insertionID, expectedSession: remoteSessionID) {
@@ -536,8 +684,8 @@ final class KeyboardVoiceController {
     }
   }
 
-  private func claimAndInsert(insertionID: UUID, expectedSession: UUID?) -> Bool {
-    guard let mailbox, let target = remoteTarget ?? callbacks.currentTarget() else { return false }
+  private func claimAndInsert(insertionID: UUID, expectedSession: UUID?, fallbackTarget: InputTarget? = nil) -> Bool {
+    guard let mailbox, let target = fallbackTarget ?? remoteTarget ?? callbacks.currentTarget() else { return false }
     guard let pending = try? mailbox.insertion(insertionID), pending.state == .pending else {
       return false
     }

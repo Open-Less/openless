@@ -154,30 +154,30 @@ struct VocabularyView: View {
           ToolbarSymbol(name: "xmark", label: "退出选择")
         }
       } else {
-        Menu {
-          Button {
-            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
-              router.vocabSelectionMode = true
-              updateSelection([])
-            }
-          } label: {
-            Label("选择词条", systemImage: "checklist")
-          }
-          Button {
-            Task {
-              let success = await controller.syncVocabularyToKeyboard()
-              dialogAPI.showToast(success ? "已同步词典至键盘" : "词典共享暂不可用，请刷新后重试。",
-                                  tone: success ? .success : .error)
-            }
-          } label: {
-            Label("同步至键盘", systemImage: "checkmark.circle")
-          }
-          Button(role: .destructive, action: confirmClear) {
-            Label("清空词库", systemImage: "trash")
-          }
+        Button {
+          AppHaptics.selection()
+          dialogAPI.presentOriginMenu(anchorID: "vocab.more", width: 204, items: [
+            .init(title: "选择词条", glyph: .checklist) {
+              withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+                router.vocabSelectionMode = true
+                updateSelection([])
+              }
+            },
+            .init(title: "同步至键盘", glyph: .check) {
+              Task {
+                let success = await controller.syncVocabularyToKeyboard()
+                dialogAPI.showToast(success ? "已同步词典至键盘" : "词典共享暂不可用，请刷新后重试。",
+                                    tone: success ? .success : .error)
+              }
+            },
+            .init(title: "清空词库", glyph: .trash, role: .destructive, isDividerBefore: true) {
+              confirmClear()
+            },
+          ])
         } label: {
           ToolbarSymbol(name: "ellipsis", label: "词典菜单")
         }
+        .originMenuAnchor("vocab.more", dialogAPI: dialogAPI)
       }
     }
   }

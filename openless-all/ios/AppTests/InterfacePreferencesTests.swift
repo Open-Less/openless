@@ -60,4 +60,37 @@ nonisolated final class InterfacePreferencesTests: XCTestCase {
     XCTAssertEqual(InterfacePreferences(defaults: defaults).language, .system)
     XCTAssertEqual(InterfacePreferences(defaults: defaults).theme, .dark)
   }
+
+  @MainActor func testSharedKeyboardLayoutAndThemeTrackPlacementLanguageAndScale() {
+    let localizer = InterfaceLocalizer(language: .simplifiedChinese)
+    let toolbarDef = OpenLessKeyboardLayouts.build(
+      language: .chinese,
+      needsGlobe: false,
+      voiceButtonPlacement: .toolbar,
+      localizer: localizer
+    )
+    let bottomDef = OpenLessKeyboardLayouts.build(
+      language: .chinese,
+      needsGlobe: false,
+      voiceButtonPlacement: .bottomRight,
+      localizer: localizer
+    )
+    let toolbarBottomTypes = toolbarDef.layout.normal[3].map(\.type)
+    let bottomRightTypes = bottomDef.layout.normal[3].map(\.type)
+    XCTAssertFalse(toolbarBottomTypes.contains(.voiceMic))
+    XCTAssertTrue(bottomRightTypes.contains(.voiceMic))
+    XCTAssertEqual(toolbarDef.layout.normal[0].count, 10)
+
+    let lightTheme = DictusTheme.current(for: UITraitCollection(userInterfaceStyle: .light))
+    let darkTheme = DictusTheme.current(for: UITraitCollection(userInterfaceStyle: .dark))
+    XCTAssertNotEqual(lightTheme.textColor, darkTheme.textColor)
+    XCTAssertEqual(lightTheme.keyCornerRadius, darkTheme.keyCornerRadius)
+
+    let traits = UITraitCollection(userInterfaceStyle: .light)
+    let smallH = DictusKeyboardHeightProvider.height(for: .current, traitCollection: traits, scale: 0.90)
+    let defaultH = DictusKeyboardHeightProvider.height(for: .current, traitCollection: traits, scale: 1.0)
+    let largeH = DictusKeyboardHeightProvider.height(for: .current, traitCollection: traits, scale: 1.20)
+    XCTAssertLessThan(smallH, defaultH)
+    XCTAssertLessThan(defaultH, largeH)
+  }
 }

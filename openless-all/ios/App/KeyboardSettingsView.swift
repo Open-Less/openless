@@ -15,12 +15,24 @@ struct KeyboardSettingsView: View {
     abs(controller.preferences.keyboardScale - 1.0) < 0.005
   }
 
+  private var activeStyleTitle: String {
+    guard let caps = controller.keyboardVoiceCapabilities,
+          let activeID = caps.activeStyleID,
+          let option = (caps.styleCatalog ?? caps.styles).first(where: { $0.id == activeID }) else {
+      return "原文"
+    }
+    return option.title
+  }
+
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: AppDesign.Space.section) {
         DictusKeyboardPreviewCard(
           scale: controller.preferences.keyboardScale,
-          placement: controller.preferences.voiceButtonPlacement
+          placement: controller.preferences.voiceButtonPlacement,
+          language: controller.preferences.language,
+          interfaceLanguage: controller.interfacePreferences.language,
+          activeModeTitle: activeStyleTitle
         )
 
         layoutSection
@@ -39,20 +51,36 @@ struct KeyboardSettingsView: View {
     VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "布局与高度")
       FlatGroupContainer {
-        HStack {
-          Text("语音按钮位置")
-            .font(.subheadline)
-            .foregroundStyle(AppDesign.ink)
-          Spacer()
-          Picker("语音按钮位置", selection: $controller.preferences.voiceButtonPlacement) {
-            ForEach(VoiceButtonPlacement.allCases, id: \.self) { placement in
-              Text(placement.title).tag(placement)
+        Button {
+          AppHaptics.selection()
+          let items = VoiceButtonPlacement.allCases.map { placement in
+            DialogAPI.OriginMenuItem(
+              title: LocalizedStringKey(placement.title),
+              isSelected: controller.preferences.voiceButtonPlacement == placement
+            ) {
+              controller.preferences.voiceButtonPlacement = placement
             }
           }
-          .pickerStyle(.menu)
+          dialogAPI.presentOriginMenu(anchorID: "keyboard.placement", width: 204, items: items)
+        } label: {
+          HStack {
+            Text("语音按钮位置")
+              .font(.subheadline)
+              .foregroundStyle(AppDesign.ink)
+            Spacer()
+            Text(LocalizedStringKey(controller.preferences.voiceButtonPlacement.title))
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(AppDesign.accent)
+            Image(systemName: "chevron.up.chevron.down")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(AppDesign.inkTertiary)
+          }
+          .padding(.horizontal, 16)
+          .frame(height: 50)
+          .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .frame(height: 50)
+        .buttonStyle(.plain)
+        .originMenuAnchor("keyboard.placement", dialogAPI: dialogAPI)
 
         FlatRowDivider()
 
@@ -74,6 +102,7 @@ struct KeyboardSettingsView: View {
               .font(.caption.weight(.semibold))
               .foregroundStyle(AppDesign.accent)
               .padding(.trailing, 8)
+              .accessibilityIdentifier("resetKeyboardHeight")
             }
             Text("\(scalePercent)%")
               .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -86,26 +115,44 @@ struct KeyboardSettingsView: View {
             step: 0.10
           )
           .tint(AppDesign.accent)
+          .accessibilityIdentifier("keyboardHeightSlider")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
 
         FlatRowDivider()
 
-        HStack {
-          Text("长按空格")
-            .font(.subheadline)
-            .foregroundStyle(AppDesign.ink)
-          Spacer()
-          Picker("长按空格", selection: $controller.preferences.spaceHold) {
-            ForEach(SpaceHoldAction.allCases, id: \.self) { action in
-              Text(action.title).tag(action)
+        Button {
+          AppHaptics.selection()
+          let items = SpaceHoldAction.allCases.map { action in
+            DialogAPI.OriginMenuItem(
+              title: LocalizedStringKey(action.title),
+              isSelected: controller.preferences.spaceHold == action
+            ) {
+              controller.preferences.spaceHold = action
             }
           }
-          .pickerStyle(.menu)
+          dialogAPI.presentOriginMenu(anchorID: "keyboard.spaceHold", width: 204, items: items)
+        } label: {
+          HStack {
+            Text("长按空格")
+              .font(.subheadline)
+              .foregroundStyle(AppDesign.ink)
+            Spacer()
+            Text(LocalizedStringKey(controller.preferences.spaceHold.title))
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(AppDesign.accent)
+            Image(systemName: "chevron.up.chevron.down")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(AppDesign.inkTertiary)
+          }
+          .padding(.horizontal, 16)
+          .frame(height: 50)
+          .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .frame(height: 50)
+        .buttonStyle(.plain)
+        .originMenuAnchor("keyboard.spaceHold", dialogAPI: dialogAPI)
+        .accessibilityIdentifier("spaceHoldPicker")
       }
     }
   }
@@ -157,121 +204,225 @@ struct KeyboardSettingsView: View {
   }
 }
 
-// MARK: - 1:1 DictusEngine Keyboard Live Preview (Iron Law 08)
+// MARK: - 1:1 DictusEngine Keyboard Live Preview (Uses Shared Keyboard Layout & Theme Sources)
 
 struct DictusKeyboardPreviewCard: View {
   let scale: Double
   let placement: VoiceButtonPlacement
+  var language: KeyboardLanguage = .chinese
+  var interfaceLanguage: InterfaceLanguage = .system
+  var activeModeTitle: String = "原文"
   var compact = false
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  private var kbBackground: Color {
-    colorScheme == .dark ? Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255) : Color(red: 209 / 255, green: 212 / 255, blue: 220 / 255)
+  private var traitCollection: UITraitCollection {
+    UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
   }
 
-  private var keyFill: Color {
-    colorScheme == .dark ? Color(red: 58 / 255, green: 58 / 255, blue: 60 / 255) : .white
+  private var theme: DictusTheme {
+    DictusTheme.current(for: traitCollection)
+  }
+
+  private var localizer: InterfaceLocalizer {
+    InterfaceLocalizer(language: interfaceLanguage)
+  }
+
+  private var kbDefinition: DictusKeyboardDefinition {
+    OpenLessKeyboardLayouts.build(
+      language: language,
+      needsGlobe: false,
+      voiceButtonPlacement: placement,
+      localizer: localizer
+    )
+  }
+
+  private var kbBackground: Color {
+    colorScheme == .dark
+      ? Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255)
+      : Color(red: 209 / 255, green: 212 / 255, blue: 220 / 255)
+  }
+
+  private var toolbarGlassFill: Color {
+    colorScheme == .dark
+      ? Color(red: 58 / 255, green: 58 / 255, blue: 60 / 255).opacity(0.92)
+      : Color.white.opacity(0.88)
+  }
+
+  private var scaleFactor: CGFloat {
+    let traits = traitCollection
+    let base = max(1, DictusKeyboardHeightProvider.height(for: .current, traitCollection: traits, scale: 1.0))
+    let scaled = DictusKeyboardHeightProvider.height(for: .current, traitCollection: traits, scale: scale)
+    return scaled / base
   }
 
   private var keyHeight: CGFloat {
-    (compact ? 20 : 34) * CGFloat(scale)
+    (compact ? 19.5 : 33.5) * scaleFactor
   }
 
-  private var cornerRadius: CGFloat { compact ? 5.5 : 9 }
+  private var cornerRadius: CGFloat {
+    let base = theme.keyCornerRadius
+    return compact ? min(5.5, base * 0.55) : min(10.0, base * 0.90)
+  }
+
   private var keySpacing: CGFloat { compact ? 2.5 : 4 }
-  private let row1 = Array("qwertyuiop").map(String.init)
-  private let row2 = Array("asdfghjkl").map(String.init)
-  private let row3 = Array("zxcvbnm").map(String.init)
+  private var keyColorRegular: Color { Color(uiColor: theme.regularKeyColor) }
+  private var keyColorSpecial: Color { Color(uiColor: theme.specialKeyColor) }
+  private var keyTextColor: Color { Color(uiColor: theme.textColor) }
+  private var keyShadow: Color { Color(uiColor: theme.keyShadowColor) }
 
   var body: some View {
+    let definition = kbDefinition
+    let rows = definition.layout.normal
     VStack(spacing: compact ? 3.5 : 6) {
-      HStack(spacing: 8) {
-        Spacer()
-        HStack(spacing: 4) {
-          Image(systemName: "sparkles")
-          Text("口语精简")
-          Image(systemName: "chevron.down")
-        }
-        .font(.system(size: compact ? 9 : 12, weight: .semibold))
-        .foregroundStyle(AppDesign.ink)
-        .padding(.horizontal, compact ? 7 : 10)
-        .frame(height: compact ? 20 : 30)
-        .background(keyFill.opacity(0.82), in: Capsule())
+      previewToolbar
 
-        if placement == .toolbar {
-          Image(systemName: "mic.fill")
-            .font(.system(size: compact ? 10 : 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: compact ? 31 : 50, height: compact ? 19 : 30)
-            .background(AppDesign.dictusBlue, in: Capsule())
-            .padding(2)
-            .overlay(Capsule().strokeBorder(keyFill.opacity(0.8), lineWidth: 1.5))
-        } else {
-          Image(systemName: "keyboard.chevron.compact.down")
-            .font(.system(size: compact ? 10 : 15))
-            .frame(width: compact ? 20 : 34, height: compact ? 20 : 34)
-            .background(keyFill, in: Circle())
-        }
-      }
-      .padding(.horizontal, compact ? 3 : 8)
-
-      HStack(spacing: keySpacing) {
-        ForEach(row1, id: \.self) { key in keyCap(key) }
-      }
-      HStack(spacing: keySpacing) {
-        ForEach(row2, id: \.self) { key in keyCap(key) }
-      }
-      .padding(.horizontal, compact ? 9 : 14)
-      HStack(spacing: keySpacing) {
-        iconKey("shift", width: compact ? 25 : 34)
-        ForEach(row3, id: \.self) { key in keyCap(key) }
-        iconKey("delete.left", width: compact ? 25 : 34)
-      }
-      HStack(spacing: keySpacing) {
-        textKey("123", width: compact ? 27 : 39)
-        iconKey("globe", width: compact ? 22 : 32)
-        textKey("中", width: compact ? 22 : 32)
-        textKey("空格", width: nil)
-        if placement == .bottomRight {
-          iconKey("mic.fill", width: compact ? 28 : 42, highlighted: true)
-        }
-        textKey("换行", width: compact ? 48 : 58, highlighted: true)
+      ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+        previewRow(row)
       }
     }
-    .padding(compact ? 4 : 6)
-    .background(kbBackground, in: RoundedRectangle(cornerRadius: compact ? 15 : 20))
+    .padding(compact ? 5 : 7)
+    .background(kbBackground, in: RoundedRectangle(cornerRadius: compact ? 15 : 22, style: .continuous))
     .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: scale)
     .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: placement)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: language)
     .accessibilityHidden(true)
   }
 
-  private func keyCap(_ label: String) -> some View {
-    Text(label)
-      .font(.system(size: compact ? 10.5 : 16))
-      .foregroundStyle(AppDesign.ink)
-      .frame(maxWidth: .infinity)
-      .frame(height: keyHeight)
-      .background(keyFill, in: RoundedRectangle(cornerRadius: cornerRadius))
+  private var previewToolbar: some View {
+    HStack(spacing: compact ? 5 : 8) {
+      Image(systemName: "doc.on.clipboard")
+        .font(.system(size: compact ? 9 : 13, weight: .semibold))
+        .foregroundStyle(keyTextColor)
+        .frame(width: compact ? 20 : 34, height: compact ? 20 : 34)
+        .background(toolbarGlassFill, in: Circle())
+
+      Spacer(minLength: 4)
+
+      HStack(spacing: compact ? 3 : 4) {
+        Image(systemName: activeModeTitle == localizer.text("原文") ? "text.quote" : "sparkles")
+        Text(verbatim: activeModeTitle)
+          .lineLimit(1)
+        Image(systemName: "chevron.down")
+      }
+      .font(.system(size: compact ? 8.5 : 12, weight: .semibold))
+      .foregroundStyle(keyTextColor)
+      .padding(.horizontal, compact ? 6 : 10)
+      .frame(height: compact ? 20 : 32)
+      .background(toolbarGlassFill, in: Capsule())
+
+      if placement == .toolbar {
+        ZStack {
+          Capsule()
+            .strokeBorder(AppDesign.dictusBlue.opacity(0.45), lineWidth: compact ? 1.2 : 1.8)
+            .frame(width: compact ? 34 : 60, height: compact ? 22 : 40)
+          Capsule()
+            .fill(AppDesign.dictusBlue)
+            .frame(width: compact ? 29 : 52, height: compact ? 17 : 33)
+          Image(systemName: "mic.fill")
+            .font(.system(size: compact ? 8.5 : 14, weight: .semibold))
+            .foregroundStyle(.white)
+        }
+      }
+    }
+    .padding(.horizontal, compact ? 2 : 5)
+    .frame(height: compact ? 24 : 42)
   }
 
-  private func textKey(_ label: LocalizedStringKey, width: CGFloat?, highlighted: Bool = false) -> some View {
-    Text(label)
-      .font(.system(size: compact ? 9 : 12, weight: .medium))
-      .foregroundStyle(highlighted ? .white : AppDesign.ink)
-      .lineLimit(1)
-      .minimumScaleFactor(0.7)
-      .frame(maxWidth: width == nil ? .infinity : nil)
-      .frame(width: width, height: keyHeight)
-      .background(highlighted ? AppDesign.dictusBlue : keyFill, in: RoundedRectangle(cornerRadius: cornerRadius))
+  private func previewRow(_ row: [DictusKeyDefinition]) -> some View {
+    GeometryReader { geo in
+      let nonSpacerSpacing = keySpacing * CGFloat(max(0, row.count - 1))
+      let totalUnits = max(1, row.reduce(0) { $0 + $1.size.width })
+      let unitW = max(1, (geo.size.width - nonSpacerSpacing) / totalUnits)
+
+      HStack(spacing: keySpacing) {
+        ForEach(Array(row.enumerated()), id: \.offset) { _, key in
+          let w = max(1, unitW * key.size.width)
+          previewKey(key, width: w)
+        }
+      }
+    }
+    .frame(height: keyHeight)
   }
 
-  private func iconKey(_ name: String, width: CGFloat, highlighted: Bool = false) -> some View {
-    Image(systemName: name)
-      .font(.system(size: compact ? 10 : 14, weight: .medium))
-      .foregroundStyle(highlighted ? .white : AppDesign.ink)
+  @ViewBuilder
+  private func previewKey(_ key: DictusKeyDefinition, width: CGFloat) -> some View {
+    switch key.type {
+    case .spacer:
+      Color.clear.frame(width: width, height: keyHeight)
+    case .input(let label, _):
+      keyCell(width: width, fill: keyColorRegular) {
+        Text(verbatim: label)
+          .font(.system(size: compact ? 10 : 16))
+          .foregroundStyle(keyTextColor)
+      }
+    case .shift:
+      keyCell(width: width, fill: keyColorSpecial) {
+        Image(systemName: "shift")
+          .font(.system(size: compact ? 9 : 14, weight: .medium))
+          .foregroundStyle(keyTextColor)
+      }
+    case .backspace:
+      keyCell(width: width, fill: keyColorSpecial) {
+        Image(systemName: "delete.left")
+          .font(.system(size: compact ? 9 : 14, weight: .medium))
+          .foregroundStyle(keyTextColor)
+      }
+    case .symbols:
+      keyCell(width: width, fill: keyColorSpecial) {
+        Text("123")
+          .font(.system(size: compact ? 8.5 : 13, weight: .medium))
+          .foregroundStyle(keyTextColor)
+      }
+    case .keyboard:
+      keyCell(width: width, fill: keyColorSpecial) {
+        Image(systemName: "globe")
+          .font(.system(size: compact ? 9 : 13, weight: .medium))
+          .foregroundStyle(keyTextColor)
+      }
+    case .languageSwitch(let label):
+      keyCell(width: width, fill: keyColorSpecial) {
+        Text(verbatim: label)
+          .font(.system(size: compact ? 8.5 : 13, weight: .medium))
+          .foregroundStyle(keyTextColor)
+      }
+    case .spacebar(let name):
+      keyCell(width: width, fill: keyColorRegular) {
+        Text(verbatim: name)
+          .font(.system(size: compact ? 8.5 : 13, weight: .regular))
+          .foregroundStyle(keyTextColor)
+      }
+    case .voiceMic:
+      keyCell(width: width, fill: AppDesign.dictusBlue) {
+        Image(systemName: "mic.fill")
+          .font(.system(size: compact ? 9 : 14, weight: .semibold))
+          .foregroundStyle(.white)
+      }
+    case .returnkey(let name):
+      keyCell(width: width, fill: keyColorSpecial) {
+        Text(verbatim: name)
+          .font(.system(size: compact ? 8.5 : 13, weight: .medium))
+          .foregroundStyle(keyTextColor)
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
+      }
+    case .shiftSymbols:
+      keyCell(width: width, fill: keyColorSpecial) {
+        Text("#+=")
+          .font(.system(size: compact ? 8.5 : 13, weight: .medium))
+          .foregroundStyle(keyTextColor)
+      }
+    }
+  }
+
+  private func keyCell<Label: View>(width: CGFloat, fill: Color, @ViewBuilder label: () -> Label) -> some View {
+    label()
       .frame(width: width, height: keyHeight)
-      .background(highlighted ? AppDesign.dictusBlue : keyFill, in: RoundedRectangle(cornerRadius: cornerRadius))
+      .background(
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          .fill(fill)
+          .shadow(color: keyShadow, radius: 0, y: 1)
+      )
   }
 }
 

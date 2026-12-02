@@ -449,6 +449,7 @@ struct Host {
     account_sync: account_sync::AccountSync,
     credentials: Arc<credentials::IosCredentialStore>,
     backend: Arc<OpenLessBackend>,
+    polisher: Arc<TextPolisherRouter>,
     broker: Arc<Broker>,
     admission: Mutex<Option<Admission>>,
     executor: Handle,
@@ -854,7 +855,7 @@ fn create_with_marketplace(
             deps.services
                 .configure_auxiliary_runtime(polisher.clone(), transcription);
             deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
-            deps.selection_polisher = Some(polisher);
+            deps.selection_polisher = Some(polisher.clone());
             deps.host_actions = Arc::new(selection::SelectionPreviewActions);
             deps.text_inserter = Arc::new(KeyboardInserter(broker.clone()));
 
@@ -919,6 +920,7 @@ fn create_with_marketplace(
         account_sync: account_sync::AccountSync::with_backend(backend.clone(), credentials),
         credentials: ios_credentials,
         backend,
+        polisher,
         broker,
         admission: Mutex::new(None),
         executor: runtime.handle().clone(),

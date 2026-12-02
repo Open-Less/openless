@@ -266,12 +266,12 @@ final class OpenLessUITests: XCTestCase {
       ]
       for step in route {
         for attempt in 0..<3 {
-          let row = settings.cells.containing(.staticText, matching: NSPredicate(format: "label IN %@", step.row)).firstMatch
+          let row = settings.cells.containing(NSPredicate(format: "label IN %@", step.row)).firstMatch
           if !row.exists || !row.isHittable { show(row, in: settings) }
           row.tap()
           // The middle screen is titled "Keyboards" on some iOS versions even
           // though its row in General is named "Keyboard". Follow the next row.
-          let next = step.next.isEmpty ? add : settings.cells.containing(.staticText, matching: NSPredicate(
+          let next = step.next.isEmpty ? add : settings.cells.containing(NSPredicate(
             format: "label IN %@", step.next)).firstMatch
           if next.waitForExistence(timeout: 5) { break }
           if attempt == 2 { XCTFail(settings.debugDescription); return }
@@ -436,10 +436,9 @@ final class OpenLessUITests: XCTestCase {
     show(records, in: app)
     XCTAssertTrue(records.exists)
     let period = app.segmentedControls["overviewPeriod"]
-    show(period, in: app)
-    period.buttons["近 30 天"].tap()
-    XCTAssertTrue(app.staticTexts["overviewPeriodTotal"].exists)
-    capture(app, name: "product-library-overview-30-days")
+    XCTAssertFalse(period.exists)
+    XCTAssertFalse(app.staticTexts["overviewPeriodTotal"].exists)
+    capture(app, name: "product-library-overview")
     app.tabBars["primaryDock"].buttons["历史"].tap()
     let menu = app.buttons["historyActions"]
     XCTAssertTrue(menu.waitForExistence(timeout: 5))
@@ -1166,5 +1165,99 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(app.buttons["openHelp"].waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["openAccountSettings"].exists)
     capture(app, name: "settings-search-results")
+  }
+
+  func testDesignFollowupNavigationMenusWordPanelAndPreview() {
+    let app = launch()
+    let dock = app.descendants(matching: .any)["primaryDock"].firstMatch
+    XCTAssertTrue(dock.waitForExistence(timeout: 8))
+
+    // 1. Overview (tab 0): accessible, metrics/heatmap removed.
+    let tab0 = app.buttons["dockTab-0"]
+    let tab1 = app.buttons["dockTab-1"]
+    let tab2 = app.buttons["dockTab-2"]
+    let tab3 = app.buttons["dockTab-3"]
+    XCTAssertTrue(tab0.exists)
+    XCTAssertFalse(app.segmentedControls["overviewPeriod"].exists)
+    XCTAssertFalse(app.staticTexts["overviewPeriodTotal"].exists)
+
+    // 2. Rapid FAB menu toggle & Kubai menu actions.
+    let fab = app.buttons["dockFAB"]
+    XCTAssertTrue(fab.waitForExistence(timeout: 5))
+    fab.tap()
+    XCTAssertTrue(app.buttons["dockAction-market"].waitForExistence(timeout: 3))
+    XCTAssertTrue(app.buttons["dockAction-translation"].exists)
+    XCTAssertTrue(app.buttons["dockAction-history"].exists)
+    fab.tap()
+    fab.tap()
+    XCTAssertTrue(app.buttons["dockAction-market"].waitForExistence(timeout: 3))
+    fab.tap()
+
+    // 3. Click bottom dock "风格" (dockTab-2): check card & detail button gating & back return.
+    tab2.tap()
+    let lightDetail = app.buttons["styleDetail-builtin.light"]
+    XCTAssertTrue(lightDetail.waitForExistence(timeout: 8))
+    let lightCardUse = app.buttons["styleUse-builtin.light"]
+    XCTAssertTrue(lightCardUse.exists)
+    XCTAssertFalse(lightCardUse.isEnabled)
+    lightDetail.tap()
+    let detailActivate = app.buttons["styleActivate-builtin.light"]
+    XCTAssertTrue(detailActivate.waitForExistence(timeout: 5))
+    XCTAssertFalse(detailActivate.isEnabled)
+    app.navigationBars.buttons.firstMatch.tap()
+    XCTAssertTrue(lightDetail.waitForExistence(timeout: 5))
+
+    // 4. Dictionary compact bottom panel above keyboard + 20-char counter + Origin-Morph corner menu.
+    tab1.tap()
+    let add = app.buttons["addVocabulary"]
+    XCTAssertTrue(add.waitForExistence(timeout: 5))
+    add.tap()
+    let phrase = app.textFields["vocabularyPhrase"]
+    XCTAssertTrue(phrase.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["0/20"].exists)
+    let saveBtn = app.buttons["saveVocabulary"]
+    XCTAssertTrue(saveBtn.exists)
+    XCTAssertFalse(saveBtn.isEnabled)
+    phrase.typeText("OpenLess词典")
+    XCTAssertTrue(app.staticTexts["10/20"].waitForExistence(timeout: 3))
+    XCTAssertTrue(saveBtn.isEnabled)
+    app.buttons["cancelVocabulary"].tap()
+    XCTAssertFalse(phrase.exists)
+
+    let vocabMenu = app.buttons["词典菜单"]
+    if vocabMenu.waitForExistence(timeout: 3) {
+      vocabMenu.tap()
+      XCTAssertTrue(app.buttons["选择词条"].waitForExistence(timeout: 3))
+      app.buttons["选择词条"].tap()
+      if app.buttons["退出选择"].waitForExistence(timeout: 2) {
+        app.buttons["退出选择"].tap()
+      }
+    }
+
+    // 5. Settings -> Keyboard Settings aligned preview, slider, space hold Origin-Morph picker, and back to Overview.
+    tab3.tap()
+    let kbRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "键盘设置")).firstMatch
+    show(kbRow, in: app)
+    kbRow.tap()
+    let slider = app.sliders["keyboardHeightSlider"]
+    XCTAssertTrue(slider.waitForExistence(timeout: 5))
+    slider.adjust(toNormalizedSliderPosition: 0)
+    XCTAssertTrue(app.staticTexts["90%"].waitForExistence(timeout: 3))
+    let reset = app.buttons["resetKeyboardHeight"]
+    XCTAssertTrue(reset.waitForExistence(timeout: 3))
+    reset.tap()
+    XCTAssertTrue(app.staticTexts["100%"].waitForExistence(timeout: 3))
+
+    let spaceHold = app.buttons["spaceHoldPicker"]
+    show(spaceHold, in: app)
+    spaceHold.tap()
+    XCTAssertTrue(app.buttons["按住录音"].waitForExistence(timeout: 3))
+    app.buttons["按住录音"].firstMatch.tap()
+
+    app.navigationBars.buttons.firstMatch.tap()
+    XCTAssertTrue(tab0.waitForExistence(timeout: 5))
+    tab0.tap()
+    XCTAssertTrue(app.staticTexts["OpenLess"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.segmentedControls["overviewPeriod"].exists)
   }
 }

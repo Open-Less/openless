@@ -85,6 +85,35 @@ struct KeyboardPresentationTests {
     KeyboardStyleSelection.save("builtin.raw", to: reopened)
     #expect(KeyboardStyleSelection.load(from: first) == nil)
   }
+  @Test func appActiveStyleSyncAndExplicitRawOverrideStayDeterministic() throws {
+    let caps = KeyboardVoiceCapabilities(
+      revision: UUID(),
+      sourceLanguage: "zh,en",
+      translationTargets: [KeyboardVoiceOption(id: "English", title: "English")],
+      styles: [
+        KeyboardVoiceOption(id: "builtin.raw", title: "原文"),
+        KeyboardVoiceOption(id: "builtin.light", title: "口语精简"),
+        KeyboardVoiceOption(id: "builtin.formal", title: "正式书面"),
+      ],
+      canTranslate: true,
+      canHelpWrite: true,
+      activeStyleID: "builtin.light"
+    )
+    var state = KeyboardStyleSelection.reconcile(state: .init(), appActiveStyleID: caps.activeStyleID)
+    #expect(state.selectedStyleID == "builtin.light")
+    #expect(KeyboardStyleSelection.effectiveStyleID(state: state, capabilities: caps) == "builtin.light")
+
+    // Keyboard explicit override to Raw must hold across duplicate App capability pushes.
+    state = KeyboardStyleSelection.State(selectedStyleID: nil, explicitRaw: true, lastSyncedAppStyleID: caps.activeStyleID)
+    let replayed = KeyboardStyleSelection.reconcile(state: state, appActiveStyleID: caps.activeStyleID)
+    #expect(KeyboardStyleSelection.effectiveStyleID(state: replayed, capabilities: caps) == "builtin.raw")
+
+    // App switching to Formal propagates cleanly into Keyboard.
+    let appUpdated = KeyboardStyleSelection.reconcile(state: replayed, appActiveStyleID: "builtin.formal")
+    #expect(appUpdated.selectedStyleID == "builtin.formal")
+    #expect(!appUpdated.explicitRaw)
+    #expect(KeyboardStyleSelection.effectiveStyleID(state: appUpdated, capabilities: caps) == "builtin.formal")
+  }
   @Test func speechLevelIsVisibleWithoutInventingAudioAtSilence() {
     #expect(VoiceWaveform.amplitude(rms: 0) == 0)
     #expect(VoiceWaveform.amplitude(rms: 0.001) == 0)

@@ -67,6 +67,7 @@ final class GiellaKeyboardView: UIView,
 
   private(set) var returnKeyAppearance: ReturnKeyAppearance = .standard
   private(set) var voiceRecording: Bool = false
+  var spaceHoldUsesRecording = false
 
   private var currentPage: [[DictusKeyDefinition]] {
     switch page {
@@ -362,8 +363,8 @@ final class GiellaKeyboardView: UIView,
     if let indexPath = collectionView.indexPathForItem(at: clampedPoint(touch.location(in: collectionView))) {
       let type = currentPage[indexPath.section][indexPath.row].type
       if case .spacebar = type {
-        onSpace = true
-        delay = TrackpadCursor.holdDelay
+        onSpace = !spaceHoldUsesRecording
+        delay = spaceHoldUsesRecording ? Self.micHoldDelay : TrackpadCursor.holdDelay
       } else if case .voiceMic = type {
         delay = Self.micHoldDelay
       }
@@ -613,13 +614,20 @@ final class GiellaKeyboardView: UIView,
         longpressController = controller
         controller.touchesBegan(recognizer.location(in: collectionView))
       case .spacebar:
-        let trackpad = DictusLongPressCursorMovementController(touch: spaceHoldTouch, keyboardWidth: bounds.width)
-        trackpad.delegate = self
-        longpressController = trackpad
-        activeKey = nil
-        trackpad.showBlankKeys(over: collectionView)
-        collectionView.alpha = 0
-        trackpad.touchesBegan(recognizer.location(in: collectionView))
+        if spaceHoldUsesRecording {
+          voiceMicHoldActive = true
+          voiceMicHoldStartPoint = recognizer.location(in: self)
+          activeKey = nil
+          delegate?.didBeginVoiceMicHold()
+        } else {
+          let trackpad = DictusLongPressCursorMovementController(touch: spaceHoldTouch, keyboardWidth: bounds.width)
+          trackpad.delegate = self
+          longpressController = trackpad
+          activeKey = nil
+          trackpad.showBlankKeys(over: collectionView)
+          collectionView.alpha = 0
+          trackpad.touchesBegan(recognizer.location(in: collectionView))
+        }
       case .voiceMic:
         voiceMicHoldActive = true
         voiceMicHoldStartPoint = recognizer.location(in: self)

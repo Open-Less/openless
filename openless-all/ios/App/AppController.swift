@@ -290,8 +290,14 @@ final class AppController: ObservableObject {
         self?.handleCoreEvent(event)
       }
       core?.onConfigurationMutation = { [weak self] in
-        self?.invalidateKeyboardCapabilities()
-        self?.scheduleVocabularyBridgeRefresh()
+        guard let self else { return }
+        self.invalidateKeyboardCapabilities()
+        self.scheduleVocabularyBridgeRefresh()
+        if self.developerMode {
+          Task { @MainActor [weak self] in
+            await self?.developer.refresh(afterMutation: true)
+          }
+        }
       }
       library.connect(core)
       if let core {
@@ -355,6 +361,66 @@ final class AppController: ObservableObject {
         try? await vocabularyBridge.apply(decision)
         SharedContainer.post(SharedContainer.stateNotification)
         self?.refreshHistory()
+      }
+    case .processTranscript:
+      guard coreReady, !restarting,
+            let rawText = command.rawText, !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        return
+      }
+      processKeyboardTranscript(
+        clientSessionID: command.sessionID,
+        rawText: rawText,
+        target: command.target,
+        intent: command.intent ?? KeyboardVoiceIntent()
+      )
+    }
+  }
+
+  private func processKeyboardTranscript(
+    clientSessionID: UUID,
+    rawText: String,
+    target: InputTarget?,
+    intent: KeyboardVoiceIntent
+  ) {
+    guard let core else { return }
+    publishVoiceHostSnapshot(
+      overrideSessionID: clientSessionID,
+      overridePhase: .processing
+    )
+    var intentObject: [String: Any] = ["kind": intent.kind.rawValue]
+    if let targetLanguage = intent.targetLanguage {
+      intentObject["targetLanguage"] = targetLanguage
+    }
+    if let stylePackID = intent.stylePackID {
+      intentObject["stylePackID"] = stylePackID
+    }
+    let payload: [String: Any] = [
+      "action": "processTranscript",
+      "rawText": rawText,
+      "intent": intentObject,
+    ]
+    Task { @MainActor [weak self, weak core] in
+      guard let self, let core, self.core === core else { return }
+      struct TranscriptResult: Decodable { let text: String }
+      do {
+        let data = try await core.control(payload)
+        let processed = try JSONDecoder().decode(TranscriptResult.self, from: data).text
+        let insertionText = processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? rawText : processed
+        let fallbackTarget = target ?? InputTarget(keyboardID: UUID(), documentID: UUID(), revision: 0)
+        let insertion = InsertionRequest(sessionID: clientSessionID, target: fallbackTarget, text: insertionText)
+        try self.mailbox?.storeInsertion(insertion)
+        self.pending = (try? self.mailbox?.pendingInsertions()) ?? self.pending
+        self.publishVoiceHostSnapshot(
+          overrideSessionID: clientSessionID,
+          overridePhase: .done,
+          insertionID: insertion.id
+        )
+      } catch {
+        self.publishVoiceHostSnapshot(
+          overrideSessionID: clientSessionID,
+          overridePhase: .error,
+          errorMessage: error.localizedDescription
+        )
       }
     }
   }

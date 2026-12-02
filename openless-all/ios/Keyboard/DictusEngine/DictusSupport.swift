@@ -7,62 +7,9 @@ import Foundation
 import OpenLessShared
 import UIKit
 
-// MARK: - iOS Version Detection
-
-nonisolated struct DictusOSVersion {
-  static var current: OperatingSystemVersion { ProcessInfo.processInfo.operatingSystemVersion }
-  static var majorVersion: Int { current.majorVersion }
-  static var isIOS26OrNewer: Bool { majorVersion >= 26 }
-}
-
-// MARK: - DeviceContext (Pure UIKit, zero external SPM dependencies)
-
-@MainActor
-struct DictusDeviceContext {
-  let screenSize: CGSize
-  let isPad: Bool
-  let isLandscape: Bool
-
-  static var current: DictusDeviceContext {
-    let bounds = UIScreen.main.bounds.size
-    let idiom = UIDevice.current.userInterfaceIdiom
-    return DictusDeviceContext(
-      screenSize: bounds,
-      isPad: idiom == .pad,
-      isLandscape: bounds.width > bounds.height
-    )
-  }
-
-  var isPhone: Bool { !isPad }
-
-  var longerSide: CGFloat { max(screenSize.width, screenSize.height) }
-
-  var isLargeIPad: Bool { isPad && longerSide >= 1300 }
-  var isLargeLandscape: Bool { isLargeIPad && isLandscape }
-  var isSmallOrMediumLandscape: Bool { isPad && !isLargeIPad && isLandscape }
-
-  /// Face ID iPhones & modern iPads where iOS renders its own globe below the keyboard.
-  var hasSensorHousing: Bool {
-    if isPad { return true }
-    return longerSide >= 812
-  }
-
-  func shouldUseIPadLayout(traitCollection: UITraitCollection) -> Bool {
-    guard isPad else { return false }
-    return traitCollection.horizontalSizeClass != .compact
-  }
-
-  func isIPhoneAppRunningOnIPad(traitCollection: UITraitCollection) -> Bool {
-    UIDevice.current.model.lowercased().contains("ipad") && !shouldUseIPadLayout(traitCollection: traitCollection)
-  }
-}
-
 // MARK: - UIKit / Color / Layout Helpers (GiellaUtils)
 
 extension UIColor {
-  convenience init(r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat = 1.0) {
-    self.init(red: r / 255.0, green: g / 255.0, blue: b / 255.0, alpha: a)
-  }
 
   private var rgbaComponents: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
     var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -141,18 +88,6 @@ nonisolated enum KeyCaseTransform {
 }
 
 // MARK: - KeyPlaneGeometry (Apple iOS 26 measured key plane from Dictus)
-
-nonisolated enum KeyPlaneSizeClass: String, CaseIterable, Sendable {
-  case small
-  case standard
-  case large
-
-  static func forScreen(_ size: CGSize) -> KeyPlaneSizeClass {
-    let tall = max(size.width, size.height)
-    if tall < 700 { return .small }
-    return tall < 900 ? .standard : .large
-  }
-}
 
 nonisolated enum KeyPlaneOrientation: String, CaseIterable, Sendable {
   case portrait

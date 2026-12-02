@@ -63,6 +63,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Sendable {
     case stop
     case cancel
     case vocabularyDecision
+    case processTranscript
   }
 
   public var version = 1
@@ -73,6 +74,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Sendable {
   public let intent: KeyboardVoiceIntent?
   public let capabilityRevision: UUID?
   public let vocabularyDecision: VocabularyDecision?
+  public let rawText: String?
   public let createdAt: Date
 
   public init(
@@ -83,6 +85,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Sendable {
     intent: KeyboardVoiceIntent? = nil,
     capabilityRevision: UUID? = nil,
     vocabularyDecision: VocabularyDecision? = nil,
+    rawText: String? = nil,
     createdAt: Date = Date()
   ) {
     self.id = id
@@ -92,6 +95,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Sendable {
     self.intent = intent
     self.capabilityRevision = capabilityRevision
     self.vocabularyDecision = vocabularyDecision
+    self.rawText = rawText
     self.createdAt = createdAt
   }
 

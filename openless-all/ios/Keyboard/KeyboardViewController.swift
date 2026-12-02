@@ -100,8 +100,12 @@ final class KeyboardViewController: UIInputViewController {
   private var holdStartedOnBottomKey = false
   private var keyboardIsVisible = false
 
-  private var selectedStyleID = KeyboardStyleSelection.load() {
-    didSet { KeyboardStyleSelection.save(selectedStyleID) }
+  private var styleSelectionState = KeyboardStyleSelection.loadState() {
+    didSet { KeyboardStyleSelection.saveState(styleSelectionState) }
+  }
+  private var selectedStyleID: String? {
+    get { styleSelectionState.selectedStyleID }
+    set { styleSelectionState.selectedStyleID = newValue }
   }
   private var activeTranslationModeID: String? {
     didSet {
@@ -160,6 +164,7 @@ final class KeyboardViewController: UIInputViewController {
     let theme = DictusTheme.current(for: traitCollection)
     let keyboard = GiellaKeyboardView(definition: definition, theme: theme)
     keyboard.localizer = uiText
+    keyboard.spaceHoldUsesRecording = preferences.usesSpaceRecording
     keyboard.delegate = self
     keyboard.translatesAutoresizingMaskIntoConstraints = false
     self.giellaKeyboard = keyboard
@@ -419,6 +424,7 @@ final class KeyboardViewController: UIInputViewController {
       localizer: uiText
     )
     giellaKeyboard?.localizer = uiText
+    giellaKeyboard?.spaceHoldUsesRecording = preferences.usesSpaceRecording
     giellaKeyboard?.updateDefinition(definition)
     giellaKeyboard?.page = .normal
     updateReturnKey()
@@ -458,7 +464,8 @@ final class KeyboardViewController: UIInputViewController {
     chromeModel.onUndoVoice = { [weak self] in self?.undoLastInsertion() }
     chromeModel.onSelectRaw = { [weak self] in
       guard let self else { return }
-      self.selectedStyleID = nil
+      self.styleSelectionState.selectedStyleID = nil
+      self.styleSelectionState.explicitRaw = true
       self.activeTranslationModeID = nil
       self.clearNotice()
       self.syncChromeState()
@@ -466,7 +473,8 @@ final class KeyboardViewController: UIInputViewController {
     chromeModel.onSelectStyle = { [weak self] styleID in
       guard let self else { return }
       self.activeTranslationModeID = nil
-      self.selectedStyleID = styleID
+      self.styleSelectionState.explicitRaw = false
+      self.styleSelectionState.selectedStyleID = styleID
       let ready = self.configuredCapabilities?.styles.contains(where: { $0.id == styleID }) == true
       if !ready { self.showNotice("此风格需要文字模型，请在 OpenLess 中配置。") } else { self.clearNotice() }
       self.syncChromeState()
@@ -474,9 +482,6 @@ final class KeyboardViewController: UIInputViewController {
     chromeModel.onSelectTranslation = { [weak self] targetID in
       guard let self else { return }
       self.activeTranslationModeID = targetID
-      if targetID != nil {
-        self.selectedStyleID = nil
-      }
       self.clearNotice()
       self.syncChromeState()
     }
@@ -688,8 +693,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func reconnect() {
-    let persistedStyle = KeyboardStyleSelection.load()
-    if selectedStyleID != persistedStyle { selectedStyleID = persistedStyle }
+    styleSelectionState = KeyboardStyleSelection.loadState()
     cachedConfiguredCapabilities = nil
     lastVocabularyRevision = nil
     vocabularyRetryAfter = .distantPast
@@ -1313,7 +1317,16 @@ final class KeyboardViewController: UIInputViewController {
         },
         onCapabilitiesUpdated: { [weak self] capabilities in
           guard let self else { return }
-          if self.cachedConfiguredCapabilities != capabilities {
+          var changed = self.cachedConfiguredCapabilities != capabilities
+          let reconciled = KeyboardStyleSelection.reconcile(
+            state: self.styleSelectionState,
+            appActiveStyleID: capabilities.activeStyleID
+          )
+          if reconciled != self.styleSelectionState {
+            self.styleSelectionState = reconciled
+            changed = true
+          }
+          if changed {
             self.cachedConfiguredCapabilities = capabilities
             self.syncChromeState()
           }
@@ -1335,18 +1348,17 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func currentVoiceIntent() -> KeyboardVoiceIntent {
+    let effectiveStyleID = KeyboardStyleSelection.effectiveStyleID(
+      state: styleSelectionState,
+      capabilities: configuredCapabilities
+    )
     if let translationID = activeTranslationModeID,
       configuredCapabilities?.canTranslate == true,
       configuredCapabilities?.translationTargets.contains(where: { $0.id == translationID }) == true
     {
-      return KeyboardVoiceIntent(kind: .translation, targetLanguage: translationID)
+      return KeyboardVoiceIntent(kind: .translation, targetLanguage: translationID, stylePackID: effectiveStyleID)
     }
-    if let styleID = selectedStyleID,
-      configuredCapabilities?.styles.contains(where: { $0.id == styleID }) == true
-    {
-      return KeyboardVoiceIntent(kind: .dictation, stylePackID: styleID)
-    }
-    return KeyboardVoiceIntent(kind: .dictation)
+    return KeyboardVoiceIntent(kind: .dictation, stylePackID: effectiveStyleID)
   }
 
   private func beginVoiceCapture() {
@@ -1451,6 +1463,7 @@ final class KeyboardViewController: UIInputViewController {
       voiceController?.handleModeChanged(saved.voiceCaptureMode, hostView: inputView, hasFullAccess: hasFullAccess)
     }
     rebuildKeyboardIfNeeded()
+    giellaKeyboard?.spaceHoldUsesRecording = preferences.usesSpaceRecording
     updateHeightConstraints()
   }
 

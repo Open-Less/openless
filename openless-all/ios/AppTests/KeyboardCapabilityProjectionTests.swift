@@ -25,4 +25,24 @@ import Testing
       #expect(!snapshot.allows(KeyboardVoiceIntent(kind: .helpWrite, stylePackID: "builtin.light")))
     }
   }
+
+  @Test func projectsActiveStyleWhenProcessableAndClampsWithoutCapability() throws {
+    let data = Data("""
+    {"packs":[{"id":"builtin.raw","name":"原文","enabled":true},{"id":"builtin.formal","name":"正式书面","enabled":true}],"activeStylePackId":"builtin.formal"}
+    """.utf8)
+    let library = try JSONDecoder().decode(KeyboardCapabilityProjection.Library.self, from: data)
+    let ready = try #require(KeyboardCapabilityProjection(
+      developerMode: true,
+      llm: .init(canAttemptPolish: true, canAttemptTranslation: true, canAttemptHelpWrite: true),
+      translation: .init(effectiveTargetLanguages: ["English"])
+    ).project(styles: library, revision: UUID()))
+    #expect(ready.activeStyleID == "builtin.formal")
+
+    let unready = try #require(KeyboardCapabilityProjection(
+      developerMode: false,
+      llm: .init(canAttemptPolish: true, canAttemptTranslation: true, canAttemptHelpWrite: true),
+      translation: .init(effectiveTargetLanguages: ["English"])
+    ).project(styles: library, revision: UUID()))
+    #expect(unready.activeStyleID == "builtin.raw")
+  }
 }

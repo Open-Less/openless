@@ -41,10 +41,6 @@ struct HomeView: View {
         }
 
         shortcuts
-
-        if !library.activity.isEmpty {
-          OverviewMetricsView(activity: library.activity)
-        }
       }
       .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 4)
@@ -69,9 +65,23 @@ struct HomeView: View {
     .accessibilityAddTraits(.isHeader)
   }
 
+  private var activeStyleTitle: String {
+    guard let caps = controller.keyboardVoiceCapabilities,
+          let activeID = caps.activeStyleID,
+          let option = (caps.styleCatalog ?? caps.styles).first(where: { $0.id == activeID }) else {
+      return "原文"
+    }
+    return option.title
+  }
+
   private var hero: some View {
     VStack(spacing: 0) {
-      HeroArtwork(slide: slide, preferences: controller.preferences)
+      HeroArtwork(
+        slide: slide,
+        preferences: controller.preferences,
+        interfaceLanguage: controller.interfacePreferences.language,
+        activeStyleTitle: activeStyleTitle
+      )
         .frame(maxWidth: .infinity)
         .frame(height: 224, alignment: .top)
         .background { HeroSky(slide: slide) }
@@ -204,11 +214,20 @@ private struct HeroSky: View {
 private struct HeroArtwork: View {
   let slide: Int
   let preferences: KeyboardPreferences
+  let interfaceLanguage: InterfaceLanguage
+  let activeStyleTitle: String
 
   var body: some View {
     Group {
       if slide == 0 {
-        DictusKeyboardPreviewCard(scale: 1, placement: preferences.voiceButtonPlacement, compact: true)
+        DictusKeyboardPreviewCard(
+          scale: 1,
+          placement: preferences.voiceButtonPlacement,
+          language: preferences.language,
+          interfaceLanguage: interfaceLanguage,
+          activeModeTitle: activeStyleTitle,
+          compact: true
+        )
       } else {
         VStack(alignment: .leading, spacing: 10) {
           HStack(spacing: 5) {

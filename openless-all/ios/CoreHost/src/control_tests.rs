@@ -538,10 +538,23 @@ fn rewrite_uses_core_selection_prompt_and_returns_preview_without_insertion() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let store = Arc::new(IosCredentialStore::open(Arc::new(MemoryVault::default())).unwrap());
     let captured = Arc::new(Mutex::new(None));
+    let capturing_polisher = Arc::new(CapturingPolisher(captured.clone()));
+    let polisher_router = Arc::new(TextPolisherRouter::default());
+    polisher_router.register("custom", capturing_polisher.clone()).unwrap();
     let mut deps = BackendDependencies::unsupported();
     deps.credential_store = store.clone();
+    deps.services.configure_auxiliary_runtime(
+        polisher_router.clone(),
+        Arc::new(NativeTranscriber(Arc::new(Broker {
+            callbacks: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            captures: Mutex::new(HashMap::new()),
+            partials: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(true),
+        }))),
+    );
     deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
-    deps.selection_polisher = Some(Arc::new(CapturingPolisher(captured.clone())));
+    deps.selection_polisher = Some(capturing_polisher);
     deps.host_actions = Arc::new(selection::SelectionPreviewActions);
     let repos = BackendRepositories::open(directory.path()).unwrap();
     let mut prefs = repos.preferences.get();
@@ -591,6 +604,7 @@ fn rewrite_uses_core_selection_prompt_and_returns_preview_without_insertion() {
         account_sync: account_sync::AccountSync::new(backend.services().marketplace.clone(), store.clone()),
         credentials: store,
         backend,
+        polisher: polisher_router,
         broker,
         admission: Mutex::new(None),
         executor: runtime.handle().clone(),
@@ -670,6 +684,141 @@ fn core_transcript_and_polish_deltas_use_independent_unicode_accumulators() {
     assert_eq!(final_llm["isFinal"], true);
     assert!(owner.broker.partials.lock().unwrap().is_empty());
     ol_ios_destroy(handle);
+}
+
+#[test]
+fn polish_mode_persists_across_reload_and_changes_actual_polisher_strategy_vs_raw_and_translation() {
+    use openless_core::ports::{PolishOutput, TextPolisher, TextStreamSink};
+    use openless_core::dictation_context::DictationContext;
+    struct StrategyCapturingPolisher(Arc<Mutex<Vec<(openless_core::types::PolishMode, String, bool, String)>>>);
+    impl TextPolisher for StrategyCapturingPolisher {
+        fn polish(
+            &self,
+            _session: SessionId,
+            context: Arc<DictationContext>,
+            raw_text: String,
+            _partials: Arc<dyn TextStreamSink>,
+        ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+            let log = self.0.clone();
+            Box::pin(async move {
+                log.lock().unwrap().push((
+                    context.polish.mode,
+                    context.polish.style_pack_id.clone(),
+                    context.polish.translation_active,
+                    context.polish.translation_target_language.clone(),
+                ));
+                let prefix = if context.polish.translation_active {
+                    format!("translated[{}]:", context.polish.translation_target_language)
+                } else {
+                    format!("polished[{:?}]:", context.polish.mode)
+                };
+                Ok(PolishOutput {
+                    text: format!("{prefix}{raw_text}"),
+                })
+            })
+        }
+        fn cancel(&self, _session: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let storage = Arc::new(MemoryVault::default());
+    let (handle, context) = open_at(directory.path(), true, storage.clone());
+    let llm = save(handle, context, "llm", "custom", "llm-secret");
+    result(control(handle, context, json!({"action":"setActive","kind":"llm","channelID":llm})));
+    result(control(handle, context, json!({"action":"activateStyle","id":"builtin.formal"})));
+    result(control(handle, context, json!({"action":"setTranslationTargets","targets":["en"]})));
+    assert_eq!(
+        result(control(handle, context, json!({"action":"styleLibrary"})))["activeStylePackId"],
+        "builtin.formal"
+    );
+    ol_ios_destroy(handle);
+
+    let runtime = Runtime::new().unwrap();
+    let repos = BackendRepositories::open(directory.path()).unwrap();
+    let store = Arc::new(IosCredentialStore::open(storage).unwrap());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let capturing = Arc::new(StrategyCapturingPolisher(calls.clone()));
+    let polisher_router = Arc::new(TextPolisherRouter::default());
+    polisher_router.register("custom", capturing.clone()).unwrap();
+    let broker = Arc::new(Broker {
+        callbacks: Mutex::new(None),
+        pending: Mutex::new(HashMap::new()),
+        captures: Mutex::new(HashMap::new()),
+        partials: Mutex::new(HashMap::new()),
+        closed: AtomicBool::new(false),
+    });
+    let mut deps = BackendDependencies::unsupported();
+    deps.credential_store = store.clone();
+    deps.services.configure_auxiliary_runtime(
+        polisher_router.clone(),
+        Arc::new(NativeTranscriber(broker.clone())),
+    );
+    deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
+    deps.selection_polisher = Some(capturing);
+    let backend = Arc::new(
+        OpenLessBackend::new_with_repositories(
+            BackendConfig {
+                data_dir: directory.path().into(),
+                cache_dir: directory.path().join("cache"),
+                ..Default::default()
+            },
+            deps,
+            repos,
+        )
+        .unwrap(),
+    );
+    let owner = Host {
+        account_sync: account_sync::AccountSync::new(backend.services().marketplace.clone(), store.clone()),
+        credentials: store,
+        backend,
+        polisher: polisher_router,
+        broker,
+        admission: Mutex::new(None),
+        executor: runtime.handle().clone(),
+        developer_mode: true,
+        recordings_directory: PathBuf::new(),
+        control_busy: Arc::new(AtomicBool::new(false)),
+    };
+
+    // 1. Persisted active style survived reload.
+    assert_eq!(owner.backend.get_preferences().active_style_pack_id, "builtin.formal");
+
+    // 2. Explicit Raw passes through without invoking LLM polisher.
+    let raw_out = runtime
+        .block_on(owner.process_transcript(
+            "hello world".into(),
+            Some(serde_json::from_value(json!({"kind":"dictation","stylePackID":"builtin.raw"})).unwrap()),
+        ))
+        .unwrap();
+    assert_eq!(raw_out["text"], "hello world");
+    assert_eq!(raw_out["mode"], "raw");
+    assert!(calls.lock().unwrap().is_empty());
+
+    // 3. Saved Formal mode actually routes through Core polisher with PolishMode::Formal.
+    let formal_out = runtime
+        .block_on(owner.process_transcript("hello world".into(), None))
+        .unwrap();
+    assert_eq!(formal_out["text"], "polished[Formal]:hello world");
+    assert_eq!(formal_out["stylePackId"], "builtin.formal");
+
+    // 4. Translation request applies translation strategy while preserving saved Formal style.
+    let tr_out = runtime
+        .block_on(owner.process_transcript(
+            "你好".into(),
+            Some(serde_json::from_value(json!({"kind":"translation","targetLanguage":"English","stylePackID":"builtin.formal"})).unwrap()),
+        ))
+        .unwrap();
+    assert_eq!(tr_out["text"], "translated[English]:你好");
+    assert_eq!(tr_out["translationActive"], true);
+    assert_eq!(owner.backend.get_preferences().active_style_pack_id, "builtin.formal");
+
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0], (openless_core::types::PolishMode::Formal, "builtin.formal".into(), false, String::new()));
+    assert_eq!(recorded[1].2, true);
+    assert_eq!(recorded[1].3, "English");
 }
 
 #[test]

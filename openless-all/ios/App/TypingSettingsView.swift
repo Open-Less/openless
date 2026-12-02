@@ -30,20 +30,36 @@ struct TypingSettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
           FlatSectionHeader(title: "输入布局")
           FlatGroupContainer {
-            HStack {
-              Text("默认打字布局")
-                .font(.subheadline)
-                .foregroundStyle(AppDesign.ink)
-              Spacer()
-              Picker("默认打字布局", selection: $controller.preferences.language) {
-                ForEach(KeyboardLanguage.allCases, id: \.self) { lang in
-                  Text(lang.title).tag(lang)
+            Button {
+              AppHaptics.selection()
+              let items = KeyboardLanguage.allCases.map { lang in
+                DialogAPI.OriginMenuItem(
+                  title: lang.title,
+                  isSelected: controller.preferences.language == lang
+                ) {
+                  controller.preferences.language = lang
                 }
               }
-              .pickerStyle(.menu)
+              dialogAPI.presentOriginMenu(anchorID: "typing.language", width: 204, items: items)
+            } label: {
+              HStack {
+                Text("默认打字布局")
+                  .font(.subheadline)
+                  .foregroundStyle(AppDesign.ink)
+                Spacer()
+                Text(controller.preferences.language.title)
+                  .font(.subheadline.weight(.medium))
+                  .foregroundStyle(AppDesign.accent)
+                Image(systemName: "chevron.up.chevron.down")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(AppDesign.inkTertiary)
+              }
+              .padding(.horizontal, 16)
+              .frame(height: 50)
+              .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .frame(height: 50)
+            .buttonStyle(.plain)
+            .originMenuAnchor("typing.language", dialogAPI: dialogAPI)
           }
         }
 
@@ -73,10 +89,13 @@ struct TypingSettingsView: View {
               }
               .buttonStyle(.plain)
             } else {
-              Menu {
-                ForEach(translationTargets, id: \.self) { code in
-                  Button {
-                    AppHaptics.selection()
+              Button {
+                AppHaptics.selection()
+                var items = translationTargets.map { code in
+                  DialogAPI.OriginMenuItem(
+                    title: LocalizedStringKey(catalogByCode[code] ?? code),
+                    isSelected: controller.preferences.translationOutputLanguage == code
+                  ) {
                     Task {
                       let success = await styleLibrary.changeTranslationTargets(action: "selectTranslationTarget", target: code)
                       if success {
@@ -86,20 +105,16 @@ struct TypingSettingsView: View {
                         dialogAPI.showToast(styleLibrary.error ?? "无法保存翻译目标", tone: .error)
                       }
                     }
-                  } label: {
-                    if controller.preferences.translationOutputLanguage == code {
-                      Label(catalogByCode[code] ?? code, systemImage: "checkmark")
-                    } else {
-                      Text(catalogByCode[code] ?? code)
-                    }
                   }
                 }
-                Divider()
-                Button {
+                items.append(DialogAPI.OriginMenuItem(
+                  title: "管理目标语言…",
+                  glyph: .gear,
+                  isDividerBefore: true
+                ) {
                   router.push(.translation)
-                } label: {
-                  Label("管理目标语言…", systemImage: "slider.horizontal.3")
-                }
+                })
+                dialogAPI.presentOriginMenu(anchorID: "typing.translationTarget", width: 214, items: items)
               } label: {
                 HStack {
                   Text("翻译输出语言")
@@ -113,6 +128,13 @@ struct TypingSettingsView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppDesign.inkTertiary)
                 }
+                .padding(.horizontal, 16)
+                .frame(height: 50)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .originMenuAnchor("typing.translationTarget", dialogAPI: dialogAPI)
+            }
                 .padding(.horizontal, 16)
                 .frame(height: 50)
                 .contentShape(Rectangle())
