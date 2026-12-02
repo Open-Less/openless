@@ -88,12 +88,14 @@ impl MacStreamingInput {
     pub(crate) fn spawn(
         target: SelectionInsertionTarget,
         newline_mode: MacosNewlineMode,
+        insert_at_current_cursor: bool,
         closed: Arc<AtomicBool>,
     ) -> Result<Self, BackendError> {
         Self::spawn_with_backend(
             move || NativeInput {
                 target,
                 newline_mode,
+                insert_at_current_cursor,
                 submitted_return: false,
                 has_posted: false,
                 input_epoch: None,
@@ -289,6 +291,7 @@ impl<B: InputBackend> InputState<B> {
 struct NativeInput {
     target: SelectionInsertionTarget,
     newline_mode: MacosNewlineMode,
+    insert_at_current_cursor: bool,
     submitted_return: bool,
     has_posted: bool,
     input_epoch: Option<u64>,
@@ -298,10 +301,16 @@ impl InputBackend for NativeInput {
     type Delivery = KeyboardDelivery;
 
     fn restore_target(&mut self) -> bool {
+        if self.insert_at_current_cursor {
+            return !crate::selection::selection_insertion_target_is_cancelled(&self.target);
+        }
         crate::selection::reactivate_dictation_insertion_target(&self.target)
     }
 
     fn capture_delivery(&mut self) -> Option<Self::Delivery> {
+        if self.insert_at_current_cursor {
+            return None;
+        }
         self.input_epoch = openless_core::dictation_references::observed_input_epoch();
         KeyboardDelivery::capture()
     }

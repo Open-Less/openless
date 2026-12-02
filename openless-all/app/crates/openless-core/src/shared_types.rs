@@ -530,6 +530,10 @@ pub struct UserPreferences {
     /// subprocesses ignore this switch.
     #[serde(default = "default_true")]
     pub use_system_proxy: bool,
+    /// Whether to skip original input-box/window target checks on finish and
+    /// insert wherever the cursor currently sits (desktop macOS / Windows).
+    #[serde(default)]
+    pub insert_at_current_cursor: bool,
     /// Whether to restore the user's original clipboard after a successful
     /// Windows/Linux paste. Default true matches historical behavior; when
     /// off, the dictated text stays on the clipboard so users can recover it
@@ -1135,6 +1139,8 @@ struct UserPreferencesWire {
     llm_thinking_enabled: bool,
     #[serde(default = "default_true")]
     use_system_proxy: bool,
+    #[serde(default)]
+    insert_at_current_cursor: bool,
     restore_clipboard_after_paste: bool,
     #[serde(default)]
     paste_shortcut: PasteShortcut,
@@ -1425,6 +1431,7 @@ impl Default for UserPreferencesWire {
             active_omni_provider: prefs.active_omni_provider,
             llm_thinking_enabled: prefs.llm_thinking_enabled,
             use_system_proxy: prefs.use_system_proxy,
+            insert_at_current_cursor: prefs.insert_at_current_cursor,
             restore_clipboard_after_paste: prefs.restore_clipboard_after_paste,
             paste_shortcut: prefs.paste_shortcut,
             allow_non_tsf_insertion_fallback: prefs.allow_non_tsf_insertion_fallback,
@@ -1684,6 +1691,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             active_omni_provider: wire.active_omni_provider,
             llm_thinking_enabled: wire.llm_thinking_enabled,
             use_system_proxy: wire.use_system_proxy,
+            insert_at_current_cursor: wire.insert_at_current_cursor,
             restore_clipboard_after_paste: wire.restore_clipboard_after_paste,
             paste_shortcut: wire.paste_shortcut,
             allow_non_tsf_insertion_fallback: wire.allow_non_tsf_insertion_fallback,
@@ -2123,6 +2131,7 @@ impl Default for UserPreferences {
             active_omni_provider: "custom".into(),
             llm_thinking_enabled: false,
             use_system_proxy: true,
+            insert_at_current_cursor: false,
             restore_clipboard_after_paste: true,
             paste_shortcut: PasteShortcut::default(),
             allow_non_tsf_insertion_fallback: true,

@@ -1630,6 +1630,9 @@ export const de: typeof zhCN = {
       recognitionGroupTitle: 'Überwachung und Signale',
       feedbackGroupTitle: 'Überwachung und Signale',
       insertGroupTitle: 'Einfügen und Zwischenablage',
+      insertAtCurrentCursorLabel: 'Ursprüngliches Eingabefeld nicht prüfen',
+      insertAtCurrentCursorDesc:
+        'Fügt den Text beim Beenden der Aufnahme direkt an der aktuellen Cursorposition ein.',
       restoreClipboardLabel: 'Zwischenablage nach dem Einfügen wiederherstellen',
       restoreClipboardDesc:
         'Stellt die ursprüngliche Zwischenablage nach erfolgreichem Einfügen wieder her (nur Windows / Linux).',

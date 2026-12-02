@@ -1529,6 +1529,8 @@ export const zhTW: typeof zhCN = {
       recognitionGroupTitle: '監聽與提示',
       feedbackGroupTitle: '監聽與提示',
       insertGroupTitle: '插入與剪貼簿',
+      insertAtCurrentCursorLabel: '不偵測先前所在的輸入框',
+      insertAtCurrentCursorDesc: '開啟後，結束錄音時游標在哪裡，文字就直接插入到哪裡。',
       restoreClipboardLabel: '插入後還原剪貼簿',
       restoreClipboardDesc: '貼上成功後還原你原來的剪貼簿內容（僅 Windows / Linux）。',
       pasteShortcutLabel: '模擬貼上快捷鍵',

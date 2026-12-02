@@ -501,6 +501,8 @@ export interface UserPreferences {
   llmThinkingEnabled: boolean;
   /** Whether to use the system proxy (issue #869). On by default; when off, all requests connect directly and foreign services (GitHub login/updates, etc.) may be unreachable. */
   useSystemProxy: boolean;
+  /** Desktop: skip original input/window target checks on finish and insert wherever the cursor currently sits. */
+  insertAtCurrentCursor: boolean;
   /** Windows/Linux only: whether to restore the user's original clipboard after a successful paste. Default true. See issue #111. */
   restoreClipboardAfterPaste: boolean;
   /** Windows/Linux only: shortcut pressed for simulated paste. See issue #360: terminals like kitty/alacritty

@@ -4678,6 +4678,7 @@ impl CoreTextInserter for TauriTextInserter {
                         crate::macos_streaming_input::MacStreamingInput::spawn(
                             insertion_target.clone(),
                             context.insertion.macos_newline_mode,
+                            context.insertion.insert_at_current_cursor,
                             Arc::clone(&cancel_requested),
                         )
                     },
@@ -5149,6 +5150,15 @@ impl TauriTextInsertionSession {
     }
 
     fn restore_insertion_target(&self) -> Result<(), BackendError> {
+        if self.context.insertion.insert_at_current_cursor {
+            if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "dictation was cancelled before text insertion",
+                ));
+            }
+            return Ok(());
+        }
         crate::selection::reactivate_dictation_insertion_target(&self.insertion_target)
             .then_some(())
             .ok_or_else(|| {
@@ -5243,16 +5253,30 @@ impl TauriTextInsertionSession {
                 let target = self.insertion_target.clone();
                 let restore = self.context.insertion.restore_clipboard_after_paste;
                 let shortcut = self.context.insertion.paste_shortcut;
+                let insert_at_current_cursor = self.context.insertion.insert_at_current_cursor;
                 return tauri::async_runtime::spawn_blocking(move || {
                     if crate::selection::selection_insertion_target_is_cancelled(&target) {
                         return Err(BackendError::new(BackendErrorCode::Cancelled, "dictation was cancelled before material delivery"));
                     }
-                    if !crate::selection::material_insertion_target_is_current(&target) {
+                    if !insert_at_current_cursor
+                        && !crate::selection::material_insertion_target_is_current(&target)
+                    {
                         return Err(BackendError::new(BackendErrorCode::InvalidState, "original material target changed").target_unavailable());
                     }
+                    let expected_position = if insert_at_current_cursor {
+                        None
+                    } else {
+                        crate::host_document::focused_input_position()
+                    };
                     let continuity = crate::insertion::material_delivery::TargetContinuity::new(
-                        crate::host_document::focused_input_position(),
-                        || crate::selection::material_insertion_target_is_current(&target),
+                        expected_position,
+                        || {
+                            if insert_at_current_cursor {
+                                !crate::selection::selection_insertion_target_is_cancelled(&target)
+                            } else {
+                                crate::selection::material_insertion_target_is_current(&target)
+                            }
+                        },
                         crate::host_document::focused_input_position,
                         openless_core::dictation_references::observed_input_epoch,
                     );
@@ -5439,6 +5463,7 @@ impl TauriTextInsertionSession {
                     let restore = self.context.insertion.restore_clipboard_after_paste;
                     let shortcut = self.context.insertion.paste_shortcut;
                     let target = self.insertion_target.clone();
+                    let insert_at_current_cursor = self.context.insertion.insert_at_current_cursor;
                     tauri::async_runtime::spawn_blocking(move || {
                         crate::host_document::insert_with_delivery_check(
                             &text,
@@ -5457,7 +5482,13 @@ impl TauriTextInsertionSession {
                             || {
                                 let inserter = crate::insertion::TextInserter::new();
                                 inserter.insert_guarded(&text, restore, shortcut, None, || {
-                                    crate::selection::windows_foreground_window_matches(&target)
+                                    if insert_at_current_cursor {
+                                        !crate::selection::selection_insertion_target_is_cancelled(
+                                            &target,
+                                        )
+                                    } else {
+                                        crate::selection::windows_foreground_window_matches(&target)
+                                    }
                                 })
                             },
                         )
@@ -5525,14 +5556,26 @@ impl TauriTextInsertionSession {
         let target = self.insertion_target.clone();
         let context = self.context.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            if crate::selection::windows_foreground_window_matches(&target) {
+            let allow_paste = if context.insertion.insert_at_current_cursor {
+                !crate::selection::selection_insertion_target_is_cancelled(&target)
+            } else {
+                crate::selection::windows_foreground_window_matches(&target)
+            };
+            if allow_paste {
                 log::info!(
-                    "[core-adapter] Windows same foreground window remains active; falling back to guarded clipboard paste"
+                    "[core-adapter] Windows target guard passed (insert_at_current_cursor={}); falling back to guarded clipboard paste",
+                    context.insertion.insert_at_current_cursor
                 );
                 map_insert_status(windows_clipboard_paste_fallback_guarded(
                     &context,
                     &text,
-                    || crate::selection::windows_foreground_window_matches(&target),
+                    || {
+                        if context.insertion.insert_at_current_cursor {
+                            !crate::selection::selection_insertion_target_is_cancelled(&target)
+                        } else {
+                            crate::selection::windows_foreground_window_matches(&target)
+                        }
+                    },
                 ))
             } else {
                 log::info!(
@@ -6124,7 +6167,11 @@ fn windows_unicode_fallback(
             text.chars().count()
         );
         return windows_clipboard_paste_fallback_guarded(context, text, || {
-            crate::selection::windows_foreground_window_matches(target)
+            if context.insertion.insert_at_current_cursor {
+                !crate::selection::selection_insertion_target_is_cancelled(target)
+            } else {
+                crate::selection::windows_foreground_window_matches(target)
+            }
         });
     }
 
@@ -6143,7 +6190,11 @@ fn windows_unicode_fallback(
         status
     } else {
         windows_clipboard_paste_fallback_guarded(context, text, || {
-            crate::selection::windows_foreground_window_matches(target)
+            if context.insertion.insert_at_current_cursor {
+                !crate::selection::selection_insertion_target_is_cancelled(target)
+            } else {
+                crate::selection::windows_foreground_window_matches(target)
+            }
         })
     }
 }

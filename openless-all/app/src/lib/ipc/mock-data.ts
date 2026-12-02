@@ -74,6 +74,7 @@ export let mockSettings: UserPreferences = {
   activeOmniProvider: 'custom',
   llmThinkingEnabled: false,
   useSystemProxy: true,
+  insertAtCurrentCursor: false,
   restoreClipboardAfterPaste: true,
   pasteShortcut: 'ctrlV',
   allowNonTsfInsertionFallback: true,
