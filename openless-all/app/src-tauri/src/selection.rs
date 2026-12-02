@@ -875,6 +875,28 @@ pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertio
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn macos_material_target_is_usable(
+    captured_pid: Option<i32>,
+    has_window_or_element: bool,
+    self_pid: i32,
+) -> bool {
+    match captured_pid {
+        Some(pid) if pid == self_pid => has_window_or_element,
+        Some(_) => true,
+        None => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_should_reactivate_target(
+    captured_pid: i32,
+    current_pid: Option<i32>,
+    self_pid: i32,
+) -> bool {
+    current_pid != Some(captured_pid) && captured_pid != self_pid
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn macos_material_window_matches(
     captured_pid: Option<i32>,
     captured_window: Option<u32>,
@@ -906,6 +928,15 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
     #[cfg(target_os = "macos")]
     {
         return target.macos.as_ref().is_some_and(|captured| {
+            let has_window_or_element =
+                captured.dictation_window.is_some() || captured.dictation_element.is_some();
+            if !macos_material_target_is_usable(
+                captured.front_app_pid,
+                has_window_or_element,
+                std::process::id() as i32,
+            ) {
+                return false;
+            }
             let current_pid = current_front_app_pid();
             let current_window = captured.front_app_pid.and_then(macos_front_window_id);
             macos_material_window_matches(
@@ -1078,6 +1109,9 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
         let Some(captured) = target.windows else {
             return false;
         };
+        if captured.foreground_process_id == std::process::id() {
+            return capture_windows_selection_target().as_ref() == Some(&captured);
+        }
         unsafe {
             let foreground = HWND(captured.foreground_window as *mut _);
             if IsIconic(foreground).as_bool() {
@@ -1101,11 +1135,22 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
         let Some(pid) = captured.front_app_pid else {
             return false;
         };
+        let self_pid = std::process::id() as i32;
+        let has_window_or_element =
+            captured.dictation_window.is_some() || captured.dictation_element.is_some();
+        if !macos_material_target_is_usable(Some(pid), has_window_or_element, self_pid) {
+            return false;
+        }
         // Streaming writes usually already own the foreground application.
         // Do not reactivate it and sleep for 80ms on every delta; the caller
         // still validates the captured text control before posting keys.
-        if current_front_app_pid() == Some(pid) {
+        let current_pid = current_front_app_pid();
+        if current_pid == Some(pid) {
             return !strict_control || macos_target_is_current(captured, pid);
+        }
+        // Never yank focus away from another app back to OpenLess's own process.
+        if !macos_should_reactivate_target(pid, current_pid, self_pid) {
+            return false;
         }
         // The preview window is OpenLess's own window, or the user may have briefly
         // switched apps during a long recording (e.g. to copy reference material).
@@ -2571,5 +2616,21 @@ mod tests {
             Some(9999),
             Some(1001),
         ));
+    }
+
+    #[test]
+    fn macos_self_process_guard_prevents_focus_steal_and_windowless_paste() {
+        let self_pid = 5813;
+        // Hidden/windowless OpenLess process (e.g. right after start_minimized launch)
+        // must never be treated as a usable paste target.
+        assert!(!macos_material_target_is_usable(Some(self_pid), false, self_pid));
+        // An explicit visible OpenLess window/input stays usable when already foreground.
+        assert!(macos_material_target_is_usable(Some(self_pid), true, self_pid));
+        // External apps remain usable even if window metadata was unavailable.
+        assert!(macos_material_target_is_usable(Some(1156), false, self_pid));
+        // Never steal focus away from another app (e.g. Orca) back to OpenLess itself.
+        assert!(!macos_should_reactivate_target(self_pid, Some(1156), self_pid));
+        // Reactivating an external app (e.g. Orca) after switching away stays allowed.
+        assert!(macos_should_reactivate_target(1156, Some(9999), self_pid));
     }
 }
