@@ -814,8 +814,12 @@ fn polish_mode_persists_across_reload_and_changes_actual_polisher_strategy_vs_ra
 
     let recorded = calls.lock().unwrap().clone();
     assert_eq!(recorded.len(), 2);
-    assert_eq!(recorded[0], (openless_core::types::PolishMode::Formal, "builtin.formal".into(), false, String::new()));
-    assert_eq!(recorded[1].2, true);
+    assert_eq!(recorded[0].0, openless_core::types::PolishMode::Formal);
+    assert_eq!(recorded[0].1, "builtin.formal");
+    assert!(!recorded[0].2);
+    assert_eq!(recorded[1].0, openless_core::types::PolishMode::Formal);
+    assert_eq!(recorded[1].1, "builtin.formal");
+    assert!(recorded[1].2);
     assert_eq!(recorded[1].3, "English");
 }
 

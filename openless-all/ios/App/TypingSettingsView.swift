@@ -135,11 +135,6 @@ struct TypingSettingsView: View {
               .buttonStyle(.plain)
               .originMenuAnchor("typing.translationTarget", dialogAPI: dialogAPI)
             }
-                .padding(.horizontal, 16)
-                .frame(height: 50)
-                .contentShape(Rectangle())
-              }
-            }
           }
         }
       }

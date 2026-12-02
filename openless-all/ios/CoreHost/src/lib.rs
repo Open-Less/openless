@@ -58,6 +58,39 @@ mod vocabulary_tests;
 #[cfg(test)]
 mod tests;
 
+/// Preserves `TextPolisher::prepare` credential freezing for traditional compose/repolish
+/// while delegating execution to `SharedAuxiliaryTextPolisher` so Multimodal still works.
+struct IosAuxiliaryPolisher {
+    traditional: Arc<TextPolisherRouter>,
+    inner: openless_core::SharedAuxiliaryTextPolisher,
+}
+
+impl TextPolisher for IosAuxiliaryPolisher {
+    fn prepare(
+        &self,
+        context: Arc<DictationContext>,
+    ) -> BoxFuture<'static, Result<Option<Arc<dyn TextPolisher>>, BackendError>> {
+        if context.pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal {
+            return Box::pin(async { Ok(None) });
+        }
+        self.traditional.prepare(context)
+    }
+
+    fn polish(
+        &self,
+        session_id: SessionId,
+        context: Arc<DictationContext>,
+        raw_text: String,
+        partials: Arc<dyn TextStreamSink>,
+    ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+        self.inner.polish(session_id, context, raw_text, partials)
+    }
+
+    fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.inner.cancel(session_id)
+    }
+}
+
 type EventCallback = extern "C" fn(u64, *const u8, usize);
 type PCMCallback = extern "C" fn(u64, *const c_char, *const u8, usize);
 const MAX_JSON: usize = 256 * 1024;
@@ -855,12 +888,13 @@ fn create_with_marketplace(
                 Arc::new(provider_service.with_native_transcription(transcription.clone()));
             // Constructing the public marketplace service performs no request.
             deps.marketplace_config = Some(marketplace);
-            let auxiliary_polisher: Arc<dyn TextPolisher> = Arc::new(
-                openless_core::SharedAuxiliaryTextPolisher::new(
+            let auxiliary_polisher: Arc<dyn TextPolisher> = Arc::new(IosAuxiliaryPolisher {
+                traditional: polisher.clone(),
+                inner: openless_core::SharedAuxiliaryTextPolisher::new(
                     credentials.clone(),
                     polisher.clone(),
                 ),
-            );
+            });
             deps.services
                 .configure_auxiliary_runtime(auxiliary_polisher, transcription);
             deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
