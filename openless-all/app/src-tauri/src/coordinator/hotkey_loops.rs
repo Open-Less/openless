@@ -2279,6 +2279,7 @@ fn emit_fn_recording_pressed(inner: &Arc<Inner>) {
 }
 
 pub(super) fn reset_shortcut_held_state(inner: &Arc<Inner>) {
+    inner.window_hotkey_press_id.store(0, Ordering::SeqCst);
     if let Some(monitor) = inner.hotkey.lock().as_ref() {
         monitor.reset_held_state();
     }
@@ -2355,42 +2356,61 @@ pub(super) async fn handle_window_hotkey_event(
 
     #[cfg(target_os = "windows")]
     {
-        if !window_hotkey_fallback_enabled() {
-            if event_type == "keydown" && !repeat {
-                log::info!(
-                    "[window-hotkey] ignored because Windows lifecycle owner is the low-level hook"
-                );
-            }
-            return Ok(());
-        }
-
         let Some(trigger) = crate::shortcut_binding::legacy_modifier_trigger(
             &hotkey_runtime_target(inner).dictation,
         ) else {
             return Ok(());
         };
         if !window_key_matches_trigger(trigger, &key, &code) {
+            if event_type == "keydown" && !is_window_modifier_key(&key, &code) {
+                let press_id = inner.window_hotkey_press_id.swap(0, Ordering::SeqCst);
+                if press_id != 0 {
+                    log::info!(
+                        "[window-hotkey] companion key pressed during fallback; aborting trigger code={code}"
+                    );
+                    super::dictation::handle_trigger_combined(
+                        inner,
+                        crate::hotkey::HotkeyCombinedEdge {
+                            at: std::time::Instant::now(),
+                            press_id,
+                        },
+                    );
+                }
+            }
             return Ok(());
         }
 
+        // The Windows low-level hook normally consumes matched modifier keys before
+        // WebView2 sees them. If MainWindow still receives the key event while the
+        // low-level hook does not hold the trigger, accept it as a non-duplicating
+        // foreground fallback so dictation works inside OpenLess's own window too.
+        let explicit_fallback = window_hotkey_fallback_enabled();
         match event_type.as_str() {
             "keydown" => {
-                if repeat {
+                if repeat || low_level_trigger_held(inner) {
+                    return Ok(());
+                }
+                let press_id = crate::hotkey::next_press_id();
+                if inner
+                    .window_hotkey_press_id
+                    .compare_exchange(0, press_id, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     return Ok(());
                 }
                 log::info!(
-                    "[window-hotkey] pressed trigger={trigger:?} code={code} repeat={repeat}"
+                    "[window-hotkey] fallback pressed trigger={trigger:?} code={code} repeat={repeat} explicit={explicit_fallback}"
                 );
-                let press_id = crate::hotkey::next_press_id();
-                inner
-                    .window_hotkey_press_id
-                    .store(press_id, Ordering::SeqCst);
                 handle_pressed_edge(inner, std::time::Instant::now(), press_id).await;
             }
             "keyup" => {
-                log::info!("[window-hotkey] released trigger={trigger:?} code={code}");
                 let press_id = inner.window_hotkey_press_id.swap(0, Ordering::SeqCst);
-                handle_released_edge(inner, std::time::Instant::now(), press_id).await;
+                if press_id != 0 {
+                    log::info!(
+                        "[window-hotkey] fallback released trigger={trigger:?} code={code} explicit={explicit_fallback}"
+                    );
+                    handle_released_edge(inner, std::time::Instant::now(), press_id).await;
+                }
             }
             _ => {}
         }
@@ -2398,6 +2418,35 @@ pub(super) async fn handle_window_hotkey_event(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn low_level_trigger_held(inner: &Arc<Inner>) -> bool {
+    inner
+        .hotkey
+        .lock()
+        .as_ref()
+        .is_some_and(|monitor| monitor.is_trigger_held())
+}
+
+#[cfg(target_os = "windows")]
+fn is_window_modifier_key(key: &str, code: &str) -> bool {
+    matches!(
+        key,
+        "Control" | "Alt" | "AltGraph" | "Shift" | "Meta" | "CapsLock"
+    ) || matches!(
+        code,
+        "ControlLeft"
+            | "ControlRight"
+            | "AltLeft"
+            | "AltRight"
+            | "ShiftLeft"
+            | "ShiftRight"
+            | "MetaLeft"
+            | "MetaRight"
+            | "CapsLock"
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) fn window_hotkey_fallback_enabled() -> bool {
     crate::types::HotkeyCapability::current().explicit_fallback_available
 }

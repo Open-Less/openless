@@ -5287,7 +5287,7 @@ impl TauriTextInsertionSession {
                 // still visible. The caller retains the session and retries cleanup on cancel.
                 self.clear_composition(false).await?;
                 if self.context.insertion.allow_non_tsf_fallback {
-                    return self.copy_fallback(text).await;
+                    return self.paste_fallback_if_same_window(text).await;
                 }
                 return map_insert_status(status);
             }
@@ -5300,13 +5300,21 @@ impl TauriTextInsertionSession {
                     Err(error) => {
                         #[cfg(target_os = "windows")]
                         if self.context.insertion.allow_non_tsf_fallback {
-                            return self.copy_fallback(text).await;
+                            return self.paste_fallback_if_same_window(text).await;
                         }
                         return Err(error);
                     }
                 }
                 if self.context.insertion.allow_non_tsf_fallback {
-                    return map_insert_status(windows_unicode_fallback(&self.context, &text));
+                    let context = self.context.clone();
+                    let status = tauri::async_runtime::spawn_blocking(move || {
+                        windows_unicode_fallback(&context, &text)
+                    })
+                    .await
+                    .map_err(|error| {
+                        BackendError::new(BackendErrorCode::Internal, error.to_string())
+                    })?;
+                    return map_insert_status(status);
                 }
                 return Err(BackendError::new(
                     BackendErrorCode::Platform,
@@ -5315,10 +5323,11 @@ impl TauriTextInsertionSession {
             }
         }
         if let Err(error) = self.restore_insertion_target() {
-            // When the original target is unavailable, copy only — never paste or send keystrokes to the current focus.
+            // When the original target is unavailable, only paste if the exact same top-level
+            // Windows window is still foreground; otherwise copy only without sending keystrokes.
             #[cfg(target_os = "windows")]
             if self.context.insertion.allow_non_tsf_fallback {
-                return self.copy_fallback(text).await;
+                return self.paste_fallback_if_same_window(text).await;
             }
             #[cfg(target_os = "macos")]
             {
@@ -5383,7 +5392,7 @@ impl TauriTextInsertionSession {
                                 self.clear_composition(true).await?;
                                 if let Err(error) = self.restore_insertion_target() {
                                     if self.context.insertion.allow_non_tsf_fallback {
-                                        return self.copy_fallback(text).await;
+                                        return self.paste_fallback_if_same_window(text).await;
                                     }
                                     return Err(error);
                                 }
@@ -5399,13 +5408,27 @@ impl TauriTextInsertionSession {
                     if status == crate::types::InsertStatus::Failed
                         && self.context.insertion.allow_non_tsf_fallback
                     {
-                        windows_unicode_fallback(&self.context, &text)
+                        let context = self.context.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            windows_unicode_fallback(&context, &text)
+                        })
+                        .await
+                        .map_err(|error| {
+                            BackendError::new(BackendErrorCode::Internal, error.to_string())
+                        })?
                     } else {
                         status
                     }
                 }
                 openless_core::shared_types::WindowsInsertionMode::SendInput => {
-                    windows_unicode_fallback(&self.context, &text)
+                    let context = self.context.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        windows_unicode_fallback(&context, &text)
+                    })
+                    .await
+                    .map_err(|error| {
+                        BackendError::new(BackendErrorCode::Internal, error.to_string())
+                    })?
                 }
                 openless_core::shared_types::WindowsInsertionMode::Paste => {
                     let backend = Arc::clone(&self.backend);
@@ -5484,6 +5507,35 @@ impl TauriTextInsertionSession {
             BackendError::new(
                 BackendErrorCode::Internal,
                 format!("join Tauri clipboard fallback task: {error}"),
+            )
+        })?
+    }
+
+    #[cfg(target_os = "windows")]
+    async fn paste_fallback_if_same_window(
+        &self,
+        text: String,
+    ) -> Result<InsertOutcome, BackendError> {
+        let target = self.insertion_target.clone();
+        let context = self.context.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if crate::selection::windows_foreground_window_matches(&target) {
+                log::info!(
+                    "[core-adapter] Windows same foreground window remains active; falling back to clipboard paste"
+                );
+                map_insert_status(windows_clipboard_paste_fallback(&context, &text))
+            } else {
+                log::info!(
+                    "[core-adapter] Windows foreground window changed; copying transcript to clipboard without pasting"
+                );
+                map_insert_status(crate::insertion::TextInserter::new().copy_fallback(&text))
+            }
+        })
+        .await
+        .map_err(|error| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                format!("join Tauri clipboard paste fallback task: {error}"),
             )
         })?
     }
@@ -6015,7 +6067,46 @@ mod mac_insertion_lifecycle_tests {
 }
 
 #[cfg(target_os = "windows")]
+const WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD: usize = 120;
+
+#[cfg(target_os = "windows")]
+fn windows_clipboard_paste_fallback(
+    context: &DictationContext,
+    text: &str,
+) -> crate::types::InsertStatus {
+    let inserter = crate::insertion::TextInserter::new();
+    let status = inserter.insert_via_clipboard_fallback(
+        text,
+        context.insertion.restore_clipboard_after_paste,
+        context.insertion.paste_shortcut,
+    );
+    log::info!(
+        "[core-adapter] Windows clipboard paste fallback finished status={status:?} shortcut={:?}",
+        context.insertion.paste_shortcut
+    );
+    if status == crate::types::InsertStatus::Failed {
+        inserter.copy_fallback(text)
+    } else {
+        status
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn windows_unicode_fallback(context: &DictationContext, text: &str) -> crate::types::InsertStatus {
+    // When TSF fails on a long or multiline prompt, prefer an atomic clipboard paste over slow
+    // char-by-char SendInput (which can drop characters or turn newlines into premature Enter).
+    if context.insertion.windows_insertion_mode
+        == openless_core::shared_types::WindowsInsertionMode::Tsf
+        && context.insertion.allow_non_tsf_fallback
+        && (text.chars().count() >= WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD || text.contains('\n'))
+    {
+        log::info!(
+            "[core-adapter] Windows TSF failed on long/multiline text ({} chars); using clipboard paste fallback",
+            text.chars().count()
+        );
+        return windows_clipboard_paste_fallback(context, text);
+    }
+
     let inserter = crate::insertion::TextInserter::new();
     let status = inserter.insert_via_unicode_keystrokes(
         text,
@@ -6030,7 +6121,7 @@ fn windows_unicode_fallback(context: &DictationContext, text: &str) -> crate::ty
     {
         status
     } else {
-        inserter.copy_fallback(text)
+        windows_clipboard_paste_fallback(context, text)
     }
 }
 

@@ -729,6 +729,27 @@ impl VolcengineStreamingASR {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(VolcengineASRError::NoFinalResult),
             Err(_) => {
+                let partial_fallback = {
+                    let st = self.state.lock();
+                    if st.last_partial_text.is_empty() {
+                        None
+                    } else {
+                        let duration_ms = st
+                            .start
+                            .map(|s| s.elapsed().as_millis() as u64)
+                            .unwrap_or(0);
+                        Some((st.last_partial_text.clone(), duration_ms))
+                    }
+                };
+                if let Some((text, duration_ms)) = partial_fallback {
+                    log::warn!(
+                        "[asr] final result timed out after {} ms; recovering partial transcript ({} chars)",
+                        timeout.as_millis(),
+                        text.chars().count(),
+                    );
+                    self.cancel();
+                    return Ok(RawTranscript { text, duration_ms });
+                }
                 log::error!(
                     "[asr] final result timed out after {} ms",
                     timeout.as_millis()
@@ -802,6 +823,29 @@ impl VolcengineStreamingASR {
     /// Returns `false` once the session has terminated (caller should stop reading).
     fn handle_frame(&self, data: &[u8]) -> bool {
         let Some(parsed) = frame::parse(data) else {
+            // Volcengine occasionally emits an event-flagged FullServerResponse (0x94)
+            // with event 152 (SessionFinished) on long recordings after silence. If we
+            // already sent the final audio frame and have accumulated partial text,
+            // settle immediately instead of idling for FINAL_RESULT_TIMEOUT (12s).
+            if data.len() >= 8
+                && data[1] == 0x94
+                && u32::from_be_bytes([data[4], data[5], data[6], data[7]]) == 152
+            {
+                let ending_with_partial = {
+                    let st = self.state.lock();
+                    st.ending && !st.last_partial_text.is_empty()
+                };
+                if ending_with_partial {
+                    log::warn!(
+                        "[asr] received Volcengine SessionFinished event (0x94/152) while finalizing; settling with accumulated partial transcript"
+                    );
+                    self.resolve_with_partial_or_error(
+                        VolcengineASRError::FinalResultTimeout,
+                        false,
+                    );
+                    return false;
+                }
+            }
             log::error!("[asr] 帧解析失败 raw={}", hex_prefix(data, 32));
             return true;
         };
