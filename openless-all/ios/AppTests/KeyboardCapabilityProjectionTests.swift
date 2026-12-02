@@ -33,15 +33,15 @@ import Testing
     let library = try JSONDecoder().decode(KeyboardCapabilityProjection.Library.self, from: data)
     let ready = try #require(KeyboardCapabilityProjection(
       developerMode: true,
-      llm: .init(canAttemptPolish: true, canAttemptTranslation: true, canAttemptHelpWrite: true),
-      translation: .init(effectiveTargetLanguages: ["English"])
+      llm: .init(canAttemptPolish: true, canAttemptHelpWrite: true, canAttemptTranslation: true),
+      translation: .init(targetLanguages: ["English"], effectiveTargetLanguages: ["English"], workingLanguages: [])
     ).project(styles: library, revision: UUID()))
     #expect(ready.activeStyleID == "builtin.formal")
 
     let unready = try #require(KeyboardCapabilityProjection(
       developerMode: false,
-      llm: .init(canAttemptPolish: true, canAttemptTranslation: true, canAttemptHelpWrite: true),
-      translation: .init(effectiveTargetLanguages: ["English"])
+      llm: .init(canAttemptPolish: true, canAttemptHelpWrite: true, canAttemptTranslation: true),
+      translation: .init(targetLanguages: ["English"], effectiveTargetLanguages: ["English"], workingLanguages: [])
     ).project(styles: library, revision: UUID()))
     #expect(unready.activeStyleID == "builtin.raw")
   }
