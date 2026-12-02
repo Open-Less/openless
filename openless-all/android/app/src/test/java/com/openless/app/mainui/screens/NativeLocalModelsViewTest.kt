@@ -109,6 +109,20 @@ class NativeLocalModelsViewTest {
             view.close()
         }
     }
+    @Test fun nativeReadOnlyCapabilitiesDisableDownloadActionsWithoutPretendOperations(){
+        Robolectric.buildActivity(Activity::class.java).setup().use{owner->
+            val host=Host()
+            val view=NativeLocalModelsView(owner.get(),host,NativeMainCapabilities(setOf("get_native_local_models"),false,false,false),MainUiTheme.light())
+            owner.get().setContentView(view);host.pump()
+            val downloads=all(view).filterIsInstance<Button>().filter{it.text=="Download"}
+            assertEquals(2,downloads.size)
+            assertTrue(downloads.none{it.isEnabled})
+            assertTrue(all(view).filterIsInstance<NativeOptionPicker>().none{it.isEnabled})
+            downloads.forEach{it.performClick()};host.pump()
+            assertTrue(host.requests.all{it.first=="get_native_local_models"})
+            view.close()
+        }
+    }
     @Test fun closingLegacyPageCancelsItsQueuedRead(){
         Robolectric.buildActivity(Activity::class.java).setup().use{owner->
             val host=Host();val view=NativeLocalModelsView(owner.get(),host,NativeMainCapabilities(setOf("list_local_models"),false,false,false),MainUiTheme.light())

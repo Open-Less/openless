@@ -545,7 +545,7 @@ class NativeMainActivityTest {
         host.settingsSupported = true
         val activity = start("settings")
         val groups = all(root(activity)).filterIsInstance<MainSettingsGroup>()
-        assertEquals(listOf("Account", "General", "Keyboard settings", "Data and privacy", "Advanced"),
+        assertEquals(listOf("Account", "Voice and input", "General", "Help and about", "Advanced"),
             groups.map { (it.getChildAt(0) as TextView).text.toString() })
         assertFalse(texts(root(activity)).contains("fixture-provider"))
         assertFalse(host.commands.contains("get_credentials"))
@@ -771,10 +771,10 @@ class NativeMainActivityTest {
         val activity = start("settings")
         tapSettingsRow(activity, "Keyboard and floating overlay")
         tapSettingsRow(activity, "Shizuku status and recovery")
-        val menu = latestDialog()
-        assertTrue(texts(menu.window!!.decorView).contains("Check status"))
-        assertTrue(texts(menu.window!!.decorView).contains("Recover accessibility service"))
-        menu.listView.performItemClick(menu.listView.getChildAt(3), 3, 3); settle()
+        assertTrue(all(root(activity)).any { it is NativeShizukuSettingsView })
+        assertTrue(texts(root(activity)).contains("Check status"))
+        assertTrue(texts(root(activity)).contains("Recover accessibility service"))
+        tapSettingsRow(activity, "Recover accessibility service")
         val confirm = latestDialog()
         assertTrue(texts(confirm.window!!.decorView).contains("Recover accessibility service?"))
         confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
@@ -873,15 +873,15 @@ class NativeMainActivityTest {
         host.settingsSupported=true
         val activity=start("settings");tapSettingsRow(activity,"Keyboard and floating overlay")
         val screen=ReflectionHelpers.getField<NativeMainScreen>(activity,"screen")
-        val status=ReflectionHelpers.getField<TextView>(screen,"overlayStatus")
-        status.text="stale overlay sentinel"
+        val status=ReflectionHelpers.getField<MainSettingsRow>(screen,"overlayStatus")
+        status.bindValue("stale overlay sentinel")
         val requests=host.requests.size
         NativeCoreEvents.onCoreEvent("android:overlay-state","{}");mainLooper().idle()
-        assertNotEquals("stale overlay sentinel",status.text.toString())
+        assertFalse(status.contentDescription.toString().contains("stale overlay sentinel"))
         assertEquals(requests,host.requests.size)
-        controller!!.pause().stop();status.text="disposed overlay sentinel"
+        controller!!.pause().stop();status.bindValue("disposed overlay sentinel")
         NativeCoreEvents.onCoreEvent("android:overlay-state","{}");mainLooper().idle()
-        assertEquals("disposed overlay sentinel",status.text.toString())
+        assertTrue(status.contentDescription.toString().contains("disposed overlay sentinel"))
     }
     @Test fun legacyModelCatalogIsReachableFromAdvancedAndUsesTheSameCorrectSizesAsChannels() {
         host.settingsSupported=true
@@ -898,7 +898,11 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).any{it.contains("read-only catalog")})
         assertFalse(host.commands.contains("get_native_local_models"))
         activity.onBackPressedDispatcher.onBackPressed();settle()
-        assertTrue(texts(root(activity)).contains("Speech and language models"))
+        assertTrue(texts(root(activity)).contains("Speech configuration"))
+        assertEquals(View.GONE, dock(activity).visibility)
+        activity.onBackPressedDispatcher.onBackPressed();settle()
+        tapSettingsRow(activity,"Speech and language models")
+        tapSettingsRow(activity,"Manage Sherpa models")
         assertTrue(texts(root(activity)).any{it.contains("1.0 KiB")})
         assertTrue(texts(root(activity)).any{it.contains("1.0 MiB")})
         assertTrue(host.mutationArguments.isEmpty())
@@ -1236,6 +1240,148 @@ class NativeMainActivityTest {
         dispatch(false)
         assertEquals(View.VISIBLE, dock(activity).visibility)
         assertTrue(scroll.paddingBottom >= dock(activity).height + 24)
+    }
+    @Test fun settingsSearchFiltersInPlaceAndSurvivesSecondaryPageAndRecreation() {
+        host.settingsSupported = true
+        val activity = start("settings")
+        val home = all(root(activity)).filterIsInstance<NativeSettingsHomeView>().single()
+        all(root(activity)).single { it.contentDescription == "Search settings" }.performClick(); settle()
+        val field = all(root(activity)).filterIsInstance<EditText>().single()
+        field.setText("Sherpa"); settle()
+        assertSame(home, all(root(activity)).filterIsInstance<NativeSettingsHomeView>().single())
+        val matches = all(home).filterIsInstance<MainSettingsRow>().filter { it.isShown }
+        assertEquals(1, matches.size)
+        assertTrue(matches.single().contentDescription.toString().startsWith("Local speech models"))
+        activity.onCoreEvent("preferences", "{}")
+        mainLooper().idleFor(java.time.Duration.ofMillis(300)); settle()
+        assertSame(field, all(root(activity)).filterIsInstance<EditText>().single())
+        tapSettingsRow(activity, "Local speech models")
+        assertEquals(View.GONE, dock(activity).visibility)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals("Sherpa", all(root(activity)).filterIsInstance<EditText>().single().text.toString())
+        controller!!.recreate(); settle()
+        val recreated = controller!!.get()
+        assertEquals("Sherpa", all(root(recreated)).filterIsInstance<EditText>().single().text.toString())
+        all(root(recreated)).single { it.contentDescription == "Close search" }.performClick(); settle()
+        assertTrue(all(root(recreated)).none { it is EditText })
+        assertEquals(9, all(root(recreated)).filterIsInstance<NativeSettingsHomeView>().flatMap(::all).filterIsInstance<MainSettingsRow>().count { it.isShown })
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun nestedSettingsReturnToTheirActualSourceAfterRecreation() {
+        host.settingsSupported = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Advanced settings")
+        tapSettingsRow(activity, "Processing mode")
+        tapSettingsRow(activity, "Manage Sherpa models")
+        controller!!.recreate(); settle()
+        val recreated = controller!!.get()
+        recreated.onBackPressedDispatcher.onBackPressed(); settle()
+        assertTrue(all(root(recreated)).any { it is NativeSpeechSettingsView })
+        assertEquals(View.GONE, dock(recreated).visibility)
+        recreated.onBackPressedDispatcher.onBackPressed(); settle()
+        assertTrue(all(root(recreated)).any { it is NativeAdvancedSettingsView })
+        assertEquals(View.GONE, dock(recreated).visibility)
+        recreated.onBackPressedDispatcher.onBackPressed(); settle()
+        assertTrue(all(root(recreated)).any { it is NativeSettingsHomeView })
+        assertEquals(View.VISIBLE, dock(recreated).visibility)
+    }
+    @Test fun settingsTranslationConfigurationReturnsThroughTranslationInsteadOfSettingsRoot() {
+        host.settingsSupported = true; host.batchBPorts = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Translation")
+        assertTrue(texts(root(activity)).contains("English"))
+        assertEquals(View.GONE, dock(activity).visibility)
+        tapSettingsRow(activity, "Configure text model")
+        assertTrue(all(root(activity)).any { it is NativeSpeechSettingsView })
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertTrue(texts(root(activity)).contains("Translation model"))
+        assertEquals(View.GONE, dock(activity).visibility)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.VISIBLE, dock(activity).visibility)
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun pipelineSwitchReusesThePageAndControlsAndNeverReloadsChannelLists() {
+        host.settingsSupported = true; host.omniModelPorts = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Speech and language models")
+        val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
+        val control = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
+        val channels = host.commands.count { it == "list_channels" }
+        button(control, "Multimodal audio").performClick(); settle()
+        assertSame(view, all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single())
+        assertSame(control, all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single())
+        assertTrue(button(control, "Multimodal audio").isSelected)
+        button(control, "Transcribe + polish").performClick(); settle()
+        assertTrue(button(control, "Transcribe + polish").isSelected)
+        assertEquals(channels, host.commands.count { it == "list_channels" })
+        assertEquals(2, host.mutationArguments.size)
+        assertEquals(7L, host.mutationArguments.first().getLong("expectedRevision"))
+        assertEquals(8L, host.mutationArguments.last().getLong("expectedRevision"))
+    }
+    @Test fun unknownPipelineDoesNotOfferASelectionThatWouldOverwriteAnUnrecognizedMode() {
+        host.settingsSupported = true; host.omniModelPorts = true
+        ReflectionHelpers.getField<JSONObject>(host, "preferences").put("pipelineMode", "future-mode")
+        val activity = start("settings")
+        tapSettingsRow(activity, "Speech and language models")
+        val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
+        val selector = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
+        assertTrue(all(selector).filterIsInstance<Button>().none { it.isEnabled })
+        assertTrue(texts(view).any { it.contains("cannot be changed here") })
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun uncertainPipelineAcknowledgementReadsBackWithoutReplayingOrRebuilding() {
+        host.settingsSupported = true; host.omniModelPorts = true
+        val activity = start("settings")
+        tapSettingsRow(activity, "Speech and language models")
+        val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
+        val selector = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
+        host.failSettingMutation = true // Backend applies the edit, but its acknowledgement is lost.
+        button(selector, "Multimodal audio").performClick(); settle()
+        assertEquals(1, host.mutationArguments.size)
+        assertSame(view, all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single())
+        assertTrue(button(selector, "Multimodal audio").isSelected)
+        assertFalse(view.busy)
+        assertEquals(2, host.commands.count { it == "get_settings_snapshot" })
+        assertTrue(texts(view).any { it.contains("not confirmed") })
+    }
+    @Test fun returningFromAndroidSettingsRefreshesTheSameRowsWithoutWritingOrStartingCapture() {
+        val activity = start("settings")
+        tapSettingsRow(activity, "Keyboard and floating overlay")
+        val view = all(root(activity)).filterIsInstance<NativeInputSettingsView>().single()
+        val ime = all(view).filterIsInstance<MainSettingsRow>().single { it.contentDescription.toString().startsWith("IME status,") }
+        val mic = all(view).filterIsInstance<MainSettingsRow>().single { it.contentDescription.toString().startsWith("Microphone permission,") }
+        assertTrue(mic.contentDescription.toString().contains("Not allowed"))
+        android.provider.Settings.Secure.putString(activity.contentResolver, android.provider.Settings.Secure.ENABLED_INPUT_METHODS,
+            "${activity.packageName}/.OpenLessImeService")
+        android.provider.Settings.Secure.putString(activity.contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD,
+            "${activity.packageName}/.OpenLessImeService")
+        shadowOf(activity.application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        controller!!.pause().resume(); settle()
+        assertSame(view, all(root(activity)).filterIsInstance<NativeInputSettingsView>().single())
+        assertTrue(ime.contentDescription.toString().contains("Enabled · Default"))
+        assertTrue(mic.contentDescription.toString().contains("Allowed"))
+        assertTrue(host.mutationArguments.isEmpty())
+        assertTrue(host.commands.none { it.contains("start_dictation") })
+        assertNull(shadowOf(activity).lastRequestedPermission)
+    }
+    @Test fun aboutLinksUseExternalBrowserAndShizukuIsAChildOfInput() {
+        val activity = start("settings")
+        tapSettingsRow(activity, "About OpenLess")
+        assertEquals(View.GONE, dock(activity).visibility)
+        assertNull(shadowOf(activity).nextStartedActivity)
+        tapSettingsRow(activity, "Help center")
+        assertEquals("https://openless.top", shadowOf(activity).nextStartedActivity.data.toString())
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        tapSettingsRow(activity, "Keyboard and floating overlay")
+        tapSettingsRow(activity, "Shizuku status and recovery")
+        assertTrue(all(root(activity)).any { it is NativeShizukuSettingsView })
+        tapSettingsRow(activity, "Recover accessibility service")
+        assertTrue(ReflectionHelpers.getField<NativeMainScreen>(activity, "screen").hasModal)
+        latestDialog().getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertTrue(all(root(activity)).any { it is NativeInputSettingsView })
+        assertEquals(View.GONE, dock(activity).visibility)
+        assertTrue(host.mutationArguments.isEmpty())
     }
     @Test fun voiceEditEntryShowsTruthfulNoticeAndDoesNotWriteToExternalTarget() {
         val activity = start(panel = "voice-edit")

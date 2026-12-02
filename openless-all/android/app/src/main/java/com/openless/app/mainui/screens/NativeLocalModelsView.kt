@@ -23,6 +23,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
     private var dialog: NativeSheetDialog? = null
     private val mirrors = mutableMapOf<String, String?>()
     private var displayedProgress: Pair<android.widget.TextView, NativeLevelMeter>? = null
+    val hasModal get() = dialog?.isShowing == true
     var busy = false
         private set
     private val poll = Runnable { refresh() }
@@ -77,6 +78,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
             }, {
                 snapshot = null
                 notice.text = t("无法读取模型状态，请刷新。", "Could not read model status. Refresh to retry.")
+                notice.visibility = View.VISIBLE
                 list.removeAllViews()
                 action(list, t("刷新状态", "Refresh status")) { refresh() }
             })
@@ -86,6 +88,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
     private fun readLegacyCatalog() {
         reading = true
         notice.text = t("正在读取模型目录…", "Loading model catalog…")
+        notice.visibility = View.VISIBLE
         gateway.invoke(scope, "list_local_models", decode = NativeScreenData::localModels) { reply ->
             if (closed) return@invoke
             reading = false; list.removeAllViews()
@@ -121,18 +124,20 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
     private fun render(data: Snapshot) {
         list.removeAllViews()
         displayedProgress = null
-        val options = card(list, t("下载与识别偏好", "Download and recognition preferences"))
+        notice.visibility = if (notice.text.isEmpty()) View.GONE else View.VISIBLE
+        val options = MainSettingsGroup(activity, t("下载与识别偏好", "Download and recognition preferences"), theme)
+        list.addView(options, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(MainUiSpace.SECTION) })
         val toggle = NativeSwitch(activity, theme).apply {
             text = t("云端识别失败时使用本地模型", "Use local model if cloud ASR fails")
             isChecked = data.fallback
-            isEnabled = "update_setting_fields" in caps.commands && (data.fallback || data.models.any { it.modelId == data.fallbackModel && it.installed })
+            isEnabled = "update_setting_fields" in caps.commands && "get_settings_snapshot" in caps.commands && (data.fallback || data.models.any { it.modelId == data.fallbackModel && it.installed })
             setOnCheckedChangeListener { _, enabled -> if (!busy && !closed) saveFallback(enabled) }
         }
-        options.addView(toggle)
+        options.addControl(toggle)
         val fallbackName = data.models.firstOrNull { it.modelId == data.fallbackModel }?.displayName
             ?: t("尚未选择可用模型", "No available model selected")
-        options.addView(MainUiViews.text(activity, t("备用模型：$fallbackName", "Fallback model: $fallbackName"), 13f, theme.secondaryText))
-        options.addView(MainUiViews.text(activity, t("备用模型需要先下载。正在使用或作为备用的模型，须停用后才能删除。", "Download the fallback model first. Disable an active or reserved fallback model before deleting it."), 13f, theme.secondaryText))
+        options.addRow(MainSettingsRow(activity, t("备用模型：$fallbackName", "Fallback model: $fallbackName"), theme = theme, glyph = SettingsGlyph.LEAF))
+        options.footer(t("备用模型需要先下载。正在使用或作为备用的模型，须停用后才能删除。", "Download the fallback model first. Disable an active or reserved fallback model before deleting it."))
         action(list, t("刷新状态", "Refresh status")) { snapshot = null; refresh() }
         for (model in data.models) {
             val item = card(list, model.displayName)
@@ -148,6 +153,8 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
                 else -> t("未安装", "Not installed")
             }
             item.addView(MainUiViews.text(activity, label, 14f, if (selected) theme.accent else theme.secondaryText))
+            val metadata = listOfNotNull(NativeSettingsCopy(copy).runtime(model.runtime), model.sizeBytes?.let(NativeModelFormatting::bytes)).joinToString(" · ")
+            item.addView(MainUiViews.text(activity, metadata, 13f, theme.secondaryText))
             if (state?.active == true) {
                 val cancelled = state.phase == "cancelling"
                 val detail = MainUiViews.text(activity, "", 14f, theme.secondaryText)
@@ -156,7 +163,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
                 updateProgress(state, detail, meter)
                 item.addView(detail)
                 item.addView(meter, LayoutParams(-1, activity.dp(10)))
-                action(item, t("取消下载", "Cancel download"), !cancelled) { operate("cancel_native_model_download", model) }
+                action(item, t("取消下载", "Cancel download"), !cancelled && "cancel_native_model_download" in caps.commands) { operate("cancel_native_model_download", model) }
                 continue
             }
             val available = data.download?.active != true
@@ -171,17 +178,17 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
                     "modelscope" -> "ModelScope"
                     else -> "GitHub Releases"
                 } }, theme, initial = sources.indexOf(selectedMirror)) { index -> mirrors[model.modelId] = sources[index] }
-                    .apply { isEnabled = available })
-                if (selected) action(item, t("停止使用本地模型", "Disable local model"), available) { operate("disable_native_model", model) }
-                action(item, if (model.downloadedBytes > 0) t("继续下载", "Resume download") else t("下载", "Download"), available) { operate("start_native_model_download", model) }
-                if (model.downloadedBytes > 0) action(item, t("清理未完成缓存", "Clear partial download"), available) {
+                    .apply { isEnabled = available && "start_native_model_download" in caps.commands })
+                if (selected) action(item, t("停止使用本地模型", "Disable local model"), available && "disable_native_model" in caps.commands) { operate("disable_native_model", model) }
+                action(item, if (model.downloadedBytes > 0) t("继续下载", "Resume download") else t("下载", "Download"), available && "start_native_model_download" in caps.commands) { operate("start_native_model_download", model) }
+                if (model.downloadedBytes > 0) action(item, t("清理未完成缓存", "Clear partial download"), available && "cleanup_native_model" in caps.commands) {
                     confirm(t("清理未完成的模型文件？", "Clear downloaded partial files?")) { operate("cleanup_native_model", model) }
                 }
             } else {
-                action(item, if (selected) t("停止使用本地模型", "Disable local model") else t("使用此模型", "Use this model"), available) {
+                action(item, if (selected) t("停止使用本地模型", "Disable local model") else t("使用此模型", "Use this model"), available && (if (selected) "disable_native_model" else "activate_native_model") in caps.commands) {
                     operate(if (selected) "disable_native_model" else "activate_native_model", model)
                 }
-                if (!selected && !(data.fallback && data.fallbackModel == model.modelId)) action(item, t("删除模型", "Delete model"), available) {
+                if (!selected && !(data.fallback && data.fallbackModel == model.modelId)) action(item, t("删除模型", "Delete model"), available && "delete_native_model" in caps.commands) {
                     confirm(t("删除已安装的模型？", "Delete the installed model?")) { operate("delete_native_model", model) }
                 }
             }
@@ -215,6 +222,7 @@ internal class NativeLocalModelsView(private val activity: Activity, private val
         if (busy || closed || command !in caps.commands) return
         setBusy(true)
         notice.text = t("正在处理…", "Working…")
+        notice.visibility = View.VISIBLE
         val args = JSONObject().put("modelId", model.modelId)
         if (command == "start_native_model_download") mirrors[model.modelId]?.takeIf { it in model.supportedMirrors }?.let { args.put("mirror", it) }
         gateway.invoke(scope, command, args, { it }) { finish(it.isSuccess) }

@@ -28,7 +28,9 @@ being migrated. Keeping their classes/JNI names is not proof they work.
   below-navigation notices, route/style/scroll restoration and native modal
   controls are present. See [the mobile UI alignment audit](MOBILE_UI_ALIGNMENT.md)
   for tested changes and the substantial remaining design gaps; this is not full
-  iOS/prototype parity.
+  iOS/prototype parity. The [settings alignment follow-up](SETTINGS_ALIGNMENT.md)
+  documents the searchable five-group L1, platform-specific input/Shizuku pages,
+  source-aware L2 return routes and in-place pipeline/status updates.
 - Real retained-history/activity reads, paged history details, vocabulary CRUD,
   style activation, independent marketplace list/detail/install pages, native
   settings and channel editing. The market query/sort/results survive tab and

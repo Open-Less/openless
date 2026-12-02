@@ -35,6 +35,7 @@ internal class NativeAccountSettingsView(
     private var account: JSONObject? = flow.account
     private var closed = false
     private var configDialog: NativeSheetDialog? = null
+    val hasModal get() = configDialog?.isShowing == true
     var busy = false
         private set
     private fun t(zh: String, en: String) = copy.text(zh, en)
@@ -88,9 +89,10 @@ internal class NativeAccountSettingsView(
             else -> t("账户与授权", "Account and authorization")
         }
         val group = actionGroups.getOrPut(title) { MainSettingsGroup(activity, title, theme).also {
-            actions.addView(it, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(20) })
+            actions.addView(it, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(MainUiSpace.SECTION) })
         } }
-        group.addRow(MainSettingsRow(activity, label, theme = theme, onClick = {
+        group.addRow(MainSettingsRow(activity, label, theme = theme,
+            glyph = if (command in setOf("cloud_sync_e2ee_sign_out", "sign_out_native_account")) SettingsGlyph.SHIELD else SettingsGlyph.PERSON, onClick = {
             if (!closed && !busy) run()
         }).apply { isEnabled = !busy; alpha = if (busy) 0.45f else 1f })
     }
@@ -136,6 +138,11 @@ internal class NativeAccountSettingsView(
         val ticket = flow.ticket
         if (ticket != null) {
             state.addView(MainUiViews.text(activity, ticket.code, 24f, theme.text, true).apply { setTextIsSelectable(true) })
+            action(t("复制授权码", "Copy authorization code")) {
+                (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("GitHub", ticket.code))
+                NativeToast.show(activity, t("已复制授权码", "Authorization code copied"), theme)
+            }
             action(t("打开 GitHub 授权", "Open GitHub authorization")) {
                 runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, ticket.verify)) }
                     .onFailure { message.text = t("无法打开浏览器。", "Could not open the browser.") }

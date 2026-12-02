@@ -92,8 +92,8 @@ class MainSettingsGroup(context: Context, title: CharSequence,
 
     init {
         orientation = VERTICAL
-        addView(MainUiViews.text(context, title, 14f, theme.secondaryText, true).apply {
-            setPadding(context.dp(8), 0, context.dp(8), context.dp(8))
+        addView(MainUiViews.text(context, title, 13f, theme.secondaryText).apply {
+            setPadding(context.dp(16), 0, context.dp(16), context.dp(8))
             if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         })
         addView(rows, LayoutParams(-1, -2))
@@ -101,16 +101,32 @@ class MainSettingsGroup(context: Context, title: CharSequence,
 
     fun footer(value: CharSequence) {
         addView(MainUiViews.text(context, value, 13f, theme.secondaryText).apply {
-            setPadding(context.dp(8), context.dp(8), context.dp(8), 0)
+            setPadding(context.dp(16), context.dp(8), context.dp(16), 0)
         }, LayoutParams(-1, -2))
     }
 
-    fun addRow(row: MainSettingsRow) {
-        if ((0 until rows.childCount).any { rows.getChildAt(it) is MainSettingsRow }) rows.addView(View(context).apply {
-            setBackgroundColor(theme.outline)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LayoutParams(-1, context.dp(1)).apply { marginStart = context.dp(56); marginEnd = context.dp(16) })
-        rows.addView(row, LayoutParams(-1, -2))
+    private val dividers = mutableMapOf<View, View>()
+    fun addRow(row: MainSettingsRow) = addControl(row)
+    fun addControl(control: View) {
+        if (rows.childCount > 0) {
+            val divider = View(context).apply {
+                setBackgroundColor(theme.outline)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            dividers[control] = divider
+            rows.addView(divider, LayoutParams(-1, context.dp(1)).apply { marginStart = context.dp(56); marginEnd = context.dp(16) })
+        }
+        rows.addView(control, LayoutParams(-1, -2))
+    }
+    fun updateDividers() {
+        var precedingVisible = false
+        for (index in 0 until rows.childCount) {
+            val child = rows.getChildAt(index)
+            if (child in dividers.values) continue
+            val visible = child.visibility != GONE
+            dividers[child]?.visibility = if (precedingVisible && visible) VISIBLE else GONE
+            if (visible) precedingVisible = true
+        }
     }
 }
 
@@ -126,7 +142,7 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
     private val labels = MainUiViews.column(context)
     private val titleView = MainUiViews.text(context, title, if (featured) 20f else 17f, theme.text, featured)
     private val large = context.resources.configuration.fontScale >= 1.3f
-    private val chromeWidth = context.dp((if (featured) 60 + 14 else 30 + 12) + if (onClick != null) 15 + 8 else 0)
+    private val chromeWidth = context.dp((if (featured) 52 + 14 else 30 + 12) + if (onClick != null) 15 + 8 else 0)
     private var stackedValue = large
     private fun arrangeValue(value: CharSequence, rowWidth: Int = width) {
         // Use rendered text widths, not character counts: CJK, narrow phones and
@@ -175,10 +191,10 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
             background = rounded((glyphColor and 0xffffff) or 0x26000000, context.dp(if (featured) 30f else 8f))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val iconSize = context.dp(if (featured) 60 else 30)
+        val iconSize = context.dp(if (featured) 52 else 30)
         addView(icon, LayoutParams(iconSize, iconSize).apply { marginEnd = context.dp(if (featured) 14 else 12) })
         labels.addView(titleView)
-        if (subtitle.isNotEmpty()) labels.addView(MainUiViews.text(context, subtitle, 14f, theme.secondaryText))
+        if (subtitle.isNotEmpty()) labels.addView(MainUiViews.text(context, subtitle, 13f, theme.secondaryText))
         valueView.visibility = if (value.isEmpty()) GONE else VISIBLE
         if (large) labels.addView(valueView)
         addView(labels, LayoutParams(0, -2, 1f))

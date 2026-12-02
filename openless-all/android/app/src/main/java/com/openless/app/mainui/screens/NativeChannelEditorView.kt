@@ -27,6 +27,7 @@ internal class NativeChannelEditorView(
     private var activeOmni: String? = null
     private var dialog: NativeSheetDialog? = null
     private var unconfirmed = false
+    val hasModal get() = dialog?.isShowing == true
     var busy = false
         private set
     private fun t(zh: String, en: String) = copy.text(zh, en)

@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var screen: NativeMainScreen? = null
     private var screenRouteKey: String? = null
     private var settingsRoute: NativeSettingsRoute? = null
+    private val settingsHomeState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeSettingsHomeState::class.java] }
     private var themeMode = "system"
     private val currentTheme get() = MainUiTheme.appearance(this, themeMode)
     private var historyItemsToRestore = 0
@@ -98,10 +99,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
-        if (active && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null) showRoute(false)
+        if (active && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null && !(destination == MainDestination.SETTINGS && settingsHomeState.searchOpen)) showRoute(false)
     }
     private fun t(zh: String, en: String) = copy.text(zh, en)
-    private fun routeKey() = destination.name + ":" + section.name + (settingsRoute?.let { ":${it.page}:${it.channelId.orEmpty()}" } ?: "")
+    private fun routeKey() = destination.name + ":" + section.name + (settingsRoute?.let { ":${it.page}:${it.channelId.orEmpty()}:${it.ancestors.joinToString(",") { page -> page.name }}" } ?: "")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,7 +120,15 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         uncertainMutation = savedInstanceState?.getBoolean("main.uncertainMutation", false) ?: false
         if (destination == MainDestination.SETTINGS) {
             settingsRoute = NativeSettingsRoute.Page.values().firstOrNull { it.name == savedInstanceState?.getString("main.settingsPage") }
-                ?.let { NativeSettingsRoute(it, savedInstanceState?.getString("main.channelId")) }
+                ?.let { page ->
+                    val savedParents = savedInstanceState?.getStringArrayList("main.settingsAncestors")
+                    runCatching { NativeSettingsRoute(page, savedInstanceState?.getString("main.channelId"),
+                        savedParents?.map { NativeSettingsRoute.Page.valueOf(it) } ?: NativeSettingsRoute(page).ancestors) }.getOrNull()
+                }
+        }
+        if (savedInstanceState != null) {
+            settingsHomeState.query = savedInstanceState.getString("main.settingsQuery").orEmpty()
+            settingsHomeState.searchOpen = savedInstanceState.getBoolean("main.settingsSearchOpen", false)
         }
         historyItemsToRestore = savedInstanceState?.getInt("main.historyShown", 0)?.coerceAtLeast(0) ?: 0
         detailId = savedInstanceState?.getString("main.historyDetailId")?.takeIf { it.isNotBlank() }
@@ -173,6 +182,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 // Dialog windows handle their own Back first. Busy dialogs are explicitly non-cancellable.
                 if (screen?.isBusy == true || screen?.hasModal == true) return
                 if (historyDeleting || historyDeleteDialog?.isShowing == true || styleDetailView?.busy == true) return
+                if (screen?.closeSettingsSearch() == true) return
                 if (styleDetailId != null) { closeStyleDetail(); return }
                 if (detailId != null) { closeHistoryDetail(); return }
                 if (settingsRoute != null) { openSettingsPage(settingsRoute?.parent); return }
@@ -271,6 +281,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         outState.putString("main.section", section.name)
         outState.putString("main.settingsPage", settingsRoute?.page?.name)
         outState.putString("main.channelId", settingsRoute?.channelId)
+        settingsRoute?.let { outState.putStringArrayList("main.settingsAncestors", ArrayList(it.ancestors.map { p -> p.name })) }
+        outState.putString("main.settingsQuery", settingsHomeState.query)
+        outState.putBoolean("main.settingsSearchOpen", settingsHomeState.searchOpen)
         outState.putInt("main.historyShown", historyItemsToRestore)
         outState.putInt("main.sourceClearance", sourceClearance)
         // Persist identity, not potentially megabytes of transcript text in the Binder Bundle.
@@ -381,7 +394,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         destination = MainDestination.values().firstOrNull { it.name == parts.firstOrNull() } ?: MainDestination.OVERVIEW
         section = StyleSection.values().firstOrNull { it.name == parts.getOrNull(1) } ?: StyleSection.MY_STYLES
         settingsRoute = if (destination == MainDestination.SETTINGS) NativeSettingsRoute.Page.values()
-            .firstOrNull { it.name == parts.getOrNull(2) }?.let { NativeSettingsRoute(it, parts.getOrNull(3)?.takeIf(String::isNotBlank)) } else null
+            .firstOrNull { it.name == parts.getOrNull(2) }?.let { page -> runCatching { NativeSettingsRoute(page, parts.getOrNull(3)?.takeIf(String::isNotBlank),
+                parts.getOrNull(4)?.split(',')?.filter(String::isNotBlank)?.map { NativeSettingsRoute.Page.valueOf(it) }
+                    ?: NativeSettingsRoute(page).ancestors) }.getOrNull() } else null
     }
     private fun showRoute(resetScroll: Boolean) {
         val caps = capabilities ?: return
@@ -396,6 +411,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             navigate = { navigate(it) }, openHistoryDetail = ::openHistoryDetail,
             restoredHistoryItems = historyItemsToRestore,
             settingsRoute = settingsRoute, openSettingsPage = ::openSettingsPage, accountFlow = accountFlow,
+            settingsHomeState = settingsHomeState,
             marketState = marketState, openStyleDetail = ::openStyleDetail,
             theme = currentTheme, onThemeChanged = { mode -> setThemeMode(mode); showRoute(false) },
             onBack = { onBackPressedDispatcher.onBackPressed() },

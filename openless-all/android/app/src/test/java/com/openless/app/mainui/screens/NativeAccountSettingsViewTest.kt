@@ -74,6 +74,11 @@ class NativeAccountSettingsViewTest {
                 ticket=NativeAccountFlow.Ticket("flow","ABCD",Uri.parse("https://github.com/login/device"),1)
             }
             var v=view(a,h,flow);a.setContentView(v);h.pump()
+            val reads=h.calls.toList()
+            row(v,"Copy authorization code").performClick()
+            val clipboard=a.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            assertEquals("ABCD",clipboard.primaryClip!!.getItemAt(0).text.toString())
+            assertEquals(reads,h.calls)
             row(v,"Check authorization").performClick();h.pump()
             assertFalse(h.syncSignedIn)
             assertTrue(text(v).contains("actual-github-user"));assertNull(flow.ticket)

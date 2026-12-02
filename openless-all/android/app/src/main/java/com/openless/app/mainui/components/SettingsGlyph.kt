@@ -8,7 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 /** Small monochrome foreground glyphs over the separately tinted settings tiles. */
-enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON }
+enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH }
 
 internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND }
@@ -55,6 +55,23 @@ internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: In
             SettingsGlyph.UNKNOWN -> {
                 paint.style = Paint.Style.STROKE; canvas.drawCircle(12f, 12f, 8f, paint); paint.style = Paint.Style.FILL
                 canvas.drawCircle(12f, 12f, 1.5f, paint)
+            }
+            SettingsGlyph.TRANSLATE -> {
+                canvas.drawLine(3f, 7f, 20f, 7f, paint)
+                canvas.drawLine(16f, 3f, 20f, 7f, paint)
+                canvas.drawLine(20f, 7f, 16f, 11f, paint)
+                canvas.drawLine(4f, 17f, 21f, 17f, paint)
+                canvas.drawLine(4f, 17f, 8f, 13f, paint)
+                canvas.drawLine(4f, 17f, 8f, 21f, paint)
+            }
+            SettingsGlyph.INFO -> {
+                paint.style = Paint.Style.STROKE; canvas.drawCircle(12f, 12f, 9f, paint); paint.style = Paint.Style.FILL
+                canvas.drawCircle(12f, 7f, 1f, paint)
+                canvas.drawLine(12f, 11f, 12f, 17f, paint)
+            }
+            SettingsGlyph.SEARCH -> {
+                paint.style = Paint.Style.STROKE; canvas.drawCircle(10f, 10f, 6f, paint); paint.style = Paint.Style.FILL
+                canvas.drawLine(15f, 15f, 21f, 21f, paint)
             }
             SettingsGlyph.SLIDERS -> for (i in 0..2) {
                 val y=5f+i*7; canvas.drawLine(3f,y,21f,y,paint); canvas.drawCircle(if (i%2==0) 8f else 16f,y,3f,paint)
