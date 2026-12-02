@@ -590,10 +590,11 @@ pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertio
 }
 
 /// Target guard for ordered material dictation delivery after the user may have
-/// switched tabs/pages within the same app (e.g. taking a screenshot in another
-/// browser tab and returning to the original tab). Still fences explicit
-/// cancellation and app/window switches without rejecting recreated webview AX
-/// elements or shifted caret offsets.
+/// switched tabs/pages within the same top-level window (e.g. taking a screenshot
+/// in another browser tab and returning to the original tab). Still fences explicit
+/// cancellation and app or top-level window switches (including switching to a
+/// different window of the same PID) without rejecting recreated webview AX
+/// elements or shifted caret offsets within the original window.
 pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
     if selection_insertion_target_is_cancelled(target) {
         return false;
@@ -664,6 +665,18 @@ pub(crate) fn validate_selection_insertion_target(
         return SelectionInsertionTargetValidation::Valid;
     }
 
+}
+
+/// Returns whether the original top-level Windows window and process remain in the foreground,
+/// even if a transient child focus HWND (e.g. WebView2/Electron) shifted during a long recording.
+pub(crate) fn windows_foreground_window_matches(target: &SelectionInsertionTarget) -> bool {
+    let Some(captured) = target.windows else {
+        return false;
+    };
+    capture_windows_selection_target().is_some_and(|current| {
+        current.foreground_window == captured.foreground_window
+            && current.foreground_process_id == captured.foreground_process_id
+    })
 }
 
 /// Return focus to the original selection target after the preview is confirmed. The preview

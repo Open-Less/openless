@@ -145,6 +145,9 @@ pub trait HotkeyAdapter: Send + Sync {
         translation_trigger: Option<HotkeyTrigger>,
     );
     fn reset_held_state(&self);
+    fn is_trigger_held(&self) -> bool {
+        false
+    }
     fn set_shift_translation_source(&self, _source: ShiftTranslationSource) {}
     fn set_skip_auto_style_source(&self, _source: SkipAutoStyleSource) {}
     /// Shortcut-recording mode switch. While active the listener reports Fn press edges
@@ -236,6 +239,10 @@ impl HotkeyMonitor {
 
     pub fn reset_held_state(&self) {
         self.adapter.reset_held_state();
+    }
+
+    pub fn is_trigger_held(&self) -> bool {
+        self.adapter.is_trigger_held()
     }
 
     pub fn set_recording_active(&self, active: bool) {
@@ -625,6 +632,10 @@ mod platform {
             reset_shared_held_state(&self.shared);
         }
 
+        fn is_trigger_held(&self) -> bool {
+            self.shared.trigger_held.load(Ordering::SeqCst)
+        }
+
         fn set_recording_active(&self, active: bool) {
             self.shared.recording_active.store(active, Ordering::SeqCst);
             self.shared.shift_gesture.lock().reset();
@@ -753,7 +764,7 @@ mod platform {
         if code == HC_ACTION as i32 && lparam.0 != 0 {
             let mouse = &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT);
             let dragging = wparam.0 == 0x0200 && [0x01, 0x02].iter().any(|key| windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(*key) < 0);
-            if mouse.flags & 1 == 0 && (dragging || matches!(wparam.0, 0x0201 | 0x0204 | 0x0207 | 0x020B | 0x020A | 0x020E)) {
+            if mouse.flags & 1 == 0 && (dragging || matches!(wparam.0, 0x0201 | 0x0204 | 0x0207 | 0x020B)) {
                 openless_core::dictation_references::note_input_activity();
             }
         }
@@ -868,6 +879,21 @@ mod platform {
         // Shortcut recording receives real keyboard events in the frontend; the main
         // dictation/Agent hooks must not swallow keys.
         if ctx.shared.recording_active.load(Ordering::SeqCst) {
+            let trigger = ctx.shared.binding.read().trigger;
+            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
+                && trigger != HotkeyTrigger::Custom
+                && vk_code == trigger_to_vk_code(trigger)
+            {
+                let repeat = unsafe {
+                    windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk_code as i32)
+                        < 0
+                };
+                if !repeat {
+                    log::info!(
+                        "[hotkey] Windows trigger skipped while shortcut recording active vk={vk_code}"
+                    );
+                }
+            }
             return false;
         }
         let pressed = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);

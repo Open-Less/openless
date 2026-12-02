@@ -176,6 +176,10 @@ pub trait HotkeyAdapter: Send + Sync {
         translation_trigger: Option<HotkeyTrigger>,
     );
     fn reset_held_state(&self);
+    #[allow(dead_code)]
+    fn is_trigger_held(&self) -> bool {
+        false
+    }
     fn set_shift_translation_source(&self, _source: ShiftTranslationSource) {}
     fn set_skip_auto_style_source(&self, _source: SkipAutoStyleSource) {}
     /// Shortcut-recording mode switch. While active the listener reports Fn press edges
@@ -267,6 +271,11 @@ impl HotkeyMonitor {
 
     pub fn reset_held_state(&self) {
         self.adapter.reset_held_state();
+    }
+
+    #[allow(dead_code)]
+    pub fn is_trigger_held(&self) -> bool {
+        self.adapter.is_trigger_held()
     }
 
     pub fn set_recording_active(&self, active: bool) {
@@ -1032,7 +1041,7 @@ pub(crate) mod platform {
         let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
         let flags = unsafe { CGEventGetFlags(event) };
         let hardware = unsafe { CGEventGetIntegerValueField(event, SOURCE_PID_FIELD) } == 0;
-        if hardware && matches!(event_type, KEY_DOWN | 1 | 3 | 6 | 7 | 22 | 25 | 27) {
+        if hardware && matches!(event_type, KEY_DOWN | 1 | 3 | 6 | 7 | 25 | 27) {
             openless_core::dictation_references::note_input_activity();
         }
         if matches!(event_type, 6 | 7) {

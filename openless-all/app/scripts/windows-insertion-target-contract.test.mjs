@@ -104,7 +104,7 @@ assert.match(
 );
 assert.match(
   finalInsert,
-  /InsertStatus::Failed\s*&& self\.frozen_params\.allow_non_tsf_fallback[\s\S]*?windows_unicode_fallback\(&self\.frozen_params/,
+  /InsertStatus::Failed\s*&& self\.frozen_params\.allow_non_tsf_fallback[\s\S]*?windows_unicode_fallback\(&params, &target, &text\)/,
   'known TSF failure may use the configured Unicode fallback',
 );
 assert.doesNotMatch(

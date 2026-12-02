@@ -152,18 +152,29 @@ pub(super) async fn handle_released_edge(
     }
 }
 
-pub(super) fn handle_trigger_combined(inner: &Arc<Inner>, edge: crate::hotkey::HotkeyCombinedEdge) {
-    let result = inner.host.block_on(dispatch(
+#[allow(dead_code)]
+pub(super) async fn handle_trigger_combined_async(
+    inner: &Arc<Inner>,
+    edge: crate::hotkey::HotkeyCombinedEdge,
+) {
+    match dispatch(
         inner,
         openless_core::DictationHotkeyEdge::Combined {
             press_id: edge.press_id,
             at: edge.at,
         },
-    ));
-    match result {
+    )
+    .await
+    {
         Ok(_) => {}
         Err(error) => log::warn!("[coord] core dictation combo cancel failed: {error}"),
     }
+}
+
+pub(super) fn handle_trigger_combined(inner: &Arc<Inner>, edge: crate::hotkey::HotkeyCombinedEdge) {
+    inner
+        .host
+        .block_on(handle_trigger_combined_async(inner, edge));
 }
 
 #[cfg(any(debug_assertions, test))]

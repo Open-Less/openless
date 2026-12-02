@@ -3305,6 +3305,10 @@ impl TextInsertionSession for TauriTextInsertionSession {
         }
     }
 
+    fn supports_zero_typed_final_fallback(&self) -> bool {
+        true
+    }
+
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         if self.finished.load(Ordering::Acquire) {
             return Box::pin(async {

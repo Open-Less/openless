@@ -816,6 +816,8 @@ pub(crate) fn selection_replacement_confirmed(
 /// Create, wait and drop on the same blocking insertion thread.
 pub(crate) struct KeyboardDelivery {
     element: AxUiElementRef,
+    pid: i32,
+    window: Option<AxUiElementRef>,
     progress: KeyboardDeliveryProgress,
 }
 
@@ -832,8 +834,17 @@ impl KeyboardDelivery {
             let GatedElement::Ready(element) = focused_element_passing_the_gate(gate) else {
                 return None;
             };
+            let mut pid: i32 = 0;
+            let pid = if AXUIElementGetPid(element, &mut pid) == AX_ERROR_SUCCESS && pid > 0 {
+                pid
+            } else {
+                0
+            };
+            let window = copy_element_attr(element, b"AXWindow\0");
             Some(Self {
                 element,
+                pid,
+                window,
                 progress: KeyboardDeliveryProgress::new(copy_caret_offset(element)),
             })
         }
@@ -850,6 +861,65 @@ impl KeyboardDelivery {
             let same = CFEqual(focused as CFTypeRef, self.element as CFTypeRef) != 0;
             CFRelease(focused as CFTypeRef);
             same
+        }
+    }
+
+    /// Re-verify focus for subsequent streaming chunks. In Electron/Chromium/WebView
+    /// editors, posting the first chunk frequently triggers a DOM/AX re-render that
+    /// replaces the underlying `AXUIElementRef` inside the same window. When zero
+    /// physical user input has occurred and the newly focused control still belongs to
+    /// the same app and window, re-anchor to it instead of aborting the stream.
+    pub(crate) fn reanchor_if_same_window(&mut self, no_user_input: bool) -> bool {
+        unsafe {
+            let GatedElement::Ready(focused) = focused_element_passing_the_gate(voice_edit_gate())
+            else {
+                return false;
+            };
+            if CFEqual(focused as CFTypeRef, self.element as CFTypeRef) != 0 {
+                CFRelease(focused as CFTypeRef);
+                return true;
+            }
+            if !no_user_input || self.pid <= 0 {
+                CFRelease(focused as CFTypeRef);
+                return false;
+            }
+            let mut focused_pid: i32 = 0;
+            if AXUIElementGetPid(focused, &mut focused_pid) != AX_ERROR_SUCCESS
+                || focused_pid != self.pid
+            {
+                CFRelease(focused as CFTypeRef);
+                return false;
+            }
+            let focused_window = copy_element_attr(focused, b"AXWindow\0");
+            let same_window = match (self.window, focused_window) {
+                (Some(old_window), Some(new_window)) => {
+                    CFEqual(old_window as CFTypeRef, new_window as CFTypeRef) != 0
+                }
+                (None, _) | (_, None) => true,
+            };
+            if same_window {
+                log::info!(
+                    "[insertion] re-anchored macOS streaming focus within same window pid={}",
+                    self.pid
+                );
+                CFRelease(self.element as CFTypeRef);
+                self.element = focused;
+                if let Some(new_window) = focused_window {
+                    if let Some(old_window) = self.window.replace(new_window) {
+                        CFRelease(old_window as CFTypeRef);
+                    }
+                }
+                // Caret offsets from the replaced AX element are no longer directly
+                // comparable; keep posted-input completion without false stalling.
+                self.progress.expected = None;
+                true
+            } else {
+                if let Some(new_window) = focused_window {
+                    CFRelease(new_window as CFTypeRef);
+                }
+                CFRelease(focused as CFTypeRef);
+                false
+            }
         }
     }
 
@@ -900,8 +970,13 @@ impl KeyboardDelivery {
 
 impl Drop for KeyboardDelivery {
     fn drop(&mut self) {
-        // SAFETY: capture owns exactly one retained reference.
-        unsafe { CFRelease(self.element as CFTypeRef) };
+        // SAFETY: capture/reanchor owns exactly one retained reference per field.
+        unsafe {
+            CFRelease(self.element as CFTypeRef);
+            if let Some(window) = self.window.take() {
+                CFRelease(window as CFTypeRef);
+            }
+        }
     }
 }
 

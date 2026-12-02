@@ -997,6 +997,13 @@ pub trait TextInsertionSession: Send + Sync {
         true
     }
 
+    /// Whether a zero-typed streaming session whose reconciliation requested
+    /// `CopyFallback` (without cancellation) should still run `finish`'s
+    /// final insertion/paste path on this host instead of copy-only fallback.
+    fn supports_zero_typed_final_fallback(&self) -> bool {
+        false
+    }
+
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>>;
     /// Shows the transcript so far as an in-place composition (underlined, not yet
     /// committed) in the target document. Each call replaces the previous one; the

@@ -2309,6 +2309,7 @@ fn emit_fn_recording_pressed(inner: &Arc<Inner>) {
 }
 
 pub(super) fn reset_shortcut_held_state(inner: &Arc<Inner>) {
+    inner.window_hotkey_press_id.store(0, Ordering::SeqCst);
     if let Some(monitor) = inner.hotkey.lock().as_ref() {
         monitor.reset_held_state();
     }
@@ -2383,6 +2384,7 @@ pub(super) async fn handle_window_hotkey_event(
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn window_hotkey_fallback_enabled() -> bool {
     crate::types::HotkeyCapability::current().explicit_fallback_available
 }

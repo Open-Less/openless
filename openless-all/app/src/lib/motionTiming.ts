@@ -1,26 +1,28 @@
 // WAAPI does not resolve CSS variables in easing strings. The CSS timing
 // functions below are also accepted by Framer Motion when supplied as tuples.
+// Values stay aligned with `src/styles/motion.css` and `src/lib/motionTokens.ts`.
 export const motionCurve = {
-  out: [0, 0, 0.58, 1],
-  strong: [0.16, 1, 0.3, 1],
+  out: [0.22, 1, 0.36, 1],
+  strong: [0.22, 1, 0.36, 1],
   in: [0.42, 0, 1, 1],
-  move: [0.42, 0, 0.58, 1],
-  overshoot: [0.34, 1.56, 0.64, 1],
+  move: [0.22, 1, 0.36, 1],
+  overshoot: [0.2, 1.45, 0.35, 1],
+  backdrop: [0.2, 0.9, 0.1, 1],
 } satisfies Record<string, [number, number, number, number]>;
 
 export const motionDuration = {
-  sm: 170,
+  sm: 180,
   md: 240,
-  lg: 320,
+  lg: 360,
   hover: 120,
-  exitSm: 130,
-  exitMd: 180,
-  exitLg: 240,
-  pageEnter: 50,
-  pageExit: 40,
-  settingsEnter: 190,
-  settingsExit: 140,
-  reduced: 50,
+  exitSm: 140,
+  exitMd: 150,
+  exitLg: 160,
+  pageEnter: 240,
+  pageExit: 120,
+  settingsEnter: 240,
+  settingsExit: 150,
+  reduced: 120,
 } as const;
 
 export function motionEasing(role: keyof typeof motionCurve) {

@@ -895,11 +895,24 @@ pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertio
     target.cancelled.load(std::sync::atomic::Ordering::Acquire)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_material_window_matches(
+    captured_pid: Option<i32>,
+    captured_window: Option<u32>,
+    current_pid: Option<i32>,
+    current_window: Option<u32>,
+) -> bool {
+    captured_pid.is_some_and(|pid| {
+        current_pid == Some(pid) && captured_window.is_none_or(|window| current_window == Some(window))
+    })
+}
+
 /// Target guard for ordered material dictation delivery after the user may have
-/// switched tabs/pages within the same app (e.g. taking a screenshot in another
-/// browser tab and returning to the original tab). Still fences explicit
-/// cancellation and app/window switches without rejecting recreated webview AX
-/// elements or shifted caret offsets.
+/// switched tabs/pages within the same top-level window (e.g. taking a screenshot
+/// in another browser tab and returning to the original tab). Still fences explicit
+/// cancellation and app or top-level window switches (including switching to a
+/// different window of the same PID) without rejecting recreated webview AX
+/// elements or shifted caret offsets within the original window.
 pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
     if selection_insertion_target_is_cancelled(target) {
         return false;
@@ -914,12 +927,14 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
     #[cfg(target_os = "macos")]
     {
         return target.macos.as_ref().is_some_and(|captured| {
-            captured.front_app_pid.is_some_and(|pid| {
-                current_front_app_pid() == Some(pid)
-                    && captured
-                        .dictation_window
-                        .is_none_or(|window| macos_front_window_id(pid) == Some(window))
-            })
+            let current_pid = current_front_app_pid();
+            let current_window = captured.front_app_pid.and_then(macos_front_window_id);
+            macos_material_window_matches(
+                captured.front_app_pid,
+                captured.dictation_window,
+                current_pid,
+                current_window,
+            )
         });
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -1044,6 +1059,19 @@ fn read_selection_for_validation() -> Option<String> {
         .or_else(macos_ax::read_explicit_qa_text)
 }
 
+/// Returns whether the original top-level Windows window and process remain in the foreground,
+/// even if a transient child focus HWND (e.g. WebView2/Electron) shifted during a long recording.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_foreground_window_matches(target: &SelectionInsertionTarget) -> bool {
+    let Some(captured) = target.windows else {
+        return false;
+    };
+    capture_windows_selection_target().is_some_and(|current| {
+        current.foreground_window == captured.foreground_window
+            && current.foreground_process_id == captured.foreground_process_id
+    })
+}
+
 /// Return focus to the original selection target after the preview is confirmed. The preview
 /// window allows editing, so at confirm time it is necessarily no longer the original app's
 /// foreground window; restore the original target first, then run the strict selection validation
@@ -1100,17 +1128,15 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
         if current_front_app_pid() == Some(pid) {
             return !strict_control || macos_target_is_current(captured, pid);
         }
-        // The preview window is OpenLess's own window; after confirm, focus must go back to the
-        // original app before pasting. NSRunningApplication activate is best-effort, and some
-        // apps (Electron, custom-drawn windows) need >120ms to restore their key window — a
-        // single fixed sleep followed by one pid check can misread "still restoring" as
-        // "restore failed". Use short polling instead: return as soon as the pid is stable, at
-        // most ~320ms.
-        for _attempt in 0..4 {
-            // Re-activate each round: NSRunningApplication activate may not take effect when the
-            // foreground was stolen by another app; repeated calls are idempotent.
-            activate_app_by_pid(pid);
-            std::thread::sleep(Duration::from_millis(80));
+        // The preview window is OpenLess's own window, or the user may have briefly
+        // switched apps during a long recording (e.g. to copy reference material).
+        // NSRunningApplication activate is best-effort and ignoringOtherApps is ignored
+        // from background processes on macOS 14+, so pair it with Accessibility
+        // AXFrontmost/AXRaise and poll briefly (at most ~480ms) for Space/Electron
+        // activation transitions to settle.
+        for _attempt in 0..8 {
+            activate_app_by_pid_with_window(pid, captured.dictation_ax_window.as_deref());
+            std::thread::sleep(Duration::from_millis(60));
             if current_front_app_pid() == Some(pid)
                 && (!strict_control || macos_target_is_current(captured, pid)) {
                 return true;
@@ -1128,24 +1154,25 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
     }
 }
 
-/// macOS only: bring the app with the given pid back to the foreground (NSRunningApplication
-/// activate, NSApplicationActivateIgnoringOtherApps = 1). Silent on failure — validate still
-/// falls back to selection-text consistency.
+/// macOS only: bring the app with the given pid (and optional captured window) back to the
+/// foreground. Combines `NSRunningApplication::activateWithOptions:` (`AllWindows |
+/// IgnoringOtherApps = 3`) with Accessibility `AXFrontmost` / `AXMain` / `AXRaise` so
+/// reactivation works reliably from a background OpenLess process on macOS 14+.
 #[cfg(target_os = "macos")]
-fn activate_app_by_pid(pid: i32) {
+fn activate_app_by_pid_with_window(pid: i32, window: Option<&macos_ax::FocusedElement>) {
     use objc2::msg_send;
     use objc2::runtime::AnyClass;
     unsafe {
-        let Some(cls) = AnyClass::get("NSRunningApplication") else {
-            return;
-        };
-        let app: *mut objc2::runtime::AnyObject =
-            msg_send![cls, runningApplicationWithProcessIdentifier: pid];
-        if app.is_null() {
-            return;
+        if let Some(cls) = AnyClass::get("NSRunningApplication") {
+            let app: *mut objc2::runtime::AnyObject =
+                msg_send![cls, runningApplicationWithProcessIdentifier: pid];
+            if !app.is_null() {
+                // NSApplicationActivateAllWindows (1 << 0) | NSApplicationActivateIgnoringOtherApps (1 << 1)
+                let _: bool = msg_send![app, activateWithOptions: 3u64];
+            }
         }
-        let _: bool = msg_send![app, activateWithOptions: 1u64]; // IgnoringOtherApps
     }
+    macos_ax::raise_app_and_window(pid, window);
 }
 
 /// macOS only: the last line of defense right before pasting. `validate_selection_insertion_target`'s
@@ -1623,6 +1650,12 @@ mod macos_ax {
             attribute: CFStringRef,
             value: *mut CFTypeRef,
         ) -> AxError;
+        fn AXUIElementSetAttributeValue(
+            element: AxUiElementRef,
+            attribute: CFStringRef,
+            value: CFTypeRef,
+        ) -> AxError;
+        fn AXUIElementPerformAction(element: AxUiElementRef, action: CFStringRef) -> AxError;
         fn AXUIElementCopyParameterizedAttributeValue(
             element: AxUiElementRef,
             attribute: CFStringRef,
@@ -1633,6 +1666,7 @@ mod macos_ax {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
+        static kCFBooleanTrue: CFTypeRef;
         fn CFEqual(left: CFTypeRef, right: CFTypeRef) -> u8;
         fn CFHash(value: CFTypeRef) -> usize;
         fn CFRetain(value: CFTypeRef) -> CFTypeRef;
@@ -1698,6 +1732,32 @@ mod macos_ax {
             })
         }
     }
+    pub(super) fn raise_app_and_window(pid: i32, window: Option<&FocusedElement>) {
+        unsafe {
+            let application = AXUIElementCreateApplication(pid);
+            if !application.is_null() {
+                AXUIElementSetMessagingTimeout(application, 0.2);
+                if let Some(attr) = cfstring_from_static(b"AXFrontmost\0") {
+                    let _ = AXUIElementSetAttributeValue(application, attr, kCFBooleanTrue);
+                    CFRelease(attr);
+                }
+                CFRelease(application as CFTypeRef);
+            }
+            if let Some(window) = window {
+                let raw = window.0 as AxUiElementRef;
+                AXUIElementSetMessagingTimeout(raw, 0.2);
+                if let Some(attr) = cfstring_from_static(b"AXMain\0") {
+                    let _ = AXUIElementSetAttributeValue(raw, attr, kCFBooleanTrue);
+                    CFRelease(attr);
+                }
+                if let Some(action) = cfstring_from_static(b"AXRaise\0") {
+                    let _ = AXUIElementPerformAction(raw, action);
+                    CFRelease(action);
+                }
+            }
+        }
+    }
+
     pub(super) fn capture_focused_element() -> Option<std::sync::Arc<FocusedElement>> {
         unsafe {
             let system = AXUIElementCreateSystemWide();
@@ -2536,6 +2596,37 @@ mod tests {
                 windows_app: None,
                 ..Default::default()
             }
+        ));
+    }
+
+    #[test]
+    fn macos_material_window_guard_rejects_sibling_window_in_same_process() {
+        // Same PID and same top-level window A passes (allows in-window AX control rebuild).
+        assert!(macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            Some(1001),
+        ));
+        // Switching from Window A to Window B of the same PID must be rejected.
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            Some(2002),
+        ));
+        // Losing window identity or switching apps must also be rejected.
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            None,
+        ));
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(9999),
+            Some(1001),
         ));
     }
 }

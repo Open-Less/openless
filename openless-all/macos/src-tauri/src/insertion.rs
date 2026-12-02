@@ -473,4 +473,45 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert!(posted);
     }
+
+    #[test]
+    fn clipboard_fallback_guard_never_pastes_when_window_changes_inside_transaction() {
+        struct FakeClipboard {
+            text: Option<String>,
+            seq: u64,
+            paste_calls: usize,
+        }
+        impl clipboard_delivery::ClipboardDelivery for FakeClipboard {
+            fn text(&mut self) -> Result<Option<String>, String> {
+                Ok(self.text.clone())
+            }
+            fn set_text(&mut self, text: &str) -> Result<(), String> {
+                self.text = Some(text.to_string());
+                self.seq += 1;
+                Ok(())
+            }
+            fn sequence(&self) -> Option<u64> {
+                Some(self.seq)
+            }
+            fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
+                self.paste_calls += 1;
+                Ok(())
+            }
+            fn wait_for_consumption(&mut self) {}
+        }
+
+        let mut board = FakeClipboard {
+            text: Some("before".into()),
+            seq: 1,
+            paste_calls: 0,
+        };
+        let mut checks = 0usize;
+        let status = clipboard_delivery::insert_with(&mut board, "hello", true, None, || {
+            checks += 1;
+            checks == 1
+        });
+        assert_eq!(status, InsertStatus::CopiedFallback);
+        assert_eq!(board.paste_calls, 0);
+        assert_eq!(board.text.as_deref(), Some("hello"));
+    }
 }

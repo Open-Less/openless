@@ -10,17 +10,14 @@ import {
 } from 'react';
 import { useReducedMotion } from '../../lib/motion';
 import { motionDuration, motionEasing } from '../../lib/motionTiming';
+import { getMotionTokens, scaledDuration } from '../../lib/motionTokens';
 import { useSmoothWheelScroll } from '../../lib/useSmoothWheelScroll';
 import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import './viewport.css';
 
 const PAGE_READY_WAIT_MS = 16;
-const PAGE_BLUR_FILTER = 'blur(12px)';
-const PAGE_SHARP_FILTER = 'blur(0px)';
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
-const blurred = { ...hidden, filter: PAGE_BLUR_FILTER };
-const normalizeBlurFilter = (value: string) => (!value || value === 'none' ? PAGE_SHARP_FILTER : value);
 
 interface Props {
   contentKey: string;
@@ -199,7 +196,9 @@ function TransitionSurface({
     let cancelled = false;
     let settleTimer = 0;
     let animation: Animation | null = null;
-    const useBlur = mode === 'page' && !reduced;
+    let opacityAnimation: Animation | null = null;
+    const tokens = getMotionTokens();
+    const offset = reduced ? 0 : tokens.page.offset;
     const target = phase === 'exit' || phase === 'waiting' ? hidden : settled;
     const apply = () => {
       node.style.opacity = String(target.opacity);
@@ -215,9 +214,9 @@ function TransitionSurface({
     ) {
       interruptedPose.current = null;
       apply();
-      if (phase === 'waiting' && useBlur) {
-        node.style.filter = PAGE_BLUR_FILTER;
-        node.style.willChange = 'opacity, filter';
+      if (phase === 'waiting' && !reduced) {
+        node.style.transform = `translate3d(0, ${offset}px, 0)`;
+        node.style.willChange = 'opacity, transform';
       }
       if (phase === 'enter' || phase === 'restore' || phase === 'exit') {
         // The parent records the accepted request in its own layout effect.
@@ -234,46 +233,71 @@ function TransitionSurface({
       return;
     }
     const leaving = phase === 'exit';
-    // Fresh incoming surfaces start hidden and blurred in page mode; skip
-    // getComputedStyle on mount to avoid forcing a layout flush over the new page.
+    // 2j: Outgoing fades out over 120ms moving 8px away; incoming enters 8px from travel direction over 240ms (opacity 160ms).
     let from: { opacity: string; transform: string; filter: string };
     const freshEnter = phase === 'enter' && !interruptedPose.current && node.style.opacity === '0';
     if (interruptedPose.current) {
       from = {
         ...interruptedPose.current,
-        filter: useBlur ? normalizeBlurFilter(interruptedPose.current.filter) : 'none',
+        transform: reduced ? 'none' : interruptedPose.current.transform,
+        filter: 'none',
       };
       interruptedPose.current = null;
     } else if (freshEnter) {
-      from = { opacity: '0', transform: 'none', filter: useBlur ? PAGE_BLUR_FILTER : 'none' };
+      from = {
+        opacity: '0',
+        transform: reduced ? 'none' : `translate3d(0, ${offset}px, 0)`,
+        filter: 'none',
+      };
     } else if (leaving && node.style.opacity === '1') {
-      from = { opacity: '1', transform: 'none', filter: useBlur ? PAGE_SHARP_FILTER : 'none' };
+      from = { opacity: '1', transform: 'none', filter: 'none' };
     } else {
       const current = getComputedStyle(node);
       from = {
         opacity: current.opacity,
         transform: reduced ? 'none' : current.transform,
-        filter: useBlur ? normalizeBlurFilter(current.filter) : 'none',
+        filter: 'none',
       };
     }
     const to = leaving
-      ? useBlur
-        ? blurred
-        : hidden
-      : useBlur
-        ? { ...settled, filter: PAGE_SHARP_FILTER }
-        : settled;
-    node.style.willChange = useBlur ? 'opacity, filter' : 'opacity';
+      ? {
+          opacity: '0',
+          transform: reduced ? 'none' : `translate3d(0, ${-offset}px, 0)`,
+          filter: 'none',
+        }
+      : { opacity: '1', transform: 'none', filter: 'none' };
+    node.style.willChange = reduced ? 'opacity' : 'opacity, transform';
     let done = false;
-    const anim = node.animate([from, to], {
-      duration: reduced
-        ? motionDuration.reduced
-        : leaving
-          ? motionDuration.pageExit
-          : motionDuration.pageEnter,
-      easing: motionEasing(leaving ? 'in' : 'strong'),
-      fill: 'both',
-    });
+    const duration = reduced
+      ? motionDuration.reduced
+      : leaving
+        ? scaledDuration(tokens.page.exitMs, 'page', tokens)
+        : scaledDuration(tokens.page.durationMs, 'page', tokens);
+    const splitOpacity = !reduced && !leaving;
+    const anim = node.animate(
+      splitOpacity
+        ? [{ transform: from.transform }, { transform: to.transform }]
+        : [
+            { opacity: from.opacity, transform: from.transform },
+            { opacity: to.opacity, transform: to.transform },
+          ],
+      {
+        duration,
+        easing: motionEasing(leaving ? 'in' : 'strong'),
+        fill: 'both',
+      },
+    );
+    if (splitOpacity) {
+      opacityAnimation = node.animate(
+        [{ opacity: from.opacity }, { opacity: to.opacity }],
+        {
+          duration: scaledDuration(tokens.page.opacityMs, 'page', tokens),
+          easing: 'ease-out',
+          fill: 'both',
+        },
+      );
+      opacityAnimation.id = `ol-page-${phase}-opacity`;
+    }
     animation = anim;
     anim.id = `ol-page-${phase}`;
     void anim.finished
@@ -282,6 +306,7 @@ function TransitionSurface({
         done = true;
         apply();
         anim.cancel();
+        opacityAnimation?.cancel();
         if (phase === 'enter' || phase === 'restore') {
           settleTimer = window.setTimeout(() => {
             if (!cancelled) completed.current();
@@ -303,6 +328,7 @@ function TransitionSurface({
       interruptedPose.current = pose;
       Object.assign(node.style, pose);
       animation?.cancel();
+      opacityAnimation?.cancel();
       node.style.willChange = '';
     };
   }, [phase, reduced, mode]);

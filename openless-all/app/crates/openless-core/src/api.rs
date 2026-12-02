@@ -2466,12 +2466,14 @@ impl ActiveTextInsertion {
     }
 
     async fn finish_committed(&self, final_text: String) -> Result<InsertOutcome, BackendError> {
-        let reconciliation = self
-            .state
-            .lock()
-            .expect("text insertion lock poisoned")
-            .stream
-            .reconcile_final(&final_text);
+        let (reconciliation, typed_empty, cancelled) = {
+            let state = self.state.lock().expect("text insertion lock poisoned");
+            (
+                state.stream.reconcile_final(&final_text),
+                state.stream.typed_text.is_empty(),
+                state.stream.failed.as_deref() == Some("text insertion session was cancelled"),
+            )
+        };
         use crate::streaming_insert::FinalReconciliation;
         match reconciliation {
             FinalReconciliation::InsertFinal(text) => self.finish_platform(text).await,
@@ -2498,7 +2500,17 @@ impl ActiveTextInsertion {
                 }
                 self.finish_platform(String::new()).await
             }
-            FinalReconciliation::CopyFallback(text) => self.finish_with_fallback(text).await,
+            FinalReconciliation::CopyFallback(text) => {
+                if self.platform.supports_zero_typed_final_fallback() && typed_empty && !cancelled {
+                    log::info!(
+                        "[insert-diagnostics] session_id={} operation=zero_typed_stream_fallback_to_insert_final chars={}",
+                        self.session_id,
+                        text.chars().count(),
+                    );
+                    return self.finish_platform(text).await;
+                }
+                self.finish_with_fallback(text).await
+            }
         }
     }
 
