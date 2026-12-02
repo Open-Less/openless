@@ -1362,16 +1362,41 @@ impl PipelineDictationEngine {
                     discard_ephemeral_archive(archive.as_ref(), &mut has_audio_recording).await;
                 }
             }
-            publish_progress(
-                &session,
-                session_id,
-                &progress,
-                EngineProgress::TranscriptDelta(TranscriptDelta {
-                    text: transcript.text.clone(),
-                    offset: 0,
-                    is_final: true,
-                }),
-            )?;
+            let final_delta = EngineProgress::TranscriptDelta(TranscriptDelta {
+                text: transcript.text.clone(),
+                offset: 0,
+                is_final: true,
+            });
+            let published = if long_recording {
+                // A long final includes a durable checkpoint. Do not park a Tokio
+                // worker (including single-thread hosts) on the history file lock.
+                let session = Arc::clone(&session);
+                let progress = Arc::clone(&progress);
+                tokio::task::spawn_blocking(move || {
+                    publish_progress(&session, session_id, &progress, final_delta)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        BackendErrorCode::Internal,
+                        "recording checkpoint task interrupted",
+                    ))
+                })
+            } else {
+                publish_progress(&session, session_id, &progress, final_delta)
+            };
+            if let Err(error) = published {
+                // A failed durable checkpoint must not start polishing or strand the
+                // session. Keep the recognized text and verified audio for recovery.
+                remove_session(&sessions, session_id, &session);
+                let mut failure = EngineFailure::new(error, EngineFailureStage::Transcribing);
+                failure.raw_text = Some(transcript.text);
+                failure.duration_ms = Some(transcript.duration_ms);
+                failure.has_audio_recording = has_audio_recording;
+                failure.asr_ms = asr_ms;
+                failure.asr_call_label = asr_call_label;
+                return Err(failure);
+            }
             // Issue #1225: evaluate the optional policy only after correction and
             // final transcript publication, so the script sees what the user will
             // actually receive and cannot affect raw ASR diagnostics.

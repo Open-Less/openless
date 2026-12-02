@@ -1845,6 +1845,13 @@ struct MutableState {
     silence_monitor: Option<SilenceMonitor>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancelHistory {
+    Active,
+    Submitted,
+    AbortedDraft,
+}
+
 struct SubmittedDictation {
     snapshot: DictationStateSnapshot,
     context: Arc<DictationContext>,
@@ -2775,6 +2782,10 @@ impl EngineProgressSink for BackendEngineProgress {
                 }
             }
             EngineProgress::TranscriptDelta(mut delta) => {
+                // Order concurrent finals before touching the transcript. A terminal can
+                // publish its phase immediately but reconciles history behind this gate.
+                let gate = delta.is_final.then(|| self.history.recording_io(session_id));
+                let _io = gate.as_ref().map(|gate| gate.lock().expect("recording IO poisoned"));
                 let mut state = self.state.write().expect("backend state lock poisoned");
                 ensure_active_session(&state, session_id)?;
                 if !matches!(
@@ -2829,67 +2840,22 @@ impl EngineProgressSink for BackendEngineProgress {
                 };
                 let is_partial = !delta.is_final;
                 let transcript_chars = transcript.chars().count();
-                if delta.is_final
-                    && state.session(session_id).unwrap().elapsed_ms
-                        > crate::long_recording::THRESHOLD_MS
-                {
-                    // Keep the whole ASR text recoverable before an expensive LLM call.
-                    // The state lock prevents a late final delta overwriting cancellation.
-                    let saved = (|| -> Result<bool, BackendError> {
-                        let context = state.session_context(session_id).ok_or_else(|| {
-                            BackendError::new(
-                                BackendErrorCode::Internal,
-                                "long-recording history has no session context",
+                let elapsed_ms = state.session(session_id).unwrap().elapsed_ms;
+                let checkpoint = if delta.is_final && elapsed_ms > crate::long_recording::THRESHOLD_MS {
+                    state
+                        .session_context(session_id)
+                        .filter(|context| {
+                            matches!(
+                                context.output_target,
+                                DictationOutputTarget::ForegroundApp
+                                    | DictationOutputTarget::QuickNote
+                                    | DictationOutputTarget::Undecided
                             )
-                        })?;
-                        if !matches!(
-                            context.output_target,
-                            DictationOutputTarget::ForegroundApp
-                                | DictationOutputTarget::QuickNote
-                                | DictationOutputTarget::Undecided
-                        ) {
-                            return Ok(false);
-                        }
-                        let existing = self.history.read_entry(&session_id.to_string())?;
-                        let new_entry = existing.is_none();
-                        let mut entry = existing.unwrap_or_else(|| {
-                            recording_history_entry(
-                                context,
-                                session_id,
-                                self.clock.now_utc().to_rfc3339(),
-                            )
-                        });
-                        if entry.error_code.as_deref() != Some("recording") {
-                            return Ok(false);
-                        }
-                        entry.raw_transcript = transcript.clone();
-                        entry.duration_ms = Some(state.session(session_id).unwrap().elapsed_ms);
-                        if new_entry {
-                            let prefs = self.preferences.get();
-                            self.history.upsert_with_retention(
-                                entry,
-                                prefs.history_retention_days,
-                                prefs.history_max_entries,
-                            )?;
-                            Ok(true)
-                        } else {
-                            self.history.update_entry(entry)
-                        }
-                    })();
-                    match saved {
-                        Ok(true) => {
-                            let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-                            self.events.publish(
-                                None,
-                                BackendEventKind::HistoryChanged(HistoryChange { revision }),
-                            );
-                        }
-                        Err(error) => {
-                            log::warn!("failed to persist long-recording transcript: {error}")
-                        }
-                        Ok(false) => {}
-                    }
-                }
+                        })
+                        .cloned()
+                } else {
+                    None
+                };
                 let references = self.text_inserter.dictation_references(session_id);
                 let displayed_transcript = crate::dictation_references::place(&transcript, &references, 0, &[]);
                 if !references.is_empty() {
@@ -2899,6 +2865,26 @@ impl EngineProgressSink for BackendEngineProgress {
                 self.events
                     .publish(Some(session_id), BackendEventKind::TranscriptDelta(delta.clone()));
                 drop(state);
+                if let Some(context) = checkpoint {
+                    // publish() is synchronous: the finalizer cannot start polishing until
+                    // the checkpoint is durable. No global session lock is held during IO.
+                    let prefs = self.preferences.get();
+                    let mut entry =
+                        recording_history_entry(&context, session_id, self.clock.now_utc().to_rfc3339());
+                    entry.raw_transcript = transcript;
+                    entry.duration_ms = Some(elapsed_ms);
+                    if self.history.save_recording_checkpoint(
+                        entry,
+                        prefs.history_retention_days,
+                        prefs.history_max_entries,
+                    )? {
+                        let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                        self.events.publish(
+                            None,
+                            BackendEventKind::HistoryChanged(HistoryChange { revision }),
+                        );
+                    }
+                }
                 if is_partial {
                     let insertion = self
                         .text_insertions
@@ -5968,22 +5954,7 @@ impl OpenLessBackend {
         // adapter teardown so shutdown cannot leave orphan `recording` rows
         // (including when no abandoned starter remains to reconcile them).
         if let Some(session_id) = active_session {
-            if preserve_quick_note {
-                if let Ok(entries) = self.list_history() {
-                    if let Some(mut entry) = entries
-                        .into_iter()
-                        .find(|entry| entry.id == session_id.to_string())
-                    {
-                        if entry.error_code.as_deref() == Some("recording") {
-                            entry.error_code = Some("cancelled".to_string());
-                            entry.has_audio_recording = Some(true);
-                            let _ = self.update_history_entry(entry);
-                        }
-                    }
-                }
-            } else {
-                self.remove_recording_draft(session_id);
-            }
+            let _ = self.settle_cancelled_history_off_thread(session_id, preserve_quick_note, CancelHistory::AbortedDraft, None).await;
         }
         self.disarm_edit_observation();
         // Start native teardown before awaiting unrelated domain shutdown.
@@ -9504,7 +9475,9 @@ impl OpenLessBackend {
             }
         }
         if context.output_target != DictationOutputTarget::ForegroundApp {
-            if let Err(error) = self.persist_recording_started_if_starting(&context, session_id) {
+            if let Err(error) = self.persist_recording_started_if_starting(
+                Arc::clone(&context), session_id, Arc::clone(&starting_resources),
+            ).await {
                 self.schedule_pending_audio_capture_discard(pending_capture.take());
                 return Err(error);
             }
@@ -9560,7 +9533,7 @@ impl OpenLessBackend {
                     None,
                 );
             } else {
-                self.reconcile_aborted_recording_draft(session_id, &context);
+                self.reconcile_aborted_recording_draft(session_id, &context).await;
             }
             let _ = self.cancel_session_adapters(session_id).await;
             let _ = self.hide_dictation_feedback(session_id);
@@ -9585,7 +9558,7 @@ impl OpenLessBackend {
         };
         if !started {
             let _ = self.cancel_session_adapters(session_id).await;
-            self.reconcile_aborted_recording_draft(session_id, &context);
+            self.reconcile_aborted_recording_draft(session_id, &context).await;
             self.cleanup_cloud_note(session_id, true)?;
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
@@ -10350,49 +10323,76 @@ impl OpenLessBackend {
         }
     }
 
-    fn persist_recording_started(&self, context: &DictationContext, session_id: SessionId) {
-        if matches!(
-            context.output_target,
-            DictationOutputTarget::CloudNote | DictationOutputTarget::AskComposer
-        ) || self.is_cloud_note(session_id)
-        {
-            return;
-        }
-        let preferences = self.get_preferences();
-        let session =
-            recording_history_entry(context, session_id, self.clock.now_utc().to_rfc3339());
-        if let Err(error) = self.upsert_history(
-            session,
-            preferences.history_retention_days,
-            preferences.history_max_entries,
-        ) {
-            log::warn!("failed to persist recording-start history: {error}");
-        }
-        self.trace_main_dictation_history(session_id, "draft");
-    }
-
-    fn persist_recording_started_if_starting(
+    async fn persist_recording_started_if_starting(
         &self,
-        context: &DictationContext,
+        context: Arc<DictationContext>,
         session_id: SessionId,
+        resources: Arc<crate::voice_session::VoiceResourceHold>,
     ) -> Result<(), BackendError> {
-        let state = self.state.write().expect("backend state lock poisoned");
-        if state.dictation.session_id != Some(session_id)
-            || state.dictation.phase != DictationPhase::Starting
-        {
-            return Err(BackendError::new(
-                BackendErrorCode::Cancelled,
-                "dictation session was cancelled before recording history was persisted",
-            ));
-        }
-        // Keep the state write lock across the draft write. Cancellation also
-        // needs this lock before it can update the same history row, so it
-        // cannot overwrite a terminal result with a late recording draft.
-        self.persist_recording_started(context, session_id);
+        let state = Arc::clone(&self.state);
+        let history = Arc::clone(&self.history);
+        let events = Arc::clone(&self.events);
+        let revision = Arc::clone(&self.history_revision);
+        let marker = self.cloud_note_marker(session_id);
+        let prefs = self.get_preferences();
+        let now = self.clock.now_utc();
+        tokio::task::spawn_blocking(move || {
+            // Keep restore/admission fenced even if the async caller is dropped.
+            let _resources = resources;
+            let gate = history.recording_io(session_id);
+            let _io = gate.lock().expect("recording IO poisoned");
+            {
+                let state = state.read().expect("backend state lock poisoned");
+                if state.dictation.session_id != Some(session_id)
+                    || state.dictation.phase != DictationPhase::Starting
+                {
+                    return Err(VoiceCaptureLifecycle::cancelled_error());
+                }
+            }
+            if !matches!(
+                context.output_target,
+                DictationOutputTarget::CloudNote | DictationOutputTarget::AskComposer
+            ) && !marker.is_file()
+            {
+                let row = recording_history_entry(&context, session_id, now.to_rfc3339());
+                match history.upsert_with_retention(
+                    row,
+                    prefs.history_retention_days,
+                    prefs.history_max_entries,
+                ) {
+                    Ok(()) => {
+                        let revision = revision.fetch_add(1, Ordering::AcqRel) + 1;
+                        events.publish(
+                            None,
+                            BackendEventKind::HistoryChanged(HistoryChange { revision }),
+                        );
+                    }
+                    Err(error) => log::warn!("failed to persist recording-start history: {error}"),
+                }
+            }
+            ensure_capture_session(
+                &state.read().expect("backend state lock poisoned"),
+                session_id,
+            )
+        })
+        .await
+        .map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                "recording draft task interrupted",
+            )
+        })??;
+        self.trace_main_dictation_history(session_id, "draft");
         Ok(())
     }
 
     fn remove_recording_draft(&self, session_id: SessionId) {
+        let gate = self.history.recording_io(session_id);
+        let _io = gate.lock().expect("recording IO poisoned");
+        self.remove_recording_draft_locked(session_id);
+    }
+
+    fn remove_recording_draft_locked(&self, session_id: SessionId) {
         let id = session_id.to_string();
         if self
             .list_history()
@@ -10404,26 +10404,80 @@ impl OpenLessBackend {
         }
     }
 
-    fn reconcile_aborted_recording_draft(&self, session_id: SessionId, context: &DictationContext) {
-        // Quick Note cancellations must keep the provisional row (rewritten to
-        // cancelled) so playback/export still work. A racing cancel_dictation may
-        // already have done that rewrite; only touch still-provisional rows.
-        if context.output_target == DictationOutputTarget::QuickNote {
-            let id = session_id.to_string();
-            if let Some(mut entry) = self
-                .list_history()
-                .ok()
-                .and_then(|entries| entries.into_iter().find(|entry| entry.id == id))
+    async fn reconcile_aborted_recording_draft(
+        &self,
+        session_id: SessionId,
+        context: &DictationContext,
+    ) {
+        let _ = self
+            .settle_cancelled_history_off_thread(
+                session_id,
+                context.output_target == DictationOutputTarget::QuickNote,
+                CancelHistory::AbortedDraft, None,
+            )
+            .await;
+    }
+
+    async fn settle_cancelled_history_off_thread(
+        &self,
+        id: SessionId,
+        keep_note: bool,
+        disposition: CancelHistory,
+        resources: Option<Arc<crate::voice_session::VoiceResourceHold>>,
+    ) -> Result<(), BackendError> {
+        let history = Arc::clone(&self.history);
+        let revision = Arc::clone(&self.history_revision);
+        let events = Arc::clone(&self.events);
+        tokio::task::spawn_blocking(move || {
+            let _resources = resources;
+            if Self::settle_cancelled_row(&history, id, keep_note, disposition)? {
+                let revision = revision.fetch_add(1, Ordering::AcqRel) + 1;
+                events.publish(
+                    None,
+                    BackendEventKind::HistoryChanged(HistoryChange { revision }),
+                );
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                "cancelled history task interrupted",
+            )
+        })?
+    }
+
+    fn settle_cancelled_row(
+        history: &HistoryStore,
+        session_id: SessionId,
+        keep_note: bool,
+        disposition: CancelHistory,
+    ) -> Result<bool, BackendError> {
+        let gate = history.recording_io(session_id);
+        let _io = gate.lock().expect("recording IO poisoned");
+        let id = session_id.to_string();
+        if !keep_note && disposition != CancelHistory::AbortedDraft {
+            history.delete(&id)?;
+            return Ok(true);
+        }
+        if let Some(mut entry) = history.read_entry(&id)? {
+            if disposition != CancelHistory::AbortedDraft
+                || entry.error_code.as_deref() == Some("recording")
             {
-                if entry.error_code.as_deref() == Some("recording") {
-                    entry.error_code = Some("cancelled".to_string());
-                    entry.has_audio_recording = Some(true);
-                    let _ = self.update_history_entry(entry);
+                if keep_note {
+                    entry.error_code = Some("cancelled".into());
+                    if disposition != CancelHistory::Submitted {
+                        entry.has_audio_recording = Some(true);
+                    }
+                    return history.update_entry(entry);
+                } else {
+                    history.delete(&id)?;
+                    return Ok(true);
                 }
             }
-            return;
         }
-        self.remove_recording_draft(session_id);
+        Ok(false)
     }
 
     fn history_created_at(&self, session_id: &str) -> String {
@@ -10442,13 +10496,15 @@ impl OpenLessBackend {
         engine_result: &crate::ports::EngineResult,
         references: &[crate::dictation_references::Reference],
     ) {
+        let gate = self.history.recording_io(result.session_id);
+        let _io = gate.lock().expect("recording IO poisoned");
         if context.output_target == DictationOutputTarget::Qa
             || context.output_target == DictationOutputTarget::VoiceEdit
             || context.output_target == DictationOutputTarget::AskComposer
             || context.output_target == DictationOutputTarget::CloudNote
             || self.is_cloud_note(result.session_id)
         {
-            self.remove_recording_draft(result.session_id);
+            self.remove_recording_draft_locked(result.session_id);
             self.trace_main_dictation_history(result.session_id, "destination_excluded");
             return;
         }
@@ -10603,6 +10659,8 @@ impl OpenLessBackend {
         llm_call_label: Option<crate::polish::LlmCallLabel>,
         captured_references: Option<&[crate::dictation_references::Reference]>,
     ) {
+        let gate = self.history.recording_io(session_id);
+        let _io = gate.lock().expect("recording IO poisoned");
         if matches!(
             context.output_target,
             DictationOutputTarget::CloudNote | DictationOutputTarget::AskComposer
@@ -11025,23 +11083,13 @@ impl OpenLessBackend {
                 }
             };
             if let Some(preserve_quick_note) = submitted {
+                let history_hold = self.voice_sessions.hold_resources(id).ok();
                 let result = self.cancel_session_adapters(id).await;
                 let _ = self.hide_dictation_feedback(id);
                 self.reset_dictation_session(id);
                 self.cleanup_voice_activation_after_dictation(id).await;
-                if preserve_quick_note {
-                    if let Ok(entries) = self.list_history() {
-                        if let Some(mut entry) =
-                            entries.into_iter().find(|entry| entry.id == id.to_string())
-                        {
-                            entry.error_code = Some("cancelled".into());
-                            let _ = self.update_history_entry(entry);
-                        }
-                    }
-                } else {
-                    let _ = self.delete_history(&id.to_string());
-                }
-                return result;
+                let history = self.settle_cancelled_history_off_thread(id, preserve_quick_note, CancelHistory::Submitted, history_hold).await;
+                return result.and(history);
             }
         }
         let (active, preserve_quick_note) = {
@@ -11081,28 +11129,13 @@ impl OpenLessBackend {
             self.phase_changed.notify_waiters();
             (active, preserve_quick_note)
         };
-        // Settle history before tearing down adapters. The abandoned starter can
-        // observe Cancelled as soon as cancel_session_adapters runs; rewriting or
-        // deleting the draft first prevents it from racing remove_recording_draft
-        // against a still-provisional Quick Note row.
-        let history_result = if preserve_quick_note {
-            self.list_history().map(|entries| {
-                if let Some(mut entry) = entries
-                    .into_iter()
-                    .find(|entry| entry.id == active.to_string())
-                {
-                    entry.error_code = Some("cancelled".to_string());
-                    entry.has_audio_recording = Some(true);
-                    let _ = self.update_history_entry(entry);
-                }
-            })
-        } else {
-            // Undecided captures that are explicitly cancelled are not notes.
-            let _ = self.delete_history(&active.to_string());
-            Ok(())
-        };
+        // Revoke native capture now. The session IO gate orders abandoned starters,
+        // final checkpoints and cancellation without making audio wait for disk.
+        let history_hold = self.voice_sessions.hold_resources(active).ok();
+        let cleanup = self.cancel_session_adapters(active);
+        let history_result = self.settle_cancelled_history_off_thread(active, preserve_quick_note, CancelHistory::Active, history_hold).await;
         self.trace_main_dictation_history(active, "cancelled");
-        let cancel_result = self.cancel_session_adapters(active).await;
+        let cancel_result = cleanup.await;
         self.cleanup_voice_activation_after_dictation(active).await;
         // The state can already display cancellation, but native audio/input
         // cleanup still owns the shared resource. Reject new capture until that
@@ -21070,6 +21103,92 @@ mod tests {
             backend.stop_dictation().await.unwrap_err().code,
             BackendErrorCode::InvalidState
         );
+    }
+
+    #[tokio::test]
+    async fn slow_history_write_allows_snapshot_and_cancel_during_draft_and_long_final() {
+        use std::time::Duration;
+        for long_final in [false, true] {
+            let (backend, _) = backend();
+            let backend = Arc::new(backend);
+            backend.start().await.unwrap();
+            let mut events = backend.subscribe();
+            let options = DictationStartOptions {
+                output_target: DictationOutputTarget::QuickNote,
+                insert_text: false,
+                ..Default::default()
+            };
+            let work;
+            let (entered, release);
+            if long_final {
+                let id = backend.start_dictation_with_options(options).await.unwrap();
+                let progress = backend.engine_progress_sink();
+                progress
+                    .publish(
+                        id,
+                        EngineProgress::RecordingLevel {
+                            elapsed_ms: crate::long_recording::THRESHOLD_MS + 1,
+                            level: 0.15,
+                        },
+                    )
+                    .unwrap();
+                (entered, release) = backend.history.pause_next_recording_write();
+                work = tokio::task::spawn_blocking(move || {
+                    progress.publish(
+                        id,
+                        EngineProgress::TranscriptDelta(crate::types::TranscriptDelta {
+                            text: "recoverable".into(),
+                            offset: 0,
+                            is_final: true,
+                        }),
+                    )
+                });
+            } else {
+                (entered, release) = backend.history.pause_next_recording_write();
+                let b = Arc::clone(&backend);
+                work = tokio::spawn(async move {
+                    b.start_dictation_with_options(options).await.map(|_| ())
+                });
+            }
+            tokio::time::timeout(Duration::from_secs(2), entered)
+                .await
+                .unwrap()
+                .unwrap();
+            let b = Arc::clone(&backend);
+            let id = tokio::time::timeout(
+                Duration::from_secs(1),
+                tokio::task::spawn_blocking(move || b.snapshot().dictation.session_id.unwrap()),
+            )
+            .await
+            .expect("snapshot blocked by disk")
+            .unwrap();
+            let b = Arc::clone(&backend);
+            let cancel = tokio::spawn(async move { b.cancel_dictation(Some(id)).await });
+            tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    let event = events.recv().await.unwrap();
+                    if event.session_id == Some(id) && matches!(event.kind,
+                        BackendEventKind::DictationStateChanged(ref s) if s.phase == DictationPhase::Cancelled) { break; }
+                }
+            }).await.expect("cancel not accepted while disk blocked");
+            release.send(()).unwrap();
+            cancel.await.unwrap().unwrap();
+            let result = work.await.unwrap();
+            if long_final {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().code, BackendErrorCode::Cancelled);
+            }
+            let row = backend
+                .history
+                .read_entry(&id.to_string())
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.error_code.as_deref(), Some("cancelled"));
+            if long_final {
+                assert_eq!(row.raw_transcript, "recoverable");
+            }
+        }
     }
 
     #[tokio::test]
