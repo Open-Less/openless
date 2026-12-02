@@ -410,7 +410,7 @@ fn symlinks_hardlinks_and_directory_aliases_are_never_opened_exported_or_removed
     let dir = tempfile::tempdir().unwrap();
     let (handle, owner) = open(dir.path());
     let outside = dir.path().join("model-resource.bin");
-    std::fs::write(&outside, [header(4), vec![1, 2, 3, 4]].concat()).unwrap();
+    std::fs::write(&outside, [header(4).as_slice(), &[1u8, 2, 3, 4]].concat()).unwrap();
     for hard in [false, true] {
         let id = Uuid::new_v4().to_string();
         let path = owner.recordings_directory.join(format!("{id}.wav"));

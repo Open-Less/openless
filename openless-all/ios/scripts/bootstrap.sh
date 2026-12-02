@@ -11,9 +11,6 @@ checkout() {
 checkout https://github.com/yonaskolb/XcodeGen.git "$ROOT/.build-tools/XcodeGen" 21ac9944b0ab546a07422dbed86f33dd2ebd76f8
 checkout https://github.com/rime/librime.git "$ROOT/.vendor/librime" 1c23358157934bd6e6d6981f0c0164f05393b497
 git -C "$ROOT/.vendor/librime" submodule update --init --recursive --depth 1
-checkout https://github.com/KeyboardKit/KeyboardKit.git "$ROOT/.vendor/KeyboardKit" a7e33ac2e6f47e16288ce09ec8d765cd329f918c
-grep -q '^MIT License' "$ROOT/.vendor/KeyboardKit/LICENSE"
-cp "$ROOT/.vendor/KeyboardKit/LICENSE" "$ROOT/Resources/Licenses/KeyboardKit-LICENSE.txt"
 checkout https://github.com/rime/rime-pinyin-simp.git "$ROOT/.vendor/rime-pinyin-simp" 0c6861ef7420ee780270ca6d993d18d4101049d0
 BOOST="$ROOT/.vendor/boost_1_85_0.tar.bz2"
 if [ ! -f "$BOOST" ]; then

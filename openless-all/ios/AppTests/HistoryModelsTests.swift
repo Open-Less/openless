@@ -65,4 +65,33 @@ struct HistoryModelsTests {
     #expect(entry.originalText == "真正原始识别")
     #expect(entry.displayText == "润色结果")
   }
+
+  @Test func annualHeatmapComputesFiveLevelBucketsAndYearKPIs() throws {
+    let days = try JSONDecoder().decode([CoreActivityDay].self, from: Data("""
+      [{"date":"2026-01-10","count":1,"chars":10,"durationMs":1000},
+       {"date":"2026-10-12","count":2,"chars":20,"durationMs":2000},
+       {"date":"2026-10-14","count":5,"chars":50,"durationMs":5000},
+       {"date":"2026-10-15","count":8,"chars":80,"durationMs":8000},
+       {"date":"2026-10-16","count":10,"chars":100,"durationMs":10000},
+       {"date":"2025-12-31","count":50,"chars":500,"durationMs":50000}]
+      """.utf8))
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let now = try #require(HistoryFormatting.date("2026-10-16T12:00:00Z"))
+    let summary = HistoryFormatting.heatmap(days, weekCount: 18, now: now, calendar: calendar, locale: Locale(identifier: "en_US"))
+    #expect(summary.year == 2026)
+    #expect(summary.totalCount == 26)
+    #expect(summary.activeDays == 5)
+    #expect(summary.peakDayCount == 10)
+    #expect(summary.weeks.count == 18)
+    let allDays = summary.weeks.flatMap(\.days)
+    #expect(allDays.count == 18 * 7)
+    let levelsById = Dictionary(uniqueKeysWithValues: allDays.map { ($0.id, $0.level) })
+    #expect(levelsById["2026-10-16"] == 4)
+    #expect(levelsById["2026-10-15"] == 4)
+    #expect(levelsById["2026-10-14"] == 3)
+    #expect(levelsById["2026-10-12"] == 1)
+    #expect(levelsById["2026-10-13"] == 0)
+    #expect(summary.weeks.compactMap(\.monthLabel).contains("Oct"))
+  }
 }

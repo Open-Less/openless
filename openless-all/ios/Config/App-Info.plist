@@ -35,8 +35,6 @@
 	<string>仅在你点按或按住录音时采集声音，结束后立即释放麦克风。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>使用 Apple 语音识别将你主动录制的声音转换成文字。</string>
-	<key>NSSupportsLiveActivities</key>
-	<true/>
 	<key>OLAppGroupIdentifier</key>
 	<string>$(OL_APP_GROUP)</string>
 	<key>UIBackgroundModes</key>

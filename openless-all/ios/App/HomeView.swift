@@ -4,180 +4,312 @@ import UIKit
 
 struct HomeView: View {
   @ObservedObject var controller: AppController
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var copied = false
+  @ObservedObject var router: AppRouter
 
-  private var phase: VoicePhase { controller.snapshot.phase }
-  private var stateTitle: String {
-    if controller.preparing { return "正在准备语音" }
-    return switch phase {
-    case .starting: "正在准备麦克风"
-    case .recording: "正在聆听"
-    case .processing: "thinking"
-    case .awaitingInsertion: "正在输入"
-    case .done: "转写完成"
-    default: controller.speechPrepared ? "可以开始了" : "首次使用，先启用语音"
-    }
-  }
-  private var hint: String {
-    switch phase {
-    case .starting: "还没开始录音，现在仍可取消。"
-    case .recording: "轻点结束；按住说话时，松手结束、移出取消。"
-    case .processing, .awaitingInsertion: "麦克风已释放，请稍候。"
-    default: controller.speechPrepared ? "轻点开始，再点结束。也可以按住说话。" : "授权并准备识别资源，不会开始录音。"
-    }
-  }
-  private var output: String {
-    controller.resultText.isEmpty ? controller.snapshot.preview : controller.resultText
+  @State private var heroIndex = 0
+
+  private struct HeroSlide: Identifiable {
+    let id: Int
+    let title: String
+    let subtitle: String
+    let icon: String
+    let tint: Color
   }
 
-  private var recording: Bool { phase == .recording }
-  private var levelScale: CGFloat { reduceMotion || !recording ? 1 : 1 + 0.12 * CGFloat(min(1, max(0, controller.snapshot.level))) }
-  private var statusColor: Color { recording ? AppDesign.danger : controller.speechPrepared ? AppDesign.accent : Color.secondary.opacity(0.45) }
+  private var slides: [HeroSlide] {
+    [
+      HeroSlide(
+        id: 0,
+        title: "按住说话，松手即写",
+        subtitle: "在任意应用唤起键盘，自动识别并整理为自然表达",
+        icon: "waveform",
+        tint: AppDesign.accent
+      ),
+      HeroSlide(
+        id: 1,
+        title: "按场景切换表达风格",
+        subtitle: "口语精简、正式书信与技术文档一键切换",
+        icon: "sparkles",
+        tint: AppDesign.teal
+      ),
+      HeroSlide(
+        id: 2,
+        title: "端到端加密云同步",
+        subtitle: "个人词典与自定义风格在多设备间安全流转",
+        icon: "lock.shield",
+        tint: AppDesign.success
+      ),
+    ]
+  }
 
-  /// Primary action first: state, microphone control, hint and language live in one card.
-  private var voiceCard: some View {
-    VStack(spacing: 16) {
-      HStack(spacing: 8) {
-        Circle().fill(statusColor).frame(width: 7, height: 7).accessibilityHidden(true)
-        Text(stateTitle).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-          .contentTransition(.opacity)
-        Spacer(minLength: 8)
-        if phase.isBusy {
-          Text(Duration.seconds(Double(controller.snapshot.elapsedMilliseconds) / 1000)
-            .formatted(.time(pattern: .minuteSecond))).monospacedDigit()
-            .font(.subheadline).foregroundStyle(.secondary)
-        } else {
-          Label("中英混合自动识别", systemImage: "globe")
-            .font(.subheadline).foregroundStyle(.secondary)
-        }
-      }.frame(minHeight: 44)
-      ZStack {
-        if controller.speechPrepared {
-          NativeSpeakControl(
-            phase: phase, level: controller.snapshot.level, enabled: controller.coreReady,
-            onAction: { action in
-              switch action {
-              case .start: controller.start()
-              case .stop: controller.stop()
-              case .cancel: controller.cancel()
-              }
-            }
-          ).frame(width: 230, height: 132)
-        } else {
-          Button {
-            Task { await controller.prepareSpeech(allowDownload: false) }
-          } label: {
-            HStack(spacing: 9) {
-              if controller.preparing { ProgressView().tint(Color(uiColor: .systemBackground)) }
-              else { Image(systemName: "mic.fill").font(.system(size: 21)) }
-              Text(controller.preparing ? "准备中…" : "启用语音").font(.subheadline.weight(.semibold))
-            }.padding(.horizontal, 22).padding(.vertical, 17)
-              .frame(minWidth: 157, minHeight: 60).fixedSize()
-              .foregroundStyle(Color(uiColor: .systemBackground))
-              .background(.primary, in: Capsule())
-          }.buttonStyle(PressFeedbackStyle())
-            .disabled(controller.preparing || !controller.coreReady)
-            .accessibilityIdentifier("prepareSpeech")
-        }
-      }.frame(maxWidth: .infinity, minHeight: controller.speechPrepared ? 132 : 76)
-        .background {
-          Circle().fill(AppDesign.accentSoft).frame(width: 164, height: 164)
-            .scaleEffect(levelScale).opacity(recording ? 1 : 0)
-            .animation(.easeOut(duration: 0.1), value: levelScale)
-            .accessibilityHidden(true)
-        }
-      Text(hint).font(.footnote).foregroundStyle(.secondary)
-        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-        .contentTransition(.opacity)
-      if controller.speechPrepared && !phase.isBusy {
-        Button {
-          Task { await controller.toggleKeyboardVoice() }
-        } label: {
-          Label(controller.keyboardVoiceEnabled ? "结束键盘语音会话" : "启用键盘语音",
-            systemImage: controller.keyboardVoiceEnabled ? "keyboard.badge.checkmark" : "keyboard")
-            .font(.footnote.weight(.medium)).frame(minHeight: 36)
-        }.buttonStyle(.bordered).buttonBorderShape(.capsule)
-          .disabled(controller.preparing || controller.restarting)
-          .accessibilityIdentifier("toggleKeyboardVoice")
-        if controller.keyboardVoiceReady {
-          Text("可直接在其他应用录音，停止后释放麦克风。")
-            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-      }
-      if phase.isBusy {
-        Button("取消", role: .destructive) { controller.cancel() }
-          .font(.footnote).frame(minHeight: 44).transition(.opacity)
-      }
-    }.frame(maxWidth: .infinity).productCard(padding: 16)
-      .animation(ProductMotion.resolve(ProductMotion.quick, reduce: reduceMotion), value: phase)
+  private var needsKeyboardSetup: Bool {
+    !controller.groupAvailable || controller.keyboardExtensionStatus == nil
   }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: AppDesign.Space.section) {
-        HStack(spacing: 10) {
-          OpenLessMark(size: 34)
-          Text("OpenLess").font(.system(size: 22, weight: .semibold)).tracking(-0.6)
-          Spacer()
-          NavigationLink(value: HomeRoute.installation) {
-            Image(systemName: "keyboard.badge.ellipsis")
-              .font(.system(size: 19, weight: .regular))
-              .foregroundStyle(AppDesign.accent).frame(width: 44, height: 44)
-              .background(AppDesign.accentSoft, in: Circle())
-          }.accessibilityLabel("添加与切换键盘").accessibilityIdentifier("keyboardSetup")
+        brandHeader
+
+        if needsKeyboardSetup {
+          keyboardSetupBanner
         }
 
-        voiceCard
+        heroCarousel
 
-        if controller.errorMessage != nil {
-          VStack(alignment: .leading, spacing: 12) {
-            Label(controller.speechAuthorizationDenied ? "请允许麦克风访问" : "语音暂时不可用，请重试。", systemImage: "exclamationmark.circle")
-              .font(.footnote).fixedSize(horizontal: false, vertical: true)
-              .accessibilityIdentifier("speechPreparationError")
-            if controller.speechAuthorizationDenied {
-              Button {
-                UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
-              } label: { Label("前往系统设置", systemImage: "arrow.up.right") }.font(.footnote.weight(.semibold)).accessibilityIdentifier("openSpeechSettings")
-            }
-          }.frame(maxWidth: .infinity, alignment: .leading).productCard()
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-        }
-        if !output.isEmpty {
-          VStack(alignment: .leading, spacing: 16) {
-            HStack {
-              Text(phase.isBusy ? "实时转写" : "识别结果").font(.subheadline.weight(.semibold))
-              Spacer()
-              Button {
-                UIPasteboard.general.string = output
-                copied = true
-              } label: { Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc") }.font(.footnote.weight(.medium)).contentTransition(.opacity)
-            }
-            Text(output).font(.body).lineSpacing(5).textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }.productCard().transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-        }
+        OverviewMetricsView(
+          history: controller.library.history,
+          activity: controller.library.activity,
+          onOpenHistory: { router.push(.history) }
+        )
 
-        OverviewMetricsView(library: controller.library)
+        quickSettingsGrid
 
-        NavigationLink(value: HomeRoute.keyboard) {
-          ProductRow(title: "试用键盘", subtitle: "中文全拼与英文，即刻输入", symbol: "keyboard")
-            .productCard()
-        }.buttonStyle(PressFeedbackStyle()).accessibilityIdentifier("openKeyboardTrial")
-        HStack(alignment: .top, spacing: 9) {
-          Image(systemName: "info.circle").padding(.top, 1)
-          Text("启用键盘语音后，可在其他应用中录音")
-            .lineLimit(1).minimumScaleFactor(0.8)
-        }.font(.footnote).foregroundStyle(.secondary).lineSpacing(3)
-          .accessibilityElement(children: .combine).accessibilityIdentifier("keyboardVoiceBoundary")
-      }.padding(.horizontal, AppDesign.Space.page).padding(.top, 12).padding(.bottom, 28)
-    }.background(AppDesign.canvas).toolbar(.hidden, for: .navigationBar)
-      .animation(ProductMotion.resolve(ProductMotion.standard, reduce: reduceMotion), value: controller.errorMessage != nil)
-      .animation(ProductMotion.resolve(ProductMotion.standard, reduce: reduceMotion), value: output.isEmpty)
-      .task(id: copied) {
-        guard copied else { return }
-        do { try await Task.sleep(for: .seconds(2)) } catch { return }
-        copied = false
+        recentHistorySection
       }
+      .padding(.horizontal, AppDesign.Space.page)
+      .padding(.top, 12)
+      .padding(.bottom, AppDesign.Space.dockClearance)
+    }
+    .softScrollEdges([.top, .bottom])
+    .refreshable {
+      controller.refreshHistory()
+    }
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar(.hidden, for: .navigationBar)
+  }
+
+  private var brandHeader: some View {
+    HStack(spacing: 12) {
+      OpenLessBrandMark(size: 36)
+      VStack(alignment: .leading, spacing: 1) {
+        Text("OpenLess")
+          .font(.title2.weight(.bold))
+          .foregroundStyle(AppDesign.ink)
+        Text(controller.asrTitle)
+          .font(.caption)
+          .foregroundStyle(AppDesign.inkSecondary)
+          .lineLimit(1)
+      }
+      Spacer()
+    }
+    .padding(.top, 4)
+  }
+
+  private var keyboardSetupBanner: some View {
+    Button {
+      AppHaptics.selection()
+      router.push(.keyboardInstallation)
+    } label: {
+      HStack(spacing: 12) {
+        Image(systemName: "keyboard.badge.ellipsis")
+          .font(.system(size: 20, weight: .semibold))
+          .foregroundStyle(AppDesign.accent)
+          .frame(width: 40, height: 40)
+          .background(RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous).fill(AppDesign.accentSoft))
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text("启用 OpenLess 键盘")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(AppDesign.ink)
+          Text("完成添加与完全访问授权后即可随处语音输入")
+            .font(.caption)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .lineLimit(2)
+        }
+        Spacer()
+        Text("前往开启")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.white)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
+          .background(Capsule().fill(AppDesign.accent))
+      }
+      .flatCard(padding: 14)
+    }
+    .buttonStyle(.plain)
+  }
+
+  private var heroCarousel: some View {
+    VStack(spacing: 10) {
+      TabView(selection: $heroIndex) {
+        ForEach(slides) { slide in
+          HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+              Text(slide.title)
+                .font(.headline)
+                .foregroundStyle(AppDesign.ink)
+              Text(slide.subtitle)
+                .font(.footnote)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: slide.icon)
+              .font(.system(size: 26, weight: .semibold))
+              .foregroundStyle(slide.tint)
+              .frame(width: 54, height: 54)
+              .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                  .fill(slide.tint.opacity(0.14))
+              )
+          }
+          .flatCard()
+          .tag(slide.id)
+        }
+      }
+      .tabViewStyle(.page(indexDisplayMode: .never))
+      .frame(height: 112)
+
+      HStack(spacing: 6) {
+        ForEach(slides) { slide in
+          Button {
+            withAnimation(AppDesign.Motion.quickSpring) {
+              heroIndex = slide.id
+            }
+          } label: {
+            Capsule()
+              .fill(heroIndex == slide.id ? AppDesign.accent : AppDesign.inkTertiary.opacity(0.5))
+              .frame(width: heroIndex == slide.id ? 20 : 6, height: 6)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
+  }
+
+  private var quickSettingsGrid: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "快捷设置")
+      LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+        quickCard(title: "语音设置", subtitle: "引擎与降噪", icon: "waveform.circle.fill", tint: AppDesign.accent) {
+          router.push(.speechSettings)
+        }
+        quickCard(title: "键盘设置", subtitle: "布局与反馈", icon: "keyboard.fill", tint: AppDesign.teal) {
+          router.push(.keyboardSettings)
+        }
+        quickCard(title: "打字设置", subtitle: "语言与词条", icon: "textformat.abc", tint: AppDesign.manualGreen) {
+          router.push(.typingSettings)
+        }
+        quickCard(title: "添加键盘", subtitle: "三步启用", icon: "plus.circle.fill", tint: .orange) {
+          router.push(.keyboardInstallation)
+        }
+      }
+    }
+  }
+
+  private func quickCard(
+    title: String,
+    subtitle: String,
+    icon: String,
+    tint: Color,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button {
+      AppHaptics.selection()
+      action()
+    } label: {
+      VStack(alignment: .leading, spacing: 10) {
+        Image(systemName: icon)
+          .font(.system(size: 20, weight: .semibold))
+          .foregroundStyle(tint)
+          .frame(width: 38, height: 38)
+          .background(RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous).fill(tint.opacity(0.14)))
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(AppDesign.ink)
+          Text(subtitle)
+            .font(.caption)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .lineLimit(1)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .flatCard(padding: 14)
+    }
+    .buttonStyle(.plain)
+  }
+
+  private var recentHistorySection: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        FlatSectionHeader(title: "最近记录")
+        if !controller.library.history.isEmpty {
+          Button {
+            AppHaptics.selection()
+            router.push(.history)
+          } label: {
+            Text("查看全部")
+              .font(.footnote.weight(.medium))
+              .foregroundStyle(AppDesign.accent)
+          }
+          .buttonStyle(.plain)
+          .padding(.trailing, 6)
+          .padding(.bottom, 6)
+        }
+      }
+
+      if controller.library.history.isEmpty {
+        FlatEmptyStateView(
+          icon: "clock.arrow.circlepath",
+          title: "尚无语音记录",
+          subtitle: "在键盘中按住蓝麦说话，识别结果会自动沉淀在此"
+        )
+        .flatCard(padding: 8)
+      } else {
+        FlatGroupContainer {
+          let recent = Array(controller.library.history.prefix(3))
+          ForEach(Array(recent.enumerated()), id: \.element.id) { index, entry in
+            if index > 0 { FlatRowDivider() }
+            Button {
+              router.push(.historyDetail(entry))
+            } label: {
+              HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(entry.displayText.isEmpty ? entry.statusTitle : entry.displayText)
+                    .font(.subheadline)
+                    .foregroundStyle(AppDesign.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                  HStack(spacing: 8) {
+                    if let date = entry.date {
+                      Text(date, style: .time)
+                        .font(.caption)
+                        .foregroundStyle(AppDesign.inkTertiary)
+                    }
+                    if let ms = entry.durationMs, ms > 0 {
+                      Text(HistoryFormatting.duration(ms))
+                        .font(.caption)
+                        .foregroundStyle(AppDesign.inkTertiary)
+                    }
+                  }
+                }
+                Spacer(minLength: 8)
+                Button {
+                  UIPasteboard.general.string = entry.displayText
+                  AppHaptics.selection()
+                  DialogAPI.shared.showToast("已复制文字", tone: .success)
+                } label: {
+                  Image(systemName: "doc.on.doc")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(AppDesign.inkSecondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+              }
+              .padding(.horizontal, 16)
+              .padding(.vertical, 12)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+          }
+        }
+      }
+    }
   }
 }

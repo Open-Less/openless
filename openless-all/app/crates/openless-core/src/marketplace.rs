@@ -860,11 +860,13 @@ impl MarketplaceService {
                 });
             };
 
-            let mut flows = self.device_flows.lock().await;
-            if !flows.lease_is_active(&lease, Instant::now()) {
-                return Ok(OAuthPollResult::Error {
-                    message: OAUTH_FLOW_CANCELLED.into(),
-                });
+            {
+                let mut flows = self.device_flows.lock().await;
+                if !flows.lease_is_active(&lease, Instant::now()) {
+                    return Ok(OAuthPollResult::Error {
+                        message: OAUTH_FLOW_CANCELLED.into(),
+                    });
+                }
             }
             if self
                 .credential_store
@@ -876,10 +878,18 @@ impl MarketplaceService {
                     message: "save Marketplace credential failed".into(),
                 });
             }
+            let mut flows = self.device_flows.lock().await;
+            if !flows.lease_is_active(&lease, Instant::now()) {
+                return Ok(OAuthPollResult::Error {
+                    message: OAUTH_FLOW_CANCELLED.into(),
+                });
+            }
             self.auth_tombstoned.store(false, Ordering::Release);
-            let _ = self.preferences.update(|preferences| {
+            if let Err(err) = self.preferences.update(|preferences| {
                 preferences.marketplace_dev_login = login.clone();
-            });
+            }) {
+                log::warn!("[marketplace] failed to persist developer login: {}", err.message);
+            }
             flows.consume(&lease);
             return Ok(OAuthPollResult::Authorized { login });
         }
@@ -974,33 +984,10 @@ impl MarketplaceApi for MarketplaceService {
                 pairs.append_pair("limit", &limit.to_string());
             }
         }
+        let this = self.clone();
         Box::pin(async move {
-            let response = crate::net::credential_http_for_url(url.as_str())
-                .get(url)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .map_err(|_| {
-                    BackendError::new(
-                        BackendErrorCode::Provider,
-                        "Marketplace list request failed",
-                    )
-                })?;
-            if response.status().is_redirection() {
-                return Err(BackendError::new(
-                    BackendErrorCode::Provider,
-                    "marketplace_public_redirect_rejected",
-                ));
-            }
-            if !response.status().is_success() {
-                return Err(BackendError::new(
-                    BackendErrorCode::Provider,
-                    format!("Marketplace list HTTP {}", response.status()),
-                ));
-            }
-            response.json().await.map_err(|_| {
-                BackendError::new(BackendErrorCode::Provider, "parse Marketplace list failed")
-            })
+            let response = this.public_get(url, Duration::from_secs(15)).await?;
+            read_bounded_json(response, 2 * 1024 * 1024, "parse Marketplace list failed").await
         })
     }
 
@@ -1018,12 +1005,7 @@ impl MarketplaceApi for MarketplaceService {
             }
             let url = this.public_url(&format!("packs/{pack_id}"))?;
             let response = this.public_get(url, Duration::from_secs(15)).await?;
-            response.json().await.map_err(|_| {
-                BackendError::new(
-                    BackendErrorCode::Provider,
-                    "parse Marketplace detail failed",
-                )
-            })
+            read_bounded_json(response, 2 * 1024 * 1024, "parse Marketplace detail failed").await
         })
     }
 
@@ -1169,4 +1151,25 @@ impl MarketplaceApi for MarketplaceService {
         let this = self.clone();
         Box::pin(async move { this.clear_authentication().await })
     }
+}
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    parse_error: &'static str,
+) -> Result<T, BackendError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        BackendError::new(BackendErrorCode::Provider, "Marketplace response read failed")
+    })? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(BackendError::new(
+                BackendErrorCode::Provider,
+                "Marketplace response exceeded size limit",
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body)
+        .map_err(|_| BackendError::new(BackendErrorCode::Provider, parse_error))
 }
