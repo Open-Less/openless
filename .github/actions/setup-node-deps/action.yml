@@ -1,0 +1,67 @@
+name: Setup Node & Cached npm Dependencies
+description: Setup Node.js 22 and restore/maintain version-independent npm cache without PR cache bloat.
+inputs:
+  node-version:
+    description: Node.js major version
+    required: false
+    default: '22'
+  install:
+    description: Run npm ci in openless-all/app after restoring cache
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v6
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Resolve version-independent npm cache key
+      id: npm_meta
+      shell: bash
+      run: |
+        set -euo pipefail
+        cache_path="$(npm config get cache)"
+        arch="$(node -p process.arch)"
+        deps_hash="$(node scripts/cicd/cli.mjs version npm-hash)"
+        {
+          echo "path=$cache_path"
+          echo "arch=$arch"
+          echo "deps_hash=$deps_hash"
+        } >> "$GITHUB_OUTPUT"
+        {
+          echo "NPM_CONFIG_PREFER_OFFLINE=true"
+          echo "NPM_CONFIG_AUDIT=false"
+          echo "NPM_CONFIG_FUND=false"
+          echo "NPM_CONFIG_FETCH_RETRIES=2"
+          echo "NPM_CONFIG_FETCH_TIMEOUT=60000"
+        } >> "$GITHUB_ENV"
+
+    - name: Restore npm cache (read-only outside main/beta)
+      if: >-
+        github.event_name == 'pull_request' ||
+        (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta')
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.npm_meta.outputs.path }}
+        key: node-cache-${{ runner.os }}-${{ steps.npm_meta.outputs.arch }}-npm-${{ steps.npm_meta.outputs.deps_hash }}
+        restore-keys: |
+          node-cache-${{ runner.os }}-${{ steps.npm_meta.outputs.arch }}-npm-
+
+    - name: Restore & maintain npm cache (main/beta)
+      if: >-
+        github.event_name != 'pull_request' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+      uses: actions/cache@v5
+      with:
+        path: ${{ steps.npm_meta.outputs.path }}
+        key: node-cache-${{ runner.os }}-${{ steps.npm_meta.outputs.arch }}-npm-${{ steps.npm_meta.outputs.deps_hash }}
+        restore-keys: |
+          node-cache-${{ runner.os }}-${{ steps.npm_meta.outputs.arch }}-npm-
+
+    - name: Install frontend dependencies (npm ci)
+      if: inputs.install == 'true'
+      shell: bash
+      run: node --input-type=module -e "import { ensureNodeModules } from './scripts/cicd/lib/platforms/frontend.mjs'; ensureNodeModules();"

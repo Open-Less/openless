@@ -2,7 +2,9 @@ import { TextField } from '../../ui/controls/TextField';
 import { AnimatePresence } from 'framer-motion';
 import type { TFunction } from 'i18next';
 import { memo, useCallback, useId, useRef, type CSSProperties } from 'react';
+import { staggerDelaySec } from '../../lib/motionStagger';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';
+import { effectiveSpeed, scaledDuration, useMotionTokens } from '../../lib/motionTokens';
 import type { PolishMode, StylePack } from '../../api/contracts';
 import { Icon } from '../../components/Icon';
 import { StylePackIconPicker } from './StylePackIconPicker';
@@ -1074,6 +1076,7 @@ const StylePackGrid = memo(function StylePackGrid({
   onDeletePack: (pack: StylePack) => void;
   onCreatePack: () => void;
 }) {
+  const motionTokens = useMotionTokens();
   return (
     <div
       className="ol-thinscroll"
@@ -1103,11 +1106,24 @@ const StylePackGrid = memo(function StylePackGrid({
           style={{ position: 'relative' }}
         >
           <AnimatePresence initial={false}>
-            {bodyPacks.map((pack) => {
+            {bodyPacks.map((pack, index) => {
               const isBuiltin = pack.kind === 'builtin';
               const presentation = getStylePackPresentation(pack, t);
               const isCurrentForView =
                 workflowView === 'selection' ? pack.id === selectionPolishPackId : pack.active;
+              const enterDuration = reducedMotion
+                ? motionDuration.reduced / 1000
+                : scaledDuration(motionTokens.list.durationMs, 'list', motionTokens) / 1000;
+              const exitDuration = reducedMotion
+                ? motionDuration.reduced / 1000
+                : scaledDuration(motionTokens.list.exitMs, 'list', motionTokens) / 1000;
+              const delay = staggerDelaySec(
+                index,
+                motionTokens.list.staggerMs,
+                motionTokens.list.staggerCap,
+                effectiveSpeed('list', motionTokens),
+                reducedMotion,
+              );
               return (
                 <DismissibleCard
                   key={pack.id}
@@ -1116,16 +1132,26 @@ const StylePackGrid = memo(function StylePackGrid({
                   onDismiss={() => onDeletePack(pack)}
                   data-ol-style-pack={pack.id}
                   data-active={isCurrentForView ? 'true' : undefined}
-                  layout={false}
-                  initial={editorOpen ? false : { opacity: 0 }}
-                  animate={{ opacity: 1 }}
+                  layout={reducedMotion ? false : 'position'}
+                  initial={
+                    editorOpen
+                      ? false
+                      : { opacity: 0, y: reducedMotion ? 0 : motionTokens.list.offset }
+                  }
+                  animate={{ opacity: 1, y: 0 }}
                   exit={{
                     opacity: 0,
-                    transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in },
+                    transition: { duration: exitDuration, ease: motionCurve.in },
                   }}
                   transition={{
                     opacity: {
-                      duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
+                      duration: Math.min(enterDuration, enterDuration * 0.65),
+                      delay,
+                      ease: 'easeOut',
+                    },
+                    y: { duration: enterDuration, delay, ease: motionCurve.strong },
+                    layout: {
+                      duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000,
                       ease: motionCurve.strong,
                     },
                   }}

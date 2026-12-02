@@ -1,0 +1,163 @@
+name: Distribute & Maintenance
+
+# Post-publish distribution & repository hygiene:
+#   - Mirror verified GitHub Release assets + rolling updater manifests to Aliyun OSS
+#   - Sync Homebrew cask (Casks/openless.rb) on published Stable releases
+#   - Enforce GitHub Actions 8 GiB cache budget on closed PRs and daily schedule
+#   - On-demand upstream MicYou DSP sync check
+
+on:
+  release:
+    types: [published, edited]
+  schedule:
+    # 6-hourly cache budget hygiene + OSS mirror reconciliation
+    - cron: '17 */6 * * *'
+  repository_dispatch:
+    types: [mirror-release]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Task to execute
+        type: choice
+        options: [mirror-oss, homebrew-cask, cache-prune, sync-micyou]
+        default: mirror-oss
+      channel:
+        description: Release channel for mirror-oss
+        type: choice
+        options: [all, stable, beta]
+        default: all
+      tag:
+        description: Published Stable tag for homebrew-cask (e.g. v2.0.3-tauri)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  mirror-oss:
+    name: Mirror Release to OSS & CDN
+    if: >-
+      github.repository == 'Open-Less/openless' && (
+        github.event_name == 'release' ||
+        github.event_name == 'repository_dispatch' ||
+        github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' && inputs.action == 'mirror-oss')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: openless-oss-release-mirror
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Install rclone & minisign
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rclone minisign
+
+      - name: Verify published assets & sync to Aliyun OSS
+        timeout-minutes: 75
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT || 'oss-cn-zhangjiakou.aliyuncs.com' }}
+          MIRROR_CHANNEL: ${{ inputs.channel || 'all' }}
+        run: |
+          if [ -z "${OSS_BUCKET:-}" ] || [ -z "${OSS_ACCESS_KEY_ID:-}" ] || [ -z "${OSS_ACCESS_KEY_SECRET:-}" ]; then
+            echo "::notice::OSS secrets are not configured; skipping mirror sync."
+            exit 0
+          fi
+          node scripts/cicd/cli.mjs release mirror --channel "$MIRROR_CHANNEL"
+
+  homebrew-cask:
+    name: Sync Homebrew Cask
+    if: >-
+      (github.event_name == 'release' &&
+       github.event.action == 'published' &&
+       github.event.release.draft == false &&
+       github.event.release.prerelease == false &&
+       startsWith(github.event.release.tag_name, 'v') &&
+       endsWith(github.event.release.tag_name, '-tauri')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.action == 'homebrew-cask')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    concurrency:
+      group: openless-homebrew-cask-sync
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          submodules: false
+          token: ${{ secrets.HOMEBREW_CASK_ADMIN_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Update & push Casks/openless.rb
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_CASK_ADMIN_TOKEN: ${{ secrets.HOMEBREW_CASK_ADMIN_TOKEN }}
+          TARGET_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: node scripts/cicd/cli.mjs release homebrew "$TARGET_TAG" --push
+
+  cache-prune:
+    name: Enforce Cache Budget
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.action == 'cache-prune')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: openless-cache-maintenance
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Report & prune superseded / closed-PR caches (8 GiB budget)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/cicd/cli.mjs cache prune --keep-family 2 --limit-gb 8
+
+  sync-micyou:
+    name: Check Upstream MicYou DSP
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'sync-micyou'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify importer & check upstream changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 openless-all/app/scripts/test_sync_micyou.py
+          python3 openless-all/app/scripts/sync-micyou.py --sync

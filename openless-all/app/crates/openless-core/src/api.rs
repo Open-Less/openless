@@ -2465,9 +2465,14 @@ impl ActiveTextInsertion {
     }
 
     async fn finish_committed(&self, final_text: String) -> Result<InsertOutcome, BackendError> {
-        let (uncertain_write, reconciliation) = {
+        let (uncertain_write, reconciliation, typed_empty, cancelled) = {
             let state = self.state.lock().expect("text insertion lock poisoned");
-            (state.uncertain_write.clone(), state.stream.reconcile_final(&final_text))
+            (
+                state.uncertain_write.clone(),
+                state.stream.reconcile_final(&final_text),
+                state.stream.typed_text.is_empty(),
+                state.stream.failed.as_deref() == Some("text insertion session was cancelled"),
+            )
         };
         if let Some(error) = uncertain_write {
             // Cancel only releases the native session; never send text or copy here.
@@ -2494,7 +2499,20 @@ impl ActiveTextInsertion {
                 }
             }
             FinalReconciliation::Complete => self.finish_streamed(final_text).await,
-            FinalReconciliation::CopyFallback(text) => self.finish_with_fallback(text).await,
+            FinalReconciliation::CopyFallback(text) => {
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                if typed_empty && !cancelled {
+                    log::info!(
+                        "[insert-diagnostics] session_id={} operation=zero_typed_stream_fallback_to_insert_final chars={}",
+                        self.session_id,
+                        text.chars().count(),
+                    );
+                    return self.finish_platform(text).await;
+                }
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                let _ = (typed_empty, cancelled);
+                self.finish_with_fallback(text).await
+            }
         }
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Source locally; execute before rust-cache in GitHub Actions.
+# Shared Release Cargo environment for macOS builds.
 set -euo pipefail
 
 MACOS_BUILD_APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../app" && pwd)"
@@ -10,11 +10,3 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNIT
 # Avoid malformed proc-macro dylibs with the macOS strip tool.
 export CARGO_PROFILE_RELEASE_STRIP=debuginfo
 export RUSTC_WRAPPER="$MACOS_BUILD_APP_ROOT/../macos/scripts/rustc-macos-proc-macro-wrapper.sh"
-
-if [ -n "${GITHUB_ENV:-}" ]; then
-  {
-    echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
-    echo "CARGO_PROFILE_RELEASE_STRIP=$CARGO_PROFILE_RELEASE_STRIP"
-    echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"
-  } >> "$GITHUB_ENV"
-fi

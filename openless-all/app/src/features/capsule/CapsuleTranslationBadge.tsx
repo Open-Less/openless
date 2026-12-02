@@ -1,5 +1,6 @@
 import { motion, useReducedMotion } from 'framer-motion';
-import { motionCurve, motionDuration } from '../../lib/motionTiming';
+import { motionCurve } from '../../lib/motionTiming';
+import { scaledDuration, useMotionTokens } from '../../lib/motionTokens';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SelectLite } from '../../ui/controls/SelectLite';
@@ -164,6 +165,7 @@ export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
   };
 
   const showPicker = visible && !processing;
+  const motionTokens = useMotionTokens();
 
   return (
     <motion.div
@@ -171,18 +173,26 @@ export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
       data-visible={visible}
       data-picker-open={showPicker}
       aria-hidden={!visible}
-      initial={reduced ? false : { opacity: 0, y: 16, scale: 0.88 }}
+      initial={reduced ? false : { opacity: 0, y: -3, scale: 0.96 }}
       animate={{
         opacity: visible ? 1 : 0,
-        y: visible ? 0 : 14,
-        scale: visible ? 1 : 0.88,
+        y: visible || reduced ? 0 : -3,
+        scale: visible || reduced ? 1 : 0.96,
       }}
       transition={
         reduced
           ? { duration: 0 }
           : visible
-            ? { duration: motionDuration.sm / 1000, delay: 0.02, ease: motionCurve.out }
-            : { duration: motionDuration.exitSm / 1000, delay: 0.18, ease: motionCurve.in }
+            ? {
+                duration: scaledDuration(motionTokens.toolbar.surfaceTransformMs, 'toolbar', motionTokens) / 1000,
+                delay: scaledDuration(motionTokens.toolbar.lagMs, 'toolbar', motionTokens) / 1000,
+                ease: motionCurve.strong,
+              }
+            : {
+                duration: scaledDuration(motionTokens.toolbar.exitMs, 'toolbar', motionTokens) / 1000,
+                delay: 0.14,
+                ease: motionCurve.in,
+              }
       }
     >
       <span className="ol-classic-translation-label">{t('capsule.translating')}</span>

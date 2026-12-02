@@ -71,13 +71,12 @@ import {
 // static <style> element on every render.
 const CAPSULE_KEYFRAMES = `
   @keyframes capsule-in {
-    from { opacity: 0; transform: scale(.46) translateY(18px); }
-    70%  { opacity: 1; transform: scale(1.035) translateY(-1px); }
-    to   { opacity: 1; transform: scale(1)    translateY(0); }
+    from { opacity: 0; transform: translate3d(0, -3px, 0) scale(0.96); }
+    to   { opacity: 1; transform: none; }
   }
   @keyframes capsule-out {
-    from { opacity: 1; transform: scale(1)   translateY(0); }
-    to   { opacity: 0; transform: scale(.46) translateY(18px); }
+    from { opacity: 1; transform: none; }
+    to   { opacity: 0; transform: translate3d(0, -3px, 0) scale(0.96); }
   }
   /* Thinking dots (fluid dots) entrance: pure fade-in that catches the light orb —
      the dots' own "spread from center" motion is driven by the shader's uGather,
@@ -993,8 +992,8 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
                 ? 'ol-opacity-out var(--duration-reduced) var(--ease-in) forwards'
                 : 'ol-opacity-in var(--duration-reduced) var(--ease-out) both'
             : leaving
-              ? `capsule-out ${exitMs}ms var(--ease-in) forwards`
-              : 'capsule-in var(--duration-md) var(--ease-out) both',
+              ? `capsule-out var(--ol-m-toolbar-exit, ${exitMs}ms) var(--ease-in) forwards`
+              : 'capsule-in var(--ol-m-toolbar-transform, 160ms) ease both',
         transformOrigin: 'center',
         willChange: isClassic ? 'auto' : 'transform, opacity',
       }}

@@ -1,0 +1,256 @@
+name: Release
+
+# Unified multi-platform release pipeline:
+# 1. Preflight verifies immutable v<version>-tauri tag, 6-file version gate,
+#    required signing credentials, and creates/verifies the shared Draft Release.
+# 2. Packages invokes build.yml (mode=release, smoke=true, read-only permissions)
+#    OR promotes already-verified artifacts from an existing Build run on the same SHA.
+# 3. Publish consolidates updater-signatures.json + complete SHA256SUMS + CDN
+#    updater manifests and attaches all verified installers atomically to the Draft.
+
+on:
+  push:
+    tags:
+      - 'v*-tauri'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v<version>-tauri release tag to build or repair (admin only)
+        type: string
+        required: true
+      platforms:
+        description: Platforms to build/repair (all, macos, macos-aarch64, macos-x86_64, windows, android, harmony, linux)
+        type: choice
+        options: [all, macos, macos-aarch64, macos-x86_64, windows, android, harmony, linux]
+        default: all
+      reuse_run_id:
+        description: Optional completed Build workflow run ID on the exact tag SHA to promote without rebuilding
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Preflight & Shared Draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      tag_sha: ${{ steps.meta.outputs.tag_sha }}
+      channel: ${{ steps.prep.outputs.channel }}
+      harmony_channel: ${{ steps.meta.outputs.harmony_channel }}
+    steps:
+      - name: Verify administrator permission for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          perm="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)"
+          [ "$perm" = "admin" ] || { echo "::error::Manual release dispatch requires repository admin permission (got $perm)"; exit 1; }
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Check release signing credentials & resolve immutable tag SHA
+        id: meta
+        env:
+          TARGET_TAG: ${{ inputs.tag || github.ref_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          AUTO_HARMONY: ${{ vars.HARMONY_AUTO_CHANNEL || 'none' }}
+          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
+        run: |
+          set -euo pipefail
+          tag_sha="$(git rev-parse HEAD)"
+          git fetch --no-tags --depth=200 origin main beta
+          remote_tag_sha="$(git ls-remote --exit-code origin "refs/tags/$TARGET_TAG^{}" "refs/tags/$TARGET_TAG" | tail -n1 | awk '{print $1}')"
+          [ "$remote_tag_sha" = "$tag_sha" ] || {
+            echo "::error::Remote tag $TARGET_TAG ($remote_tag_sha) does not match checked-out SHA ($tag_sha)"
+            exit 1
+          }
+          if ! git merge-base --is-ancestor "$tag_sha" origin/main && ! git merge-base --is-ancestor "$tag_sha" origin/beta; then
+            echo "::error::Release tag $TARGET_TAG ($tag_sha) must point to a commit reachable from main or beta."
+            exit 1
+          fi
+          [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || {
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for release auto-update signing."
+            exit 1
+          }
+          if [ "$INPUT_PLATFORMS" = "all" ] || [ "$INPUT_PLATFORMS" = "android" ]; then
+            for k in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              [ -n "${!k:-}" ] || { echo "::error::Missing required Android signing secret: $k"; exit 1; }
+            done
+          fi
+          {
+            echo "tag=$TARGET_TAG"
+            echo "tag_sha=$tag_sha"
+            echo "harmony_channel=$AUTO_HARMONY"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify version gate & prepare shared GitHub Release draft
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ steps.meta.outputs.tag }}
+        run: node scripts/cicd/cli.mjs release prepare "$TARGET_TAG" --github-output
+
+  packages:
+    name: Build & Verify Release Packages
+    needs: [preflight]
+    if: ${{ (inputs.reuse_run_id || '') == '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: ${{ inputs.platforms || 'all' }}
+      mode: release
+      android_abis: all
+      harmony_channel: ${{ needs.preflight.outputs.harmony_channel }}
+      upload_appgallery: true
+      smoke: true
+      source_ref: ${{ needs.preflight.outputs.tag_sha }}
+      release_signing: true
+    secrets: inherit
+
+  sign-promoted:
+    name: Validate & Sign Promoted Artifacts
+    needs: [preflight]
+    if: ${{ (inputs.reuse_run_id || '') != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.tag_sha }}
+          submodules: false
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-node-deps
+        with:
+          install: 'true'
+
+      - name: Verify Build workflow provenance & sign promoted APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
+          EXPECTED_SHA: ${{ needs.preflight.outputs.tag_sha }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          run_meta="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID" --jq '{sha: .head_sha, conclusion: .conclusion, path: .path}')"
+          run_sha="$(jq -r .sha <<< "$run_meta")"
+          run_conclusion="$(jq -r .conclusion <<< "$run_meta")"
+          run_path="$(jq -r .path <<< "$run_meta")"
+          [ "$run_path" = ".github/workflows/build.yml" ] || {
+            echo "::error::Promoted run $REUSE_RUN_ID is not from .github/workflows/build.yml (got $run_path)"
+            exit 1
+          }
+          [ "$run_sha" = "$EXPECTED_SHA" ] || {
+            echo "::error::Promoted run $REUSE_RUN_ID head_sha ($run_sha) does not match tag SHA ($EXPECTED_SHA)"
+            exit 1
+          }
+          [ "$run_conclusion" = "success" ] || {
+            echo "::error::Promoted run $REUSE_RUN_ID did not succeed (conclusion=$run_conclusion)"
+            exit 1
+          }
+          mkdir -p "$RUNNER_TEMP/promoted-raw"
+          gh run download "$REUSE_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'openless-*' --dir "$RUNNER_TEMP/promoted-raw"
+          node --input-type=module -e '
+            import { readdirSync, statSync } from "node:fs";
+            import { join } from "node:path";
+            import { signAndroidApks } from "./scripts/cicd/lib/platforms/android.mjs";
+            const walk = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
+            const apks = walk(process.env.RUNNER_TEMP + "/promoted-raw").filter((p) => p.endsWith(".apk"));
+            if (apks.length > 0) signAndroidApks(apks);
+          '
+
+      - name: Upload verified promoted artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: openless-promoted-artifacts
+          retention-days: 3
+          if-no-files-found: error
+          path: ${{ runner.temp }}/promoted-raw/**
+
+  publish:
+    name: Consolidate Signatures & Attach Draft Assets
+    needs: [preflight, packages, sign-promoted]
+    if: >-
+      !cancelled() &&
+      needs.preflight.result == 'success' &&
+      (needs.packages.result == 'success' || needs.packages.result == 'skipped') &&
+      (needs.sign-promoted.result == 'success' || needs.sign-promoted.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    concurrency:
+      group: openless-release-publish-${{ needs.preflight.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha || needs.preflight.outputs.tag_sha }}
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Download built or promoted artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: openless-*
+          path: ${{ runner.temp }}/release-raw-artifacts
+
+      - name: Consolidate updater-signatures.json + SHA256SUMS & upload to Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          EXPECTED_PLATFORMS: ${{ inputs.platforms || 'all' }}
+          LINUX_ACCEPTED_RELEASE_TAG: ${{ vars.LINUX_ACCEPTED_RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          node scripts/cicd/cli.mjs release publish "$RELEASE_TAG" \
+            --artifacts-dir "$RUNNER_TEMP/release-raw-artifacts" \
+            --stage-dir "$RUNNER_TEMP/release-staged" \
+            --updater-dir "$RUNNER_TEMP/release-updater-manifests" \
+            --aliases-dir "$RUNNER_TEMP/release-download-aliases" \
+            --platforms "$EXPECTED_PLATFORMS"
+
+      - name: Upload CDN updater manifests & compatibility aliases
+        uses: actions/upload-artifact@v6
+        with:
+          name: openless-updater-manifests-${{ needs.preflight.outputs.tag }}
+          retention-days: 30
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/release-updater-manifests/*.json
+            ${{ runner.temp }}/release-download-aliases/*

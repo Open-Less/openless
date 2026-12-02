@@ -2,7 +2,6 @@
 # Run inside fedora:43. Build and verification use separate disposable containers.
 set -euo pipefail
 MODE=${1:?expected build or verify}
-export OPENLESS_PACKAGE_OUTPUT=/artifacts/packages
 case "$MODE" in
   build)
     dnf install -y --setopt=install_weak_deps=False \
@@ -22,13 +21,16 @@ case "$MODE" in
     # glibc/libstdc++ symbol requirement through native dependencies and build.rs.
     export CARGO_TARGET_DIR=/build/target
     export OPENLESS_FCITX5_PLUGIN_ROOT=/build/fcitx5-plugin
+    export OPENLESS_PACKAGE_OUTPUT=/build/packages
     unset OPENLESS_HOST_BINARY OPENLESS_QT_BINARY OPENLESS_GTK_BINARY
     bash /src/openless-all/linux/scripts/package-linux-qt.sh --formats rpm
+    cp "$OPENLESS_PACKAGE_OUTPUT"/*.rpm "$OPENLESS_PACKAGE_OUTPUT/SHA256SUMS" /artifacts/
     ;;
   verify)
     # This container has no compiler, development libraries or build artifacts.
     # dnf performs a real RPM transaction with dependency resolution; no --nodeps.
-    dnf install -y /artifacts/packages/*.rpm file binutils findutils diffutils \
+    export OPENLESS_PACKAGE_OUTPUT=/artifacts
+    dnf install -y /artifacts/*.rpm file binutils findutils diffutils \
       cpio desktop-file-utils appstream gtk4 webkitgtk6.0 gtk4-layer-shell libsoup3
     bash /src/openless-all/linux/scripts/verify-linux-host-packages.sh --formats rpm
     /usr/bin/openless --version

@@ -1,0 +1,89 @@
+name: Setup Deterministic Rust Toolchain & Cache
+description: Install pinned Rust 1.99.0 toolchain, configure platform compiler flags, and restore/save branch-isolated Cargo cache.
+inputs:
+  toolchain:
+    description: Rust toolchain version
+    required: false
+    default: '1.99.0'
+  targets:
+    description: Comma-separated Rust target triples
+    required: false
+    default: ''
+  components:
+    description: Comma-separated Rust components (e.g. clippy, rustfmt)
+    required: false
+    default: ''
+  cache-key:
+    description: Logical cache partition identifier
+    required: true
+  prefix-key:
+    description: Cache schema prefix
+    required: false
+    default: 'v2-rust'
+  workspaces:
+    description: Swatinem/rust-cache workspaces specification
+    required: false
+    default: 'openless-all/app/src-tauri -> target'
+  profile:
+    description: Build profile hint ('check', 'fast', or 'release')
+    required: false
+    default: 'check'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain (1.99.0)
+      uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      with:
+        targets: ${{ inputs.targets }}
+        components: ${{ inputs.components }}
+
+    - name: Configure deterministic Cargo & platform compiler environment
+      shell: bash
+      env:
+        INPUT_PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        mem_gib="$(node -p 'Math.floor(require("node:os").totalmem() / (1024 ** 3))')"
+        {
+          echo "CARGO_TERM_COLOR=always"
+          if [ "${RUNNER_OS:-}" = "Windows" ] || [ "$mem_gib" -le 10 ]; then
+            echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+          fi
+        } >> "$GITHUB_ENV"
+
+        if [ "$INPUT_PROFILE" = "check" ]; then
+          {
+            echo "CARGO_PROFILE_DEV_DEBUG=0"
+            echo "CARGO_PROFILE_TEST_DEBUG=0"
+          } >> "$GITHUB_ENV"
+        elif [ "$INPUT_PROFILE" = "fast" ]; then
+          {
+            echo "CARGO_PROFILE_RELEASE_LTO=false"
+            echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+          } >> "$GITHUB_ENV"
+        fi
+
+        if [ "${RUNNER_OS:-}" = "macOS" ]; then
+          wrapper="$GITHUB_WORKSPACE/openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh"
+          if [ "$INPUT_PROFILE" != "check" ]; then
+            echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+            echo "CARGO_PROFILE_RELEASE_STRIP=debuginfo" >> "$GITHUB_ENV"
+          fi
+          if [ -f "$wrapper" ]; then
+            echo "RUSTC_WRAPPER=$wrapper" >> "$GITHUB_ENV"
+          fi
+        elif [ "${RUNNER_OS:-}" = "Windows" ] && [ "$INPUT_PROFILE" != "check" ]; then
+          echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_STRIP=none" >> "$GITHUB_ENV"
+        fi
+
+    - name: Restore & maintain Cargo dependency cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        prefix-key: ${{ inputs.prefix-key }}
+        shared-key: ${{ inputs.cache-key }}
+        workspaces: ${{ inputs.workspaces }}
+        cache-on-failure: true
+        save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}

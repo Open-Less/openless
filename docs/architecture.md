@@ -104,12 +104,11 @@ flowchart LR
 
 [中文 SVG](images/client-diagrams/openless-client-startup-recording-flow.zh-CN.svg) · [中文 Mermaid](images/client-diagrams/openless-client-startup-recording-flow.zh-CN.mmd) · [English PNG](images/client-diagrams/openless-client-startup-recording-flow.png) · [English SVG](images/client-diagrams/openless-client-startup-recording-flow.svg)
 
-## 分支、发布机制与平台工程规划
+## 分支、更新与平台工程规划
 
 - **双渠道分支**：`beta` 为默认开发集成分支（Beta 渠道），`main` 为正式版分支（仅由维护者从 `beta` 合并）；所有贡献 PR 统一提交至 `beta`。
 - **更新器清单**：桌面端更新器清单托管在 `https://dl.aeoform.com/updates/{stable|beta}/latest-{target}-{arch}[-beta].json`，不附在 GitHub Release 资产中。
-- **维护者发布清单**：[RELEASING.zh.md](../RELEASING.zh.md)（[English](../RELEASING.md)）记录发布权限、五处版本号同步闸门、签名公证、HarmonyOS 渠道与发布说明署名规范。
 - **阶段重点与平台验收**：
   - 当前阶段优先保障核心听写链路稳定（录音、转写、历史恢复、可靠落字、兼容性、测试与文档），详见 [维护公告 #1479](https://github.com/Open-Less/openless/issues/1479)。
-  - **Linux**：完成 L01–L12 真机验收并恢复 deb/rpm 自动发布流水线。
+  - **Linux**：完成 L01–L12 真机验收与 deb/rpm 打包验证。
   - **HarmonyOS**：完成真实联网真机验收、应用内更新检测与商店分发。

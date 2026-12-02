@@ -8,12 +8,15 @@ const legacyRepo = 'appergb/openless';
 
 const repositoryReferences = [
   '.github/ISSUE_TEMPLATE/config.yml',
-  '.github/workflows/android-apk.yml',
-  '.github/workflows/release-tauri.yml',
+  '.github/workflows/build.yml',
+  '.github/workflows/ci.yml',
+  '.github/workflows/distribute.yml',
+  '.github/workflows/release.yml',
   'Casks/openless.rb',
   'README.md',
   'README.zh.md',
   'USAGE.md',
+  'scripts/cicd/lib/release/manifest.mjs',
   'openless-all/app/src-tauri/src/android/updater_logic.rs',
   'openless-all/app/src-tauri/src/commands/mod.rs',
   'openless-all/app/src-tauri/src/commands/settings.rs',
@@ -22,7 +25,6 @@ const repositoryReferences = [
   'openless-all/app/src/components/AutoUpdate.tsx',
   'openless-all/app/src/features/settings/shell/SettingsModal.tsx',
   'openless-all/app/src/features/settings/sections/AboutSection.tsx',
-  'openless-all/app/scripts/write-updater-manifest.mjs',
 ];
 
 for (const relativePath of repositoryReferences) {

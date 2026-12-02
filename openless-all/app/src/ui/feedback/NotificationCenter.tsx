@@ -9,7 +9,9 @@ import { forwardRef, useSyncExternalStore, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { useReducedMotion } from '../../lib/motion';
+import { springToFramerTransition } from '../../lib/motionSpring';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';
+import { effectiveSpeed, useMotionTokens } from '../../lib/motionTokens';
 import { StatusNotice } from './StatusNotice';
 import { DownloadStatusText } from './DownloadStatusText';
 import { ToastIcon, ToastPanel } from './ToastPanel';
@@ -43,6 +45,11 @@ const NotificationCard = forwardRef<
   const { t } = useTranslation();
   const [present, remove] = usePresence();
   const reduced = useReducedMotion();
+  const motionTokens = useMotionTokens();
+  const stackSpring = springToFramerTransition(
+    { stiffness: motionTokens.toast.stiffness, damping: motionTokens.toast.damping, mass: 1 },
+    effectiveSpeed('toast', motionTokens),
+  );
   const { modalStack } = useAppViewport();
   const top = useSyncExternalStore(modalStack.subscribe, modalStack.getTopOverlay);
   const variant = toastVariant(item);
@@ -83,7 +90,13 @@ const NotificationCard = forwardRef<
   );
 
   return (
-    <div ref={ref} className="ol-notification-slot" data-exiting={!present || undefined}>
+    <motion.div
+      ref={ref}
+      layout={reduced ? false : 'position'}
+      transition={{ layout: stackSpring }}
+      className="ol-notification-slot"
+      data-exiting={!present || undefined}
+    >
       <StatusNotice
         state={state}
         variant={variant}
@@ -170,7 +183,7 @@ const NotificationCard = forwardRef<
           </Button>
         )}
       </StatusNotice>
-    </div>
+    </motion.div>
   );
 });
 

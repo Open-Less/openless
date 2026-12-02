@@ -217,6 +217,7 @@ struct SyncState {
     is_connected: bool,
     ending: bool,
     final_frame_sent: bool,
+    session_finished_received: bool,
     send_tx: Option<mpsc::UnboundedSender<SendItem>>,
     send_error: Option<VolcengineASRError>,
     cancel_tx: Option<watch::Sender<bool>>,
@@ -407,7 +408,7 @@ impl VolcengineStreamingASR {
                         match &result {
                             Ok(()) => {
                                 if let Some(this) = weak_self_for_worker.upgrade() {
-                                    this.state.lock().final_frame_sent = true;
+                                    this.mark_final_frame_sent();
                                 }
                             }
                             Err(err) => {
@@ -729,6 +730,27 @@ impl VolcengineStreamingASR {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(VolcengineASRError::NoFinalResult),
             Err(_) => {
+                let partial_fallback = {
+                    let st = self.state.lock();
+                    if st.last_partial_text.is_empty() {
+                        None
+                    } else {
+                        let duration_ms = st
+                            .start
+                            .map(|s| s.elapsed().as_millis() as u64)
+                            .unwrap_or(0);
+                        Some((st.last_partial_text.clone(), duration_ms))
+                    }
+                };
+                if let Some((text, duration_ms)) = partial_fallback {
+                    log::warn!(
+                        "[asr] final result timed out after {} ms; recovering partial transcript ({} chars)",
+                        timeout.as_millis(),
+                        text.chars().count(),
+                    );
+                    self.cancel();
+                    return Ok(RawTranscript { text, duration_ms });
+                }
                 log::error!(
                     "[asr] final result timed out after {} ms",
                     timeout.as_millis()
@@ -802,6 +824,16 @@ impl VolcengineStreamingASR {
     /// Returns `false` once the session has terminated (caller should stop reading).
     fn handle_frame(&self, data: &[u8]) -> bool {
         let Some(parsed) = frame::parse(data) else {
+            // Volcengine occasionally emits an event-flagged FullServerResponse (0x94)
+            // with event 152 (SessionFinished) on long recordings after silence. Handle
+            // it as a clean protocol termination signal separate from `send_error` so
+            // in-flight final frames and stream-completeness checks stay independent.
+            if data.len() >= 8
+                && data[1] == 0x94
+                && u32::from_be_bytes([data[4], data[5], data[6], data[7]]) == 152
+            {
+                return self.handle_session_finished_event();
+            }
             log::error!("[asr] 帧解析失败 raw={}", hex_prefix(data, 32));
             return true;
         };
@@ -944,6 +976,79 @@ impl VolcengineStreamingASR {
             return false;
         }
         true
+    }
+
+    fn mark_final_frame_sent(&self) {
+        let settled = {
+            let mut st = self.state.lock();
+            st.final_frame_sent = true;
+            if st.session_finished_received && !st.last_partial_text.is_empty() {
+                let partial = st.last_partial_text.clone();
+                let duration_ms = st
+                    .start
+                    .map(|s| s.elapsed().as_millis() as u64)
+                    .unwrap_or(0);
+                st.is_connected = false;
+                st.send_tx = None;
+                st.final_tx.take().map(|tx| {
+                    (
+                        tx,
+                        RawTranscript {
+                            text: partial,
+                            duration_ms,
+                        },
+                    )
+                })
+            } else {
+                None
+            }
+        };
+        if let Some((tx, transcript)) = settled {
+            log::warn!(
+                "[asr] final frame confirmed after SessionFinished (0x94/152); settling with accumulated partial transcript ({} chars)",
+                transcript.text.chars().count()
+            );
+            let _ = tx.send(Ok(transcript));
+        }
+    }
+
+    fn handle_session_finished_event(&self) -> bool {
+        let settled = {
+            let mut st = self.state.lock();
+            st.session_finished_received = true;
+            if st.final_frame_sent && !st.last_partial_text.is_empty() {
+                let partial = st.last_partial_text.clone();
+                let duration_ms = st
+                    .start
+                    .map(|s| s.elapsed().as_millis() as u64)
+                    .unwrap_or(0);
+                st.is_connected = false;
+                st.send_tx = None;
+                st.final_tx.take().map(|tx| {
+                    (
+                        tx,
+                        RawTranscript {
+                            text: partial,
+                            duration_ms,
+                        },
+                    )
+                })
+            } else {
+                None
+            }
+        };
+        if let Some((tx, transcript)) = settled {
+            log::warn!(
+                "[asr] received Volcengine SessionFinished event (0x94/152) after final frame; settling with accumulated partial transcript ({} chars)",
+                transcript.text.chars().count()
+            );
+            let _ = tx.send(Ok(transcript));
+        } else {
+            log::warn!(
+                "[asr] received Volcengine SessionFinished event (0x94/152) before final frame confirmation; awaiting final frame outcome"
+            );
+        }
+        false
     }
 
     fn signal_success(&self, transcript: RawTranscript) {
@@ -1785,5 +1890,94 @@ mod tests {
             .expect("partial transcript must survive concurrent cancel");
         assert_eq!(transcript.text, "已识别前缀");
         assert!(!asr.is_stream_complete());
+    }
+
+    #[tokio::test]
+    async fn session_finished_after_final_frame_settles_without_poisoning_send_error() {
+        let asr = VolcengineStreamingASR::new(
+            VolcengineCredentials {
+                service: VolcengineService::Standard,
+                auth_mode: VolcengineAuthMode::AppIdToken,
+                app_id: "app".into(),
+                access_token: "token".into(),
+                resource_id: VolcengineCredentials::default_resource_id().into(),
+            },
+            Vec::new(),
+        );
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut st = asr.state.lock();
+            st.is_connected = true;
+            st.ending = true;
+            st.final_frame_sent = true;
+            st.bytes_received = 6400;
+            st.bytes_written = 6400;
+            st.last_partial_text = "长录音尾帧后收到 SessionFinished".into();
+            st.final_tx = Some(tx);
+        }
+        *asr.final_rx.lock() = Some(rx);
+
+        let session_finished_frame: [u8; 8] = [0x11, 0x94, 0x10, 0x00, 0x00, 0x00, 0x00, 152];
+        assert!(!asr.handle_frame(&session_finished_frame));
+
+        assert!(
+            asr.is_stream_complete(),
+            "SessionFinished after final frame must not poison send_error or stream completeness"
+        );
+        assert_eq!(asr.audio_coverage(), (6400, 6400));
+        let transcript = asr
+            .await_final_result_with_timeout(Duration::from_millis(200))
+            .await
+            .expect("SessionFinished after final frame should settle immediately");
+        assert_eq!(transcript.text, "长录音尾帧后收到 SessionFinished");
+    }
+
+    #[tokio::test]
+    async fn session_finished_before_final_frame_confirmation_preserves_sender_and_settles_on_confirm() {
+        let asr = VolcengineStreamingASR::new(
+            VolcengineCredentials {
+                service: VolcengineService::Standard,
+                auth_mode: VolcengineAuthMode::AppIdToken,
+                app_id: "app".into(),
+                access_token: "token".into(),
+                resource_id: VolcengineCredentials::default_resource_id().into(),
+            },
+            Vec::new(),
+        );
+        let (tx, rx) = oneshot::channel();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        {
+            let mut st = asr.state.lock();
+            st.is_connected = true;
+            st.ending = true;
+            st.final_frame_sent = false;
+            st.bytes_received = 9600;
+            st.bytes_written = 9600;
+            st.last_partial_text = "尾帧确认前收到 SessionFinished".into();
+            st.cancel_tx = Some(cancel_tx);
+            st.final_tx = Some(tx);
+        }
+        *asr.final_rx.lock() = Some(rx);
+
+        let session_finished_frame: [u8; 8] = [0x11, 0x94, 0x10, 0x00, 0x00, 0x00, 0x00, 152];
+        assert!(!asr.handle_frame(&session_finished_frame));
+        assert!(
+            !*cancel_rx.borrow(),
+            "SessionFinished before final frame confirmation must not cancel in-flight audio send"
+        );
+        assert!(
+            asr.state.lock().send_error.is_none(),
+            "SessionFinished must not write send_error"
+        );
+        assert!(!asr.is_stream_complete());
+
+        // Once the in-flight final frame finishes sending, stream is complete and transcript settles.
+        asr.mark_final_frame_sent();
+        assert!(asr.is_stream_complete());
+        let transcript = asr
+            .await_final_result_with_timeout(Duration::from_millis(200))
+            .await
+            .expect("confirming final frame after SessionFinished should settle cleanly");
+        assert_eq!(transcript.text, "尾帧确认前收到 SessionFinished");
     }
 }

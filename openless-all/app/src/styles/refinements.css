@@ -336,13 +336,14 @@ button:disabled {
   justify-content: flex-end;
 }
 
+/* 2g: Accordion / Disclosure grows height over 280ms ease-out-strong; content follows 40ms later. */
 .ol-collapse {
   height: var(--collapsible-panel-height);
   opacity: 1;
   overflow: clip;
   transition:
-    height var(--duration-sm) var(--ease-in-out),
-    opacity var(--duration-exit-sm) var(--ease-out);
+    height var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong),
+    opacity var(--ol-m-accordion-collapse, 200ms) ease-out var(--ol-m-accordion-content-delay, 40ms);
 }
 .ol-collapse[data-starting-style],
 .ol-collapse[data-ending-style],
@@ -350,9 +351,21 @@ button:disabled {
   height: 0;
   opacity: 0;
 }
+.ol-collapse[data-ending-style] {
+  transition:
+    height var(--ol-m-accordion-collapse, 200ms) var(--ease-out-strong),
+    opacity 110ms var(--ease-in);
+}
 .ol-collapse > div {
   min-height: 0;
   overflow: hidden;
+  transition: transform var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong)
+    var(--ol-m-accordion-content-delay, 40ms);
+}
+.ol-collapse[data-starting-style] > div,
+.ol-collapse[data-ending-style] > div,
+.ol-collapse[data-closed] > div {
+  transform: translate3d(0, calc(var(--ol-m-accordion-offset, 6px) * -1), 0);
 }
 .ol-expandable-text {
   margin-top: 8px;
@@ -362,7 +375,7 @@ button:disabled {
 }
 .ol-expandable-text-clip {
   overflow: hidden;
-  transition: height 200ms var(--ol-motion-spring);
+  transition: height var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong);
 }
 .ol-expandable-text p {
   margin: 0;
@@ -379,7 +392,7 @@ button:disabled {
   font-size: 12px;
 }
 .ol-expandable-text svg {
-  transition: transform 180ms var(--ol-motion-spring);
+  transition: transform var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong);
 }
 .ol-drag-handle {
   display: flex;

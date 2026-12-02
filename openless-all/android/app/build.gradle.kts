@@ -32,7 +32,7 @@ val nativeAbis = providers.gradleProperty("openlessAbis").orElse("arm64-v8a").ma
         check(abis.all { it in listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }) { "Unsupported ABI" }
     }
 }
-val packageRevision = rootProject.file("../linux/egui/package-revision").readText().trim().toInt()
+val packageRevision = rootProject.file("../linux/host/package-revision").readText().trim().toInt()
 val packageVersion = Regex("\\\"version\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
     .find(rootProject.file("../app/package.json").readText())?.groupValues?.get(1)
     ?: error("Cannot resolve shared package version")

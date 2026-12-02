@@ -23,20 +23,28 @@
 .ol-dialog-overlay[data-backdrop='blur-only']::before {
   content: none;
 }
-/* Blur the viewport content directly inside .ol-app-viewport so animating overlay
-   opacity never triggers WebKit's delayed ::before backdrop-filter pop. */
+/* Recede and blur the viewport content behind dialogs/previews/sheets without bouncing
+   (Principle 1d: scale(0.95) + blur(4px) over 360ms cubic-bezier(0.2, 0.9, 0.1, 1)). */
 .ol-app-viewport {
-  --ol-dialog-content-filter: blur(6px);
+  --ol-dialog-content-filter: blur(var(--ol-m-backdrop-blur, 4px));
+  background: var(--ol-canvas);
 }
 .ol-viewport-content {
-  transition: filter var(--ol-motion-sm, 180ms) var(--ol-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  transform-origin: center center;
+  transition:
+    transform var(--ol-m-backdrop-duration, 360ms) var(--ease-backdrop, cubic-bezier(0.2, 0.9, 0.1, 1)),
+    filter var(--ol-m-backdrop-duration, 360ms) var(--ease-backdrop, cubic-bezier(0.2, 0.9, 0.1, 1));
 }
 .ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay:not(.is-closing)) {
+  transform: scale(var(--ol-m-backdrop-scale, 0.95));
   filter: var(--ol-dialog-content-filter);
 }
 @media (prefers-reduced-motion: reduce) {
   .ol-viewport-content {
     transition: none;
+  }
+  .ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay:not(.is-closing)) {
+    transform: none;
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
