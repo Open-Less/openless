@@ -531,11 +531,12 @@ impl Host {
                 }
                 let normalized = phrase.trim().to_lowercase();
                 if self.backend.list_vocabulary()?.iter().any(|entry| entry.phrase.to_lowercase() == normalized) {
-                    return Err(invalid("dictionary phrase already exists"));
+                    return Ok(json!({"entry":null,"keyboardConfirmed":false}));
                 }
                 let entry = self.backend.add_vocabulary_if_absent(phrase.trim().into(), note)?;
-                let entry = entry.ok_or_else(|| invalid("dictionary phrase already exists"))?;
-                let keyboard_confirmed = vocabulary_bridge::confirm_explicit_edit(&self.backend, self.vocabulary_metadata_directory()?, &entry.id, &entry.phrase)?;
+                let keyboard_confirmed = if let Some(entry) = &entry {
+                    vocabulary_bridge::confirm_explicit_edit(&self.backend, self.vocabulary_metadata_directory()?, &entry.id, &entry.phrase)?
+                } else { false };
                 Ok(json!({"entry":entry,"keyboardConfirmed":keyboard_confirmed}))
             }
             ControlAction::RemoveVocabulary { id } => {

@@ -203,8 +203,13 @@ impl Host {
     pub(super) async fn capability_snapshot(&self) -> Result<Value, BackendError> {
         let prefs = self.backend.get_preferences();
         let status = self.backend.get_credentials_status().await?;
-        let selected = self.backend.get_style_pack(&prefs.active_style_pack_id)?;
-        let enabled = self.developer_mode && prefs.active_style_pack_id != "builtin.raw";
+        let effective_style = if self.developer_mode {
+            prefs.active_style_pack_id.as_str()
+        } else {
+            "builtin.raw"
+        };
+        let selected = self.backend.get_style_pack(effective_style)?;
+        let enabled = effective_style != "builtin.raw";
         let channel_id = self.backend.active_provider(ProviderSlot::Llm).await?;
         let channel = self
             .backend

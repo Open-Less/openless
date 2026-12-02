@@ -32,7 +32,10 @@ fn vocabulary_crud_is_public_persisted_idempotent_and_validated() {
     let dir = tempfile::tempdir().unwrap(); let vault = Arc::new(credentials::MemoryVault::default());
     let (handle, context) = open_at(dir.path(), false, vault.clone());
     result(control(handle, context, json!({"action":"addVocabulary","phrase":" OpenLess ","note":"产品名称"})));
-    result(control(handle, context, json!({"action":"addVocabulary","phrase":"OpenLess"})));
+    for phrase in ["OpenLess", "openless"] {
+        let duplicate = result(control(handle, context, json!({"action":"addVocabulary","phrase":phrase})));
+        assert!(duplicate["entry"].is_null());
+    }
     let words = result(control(handle, context, json!({"action":"vocabulary","query":"openless"})));
     assert_eq!(words["total"], 1);
     let id = words["entries"][0]["id"].as_str().unwrap();

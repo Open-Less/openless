@@ -37,7 +37,7 @@ final class DialogAPI: ObservableObject {
     let initialPhrase: String
     let existingPhrases: Set<String>
     let editingOriginalPhrase: String?
-    let onSubmit: @MainActor (String) async -> Bool
+    let onSubmit: @MainActor (String) async -> String?
   }
 
   // MARK: - Top Non-Blocking Toast (Below Navigation Bar)
@@ -117,7 +117,7 @@ final class DialogAPI: ObservableObject {
     initialPhrase: String = "",
     existingPhrases: [String] = [],
     editingOriginalPhrase: String? = nil,
-    onSubmit: @escaping @MainActor (String) async -> Bool
+    onSubmit: @escaping @MainActor (String) async -> String?
   ) {
     let normalized = Set(existingPhrases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
     wordSheet = WordSheetRequest(
@@ -428,7 +428,7 @@ private struct LightweightWordEditorSheet: View {
         )
 
         if let err = validationError ?? currentError {
-          Text(err)
+          Text(LocalizedStringKey(err))
             .font(.caption)
             .foregroundStyle(AppDesign.danger)
             .padding(.horizontal, 12)
@@ -451,13 +451,13 @@ private struct LightweightWordEditorSheet: View {
     validationError = nil
     let value = trimmed
     Task { @MainActor in
-      let ok = await request.onSubmit(value)
+      let error = await request.onSubmit(value)
       saving = false
-      if ok {
+      if let error {
+        validationError = error
+      } else {
         AppHaptics.notify(.success)
         onDismiss()
-      } else {
-        validationError = "保存失败，请重试"
       }
     }
   }

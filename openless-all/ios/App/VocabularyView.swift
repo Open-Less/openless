@@ -324,13 +324,11 @@ struct VocabularyView: View {
       initialPhrase: "",
       existingPhrases: allPhrases
     ) { phrase in
-      let ok = await controller.library.saveVocabulary(phrase: phrase, entryID: nil)
-      if ok {
-        await controller.library.loadVocabulary(query: "", source: filter, more: false)
-        controller.refreshVocabularyBridge()
-        dialogAPI.showToast("已添加「\(phrase)」", tone: .success)
-      }
-      return ok
+      if let error = await library.saveVocabulary(phrase: phrase, entryID: nil) { return error }
+      await library.loadVocabulary(source: filter)
+      controller.refreshVocabularyBridge()
+      dialogAPI.showToast("已添加「\(phrase)」", tone: .success)
+      return nil
     }
   }
 
@@ -341,13 +339,11 @@ struct VocabularyView: View {
       existingPhrases: allPhrases,
       editingOriginalPhrase: entry.phrase
     ) { phrase in
-      let ok = await controller.library.saveVocabulary(phrase: phrase, entryID: entry.id)
-      if ok {
-        await controller.library.loadVocabulary(query: "", source: filter, more: false)
-        controller.refreshVocabularyBridge()
-        dialogAPI.showToast("已更新词条", tone: .success)
-      }
-      return ok
+      if let error = await library.saveVocabulary(phrase: phrase, entryID: entry.id) { return error }
+      await library.loadVocabulary(source: filter)
+      controller.refreshVocabularyBridge()
+      dialogAPI.showToast("已更新词条", tone: .success)
+      return nil
     }
   }
 

@@ -97,6 +97,7 @@ fn style_library_normal_reopen_reenables_raw_without_resetting_style_content() {
     assert_eq!(raw.examples, before.examples);
     assert_eq!(raw.selection_prompt, before.selection_prompt);
     let snapshot = run(h, c, json!({"action":"capabilitySnapshot"}));
+    assert_eq!(run(h, c, json!({"action":"styleLibrary"}))["activeStylePackId"], "builtin.light");
     assert_eq!(snapshot["selectedStyle"]["id"], "builtin.raw");
     assert_eq!(snapshot["asr"]["providerType"], "ios-sensevoice");
     assert_eq!(snapshot["llm"]["enabled"], false);

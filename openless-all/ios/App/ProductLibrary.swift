@@ -168,19 +168,28 @@ final class ProductLibrary: ObservableObject {
   func vocabularyMatches(query: String, source: VocabularySource) -> Bool {
     vocabularySelection == VocabularySelection(query: query, source: source)
   }
-  func saveVocabulary(phrase: String, entryID: String?) async -> Bool {
-    guard VocabularyInput.validationMessage(phrase) == nil else { return false }
+  func saveVocabulary(phrase: String, entryID: String?) async -> String? {
+    if let error = VocabularyInput.validationMessage(phrase) { return error }
     await waitWhileBusy()
-    guard !busy else { return false }
+    guard !busy else { return "请等待当前操作完成。" }
     busy = true; vocabularyError = nil; defer { busy = false }
     do {
       guard let core else { throw DeveloperError.unavailable }
-      _ = try await core.control(VocabularyInput.saveRequest(phrase, entryID: entryID))
+      let data = try await core.control(VocabularyInput.saveRequest(phrase, entryID: entryID))
       guard self.core === core else { throw CancellationError() }
+      if entryID == nil {
+        struct Added: Decodable { let entry: CoreVocabularyEntry? }
+        if try JSONDecoder().decode(Added.self, from: data).entry == nil {
+          return "词典中已存在相同词条"
+        }
+      }
       await refresh()
-      return true
-    } catch is CancellationError { return false }
-      catch { self.vocabularyError = error.localizedDescription; return false }
+      return nil
+    } catch DeveloperError.rejected("dictionary phrase already exists") {
+      return "词典中已存在相同词条"
+    } catch {
+      return "保存失败，请重试"
+    }
   }
 
   func clearVocabulary() async -> Bool {
