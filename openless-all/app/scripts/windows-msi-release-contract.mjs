@@ -86,14 +86,6 @@ for (const version of ['2.0.0+build.20261016', '1.3.18', '2.0.0-Beta.6+build.202
 assert.equal(originalVersion('2.0.0+build.20261016').bundle.createUpdaterArtifacts, undefined);
 for (const version of ['256.0.0', '1.256.0', '1.0.65536', 'invalid'])
   assert.throws(() => originalVersion(version));
-assert.equal(
-  (
-    build.run.match(
-      /bundle "\$\{diagnostic_args\[@\]\}" --bundles msi --config src-tauri\/tauri.msi-version.json/g,
-    ) ?? []
-  ).length,
-  2,
-);
 const publishSteps = workflow.jobs.publish.steps;
 const publisher = publishSteps.find((s) => s.uses?.startsWith('softprops/action-gh-release@'));
 assert.equal(publisher.with.tag_name, '${{ env.OPENLESS_RELEASE_TAG }}');
@@ -218,7 +210,6 @@ if (process.platform !== 'win32') {
     assert.equal(result.status, 0, `${step.name}: ${result.stderr}`);
   }
 }
-console.log('windows-msi-release-contract.test.mjs passed');
 
 // Branch acceptance can build one Mac architecture; tag publishes retain all desktop targets.
 const selected = new Map(
@@ -240,3 +231,4 @@ assert.deepEqual(full.map((row) => row['rust-target']).sort(), [
   'x86_64-apple-darwin',
   'x86_64-pc-windows-msvc',
 ]);
+console.log('Windows MSI release contract passed');

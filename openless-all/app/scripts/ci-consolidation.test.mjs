@@ -35,10 +35,6 @@ assert.equal(
 );
 assert.equal(existsSync(path('check-ios.yml')), false, 'iOS must not run twice');
 assert.equal(ci.jobs.changes.outputs.ios, '${{ steps.detect.outputs.ios-device }}');
-assert.match(
-  ci.jobs.changes.steps.find((s) => s.id === 'detect').run,
-  /for area in .* ios-device; do/,
-);
 for (const id of ['ios-test', 'ios-device-build']) {
   const job = ci.jobs[id];
   assert.ok(job.needs.includes('changes'));

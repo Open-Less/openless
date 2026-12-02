@@ -28,6 +28,29 @@ async function openEditor(page: Page) {
   return { editor, credential, provider, name };
 }
 
+test('the Mac speech channel editor shows the first fields and keeps its actions visible while scrolling', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${fixtureOrigin}/?os=mac`);
+  for (const name of ['设置', 'AI 与模型', '语音识别', '添加渠道']) {
+    await page.getByRole('button', { name, exact: true }).click();
+  }
+  const editor = page.getByRole('dialog', { name: '添加渠道', exact: true });
+  await expect(editor.getByRole('combobox', { name: '供应商' })).toBeInViewport({ ratio: 0.99 });
+  await expect(editor.getByLabel('渠道名称（可选）', { exact: true })).toBeInViewport({
+    ratio: 0.99,
+  });
+
+  const verify = editor.getByRole('button', { name: '验证', exact: true });
+  await verify.scrollIntoViewIfNeeded();
+  await expect(verify).toBeInViewport({ ratio: 0.99 });
+  await expect(editor.getByRole('heading', { name: '添加渠道' })).toBeInViewport({ ratio: 0.99 });
+  await expect(editor.getByRole('button', { name: '保存', exact: true })).toBeInViewport({
+    ratio: 0.99,
+  });
+});
+
 test('Save waits for the latest name and credentials and keeps the editor open', async ({
   page,
 }) => {
