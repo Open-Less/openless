@@ -12,6 +12,10 @@ on:
         description: Run the iOS App navigation smoke test on a simulator
         type: boolean
         default: false
+      ui_only:
+        description: Run only the simulator job for a test-only change
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ concurrency:
 jobs:
   ios-test:
     name: iOS Tests
+    if: ${{ !inputs.ui_only }}
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -70,7 +75,7 @@ jobs:
 
   ios-ui-smoke:
     name: iOS App Simulator Smoke Test
-    if: inputs.ui_smoke
+    if: inputs.ui_smoke || inputs.ui_only
     runs-on: xcode-27
     timeout-minutes: 50
     defaults:
@@ -93,14 +98,25 @@ jobs:
       - name: Run App smoke and unit tests
         run: |
           set -euo pipefail
+          sdk_version=$(xcrun --sdk iphonesimulator --show-sdk-version)
           simulator=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           devices = json.load(sys.stdin)["devices"]
-          matches = [d["udid"] for runtime, rows in sorted(devices.items(), reverse=True)
-                     if "SimRuntime.iOS-" in runtime for d in rows if d["name"].startswith("iPhone")]
+          sdk = tuple(map(int, sys.argv[1].split(".")))
+          matches = []
+          for runtime, rows in devices.items():
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              version = tuple(map(int, runtime.split("iOS-")[1].split("-")))
+              for device in rows:
+                  name = device["name"]
+                  if name.startswith("iPhone ") and "Duo" not in name:
+                      matches.append((version == sdk, version, "Pro" in name, device["udid"], name))
           if not matches:
-              raise SystemExit("An iPhone simulator is required")
-          print(matches[0])')
+              raise SystemExit("A standard iPhone simulator is required")
+          _, version, _, identifier, name = max(matches)
+          print(f"Testing {name} on iOS {version}", file=sys.stderr)
+          print(identifier)' "$sdk_version")
           xcrun simctl bootstatus "$simulator" -b
           "$(bash scripts/resolve-xcodegen.sh)" generate
           xcodebuild -project OpenLess.xcodeproj -scheme OpenLess -configuration Debug \
@@ -122,6 +138,7 @@ jobs:
 
   ios-device-build:
     name: iOS Unsigned Device IPA
+    if: ${{ !inputs.ui_only }}
     runs-on: xcode-27
     timeout-minutes: 60
     env:

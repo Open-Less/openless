@@ -15,6 +15,7 @@ nonisolated final class SpeakButtonVisualTests: XCTestCase {
     window.overrideUserInterfaceStyle = .dark
     controller.view.backgroundColor = .secondarySystemBackground
     let button = SpeakButton()
+    button.interfaceLanguage = .simplifiedChinese
     button.presentation = .video
     button.translatesAutoresizingMaskIntoConstraints = false
     controller.view.addSubview(button)

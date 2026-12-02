@@ -39,7 +39,7 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertFalse(fab.exists)
     XCTAssertTrue(app.textFields.firstMatch.exists)
     capture(app, name: "history-bottom-search")
-    app.navigationBars.buttons.firstMatch.tap()
+    goBack(in: app)
 
     app.buttons["dockTab-3"].tap()
     XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
@@ -53,7 +53,7 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertFalse(app.buttons["settings-privacy"].exists)
     app.buttons["settings-keyboard"].tap()
     XCTAssertTrue(app.navigationBars["键盘设置"].waitForExistence(timeout: 5))
-    app.navigationBars.buttons.firstMatch.tap()
+    goBack(in: app)
     XCTAssertTrue(app.buttons["关闭搜索"].waitForExistence(timeout: 5))
     app.buttons["关闭搜索"].tap()
 
@@ -181,6 +181,18 @@ final class OpenLessUITests: XCTestCase {
       close.tap()
     }
   }
+
+  private func goBack(in app: XCUIApplication) {
+    let back = app.navigationBars.descendants(matching: .any).matching(NSPredicate(
+      format: "identifier == %@ OR label IN %@", "BackButton", ["返回", "Back"])).firstMatch
+    if back.exists && back.isHittable {
+      back.tap()
+    } else {
+      let leadingEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.35))
+      let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.35))
+      leadingEdge.press(forDuration: 0.05, thenDragTo: end)
+    }
+  }
   private func selectKeyboardMode(_ mode: String, in app: XCUIApplication) {
     restoreKeyboardToolbar(in: app)
     app.buttons[mode].tap()
@@ -244,21 +256,24 @@ final class OpenLessUITests: XCTestCase {
     if !add.exists {
       for _ in 0..<6 {
         if settings.navigationBars["设置"].exists || settings.navigationBars["Settings"].exists { break }
-        settings.navigationBars.buttons.firstMatch.tap()
+        goBack(in: settings)
       }
       for _ in 0..<4 { settings.swipeDown() }
       for labels in [["通用", "General"], ["键盘", "Keyboard"], ["键盘", "Keyboards"]] {
-        let destination = settings.navigationBars.matching(NSPredicate(format: "identifier IN %@ OR label IN %@", labels, labels)).firstMatch
         for attempt in 0..<3 {
           let chinese = settings.cells.containing(.staticText, identifier: labels[0]).firstMatch
           let english = settings.cells.containing(.staticText, identifier: labels[1]).firstMatch
           let row = chinese.exists ? chinese : english
           if !row.exists || !row.isHittable { show(row, in: settings) }
           row.tap()
-          if destination.waitForExistence(timeout: 4) { break }
-          if attempt < 2 { settings.navigationBars.buttons.firstMatch.tap() }
+          let title = settings.navigationBars.staticTexts.matching(NSPredicate(
+            format: "identifier IN %@ OR label IN %@", labels, labels)).firstMatch
+          let destination = settings.navigationBars.matching(NSPredicate(
+            format: "identifier IN %@ OR label IN %@", labels, labels)).firstMatch
+          if destination.waitForExistence(timeout: 3) || title.exists || add.exists { break }
+          if attempt == 2 { XCTFail(settings.debugDescription); return }
+          if !row.isHittable { goBack(in: settings) }
         }
-        XCTAssertTrue(destination.exists, settings.debugDescription)
       }
     }
     // The freshly installed extension first appears under the containing app's
