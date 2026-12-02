@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict';
 import {
   PANEL_DEFAULT_LINEAR,
   sampleCubicBezier,
@@ -18,6 +17,22 @@ import {
   setMotionPlaybackRate,
   updateMotionPreset,
 } from './motionTokens';
+
+const assert = {
+  ok(condition: boolean, message = 'Expected condition to be true') {
+    if (!condition) throw new Error(message);
+  },
+  equal<T>(actual: T, expected: T) {
+    if (!Object.is(actual, expected)) {
+      throw new Error(`Expected ${expected}, got ${actual}`);
+    }
+  },
+  match(actual: string, expected: RegExp) {
+    if (!expected.test(actual)) {
+      throw new Error(`Expected ${actual} to match ${expected}`);
+    }
+  },
+};
 
 // 1. Menu bounce curve: cubic-bezier(0.2, 1.45, 0.35, 1) -> ~6.6% overshoot
 const menuCurve = sampleCubicBezier([0.2, 1.45, 0.35, 1], 360);

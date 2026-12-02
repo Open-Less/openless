@@ -27,7 +27,6 @@ function modeTone(mode: PolishMode): 'default' | 'blue' | 'ok' | 'outline' | 'da
 
 export function Style() {
   const editorTitleId = useId();
-  const motionTokens = useMotionTokens();
   const {
     t,
     mobile,
@@ -1077,6 +1076,7 @@ const StylePackGrid = memo(function StylePackGrid({
   onDeletePack: (pack: StylePack) => void;
   onCreatePack: () => void;
 }) {
+  const motionTokens = useMotionTokens();
   return (
     <div
       className="ol-thinscroll"
