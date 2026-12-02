@@ -638,7 +638,7 @@ final class StyleLibrary: ObservableObject {
       }
     } catch {
       if connectionID == id && !(error is CancellationError) {
-        self.error = "已保存，但能力刷新失败；请刷新后再确认。\n" + error.localizedDescription
+        self.error = "Core 已保存，但刷新失败；请刷新后再操作。\n" + error.localizedDescription
       }
       if persistentCacheEnabled {
         StyleLibraryDiskCache.update { $0.translation = result }
@@ -676,7 +676,7 @@ final class StyleLibrary: ObservableObject {
       }
     } catch {
       if connectionID == id && !(error is CancellationError) {
-        self.error = "已保存，但能力刷新失败；请刷新后再确认。\n" + error.localizedDescription
+        self.error = "Core 已保存，但刷新失败；请刷新后再操作。\n" + error.localizedDescription
       }
       if persistentCacheEnabled {
         StyleLibraryDiskCache.update { $0.translation = result }
