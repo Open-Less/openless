@@ -1,10 +1,8 @@
 import { desktopGuideEn as desktopGuide } from './desktopGuide';
 import { siwcEn as siwc } from './siwc';
-// English resources — translated from zh-CN.ts. Keep keys in sync.
 
 import type { zhCN } from './zh-CN';
 
-// Type-level guarantee that en mirrors the zh-CN shape.
 import { uiRefinementEn as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
@@ -1023,13 +1021,15 @@ export const en: typeof zhCN = {
       },
       structured: {
         name: 'Structured',
-        desc: 'Organize coding discussions, troubleshooting and product feedback with precise terminology.',
-        sample: '1. Topic one\na. Point\nb. Point\n2. Topic two\na. Point\nb. Point',
+        desc: 'Combines full structurization with AI coding support — repairs errors and outputs clear headings and numbered hierarchy.',
+        sample:
+          '1. Core scope and module updates\n   (a) Split execution flow...\n   (b) Preserve exact parameters...',
       },
       formal: {
         name: 'Formal',
-        desc: 'Email and workplace tone — more complete, more professional.',
-        sample: 'Detects greetings/sign-offs in email contexts; avoids empty pleasantries.',
+        desc: 'Blends structured cleanup with courteous formal register, honorific address, and restrained workplace etiquette.',
+        sample:
+          'Applies polite honorific address and respectful phrasing for clear, dignified workplace communication.',
       },
     },
     pack: {

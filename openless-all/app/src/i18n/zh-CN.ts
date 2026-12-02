@@ -1,7 +1,5 @@
 import { desktopGuideZhCN as desktopGuide } from './desktopGuide';
 import { siwcZhCN as siwc } from './siwc';
-// Simplified Chinese resources — kept in sync with the product's current copy.
-// The eight locale files share one structure; add/remove keys in all of them together.
 
 import { uiRefinementZhCN as uiRefinement } from './uiRefinement';
 import { experimentalAsrZhCN as experimentalAsr } from './experimentalAsr';
@@ -974,13 +972,13 @@ export const zhCN = {
       },
       structured: {
         name: '清晰结构',
-        desc: '面向编程协作、技术排障和产品反馈，准确保留术语并梳理结构。',
-        sample: '1. 主题一\na. 要点\nb. 要点\n2. 主题二\na. 要点\nb. 要点',
+        desc: '融合「语修」完全结构化整理与 AI 编程辅助，精准纠错并按标题与编号分层输出。',
+        sample: '1. 核心目标与模块调整\n   (a) 拆分执行逻辑...\n   (b) 保留完整参数...',
       },
       formal: {
         name: '正式表达',
-        desc: '工作沟通和邮件场景，更专业更完整。',
-        sample: '邮件场景自动识别问候 / 落款；不引入空泛客套。',
+        desc: '融汇「语修」整理能力与正式书面风范，运用「您」「贵方」等敬语得体表达。',
+        sample: '运用「您」「贵方」「烦请」「敬请」等敬语规范表达，清晰汇报、礼貌得体。',
       },
     },
     pack: {

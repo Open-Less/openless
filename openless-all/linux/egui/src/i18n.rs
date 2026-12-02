@@ -1,14 +1,4 @@
-//! Rust-native UI localization for the Linux egui host.
-//!
-//! This layer deliberately mirrors the Tauri UI's language choices
-//! (`system`, `zh-CN`, `zh-TW`, `en`, `ja`, `ko`) so both UIs offer the same
-//! set. The source of truth / fallback is `zh-CN`, exactly like the Tauri
-//! `i18n/index.ts`; all five concrete locales are bundled statically so there
-//! is no network fetch and no runtime loading.
-//!
-//! UI text is looked up through a typed catalog rather than string-typed
-//! `format!` splices so the completeness/fallback contracts are enforceable
-//! and a locale switch re-renders deterministically.
+//! Static Rust-native UI localization catalog (`zh-CN` fallback).
 
 use std::fmt::Display;
 
@@ -22,9 +12,7 @@ pub enum Lang {
     Ko,
 }
 
-/// The persisted UI-locale preference. `System` means "follow the host OS
-/// locale"; `Lang(lang)` is an explicit user choice, matching the Tauri
-/// `setLocalePreference` model where only an explicit tag is stored.
+/// Persisted UI-locale preference (`System` or explicit language).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LocalePref {
     System,
@@ -33,11 +21,9 @@ pub enum LocalePref {
 
 pub const LANGS: [Lang; 5] = [Lang::ZhCn, Lang::ZhTw, Lang::En, Lang::Ja, Lang::Ko];
 
-/// JSON/wire tags, matching the Tauri `SUPPORTED_LOCALES`.
 pub const FOLLOW_SYSTEM: &str = "system";
 
 impl Lang {
-    /// Canonical BCP-47-ish tag for a concrete language.
     pub fn tag(self) -> &'static str {
         match self {
             Lang::ZhCn => "zh-CN",
@@ -48,12 +34,10 @@ impl Lang {
         }
     }
 
-    /// Parse a BCP-47 tag / locale identifier into a supported language.
-    /// Handles region and script suffixes (`zh-Hant-TW`, `zh_TW`, `ja_JP`…).
+    /// Parse a BCP-47 tag or locale identifier into a supported `Lang`.
     pub fn parse(tag: &str) -> Option<Lang> {
         let normalized = tag.replace('-', "_").to_ascii_lowercase();
         if normalized.starts_with("zh") {
-            // Traditional markers win regardless of where they appear.
             if normalized.contains("hant")
                 || normalized.contains("_tw")
                 || normalized.contains("_hk")
@@ -94,9 +78,6 @@ impl LocalePref {
         }
     }
 
-    /// Resolve this preference against the running host into a concrete lang.
-    /// `System` falls through to `resolve_system_lang()`, mirroring Tauri's
-    /// `detectSystemLocale()`.
     pub fn resolve(self) -> Lang {
         match self {
             LocalePref::System => resolve_system_lang(),
@@ -105,10 +86,7 @@ impl LocalePref {
     }
 }
 
-/// Resolve the host OS locale into a supported language without touching any
-/// UI. Uses the same precedence as typical Linux tooling: `LC_ALL`, then
-/// `LC_MESSAGES`, then `LANG`; an unparseable or unset value falls back to `en`
-/// rather than guessing.
+/// Resolve the host OS locale from `LC_ALL`, `LC_MESSAGES`, `LANG` (default `en`).
 pub fn resolve_system_lang() -> Lang {
     for variable in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(value) = std::env::var(variable) {
@@ -120,15 +98,12 @@ pub fn resolve_system_lang() -> Lang {
     Lang::En
 }
 
-/// One catalog row: a stable key plus the text in all five concrete locales.
-/// Index `0` is the `zh-CN` source of truth.
+/// One catalog row: a key and its text in all five locales (`[zh, zh_tw, en, ja, ko]`).
 pub struct Msg {
     pub key: &'static str,
     pub text: [&'static str; 5],
 }
 
-/// Order helper so callers can write rows positionally and stay readable.
-/// `[zh, zh_tw, en, ja, ko]` is the single canonical order used everywhere.
 #[allow(dead_code)]
 const fn row(
     zh: &'static str,
@@ -140,14 +115,6 @@ const fn row(
     [zh, zh_tw, en, ja, ko]
 }
 
-// Global catalog of every UI string the Linux egui host renders.
-//
-// Convention:
-//   * `zh` (zh-CN) is the source of truth and is never empty.
-//   * A `[&str;5]` value that is empty for a non-zh locale means "fall back to
-//     zh-CN for this key" (`tr` handles that); the completeness test asserts
-//     that the zh-CN column is fully populated and that every key actually
-//     referenced resolves.
 pub const CATALOG: &[Msg] = &[
     Msg { key: "settings.audioDsp.eqPresets", text: row("均衡器预设", "均衡器預設", "Equalizer presets", "イコライザープリセット", "이퀄라이저 프리셋") },
     Msg { key: "settings.audioDsp.eqNormal", text: row("平直", "平直", "Flat", "フラット", "플랫") },
@@ -478,7 +445,6 @@ pub const CATALOG: &[Msg] = &[
             "이 모델은 사고를 끌 수 없습니다. 모델 옆의 \"사고\"를 켠 뒤 다시 검증하세요.",
         ),
     },
-    // ---- Shell / navigation ------------------------------------------------
 
     Msg {
         key: "shell.version",
@@ -571,15 +537,11 @@ pub const CATALOG: &[Msg] = &[
             "교정 규칙",
         ),
     },
-    // ---- Common controls ----------------------------------------------------
 
     Msg {
         key: "btn.close",
         text: row("关闭", "關閉", "Close", "閉じる", "닫기"),
     },
-
-    // ---- Dictation / empty states ------------------------------------------
-
 
     Msg {
         key: "qa.submitted",
@@ -642,8 +604,6 @@ pub const CATALOG: &[Msg] = &[
         ),
     },
 
-    // ---- Overview metrics ---------------------------------------------------
-
     Msg {
         key: "metric.near7",
         text: row(
@@ -692,7 +652,6 @@ pub const CATALOG: &[Msg] = &[
         ),
     },
 
-    // ---- Overview page (2.0 dashboard) ------------------------------------
     Msg {
         key: "overview.title",
         text: row(
@@ -1023,7 +982,6 @@ pub const CATALOG: &[Msg] = &[
         key: "overview.copied",
         text: row("已复制", "已複製", "Copied", "コピー済み", "복사됨"),
     },
-    // ---- Shared controls ---------------------------------------------------
             Msg {
         key: "common.refresh",
         text: row("刷新", "重新整理", "Refresh", "更新", "새로고침"),
@@ -1053,11 +1011,7 @@ pub const CATALOG: &[Msg] = &[
         key: "status.copied",
         text: row("已复制", "已複製", "Copied", "コピー済み", "복사됨"),
     },
-    // egui-only: the style page's pack counter and new-pack hint are not part of
-    // the Tauri catalog (it renders the equivalent UI from Core data).
 
-    // egui-only: the Core vocabulary presets are loaded from the backend in the
-    // Tauri app; the egui host lists the four built-ins by name.
     Msg {
         key: "vocab.presets_dev_tools",
         text: row(
@@ -1098,8 +1052,6 @@ pub const CATALOG: &[Msg] = &[
             "영어 작문",
         ),
     },
-    // egui-only: the not-yet-wired page placeholder and the marketplace's
-    // decorative preview text have no Tauri counterpart.
     Msg {
         key: "common.unsupported_title",
         text: row(
@@ -1137,7 +1089,6 @@ pub const CATALOG: &[Msg] = &[
         key: "common.duration_minutes",
         text: row("{} 分钟", "{} 分鐘", "{}m", "{} 分", "{}분"),
     },
-    // ---- History -----------------------------------------------------------
             Msg {
         key: "history.kicker",
         text: row("历史记录", "HISTORY", "HISTORY", "履歴", "기록"),
@@ -1210,7 +1161,6 @@ pub const CATALOG: &[Msg] = &[
         key: "history.recorded",
         text: row("录音 {}", "錄音 {}", "Recorded {}", "録音 {}", "녹음 {}"),
     },
-    // egui-only in-app player controls; Tauri opens the recording externally.
     Msg {
         key: "history.pause",
         text: row("暂停播放", "暫停播放", "Pause recording", "再生を一時停止", "재생 일시 정지"),
@@ -1382,7 +1332,6 @@ pub const CATALOG: &[Msg] = &[
             "다시 인식 실패: {}",
         ),
     },
-    // ---- Durations ---------------------------------------------------------
     Msg {
         key: "dur.ms",
         text: row("{} 毫秒", "{} 毫秒", "{} ms", "{} ミリ秒", "{} 밀리초"),
@@ -1391,8 +1340,6 @@ pub const CATALOG: &[Msg] = &[
         key: "dur.sec",
         text: row("{} 秒", "{} 秒", "{} s", "{} 秒", "{} 초"),
     },
-
-    // ---- Language selector --------------------------------------------------
 
     Msg {
         key: "settings.language_follow_system",
@@ -1405,9 +1352,6 @@ pub const CATALOG: &[Msg] = &[
         ),
     },
 
-    // ---- Appearance (settings) ---------------------------------------------
-
-    // ---- Status / host ------------------------------------------------------
     Msg {
         key: "status.core_started",
         text: row(
@@ -1467,7 +1411,6 @@ pub const CATALOG: &[Msg] = &[
         text: row("保存中", "儲存中", "Saving…", "保存中", "저장 중"),
     },
     Msg { key: "startup.connecting", text: row("正在连接 OpenLess…", "正在連線 OpenLess…", "Connecting to OpenLess…", "OpenLess に接続中…", "OpenLess에 연결 중…") },
-    // ---- Buttons (models / providers / vocab / styles / marketplace / history)
 
     Msg { key: "btn.add", text: row("添加", "新增", "Add", "追加", "추가") },
 
@@ -1480,19 +1423,10 @@ pub const CATALOG: &[Msg] = &[
 
     Msg { key: "btn.activate", text: row("激活", "啟用", "Activate", "アクティブ化", "활성화") },
 
-    // ---- Page / section headings
-
-    // ---- Update UI
-    // ---- Settings / preferences
-
     Msg { key: "settings.microphone", text: row("麦克风", "麥克風", "Microphone", "マイク", "마이크") },
     Msg { key: "settings.system_default", text: row("系统默认", "系統預設", "System default", "システム既定", "시스템 기본") },
 
-    // ---- Hotkey control labels
-
     Msg { key: "hotkey.translation", text: row("翻译修饰键", "翻譯修飾鍵", "Translate modifier", "翻訳修飾キー", "번역 수정자") },
-
-    // ---- Remote input
 
     Msg { key: "lbl.new_style_default", text: row("新风格", "新風格", "New style", "新規スタイル", "새 스타일") },
 
@@ -1506,10 +1440,6 @@ pub const CATALOG: &[Msg] = &[
     Msg { key: "providers.no_cloud_note", text: row("此 Provider 不使用云凭据；模型由本地模型面板管理。", "此 Provider 不使用雲端憑證；模型由本機模型面板管理。", "This provider uses no cloud credentials; models are managed in Local Models.", "この Provider はクラウド資格情報を使いません。モデルはローカルモデルで管理します。", "이 프로바이더는 클라우드 자격 증명을 사용하지 않습니다. 모델은 로컬 모델에서 관리합니다.") },
     Msg { key: "providers.oauth_note", text: row("此 Provider 使用 OAuth；Linux egui 不读取或显示 OAuth token。", "此 Provider 使用 OAuth；Linux egui 不讀取或顯示 OAuth token。", "This provider uses OAuth; the Linux egui UI never reads or shows the OAuth token.", "この Provider は OAuth を使用します。Linux egui は OAuth トークンを読み取らず表示もしません。", "이 프로바이더는 OAuth를 사용합니다. Linux egui는 OAuth 토큰을 읽거나 표시하지 않습니다.") },
     Msg { key: "providers.api_key_hint", text: row("API Key（留空表示不修改）", "API Key（留空表示不修改）", "API Key (blank leaves unchanged)", "API Key（空欄なら変更しない）", "API Key(비우면 변경 안 함)") },
-
-    // ---- Empty / info labels
-
-    // ---- Status / toast messages
 
     Msg { key: "status.auto_stopped", text: row("录音已自动结束", "錄音已自動結束", "Recording auto-stopped", "録音を自動終了", "녹음 자동 종료") },
 
@@ -2345,7 +2275,6 @@ pub const CATALOG: &[Msg] = &[
             "시스템 프록시 사용",
         ),
     },
-    // Linux-only settings: session services and the real data/credential split.
     Msg {
         key: "settings.linux_privacy.refresh",
         text: row("重新检查会话与网络", "重新檢查工作階段與網路", "Recheck session & network", "セッションとネットワークを再確認", "세션 및 네트워크 다시 확인"),
@@ -6240,21 +6169,21 @@ pub const CATALOG: &[Msg] = &[
     Msg {
         key: "style.modes.structured.desc",
         text: row(
-            "面向编程协作、技术排障和产品反馈，准确保留术语并梳理结构。",
-            "多個主題或步驟時，自動組織為分點列表。",
-            "Organize coding discussions, troubleshooting and product feedback with precise terminology.",
-            "開発の相談、技術的な問題解決、製品への意見を、用語を正確に保って整理します。",
-            "개발 협업, 기술 문제 해결, 제품 피드백을 정확한 용어와 명확한 구조로 정리합니다.",
+            "融合「语修」完全结构化整理与 AI 编程辅助，精准纠错并按标题与编号分层输出。",
+            "融合「語修」完全結構化整理與 AI 程式輔助，精準糾錯並按標題與編號分層輸出。",
+            "Combines full structurization with AI coding support — repairs errors and outputs clear headings and numbered hierarchy.",
+            "完全な構造化と AI コーディング支援を統合し、誤認識を補正して見出しと番号付き階層に整理します。",
+            "완전한 구조화와 AI 코딩 지원을 결합해 오류를 교정하고 제목·번호 계층으로 정리합니다.",
         ),
     },
     Msg {
         key: "style.modes.formal.desc",
         text: row(
-            "工作沟通和邮件场景，更专业更完整。",
-            "工作溝通和郵件場景，更專業更完整。",
-            "Email and workplace tone — more complete, more professional.",
-            "業務コミュニケーションやメール用途向け。よりプロフェッショナルで完成度の高い文体。",
-            "업무 커뮤니케이션과 메일에 적합. 더 전문적이고 완성도 높은 문체.",
+            "融汇「语修」整理能力与正式书面风范，运用「您」「贵方」等敬语得体表达。",
+            "融匯「語修」整理能力與正式書面風範，運用「您」「貴方」等敬語得體表達。",
+            "Blends structured cleanup with courteous formal register, honorific address, and restrained workplace etiquette.",
+            "明快な整理と格調ある敬語表現を融合し、敬称と礼節を備えたビジネス文体に整えます。",
+            "명확한 정리와 격식 있는 경어 문체를 결합해 높임말과 예의를 갖춘 공식 문장으로 다듬습니다.",
         ),
     },
     Msg {
@@ -7254,9 +7183,6 @@ pub const CATALOG: &[Msg] = &[
             "비움 = 스타일 팩 또는 내장 기본값",
         ),
     },
-    // 加密云同步的错误文案。键名与 Tauri `cloudSyncE2ee.errors.*` 对齐；Core 里
-    // Linux 侧独有的代码（conflict / denied / expired / locked / server /
-    // unsupported / service_unavailable…）在这里补齐，避免把裸 key 画到界面上。
     Msg {
         key: "cloudSyncE2ee.errors.accountChanged",
         text: row(
@@ -7628,8 +7554,6 @@ pub const CATALOG: &[Msg] = &[
         ),
     },
 
-    // 加密同步卡片的步骤标题 / 状态 / 按钮文案。这些键在 `cloud_sync_ui.rs` 里
-    // 是静态字符串常量，之前也整批缺失，界面上直接画出了 `cloudSyncE2ee.states.disabled`。
     Msg {
         key: "cloudSyncE2ee.checkPending",
         text: row(
@@ -7951,7 +7875,6 @@ pub const CATALOG: &[Msg] = &[
         ),
     },
 
-    // 提供方设置里以字面量引用的两个键；egui 目录此前缺失，界面上会画成裸键。
     Msg {
         key: "settings.providers.fillDefault",
         text: row(
@@ -7997,9 +7920,7 @@ fn find_entry<'a>(entries: &'a [Msg], key: &str) -> Option<&'a Msg> {
     entries.iter().find(|entry| entry.key == key)
 }
 
-/// Translate a catalog key into the chosen language, falling back to the
-/// `zh-CN` source of truth for any key whose requested locale is untranslated,
-/// and finally to the bare key when the key is not present at all.
+/// Look up a catalog key, falling back to `zh-CN` and then the bare key.
 pub fn tr<'a, L: IntoLang>(entries: &'a [Msg], lang: L, key: &'a str) -> &'a str {
     let lang = lang.into_lang();
     match find_entry(entries, key) {
@@ -8008,7 +7929,6 @@ pub fn tr<'a, L: IntoLang>(entries: &'a [Msg], lang: L, key: &'a str) -> &'a str
             if value.is_empty() && lang != Lang::ZhCn {
                 entry.text[0]
             } else if value.is_empty() {
-                // zh-CN is the source of truth and should never be empty.
                 key
             } else {
                 value
@@ -8018,8 +7938,7 @@ pub fn tr<'a, L: IntoLang>(entries: &'a [Msg], lang: L, key: &'a str) -> &'a str
     }
 }
 
-/// Translate and substitute `{}` (sequential) and `{n}` (positional)
-/// placeholders. Reuses the same fallback rules as [`tr`].
+/// Translate and substitute `{}` and `{n}` placeholders.
 pub fn fmt<L: IntoLang>(entries: &[Msg], lang: L, key: &str, args: &[&dyn Display]) -> String {
     let template = tr(entries, lang, key);
     let mut out = String::with_capacity(template.len());
@@ -8036,7 +7955,6 @@ pub fn fmt<L: IntoLang>(entries: &[Msg], lang: L, key: &str, args: &[&dyn Displa
             } else if let Ok(index) = field.parse::<usize>() {
                 index
             } else {
-                // Not a placeholder we understand (e.g. `{name}`): keep it.
                 out.push_str(&rest[..open]);
                 out.push('{');
                 out.push_str(field);
@@ -8051,7 +7969,6 @@ pub fn fmt<L: IntoLang>(entries: &[Msg], lang: L, key: &str, args: &[&dyn Displa
             rest = &rest[close + 1..];
             continue;
         }
-        // No closing brace: keep the `{` literally and make progress.
         out.push_str(&rest[..open]);
         out.push('{');
         rest = &rest[open + 1..];
@@ -8060,7 +7977,6 @@ pub fn fmt<L: IntoLang>(entries: &[Msg], lang: L, key: &str, args: &[&dyn Displa
     out
 }
 
-/// Global lookup against [`CATALOG`].
 pub fn tr_catalog<L: IntoLang>(lang: L, key: &'static str) -> &'static str {
     tr(CATALOG, lang, key)
 }
@@ -8074,13 +7990,10 @@ pub fn provider_error_text(lang: Lang, message: &str) -> &str {
     }
 }
 
-/// Global formatted lookup against [`CATALOG`].
 pub fn fmt_catalog<L: IntoLang>(lang: L, key: &str, args: &[&dyn Display]) -> String {
     fmt(CATALOG, lang, key, args)
 }
 
-/// Ergonomic conversion for the call sites that already hold a concrete
-/// [`Lang`] or a [`LocalePref`]. Kept tiny so UI code stays readable.
 pub trait IntoLang {
     fn into_lang(self) -> Lang;
 }
@@ -8112,7 +8025,6 @@ mod tests {
             key: "k.full",
             text: row("完整", "完整", "Full", "完全", "전체"),
         },
-        // `k.missing_en` deliberately leaves `en` empty to exercise fallback.
         Msg {
             key: "k.missing_en",
             text: row("来源", "來源", "", "ソース", "출처"),
@@ -8123,7 +8035,6 @@ mod tests {
     fn fallback_uses_zh_cn_source_of_truth_when_locale_is_empty() {
         assert_eq!(tr(TEST_CATALOG, Lang::En, "k.missing_en"), "来源");
         assert_eq!(tr(TEST_CATALOG, Lang::ZhCn, "k.missing_en"), "来源");
-        // Fully translated keys return their own locale.
         assert_eq!(tr(TEST_CATALOG, Lang::En, "k.full"), "Full");
     }
 
@@ -8203,7 +8114,6 @@ mod tests {
             ("LC_MESSAGES", "ko_KR.UTF-8", Lang::Ko),
             ("LANG", "ja_JP", Lang::Ja),
         ] {
-            // LocalePref::System must route through env-based detection.
             let prev = std::env::var(variable).ok();
             std::env::set_var(variable, value);
             assert_eq!(LocalePref::System.resolve(), expected);
@@ -8221,7 +8131,6 @@ mod tests {
             LocalePref::Lang(Lang::ZhTw),
             LocalePref::from_tag(Lang::ZhTw.tag())
         );
-        // Unknown tags degrade to System (follow OS), never to a wrong guess.
         assert_eq!(LocalePref::from_tag("xx_YY"), LocalePref::System);
     }
 
@@ -8239,7 +8148,6 @@ mod tests {
             fmt_catalog(Lang::Ja, "metric.near7", &[&3, &9]),
             "直近7日 3 件 · 30日 9 件"
         );
-        // Unknown keys fall back to the key text with no substitution.
         assert_eq!(fmt_catalog(Lang::En, "k.unknown", &[&1]), "k.unknown");
     }
 }

@@ -861,9 +861,11 @@ export const es: typeof zhCN = {
       polishFailed: 'Error de procesamiento',
       insertFailed: 'Error de inserción',
     },
-    audioRetranscribeHint: 'Grabación original conservada. Puedes reproducirla o volver a transcribirla.',
+    audioRetranscribeHint:
+      'Grabación original conservada. Puedes reproducirla o volver a transcribirla.',
     audioPlayableHint: 'Grabación original conservada.',
-    audioUnavailableHint: 'No se conservó ninguna grabación utilizable; no se puede volver a transcribir.',
+    audioUnavailableHint:
+      'No se conservó ninguna grabación utilizable; no se puede volver a transcribir.',
     showRaw: 'Mostrar transcripción original',
     hideRaw: 'Ocultar transcripción original',
     rawLabel: 'Original',
@@ -1039,13 +1041,15 @@ export const es: typeof zhCN = {
       },
       structured: {
         name: 'Estructurado',
-        desc: 'Organiza conversaciones de programación, diagnósticos y comentarios sobre productos con terminología precisa.',
-        sample: '1. Primer tema\na. Punto\nb. Punto\n2. Segundo tema\na. Punto\nb. Punto',
+        desc: 'Combina estructuración completa con soporte para programación con IA: corrige errores y organiza en títulos y puntos numerados.',
+        sample:
+          '1. Objetivo central y módulos\n   (a) Separar el flujo...\n   (b) Conservar parámetros exactos...',
       },
       formal: {
         name: 'Formal',
-        desc: 'Tono para correos y trabajo: más completo y profesional.',
-        sample: 'Detecta saludos y despedidas en correos y evita las fórmulas de cortesía vacías.',
+        desc: 'Une orden claro con estilo formal cortés, tratamiento respetuoso de usted y tono profesional medido.',
+        sample:
+          'Emplea trato de usted y fórmulas respetuosas para comunicar con claridad y decoro profesional.',
       },
     },
     pack: {
