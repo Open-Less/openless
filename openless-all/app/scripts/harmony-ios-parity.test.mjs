@@ -39,7 +39,7 @@ assert.match(overview, /Scroll\(\)/, 'home body scrolls');
 // 2. Centred inline titles for history, settings and the style sections.
 for (const [label, source, title] of [
   ['history', history, "title: this.detailOpen() ? '记录详情' : '历史'"],
-  ['settings', settings, "title: '设置'"],
+  ['settings', settings, 'title: this.pageTitle()'],
   ['style', library, "this.segment === 0 ? '我的风格' : '风格市场'"],
 ]) {
   assert.ok(source.includes(title), `${label} uses its inline title`);

@@ -29,7 +29,7 @@ import {
   TextButton,
   notify
 } from '../components/Kit';
-import { Nav } from '../components/Nav';
+import { Nav, SettingsDestination } from '../components/Nav';
 import { Api, DictationRouting, NetworkState, UpdateCheckResult } from '../data/Api';
 import {
   CloudSyncStatus,
@@ -51,9 +51,6 @@ const CAPSULE_FONT_LABELS: string[] = ['12', '14', '16', '18', '20'];
 const LANG_IDS: string[] = ['', '简体中文', 'English', '日本語', '한국어'];
 const LANG_LABELS: string[] = ['关闭翻译', '简体中文', 'English', '日本語', '한국어'];
 
-/** Wide windows turn the group list into the left pane; this id means "everything". */
-const SECTION_ALL: string = 'all';
-
 /**
  * One inset-grouped section, in iOS reading order.
  *
@@ -74,11 +71,11 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     title: '模型与语音',
     symbol: 'sparkles',
     keywords: '模型与语音 模型与服务配置 听写管线 语音 识别 转写 润色 全模态 凭据 密钥 渠道 引擎 ' +
-      '系统语音试用 端侧模型 麦克风 电平 输入设备 测试 model speech credentials key channel engine microphone device level'
+      '当前听写管线 系统语音试用 端侧模型 麦克风电平 输入设备 测试 model speech credentials key channel engine microphone device level'
   },
   {
     id: 'account',
-    title: '账户与云备份',
+    title: '账户与同步',
     symbol: 'person',
     keywords: '账户与云备份 账户 账号 登录 云备份 云端 同步 上传 恢复 删除 快照 网络 ' +
       'account profile cloud sync backup login'
@@ -87,7 +84,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     id: 'keyboard',
     title: '键盘与输入',
     symbol: 'square_grid_2x2',
-    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 打字 剪贴板 keyboard input ime typing clipboard'
+    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 打字 剪贴板 翻译输出语言 keyboard input ime typing clipboard translation language'
   },
   {
     id: 'shortcuts', title: '快捷键配置', symbol: 'square_grid_2x2',
@@ -101,8 +98,8 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     id: 'appearance',
     title: '外观与语言',
     symbol: 'style',
-    keywords: '外观与语言 外观 颜色模式 颜色 模式 主题 深色 浅色 跟随系统 语言 翻译输出语言 界面语言 ' +
-      'appearance theme color language translation'
+    keywords: '外观与语言 外观 颜色模式 颜色 模式 主题 深色 浅色 跟随系统 语言 界面语言 ' +
+      'appearance theme color language'
   },
   {
     id: 'privacy',
@@ -115,17 +112,14 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     id: 'help',
     title: '帮助与关于',
     symbol: 'list',
-    keywords: '帮助与关于 帮助 帮助中心 关于 版本 版本号 更新 检查更新 渠道 Beta 正式版 许可 开源 诊断 日志 导出诊断日志 平台 契约 离线听写 ' +
-      'help about version update channel release license attribution log diagnostics platform contract'
+    keywords: '帮助与关于 帮助 帮助中心 关于 版本 版本号 更新 检查更新 渠道 Beta 正式版 许可 开源 ' +
+      'help about version update channel release license attribution'
+  },
+  {
+    id: 'diagnostics', title: '诊断与平台信息', symbol: 'list',
+    keywords: '诊断 日志 导出诊断日志 平台 契约 离线听写 diagnostics log platform contract offline'
   }
 ];
-
-/** Left-pane rows on wide windows: the whole list, or one group. */
-interface SettingsNavEntry {
-  id: string;
-  title: string;
-  symbol: string;
-}
 
 /** Carries the preference document through the typed `UserPreferences` shape. */
 interface ThemeCarrierPreferences {
@@ -136,25 +130,14 @@ interface ThemeCarrier {
   preferences: ThemeCarrierPreferences;
 }
 
-/**
- * Settings, ported row by row from `ios/App/SettingsView.swift`.
- *
- * One inset-grouped list, with Harmony's models, speech and audio input
- * settings together at the top and the centred version footnote at the end.
- *
- * A pinned iOS `PinnedSearchBar` filters sections locally by group and row
- * titles, exactly like `SettingsView.matches`. Wide windows keep the two-pane
- * layout, but both panes use the same 44pt rows, 28pt icon tiles, 13pt section
- * captions and 18pt cards as the compact list.
- *
- * Every control still writes through the typed `Api` façade
- * (`update_setting_fields`, cloud sync, microphone monitor, history export);
- * nothing was dropped while restyling, and no row is a placeholder switch.
+/** Native settings L1 index and route-owned L2 pages (mobile P06 / P13–P16).
+ * Keep one controller across L1/L2 and window reflow, while rendering only the
+ * selected category's controls. All changes still use the typed Core Api façade.
  */
 @Component
 export struct SettingsPage {
   @StorageLink('bp') bp: string = 'md';
-  @StorageLink('phoneLayout') phoneLayout: boolean = true;
+  @StorageLink('route') @Watch('onSettingsRoute') route: string = 'settings';
   @StorageLink('backendRevision') revision: number = 0;
   @StorageLink('micLevel') micLevel: number = 0;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
@@ -187,10 +170,11 @@ export struct SettingsPage {
   @State private historyCount: number = 0;
   @State private error: string = '';
   @State private busy: boolean = false;
-  /** Pinned search text: pure local filter over section titles and row titles. */
+  /** Root search survives L1/L2 push/pop; L2 search only filters its own category. */
   @State private query: string = '';
-  /** Wide-window group index selection: `SECTION_ALL` or one group id. */
-  @State private section: string = SECTION_ALL;
+  @State private detailQuery: string = '';
+  private rootScroller: Scroller = new Scroller();
+  private detailScroller: Scroller = new Scroller();
   @State private micOpen: boolean = false;
   @State private clearOpen: boolean = false;
   @State private syncDeleteOpen: boolean = false;
@@ -208,6 +192,7 @@ export struct SettingsPage {
   @State private syncing: boolean = false;
   @State private clearing: boolean = false;
   private viewActive: boolean = false;
+  private micGeneration: number = 0;
   private loginGeneration: number = 0;
   private loginFlowId: string = '';
   private loginTimer: number = -1;
@@ -220,8 +205,25 @@ export struct SettingsPage {
 
   aboutToDisappear(): void {
     this.viewActive = false;
+    this.micGeneration++;
     this.cancelLogin();
     this.stopMicTest();
+  }
+
+  private onSettingsRoute(): void {
+    // Category changes do not remount this component. Release active services
+    // explicitly; resizing alone must not cancel login or reset navigation.
+    this.detailQuery = '';
+    this.micOpen = false;
+    this.clearOpen = false;
+    this.syncDeleteOpen = false;
+    this.infoOpen = false;
+    if (this.route !== 'settings-models') {
+      this.micGeneration++;
+      this.stopMicTest();
+    }
+    if (this.route !== 'settings-account') this.cancelLogin();
+    this.detailScroller.scrollTo({ xOffset: 0, yOffset: 0 });
   }
 
   /** Leaving the page must not leave the level monitor holding the microphone. */
@@ -523,7 +525,8 @@ export struct SettingsPage {
   // ── Microphone and permissions ──────────────────────────────────────────────
 
   private async toggleMicTest(): Promise<void> {
-    if (!this.viewActive || this.micChanging) return;
+    if (!this.viewActive || this.route !== 'settings-models' || this.micChanging) return;
+    const generation: number = this.micGeneration;
     this.micChanging = true;
     try {
       if (this.micTesting) {
@@ -533,7 +536,9 @@ export struct SettingsPage {
       } else {
         await Api.startMicrophoneMonitor(this.prefs.microphoneDeviceName ?? '');
         this.micTesting = true;
-        if (!this.viewActive) await this.stopMicTest();
+        if (!this.viewActive || generation !== this.micGeneration || this.route !== 'settings-models') {
+          await this.stopMicTest();
+        }
       }
       this.error = '';
     } catch (error) {
@@ -812,7 +817,7 @@ export struct SettingsPage {
   // ── Derived labels ──────────────────────────────────────────────────────────
 
   private isWide(): boolean {
-    return !this.phoneLayout && Layout.isWide(this.bp);
+    return Layout.isWide(this.bp);
   }
 
   /** iOS prints `"OpenLess " + CFBundleShortVersionString`; same shape here. */
@@ -894,26 +899,42 @@ export struct SettingsPage {
 
   // ── Search and grouping (local only) ────────────────────────────────────────
 
-  private needle(): string {
-    return this.query.trim().toLowerCase();
+  private isRoot(): boolean {
+    return this.route === Nav.SETTINGS;
   }
 
-  /**
-   * Groups to render: everything (or the wide-pane selection) while the search
-   * field is empty, and only matching groups while it is not.
-   */
-  private visibleIds(): string[] {
-    const needle: string = this.needle();
-    const out: string[] = [];
-    for (let index = 0; index < GROUP_SPECS.length; index++) {
+  private pageTitle(): string {
+    return this.isRoot() ? '设置' : Nav.label(this.route);
+  }
+
+  private matchesDestination(entry: SettingsDestination, needle: string): boolean {
+    if (needle.length === 0 || (entry.title + ' ' + entry.summary).toLowerCase().indexOf(needle) >= 0) return true;
+    for (let index: number = 0; index < GROUP_SPECS.length; index++) {
       const spec: SettingsGroupSpec = GROUP_SPECS[index];
-      if (needle.length === 0) {
-        // The left-pane selection only narrows the wide layout; a compact window
-        // always reads the full list, even after a resize from lg/xl.
-        if (!this.isWide() || this.section === SECTION_ALL || this.section === spec.id) out.push(spec.id);
-      } else if (spec.keywords.toLowerCase().indexOf(needle) >= 0) {
-        out.push(spec.id);
-      }
+      if (entry.groups.indexOf(spec.id) >= 0 &&
+        (spec.title + ' ' + spec.keywords).toLowerCase().indexOf(needle) >= 0) return true;
+    }
+    return false;
+  }
+
+  /** L1 search returns category entry points, never inline setting controls. */
+  private navEntries(): SettingsDestination[] {
+    const entries: SettingsDestination[] = Nav.settingsItems();
+    const needle: string = this.query.trim().toLowerCase();
+    return entries.filter((entry: SettingsDestination) => this.matchesDestination(entry, needle));
+  }
+
+  /** L2 search is strictly scoped to its route; it cannot leak other groups. */
+  private visibleIds(): string[] {
+    const selected: SettingsDestination | undefined = Nav.settingsPage(this.route);
+    if (selected === undefined) return [];
+    const needle: string = this.detailQuery.trim().toLowerCase();
+    if (needle.length === 0 || selected.title.toLowerCase().indexOf(needle) >= 0) return selected.groups;
+    const out: string[] = [];
+    for (let index: number = 0; index < GROUP_SPECS.length; index++) {
+      const spec: SettingsGroupSpec = GROUP_SPECS[index];
+      if (selected.groups.indexOf(spec.id) >= 0 &&
+        (spec.title + ' ' + spec.keywords).toLowerCase().indexOf(needle) >= 0) out.push(spec.id);
     }
     return out;
   }
@@ -922,42 +943,34 @@ export struct SettingsPage {
     return this.visibleIds().indexOf(id) >= 0;
   }
 
+  private rootVersionVisible(): boolean {
+    const needle: string = this.query.trim().toLowerCase();
+    return needle.length === 0 || '版本 版本号 openless version'.indexOf(needle) >= 0;
+  }
+
+  private rootNothingMatched(): boolean {
+    return this.navEntries().length === 0 && !this.rootVersionVisible();
+  }
+
   private versionVisible(): boolean {
-    const needle: string = this.needle();
-    if (needle.length === 0) return true;
-    return '版本 版本号 openless version'.indexOf(needle) >= 0;
+    if (this.route !== 'settings-general') return false;
+    const needle: string = this.detailQuery.trim().toLowerCase();
+    return needle.length === 0 || '版本 版本号 openless version'.indexOf(needle) >= 0;
   }
 
   private nothingMatched(): boolean {
-    return this.visibleIds().length === 0 && !this.versionVisible();
-  }
-
-  private navEntries(): SettingsNavEntry[] {
-    const out: SettingsNavEntry[] = [];
-    const needle: string = this.needle();
-    if (needle.length === 0) {
-      out.push({ id: SECTION_ALL, title: '全部设置', symbol: 'settings' });
-    }
-    for (let index = 0; index < GROUP_SPECS.length; index++) {
-      const spec: SettingsGroupSpec = GROUP_SPECS[index];
-      if (this.shows(spec.id)) {
-        out.push({ id: spec.id, title: spec.title, symbol: spec.symbol });
-      }
-    }
-    return out;
+    return this.isRoot() ? this.rootNothingMatched() : this.visibleIds().length === 0 && !this.versionVisible();
   }
 
   // ── View ────────────────────────────────────────────────────────────────────
 
   build() {
     PageScaffold({
-      title: '设置',
+      title: this.pageTitle(),
       scrollable: false,
       gap: Space.sm
     }) {
       Column({ space: Space.sm }) {
-        this.searchBar()
-
         if (this.error.length > 0) {
           ErrorNote({
             message: this.error,
@@ -967,11 +980,39 @@ export struct SettingsPage {
           })
         }
 
-        if (this.isWide()) {
-          this.wideBody()
-        } else {
-          this.compactBody()
+        Row({ space: this.isWide() ? Space.lg : 0 }) {
+          if (this.isWide()) {
+            this.settingsIndex()
+          }
+          Column() {
+            // Visibility keeps L1 mounted: popping L2 restores its query and
+            // scroll without reconstruction. Reflow never changes the route.
+            Column({ space: Space.sm }) {
+              this.searchBar()
+              this.rootBody()
+            }
+            .width('100%').layoutWeight(1)
+            .visibility(this.isRoot() ? Visibility.Visible : Visibility.None)
+
+            Column({ space: Space.sm }) {
+              if (this.isWide()) {
+                this.detailSearchBar()
+              }
+              this.detailBody()
+              if (!this.isWide()) {
+                Column() {
+                  this.detailSearchBar()
+                }
+                .width('100%')
+                .padding({ bottom: Math.max(0, this.navBarBottomVp) })
+              }
+            }
+            .width('100%').layoutWeight(1)
+            .visibility(this.isRoot() ? Visibility.None : Visibility.Visible)
+          }
+          .layoutWeight(1).height('100%')
         }
+        .width('100%').layoutWeight(1).alignItems(VerticalAlign.Top)
 
         this.sheets()
       }
@@ -994,68 +1035,100 @@ export struct SettingsPage {
     })
   }
 
-  /** Compact: one scrolling inset-grouped list. */
   @Builder
-  compactBody() {
-    Scroll() {
-      Column({ space: Space.lg }) {
-        this.groups()
+  detailSearchBar() {
+    PinnedSearchBar({
+      placeholder: '搜索' + this.pageTitle(),
+      value: this.detailQuery,
+      inset: false,
+      showHairline: false,
+      onInput: (value: string) => { this.detailQuery = value; }
+    })
+  }
+
+  /** Same L1 tree on phone, tablet and PC; never render editable controls here. */
+  @Builder
+  rootBody() {
+    Scroll(this.rootScroller) {
+      Column({ space: Space.md }) {
+        ForEach(this.navEntries(), (entry: SettingsDestination) => {
+          Group() {
+            RowItem({
+              symbol: entry.symbol,
+              title: entry.title,
+              subtitle: entry.id === 'settings-account' ? this.profileTitle() + ' · ' + this.profileStatus() : entry.summary,
+              showChevron: true,
+              showDivider: false,
+              onTap: () => Nav.go(entry.id)
+            })
+            .id('settings-entry-' + entry.id)
+          }
+        }, (entry: SettingsDestination) => 'settings-category-' + entry.id)
+        if (this.rootVersionVisible()) {
+          this.versionGroup()
+        }
+        if (this.rootNothingMatched()) {
+          this.emptySearch()
+        }
       }
       .width('100%')
       .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       .alignItems(HorizontalAlign.Start)
     }
-    .width('100%')
-    .layoutWeight(1)
-    .align(Alignment.Top)
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring)
+    .id('settings-root-list')
+    .width('100%').layoutWeight(1).align(Alignment.Top)
+    .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
   }
 
-  /** Wide: group index on the left, the same inset-grouped list on the right. */
   @Builder
-  wideBody() {
-    Row({ space: Space.lg }) {
-      Scroll() {
-        Column({ space: Space.xs }) {
-          Text('分组').fontSize(Type.caption).lineHeight(Leading.caption)
-            .fontColor(Palette.text2()).width('100%').padding({ left: 6 })
-          Group() {
-            ForEach(this.navEntries(), (entry: SettingsNavEntry, index: number) => {
-              SettingsNavRow({ title: entry.title, symbol: entry.symbol, selected: this.section === entry.id,
-                showDivider: index < this.navEntries().length - 1,
-                onTap: () => { this.section = entry.id; } })
-            }, (entry: SettingsNavEntry) => 'nav-' + entry.id)
-          }
-        }
-        .width('100%')
-        .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
-        .alignItems(HorizontalAlign.Start)
+  detailBody() {
+    Scroll(this.detailScroller) {
+      Column({ space: Space.lg }) {
+        this.groups()
       }
-      .width(this.bp === Layout.XL ? 240 : 188)
-      .height('100%')
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-
-      Scroll() {
-        Column({ space: Space.lg }) {
-          this.groups()
-        }
-        .width('100%')
-        .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
-        .alignItems(HorizontalAlign.Start)
-      }
-      .layoutWeight(1)
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+      .padding({ bottom: Space.lg + (this.isWide() ? Math.max(0, this.navBarBottomVp) : 0) })
+      .alignItems(HorizontalAlign.Start)
     }
-    .width('100%')
-    .layoutWeight(1)
-    .alignItems(VerticalAlign.Top)
+    .id('settings-detail-list')
+    .width('100%').layoutWeight(1).align(Alignment.Top)
+    .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
   }
 
-  /** The whole list in iOS order; the version footnote closes it. */
+  /** Wide L1 index stays visible alongside the independent L2 content pane. */
+  @Builder
+  settingsIndex() {
+    Scroll() {
+      Column({ space: Space.sm }) {
+        Group() {
+          SettingsNavRow({ title: '设置总览', symbol: 'settings', selected: this.isRoot(),
+            showDivider: false, onTap: () => Nav.go(Nav.SETTINGS) })
+        }
+        Group() {
+          ForEach(Nav.settingsItems(), (entry: SettingsDestination, index: number) => {
+            SettingsNavRow({ title: entry.title, symbol: entry.symbol, selected: this.route === entry.id,
+              showDivider: index < Nav.settingsItems().length - 1,
+              onTap: () => Nav.go(entry.id) })
+          }, (entry: SettingsDestination) => 'settings-index-' + entry.id)
+        }
+      }
+      .width('100%')
+      .padding({ bottom: Space.lg + Math.max(0, this.navBarBottomVp) })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .id('settings-category-index')
+    .width(this.bp === Layout.XL ? 240 : 208).height('100%')
+    .align(Alignment.Top).scrollBar(BarState.Off)
+  }
+
+  @Builder
+  emptySearch() {
+    Group() {
+      EmptyHint({ symbol: 'search', title: '没有匹配的设置', hint: '换个关键词，或清除搜索后重试' })
+    }
+  }
+
+  /** Selected L2 groups only; filtering never expands into another category. */
   @Builder
   groups() {
     if (this.shows('models')) {
@@ -1082,24 +1155,21 @@ export struct SettingsPage {
     if (this.shows('help')) {
       this.helpGroup()
     }
-    if (this.versionVisible()) {
+    if (this.shows('diagnostics')) {
+      this.diagnosticsGroup()
+    }
+    if (!this.isRoot() && this.versionVisible()) {
       this.versionGroup()
     }
-    if (this.nothingMatched()) {
-      Group() {
-        EmptyHint({
-          symbol: 'search',
-          title: '没有匹配的设置',
-          hint: '换个关键词，例如「云备份」「麦克风」「外观」'
-        })
-      }
+    if (!this.isRoot() && this.nothingMatched()) {
+      this.emptySearch()
     }
   }
 
   /** iOS account section: the `AccountProfileHeader` row, then the cloud actions. */
   @Builder
   accountGroup() {
-    SettingsSection({ title: '账户与云备份', footer: this.syncFooter() }) {
+    SettingsSection({ title: '账户与同步', footer: this.syncFooter() }) {
       SettingsProfileRow({
         title: this.profileTitle(),
         status: this.profileStatus(),
@@ -1248,7 +1318,15 @@ export struct SettingsPage {
         title: '剪贴板',
         value: '按需粘贴',
         subtitle: '不默认申请后台读取剪贴板；主应用只写不读，输入法内可通过系统粘贴控件主动粘贴',
-        showDivider: false
+        showDivider: true
+      })
+      SettingsChoiceRow({
+        title: '翻译输出语言',
+        hint: '翻译模式与划词翻译都会输出这个语种',
+        items: LANG_LABELS,
+        selected: this.langIndex(),
+        showDivider: false,
+        onSelect: (index: number) => { this.applyLanguageIndex(index); }
       })
     }
   }
@@ -1300,16 +1378,6 @@ export struct SettingsPage {
         showDivider: true,
         onSelect: (index: number) => {
           this.applyThemeIndex(index);
-        }
-      })
-      SettingsChoiceRow({
-        title: '翻译输出语言',
-        hint: '翻译模式与划词翻译都会输出这个语种',
-        items: LANG_LABELS,
-        selected: this.langIndex(),
-        showDivider: true,
-        onSelect: (index: number) => {
-          this.applyLanguageIndex(index);
         }
       })
       RowItem({
@@ -1386,7 +1454,7 @@ export struct SettingsPage {
   helpGroup() {
     SettingsSection({
       title: '帮助与关于',
-      footer: '诊断日志仅包含最近会话记录，不会自动上传；OpenLess 2.0 依据 AGPL-3.0-only 开源。'
+      footer: 'OpenLess 2.0 依据 AGPL-3.0-only 开源。'
     }) {
       SettingsChoiceRow({
         title: '更新渠道',
@@ -1434,6 +1502,12 @@ export struct SettingsPage {
           this.openInfoSheet('licenses');
         }
       })
+    }
+  }
+
+  @Builder
+  diagnosticsGroup() {
+    SettingsSection({ title: '诊断与平台信息', footer: '诊断日志只写入本机，不会自动上传。' }) {
       RowItem({
         symbol: 'list',
         title: '导出诊断日志',

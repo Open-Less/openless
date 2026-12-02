@@ -273,7 +273,7 @@ function compile(source, globals = {}) {
     UPDATE_CHANNEL_LABELS: ['正式版', 'Beta'],
     LANG_IDS: ['', '简体中文', 'English', '日本語', '한국어'],
     LANG_LABELS: ['关闭翻译', '简体中文', 'English', '日本語', '한국어'],
-    SECTION_ALL: 'all',
+    Scroller: class { scrollTo() {} },
     GROUP_SPECS: [],
     notify() {},
     setTimeout: (cb, delay) => {

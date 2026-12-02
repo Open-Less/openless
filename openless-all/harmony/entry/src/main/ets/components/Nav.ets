@@ -6,6 +6,14 @@ export interface NavItem {
   group: string;
 }
 
+export interface SettingsDestination {
+  id: string;
+  title: string;
+  symbol: string;
+  summary: string;
+  groups: string[];
+}
+
 /** Product destinations mirror iOS; presentation (dock/rail) is window-driven. */
 export class Nav {
   static readonly OVERVIEW: string = 'overview';
@@ -49,7 +57,39 @@ export class Nav {
     ];
   }
 
+  /** One registry shared by compact L1, wide settings index and route ownership. */
+  static settingsItems(): SettingsDestination[] {
+    return [
+      { id: 'settings-models', title: '模型与语音', symbol: 'sparkles',
+        summary: '模型与服务、输入设备、麦克风测试', groups: ['models'] },
+      { id: 'settings-keyboard', title: '键盘与输入', symbol: 'square_grid_2x2',
+        summary: '输入法接入、剪贴板与翻译输出', groups: ['keyboard'] },
+      { id: 'settings-general', title: '外观与通用', symbol: 'style',
+        summary: '颜色模式、界面语言、更新与帮助', groups: ['appearance', 'help'] },
+      { id: 'settings-account', title: '账户与同步', symbol: 'person',
+        summary: 'GitHub 登录、云备份与恢复', groups: ['account'] },
+      { id: 'settings-desktop', title: '平板与 PC', symbol: 'mic',
+        summary: '2-in-1 快捷键与听写悬浮窗', groups: ['shortcuts', 'capsule'] },
+      { id: 'settings-advanced', title: '高级设置', symbol: 'settings',
+        summary: '权限与数据、诊断日志、平台信息', groups: ['privacy', 'diagnostics'] }
+    ];
+  }
+
+  static settingsPage(id: string): SettingsDestination | undefined {
+    const items: SettingsDestination[] = Nav.settingsItems();
+    for (let index: number = 0; index < items.length; index++) {
+      if (items[index].id === id) return items[index];
+    }
+    return undefined;
+  }
+
+  static isSettings(id: string): boolean {
+    return id === Nav.SETTINGS || Nav.settingsPage(id) !== undefined;
+  }
+
   static label(id: string): string {
+    const settings: SettingsDestination | undefined = Nav.settingsPage(id);
+    if (settings !== undefined) return settings.title;
     const items: NavItem[] = Nav.items().concat(Nav.tools());
     for (let index = 0; index < items.length; index++) {
       if (items[index].id === id) return items[index].label;
@@ -58,6 +98,7 @@ export class Nav {
   }
 
   static ownerOf(id: string): string {
+    if (Nav.settingsPage(id) !== undefined) return Nav.SETTINGS;
     if (id === Nav.CORRECTIONS) return Nav.VOCAB;
     if (id === Nav.HISTORY) return Nav.OVERVIEW;
     if (id === Nav.MARKET || id === Nav.TRANSLATION) return Nav.STYLE;
@@ -78,6 +119,7 @@ export class Nav {
   }
 
   static known(id: string): boolean {
+    if (Nav.settingsPage(id) !== undefined) return true;
     const items: NavItem[] = Nav.items().concat(Nav.tools());
     for (let index = 0; index < items.length; index++) {
       if (items[index].id === id) return true;
@@ -106,6 +148,10 @@ export class Nav {
       const origin: string = AppStorage.get<string>('credentialsReturn') ?? Nav.SETTINGS;
       return Nav.known(origin) && origin !== Nav.CREDENTIALS ? origin : Nav.SETTINGS;
     }
+    if (id === Nav.LOCALASR) {
+      const origin: string = AppStorage.get<string>('settingsSpeechReturn') ?? Nav.SETTINGS;
+      return Nav.isSettings(origin) ? origin : Nav.SETTINGS;
+    }
     if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
       const origin: string = AppStorage.get<string>('mobileReturn-' + id) ?? Nav.ownerOf(id);
       return Nav.DOCK_MAIN.indexOf(origin) >= 0 ? origin : Nav.ownerOf(id);
@@ -119,6 +165,7 @@ export class Nav {
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
     if (id === current) return;
     if (id === Nav.CREDENTIALS) Store.put<string>('credentialsReturn', current);
+    if (id === Nav.LOCALASR) Store.put<string>('settingsSpeechReturn', Nav.isSettings(current) ? current : Nav.SETTINGS);
     if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
       Store.put<string>('mobileReturn-' + id, Nav.DOCK_MAIN.indexOf(current) >= 0 ? current : Nav.rootOf(current));
     }

@@ -174,7 +174,8 @@ export struct AppShell {
       HistoryPage()
     } else if (this.route === Nav.STYLE || this.route === Nav.MARKET) {
       StylePage()
-    } else if (this.route === Nav.SETTINGS) {
+    } else if (Nav.isSettings(this.route)) {
+      // One instance across Settings L1/L2: keep root search and scroll state.
       SettingsPage()
     } else if (this.route === Nav.SELECTION) {
       SelectionPage()

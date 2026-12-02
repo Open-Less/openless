@@ -62,3 +62,26 @@ This is **not** a declaration that all P01–P16 interactions have reached pixel
 - Test portrait tablet and PC/2-in-1: resize across breakpoints with drafts/selections alive, split keyboard, native rail, focus/keyboard activation, shortcuts and floating capsule collision/hide behavior.
 
 **Handoff status:** suitable for independent review and test-HAP packaging/device testing. Not yet a final design-completeness, release-signing or real-device acceptance sign-off.
+
+## Follow-up: Settings L1/L2 and three-form-factor navigation
+
+The settings page no longer exposes every editable group at L1. `Nav.settingsItems()` is the shared route/label/group registry for both the compact root and wide settings index:
+
+| L2 route | Entry | Retained controls |
+| --- | --- | --- |
+| `settings-models` | 模型与语音 | Models/providers, pipeline status, input device, microphone meter, system speech trial |
+| `settings-keyboard` | 键盘与输入 | Native IME guidance, secure clipboard guidance, translation output language |
+| `settings-general` | 外观与通用 | Theme, current interface language, updates, help, licenses, version |
+| `settings-account` | 账户与同步 | Real GitHub device flow and existing backup/restore/delete/logout actions |
+| `settings-desktop` | 平板与 PC | App-local shortcuts, floating capsule, transcript visibility/font size |
+| `settings-advanced` | 高级设置 | Microphone permission, recording retention/history clearing, diagnostics and platform contract |
+
+- L2 owns a secondary route: compact Dock is hidden/disabled and shared back returns one level to Settings. Credentials and system speech trial return to their originating settings category.
+- One Settings component and a retained L1 scroll tree preserve root search/scroll during L1/L2 navigation. Wide windows add a native category index, not a separate state model. Narrow 2-in-1 windows can still configure desktop features.
+- L1 search returns entry points by visible category names and row keywords; separate L2 search is scoped to the selected category. Compact L2 search is below content and clears the live bottom navigation inset; root content retains 104vp + inset Dock clearance.
+- Category changes cancel login and release microphone monitoring; a generation guard also stops a delayed microphone start after leaving its page. Preferences still render the snapshots returned by Core.
+- No new Web/React UI, security-policy changes or edits to `PanelLayout.ets`, `KeyHoldGesture.ets`, `SymbolGesture.ets`.
+
+Validation for this follow-up: **87/87 Harmony tests passed**, `git diff --check` and IPC audit `--check` passed. Official CLI lint using `DEVECO_CLI_CLT_PATH=/home/aeoform/.local/share/harmony/current`: **0 errors / 100 warnings** for the full scan; Settings alone has 2 existing advisory warnings (deep-clone and state-loop access).
+
+Toolchain caveat: `current` now resolves to CLT **26.0.1.450**, while the repository pins compile SDK **26.0.0**. The standard builder stops at this version mismatch. To independently validate the new ArkTS, only the cache staging profile was temporarily matched to compile SDK **26.0.1**, retaining minimum **6.1.0(23)** and target **26.0.0**; official `devecocli build` then passed. The resulting debug HAP was locally signed and verified. No repository SDK-version change or standard-builder-success claim is implied; SDK pin/toolchain alignment remains a separate packaging prerequisite.
