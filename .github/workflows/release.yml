@@ -129,6 +129,7 @@ jobs:
       upload_appgallery: true
       smoke: true
       source_ref: ${{ needs.preflight.outputs.tag_sha }}
+      release_signing: true
     secrets: inherit
 
   sign-promoted:

@@ -81,6 +81,9 @@ on:
       macos_arm_runner:
         type: string
         default: macos-latest
+      release_signing:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -113,6 +116,7 @@ jobs:
       build_ios: ${{ steps.resolve.outputs.build_ios }}
       build_harmony: ${{ steps.resolve.outputs.build_harmony }}
       build_linux: ${{ steps.resolve.outputs.build_linux }}
+      release_signing: ${{ steps.resolve.outputs.release_signing }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -133,6 +137,7 @@ jobs:
           INPUT_HARMONY_CHANNEL: ${{ inputs.harmony_channel || 'none' }}
           INPUT_SOURCE_REF: ${{ inputs.source_ref }}
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner || 'macos-latest' }}
+          INPUT_RELEASE_SIGNING: ${{ inputs.release_signing == true }}
         run: |
           set -euo pipefail
           case "$INPUT_MODE" in
@@ -204,6 +209,11 @@ jobs:
             need_frontend=true
           fi
 
+          release_signing=false
+          if [ "$INPUT_RELEASE_SIGNING" = "true" ] && [ -n "$INPUT_SOURCE_REF" ]; then
+            release_signing=true
+          fi
+
           android_matrix="$(node scripts/cicd/cli.mjs release android-matrix "$INPUT_ABIS")"
           {
             echo "need_frontend=$need_frontend"
@@ -215,6 +225,7 @@ jobs:
             echo "build_ios=$ios"
             echo "build_harmony=$harmony"
             echo "build_linux=$linux"
+            echo "release_signing=$release_signing"
           } >> "$GITHUB_OUTPUT"
 
   frontend:
@@ -282,13 +293,13 @@ jobs:
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
         env:
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
-          APPLE_CERTIFICATE: ${{ github.event_name == 'workflow_call' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'workflow_call' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_ID: ${{ github.event_name == 'workflow_call' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ github.event_name == 'workflow_call' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ github.event_name == 'workflow_call' && secrets.APPLE_TEAM_ID || '' }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'workflow_call' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'workflow_call' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          APPLE_CERTIFICATE: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TARGET_ARCH: ${{ matrix.arch }}
           BUILD_MODE: ${{ inputs.mode || 'fast' }}
           SMOKE_FLAG: ${{ inputs.smoke && '--smoke' || '' }}
@@ -348,11 +359,11 @@ jobs:
         shell: bash
         env:
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'workflow_call' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'workflow_call' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           BUILD_MODE: ${{ inputs.mode || 'fast' }}
           SMOKE_FLAG: ${{ inputs.smoke && '--smoke' || '' }}
-          DIAG_FLAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
+          DIAG_FLAG: ${{ (needs.plan.outputs.release_signing != 'true' && github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
         run: |
           set -euo pipefail
           args=(windows --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
@@ -435,7 +446,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
-          cache-read-only: ${{ github.event_name == 'workflow_call' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta') }}
+          cache-read-only: ${{ needs.plan.outputs.release_signing == 'true' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta') }}
 
       - name: Restore Android Rime native build cache (${{ matrix.gradle_abi }})
         id: rime_cache
@@ -448,12 +459,12 @@ jobs:
         id: apk
         env:
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
-          ANDROID_KEYSTORE_BASE64: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
-          ANDROID_KEY_ALIAS: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEY_ALIAS || '' }}
-          ANDROID_KEY_PASSWORD: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEY_PASSWORD || '' }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'workflow_call' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'workflow_call' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          ANDROID_KEYSTORE_BASE64: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEY_PASSWORD || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TARGET_ABI: ${{ matrix.abi }}
           GRADLE_ABI: ${{ matrix.gradle_abi }}
           BUILD_MODE: ${{ inputs.mode || 'fast' }}
@@ -602,21 +613,21 @@ jobs:
         env:
           HARMONY_SDK_URL: ${{ vars.HARMONY_SDK_URL }}
           HARMONY_SDK_SHA256: ${{ vars.HARMONY_SDK_SHA256 }}
-          HARMONY_RELEASE_CERT_BASE64: ${{ github.event_name == 'workflow_call' && secrets.HARMONY_RELEASE_CERT_BASE64 || '' }}
-          HARMONY_RELEASE_PROFILE_BASE64: ${{ github.event_name == 'workflow_call' && secrets.HARMONY_RELEASE_PROFILE_BASE64 || '' }}
-          HARMONY_RELEASE_KEYSTORE_BASE64: ${{ github.event_name == 'workflow_call' && secrets.HARMONY_RELEASE_KEYSTORE_BASE64 || '' }}
-          HARMONY_RELEASE_KEYSTORE_PASSWORD: ${{ github.event_name == 'workflow_call' && secrets.HARMONY_RELEASE_KEYSTORE_PASSWORD || '' }}
-          HARMONY_RELEASE_KEY_PASSWORD: ${{ github.event_name == 'workflow_call' && secrets.HARMONY_RELEASE_KEY_PASSWORD || '' }}
-          HARMONY_TEST_CERT_BASE64: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_CERT_BASE64 || '' }}
-          HARMONY_TEST_PROFILE_BASE64: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_PROFILE_BASE64 || '' }}
-          HARMONY_TEST_KEYSTORE_BASE64: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEYSTORE_BASE64 || '' }}
-          HARMONY_TEST_KEYSTORE_PASSWORD: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEYSTORE_PASSWORD || '' }}
-          HARMONY_TEST_KEY_PASSWORD: ${{ (github.event_name == 'workflow_call' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEY_PASSWORD || '' }}
-          APPGALLERY_CLIENT_ID: ${{ github.event_name == 'workflow_call' && secrets.APPGALLERY_CLIENT_ID || '' }}
-          APPGALLERY_CLIENT_SECRET: ${{ github.event_name == 'workflow_call' && secrets.APPGALLERY_CLIENT_SECRET || '' }}
-          APPGALLERY_APP_ID: ${{ github.event_name == 'workflow_call' && secrets.APPGALLERY_APP_ID || '' }}
+          HARMONY_RELEASE_CERT_BASE64: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_CERT_BASE64 || '' }}
+          HARMONY_RELEASE_PROFILE_BASE64: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_PROFILE_BASE64 || '' }}
+          HARMONY_RELEASE_KEYSTORE_BASE64: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_KEYSTORE_BASE64 || '' }}
+          HARMONY_RELEASE_KEYSTORE_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_KEYSTORE_PASSWORD || '' }}
+          HARMONY_RELEASE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_KEY_PASSWORD || '' }}
+          HARMONY_TEST_CERT_BASE64: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_CERT_BASE64 || '' }}
+          HARMONY_TEST_PROFILE_BASE64: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_PROFILE_BASE64 || '' }}
+          HARMONY_TEST_KEYSTORE_BASE64: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEYSTORE_BASE64 || '' }}
+          HARMONY_TEST_KEYSTORE_PASSWORD: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEYSTORE_PASSWORD || '' }}
+          HARMONY_TEST_KEY_PASSWORD: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEY_PASSWORD || '' }}
+          APPGALLERY_CLIENT_ID: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPGALLERY_CLIENT_ID || '' }}
+          APPGALLERY_CLIENT_SECRET: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPGALLERY_CLIENT_SECRET || '' }}
+          APPGALLERY_APP_ID: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPGALLERY_APP_ID || '' }}
           HARMONY_CHANNEL: ${{ inputs.harmony_channel || 'none' }}
-          AGC_FLAG: ${{ (github.event_name == 'workflow_call' && inputs.upload_appgallery) && '--upload-appgallery' || '' }}
+          AGC_FLAG: ${{ (needs.plan.outputs.release_signing == 'true' && inputs.upload_appgallery) && '--upload-appgallery' || '' }}
         run: |
           set -euo pipefail
           args=(harmony --channel "$HARMONY_CHANNEL")

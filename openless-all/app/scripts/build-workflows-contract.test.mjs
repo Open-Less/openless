@@ -35,6 +35,14 @@ for (const wfName of workflowFiles) {
     `${wfName} must default to top-level permissions.contents = read`,
   );
 
+  // Inside reusable workflows, github.event_name inherits the caller's trigger
+  // (e.g. 'push' or 'workflow_dispatch'), never 'workflow_call'.
+  assert.doesNotMatch(
+    raw,
+    /github\.event_name\s*==\s*['"]workflow_call['"]/,
+    `${wfName} must not check github.event_name == 'workflow_call' (use a workflow_call-only input instead)`,
+  );
+
   for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
     const qualified = `${wfName}:${jobId}`;
     const hasWrite = Object.values(job.permissions ?? {}).includes('write');
