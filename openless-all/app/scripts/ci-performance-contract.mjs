@@ -210,7 +210,9 @@ esac
     writeFileSync(join(scratch, 'src-tauri/tauri.conf.json'), JSON.stringify({ version }));
     const callsPath = join(scratch, `${name}.calls`);
     const envPath = join(scratch, `${name}.env`);
-    const result = spawnSync('bash', ['-c', 'export PATH="$TEST_BIN:$PATH"\n' + buildWindows], {
+    // Feed the workflow as a script so Windows argument quoting cannot rewrite its heredocs.
+    const result = spawnSync('bash', ['-s'], {
+      input: 'export PATH="$TEST_BIN:$PATH"\n' + buildWindows,
       cwd: scratch,
       encoding: 'utf8',
       timeout: 10000,

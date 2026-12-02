@@ -201,6 +201,7 @@ try {
     'frontend only',
   );
   expect('frontend only', {
+    'desktop-workflows': 'false',
     tauri: 'true',
     msrv: 'false',
     linux: 'false',
@@ -209,6 +210,10 @@ try {
     android: 'false',
     'ios-device': 'false',
   });
+  reset();
+
+  commit({ 'openless-all/windows/wix/openless-ime.wxs': '<Wix />' }, 'installer change');
+  expect('installer change', { 'desktop-workflows': 'true' });
   reset();
 
   // Contract tests are consumed by Linux, Harmony and Android as well as desktop.
@@ -336,15 +341,16 @@ const workflow = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), '../../..', '.github/workflows/ci.yml'),
   'utf8',
 );
-const areas = ['tauri', 'msrv', 'harmony', 'frontend', 'android', 'capsule'];
+const areas = ['tauri', 'msrv', 'harmony', 'frontend', 'android', 'capsule', 'desktop-workflows'];
 check(
   'workflow publishes every area',
   areas.every((area) => workflow.includes(area + ': ${{ steps.detect.outputs.' + area + ' }}')),
   true,
 );
+const detected = workflow.match(/for area in ([^;\n]+); do/)?.[1].split(/\s+/) ?? [];
 check(
   'workflow computes every area in the detect step',
-  /for area in tauri msrv harmony frontend android capsule ios-device; do/.test(workflow),
+  [...areas, 'ios-device'].every((area) => detected.includes(area)),
   true,
 );
 check(

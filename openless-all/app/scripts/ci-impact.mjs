@@ -25,6 +25,7 @@
 //   linux        The Linux egui host, its tests and the deb/rpm chain.
 //   harmony      The HarmonyOS host (ArkTS contracts, Rust host, HAP).
 //   frontend     Browser-rendered surface: the Chromium/WebKit motion suite.
+//   desktop-workflows   Desktop CI and installer workflow contracts.
 //   ios-device   The Xcode/Rime project layer and the shared Rust crates that
 //                are compiled for the real iOS device target.
 
@@ -39,7 +40,10 @@ const REPO_ROOT = resolve(SCRIPT_DIR, '../../..');
 /** Everything runs. */
 const ALL = Symbol('all');
 
-const AREAS = ['tauri', 'msrv', 'linux', 'harmony', 'frontend', 'android', 'capsule', 'ios-device'];
+const AREAS = [
+  'tauri', 'msrv', 'linux', 'harmony', 'frontend', 'android', 'capsule', 'ios-device',
+  'desktop-workflows',
+];
 
 /** Cargo workspaces that describe this repository's own packages. */
 const WORKSPACES = ['openless-all/app/Cargo.toml', 'openless-all/app/src-tauri/Cargo.toml'];
@@ -234,7 +238,7 @@ const contractSuite = (file) => /^openless-all\/app\/scripts\/[^/]+\.test\.(mjs|
 const nativeResource = (file) =>
   file.startsWith('openless-all/app/assets/') || file.startsWith('openless-all/app/public/');
 
-const androidTooling = (file) =>
+const appPackageManifest = (file) =>
   /^openless-all\/app\/(package\.json|package-lock\.json)$/.test(file);
 
 /** Browser-rendered surface: sources, styles, the bundle entry and its specs. */
@@ -274,7 +278,7 @@ function classify(file, context) {
   )
     return new Set(['linux']);
   if (file.startsWith('openless-all/android/') && !motionSurface(file)) return new Set(['android']);
-  if (androidTooling(file)) return new Set(['frontend', 'macos', 'windows', 'harmony', 'android']);
+  if (appPackageManifest(file)) return new Set(['frontend', 'macos', 'windows', 'harmony', 'android']);
 
   const tags = new Set();
   if (motionSurface(file)) {
@@ -320,6 +324,21 @@ function isRustSource(file) {
 }
 
 function decide(area, context, files) {
+  if (area === 'desktop-workflows') {
+    // These fixtures exercise workflow commands and installer tooling directly.
+    return files.some(
+      (file) =>
+        file === '.github/workflows/ci.yml' ||
+        file === '.github/workflows/release-tauri.yml' ||
+        file.startsWith('.github/actions/') ||
+        file.startsWith('openless-all/windows/') ||
+        file.startsWith('openless-all/app/scripts/ci-') ||
+        file === 'openless-all/app/scripts/windows-msi-release-contract.mjs' ||
+        /^openless-all\/app\/src-tauri\/tauri(?:\.[^/]+)?\.conf\.json$/.test(file) ||
+        appPackageManifest(file) ||
+        /(^|\/)(?:rust-toolchain(?:\.toml)?|\.cargo\/config(?:\.toml)?)$/.test(file),
+    );
+  }
   const reached = new Set();
   for (const file of files) {
     const tags = classify(file, context);

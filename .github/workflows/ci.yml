@@ -79,6 +79,7 @@ jobs:
       android: ${{ steps.detect.outputs.android }}
       capsule: ${{ steps.detect.outputs.capsule }}
       ios: ${{ steps.detect.outputs.ios-device }}
+      desktop-workflows: ${{ steps.detect.outputs.desktop-workflows }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,7 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "desktop-only=$DESKTOP_ONLY" | tee -a "$GITHUB_OUTPUT"
-          for area in tauri msrv harmony frontend android capsule ios-device; do
+          for area in tauri msrv harmony frontend android capsule ios-device desktop-workflows; do
             verdict=$(bash scripts/ci-changed-areas.sh "$area" "$BASE_SHA")
             # 失败即运行：脚本读不到差异时返回 true，这里也只接受明确的 false。
             decision=$( [ "$verdict" = 'false' ] && echo false || echo true )
@@ -882,6 +883,14 @@ jobs:
         # Rust compile below needs the frontend built on Windows too.
         if: runner.os == 'Windows'
         run: npm run build
+
+      - name: Verify desktop CI and installer workflows
+        if: needs.changes.outputs.desktop-workflows != 'false'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          node scripts/ci-performance-contract.mjs
+          node scripts/windows-msi-release-contract.mjs
 
       - name: Run the platform-sensitive contracts
         # Run 42646377148: the separate Windows frontend VM took 95s, of which
