@@ -371,7 +371,7 @@ fn validation_rejects_duplicate_ids_versions_dangling_credentials_and_excluded_p
         DocumentError::DuplicateId
     );
     let mut invalid = base.documents().clone();
-    invalid.documents[0].schema_version = 2;
+    invalid.documents[0].schema_version = 3;
     assert_eq!(
         validate_sync_documents(invalid, Revision::new(3)).unwrap_err(),
         DocumentError::Unsupported

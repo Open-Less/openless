@@ -98,7 +98,7 @@ fn document_identity_and_schema_are_validated_without_dropping_extensions() {
         Err(Error::UnsupportedDocumentVersion)
     ));
     docs.tombstones.clear();
-    docs.documents[0].schema_version = 2;
+    docs.documents[0].schema_version = 3;
     assert!(matches!(
         docs.validate(),
         Err(Error::UnsupportedDocumentVersion)
