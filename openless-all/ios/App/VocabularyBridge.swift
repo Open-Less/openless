@@ -37,7 +37,7 @@ import OpenLessShared
       try await load()
       errorMessage = nil
     } catch {
-      errorMessage = "词典确认状态不可用，请刷新后重试。"
+      clearPublishedState()
       throw error
     }
   }
@@ -76,7 +76,7 @@ import OpenLessShared
       try await load()
       errorMessage = nil
     } catch {
-      errorMessage = "词典确认状态不可用，请刷新后重试。"
+      clearPublishedState()
       throw error
     }
   }

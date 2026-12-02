@@ -1,14 +1,23 @@
 import OpenLessShared
 import SwiftUI
+import UIKit
 
 struct VoiceSettingsView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var router: AppRouter
   @ObservedObject var dialogAPI: DialogAPI
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.openURL) private var openURL
+  @State private var microphoneAllowed = OnDemandAudioController.hasMicrophonePermission()
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      VStack(alignment: .leading, spacing: 14) {
+        if !microphoneAllowed {
+          FlatEmptyStateView(icon: "mic.slash", title: "未开启麦克风权限，无法进行语音转写",
+                             actionTitle: "前往授权", action: requestMicrophone, compact: true)
+            .flatCard(padding: 0)
+        }
         engineSection
         captureModeSection
         audioEnhancementSection
@@ -18,7 +27,10 @@ struct VoiceSettingsView: View {
     }
     .softScrollEdges([.top, .bottom])
     .navigationTitle("语音设置")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
+    .onChange(of: scenePhase) { phase in
+      if phase == .active { microphoneAllowed = OnDemandAudioController.hasMicrophonePermission() }
+    }
     .onChange(of: controller.needsDownload) { needed in
       if needed {
         dialogAPI.confirm(
@@ -29,6 +41,15 @@ struct VoiceSettingsView: View {
         ) {
           Task { await controller.prepareSpeech(allowDownload: true) }
         }
+      }
+    }
+  }
+
+  private func requestMicrophone() {
+    Task {
+      microphoneAllowed = await OnDemandAudioController.requestMicrophonePermissionIfNeeded()
+      if !microphoneAllowed, let settings = URL(string: UIApplication.openSettingsURLString) {
+        openURL(settings)
       }
     }
   }
@@ -101,37 +122,38 @@ struct VoiceSettingsView: View {
 
   private var captureModeSection: some View {
     VStack(alignment: .leading, spacing: 0) {
-      FlatSectionHeader(title: "语音采集方式")
+      FlatSectionHeader(title: "采集与权限")
       FlatGroupContainer {
-        ForEach(Array(VoiceCaptureMode.allCases.enumerated()), id: \.element) { index, mode in
-          if index > 0 { FlatRowDivider() }
-          Button {
-            AppHaptics.selection()
-            controller.preferences.voiceCaptureMode = mode
-            dialogAPI.showToast("已切换至\(mode.title)", tone: .success)
-          } label: {
-            HStack {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(mode.title)
-                  .font(.subheadline.weight(.medium))
-                  .foregroundStyle(AppDesign.ink)
-                Text(mode == .webViewOnDemand ? "键盘内按需采集，无需跳转主应用" : "开启画中画保活后可零跳转后台录音")
-                  .font(.caption)
-                  .foregroundStyle(AppDesign.inkSecondary)
-              }
-              Spacer()
-              if controller.preferences.voiceCaptureMode == mode {
-                Image(systemName: "checkmark")
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(AppDesign.accent)
-              }
+        HStack {
+          Text("语音采集方式").font(.callout)
+          Spacer()
+          Picker("语音采集方式", selection: $controller.preferences.voiceCaptureMode) {
+            ForEach(VoiceCaptureMode.allCases, id: \.self) { mode in
+              Text(LocalizedStringKey(mode.title)).tag(mode)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
+          .pickerStyle(.menu)
+          .labelsHidden()
         }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 50)
+
+        FlatRowDivider()
+        Button(action: requestMicrophone) {
+          HStack {
+            Text("麦克风权限").font(.callout).foregroundStyle(AppDesign.ink)
+            Spacer()
+            Text(microphoneAllowed ? "已开启" : "前往授权")
+              .font(.footnote)
+              .foregroundStyle(microphoneAllowed ? AppDesign.success : AppDesign.inkSecondary)
+            if !microphoneAllowed { Image(systemName: "chevron.forward").font(.caption2) }
+          }
+          .padding(.horizontal, 16)
+          .frame(minHeight: 50)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(microphoneAllowed)
 
         if controller.preferences.voiceCaptureMode == .pipOnDemand {
           FlatRowDivider()
@@ -268,7 +290,7 @@ struct AudioEnhancementView: View {
     }
     .softScrollEdges([.top, .bottom])
     .navigationTitle("语音增强")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
     .task {
       await loadFromCore()
     }
@@ -471,6 +493,7 @@ struct AudioEnhancementView: View {
       let data = try await core.control(["action": "audioSettings"])
       payload = try JSONDecoder().decode(CoreAudioSettingsPayload.self, from: data)
     } catch {
+      guard !Task.isCancelled else { return }
       dialogAPI.showToast(error.localizedDescription, tone: .error)
     }
   }
@@ -489,12 +512,15 @@ struct AudioEnhancementView: View {
           "enabled": snapshot.enabled,
           "dsp": dspObject,
         ])
+        guard !Task.isCancelled else { return }
         payload = try JSONDecoder().decode(CoreAudioSettingsPayload.self, from: data)
         if let toast {
           dialogAPI.showToast(toast, tone: .success)
         }
       } catch {
+        guard !Task.isCancelled else { return }
         dialogAPI.showToast("保存失败：\(error.localizedDescription)", tone: .error)
+        await loadFromCore()
       }
     }
   }

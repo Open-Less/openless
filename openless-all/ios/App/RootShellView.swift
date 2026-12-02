@@ -35,6 +35,7 @@ final class AppRouter: ObservableObject {
   @Published var pendingAddWordTrigger = UUID()
   @Published var pendingImportStyleTrigger = UUID()
   var onVocabBatchDelete: (() -> Void)?
+  var onVocabBatchSync: (() -> Void)?
 
   func push(_ route: AppRoute) {
     fabOpen = false
@@ -60,6 +61,7 @@ struct RootShellView: View {
   @StateObject private var accountSettings: AccountSettings
 
   @State private var keyboardVisible = false
+  @Namespace private var cards
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(controller: AppController, dialogAPI: DialogAPI) {
@@ -84,11 +86,18 @@ struct RootShellView: View {
 
       NavigationStack(path: $router.path) {
         rootTabContent
+          .transparentNavigationCanvas()
+          .toolbar(router.selectedTab == .home ? .hidden : .visible, for: .navigationBar)
+          .toolbarRole(.editor)
           .navigationDestination(for: AppRoute.self) { route in
             destinationView(for: route)
+              .transparentNavigationCanvas()
+              .toolbar(.visible, for: .navigationBar)
+              .toolbarRole(.editor)
           }
       }
-      .transparentNavigationCanvas()
+      .blur(radius: router.fabOpen && !reduceMotion ? 3 : 0)
+      .accessibilityHidden(router.fabOpen)
 
       if dockVisible {
         VStack {
@@ -106,9 +115,14 @@ struct RootShellView: View {
       if vocabSelectionBarVisible {
         VStack {
           Spacer()
-          SelectionActionDockBar(selectedCount: router.vocabSelectedCount) {
-            router.onVocabBatchDelete?()
-          }
+          SelectionActionDockBar(
+            selectedCount: router.vocabSelectedCount,
+            emptyTitle: "选择词条",
+            leadingIcon: "square.and.arrow.up",
+            leadingLabel: "同步所选至键盘",
+            onLeading: { router.onVocabBatchSync?() },
+            onDelete: { router.onVocabBatchDelete?() }
+          )
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
         .zIndex(50)
@@ -116,10 +130,8 @@ struct RootShellView: View {
     }
     .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: dockVisible)
     .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: vocabSelectionBarVisible)
-    .onChange(of: controller.coreReady) { _ in
-      syncCoreConnections()
-    }
-    .onChange(of: controller.restarting) { _ in
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion), value: router.fabOpen)
+    .onChange(of: controller.styleLibraryCore.map(ObjectIdentifier.init)) { _ in
       syncCoreConnections()
     }
     .onChange(of: controller.styleLibraryActivityBusy) { busy in
@@ -128,6 +140,12 @@ struct RootShellView: View {
     }
     .onAppear {
       syncCoreConnections()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .openlessCoreSyncRestoreCommitted)) { _ in
+      Task {
+        await styleLibrary.load(silent: true)
+        await styleLibrary.loadTranslation(force: true)
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
       keyboardVisible = true
@@ -142,16 +160,16 @@ struct RootShellView: View {
   private var rootTabContent: some View {
     switch router.selectedTab {
     case .home:
-      HomeView(controller: controller, router: router)
+      HomeView(controller: controller, router: router, library: controller.library)
     case .vocab:
-      VocabularyView(controller: controller, router: router, dialogAPI: dialogAPI)
+      VocabularyView(controller: controller, router: router, dialogAPI: dialogAPI, library: controller.library)
     case .styles:
-      StyleLibraryView(controller: controller, styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI)
+      StyleLibraryView(controller: controller, styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI, cards: cards)
     case .settings:
       SettingsView(
         controller: controller,
         accountSettings: accountSettings,
-        styleLibrary: styleLibrary,
+        preferences: controller.interfacePreferences,
         router: router,
         dialogAPI: dialogAPI
       )
@@ -162,15 +180,18 @@ struct RootShellView: View {
   private func destinationView(for route: AppRoute) -> some View {
     switch route {
     case .history:
-      HistoryView(controller: controller, router: router, dialogAPI: dialogAPI)
+      HistoryView(controller: controller, router: router, dialogAPI: dialogAPI, library: controller.library, cards: cards)
     case .historyDetail(let entry):
       HistoryDetailView(entry: entry, controller: controller, router: router, dialogAPI: dialogAPI)
+        .cardTransition("history-\(entry.id)", in: cards, reduceMotion: reduceMotion)
     case .styleMarket:
-      StyleMarketView(styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI)
+      StyleMarketView(styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI, cards: cards)
     case .styleMarketDetail(let style):
       MarketStyleDetailView(style: style, styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI)
+        .cardTransition("market-\(style.id)", in: cards, reduceMotion: reduceMotion)
     case .styleDetail(let styleID):
       InstalledStyleDetailView(styleID: styleID, styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI)
+        .cardTransition("style-\(styleID)", in: cards, reduceMotion: reduceMotion)
     case .stylePrompt(let styleID, let styleName, let initialSegment):
       StylePromptViewerView(
         styleID: styleID,
@@ -229,6 +250,8 @@ struct RootShellView: View {
     let core = controller.styleLibraryCore
     styleLibrary.connect(core)
     accountSettings.connect(core)
+    styleLibrary.setActivityBusy(controller.styleLibraryActivityBusy)
+    accountSettings.setActivityBusy(controller.styleLibraryActivityBusy)
     if core != nil {
       Task {
         await styleLibrary.load(silent: true)

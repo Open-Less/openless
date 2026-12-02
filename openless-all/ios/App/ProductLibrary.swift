@@ -122,7 +122,7 @@ final class ProductLibrary: ObservableObject {
       catch { self.error = error.localizedDescription; return false }
   }
 
-  /// Transactionally deletes an exact snapshot of history entry IDs (and their
+  /// Deletes an exact snapshot of history entry IDs (and their
   /// matching audio recordings) without disturbing newer recordings created
   /// after confirmation.
   @discardableResult func deleteHistoryEntries(_ ids: [String]) async -> Bool {
@@ -181,6 +181,15 @@ final class ProductLibrary: ObservableObject {
       return true
     } catch is CancellationError { return false }
       catch { self.vocabularyError = error.localizedDescription; return false }
+  }
+
+  func clearVocabulary() async -> Bool {
+    await mutate(["action": "clearVocabulary"])
+  }
+
+  func reloadActiveVocabulary() async {
+    guard vocabularyLoaded else { return }
+    await loadVocabulary(query: vocabularySelection.query, source: vocabularySelection.source)
   }
   func loadVocabulary(query: String = "", source: VocabularySource = .all, more: Bool = false) async {
     struct Page: Decodable { let entries: [CoreVocabularyEntry]; let total: Int }

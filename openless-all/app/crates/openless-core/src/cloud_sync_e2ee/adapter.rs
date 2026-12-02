@@ -22,6 +22,7 @@ use super::{document_error, local::LocalStorage, service::SyncServiceData, SyncR
 pub(crate) fn build(
     config: super::EncryptedSyncConfig,
     data_dir: &Path,
+    ios_product_scope: bool,
     repositories: crate::BackendRepositories,
     credentials: Arc<dyn crate::CredentialStore>,
     marketplace: Arc<crate::marketplace::MarketplaceService>,
@@ -42,6 +43,7 @@ pub(crate) fn build(
         super::SyncServiceConfig {
             origin,
             github_client_id,
+            ios_product_scope,
         },
         marketplace,
         local,
@@ -355,8 +357,16 @@ fn scope_bucket(scope: &SyncScope) -> DocumentResult<String> {
 }
 
 impl SyncServiceData for CoreSyncStore {
-    fn export(&self, scope: SyncScope) -> BoxFuture<'_, SyncResult<ExportedDocuments>> {
-        Box::pin(async move { self.export_scope(scope).await.map_err(document_error) })
+    fn export(&self, scope: SyncScope, ios_product_scope: bool) -> BoxFuture<'_, SyncResult<ExportedDocuments>> {
+        Box::pin(async move {
+            if ios_product_scope {
+                // Portable desktop fields retained by older versions must not be
+                // materialized into iOS preferences during an export.
+                self.export_scope_without_promotion(scope).await.map_err(document_error)
+            } else {
+                self.export_scope(scope).await.map_err(document_error)
+            }
+        })
     }
     fn restore(
         &self,

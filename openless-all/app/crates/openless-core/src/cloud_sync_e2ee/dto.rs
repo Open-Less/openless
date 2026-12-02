@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub const CONSENT_VERSION: &str = "encrypted-full-snapshot-v2";
+pub const IOS_PRODUCT_SYNC_DOCUMENTS: &[&str] = &["history", "dictionary", "stylePacks", "polishModes"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

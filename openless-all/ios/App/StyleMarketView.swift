@@ -4,14 +4,17 @@ struct StyleMarketView: View {
   @ObservedObject var styleLibrary: StyleLibrary
   @ObservedObject var router: AppRouter
   @ObservedObject var dialogAPI: DialogAPI
+  let cards: Namespace.ID
 
   @State private var searchText: String
   @State private var searchTask: Task<Void, Never>?
+  @State private var installingID: String?
 
-  init(styleLibrary: StyleLibrary, router: AppRouter, dialogAPI: DialogAPI) {
+  init(styleLibrary: StyleLibrary, router: AppRouter, dialogAPI: DialogAPI, cards: Namespace.ID) {
     self.styleLibrary = styleLibrary
     self.router = router
     self.dialogAPI = dialogAPI
+    self.cards = cards
     // Preserve active query when returning from MarketStyleDetailView (fixes M14)
     _searchText = State(initialValue: styleLibrary.marketQuery)
   }
@@ -22,9 +25,8 @@ struct StyleMarketView: View {
   }
 
   var body: some View {
-    ZStack(alignment: .bottom) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: AppDesign.Space.item) {
+    ScrollView {
+        LazyVStack(alignment: .leading, spacing: AppDesign.Space.item) {
           if let error = styleLibrary.marketError {
             VStack(spacing: 12) {
               Text(error)
@@ -88,19 +90,20 @@ struct StyleMarketView: View {
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 8)
-        .padding(.bottom, AppDesign.Space.searchBarClearance + 16)
+        .padding(.bottom, 14)
       }
       .softScrollEdges([.top, .bottom])
       .refreshable {
         await styleLibrary.searchMarket(query: searchText, force: true)
       }
 
+    .appBottomBar {
       FloatingLiquidSearchBar(text: $searchText, placeholder: "搜索风格市场…") {
         triggerSearch(searchText, immediate: true)
       }
     }
     .navigationTitle("风格市场")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
     .onAppear {
       if !styleLibrary.marketLoaded || styleLibrary.marketQuery != searchText {
         Task { await styleLibrary.searchMarket(query: searchText, force: false) }
@@ -116,47 +119,56 @@ struct StyleMarketView: View {
 
   private func marketCard(_ item: MarketStyle) -> some View {
     let installed = isInstalled(item)
-    return Button {
-      AppHaptics.selection()
-      router.push(.styleMarketDetail(item))
-    } label: {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack(alignment: .firstTextBaseline) {
+    return HStack(spacing: 12) {
+      Button {
+        AppHaptics.selection()
+        router.push(.styleMarketDetail(item))
+      } label: {
+        VStack(alignment: .leading, spacing: 4) {
           Text(item.name)
             .font(.headline)
             .foregroundStyle(AppDesign.ink)
-            .lineLimit(1)
-          Spacer()
-          if installed {
-            Text("已安装")
-              .font(.caption2.weight(.semibold))
-              .foregroundStyle(AppDesign.success)
-              .padding(.horizontal, 8)
-              .padding(.vertical, 3)
-              .background(Capsule().fill(AppDesign.success.opacity(0.14)))
+          if !item.description.isEmpty {
+            Text(item.description)
+              .font(.footnote)
+              .foregroundStyle(AppDesign.inkSecondary)
           }
-        }
-
-        if !item.description.isEmpty {
-          Text(item.description)
-            .font(.footnote)
+          Text("\(item.authorLogin) · \(item.downloadCount.formatted())")
+            .font(.caption2)
             .foregroundStyle(AppDesign.inkSecondary)
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
+            .padding(.top, 2)
         }
-
-        HStack(spacing: 14) {
-          Label(item.authorLogin, systemImage: "person")
-          Label("\(item.downloadCount)", systemImage: "arrow.down.circle")
-          Label("\(item.likeCount)", systemImage: "heart")
-        }
-        .font(.caption)
-        .foregroundStyle(AppDesign.inkTertiary)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .flatCard(padding: 15)
+      .buttonStyle(.plain)
+
+      Button {
+        installingID = item.id
+        Task {
+          defer { installingID = nil }
+          let success = await styleLibrary.install(item.id, displayName: item.name)
+          dialogAPI.showToast(success ? "已安装风格" : (styleLibrary.error ?? "无法安装风格"),
+                              tone: success ? .success : .error)
+        }
+      } label: {
+        Group {
+          if installingID == item.id { ProgressView().controlSize(.small) }
+          else { Text(installed ? "已安装" : "获取").font(.footnote.weight(.semibold)) }
+        }
+        .foregroundStyle(installed ? AppDesign.accent : AppDesign.ink)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 32)
+        .background(installed ? AppDesign.accentSoft : AppDesign.surfaceSecondary, in: Capsule())
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(installed || installingID != nil || styleLibrary.blocked)
     }
-    .buttonStyle(.plain)
+    .flatCard(padding: 14)
+    .cardTransitionSource("market-\(item.id)", in: cards)
   }
 
   private func triggerSearch(_ query: String, immediate: Bool) {

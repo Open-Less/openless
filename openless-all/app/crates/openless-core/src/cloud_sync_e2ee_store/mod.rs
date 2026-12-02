@@ -264,6 +264,12 @@ impl CoreSyncStore {
         Ok(Some((preferences, stamp)))
     }
 
+    pub(crate) async fn export_scope_without_promotion(&self, scope: SyncScope) -> DocumentResult<ExportedDocuments> {
+        self.validate_local_scope(&scope)?;
+        let _metadata = self.inner.metadata.lock().await;
+        self.capture_readonly(&scope).await
+    }
+
     pub async fn export_scope(&self, scope: SyncScope) -> DocumentResult<ExportedDocuments> {
         self.validate_local_scope(&scope)?;
         let (captured, promote) = {

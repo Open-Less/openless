@@ -221,7 +221,7 @@ impl Data {
     }
 }
 impl SyncServiceData for Data {
-    fn export(&self, _scope: SyncScope) -> BoxFuture<'_, SyncResult<ExportedDocuments>> {
+    fn export(&self, _scope: SyncScope, _ios_product_scope: bool) -> BoxFuture<'_, SyncResult<ExportedDocuments>> {
         Box::pin(async move {
             self.export_attempts.fetch_add(1, Ordering::AcqRel);
             if let Some(gate) = self.capture_gate.lock().unwrap().as_ref() {
@@ -606,6 +606,10 @@ impl Drop for Fixture {
 }
 impl Fixture {
     async fn new(server: &Server) -> Self {
+        Self::with_product_scope(server, false).await
+    }
+
+    async fn with_product_scope(server: &Server, ios_product_scope: bool) -> Self {
         let root =
             std::env::temp_dir().join(format!("openless-e2ee-service-{}", uuid::Uuid::new_v4()));
         let repos = crate::BackendRepositories::open(&root).unwrap();
@@ -634,6 +638,11 @@ impl Fixture {
             .unwrap(),
         );
         let data = Data::new();
+        if ios_product_scope {
+            let mut set = data.documents.lock().unwrap();
+            set.source_device.os = "ios".into();
+            set.source_device.id = "22222222-2222-4222-8222-222222222222".into();
+        }
         let local = LocalStorage::new(
             root.join("protected"),
             server.origin.clone(),
@@ -644,6 +653,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
+                ios_product_scope,
             },
             Arc::clone(&marketplace),
             local,
@@ -675,6 +685,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
+                ios_product_scope: false,
             },
             self.marketplace.clone(),
             self.local(server),
@@ -731,6 +742,78 @@ impl Fixture {
             .await
             .unwrap()
     }
+}
+
+#[tokio::test]
+async fn ios_sync_restores_history_but_keeps_both_devices_configuration_local() {
+    let server = Server::start().await;
+    let desktop = Fixture::new(&server).await;
+    let history_id = "33333333-3333-4333-8333-333333333333";
+    desktop.data.documents.lock().unwrap().documents.extend([
+        LogicalDocument {
+            id: history_id.into(),
+            kind: DocumentKind::History,
+            schema_version: 1,
+            value: json!({
+                "id": history_id, "createdAt": "2026-09-25T12:00:00Z",
+                "rawTranscript": "desktop transcript", "finalText": "desktop transcript",
+                "mode": "raw", "insertStatus": "inserted", "hasAudioRecording": false,
+                "sortIndex": 0,
+            }),
+        },
+        LogicalDocument {
+            id: "defaultMode".into(), kind: DocumentKind::Preferences,
+            schema_version: 1, value: json!("light"),
+        },
+    ]);
+    desktop.data.edit("desktop layout");
+    desktop.prepare().await;
+    desktop.create(false).await.unwrap();
+
+    let phone = Fixture::with_product_scope(&server, true).await;
+    phone.data.edit("iOS layout");
+    let prepared = phone.service.prepare_enable(CONSENT_VERSION.into()).await.unwrap();
+    assert_eq!(prepared.next_step, EnableStep::Unlock);
+    let unlocked = phone.service.unlock(PASSWORD.into(), false).await.unwrap();
+    let preview = phone.service.preview_restore(unlocked.remote_revision.unwrap()).await.unwrap();
+    assert_eq!(preview.counts.get("history"), Some(&1));
+    assert!(!preview.counts.contains_key("channels"));
+    assert!(!preview.counts.contains_key("providerCredentials"));
+    assert_eq!(preview.counts.get("preferences"), Some(&1));
+    phone.service.apply_restore(preview.preview_id, RestoreMode::Replace, vec![]).await.unwrap();
+    let value = |device: &Fixture, id: &str| {
+        device.data.documents.lock().unwrap().documents.iter()
+            .find(|doc| doc.id == id).unwrap().value.clone()
+    };
+    assert_eq!(value(&phone, "futureLayout"), json!("iOS layout"));
+    assert_eq!(value(&phone, history_id)["finalText"], json!("desktop transcript"));
+    assert_eq!(value(&phone, "defaultMode"), json!("light"));
+
+    phone.data.documents.lock().unwrap().documents.iter_mut()
+        .find(|doc| doc.id == "defaultMode").unwrap().value = json!("formal");
+    phone.data.edit("new iOS layout");
+    phone.service.sync_now().await.unwrap();
+    desktop.service.sync_now().await.unwrap();
+    assert_eq!(value(&desktop, "futureLayout"), json!("desktop layout"));
+    assert_eq!(value(&desktop, "defaultMode"), json!("formal"));
+    assert_eq!(value(&desktop, history_id)["finalText"], json!("desktop transcript"));
+}
+
+#[tokio::test]
+async fn ios_created_vault_does_not_upload_local_configuration() {
+    let server = Server::start().await;
+    let phone = Fixture::with_product_scope(&server, true).await;
+    phone.prepare().await;
+    phone.create(false).await.unwrap();
+    let desktop = Fixture::new(&server).await;
+    desktop.data.edit("desktop layout");
+    desktop.service.prepare_enable(CONSENT_VERSION.into()).await.unwrap();
+    desktop.service.unlock(PASSWORD.into(), false).await.unwrap();
+    let preview = desktop.service.preview_restore("1".into()).await.unwrap();
+    assert!(preview.counts.is_empty());
+    desktop.service.apply_restore(preview.preview_id, RestoreMode::Replace, vec![]).await.unwrap();
+    assert!(desktop.data.documents.lock().unwrap().documents.iter()
+        .any(|doc| doc.id == "futureLayout" && doc.value == json!("desktop layout")));
 }
 
 #[tokio::test]

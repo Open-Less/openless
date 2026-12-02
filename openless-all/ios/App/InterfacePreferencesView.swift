@@ -24,67 +24,78 @@ extension InterfaceTheme {
 struct InterfacePreferencesView: View {
   @ObservedObject var preferences: InterfacePreferences
   @ObservedObject var dialogAPI: DialogAPI
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      VStack(alignment: .leading, spacing: 14) {
         VStack(alignment: .leading, spacing: 0) {
-          FlatSectionHeader(title: "界面语言")
-          FlatGroupContainer {
-            ForEach(Array(InterfaceLanguage.allCases.enumerated()), id: \.element) { index, lang in
-              if index > 0 { FlatRowDivider() }
-              Button {
-                AppHaptics.selection()
-                preferences.language = lang
-                dialogAPI.showToast("已切换界面语言：\(lang.displayTitle)", tone: .success)
-              } label: {
-                HStack {
-                  Text(lang.displayTitle)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppDesign.ink)
-                  Spacer()
-                  if preferences.language == lang {
-                    Image(systemName: "checkmark")
-                      .font(.subheadline.weight(.semibold))
-                      .foregroundStyle(AppDesign.accent)
-                  }
-                }
-                .padding(.horizontal, 16)
-                .frame(height: 50)
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
+          FlatSectionHeader(title: "外观模式")
+          Picker("应用与键盘外观", selection: $preferences.theme) {
+            ForEach(InterfaceTheme.allCases, id: \.self) { theme in
+              Text(LocalizedStringKey(theme.displayTitle)).tag(theme)
             }
           }
+          .pickerStyle(.segmented)
+          .flatCard(padding: 14)
         }
 
         VStack(alignment: .leading, spacing: 0) {
-          FlatSectionHeader(title: "应用与键盘外观")
-          FlatGroupContainer {
-            ForEach(Array(InterfaceTheme.allCases.enumerated()), id: \.element) { index, theme in
-              if index > 0 { FlatRowDivider() }
-              Button {
-                AppHaptics.selection()
-                preferences.theme = theme
-                dialogAPI.showToast("外观已设为\(theme.displayTitle)", tone: .success)
-              } label: {
-                HStack {
-                  Text(theme.displayTitle)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppDesign.ink)
-                  Spacer()
-                  if preferences.theme == theme {
-                    Image(systemName: "checkmark")
-                      .font(.subheadline.weight(.semibold))
-                      .foregroundStyle(AppDesign.accent)
-                  }
-                }
-                .padding(.horizontal, 16)
-                .frame(height: 50)
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
+          FlatSectionHeader(title: "主题颜色")
+          VStack(alignment: .leading, spacing: 12) {
+            HStack {
+              Text("强调色").font(.callout.weight(.medium))
+              Spacer()
+              Text(preferences.accent.title).font(.footnote).foregroundStyle(AppDesign.inkSecondary)
             }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 8) {
+              ForEach(AppAccent.allCases) { accent in
+                Button {
+                  AppHaptics.selection()
+                  preferences.accent = accent
+                } label: {
+                  Circle()
+                    .fill(accent.swatch)
+                    .frame(width: 30, height: 30)
+                    .overlay {
+                      if preferences.accent == accent {
+                        Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white)
+                      }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(accent.title))
+                .accessibilityAddTraits(preferences.accent == accent ? .isSelected : [])
+              }
+            }
+          }
+          .flatCard(padding: 14)
+        }
+
+        VStack(alignment: .leading, spacing: 10) {
+          Text("浅色背景底布").font(.callout.weight(.medium))
+          SlidingSegmentPicker(options: AppCanvasStyle.allCases, selection: $preferences.canvasStyle) { $0.title }
+        }
+        .flatCard(padding: 14)
+
+        VStack(alignment: .leading, spacing: 0) {
+          FlatSectionHeader(title: "语言")
+          FlatGroupContainer {
+            HStack {
+              Text("界面语言").font(.callout)
+              Spacer()
+              Picker("界面语言", selection: $preferences.language) {
+                ForEach(InterfaceLanguage.allCases, id: \.self) { language in
+                  Text(LocalizedStringKey(language.displayTitle)).tag(language)
+                }
+              }
+              .labelsHidden()
+              .pickerStyle(.menu)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 50)
           }
         }
 
@@ -94,7 +105,7 @@ struct InterfacePreferencesView: View {
           } label: {
             Text("重试同步外观至键盘扩展")
               .font(.footnote.weight(.semibold))
-              .foregroundStyle(AppDesign.accent)
+              .foregroundStyle(preferences.accent.foreground)
           }
           .padding(.horizontal, 6)
         }
@@ -104,6 +115,10 @@ struct InterfacePreferencesView: View {
     }
     .softScrollEdges([.top, .bottom])
     .navigationTitle("界面语言与外观")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.gentle, reduceMotion: reduceMotion), value: preferences.canvasStyle)
+    .onChange(of: preferences.language) { language in
+      dialogAPI.showToast(preferences.localizer.text(language.displayTitle), tone: .success)
+    }
   }
 }

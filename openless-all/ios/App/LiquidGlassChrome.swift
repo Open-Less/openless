@@ -115,7 +115,7 @@ struct LiquidGlassGroup<Content: View>: View {
 
 struct LiquidGlassCircleButton: View {
   let systemName: String
-  var accessibilityLabel: String
+  var accessibilityLabel: LocalizedStringKey
   var foreground: Color = AppDesign.ink
   var tint: Color? = nil
   var size: CGFloat = 44
@@ -134,7 +134,7 @@ struct LiquidGlassCircleButton: View {
     }
     .buttonStyle(.plain)
     .liquidGlassCircle(interactive: true, tint: tint)
-    .accessibilityLabel(accessibilityLabel)
+    .accessibilityLabel(Text(accessibilityLabel))
   }
 }
 
@@ -144,7 +144,7 @@ struct LiquidGlassCircleButton: View {
 /// (History, Style Market, Translation). Morphs cleanly to reveal a circular clear button.
 struct FloatingLiquidSearchBar: View {
   @Binding var text: String
-  let placeholder: String
+  let placeholder: LocalizedStringKey
   var onSubmit: (() -> Void)? = nil
   @FocusState private var focused: Bool
   @Namespace private var glassNS
@@ -166,7 +166,7 @@ struct FloatingLiquidSearchBar: View {
             .focused($focused)
             .onSubmit { onSubmit?() }
 
-          if !text.isEmpty && !focused {
+          if !text.isEmpty {
             Button {
               withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
                 text = ""
@@ -177,6 +177,7 @@ struct FloatingLiquidSearchBar: View {
                 .foregroundStyle(AppDesign.inkTertiary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(Text("清除"))
           }
         }
         .padding(.horizontal, 16)
@@ -200,8 +201,8 @@ struct FloatingLiquidSearchBar: View {
           .buttonStyle(.plain)
           .liquidGlassCircle(interactive: true)
           .liquidGlassID("search-clear", in: glassNS)
-          .transition(.scale.combined(with: .opacity))
-          .accessibilityLabel("清除搜索")
+          .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
+          .accessibilityLabel(Text("关闭搜索"))
         }
       }
     }
@@ -216,7 +217,7 @@ struct FloatingLiquidSearchBar: View {
 
 struct TopLiquidSearchField: View {
   @Binding var text: String
-  let placeholder: String
+  let placeholder: LocalizedStringKey
   let onClose: () -> Void
   @FocusState private var focused: Bool
   @Namespace private var glassNS
@@ -275,7 +276,7 @@ struct TopLiquidSearchField: View {
 struct SlidingSegmentPicker<Option: Hashable & Identifiable>: View {
   let options: [Option]
   @Binding var selection: Option
-  let title: (Option) -> String
+  let title: (Option) -> LocalizedStringKey
   @Namespace private var pillNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -293,7 +294,9 @@ struct SlidingSegmentPicker<Option: Hashable & Identifiable>: View {
             .font(.subheadline.weight(selected ? .semibold : .medium))
             .foregroundStyle(selected ? AppDesign.ink : AppDesign.inkSecondary)
             .frame(maxWidth: .infinity)
-            .frame(height: 36)
+            .multilineTextAlignment(.center)
+            .padding(.vertical, 5)
+            .frame(minHeight: 36)
             .background {
               if selected {
                 Capsule()
@@ -305,9 +308,29 @@ struct SlidingSegmentPicker<Option: Hashable & Identifiable>: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
       }
     }
     .padding(4)
     .background(Capsule().fill(AppDesign.surfaceSecondary.opacity(0.75)))
+  }
+}
+
+/// Use the system toolbar's glass for native items, and only add a fallback
+/// surface when the same control is rendered outside the system toolbar.
+struct ToolbarSymbol: View {
+  let name: String
+  let label: LocalizedStringKey
+  var color = AppDesign.ink
+
+  var body: some View {
+    Label {
+      Text(label)
+    } icon: {
+      Image(systemName: name)
+    }
+    .labelStyle(.iconOnly)
+    .font(.system(size: 17, weight: .semibold))
+    .foregroundStyle(color)
   }
 }

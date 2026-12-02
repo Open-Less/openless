@@ -147,6 +147,7 @@ fn normal_mode_rejects_management_and_does_not_disclose_developer_configuration(
         context,
         json!({"action":"updateSettings","pipelineMode":"multimodal","polishEnabled":true}),
     ));
+    let saved_style = host(handle).unwrap().backend.get_preferences().active_style_pack_id;
     ol_ios_destroy(handle);
     // Even contaminated prefs/vault cannot enable LLM/Omni in ordinary mode.
     let (handle, context) = open_at(directory.path(), false, storage);
@@ -186,7 +187,7 @@ fn normal_mode_rejects_management_and_does_not_disclose_developer_configuration(
             .backend
             .get_preferences()
             .active_style_pack_id,
-        "builtin.raw"
+        saved_style
     );
     ol_ios_destroy(handle);
 }

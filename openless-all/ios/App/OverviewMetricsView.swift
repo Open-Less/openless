@@ -1,9 +1,58 @@
 import SwiftUI
 
-struct OverviewMetricsView: View {
+struct OverviewSummaryCard: View {
   let history: [CoreHistoryEntry]
   let activity: [CoreActivityDay]
   let onOpenHistory: () -> Void
+
+  private var totalCharacters: UInt64 {
+    if !activity.isEmpty { return HistoryFormatting.sum(activity.map(\.chars)) }
+    return HistoryFormatting.sum(history.map { $0.characterCount ?? UInt64($0.finalText.unicodeScalars.count) })
+  }
+
+  var body: some View {
+    Button(action: onOpenHistory) {
+      HStack(alignment: .top, spacing: 8) {
+        column("输入总字数", value: totalCharacters, unit: "字")
+        column("累计记录", value: UInt64(history.count), unit: "条")
+        column("节省时间", value: UInt64((Double(totalCharacters) / 55).rounded()), unit: "分钟")
+      }
+      .padding(.vertical, 18)
+      .padding(.horizontal, 14)
+      .flatCard(cornerRadius: 22, padding: 0)
+    }
+    .buttonStyle(.plain)
+    .accessibilityHint(Text("查看历史记录"))
+  }
+
+  private func column(_ title: LocalizedStringKey, value: UInt64, unit: LocalizedStringKey) -> some View {
+    VStack(spacing: 6) {
+      Text(title).font(.footnote.weight(.medium)).foregroundStyle(AppDesign.inkSecondary)
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .firstTextBaseline, spacing: 3) { number(value); unitLabel(unit) }
+        VStack(spacing: 2) { number(value); unitLabel(unit) }
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .multilineTextAlignment(.center)
+    .accessibilityElement(children: .combine)
+  }
+
+  private func number(_ value: UInt64) -> some View {
+    Text(value, format: .number)
+      .font(.title2.bold().monospacedDigit())
+      .foregroundStyle(AppDesign.ink)
+      .lineLimit(1)
+      .minimumScaleFactor(0.65)
+  }
+
+  private func unitLabel(_ unit: LocalizedStringKey) -> some View {
+    Text(unit).font(.footnote).foregroundStyle(AppDesign.inkSecondary)
+  }
+}
+
+struct OverviewMetricsView: View {
+  let activity: [CoreActivityDay]
 
   enum Period: Int, CaseIterable, Identifiable {
     case week = 7
@@ -36,85 +85,11 @@ struct OverviewMetricsView: View {
     HistoryFormatting.heatmap(activity, weekCount: 18, locale: locale)
   }
 
-  private var totalCharacters: UInt64 {
-    HistoryFormatting.sum(history.map { $0.characterCount ?? UInt64($0.finalText.unicodeScalars.count) })
-  }
-
-  private var totalCount: Int {
-    history.count
-  }
-
-  private var savedMinutes: Int {
-    // Estimate: speaking saves ~2.5x typing time vs ~35 chars/min typing baseline
-    let chars = Double(totalCharacters)
-    return max(0, Int((chars / 55.0).rounded()))
-  }
-
   var body: some View {
     VStack(spacing: AppDesign.Space.item) {
-      summaryStatsCard
       trendChartCard
       heatmapCard
     }
-  }
-
-  private var summaryStatsCard: some View {
-    Button {
-      AppHaptics.selection()
-      onOpenHistory()
-    } label: {
-      VStack(spacing: 12) {
-        HStack {
-          Text("输入统计")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(AppDesign.ink)
-          Spacer()
-          HStack(spacing: 4) {
-            Text("历史记录")
-              .font(.caption.weight(.medium))
-            Image(systemName: "chevron.right")
-              .font(.caption2.weight(.semibold))
-          }
-          .foregroundStyle(AppDesign.inkSecondary)
-        }
-
-        HStack(spacing: 0) {
-          statColumn(label: "输入总字数", value: formattedCount(totalCharacters), unit: "字")
-          divider
-          statColumn(label: "累计记录", value: "\(totalCount)", unit: "条")
-          divider
-          statColumn(label: "节省时间", value: "\(savedMinutes)", unit: "分钟")
-        }
-      }
-      .flatCard()
-    }
-    .buttonStyle(.plain)
-  }
-
-  private var divider: some View {
-    Rectangle()
-      .fill(AppDesign.separator.opacity(0.4))
-      .frame(width: 0.5, height: 34)
-  }
-
-  private func statColumn(label: String, value: String, unit: String) -> some View {
-    VStack(spacing: 4) {
-      HStack(alignment: .firstTextBaseline, spacing: 2) {
-        Text(value)
-          .font(.title3.weight(.bold).monospacedDigit())
-          .foregroundStyle(AppDesign.ink)
-          .lineLimit(1)
-          .minimumScaleFactor(0.7)
-        Text(unit)
-          .font(.caption2)
-          .foregroundStyle(AppDesign.inkSecondary)
-      }
-      Text(label)
-        .font(.caption)
-        .foregroundStyle(AppDesign.inkSecondary)
-        .lineLimit(1)
-    }
-    .frame(maxWidth: .infinity)
   }
 
   private var trendChartCard: some View {
@@ -173,7 +148,7 @@ struct OverviewMetricsView: View {
       }
       .frame(height: period == .week ? 104 : 88, alignment: .bottom)
 
-      SlidingSegmentPicker(options: Metric.allCases, selection: $metric) { $0.title }
+      SlidingSegmentPicker(options: Metric.allCases, selection: $metric) { LocalizedStringKey($0.title) }
     }
     .flatCard()
   }

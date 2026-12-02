@@ -9,7 +9,8 @@ struct StyleTranslationSettingsView: View {
 
   @State private var searchText = ""
   @State private var editMode = false
-  @State private var showPicker = false
+  @State private var revealedTarget: String?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var config: StyleTranslationConfiguration? {
     styleLibrary.translation
@@ -45,8 +46,7 @@ struct StyleTranslationSettingsView: View {
   }
 
   var body: some View {
-    ZStack(alignment: .bottom) {
-      ScrollView {
+    ScrollView {
         VStack(alignment: .leading, spacing: 16) {
           defaultOutputCard
           targetsSection
@@ -54,35 +54,40 @@ struct StyleTranslationSettingsView: View {
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 8)
-        .padding(.bottom, AppDesign.Space.searchBarClearance + 16)
+        .padding(.bottom, 14)
       }
       .softScrollEdges([.top, .bottom])
       .refreshable {
         await styleLibrary.loadTranslation(force: true)
       }
 
-      FloatingLiquidSearchBar(text: $searchText, placeholder: "搜索目标语言…")
+    .appBottomBar { FloatingLiquidSearchBar(text: $searchText, placeholder: "搜索目标语言…")
     }
     .navigationTitle("翻译")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         if !orderedTargets.isEmpty {
-          Button(editMode ? "完成" : "编辑") {
+          Button {
             AppHaptics.selection()
-            withAnimation(AppDesign.Motion.quickSpring) {
+            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
               editMode.toggle()
+              revealedTarget = nil
             }
+          } label: {
+            ToolbarSymbol(name: editMode ? "xmark" : "pencil", label: editMode ? "完成编辑" : "编辑目标语言")
           }
-          .font(.subheadline.weight(.semibold))
         }
       }
     }
     .onAppear {
       Task { await styleLibrary.loadTranslation(force: false) }
     }
-    .sheet(isPresented: $showPicker) {
-      if let config {
+  }
+
+  private func openPicker() {
+    guard let config else { return }
+    dialogAPI.presentSheet {
         TranslationTargetPickerSheet(
           catalog: config.catalog,
           selectedCodes: Set(orderedTargets),
@@ -100,19 +105,17 @@ struct StyleTranslationSettingsView: View {
           }
         }
         .presentationDetents([.medium, .large])
-        .sheetCornerRadius(AppDesign.Radius.sheet)
-      }
     }
   }
 
   private var defaultOutputCard: some View {
     VStack(alignment: .leading, spacing: 0) {
-      FlatSectionHeader(title: "默认输出语言")
+      FlatSectionHeader(title: "输出语言")
       FlatGroupContainer {
         if orderedTargets.isEmpty {
           // Fixes M07: empty state opens Add Language sheet instead of offering invalid languages
           Button {
-            showPicker = true
+            openPicker()
           } label: {
             HStack {
               Text("默认输出语言")
@@ -136,9 +139,15 @@ struct StyleTranslationSettingsView: View {
             ForEach(orderedTargets, id: \.self) { code in
               Button {
                 AppHaptics.selection()
-                controller.preferences.translationOutputLanguage = code
-                Task { await styleLibrary.setTranslationTarget(code) }
-                dialogAPI.showToast("默认输出：\(catalogByCode[code] ?? code)", tone: .success)
+                Task {
+                  let success = await styleLibrary.changeTranslationTargets(action: "selectTranslationTarget", target: code)
+                  if success {
+                    controller.preferences.translationOutputLanguage = code
+                    dialogAPI.showToast("默认输出：\(catalogByCode[code] ?? code)", tone: .success)
+                  } else {
+                    dialogAPI.showToast(styleLibrary.error ?? "无法保存翻译目标", tone: .error)
+                  }
+                }
               } label: {
                 if code == currentDefaultCode {
                   Label(catalogByCode[code] ?? code, systemImage: "checkmark")
@@ -171,23 +180,25 @@ struct StyleTranslationSettingsView: View {
 
   private var targetsSection: some View {
     VStack(alignment: .leading, spacing: 0) {
-      FlatSectionHeader(title: "目标语言", trailing: "\(orderedTargets.count)")
+      FlatSectionHeader(title: "目标语言")
       if styleLibrary.translationLoading && config == nil {
         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 32)
       } else if filteredTargets.isEmpty {
         FlatEmptyStateView(
           icon: "character.bubble",
           title: orderedTargets.isEmpty ? "尚未添加目标语言" : "未找到匹配语言",
-          subtitle: orderedTargets.isEmpty ? "添加目标语言后即可在键盘中一键语音翻译" : nil,
-          actionTitle: orderedTargets.isEmpty ? "添加目标语言" : nil,
-          action: orderedTargets.isEmpty ? { showPicker = true } : nil
+          actionTitle: orderedTargets.isEmpty ? "添加语言" : "清空搜索",
+          action: orderedTargets.isEmpty ? openPicker : { searchText = "" }
         )
         .flatCard(padding: 8)
       } else {
         FlatGroupContainer {
           ForEach(Array(filteredTargets.enumerated()), id: \.element) { index, code in
             if index > 0 { FlatRowDivider() }
-            HStack(spacing: 12) {
+            TranslationSwipeRow(revealed: revealedTarget == code, enabled: !editMode, onReveal: { reveal in
+              revealedTarget = reveal ? code : nil
+            }, onDelete: { removeTarget(code) }) {
+              HStack(spacing: 12) {
               if editMode {
                 Button {
                   removeTarget(code)
@@ -197,27 +208,14 @@ struct StyleTranslationSettingsView: View {
                     .foregroundStyle(AppDesign.danger)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text("移除此语言"))
               }
 
-              VStack(alignment: .leading, spacing: 2) {
-                Text(catalogByCode[code] ?? code)
-                  .font(.subheadline.weight(.medium))
-                  .foregroundStyle(AppDesign.ink)
-                Text(code)
-                  .font(.caption)
-                  .foregroundStyle(AppDesign.inkTertiary)
-              }
+              Text(catalogByCode[code] ?? code)
+                .font(.callout)
+                .foregroundStyle(AppDesign.ink)
 
               Spacer()
-
-              if code == currentDefaultCode && !editMode {
-                Text("默认")
-                  .font(.caption2.weight(.semibold))
-                  .foregroundStyle(AppDesign.accent)
-                  .padding(.horizontal, 8)
-                  .padding(.vertical, 3)
-                  .background(Capsule().fill(AppDesign.accentSoft))
-              }
 
               if editMode && orderedTargets.count > 1 {
                 HStack(spacing: 6) {
@@ -229,7 +227,8 @@ struct StyleTranslationSettingsView: View {
                       .frame(width: 28, height: 28)
                   }
                   .buttonStyle(.plain)
-                  .disabled(index == 0)
+                  .accessibilityLabel(Text("上移"))
+                  .disabled(orderedTargets.first == code)
 
                   Button {
                     moveTarget(code, direction: 1)
@@ -239,13 +238,15 @@ struct StyleTranslationSettingsView: View {
                       .frame(width: 28, height: 28)
                   }
                   .buttonStyle(.plain)
-                  .disabled(index == filteredTargets.count - 1)
+                  .accessibilityLabel(Text("下移"))
+                  .disabled(orderedTargets.last == code)
                 }
                 .foregroundStyle(AppDesign.inkSecondary)
               }
             }
             .padding(.horizontal, 16)
-            .frame(minHeight: 52)
+            .frame(minHeight: 48)
+            }
             .contextMenu {
               Button(role: .destructive) {
                 removeTarget(code)
@@ -258,12 +259,12 @@ struct StyleTranslationSettingsView: View {
           FlatRowDivider()
           Button {
             AppHaptics.selection()
-            showPicker = true
+            openPicker()
           } label: {
             HStack(spacing: 8) {
-              Image(systemName: "plus.circle.fill")
+              Image(systemName: "plus")
                 .foregroundStyle(AppDesign.accent)
-              Text("添加目标语言")
+              Text("添加语言")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AppDesign.accent)
               Spacer()
@@ -312,15 +313,31 @@ struct StyleTranslationSettingsView: View {
 
   private func removeTarget(_ code: String) {
     AppHaptics.impact(.medium)
-    let remaining = orderedTargets.filter { $0 != code }
+    let original = orderedTargets
+    let previousDefault = currentDefaultCode
+    revealedTarget = nil
     Task {
       let ok = await styleLibrary.changeTranslationTargets(action: "deleteTranslationTarget", target: code)
       if ok {
-        // Fixes M07: keep default output consistent after deleting the active default target
         if controller.preferences.translationOutputLanguage == code {
-          controller.preferences.translationOutputLanguage = remaining.first
+          controller.preferences.translationOutputLanguage = orderedTargets.first
         }
-        dialogAPI.showToast("已移除 \(catalogByCode[code] ?? code)", tone: .info)
+        dialogAPI.showToast("已移除 \(catalogByCode[code] ?? code)", tone: .info, duration: 4, undoTitle: "撤销") {
+          Task {
+            let added = await styleLibrary.changeTranslationTargets(action: "addTranslationTarget", target: code)
+            guard added else { return }
+            var reordered = orderedTargets.filter { $0 != code }
+            let originalIndex = original.firstIndex(of: code) ?? reordered.count
+            reordered.insert(code, at: min(originalIndex, reordered.count))
+            _ = await styleLibrary.changeTranslationTargets(action: "reorderTranslationTargets", targets: reordered)
+            if previousDefault == code,
+               await styleLibrary.changeTranslationTargets(action: "selectTranslationTarget", target: code) {
+              controller.preferences.translationOutputLanguage = code
+            }
+          }
+        }
+      } else {
+        dialogAPI.showToast(styleLibrary.error ?? "无法保存翻译目标", tone: .error)
       }
     }
   }
@@ -334,6 +351,50 @@ struct StyleTranslationSettingsView: View {
     Task {
       await styleLibrary.reorderTranslationTargetsOptimistic(reordered)
     }
+  }
+}
+
+private struct TranslationSwipeRow<Content: View>: View {
+  let revealed: Bool
+  let enabled: Bool
+  let onReveal: (Bool) -> Void
+  let onDelete: () -> Void
+  @ViewBuilder let content: Content
+  @GestureState private var drag: CGFloat = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private let actionWidth: CGFloat = 60
+
+  var body: some View {
+    ZStack(alignment: .trailing) {
+      Button(role: .destructive, action: onDelete) {
+        Label("移除此语言", systemImage: "trash")
+          .labelStyle(.iconOnly)
+          .foregroundStyle(.white)
+          .frame(width: actionWidth)
+          .frame(maxHeight: .infinity)
+          .background(AppDesign.danger)
+      }
+      .buttonStyle(.plain)
+      .accessibilityHidden(!revealed)
+      .allowsHitTesting(revealed)
+
+      content
+        .background(AppDesign.surface)
+        .offset(x: enabled ? max(-actionWidth, min(0, drag - (revealed ? actionWidth : 0))) : 0)
+        .simultaneousGesture(DragGesture(minimumDistance: 14)
+          .updating($drag) { value, state, _ in
+            if enabled && abs(value.translation.width) > abs(value.translation.height) {
+              state = value.translation.width
+            }
+          }
+          .onEnded { value in
+            guard enabled, abs(value.translation.width) > abs(value.translation.height),
+                  abs(value.translation.width) > 30 else { return }
+            onReveal(value.translation.width < 0)
+          })
+    }
+    .clipped()
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: revealed)
   }
 }
 

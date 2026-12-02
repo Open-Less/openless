@@ -15,6 +15,70 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
     return app
   }
+
+  func testLiquidGlassDockSearchAndVocabulary() {
+    let app = XCUIApplication()
+    app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-ol.ios.interfaceLanguage", "zh-Hans"]
+    app.launch()
+
+    let dock = app.descendants(matching: .any)["primaryDock"].firstMatch
+    let fab = app.buttons["dockFAB"]
+    XCTAssertTrue(fab.waitForExistence(timeout: 10))
+    XCTAssertTrue(dock.exists)
+    XCTAssertTrue(app.staticTexts["按住说话，松手即写"].exists)
+    capture(app, name: "overview-liquid-glass")
+    fab.tap()
+    XCTAssertTrue(app.buttons["dockAction-market"].waitForExistence(timeout: 5), app.debugDescription)
+    for id in ["market", "translation", "history"] {
+      XCTAssertTrue(app.buttons["dockAction-\(id)"].exists)
+    }
+    capture(app, name: "global-quick-actions")
+    app.buttons["dockAction-history"].tap()
+    XCTAssertTrue(app.navigationBars["历史"].waitForExistence(timeout: 5))
+    XCTAssertFalse(fab.exists)
+    XCTAssertTrue(app.textFields.firstMatch.exists)
+    capture(app, name: "history-bottom-search")
+    app.navigationBars.buttons.firstMatch.tap()
+
+    app.buttons["dockTab-3"].tap()
+    XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
+    capture(app, name: "settings-root")
+    app.buttons["搜索设置"].tap()
+    let search = app.textFields.firstMatch
+    XCTAssertTrue(search.waitForExistence(timeout: 3))
+    search.tap()
+    search.typeText("keyboard")
+    XCTAssertTrue(app.buttons["settings-keyboard"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["settings-privacy"].exists)
+    app.buttons["settings-keyboard"].tap()
+    XCTAssertTrue(app.navigationBars["键盘设置"].waitForExistence(timeout: 5))
+    app.navigationBars.buttons.firstMatch.tap()
+    XCTAssertTrue(app.buttons["关闭搜索"].waitForExistence(timeout: 5))
+    app.buttons["关闭搜索"].tap()
+
+    app.buttons["dockTab-1"].tap()
+    let add = app.buttons["addVocabulary"]
+    XCTAssertTrue(add.waitForExistence(timeout: 5))
+    add.tap()
+    let phrase = app.textFields["vocabularyPhrase"]
+    XCTAssertTrue(phrase.waitForExistence(timeout: 5))
+    let word = "UITest" + UUID().uuidString.prefix(8)
+    phrase.tap()
+    phrase.typeText(word)
+    app.buttons["保存"].tap()
+    let entry = app.buttons[word]
+    XCTAssertTrue(entry.waitForExistence(timeout: 8), app.debugDescription)
+    capture(app, name: "vocabulary-after-core-save")
+    entry.tap()
+    XCTAssertTrue(app.buttons["删除词条"].waitForExistence(timeout: 5), app.debugDescription)
+    app.buttons["删除词条"].tap()
+    let undo = app.buttons["撤销"]
+    XCTAssertTrue(undo.waitForExistence(timeout: 3))
+    undo.tap()
+    XCTAssertTrue(entry.waitForExistence(timeout: 5))
+    entry.tap()
+    app.buttons["删除词条"].tap()
+  }
   private func show(_ element: XCUIElement, in app: XCUIApplication, attempts: Int = 8) {
     for _ in 0..<attempts {
       if element.exists && element.isHittable {

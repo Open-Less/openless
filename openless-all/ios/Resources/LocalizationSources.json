@@ -1,6 +1,14 @@
 {
   "scope": "Original App, Keyboard, PlatformShared and shared Contract.swift Chinese static literal inventory, plus additive main-integrated video/preview/Rime keys from Artifacts/execution-wave3/localization-new-keys.json. Original key provenance is retained from its earlier snapshot; additive key callsites were verified against the main integration source. Not proof of runtime coverage. Additive recording widget and foreground handoff keys include RecordingWidget static literals; historical translations and provenance are retained.",
   "entries": {
+    "未开启麦克风权限，无法进行语音转写": {
+      "callsites": ["App/VoiceSettingsView.swift:17"],
+      "translationSource": "Native iOS App redesign"
+    },
+    "采集与权限": {
+      "callsites": ["App/VoiceSettingsView.swift:125"],
+      "translationSource": "Native iOS App redesign"
+    },
     "\nPiP 使用公开 AVSampleBufferDisplayLayer/ContentSource；未调用私有接口。": {
       "callsites": [],
       "translationSource": "Native iOS translation",
@@ -9909,6 +9917,1669 @@
       ],
       "translationSource": "Native iOS Settings search keywords",
       "resourceTable": "Localizable.strings"
+    },
+    "%.0f 字": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:197"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "%.0f 秒": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:198"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "%.1f 条": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:196"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "10 段均衡器": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:376"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "API 地址必须以 http:// 或 https:// 开头": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:271"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "API 地址（https://…）": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:311"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "Apple 将管理中英混合识别所需的系统语音资源。建议连接无线网络。": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:26"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "E2EE 同步": {
+      "callsites": [
+        "App/HomeView.swift:218"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "EN 实时翻译": {
+      "callsites": [
+        "App/HomeView.swift:224"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "GitHub 登录": {
+      "callsites": [
+        "App/AccountSettingsView.swift:193"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "GitHub 设备授权": {
+      "callsites": [
+        "App/AccountSettingsView.swift:226"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "OpenLess 基于众多优秀的开源项目构建，包括 Rime、SenseVoice、Dictus、RNNoise 等。": {
+      "callsites": [
+        "App/HelpAboutView.swift:72"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "OpenLess 蓝": {
+      "callsites": [
+        "App/InterfacePreferences.swift:14"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "developer provider model API ASR LLM omni 提供商 模型": {
+      "callsites": [
+        "App/SettingsView.swift:55"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "install full access 键盘 完全访问": {
+      "callsites": [
+        "App/SettingsView.swift:41"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "keyboard height 反馈 音量 震动 按键声音": {
+      "callsites": [
+        "App/SettingsView.swift:32"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "release changelog 更新日志": {
+      "callsites": [
+        "App/SettingsView.swift:50"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "theme appearance language dark light 强调色 深色": {
+      "callsites": [
+        "App/SettingsView.swift:43"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "typing pinyin layout 全拼 英文 翻译 自动学习": {
+      "callsites": [
+        "App/SettingsView.swift:34"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "voice speech asr sensevoice apple 识别 语音增强 降噪 麦克风": {
+      "callsites": [
+        "App/SettingsView.swift:30"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "上移": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:230"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "下拉刷新重新获取风格市场列表": {
+      "callsites": [
+        "App/StyleMarketView.swift:60"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "下移": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:241"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "下载系统语音资源": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:25"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "两次输入的密码不一致": {
+      "callsites": [
+        "App/AccountSettingsView.swift:529"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "个人词典": {
+      "callsites": [
+        "App/HomeView.swift:216"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "个人词典与自定义风格在多设备间安全流转": {
+      "callsites": [
+        "App/HomeView.swift:16"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "主题颜色": {
+      "callsites": [
+        "App/InterfacePreferencesView.swift:44"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "云同步已锁定": {
+      "callsites": [
+        "App/SettingsView.swift:134"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "云端存在加密备份，输入同步密码解锁": {
+      "callsites": [
+        "App/AccountSettingsView.swift:179"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "云端覆盖本地": {
+      "callsites": [
+        "App/AccountSettingsView.swift:699"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "仅删除云端加密副本，您的本机词典、风格与历史记录会保留。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:429"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "仅同步历史文本、词典、风格和润色模式。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:310"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "仅清理本地加密同步日志并重载核心，本机词典、风格与历史记录不会丢失。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:442"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "传统模式（ASR + LLM）": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:81"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "使用 OpenLess 键盘语音输入后，转写与润色结果会显示在此": {
+      "callsites": [
+        "App/HistoryView.swift:126"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "使用已保存 Token 连接": {
+      "callsites": [
+        "App/AccountSettingsView.swift:658"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "保存失败，请重试": {
+      "callsites": [
+        "App/DialogAPI.swift:443"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "保留": {
+      "callsites": [
+        "App/AccountSettingsView.swift:709"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "保留云端": {
+      "callsites": [
+        "App/AccountSettingsView.swift:713"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "允许完全访问": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:339"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "全新 Apple Liquid Glass 导航与悬浮控制体验，优化历史、词典、风格市场、翻译及端到端加密云同步流程。": {
+      "callsites": [
+        "App/HelpAboutView.swift:58"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "关联录音也将被移除。": {
+      "callsites": [
+        "App/HistoryView.swift:805"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "关闭快捷菜单": {
+      "callsites": [
+        "App/ProductDock.swift:199"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "内置": {
+      "callsites": [
+        "App/StyleLibraryView.swift:210"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "准备中": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:92"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "分钟": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:18"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "切换至 OpenLess": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:341"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "切换表达风格与翻译": {
+      "callsites": [
+        "App/HelpAboutView.swift:50"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "创建并开启": {
+      "callsites": [
+        "App/AccountSettingsView.swift:537"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "删除云端备份": {
+      "callsites": [
+        "App/AccountSettingsView.swift:430"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "删除后关联录音也会一并移除。": {
+      "callsites": [
+        "App/HistoryView.swift:444"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "删除后将同步移除键盘词典中的对应条目。": {
+      "callsites": [
+        "App/VocabularyView.swift:360"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "删除此条记录": {
+      "callsites": [
+        "App/HistoryView.swift:804"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "刷新状态": {
+      "callsites": [
+        "App/AccountSettingsView.swift:82"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "前往开启": {
+      "callsites": [
+        "App/HomeView.swift:28"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "前往登录": {
+      "callsites": [
+        "App/SettingsView.swift:125"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "前往系统设置 → 键盘 → 开启 OpenLess": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:337"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "前往配置模型以启用智能润色": {
+      "callsites": [
+        "App/StyleLibraryView.swift:143"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "前往风格市场安装，或点击右上角导入本地 ZIP 风格包": {
+      "callsites": [
+        "App/StyleLibraryView.swift:53"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "协议预设": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:292"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "历史文本、词典、风格和润色模式在本机加密后同步。录音、模型配置、密钥和界面设置保留在本机。": {
+      "callsites": [
+        "App/HelpAboutView.swift:65"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "去混响": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:366"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "口语精简": {
+      "callsites": [
+        "App/HomeView.swift:218",
+        "App/KeyboardSettingsView.swift:193"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "口语精简、正式书信与技术文档一键切换": {
+      "callsites": [
+        "App/HomeView.swift:15"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "合并本地与云端": {
+      "callsites": [
+        "App/AccountSettingsView.swift:698"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "同步密码（12–128 位，含大小写字母与数字）": {
+      "callsites": [
+        "App/AccountSettingsView.swift:523"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "同步所选至键盘": {
+      "callsites": [
+        "App/RootShellView.swift:122"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "同步状态异常，请刷新或检查网络": {
+      "callsites": [
+        "App/AccountSettingsView.swift:187"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "同步至键盘": {
+      "callsites": [
+        "App/VocabularyView.swift:168"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "同步需要处理": {
+      "callsites": [
+        "App/SettingsView.swift:138"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "启动画中画保活": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:153"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "呃明天三点同步一下那个设计稿": {
+      "callsites": [
+        "App/HomeView.swift:222"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "在任意应用唤起键盘，自动识别并整理为自然表达": {
+      "callsites": [
+        "App/HomeView.swift:14"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "在录音进入识别前应用实时降噪与音量处理": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:290"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "在本机钥匙串记住密钥": {
+      "callsites": [
+        "App/AccountSettingsView.swift:526",
+        "App/AccountSettingsView.swift:568"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "在系统设置中启用 OpenLess 键盘并允许完全访问，切至 OpenLess 键盘后按住蓝色麦克风按钮说话即可。": {
+      "callsites": [
+        "App/HelpAboutView.swift:49"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "在词典页添加专有名词或人名，并同步至键盘，可提升识别准确率。": {
+      "callsites": [
+        "App/HelpAboutView.swift:51"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "在输入框中轻点地球图标切换到 OpenLess 键盘": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:341"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "在键盘顶栏轻点模式胶囊，可切换原文、已安装的风格润色或目标翻译语言。": {
+      "callsites": [
+        "App/HelpAboutView.swift:50"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "复制所选记录": {
+      "callsites": [
+        "App/HistoryView.swift:432"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "外观模式": {
+      "callsites": [
+        "App/InterfacePreferencesView.swift:33"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "多模态音频模型": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:82"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "多模态音频模型（Omni）": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:26"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "天空蓝": {
+      "callsites": [
+        "App/InterfacePreferences.swift:15"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "天蓝渐变": {
+      "callsites": [
+        "App/InterfacePreferences.swift:46"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "如何开始语音输入": {
+      "callsites": [
+        "App/HelpAboutView.swift:49"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "字": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:16"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "完成以下三步，即可在任意应用中随时使用语音与拼音输入。": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:331"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "完成编辑": {
+      "callsites": [
+        "App/StyleLibraryView.swift:114",
+        "App/StyleTranslationSettingsView.swift:78"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "官方同步服务器": {
+      "callsites": [
+        "App/AccountSettingsView.swift:399"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "导出": {
+      "callsites": [
+        "App/HistoryView.swift:748"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "将删除全部词条，此操作不可撤销。": {
+      "callsites": [
+        "App/VocabularyView.swift:274"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "将移除所有历史记录及关联录音，此操作不可撤销。": {
+      "callsites": [
+        "App/HistoryView.swift:233"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "尚未登录": {
+      "callsites": [
+        "App/AccountSettingsView.swift:155"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "尝试更换关键词搜索": {
+      "callsites": [
+        "App/StyleMarketView.swift:60"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "尝试调整搜索关键词或日期筛选范围": {
+      "callsites": [
+        "App/HistoryView.swift:127"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已保存提供商配置": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:438"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已停用词条": {
+      "callsites": [
+        "App/VocabularyView.swift:327"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已关闭自动润色": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:99"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已切换处理管线": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:77"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已删除提供商": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:399"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已启用词条": {
+      "callsites": [
+        "App/VocabularyView.swift:327"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已复制待确认文字": {
+      "callsites": [
+        "App/HistoryView.swift:272"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已安装": {
+      "callsites": [
+        "App/StyleMarketView.swift:158"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已完成重新润色": {
+      "callsites": [
+        "App/HistoryView.swift:845"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已开启自动润色": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:99"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已恢复默认语音增强配置": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:435"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已更新词条": {
+      "callsites": [
+        "App/VocabularyView.swift:311"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已清空历史记录": {
+      "callsites": [
+        "App/HistoryView.swift:240"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已清空词库": {
+      "callsites": [
+        "App/VocabularyView.swift:279"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已解锁 · 自动加密同步中": {
+      "callsites": [
+        "App/AccountSettingsView.swift:184"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已解锁 · 自动同步已暂停": {
+      "callsites": [
+        "App/AccountSettingsView.swift:184"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已重置键盘高度为 100%": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:72"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "已验证": {
+      "callsites": [
+        "App/AccountSettingsView.swift:134"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "布局与高度": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:40"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开发者模式下由提供商配置决定": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:45"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开启并重载": {
+      "callsites": [
+        "App/SettingsView.swift:236"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开启开发者模式": {
+      "callsites": [
+        "App/SettingsView.swift:235"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开启画中画保活后可零跳转后台录音": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:118"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开始下载": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:27"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开始使用": {
+      "callsites": [
+        "App/HomeView.swift:34"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开始日期": {
+      "callsites": [
+        "App/HistoryView.swift:556"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开始日期不能晚于结束日期": {
+      "callsites": [
+        "App/HistoryView.swift:566"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "开源许可文件已随应用打包": {
+      "callsites": [
+        "App/HelpAboutView.swift:75"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "强调色": {
+      "callsites": [
+        "App/InterfacePreferencesView.swift:47"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "当前使用中": {
+      "callsites": [
+        "App/StyleLibraryView.swift:370"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "待检查": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:92"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "恢复模式": {
+      "callsites": [
+        "App/AccountSettingsView.swift:696"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "恢复默认": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:437"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "您可随时在历史页面删除单条或全部记录，或在账户页面删除云端加密备份。": {
+      "callsites": [
+        "App/HelpAboutView.swift:66"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "打字设置": {
+      "callsites": [
+        "App/HomeView.swift:137",
+        "App/SettingsView.swift:33",
+        "App/TypingSettingsView.swift:122"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "打开快捷菜单": {
+      "callsites": [
+        "App/ProductDock.swift:199"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "按住说话，松手即写": {
+      "callsites": [
+        "App/HomeView.swift:14"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "按场景切换表达风格": {
+      "callsites": [
+        "App/HomeView.swift:15"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "接口配置": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:310"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "提供商类型": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:291"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "搜索历史记录…": {
+      "callsites": [
+        "App/HistoryView.swift:164"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "搜索目标语言…": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:64"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "搜索设置项…": {
+      "callsites": [
+        "App/SettingsView.swift:92"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "搜索语言…": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:426"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "搜索风格市场…": {
+      "callsites": [
+        "App/StyleMarketView.swift:101"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "支持中、英文组合，最多 20 字符": {
+      "callsites": [
+        "App/DialogAPI.swift:386"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "数据与账户管理": {
+      "callsites": [
+        "App/AccountSettingsView.swift:423"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "数据管理": {
+      "callsites": [
+        "App/HelpAboutView.swift:66"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "文字处理（LLM）": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:29"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "文本润色模型尚未就绪": {
+      "callsites": [
+        "App/StyleLibraryView.swift:140"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "新密码（至少 8 位）": {
+      "callsites": [
+        "App/AccountSettingsView.swift:611"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "无法保存翻译目标": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:148",
+        "App/StyleTranslationSettingsView.swift:340"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "无法删除记录": {
+      "callsites": [
+        "App/HistoryView.swift:490"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "无法安装风格": {
+      "callsites": [
+        "App/StyleMarketView.swift:152"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "无法播放此录音": {
+      "callsites": [
+        "App/HistoryAudioPlayer.swift:28"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "明亮": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:249"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "明天下午三点同步移动端设计稿。": {
+      "callsites": [
+        "App/HomeView.swift:223"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "昨天": {
+      "callsites": [
+        "App/HistoryView.swift:96"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "显示名称": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:306"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "暂无历史记录": {
+      "callsites": [
+        "App/HistoryView.swift:124"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "暂无市场风格": {
+      "callsites": [
+        "App/StyleMarketView.swift:59"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "暂无手动添加词条": {
+      "callsites": [
+        "App/VocabularyView.swift:52"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "暂无自动记忆词条": {
+      "callsites": [
+        "App/VocabularyView.swift:52"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "暂无风格包": {
+      "callsites": [
+        "App/StyleLibraryView.swift:52"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "更多操作": {
+      "callsites": [
+        "App/HistoryView.swift:249"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "更早": {
+      "callsites": [
+        "App/HistoryView.swift:97"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "最多 20 字符": {
+      "callsites": [
+        "App/DialogAPI.swift:352"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "服务器地址（留空恢复官方）": {
+      "callsites": [
+        "App/AccountSettingsView.swift:650"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未开启键盘完全访问，无法与主端同步语音和词典": {
+      "callsites": [
+        "App/HomeView.swift:27"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未找到匹配记录": {
+      "callsites": [
+        "App/HistoryView.swift:124"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未找到匹配设置项": {
+      "callsites": [
+        "App/SettingsView.swift:77"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未找到匹配语言": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:189"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未找到匹配风格": {
+      "callsites": [
+        "App/StyleMarketView.swift:59"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未登录 GitHub，仅在本机保存词典与风格": {
+      "callsites": [
+        "App/SettingsView.swift:125"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未知": {
+      "callsites": [
+        "App/VocabularyView.swift:34"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未获取到可用模型列表": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:353"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未设置": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:44"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "未配置": {
+      "callsites": [
+        "App/TypingSettingsView.swift:22"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "本机优先": {
+      "callsites": [
+        "App/HelpAboutView.swift:64"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "本机离线识别，无需网络连接": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:45"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "条": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:17"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "查看历史记录": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:25"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "检查并准备语音模型": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:69"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "检测到本地与云端冲突，请审阅合并": {
+      "callsites": [
+        "App/AccountSettingsView.swift:186"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "正在与云端同步…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:185"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "正在同步…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:345",
+        "App/SettingsView.swift:136"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "正在向 GitHub 请求设备授权码…": {
+      "callsites": [
+        "App/AccountSettingsView.swift:297"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "正在安装…": {
+      "callsites": [
+        "App/StyleMarketView.swift:310"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "活动趋势": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:104"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "浅色背景底布": {
+      "callsites": [
+        "App/InterfacePreferencesView.swift:78"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "润色 · 翻译": {
+      "callsites": [
+        "App/HomeView.swift:216"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "润色结果": {
+      "callsites": [
+        "App/StyleLibraryView.swift:549"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "液态玻璃": {
+      "callsites": [
+        "App/HomeView.swift:227"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "添加人名、术语或缩写，语音识别会自动优先命中。": {
+      "callsites": [
+        "App/VocabularyView.swift:53"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "添加新词": {
+      "callsites": [
+        "App/ProductDock.swift:44",
+        "App/VocabularyView.swift:54",
+        "App/VocabularyView.swift:140",
+        "App/VocabularyView.swift:286"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "添加语言": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:125",
+        "App/StyleTranslationSettingsView.swift:190",
+        "App/StyleTranslationSettingsView.swift:267"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "清晰": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:246"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "清空全部历史记录": {
+      "callsites": [
+        "App/HistoryView.swift:232"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "清空词库": {
+      "callsites": [
+        "App/VocabularyView.swift:171",
+        "App/VocabularyView.swift:274",
+        "App/VocabularyView.swift:274"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "清除": {
+      "callsites": [
+        "App/HistoryView.swift:307",
+        "App/LiquidGlassChrome.swift:180"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "温暖": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:247"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "点击下方输入区并切换至 OpenLess 键盘测试打字与语音输入。": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:286"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "用于语音采集、词典共享与润色风格同步": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:339"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "画中画默认隐藏至侧边": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:139"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "登录 GitHub 或配置自建同步服务器后即可开启加密云同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:176"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "确认新密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:612"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "离线缓存": {
+      "callsites": [
+        "App/AccountSettingsView.swift:132"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "移除后可随时从风格市场重新下载或重新导入。": {
+      "callsites": [
+        "App/StyleLibraryView.swift:281"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "移除此语言": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:211",
+        "App/StyleTranslationSettingsView.swift:254",
+        "App/StyleTranslationSettingsView.swift:370"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "端到端加密云同步": {
+      "callsites": [
+        "App/HelpAboutView.swift:65",
+        "App/HomeView.swift:16"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "端到端加密云同步未开启": {
+      "callsites": [
+        "App/AccountSettingsView.swift:178"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "端到端加密云同步（E2EE）": {
+      "callsites": [
+        "App/AccountSettingsView.swift:309"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "管理目标语言…": {
+      "callsites": [
+        "App/TypingSettingsView.swift:95"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "纯净灰白": {
+      "callsites": [
+        "App/InterfacePreferences.swift:46"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "结束日期": {
+      "callsites": [
+        "App/HistoryView.swift:560"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "编辑目标语言": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:78"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "编辑风格": {
+      "callsites": [
+        "App/StyleLibraryView.swift:114"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "翡翠": {
+      "callsites": [
+        "App/InterfacePreferences.swift:18"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "翻译输出": {
+      "callsites": [
+        "App/TypingSettingsView.swift:51"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "自动记忆": {
+      "callsites": [
+        "App/VocabularyView.swift:32"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "自动音量均衡（AGC）": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:350"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "自定义个人词典": {
+      "callsites": [
+        "App/HelpAboutView.swift:51"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "自建同步服务器": {
+      "callsites": [
+        "App/AccountSettingsView.swift:399"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "自建同步账户": {
+      "callsites": [
+        "App/AccountSettingsView.swift:155"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "自建服务器": {
+      "callsites": [
+        "App/AccountSettingsView.swift:133"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "节省时间": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:18"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "获取": {
+      "callsites": [
+        "App/StyleMarketView.swift:158"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "触感与声音": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:115"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "记住新密钥": {
+      "callsites": [
+        "App/AccountSettingsView.swift:613"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "设置同步密码并开启": {
+      "callsites": [
+        "App/AccountSettingsView.swift:318"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "访问 Token（自建服务器必填）": {
+      "callsites": [
+        "App/AccountSettingsView.swift:654"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "词典中已存在相同词条": {
+      "callsites": [
+        "App/DialogAPI.swift:344"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "语言": {
+      "callsites": [
+        "App/InterfacePreferencesView.swift:84"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "语音活动检测（VAD）": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:411"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "语音设置": {
+      "callsites": [
+        "App/HomeView.swift:135",
+        "App/SettingsView.swift:29",
+        "App/VoiceSettingsView.swift:20"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "语音识别模型已就绪": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:62"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "语音识别（ASR）": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:28"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "请输入有效的 API 地址": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:265"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "请输入模型名称": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:279"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "跨端加密同步 · 识别更精准": {
+      "callsites": [
+        "App/HomeView.swift:228"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "输入与语音": {
+      "callsites": [
+        "App/SettingsView.swift:70"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "输入同步密码": {
+      "callsites": [
+        "App/AccountSettingsView.swift:566"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "输入密码解锁云同步": {
+      "callsites": [
+        "App/AccountSettingsView.swift:323"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "输入布局": {
+      "callsites": [
+        "App/TypingSettingsView.swift:31"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "输入总字数": {
+      "callsites": [
+        "App/OverviewMetricsView.swift:16"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "输出语言": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:113"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "还没有输入数据": {
+      "callsites": [
+        "App/HomeView.swift:34"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "连接与模型": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:346"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "连接验证未通过": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:377"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "连接验证通过": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:377"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "退出": {
+      "callsites": [
+        "App/AccountSettingsView.swift:456"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "退出 GitHub 账户": {
+      "callsites": [
+        "App/AccountSettingsView.swift:454"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "退出后将停止云同步，本机数据保持不变。": {
+      "callsites": [
+        "App/AccountSettingsView.swift:455"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "退出后将恢复普通模式的本地默认识别引擎。": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:199"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "退出并重载": {
+      "callsites": [
+        "App/SettingsView.swift:236"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "退出开发者模式": {
+      "callsites": [
+        "App/SettingsView.swift:235"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "退出选择": {
+      "callsites": [
+        "App/HistoryView.swift:205",
+        "App/VocabularyView.swift:149"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "选择模型": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:365"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "选择记录": {
+      "callsites": [
+        "App/HistoryView.swift:171",
+        "App/HistoryView.swift:216",
+        "App/HistoryView.swift:431"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "邮件纪要": {
+      "callsites": [
+        "App/HomeView.swift:224"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "部分词条无法同步至键盘": {
+      "callsites": [
+        "App/VocabularyView.swift:268"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "配置提供商": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift:407"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "重置本地同步缓存": {
+      "callsites": [
+        "App/AccountSettingsView.swift:439",
+        "App/AccountSettingsView.swift:441"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "重试同步外观至键盘扩展": {
+      "callsites": [
+        "App/InterfacePreferencesView.swift:106"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "重试轮询": {
+      "callsites": [
+        "App/AccountSettingsView.swift:288"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "键盘内按需采集，无需跳转主应用": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:118"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "键盘测试": {
+      "callsites": [
+        "App/KeyboardSettingsView.swift:134"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "降噪算法、增益、自动音量均衡与 10 段均衡器": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:184"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "青碧": {
+      "callsites": [
+        "App/InterfacePreferences.swift:16"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "靛紫": {
+      "callsites": [
+        "App/InterfacePreferences.swift:17"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "音色与房间": {
+      "callsites": [
+        "App/VoiceSettingsView.swift:363"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "默认语音识别（SenseVoice Small）完全在设备本机离线运行，录音仅在您主动触发时采集，结束后立即释放麦克风。": {
+      "callsites": [
+        "App/HelpAboutView.swift:64"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "默认输出语言": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift:121",
+        "App/StyleTranslationSettingsView.swift:161"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "（无内容）": {
+      "callsites": [
+        "App/HistoryView.swift:706"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "（无提示词正文）": {
+      "callsites": [
+        "App/StyleLibraryView.swift:520"
+      ],
+      "translationSource": "Native iOS App redesign"
+    },
+    "（暂无提示词预览）": {
+      "callsites": [
+        "App/StyleMarketView.swift:233"
+      ],
+      "translationSource": "Native iOS App redesign"
     }
   },
   "infoPlistEntries": {

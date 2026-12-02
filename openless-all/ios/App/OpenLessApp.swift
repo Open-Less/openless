@@ -31,7 +31,6 @@ struct OpenLessApp: App {
             .liquidGlass(in: RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous), interactive: false)
           }
         }
-        .tint(AppDesign.accent)
         .modifier(InterfacePreferenceModifier(preferences: controller.interfacePreferences))
         .onChange(of: scenePhase) { phase in
           controller.handleScenePhaseChanged(phase)

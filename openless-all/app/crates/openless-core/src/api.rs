@@ -3686,6 +3686,7 @@ impl OpenLessBackend {
                 let (service, store) = crate::cloud_sync_e2ee::build(
                     sync_config,
                     &config.data_dir,
+                    config.platform.platform == "ios",
                     repositories.clone(),
                     Arc::clone(&deps.credential_store),
                     Arc::clone(&marketplace),

@@ -7,7 +7,7 @@ use std::{
 use openless_core::{
     cloud_sync_e2ee::{
         ConflictSide, ConsentScope, RestoreMode, SyncConflictChoice, CONSENT_VERSION,
-        DEFAULT_SYNC_SERVICE_ORIGIN,
+        DEFAULT_SYNC_SERVICE_ORIGIN, IOS_PRODUCT_SYNC_DOCUMENTS,
     },
     credentials::{CredentialKey, CredentialNamespace, SecretValue},
     domains::{MarketplaceApi, OAuthPollResult},
@@ -21,20 +21,6 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 const VERIFIED_PROFILE_ACCOUNT: &str = "github.verified_profile";
-
-const ALL_SYNC_DOCUMENTS: &[&str] = &[
-    "preferences",
-    "uiPreferences",
-    "channels",
-    "providerCredentials",
-    "dictionary",
-    "vocabularyPresets",
-    "corrections",
-    "stylePacks",
-    "history",
-    "activity",
-    "deviceProfile",
-];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -386,7 +372,7 @@ impl AccountSync {
                 "sync": {
                     "available": false,
                     "reason": "local_storage_unavailable",
-                    "allowedDocuments": ALL_SYNC_DOCUMENTS,
+                    "allowedDocuments": IOS_PRODUCT_SYNC_DOCUMENTS,
                     "e2ee": {
                         "sequence": "0",
                         "enabled": false,
@@ -609,7 +595,7 @@ impl AccountSync {
                 "sync": {
                     "available": true,
                     "reason": Value::Null,
-                    "allowedDocuments": ALL_SYNC_DOCUMENTS,
+                    "allowedDocuments": IOS_PRODUCT_SYNC_DOCUMENTS,
                     "e2ee": e2ee,
                     "customServerConfigured": custom_server_origin.is_some(),
                     "customServerOrigin": custom_server_origin,
@@ -628,7 +614,7 @@ impl AccountSync {
                 "sync": {
                     "available": false,
                     "reason": "service_unavailable",
-                    "allowedDocuments": ["confirmedVocabulary", "modeStyleReferences"]
+                    "allowedDocuments": IOS_PRODUCT_SYNC_DOCUMENTS
                 }
             }))
         }

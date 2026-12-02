@@ -7,6 +7,11 @@ on:
       - openless-all/ios/**
       - .github/workflows/ios-dev-ipa.yml
   workflow_dispatch:
+    inputs:
+      ui_smoke:
+        description: Run the iOS App navigation smoke test on a simulator
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +50,8 @@ jobs:
       - name: Test OpenLessShared SwiftPM contracts
         timeout-minutes: 5
         run: swift test --package-path openless-all/ios/Packages/OpenLessShared
+      - name: Verify iOS interface resources
+        run: python3 openless-all/ios/scripts/test-interface-resources.py
       - name: Test mobile Core and iOS Host
         timeout-minutes: 12
         run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --workspace --lib --locked
@@ -60,6 +67,57 @@ jobs:
           bash scripts/test-audio.sh
       - name: Verify shared sources remained untouched
         run: git diff --exit-code -- openless-all/app
+
+  ios-ui-smoke:
+    name: iOS App Simulator Smoke Test
+    if: inputs.ui_smoke
+    runs-on: xcode-27
+    timeout-minutes: 50
+    defaults:
+      run:
+        working-directory: openless-all/ios
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          targets: aarch64-apple-ios-sim
+      - name: Prepare simulator dependencies
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          bash scripts/bootstrap.sh
+          bash scripts/bootstrap-local-speech.sh
+          bash scripts/build-rime.sh host
+          bash scripts/build-rime.sh simulator
+          python3 scripts/build-predictions.py
+          bash scripts/build-core.sh simulator
+      - name: Run App smoke and unit tests
+        run: |
+          set -euo pipefail
+          simulator=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          matches = [d["udid"] for runtime, rows in sorted(devices.items(), reverse=True)
+                     if "SimRuntime.iOS-" in runtime for d in rows if d["name"].startswith("iPhone")]
+          if not matches:
+              raise SystemExit("An iPhone simulator is required")
+          print(matches[0])')
+          xcrun simctl bootstatus "$simulator" -b
+          "$(bash scripts/resolve-xcodegen.sh)" generate
+          xcodebuild -project OpenLess.xcodeproj -scheme OpenLess -configuration Debug \
+            -destination "platform=iOS Simulator,id=$simulator" \
+            -derivedDataPath "$RUNNER_TEMP/openless-sim" \
+            -resultBundlePath "$RUNNER_TEMP/openless-ui.xcresult" \
+            -parallel-testing-enabled NO -collect-test-diagnostics never \
+            -only-testing:OpenLessUITests/OpenLessUITests/testLiquidGlassDockSearchAndVocabulary \
+            -only-testing:OpenLessAppTests CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test
+      - name: Upload simulator test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openless-ios-simulator-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/openless-ui.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
 
   ios-device-build:
     name: iOS Unsigned Device IPA

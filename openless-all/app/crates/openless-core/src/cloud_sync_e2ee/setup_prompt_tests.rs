@@ -95,6 +95,7 @@ fn reopened_service(fixture: &Fixture, server: &Server) -> EncryptedSyncService 
         SyncServiceConfig {
             origin: server.origin.clone(),
             github_client_id: CLIENT.into(),
+            ios_product_scope: false,
         },
         marketplace,
         local,

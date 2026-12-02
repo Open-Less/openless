@@ -622,13 +622,15 @@ fn reconcile_startup_defaults(
     let original_prefs: UserPreferences = repos.preferences.get();
     let mut prefs = original_prefs.clone();
     if !developer_mode || !has_saved_preferences {
-        // Ordinary mode enforces local raw dictation only; developer mode preserves
-        // persisted user/synced channel/style/pipeline choices across restarts.
+        // Ordinary-mode recording uses start_local_raw_dictation. Its local
+        // pipeline must not replace a style or polish mode synced from desktop.
         prefs.active_asr_provider = "ios-sensevoice".into();
-        prefs.default_mode = PolishMode::Raw;
-        prefs.active_style_pack_id = "builtin.raw".into();
         prefs.pipeline_mode = openless_core::shared_types::PipelineMode::Traditional;
         prefs.multimodal_pipeline_enabled = false;
+    }
+    if !has_saved_preferences {
+        prefs.default_mode = PolishMode::Raw;
+        prefs.active_style_pack_id = "builtin.raw".into();
     }
     if !developer_mode && !repos.style_packs.get("builtin.raw")?.enabled {
         repos.style_packs.set_enabled("builtin.raw", true)?;

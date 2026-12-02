@@ -50,20 +50,24 @@ struct HistoryView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var router: AppRouter
   @ObservedObject var dialogAPI: DialogAPI
+  @ObservedObject var library: ProductLibrary
+  let cards: Namespace.ID
 
   @State private var searchText = ""
   @State private var dateFilter = HistoryDateFilter()
-  @State private var showDateFilterSheet = false
   @State private var selectMode = false
+  @State private var showChecks = false
   @State private var selectedIDs: Set<String> = []
   @State private var hiddenIDs: Set<String> = []
+  @State private var peelingIDs: Set<String> = []
   @State private var searchTask: Task<Void, Never>?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   private var baseEntries: [CoreHistoryEntry] {
     let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmed.isEmpty {
-      return controller.library.historyResults
+      return library.historyQuery == trimmed ? library.historyResults : []
     }
     return controller.library.history
   }
@@ -98,9 +102,8 @@ struct HistoryView: View {
   }
 
   var body: some View {
-    ZStack(alignment: .bottom) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: AppDesign.Space.item) {
+    ScrollView {
+        LazyVStack(alignment: .leading, spacing: AppDesign.Space.item) {
           if !controller.pending.isEmpty && !selectMode {
             pendingSection
           }
@@ -109,7 +112,16 @@ struct HistoryView: View {
             activeFilterBanner
           }
 
-          if filteredEntries.isEmpty {
+          if library.historySearching || (library.loading && !library.hasLoaded) {
+            if filteredEntries.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 48) }
+          }
+
+          if let error = library.historySearchError ?? library.error, filteredEntries.isEmpty {
+            FlatEmptyStateView(icon: "exclamationmark.circle", title: error, actionTitle: "重试") {
+              if searchText.isEmpty { Task { await library.refresh() } }
+              else { triggerSearch(searchText) }
+            }
+          } else if filteredEntries.isEmpty && !library.loading && !library.historySearching {
             FlatEmptyStateView(
               icon: searchText.isEmpty && !dateFilter.isActive ? "clock" : "magnifyingglass",
               title: searchText.isEmpty && !dateFilter.isActive ? "暂无历史记录" : "未找到匹配记录",
@@ -117,37 +129,31 @@ struct HistoryView: View {
                 ? "使用 OpenLess 键盘语音输入后，转写与润色结果会显示在此"
                 : "尝试调整搜索关键词或日期筛选范围"
             )
-            .flatCard(padding: 8)
-          } else if selectMode {
-            // Dual-stage multi-select: collapse section headers into unified spacing
-            VStack(spacing: 10) {
-              ForEach(filteredEntries) { entry in
+          } else {
+            let headers = Dictionary(uniqueKeysWithValues: groupedSections.compactMap { section in
+              section.entries.first.map { ($0.id, section.title) }
+            })
+            ForEach(filteredEntries) { entry in
+              VStack(spacing: 8) {
+                if let title = headers[entry.id], !selectMode {
+                  FlatSectionHeader(title: title)
+                    .transition(.opacity)
+                }
                 historyRow(entry)
               }
-            }
-          } else {
-            ForEach(groupedSections, id: \.title) { section in
-              VStack(alignment: .leading, spacing: 8) {
-                FlatSectionHeader(title: section.title, trailing: "\(section.entries.count) 条")
-                VStack(spacing: 10) {
-                  ForEach(section.entries) { entry in
-                    historyRow(entry)
-                  }
-                }
-              }
-              .padding(.bottom, 6)
             }
           }
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 8)
-        .padding(.bottom, AppDesign.Space.searchBarClearance + 16)
+        .padding(.bottom, 14)
       }
       .softScrollEdges([.top, .bottom])
       .refreshable {
         controller.refreshHistory()
       }
 
+    .appBottomBar {
       if selectMode {
         multiSelectBottomBar
           .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -159,47 +165,54 @@ struct HistoryView: View {
       }
     }
     .animation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion), value: selectMode)
-    .navigationTitle("历史")
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
+    .navigationTitle(selectMode ? Text("选择记录") : Text("历史"))
+    .navigationBarTitleDisplayMode(.large)
+    .toolbar { historyToolbar }
+    .onChange(of: searchText) { triggerSearch($0) }
+    .onAppear {
+      let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty && library.historyQuery != trimmed { triggerSearch(trimmed) }
+    }
+    .onDisappear { searchTask?.cancel() }
+  }
+
+  @ToolbarContentBuilder
+  private var historyToolbar: some ToolbarContent {
+    if selectMode {
+      ToolbarItem(placement: .topBarTrailing) {
+        let ids = Set(filteredEntries.map(\.id))
+        let allSelected = !ids.isEmpty && ids.isSubset(of: selectedIDs)
+        Button {
+          AppHaptics.selection()
+          selectedIDs = allSelected ? [] : ids
+        } label: {
+          ToolbarSymbol(name: "checkmark", label: allSelected ? "取消全选" : "全选",
+                        color: allSelected ? AppDesign.accent : AppDesign.ink)
+        }
+      }
+      if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+    }
       ToolbarItem(placement: .topBarTrailing) {
         if selectMode {
-          HStack(spacing: 8) {
-            Button(selectedIDs.count == filteredEntries.count && !filteredEntries.isEmpty ? "取消全选" : "全选") {
-              AppHaptics.selection()
-              if selectedIDs.count == filteredEntries.count {
-                selectedIDs.removeAll()
-              } else {
-                selectedIDs = Set(filteredEntries.map(\.id))
-              }
-            }
-            .font(.subheadline.weight(.medium))
-
-            Button {
-              AppHaptics.selection()
-              withAnimation(AppDesign.Motion.quickSpring) {
-                selectMode = false
-                selectedIDs.removeAll()
-              }
-            } label: {
-              Image(systemName: "xmark")
-                .font(.system(size: 14, weight: .semibold))
-            }
+          Button {
+            setSelectionMode(false)
+          } label: {
+            ToolbarSymbol(name: "xmark", label: "退出选择")
           }
         } else {
           Menu {
             Button {
               AppHaptics.selection()
-              withAnimation(AppDesign.Motion.spring) {
-                selectMode = true
-                selectedIDs.removeAll()
-              }
+              setSelectionMode(true)
             } label: {
               Label("选择记录", systemImage: "checkmark.circle")
             }
 
             Button {
-              showDateFilterSheet = true
+              dialogAPI.presentSheet {
+                HistoryDateFilterSheet(applied: $dateFilter, entries: baseEntries.filter { !hiddenIDs.contains($0.id) })
+                  .presentationDetents([.medium, .large])
+              }
             } label: {
               Label("按日期筛选", systemImage: "calendar")
             }
@@ -225,27 +238,10 @@ struct HistoryView: View {
               }
             }
           } label: {
-            Image(systemName: "ellipsis")
-              .font(.system(size: 16, weight: .semibold))
+            ToolbarSymbol(name: "ellipsis", label: "更多操作")
           }
-          .accessibilityLabel("更多操作")
         }
       }
-    }
-    .onChange(of: searchText) { value in
-      triggerSearch(value)
-    }
-    .onDisappear {
-      searchTask?.cancel()
-    }
-    .sheet(isPresented: $showDateFilterSheet) {
-      HistoryDateFilterSheet(
-        applied: $dateFilter,
-        entries: baseEntries.filter { !hiddenIDs.contains($0.id) }
-      )
-      .presentationDetents([.medium, .large])
-      .sheetCornerRadius(AppDesign.Radius.sheet)
-    }
   }
 
   private var pendingSection: some View {
@@ -315,90 +311,63 @@ struct HistoryView: View {
 
   private func historyRow(_ entry: CoreHistoryEntry) -> some View {
     let isSelected = selectedIDs.contains(entry.id)
-    return Button {
-      AppHaptics.selection()
-      if selectMode {
-        if isSelected { selectedIDs.remove(entry.id) } else { selectedIDs.insert(entry.id) }
-      } else {
-        router.push(.historyDetail(entry))
-      }
-    } label: {
-      HStack(spacing: 12) {
-        if selectMode {
-          Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-            .font(.system(size: 22))
-            .foregroundStyle(isSelected ? AppDesign.accent : AppDesign.inkTertiary)
-            .transition(.move(edge: .leading).combined(with: .opacity))
+    return HStack(spacing: 10) {
+      if showChecks {
+        Button { selectOrOpen(entry) } label: {
+          ToolbarSymbol(name: isSelected ? "checkmark.circle.fill" : "circle", label: "选择记录",
+                        color: isSelected ? AppDesign.accent : AppDesign.inkTertiary)
+            .frame(width: 34, height: 44)
+            .contentShape(Rectangle())
         }
-
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(spacing: 8) {
-            if let date = entry.date {
-              Text(date, style: .time)
-                .font(.caption.weight(.medium).monospacedDigit())
-                .foregroundStyle(AppDesign.inkSecondary)
-            }
-            if let styleID = entry.stylePackId,
-               let name = controller.library.styles.first(where: { $0.id == styleID })?.name
-            {
-              Text(name)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(AppDesign.accent)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(AppDesign.accentSoft))
-            }
-            if let ms = entry.durationMs, ms > 0 {
-              Text(HistoryFormatting.duration(ms))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(AppDesign.inkTertiary)
-            }
-            Spacer()
-            if !selectMode {
-              Button {
-                UIPasteboard.general.string = entry.displayText
-                AppHaptics.selection()
-                dialogAPI.showToast("已复制", tone: .success)
-              } label: {
-                Image(systemName: "doc.on.doc")
-                  .font(.system(size: 13, weight: .medium))
-                  .foregroundStyle(AppDesign.inkSecondary)
-                  .frame(width: 28, height: 28)
-              }
-              .buttonStyle(.plain)
-
-              Button {
-                deleteWithUndo(entry)
-              } label: {
-                Image(systemName: "trash")
-                  .font(.system(size: 13, weight: .medium))
-                  .foregroundStyle(AppDesign.inkTertiary)
-                  .frame(width: 28, height: 28)
-              }
-              .buttonStyle(.plain)
-            }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .transition(.move(edge: .leading).combined(with: .opacity))
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 3) {
+          Button { selectOrOpen(entry) } label: {
+            historyMetadata(entry)
+              .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+              .contentShape(Rectangle())
           }
-
-          Text(entry.displayText.isEmpty ? entry.statusTitle : entry.displayText)
-            .font(.subheadline)
-            .foregroundStyle(AppDesign.ink)
-            .lineLimit(3)
-            .multilineTextAlignment(.leading)
-
-          if entry.errorCode != nil {
-            HStack(spacing: 4) {
-              Image(systemName: "exclamationmark.circle.fill")
-                .font(.caption2)
-              Text(entry.statusTitle)
+          .buttonStyle(.plain)
+          .accessibilityHidden(true)
+          if !selectMode {
+            historyIcon("doc.on.doc", label: "复制", color: AppDesign.inkSecondary) { copy(entry) }
+            historyIcon("trash", label: "删除记录", color: AppDesign.danger) { confirmDelete(entry) }
+          }
+        }
+        Button { selectOrOpen(entry) } label: {
+          VStack(alignment: .leading, spacing: 7) {
+            Text(entry.displayText.isEmpty ? entry.statusTitle : entry.displayText)
+              .font(.callout)
+              .foregroundStyle(AppDesign.ink)
+              .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+              .multilineTextAlignment(.leading)
+            if entry.errorCode != nil {
+              Label(entry.statusTitle, systemImage: "exclamationmark.circle")
                 .font(.caption2.weight(.medium))
+                .foregroundStyle(.orange)
             }
-            .foregroundStyle(.orange)
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("historyEntry-\(entry.id)")
       }
-      .flatCard(padding: 14)
+      .padding(.horizontal, 14)
+      .padding(.top, 5)
+      .padding(.bottom, 14)
+      .flatCard(padding: 0)
+      .overlay {
+        RoundedRectangle(cornerRadius: AppDesign.Radius.card).strokeBorder(isSelected ? AppDesign.accent : .clear, lineWidth: 1)
+          .allowsHitTesting(false)
+      }
+      .cardTransitionSource("history-\(entry.id)", in: cards)
+      .cardPeel(active: peelingIDs.contains(entry.id))
     }
-    .buttonStyle(.plain)
+    .zIndex(peelingIDs.contains(entry.id) ? 1 : 0)
     .contextMenu {
       if !selectMode {
         Button {
@@ -407,13 +376,12 @@ struct HistoryView: View {
           Label("查看详情", systemImage: "doc.text")
         }
         Button {
-          UIPasteboard.general.string = entry.displayText
-          dialogAPI.showToast("已复制", tone: .success)
+          copy(entry)
         } label: {
           Label("复制", systemImage: "doc.on.doc")
         }
         Button(role: .destructive) {
-          deleteWithUndo(entry)
+          confirmDelete(entry)
         } label: {
           Label("删除记录", systemImage: "trash")
         }
@@ -421,33 +389,87 @@ struct HistoryView: View {
     }
   }
 
+  private func historyMetadata(_ entry: CoreHistoryEntry) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 6) { historyLabels(entry) }
+      VStack(alignment: .leading, spacing: 4) { historyLabels(entry) }
+    }
+    .font(.caption.monospacedDigit())
+    .foregroundStyle(AppDesign.inkSecondary)
+  }
+
+  @ViewBuilder
+  private func historyLabels(_ entry: CoreHistoryEntry) -> some View {
+    if let date = entry.date { Text(date, style: .time) }
+    if let styleID = entry.stylePackId, let name = library.styles.first(where: { $0.id == styleID })?.name {
+      Text(name)
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(AppDesign.surfaceSecondary, in: Capsule())
+    }
+    if let milliseconds = entry.durationMs, milliseconds > 0 { Text(HistoryFormatting.duration(milliseconds)) }
+  }
+
+  private func historyIcon(_ icon: String, label: LocalizedStringKey, color: Color, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Label(label, systemImage: icon)
+        .labelStyle(.iconOnly)
+        .font(.system(size: 14, weight: .medium))
+        .foregroundStyle(color)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func selectOrOpen(_ entry: CoreHistoryEntry) {
+    AppHaptics.selection()
+    if selectMode {
+      if selectedIDs.contains(entry.id) { selectedIDs.remove(entry.id) }
+      else { selectedIDs.insert(entry.id) }
+    } else {
+      router.push(.historyDetail(entry))
+    }
+  }
+
+  private func copy(_ entry: CoreHistoryEntry) {
+    UIPasteboard.general.string = entry.displayText
+    dialogAPI.showToast("已复制", tone: .success)
+  }
+
+  private func confirmDelete(_ entry: CoreHistoryEntry) {
+    dialogAPI.confirm(title: "删除此条记录", message: "关联录音也将被移除。", confirmTitle: "删除") {
+      deleteWithUndo(entry)
+    }
+  }
+
+  private func setSelectionMode(_ active: Bool) {
+    let animation = AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)
+    withAnimation(animation) {
+      selectMode = active
+      selectedIDs.removeAll()
+      if !active || reduceMotion { showChecks = active }
+    }
+    guard active && !reduceMotion else { return }
+    Task {
+      try? await Task.sleep(for: .milliseconds(100))
+      guard selectMode else { return }
+      withAnimation(animation) { showChecks = true }
+    }
+  }
+
   private var multiSelectBottomBar: some View {
-    LiquidGlassGroup(spacing: 10) {
-      HStack(spacing: 10) {
-        Button {
+    SelectionActionDockBar(
+      selectedCount: selectedIDs.count, emptyTitle: "选择记录",
+      leadingIcon: "doc.on.doc", leadingLabel: "复制所选记录"
+    ) {
           let texts = filteredEntries.filter { selectedIDs.contains($0.id) }.map(\.displayText).filter { !$0.isEmpty }
           guard !texts.isEmpty else { return }
           UIPasteboard.general.string = texts.joined(separator: "\n\n")
           AppHaptics.notify(.success)
           dialogAPI.showToast("已复制 \(texts.count) 条记录", tone: .success)
-        } label: {
-          Image(systemName: "doc.on.doc")
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(selectedIDs.isEmpty ? AppDesign.inkTertiary : AppDesign.ink)
-            .frame(width: 52, height: 48)
-        }
-        .buttonStyle(.plain)
-        .disabled(selectedIDs.isEmpty)
-        .liquidGlassCapsule(interactive: true)
-
-        Text("已选 \(selectedIDs.count) 项")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(AppDesign.ink)
-          .frame(maxWidth: .infinity)
-          .frame(height: 48)
-          .liquidGlassCapsule(interactive: false)
-
-        Button {
+    } onDelete: {
           let targets = Array(selectedIDs)
           guard !targets.isEmpty else { return }
           dialogAPI.confirm(
@@ -459,25 +481,12 @@ struct HistoryView: View {
             Task {
               let ok = await controller.library.deleteHistoryEntries(targets)
               if ok {
-                selectedIDs.removeAll()
-                selectMode = false
+                setSelectionMode(false)
                 dialogAPI.showToast("已删除 \(targets.count) 条记录", tone: .success)
               }
             }
           }
-        } label: {
-          Image(systemName: "trash")
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 52, height: 48)
-            .background(Capsule().fill(selectedIDs.isEmpty ? AppDesign.inkTertiary : AppDesign.danger))
-        }
-        .buttonStyle(.plain)
-        .disabled(selectedIDs.isEmpty)
-      }
     }
-    .padding(.horizontal, AppDesign.Space.page)
-    .padding(.bottom, 10)
   }
 
   private func triggerSearch(_ query: String) {
@@ -496,20 +505,32 @@ struct HistoryView: View {
 
   private func deleteWithUndo(_ entry: CoreHistoryEntry) {
     AppHaptics.impact(.medium)
-    withAnimation(AppDesign.Motion.spring) {
-      _ = hiddenIDs.insert(entry.id)
+    guard !hiddenIDs.contains(entry.id), !peelingIDs.contains(entry.id) else { return }
+    if reduceMotion {
+      _ = withAnimation(.easeOut(duration: 0.14)) { hiddenIDs.insert(entry.id) }
+    } else {
+      _ = withAnimation(AppDesign.Motion.cardPeel) { peelingIDs.insert(entry.id) }
+      Task {
+        try? await Task.sleep(for: .milliseconds(360))
+        guard peelingIDs.remove(entry.id) != nil else { return }
+        _ = withAnimation(AppDesign.Motion.spring) { hiddenIDs.insert(entry.id) }
+      }
     }
     dialogAPI.scheduleUndoableDeletion(
       message: "已删除记录",
       onUndo: {
         withAnimation(AppDesign.Motion.spring) {
           _ = hiddenIDs.remove(entry.id)
+          _ = peelingIDs.remove(entry.id)
         }
       },
       onCommit: {
         Task {
-          _ = await controller.library.deleteHistoryEntries([entry.id])
+          let success = await library.deleteHistoryEntries([entry.id])
+          if !searchText.isEmpty { await library.searchHistory(searchText.trimmingCharacters(in: .whitespacesAndNewlines)) }
+          if !success { dialogAPI.showToast("无法删除记录", tone: .error) }
           hiddenIDs.remove(entry.id)
+          peelingIDs.remove(entry.id)
         }
       }
     )

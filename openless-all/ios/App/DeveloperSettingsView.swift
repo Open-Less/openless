@@ -4,14 +4,6 @@ struct DeveloperSettingsView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var dialogAPI: DialogAPI
 
-  struct EditorTarget: Identifiable {
-    let id = UUID()
-    let kind: String // "asr" | "llm" | "omni"
-    let channel: DeveloperChannel?
-  }
-
-  @State private var editorTarget: EditorTarget?
-
   private var config: DeveloperConfiguration? {
     controller.developer.configuration
   }
@@ -49,22 +41,21 @@ struct DeveloperSettingsView: View {
     }
     .softScrollEdges([.top, .bottom])
     .navigationTitle("开发者模式")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
     .task {
       await controller.developer.refresh()
     }
-    .sheet(item: $editorTarget) { target in
-      if let config {
-        ProviderEditorSheet(
-          kind: target.kind,
-          existing: target.channel,
-          descriptors: config.providerDescriptors.filter { $0.kind == target.kind && $0.supported },
-          developer: controller.developer,
-          dialogAPI: dialogAPI
-        )
-        .presentationDetents([.large])
-        .sheetCornerRadius(AppDesign.Radius.sheet)
-      }
+  }
+
+  private func openEditor(kind: String, channel: DeveloperChannel?) {
+    guard let config else { return }
+    dialogAPI.presentSheet {
+      ProviderEditorSheet(
+        kind: kind, existing: channel,
+        descriptors: config.providerDescriptors.filter { $0.kind == kind && $0.supported },
+        developer: controller.developer, dialogAPI: dialogAPI
+      )
+      .presentationDetents([.large])
     }
   }
 
@@ -163,7 +154,7 @@ struct DeveloperSettingsView: View {
             .buttonStyle(.plain)
 
             Button {
-              editorTarget = EditorTarget(kind: kind, channel: channel)
+              openEditor(kind: kind, channel: channel)
             } label: {
               Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 14, weight: .semibold))
@@ -181,7 +172,7 @@ struct DeveloperSettingsView: View {
           if !channels.isEmpty { FlatRowDivider() }
           Button {
             AppHaptics.selection()
-            editorTarget = EditorTarget(kind: kind, channel: nil)
+            openEditor(kind: kind, channel: nil)
           } label: {
             HStack(spacing: 8) {
               Image(systemName: "plus.circle.fill")

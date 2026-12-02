@@ -40,7 +40,7 @@ use super::{
 /// The repository adapter performs the protected, exclusive restore transaction
 /// and verifies actual read-back before returning. It never runs UI callbacks.
 pub(crate) trait SyncServiceData: Send + Sync {
-    fn export(&self, scope: SyncScope) -> BoxFuture<'_, SyncResult<ExportedDocuments>>;
+    fn export(&self, scope: SyncScope, ios_product_scope: bool) -> BoxFuture<'_, SyncResult<ExportedDocuments>>;
     fn restore(
         &self,
         desired: ValidatedSyncDocuments,
@@ -78,6 +78,7 @@ pub(crate) trait SyncServiceData: Send + Sync {
 pub(crate) struct SyncServiceConfig {
     pub origin: String,
     pub github_client_id: String,
+    pub ios_product_scope: bool,
 }
 
 /// How the current `Connection` authenticated. Re-validated on every use so a
@@ -117,6 +118,8 @@ struct Pending {
     key_preference_epoch: u64,
     base_revision: Revision,
     old_key_id: Option<String>,
+    #[serde(default)]
+    ios_product_scope: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1393,10 +1396,7 @@ impl EncryptedSyncService {
                     context.key_id.as_str(),
                 )?)
                 .await?;
-            captured.documents = strip_history_documents(
-                captured.documents.documents().clone(),
-                captured.documents.observed_revision(),
-            )?;
+            captured.documents = self.sync_documents(&captured.documents)?;
             let documents = captured.documents.documents().clone();
             let (snapshot, key) = tokio::task::spawn_blocking(move || {
                 let key =
@@ -1459,6 +1459,7 @@ impl EncryptedSyncService {
             key_preference_epoch: runtime.settings.key_preference_epoch,
             base_revision: snapshot.base_revision,
             old_key_id,
+            ios_product_scope: self.0.config.ios_product_scope,
         };
         let owner = self.storage_owner(runtime)?;
         self.check_cancelled()?;
@@ -1571,6 +1572,11 @@ impl EncryptedSyncService {
                 if !matches!(policy, ReconcilePolicy::Sync) && !confirmed_delete {
                     return Err(error("outcome_unknown"));
                 }
+                if self.0.config.ios_product_scope && !pending.deleted && !pending.ios_product_scope {
+                    // Look up receipts, but never replay an old upload that may
+                    // contain iOS settings or provider credentials.
+                    return Err(error("outcome_unknown"));
+                }
                 self.current_account(runtime).await?;
                 match connection
                     .transport
@@ -1659,7 +1665,7 @@ impl EncryptedSyncService {
                             .as_deref()
                             .ok_or_else(|| error("recovery_required"))?,
                     )?,
-                    baseline.documents.clone(),
+                    self.sync_documents_at(&baseline.documents, baseline.revision)?.documents().clone(),
                     baseline.revision,
                 )
                 .await?;
@@ -1826,9 +1832,7 @@ impl EncryptedSyncService {
                         .as_ref()
                         .and_then(|m| m.value().vault_id.as_ref())
             })
-            .map(|b| {
-                strip_history_documents(b.documents.clone(), b.revision)
-            })
+            .map(|b| self.sync_documents_at(&b.documents, b.revision))
             .transpose()
     }
 
@@ -1839,17 +1843,11 @@ impl EncryptedSyncService {
     ) -> SyncResult<RestorePreview> {
         let scope = self.active_scope(runtime)?;
         let local = self.export_local(scope.clone()).await?;
-        let remote = strip_history_documents(
-            remote.documents().clone(),
-            remote.observed_revision(),
-        )?;
-        let local_sync = strip_history_documents(
-            local.documents.documents().clone(),
-            local.documents.observed_revision(),
-        )?;
+        let remote_sync = self.sync_documents(&remote)?;
+        let local_sync = self.sync_documents(&local.documents)?;
         let baseline = self.baseline_documents(runtime)?;
         let merged =
-            documents::diff_sync_documents(baseline.as_ref(), &local_sync, &remote)
+            documents::diff_sync_documents(baseline.as_ref(), &local_sync, &remote_sync)
                 .map_err(document_error)?;
         let conflicts = merged
             .conflicts()
@@ -1861,7 +1859,7 @@ impl EncryptedSyncService {
             })
             .collect();
         let mut counts = BTreeMap::new();
-        for doc in &remote.documents().documents {
+        for doc in &remote_sync.documents().documents {
             *counts.entry(wire_name(&doc.kind)).or_insert(0) += 1;
         }
         let local_updated_at = self.0.data.local_modified_at();
@@ -1879,7 +1877,7 @@ impl EncryptedSyncService {
             observed_revision: remote.observed_revision().as_str().into(),
             local_generation: local.generation.as_str().into(),
             counts,
-            device_settings_to_review: remote
+            device_settings_to_review: remote_sync
                 .documents()
                 .documents
                 .iter()
@@ -1975,21 +1973,16 @@ impl EncryptedSyncService {
             {
                 return Err(error("stale_preview"));
             }
-            let local_sync = strip_history_documents(
-                preview.local.documents.documents().clone(),
-                preview.local.documents.observed_revision(),
-            )?;
-            let remote = strip_history_documents(
-                preview.remote.documents().clone(),
-                preview.remote.observed_revision(),
-            )?;
+            let local_sync = self.sync_documents(&preview.local.documents)?;
+            let remote_full = preview.remote.clone();
+            let remote = self.sync_documents(&remote_full)?;
             let reviewed_operation = preview.public.unconfirmed_operation_id.clone();
             let local_generation = preview.local.generation;
             let local_raw_docs = preview.local.documents.documents().clone();
             if mode == RestoreMode::KeepLocal {
                 let target_device = self.0.data.device();
-                let upload_docs =
-                    build_keep_local_upload(&local_sync, &remote, &target_device.id)?;
+                let upload = build_keep_local_upload(&local_sync, &remote, &target_device.id)?;
+                let upload_docs = self.preserve_out_of_scope(upload, &remote_full)?;
                 let snapshot_meta = runtime
                     .snapshot
                     .as_ref()
@@ -2002,11 +1995,11 @@ impl EncryptedSyncService {
                 if !self.0.cancelled.load(Ordering::Acquire) {
                     runtime.settings.enabled = true;
                 }
-                if same_documents(upload_docs.documents(), remote.documents()) {
+                if same_documents(upload_docs.documents(), remote_full.documents()) {
                     let baseline = Baseline {
                         revision: remote.observed_revision(),
                         vault_id: UuidV4::parse(&scope.vault_id).map_err(protocol_error)?,
-                        documents: remote.documents().clone(),
+                        documents: remote_full.documents().clone(),
                     };
                     self.0
                         .local
@@ -2014,7 +2007,7 @@ impl EncryptedSyncService {
                         .await?;
                     self.0
                         .data
-                        .baseline(scope, baseline.documents.clone(), baseline.revision)
+                        .baseline(scope, remote.documents().clone(), baseline.revision)
                         .await?;
                     runtime.baseline = Some(baseline);
                     runtime.settings.last_generation = Some(local_generation.as_str().into());
@@ -2049,6 +2042,11 @@ impl EncryptedSyncService {
                     .await;
             }
             let desired_sync = match mode {
+                RestoreMode::Replace if !self.0.config.ios_product_scope && is_ios_only_snapshot(&remote) => {
+                    // A vault created on iOS contains no desktop preferences.
+                    // Joining it must keep the computer's local configuration.
+                    overlay_ios_documents(remote.clone(), &local_raw_docs)?
+                }
                 RestoreMode::Replace => remote.clone(),
                 RestoreMode::Merge => {
                     let choices: Vec<documents::ConflictChoice> = choices
@@ -2072,10 +2070,9 @@ impl EncryptedSyncService {
                 }
                 RestoreMode::KeepLocal => unreachable!("handled above"),
             };
-            let desired = attach_local_history(
-                desired_sync.documents().clone(),
+            let desired = self.restore_documents(
+                desired_sync,
                 &local_raw_docs,
-                remote.observed_revision(),
             )?;
             let context = RestoreContext {
                 scope: scope.clone(),
@@ -2089,11 +2086,11 @@ impl EncryptedSyncService {
                 .await?;
             // After journal prepare, cancellation must finish commit/rollback.
             let applied = self.0.data.restore(desired, context).await?;
-            let applied_sync = strip_history_set(applied.documents.documents().clone());
+            let applied_sync = self.sync_documents(&applied.documents)?;
             let baseline = Baseline {
                 revision: remote.observed_revision(),
                 vault_id: UuidV4::parse(&scope.vault_id).map_err(protocol_error)?,
-                documents: remote.documents().clone(),
+                documents: remote_full.documents().clone(),
             };
             self.0
                 .local
@@ -2101,12 +2098,12 @@ impl EncryptedSyncService {
                 .await?;
             self.0
                 .data
-                .baseline(scope.clone(), baseline.documents.clone(), baseline.revision)
+                .baseline(scope.clone(), remote.documents().clone(), baseline.revision)
                 .await?;
             runtime.baseline = Some(baseline);
             runtime.preview = None;
             runtime.settings.last_generation =
-                if same_documents(&applied_sync, remote.documents()) {
+                if same_documents(applied_sync.documents(), remote.documents()) {
                     Some(applied.generation.as_str().into())
                 } else {
                     None
@@ -2184,7 +2181,7 @@ impl EncryptedSyncService {
         }
         let prefetched = self.try_remembered(runtime).await?;
         let key = self.unlocked(runtime)?;
-        let (snapshot, remote) = match prefetched {
+        let (snapshot, remote_full) = match prefetched {
             Some(pair) => pair,
             None => {
                 let snapshot = self.download(runtime).await?;
@@ -2192,38 +2189,28 @@ impl EncryptedSyncService {
                 (snapshot, remote)
             }
         };
-        let remote = strip_history_documents(
-            remote.documents().clone(),
-            remote.observed_revision(),
-        )?;
+        let remote = self.sync_documents(&remote_full)?;
         self.check_cancelled()?;
         runtime.snapshot = Some(snapshot.clone());
         let baseline = self.baseline_documents(runtime)?;
         if baseline.is_none() {
-            self.make_preview(runtime, remote).await?;
+            self.make_preview(runtime, remote_full).await?;
             return Err(error("restore_review_required"));
         }
         let scope = self.active_scope(runtime)?;
         let mut captured = self.export_local(scope.clone()).await?;
-        let mut captured_sync = strip_history_documents(
-            captured.documents.documents().clone(),
-            captured.documents.observed_revision(),
-        )?;
+        let mut captured_sync = self.sync_documents(&captured.documents)?;
         self.check_cancelled()?;
         let merge = documents::diff_sync_documents(baseline.as_ref(), &captured_sync, &remote)
             .map_err(document_error)?;
         if !merge.conflicts().is_empty() {
-            self.make_preview(runtime, remote).await?;
+            self.make_preview(runtime, remote_full).await?;
             return Err(error("conflict"));
         }
         let desired_sync = merge.resolve(&[]).map_err(document_error)?;
         self.current_account(runtime).await?;
         if !same_documents(captured_sync.documents(), desired_sync.documents()) {
-            let desired = attach_local_history(
-                desired_sync.documents().clone(),
-                captured.documents.documents(),
-                remote.observed_revision(),
-            )?;
+            let desired = self.restore_documents(desired_sync, captured.documents.documents())?;
             let context = RestoreContext {
                 scope: scope.clone(),
                 operation_id: uuid::Uuid::new_v4().to_string(),
@@ -2232,17 +2219,14 @@ impl EncryptedSyncService {
                 target_device: self.0.data.device(),
             };
             captured = self.0.data.restore(desired, context).await?;
-            captured_sync = strip_history_documents(
-                captured.documents.documents().clone(),
-                captured.documents.observed_revision(),
-            )?;
+            captured_sync = self.sync_documents(&captured.documents)?;
             self.emit_restored(&scope, &captured);
         }
         if same_documents(captured_sync.documents(), remote.documents()) {
             let baseline = Baseline {
                 revision: remote.observed_revision(),
                 vault_id: snapshot.vault_id.clone(),
-                documents: remote.documents().clone(),
+                documents: remote_full.documents().clone(),
             };
             self.0
                 .local
@@ -2250,7 +2234,7 @@ impl EncryptedSyncService {
                 .await?;
             self.0
                 .data
-                .baseline(scope, baseline.documents.clone(), baseline.revision)
+                .baseline(scope, remote.documents().clone(), baseline.revision)
                 .await?;
             runtime.baseline = Some(baseline);
             runtime.settings.last_generation = Some(captured.generation.as_str().into());
@@ -2259,8 +2243,8 @@ impl EncryptedSyncService {
             return Ok(());
         }
         self.current_account(runtime).await?;
-        let documents = captured_sync.documents().clone();
-        captured.documents = captured_sync;
+        captured.documents = self.preserve_out_of_scope(captured_sync, &remote_full)?;
+        let documents = captured.documents.documents().clone();
         let context = EncryptContext {
             owner_github_id: snapshot.owner_github_id.clone(),
             vault_id: snapshot.vault_id.clone(),
@@ -2304,10 +2288,11 @@ impl EncryptedSyncService {
             }
             let scope = self.active_scope(&runtime)?;
             let mut captured = self.export_local(scope).await?;
-            captured.documents = strip_history_documents(
-                captured.documents.documents().clone(),
-                captured.documents.observed_revision(),
-            )?;
+            let scoped = self.sync_documents(&captured.documents)?;
+            let baseline = runtime.baseline.as_ref().ok_or_else(|| error("revision_conflict"))?;
+            let remote = documents::validate_sync_documents(baseline.documents.clone(), baseline.revision)
+                .map_err(document_error)?;
+            captured.documents = self.preserve_out_of_scope(scoped, &remote)?;
             let prior = previous.clone();
             let content = captured.documents.documents().clone();
             let (snapshot, key) = tokio::task::spawn_blocking(move || {
@@ -2441,6 +2426,7 @@ impl EncryptedSyncService {
                 key_preference_epoch: runtime.settings.key_preference_epoch,
                 base_revision: observed,
                 old_key_id: None,
+                ios_product_scope: self.0.config.ios_product_scope,
             };
             self.0
                 .local
@@ -2920,11 +2906,54 @@ impl EncryptedSyncService {
     }
 
     async fn export_local(&self, scope: SyncScope) -> SyncResult<ExportedDocuments> {
-        let captured = self.0.data.export(scope.clone()).await?;
+        let captured = self.0.data.export(scope.clone(), self.0.config.ios_product_scope).await?;
         if captured.materialized_preferences {
             self.emit_restored(&scope, &captured);
         }
         Ok(captured)
+    }
+
+    fn sync_documents(&self, input: &ValidatedSyncDocuments) -> SyncResult<ValidatedSyncDocuments> {
+        if self.0.config.ios_product_scope {
+            self.sync_documents_at(input.documents(), input.observed_revision())
+        } else {
+            Ok(input.clone())
+        }
+    }
+
+    fn sync_documents_at(&self, set: &DocumentSet, revision: Revision) -> SyncResult<ValidatedSyncDocuments> {
+        let mut set = set.clone();
+        if self.0.config.ios_product_scope {
+            set.documents.retain(|doc| ios_sync_document(doc.kind, &doc.id));
+            set.tombstones.retain(|mark| ios_sync_document(mark.kind, &mark.id));
+        }
+        documents::validate_sync_documents(set, revision).map_err(document_error)
+    }
+
+    fn restore_documents(
+        &self,
+        desired: ValidatedSyncDocuments,
+        local: &DocumentSet,
+    ) -> SyncResult<ValidatedSyncDocuments> {
+        if self.0.config.ios_product_scope {
+            overlay_ios_documents(desired, local)
+        } else {
+            Ok(desired)
+        }
+    }
+
+    fn preserve_out_of_scope(
+        &self,
+        intended: ValidatedSyncDocuments,
+        remote: &ValidatedSyncDocuments,
+    ) -> SyncResult<ValidatedSyncDocuments> {
+        if self.0.config.ios_product_scope {
+            // The deployed protocol replaces the encrypted vault atomically. Carry
+            // forward desktop-only documents exactly as received at this revision.
+            overlay_ios_documents(intended, remote.documents())
+        } else {
+            Ok(intended)
+        }
     }
 }
 
@@ -2935,43 +2964,37 @@ fn wire_name(value: &impl Serialize) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn strip_history_set(mut set: DocumentSet) -> DocumentSet {
-    set.documents.retain(|doc| doc.kind != DocumentKind::History);
-    set.tombstones
-        .retain(|mark| mark.kind != DocumentKind::History);
-    set
+fn ios_sync_document(kind: DocumentKind, id: &str) -> bool {
+    matches!(kind, DocumentKind::History | DocumentKind::Dictionary | DocumentKind::StylePacks)
+        || kind == DocumentKind::Preferences
+            && matches!(id, "defaultMode" | "enabledModes" | "activeStylePackId")
 }
 
-fn strip_history_documents(
-    set: DocumentSet,
-    revision: Revision,
-) -> SyncResult<ValidatedSyncDocuments> {
-    documents::validate_sync_documents(strip_history_set(set), revision).map_err(document_error)
+fn is_ios_only_snapshot(snapshot: &ValidatedSyncDocuments) -> bool {
+    let set = snapshot.documents();
+    set.source_device.os == "ios"
+        && set.documents.iter().all(|doc| ios_sync_document(doc.kind, &doc.id))
+        && set.tombstones.iter().all(|mark| ios_sync_document(mark.kind, &mark.id))
 }
 
-fn attach_local_history(
-    mut desired: DocumentSet,
-    local: &DocumentSet,
-    revision: Revision,
+fn overlay_ios_documents(
+    product: ValidatedSyncDocuments,
+    original: &DocumentSet,
 ) -> SyncResult<ValidatedSyncDocuments> {
-    desired
-        .documents
-        .retain(|doc| doc.kind != DocumentKind::History);
-    desired
-        .tombstones
-        .retain(|mark| mark.kind != DocumentKind::History);
+    let revision = product.observed_revision();
+    let mut desired = product.documents().clone();
     desired.documents.extend(
-        local
+        original
             .documents
             .iter()
-            .filter(|doc| doc.kind == DocumentKind::History)
+            .filter(|doc| !ios_sync_document(doc.kind, &doc.id))
             .cloned(),
     );
     desired.tombstones.extend(
-        local
+        original
             .tombstones
             .iter()
-            .filter(|mark| mark.kind == DocumentKind::History)
+            .filter(|mark| !ios_sync_document(mark.kind, &mark.id))
             .cloned(),
     );
     documents::validate_sync_documents(desired, revision).map_err(document_error)
@@ -3084,7 +3107,7 @@ mod sync_policy_tests {
     }
 
     #[test]
-    fn keep_local_upload_strips_history_and_preserves_other_platform_device_profile() {
+    fn desktop_keep_local_upload_includes_history_and_preserves_other_platform_device_profile() {
         let mac = sample_device("11111111-1111-4111-8111-111111111111", "macos");
         let win = sample_device("22222222-2222-4222-8222-222222222222", "windows");
         let rev = Revision::parse("5").unwrap();
@@ -3135,13 +3158,8 @@ mod sync_policy_tests {
             tombstones: vec![],
         };
 
-        let local_sync = strip_history_documents(local_raw.clone(), rev).unwrap();
-        let remote_sync = strip_history_documents(remote_raw, rev).unwrap();
-        assert!(!local_sync
-            .documents()
-            .documents
-            .iter()
-            .any(|d| d.kind == DocumentKind::History));
+        let local_sync = documents::validate_sync_documents(local_raw, rev).unwrap();
+        let remote_sync = documents::validate_sync_documents(remote_raw, rev).unwrap();
 
         let upload = build_keep_local_upload(&local_sync, &remote_sync, &mac.id).unwrap();
         let docs = &upload.documents().documents;
@@ -3154,17 +3172,6 @@ mod sync_policy_tests {
         assert!(docs
             .iter()
             .any(|d| d.kind == DocumentKind::DeviceProfile && d.id == win.id));
-        assert!(!docs.iter().any(|d| d.kind == DocumentKind::History));
-
-        let restored = attach_local_history(remote_sync.documents().clone(), &local_raw, rev).unwrap();
-        assert_eq!(
-            restored
-                .documents()
-                .documents
-                .iter()
-                .filter(|d| d.kind == DocumentKind::History)
-                .count(),
-            1
-        );
+        assert!(docs.iter().any(|d| d.kind == DocumentKind::History));
     }
 }

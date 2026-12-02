@@ -7,25 +7,15 @@ struct AccountSettingsView: View {
   @ObservedObject var accountSettings: AccountSettings
   @ObservedObject var dialogAPI: DialogAPI
 
-  enum ActiveSheet: Identifiable {
+  private enum AccountSheet {
     case createVault(EnablePreparationResponse)
     case unlock
     case changePassword
     case serverConfig
     case restorePreview(RestorePreview)
 
-    var id: String {
-      switch self {
-      case .createVault: "createVault"
-      case .unlock: "unlock"
-      case .changePassword: "changePassword"
-      case .serverConfig: "serverConfig"
-      case .restorePreview(let p): "restore-\(p.previewId)"
-      }
-    }
   }
 
-  @State private var activeSheet: ActiveSheet?
   @Environment(\.openURL) private var openURL
   @Environment(\.scenePhase) private var scenePhase
 
@@ -70,7 +60,7 @@ struct AccountSettingsView: View {
     }
     .softScrollEdges([.top, .bottom])
     .navigationTitle("账户与云同步")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         if accountSettings.isCurrentOperationCancellable {
@@ -112,28 +102,26 @@ struct AccountSettingsView: View {
         dialogAPI.showToast(msg, tone: .success)
       }
     }
-    .sheet(item: $activeSheet) { sheet in
+  }
+
+  private func present(_ sheet: AccountSheet) {
+    dialogAPI.presentSheet {
       switch sheet {
       case .createVault(let prep):
         CreateVaultSheet(prep: prep, accountSettings: accountSettings)
           .presentationDetents([.medium, .large])
-          .sheetCornerRadius(AppDesign.Radius.sheet)
       case .unlock:
         UnlockVaultSheet(accountSettings: accountSettings)
-          .presentationDetents([.medium])
-          .sheetCornerRadius(AppDesign.Radius.sheet)
+          .presentationDetents([.medium, .large])
       case .changePassword:
         ChangeSyncPasswordSheet(accountSettings: accountSettings)
           .presentationDetents([.medium, .large])
-          .sheetCornerRadius(AppDesign.Radius.sheet)
       case .serverConfig:
         SyncServerConfigSheet(accountSettings: accountSettings)
           .presentationDetents([.medium, .large])
-          .sheetCornerRadius(AppDesign.Radius.sheet)
       case .restorePreview(let preview):
         RestoreConflictSheet(preview: preview, accountSettings: accountSettings)
           .presentationDetents([.medium, .large])
-          .sheetCornerRadius(AppDesign.Radius.sheet)
       }
     }
   }
@@ -149,13 +137,17 @@ struct AccountSettingsView: View {
     let badgeColor: Color = login != nil || accountSettings.isCustomSyncSignedIn ? AppDesign.success : AppDesign.inkSecondary
 
     return HStack(spacing: 14) {
-      ZStack {
+      if let login {
+        AccountAvatar(login: login, size: 58)
+      } else {
+        ZStack {
         Circle()
           .fill(AppDesign.accentSoft)
           .frame(width: 56, height: 56)
-        Image(systemName: login != nil ? "person.crop.circle.fill" : "person.crop.circle")
+        Image(systemName: "person.crop.circle")
           .font(.system(size: 30))
           .foregroundStyle(AppDesign.accent)
+      }
       }
 
       VStack(alignment: .leading, spacing: 4) {
@@ -315,20 +307,22 @@ struct AccountSettingsView: View {
     let summary = e2ee?.summaryState ?? .disabled
     return VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "端到端加密云同步（E2EE）")
+      Text("仅同步历史文本、词典、风格和润色模式。")
+        .font(.footnote)
+        .foregroundStyle(AppDesign.inkSecondary)
+        .padding(.horizontal, 6)
+        .padding(.bottom, 8)
       FlatGroupContainer {
         switch summary {
         case .disabled:
           actionRow(title: "设置同步密码并开启", icon: "lock.badge.clock.fill", tint: AppDesign.accent) {
-            Task {
-              if let prep = await accountSettings.prepareEnable() {
-                activeSheet = .createVault(prep)
-              }
-            }
+            Task { await prepareSync() }
           }
 
         case .locked:
           actionRow(title: "输入密码解锁云同步", icon: "lock.open.fill", tint: AppDesign.accent) {
-            activeSheet = .unlock
+            if e2ee?.consentVersion == nil { Task { await prepareSync() } }
+            else { present(.unlock) }
           }
 
         case .unlocked, .syncing, .conflict, .error:
@@ -360,7 +354,7 @@ struct AccountSettingsView: View {
           actionRow(title: "恢复与冲突合并", icon: "arrow.uturn.down.circle", tint: AppDesign.teal) {
             Task {
               if let preview = await accountSettings.previewRestore() {
-                activeSheet = .restorePreview(preview)
+                present(.restorePreview(preview))
               }
             }
           }
@@ -372,10 +366,22 @@ struct AccountSettingsView: View {
 
           FlatRowDivider()
           actionRow(title: "修改同步密码", icon: "key.fill", tint: AppDesign.inkSecondary) {
-            activeSheet = .changePassword
+            present(.changePassword)
           }
         }
       }
+    }
+  }
+
+  private func prepareSync() async {
+    guard let preparation = await accountSettings.prepareEnable() else { return }
+    switch preparation.nextStep {
+    case "create": present(.createVault(preparation))
+    case "unlock": present(.unlock)
+    case "restore_review":
+      if let preview = await accountSettings.previewRestore() { present(.restorePreview(preview)) }
+    case "ready": _ = await accountSettings.setEnabled(true)
+    default: break
     }
   }
 
@@ -386,7 +392,7 @@ struct AccountSettingsView: View {
       FlatGroupContainer {
         Button {
           AppHaptics.selection()
-          activeSheet = .serverConfig
+          present(.serverConfig)
         } label: {
           HStack {
             VStack(alignment: .leading, spacing: 2) {

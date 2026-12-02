@@ -7,6 +7,7 @@ struct StyleLibraryView: View {
   @ObservedObject var styleLibrary: StyleLibrary
   @ObservedObject var router: AppRouter
   @ObservedObject var dialogAPI: DialogAPI
+  let cards: Namespace.ID
 
   @State private var editMode = false
   @State private var showImporter = false
@@ -29,9 +30,7 @@ struct StyleLibraryView: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.item) {
-        headerBar
-
+      LazyVStack(alignment: .leading, spacing: AppDesign.Space.item) {
         if llmUnavailable {
           llmNoticeBanner
         }
@@ -72,7 +71,9 @@ struct StyleLibraryView: View {
     .refreshable {
       await styleLibrary.load(silent: false)
     }
-    .toolbar(.hidden, for: .navigationBar)
+    .navigationTitle("风格")
+    .navigationBarTitleDisplayMode(.large)
+    .toolbar { styleToolbar }
     .onAppear {
       Task { await styleLibrary.load(silent: true) }
     }
@@ -102,36 +103,25 @@ struct StyleLibraryView: View {
     }
   }
 
-  private var headerBar: some View {
-    HStack {
-      Text("风格")
-        .font(.largeTitle.weight(.bold))
-        .foregroundStyle(AppDesign.ink)
-
-      Spacer()
-
-      LiquidGlassGroup(spacing: 10) {
-        HStack(spacing: 10) {
-          LiquidGlassCircleButton(
-            systemName: editMode ? "checkmark" : "pencil",
-            accessibilityLabel: editMode ? "完成编辑" : "编辑风格",
-            foreground: editMode ? .white : AppDesign.ink,
-            tint: editMode ? AppDesign.accent : nil
-          ) {
-            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
-              editMode.toggle()
-            }
-          }
-
-          if !editMode {
-            LiquidGlassCircleButton(systemName: "plus", accessibilityLabel: "导入风格包") {
-              showImporter = true
-            }
-          }
+  @ToolbarContentBuilder
+  private var styleToolbar: some ToolbarContent {
+    ToolbarItem(placement: .topBarTrailing) {
+      Button {
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+          editMode.toggle()
+        }
+      } label: {
+        ToolbarSymbol(name: editMode ? "xmark" : "pencil", label: editMode ? "完成编辑" : "编辑风格")
+      }
+    }
+    if !editMode {
+      if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+      ToolbarItem(placement: .topBarTrailing) {
+        Button { showImporter = true } label: {
+          ToolbarSymbol(name: "plus", label: "导入风格包", color: AppDesign.accent)
         }
       }
     }
-    .padding(.top, 4)
   }
 
   private var llmNoticeBanner: some View {
@@ -167,36 +157,38 @@ struct StyleLibraryView: View {
   private func styleCard(_ style: InstalledStyle) -> some View {
     let isActive = style.active || style.id == activeStyleID
     let isActivating = styleLibrary.activatingStyleID == style.id
-    return Button {
-      AppHaptics.selection()
-      router.push(.styleDetail(style.id))
-    } label: {
-      HStack(spacing: 12) {
+    return HStack(spacing: 12) {
+      Button {
+        AppHaptics.selection()
+        router.push(.styleDetail(style.id))
+      } label: {
+        HStack(spacing: 12) {
+          Image(systemName: "sparkles")
+            .font(.system(size: 18, weight: .medium))
+            .foregroundStyle(isActive ? AppDesign.accent : AppDesign.inkSecondary)
+            .frame(width: 40, height: 40)
+            .background(isActive ? AppDesign.accentSoft : AppDesign.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
             Text(style.name)
               .font(.headline)
               .foregroundStyle(AppDesign.ink)
-              .lineLimit(1)
-            if style.isRaw {
-              Text("内置")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(AppDesign.inkSecondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(AppDesign.surfaceSecondary))
-            }
+              .fixedSize(horizontal: false, vertical: true)
           }
           if !style.description.isEmpty {
             Text(style.description)
               .font(.footnote)
               .foregroundStyle(AppDesign.inkSecondary)
-              .lineLimit(2)
               .multilineTextAlignment(.leading)
           }
         }
-
-        Spacer(minLength: 8)
+          Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityIdentifier("styleDetail-\(style.id)")
 
         if editMode {
           if style.canRemove {
@@ -208,10 +200,14 @@ struct StyleLibraryView: View {
                 .foregroundStyle(.white)
                 .frame(width: 32, height: 32)
                 .background(Circle().fill(AppDesign.danger))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .transition(.scale.combined(with: .opacity))
             .accessibilityLabel("移除 \(style.name)")
+          } else {
+            Text("内置").font(.caption).foregroundStyle(AppDesign.inkSecondary)
           }
         } else {
           Button {
@@ -226,21 +222,23 @@ struct StyleLibraryView: View {
                   .font(.footnote.weight(.semibold))
               }
             }
-            .foregroundStyle(isActive ? .white : AppDesign.accent)
+            .foregroundStyle(isActive ? AppDesign.accent : AppDesign.ink)
             .padding(.horizontal, 14)
-            .frame(height: 32)
-            .background(Capsule().fill(isActive ? AppDesign.accent : AppDesign.accentSoft))
+            .frame(minHeight: 32)
+            .background(Capsule().fill(isActive ? AppDesign.accentSoft : AppDesign.surfaceSecondary))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .disabled(isActive || styleLibrary.blocked)
+          .disabled(isActive || styleLibrary.capabilities?.canActivate(style) != true || styleLibrary.blocked)
+          .accessibilityIdentifier("styleUse-\(style.id)")
           .transition(.scale.combined(with: .opacity))
         }
-      }
-      .flatCard(padding: 15)
     }
-    .buttonStyle(.plain)
+    .flatCard(padding: 14)
+    .cardTransitionSource("style-\(style.id)", in: cards)
     .contextMenu {
-      if !isActive {
+      if !isActive && styleLibrary.capabilities?.canActivate(style) == true {
         Button {
           Task { await styleLibrary.activate(style) }
         } label: {
@@ -510,7 +508,7 @@ struct StylePromptViewerView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
-        SlidingSegmentPicker(options: Segment.allCases, selection: $segment) { $0.title }
+        SlidingSegmentPicker(options: Segment.allCases, selection: $segment) { LocalizedStringKey($0.title) }
 
         if loading && detail == nil {
           ProgressView()

@@ -4,16 +4,19 @@ struct VocabularyView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var router: AppRouter
   @ObservedObject var dialogAPI: DialogAPI
+  @ObservedObject var library: ProductLibrary
 
   @State private var filter: VocabularySource = .all
   @State private var selectedIDs: Set<String> = []
   @State private var hiddenIDs: Set<String> = []
-  @State private var actionEntry: CoreVocabularyEntry?
-  @State private var initialized = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var visibleEntries: [CoreVocabularyEntry] {
-    controller.library.vocabulary.filter { !hiddenIDs.contains($0.id) }
+    library.vocabulary.filter { !hiddenIDs.contains($0.id) }
+  }
+
+  private var allVisibleSelected: Bool {
+    !visibleEntries.isEmpty && visibleEntries.allSatisfy { selectedIDs.contains($0.id) }
   }
 
   private var allPhrases: [String] {
@@ -23,13 +26,11 @@ struct VocabularyView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: AppDesign.Space.item) {
-        headerBar
-
         SlidingSegmentPicker(options: VocabularySource.filters, selection: $filter) { source in
           switch source {
           case .all: "全部"
-          case .learned: "自动"
-          case .manual: "手动"
+          case .learned: "自动记忆"
+          case .manual: "手动添加"
           case .unknown: "未知"
           }
         }
@@ -45,16 +46,15 @@ struct VocabularyView: View {
           ProgressView()
             .frame(maxWidth: .infinity)
             .padding(.vertical, 48)
-        } else if visibleEntries.isEmpty {
+        } else if library.vocabularyLoaded && visibleEntries.isEmpty {
           FlatEmptyStateView(
             icon: "book.closed",
-            title: filter == .all ? "词典为空" : "当前分类暂无词条",
-            subtitle: "添加常用专有名词、人名或术语，可显著提升语音识别准确度",
+            title: filter == .all ? "还没有词条" : filter == .learned ? "暂无自动记忆词条" : "暂无手动添加词条",
+            subtitle: filter == .all ? "添加人名、术语或缩写，语音识别会自动优先命中。" : nil,
             actionTitle: filter == .all ? "添加新词" : nil,
             action: filter == .all ? { openAddWord() } : nil
           )
-          .flatCard(padding: 8)
-        } else {
+        } else if !visibleEntries.isEmpty {
           FlatGroupContainer {
             ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { index, entry in
               if index > 0 { FlatRowDivider(leadingInset: router.vocabSelectionMode ? 48 : 34) }
@@ -93,18 +93,25 @@ struct VocabularyView: View {
     .refreshable {
       await controller.library.loadVocabulary(query: "", source: filter, more: false)
     }
-    .toolbar(.hidden, for: .navigationBar)
-    .onAppear {
-      if !initialized {
-        initialized = true
-        Task { await controller.library.loadVocabulary(query: "", source: filter, more: false) }
+    .navigationTitle(router.vocabSelectionMode ? Text("选择词条") : Text("词典"))
+    .navigationBarTitleDisplayMode(.large)
+    .toolbar { vocabularyToolbar }
+    .task(id: controller.coreReady) {
+      guard controller.coreReady else { return }
+      if !library.vocabularyLoaded || !library.vocabularyMatches(query: "", source: filter) {
+        await library.loadVocabulary(query: "", source: filter)
       }
+    }
+    .onAppear {
       router.onVocabBatchDelete = { confirmBatchDelete() }
+      router.onVocabBatchSync = { syncSelected() }
     }
     .onDisappear {
       if router.vocabSelectionMode {
         exitSelectionMode()
       }
+      router.onVocabBatchDelete = nil
+      router.onVocabBatchSync = nil
     }
     .onChange(of: filter) { next in
       selectedIDs.removeAll()
@@ -116,108 +123,58 @@ struct VocabularyView: View {
         openAddWord()
       }
     }
-    .confirmationDialog(
-      actionEntry?.phrase ?? "",
-      isPresented: Binding(
-        get: { actionEntry != nil },
-        set: { if !$0 { actionEntry = nil } }
-      ),
-      titleVisibility: .visible
-    ) {
-      if let entry = actionEntry {
-        Button("编辑词条") {
-          actionEntry = nil
-          openEditWord(entry)
-        }
-        Button(entry.enabled ? "停用词条" : "启用词条") {
-          actionEntry = nil
-          toggleEnabled(entry)
-        }
-        Button("删除词条", role: .destructive) {
-          actionEntry = nil
-          deleteSingleWithUndo(entry)
-        }
-        Button("取消", role: .cancel) {
-          actionEntry = nil
-        }
-      }
-    }
   }
 
-  private var headerBar: some View {
-    HStack {
-      Text("词典")
-        .font(.largeTitle.weight(.bold))
-        .foregroundStyle(AppDesign.ink)
-
-      Spacer()
-
+  @ToolbarContentBuilder
+  private var vocabularyToolbar: some ToolbarContent {
+    ToolbarItem(placement: .topBarTrailing) {
       if router.vocabSelectionMode {
-        LiquidGlassGroup(spacing: 8) {
-          HStack(spacing: 8) {
-            Button {
-              AppHaptics.selection()
-              if selectedIDs.count == visibleEntries.count && !visibleEntries.isEmpty {
-                selectedIDs.removeAll()
-              } else {
-                selectedIDs = Set(visibleEntries.map(\.id))
-              }
-              router.vocabSelectedCount = selectedIDs.count
-            } label: {
-              Text(selectedIDs.count == visibleEntries.count && !visibleEntries.isEmpty ? "取消全选" : "全选")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppDesign.ink)
-                .padding(.horizontal, 14)
-                .frame(height: 44)
-            }
-            .buttonStyle(.plain)
-            .liquidGlassCapsule(interactive: true)
-
-            LiquidGlassCircleButton(systemName: "checkmark", accessibilityLabel: "完成") {
-              exitSelectionMode()
-            }
-          }
+        Button {
+          updateSelection(allVisibleSelected ? [] : Set(visibleEntries.map(\.id)))
+        } label: {
+          ToolbarSymbol(name: "checkmark", label: allVisibleSelected ? "取消全选" : "全选",
+                        color: allVisibleSelected ? AppDesign.accent : AppDesign.ink)
         }
       } else {
-        LiquidGlassGroup(spacing: 10) {
-          HStack(spacing: 10) {
-            LiquidGlassCircleButton(systemName: "plus", accessibilityLabel: "添加新词") {
-              openAddWord()
+        Button(action: openAddWord) {
+          ToolbarSymbol(name: "plus", label: "添加新词", color: AppDesign.accent)
+        }
+        .accessibilityIdentifier("addVocabulary")
+      }
+    }
+    if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+    ToolbarItem(placement: .topBarTrailing) {
+      if router.vocabSelectionMode {
+        Button(action: exitSelectionMode) {
+          ToolbarSymbol(name: "xmark", label: "退出选择")
+        }
+      } else {
+        Menu {
+          Button {
+            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+              router.vocabSelectionMode = true
+              updateSelection([])
             }
-
-            Menu {
-              Button {
-                AppHaptics.selection()
-                withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
-                  router.vocabSelectionMode = true
-                  selectedIDs.removeAll()
-                  router.vocabSelectedCount = 0
-                }
-              } label: {
-                Label("选择词条", systemImage: "checkmark.circle")
-              }
-
-              Button {
-                AppHaptics.selection()
-                controller.refreshVocabularyBridge()
-                dialogAPI.showToast("已同步词典至键盘", tone: .success)
-              } label: {
-                Label("同步至键盘", systemImage: "arrow.triangle.2.circlepath")
-              }
-            } label: {
-              Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(AppDesign.ink)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-            }
-            .liquidGlassCircle(interactive: true)
-            .accessibilityLabel("更多词典操作")
+          } label: {
+            Label("选择词条", systemImage: "checklist")
           }
+          Button {
+            Task {
+              let success = await controller.syncVocabularyToKeyboard()
+              dialogAPI.showToast(success ? "已同步词典至键盘" : "词典共享暂不可用，请刷新后重试。",
+                                  tone: success ? .success : .error)
+            }
+          } label: {
+            Label("同步至键盘", systemImage: "checkmark.circle")
+          }
+          Button(role: .destructive, action: confirmClear) {
+            Label("清空词库", systemImage: "trash")
+          }
+        } label: {
+          ToolbarSymbol(name: "ellipsis", label: "词典菜单")
         }
       }
     }
-    .padding(.top, 4)
   }
 
   private func wordRow(_ entry: CoreVocabularyEntry) -> some View {
@@ -228,7 +185,7 @@ struct VocabularyView: View {
         if isSelected { selectedIDs.remove(entry.id) } else { selectedIDs.insert(entry.id) }
         router.vocabSelectedCount = selectedIDs.count
       } else {
-        actionEntry = entry
+        showActions(entry)
       }
     } label: {
       HStack(spacing: 12) {
@@ -239,14 +196,10 @@ struct VocabularyView: View {
             .transition(.move(edge: .leading).combined(with: .opacity))
         }
 
-        Circle()
-          .fill(dotColor(for: entry))
-          .frame(width: 8, height: 8)
-
         Text(entry.phrase)
           .font(.callout)
           .foregroundStyle(entry.enabled ? AppDesign.ink : AppDesign.inkTertiary)
-          .lineLimit(1)
+          .fixedSize(horizontal: false, vertical: true)
 
         Spacer()
 
@@ -260,10 +213,13 @@ struct VocabularyView: View {
         }
       }
       .padding(.horizontal, 16)
-      .frame(minHeight: 50)
+      .frame(minHeight: 48)
+      .background(isSelected ? AppDesign.accentSoft : .clear)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityLabel(Text(verbatim: entry.phrase))
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
     .contextMenu {
       if !router.vocabSelectionMode {
         Button {
@@ -285,12 +241,44 @@ struct VocabularyView: View {
     }
   }
 
-  private func dotColor(for entry: CoreVocabularyEntry) -> Color {
-    guard entry.enabled else { return AppDesign.inkTertiary }
-    switch entry.classifiedSource {
-    case .learned: return AppDesign.accent
-    case .manual: return AppDesign.manualGreen
-    case .all, .unknown: return AppDesign.inkSecondary
+  private func showActions(_ entry: CoreVocabularyEntry) {
+    dialogAPI.presentOptions(entry.phrase, [
+      .init(title: "编辑词条") { openEditWord(entry) },
+      .init(title: entry.enabled ? "停用词条" : "启用词条") { toggleEnabled(entry) },
+      .init(title: "删除词条", role: .destructive) { deleteSingleWithUndo(entry) },
+    ])
+  }
+
+  private func updateSelection(_ ids: Set<String>) {
+    selectedIDs = ids
+    router.vocabSelectedCount = ids.count
+  }
+
+  private func syncSelected() {
+    let ids = selectedIDs
+    let entries = visibleEntries.filter { ids.contains($0.id) && $0.enabled }
+    Task {
+      var confirmed = 0
+      for entry in entries {
+        if await controller.confirmVocabularyEntry(id: entry.id, phrase: entry.phrase) { confirmed += 1 }
+      }
+      if confirmed == ids.count, confirmed > 0 {
+        if selectedIDs == ids { exitSelectionMode() }
+        dialogAPI.showToast("已同步词典至键盘", tone: .success)
+      } else {
+        dialogAPI.showToast("部分词条无法同步至键盘", tone: .warning)
+      }
+    }
+  }
+
+  private func confirmClear() {
+    dialogAPI.confirm(title: "清空词库", message: "将删除全部词条，此操作不可撤销。", confirmTitle: "清空词库") {
+      Task {
+        let success = await library.clearVocabulary()
+        await library.loadVocabulary(source: filter)
+        controller.refreshVocabularyBridge()
+        dialogAPI.showToast(success ? "已清空词库" : "词典暂时无法更新，请重试。", tone: success ? .success : .error)
+      }
     }
   }
 

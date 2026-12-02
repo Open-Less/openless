@@ -62,7 +62,7 @@ struct HelpAboutView: View {
   private var privacyContent: some View {
     VStack(spacing: 12) {
       infoCard(title: "本机优先", body: "默认语音识别（SenseVoice Small）完全在设备本机离线运行，录音仅在您主动触发时采集，结束后立即释放麦克风。")
-      infoCard(title: "端到端加密云同步", body: "开启云同步后，词典、风格与偏好均在本地加密后再上传至同步服务器，服务端无法读取明文内容。")
+      infoCard(title: "端到端加密云同步", body: "历史文本、词典、风格和润色模式在本机加密后同步。录音、模型配置、密钥和界面设置保留在本机。")
       infoCard(title: "数据管理", body: "您可随时在历史页面删除单条或全部记录，或在账户页面删除云端加密备份。")
     }
   }

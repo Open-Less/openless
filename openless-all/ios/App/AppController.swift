@@ -805,6 +805,18 @@ final class AppController: ObservableObject {
     }
   }
 
+  func syncVocabularyToKeyboard() async -> Bool {
+    guard !voicePhase.isBusy, groupAvailable, let vocabularyBridge, !vocabularyBridge.isBusy else { return false }
+    do {
+      try await vocabularyBridge.refresh()
+      SharedContainer.post(SharedContainer.stateNotification)
+      return true
+    } catch {
+      errorMessage = "词典共享暂不可用，请刷新后重试。"
+      return false
+    }
+  }
+
   func confirmVocabularyEntry(id: String, phrase: String) async -> Bool {
     guard !voicePhase.isBusy, let vocabularyBridge else { return false }
     do {
@@ -851,9 +863,7 @@ final class AppController: ObservableObject {
       }
       guard !Task.isCancelled, self.coreReady, !self.restarting else { return }
       await self.library.refresh()
-      if self.library.vocabularyLoaded {
-        await self.library.loadVocabulary()
-      }
+      await self.library.reloadActiveVocabulary()
       guard !Task.isCancelled, self.coreReady, !self.restarting else { return }
       if !self.voicePhase.isBusy, self.keyboardVoiceCapabilities == nil {
         await self.refreshKeyboardCapabilities()

@@ -59,6 +59,7 @@ pub(crate) enum ControlAction {
     },
     AddVocabulary { phrase: String, note: Option<String> },
     RemoveVocabulary { id: String },
+    ClearVocabulary,
     UpdateVocabulary { id: String, phrase: String },
     SetVocabularyEnabled { id: String, enabled: bool },
     SaveChannel {
@@ -260,7 +261,7 @@ impl Host {
             ControlAction::AccountSync { .. } | ControlAction::ResetLocalSyncSecrets | ControlAction::VocabularyBridge { .. } | ControlAction::Library | ControlAction::SearchHistory { .. } | ControlAction::HistoryDetail { .. }
             | ControlAction::DeleteHistory { .. } | ControlAction::ClearLibraryHistory
             | ControlAction::AudioAsset { .. } | ControlAction::Vocabulary { .. }
-            | ControlAction::AddVocabulary { .. } | ControlAction::RemoveVocabulary { .. }
+            | ControlAction::AddVocabulary { .. } | ControlAction::RemoveVocabulary { .. } | ControlAction::ClearVocabulary
             | ControlAction::UpdateVocabulary { .. } | ControlAction::SetVocabularyEnabled { .. }
             | ControlAction::StyleLibrary | ControlAction::StyleDetail { .. }
             | ControlAction::SetStyleEnabled { .. } | ControlAction::ActivateStyle { .. }
@@ -528,19 +529,34 @@ impl Host {
                     || note.as_ref().is_some_and(|note| note.len() > 2048) {
                     return Err(invalid("enter a single bounded vocabulary phrase"));
                 }
+                let normalized = phrase.trim().to_lowercase();
+                if self.backend.list_vocabulary()?.iter().any(|entry| entry.phrase.to_lowercase() == normalized) {
+                    return Err(invalid("dictionary phrase already exists"));
+                }
                 let entry = self.backend.add_vocabulary_if_absent(phrase.trim().into(), note)?;
-                let keyboard_confirmed = if let Some(entry) = &entry {
-                    vocabulary_bridge::confirm_explicit_edit(&self.backend, self.vocabulary_metadata_directory()?, &entry.id, &entry.phrase)?
-                } else { false };
+                let entry = entry.ok_or_else(|| invalid("dictionary phrase already exists"))?;
+                let keyboard_confirmed = vocabulary_bridge::confirm_explicit_edit(&self.backend, self.vocabulary_metadata_directory()?, &entry.id, &entry.phrase)?;
                 Ok(json!({"entry":entry,"keyboardConfirmed":keyboard_confirmed}))
             }
             ControlAction::RemoveVocabulary { id } => {
                 vocabulary_bridge::invalidate_entry(self.vocabulary_metadata_directory()?, &id)?;
                 self.backend.remove_vocabulary(&id)?; Ok(json!({}))
             }
+            ControlAction::ClearVocabulary => {
+                let directory = self.vocabulary_metadata_directory()?;
+                for entry in self.backend.list_vocabulary()? {
+                    vocabulary_bridge::invalidate_entry(directory, &entry.id)?;
+                    self.backend.remove_vocabulary(&entry.id)?;
+                }
+                Ok(json!({}))
+            }
             ControlAction::UpdateVocabulary { id, phrase } => {
                 if phrase.len() > 512 || phrase.trim().is_empty() || phrase.contains(['\n', '\r']) {
                     return Err(invalid("enter a single bounded vocabulary phrase"));
+                }
+                let normalized = phrase.trim().to_lowercase();
+                if self.backend.list_vocabulary()?.iter().any(|entry| entry.id != id && entry.phrase.to_lowercase() == normalized) {
+                    return Err(invalid("dictionary phrase already exists"));
                 }
                 vocabulary_bridge::invalidate_entry(self.vocabulary_metadata_directory()?, &id)?;
                 self.backend.update_vocabulary_phrase(&id, phrase.trim().into())?;

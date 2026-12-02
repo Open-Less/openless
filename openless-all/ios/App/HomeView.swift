@@ -1,315 +1,256 @@
-import OpenLessShared
 import SwiftUI
-import UIKit
+import OpenLessShared
 
 struct HomeView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var router: AppRouter
+  @ObservedObject var library: ProductLibrary
 
-  @State private var heroIndex = 0
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var slide = 0
 
-  private struct HeroSlide: Identifiable {
-    let id: Int
-    let title: String
-    let subtitle: String
-    let icon: String
-    let tint: Color
-  }
-
-  private var slides: [HeroSlide] {
-    [
-      HeroSlide(
-        id: 0,
-        title: "按住说话，松手即写",
-        subtitle: "在任意应用唤起键盘，自动识别并整理为自然表达",
-        icon: "waveform",
-        tint: AppDesign.accent
-      ),
-      HeroSlide(
-        id: 1,
-        title: "按场景切换表达风格",
-        subtitle: "口语精简、正式书信与技术文档一键切换",
-        icon: "sparkles",
-        tint: AppDesign.teal
-      ),
-      HeroSlide(
-        id: 2,
-        title: "端到端加密云同步",
-        subtitle: "个人词典与自定义风格在多设备间安全流转",
-        icon: "lock.shield",
-        tint: AppDesign.success
-      ),
-    ]
-  }
-
-  private var needsKeyboardSetup: Bool {
-    !controller.groupAvailable || controller.keyboardExtensionStatus == nil
-  }
+  private let slides: [(title: LocalizedStringKey, subtitle: LocalizedStringKey)] = [
+    ("按住说话，松手即写", "在任意应用唤起键盘，自动识别并整理为自然表达"),
+    ("按场景切换表达风格", "口语精简、正式书信与技术文档一键切换"),
+    ("端到端加密云同步", "个人词典与自定义风格在多设备间安全流转"),
+  ]
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
-        brandHeader
+      VStack(alignment: .leading, spacing: 12) {
+        hero
 
-        if needsKeyboardSetup {
-          keyboardSetupBanner
+        if controller.keyboardExtensionStatus?.hasFullAccess != true {
+          FlatEmptyStateView(
+            icon: "lock",
+            title: "未开启键盘完全访问，无法与主端同步语音和词典",
+            actionTitle: "前往开启", action: { router.push(.keyboardInstallation) }, compact: true
+          )
+            .flatCard(padding: 0)
         }
 
-        heroCarousel
+        if library.hasLoaded && library.history.isEmpty && library.activity.isEmpty {
+          FlatEmptyStateView(icon: "chart.bar.xaxis", title: "还没有输入数据", actionTitle: "开始使用",
+                             action: { router.push(.keyboardInstallation) }, compact: true)
+          .flatCard(padding: 0)
+        } else if library.hasLoaded {
+          OverviewSummaryCard(history: library.history, activity: library.activity) { router.push(.history) }
+        } else if library.loading {
+          ProgressView().frame(maxWidth: .infinity, minHeight: 82)
+        }
 
-        OverviewMetricsView(
-          history: controller.library.history,
-          activity: controller.library.activity,
-          onOpenHistory: { router.push(.history) }
-        )
+        shortcuts
 
-        quickSettingsGrid
-
-        recentHistorySection
+        if !library.activity.isEmpty {
+          OverviewMetricsView(activity: library.activity)
+        }
       }
       .padding(.horizontal, AppDesign.Space.page)
-      .padding(.top, 12)
+      .padding(.top, 4)
       .padding(.bottom, AppDesign.Space.dockClearance)
     }
-    .softScrollEdges([.top, .bottom])
-    .refreshable {
-      controller.refreshHistory()
-    }
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar(.hidden, for: .navigationBar)
+    .softScrollEdges()
+    .refreshable { await library.refresh() }
+    .appTopBar { brand }
   }
 
-  private var brandHeader: some View {
-    HStack(spacing: 12) {
-      OpenLessBrandMark(size: 36)
-      VStack(alignment: .leading, spacing: 1) {
-        Text("OpenLess")
-          .font(.title2.weight(.bold))
-          .foregroundStyle(AppDesign.ink)
-        Text(controller.asrTitle)
-          .font(.caption)
-          .foregroundStyle(AppDesign.inkSecondary)
-          .lineLimit(1)
+  private var brand: some View {
+    HStack(spacing: 10) {
+      OpenLessBrandMark(size: 32)
+      Text(verbatim: "OpenLess")
+        .font(.title2.bold())
+        .tracking(-0.5)
+    }
+    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+    .padding(.horizontal, 18)
+    .foregroundStyle(AppDesign.ink)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isHeader)
+  }
+
+  private var hero: some View {
+    VStack(spacing: 0) {
+      HeroArtwork(slide: slide, preferences: controller.preferences)
+        .frame(maxWidth: .infinity)
+        .frame(height: 224, alignment: .top)
+        .background { HeroSky(slide: slide) }
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture { selectSlide((slide + 1) % slides.count) }
+        .accessibilityHidden(true)
+
+      let layout = typeSize.isAccessibilitySize
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        : AnyLayout(HStackLayout(alignment: .bottom, spacing: 12))
+      layout {
+        slideText.frame(maxWidth: .infinity, alignment: .leading)
+        slideControls
       }
-      Spacer()
+      .padding(.horizontal, 18)
+      .padding(.top, 15)
+      .padding(.bottom, 17)
     }
-    .padding(.top, 4)
+    .flatCard(cornerRadius: 26, padding: 0)
+    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
   }
 
-  private var keyboardSetupBanner: some View {
+  private var slideText: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(slides[slide].title)
+        .font(.headline)
+        .foregroundStyle(AppDesign.ink)
+        .accessibilityAddTraits(.isHeader)
+      Text(slides[slide].subtitle)
+        .font(.footnote)
+        .foregroundStyle(AppDesign.inkSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private var slideControls: some View {
+    HStack(spacing: 0) {
+      ForEach(slides.indices, id: \.self) { index in
+        Button { selectSlide(index) } label: {
+          Circle()
+            .fill(index == slide ? AppDesign.ink : AppDesign.inkTertiary)
+            .frame(width: index == slide ? 7 : 6)
+            .frame(width: 14, height: 32, alignment: .bottom)
+            .padding(.bottom, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(slides[index].title))
+        .accessibilityAddTraits(index == slide ? .isSelected : [])
+      }
+    }
+    .accessibilityElement(children: .contain)
+  }
+
+  private var shortcuts: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      FlatSectionHeader(title: "设置")
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12),
+                                count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
+        shortcut("语音设置", icon: "mic", route: .speechSettings)
+        shortcut("键盘设置", icon: "keyboard", route: .keyboardSettings)
+        shortcut("打字设置", icon: "pencil", route: .typingSettings)
+        shortcut("添加键盘", icon: "keyboard.badge.ellipsis", route: .keyboardInstallation)
+      }
+    }
+  }
+
+  private func shortcut(_ title: LocalizedStringKey, icon: String, route: AppRoute) -> some View {
     Button {
       AppHaptics.selection()
-      router.push(.keyboardInstallation)
+      router.push(route)
     } label: {
-      HStack(spacing: 12) {
-        Image(systemName: "keyboard.badge.ellipsis")
-          .font(.system(size: 20, weight: .semibold))
-          .foregroundStyle(AppDesign.accent)
-          .frame(width: 40, height: 40)
-          .background(RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous).fill(AppDesign.accentSoft))
-
-        VStack(alignment: .leading, spacing: 2) {
-          Text("启用 OpenLess 键盘")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(AppDesign.ink)
-          Text("完成添加与完全访问授权后即可随处语音输入")
-            .font(.caption)
-            .foregroundStyle(AppDesign.inkSecondary)
-            .lineLimit(2)
-        }
-        Spacer()
-        Text("前往开启")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.white)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 6)
-          .background(Capsule().fill(AppDesign.accent))
-      }
-      .flatCard(padding: 14)
-    }
-    .buttonStyle(.plain)
-  }
-
-  private var heroCarousel: some View {
-    VStack(spacing: 10) {
-      TabView(selection: $heroIndex) {
-        ForEach(slides) { slide in
-          HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-              Text(slide.title)
-                .font(.headline)
-                .foregroundStyle(AppDesign.ink)
-              Text(slide.subtitle)
-                .font(.footnote)
-                .foregroundStyle(AppDesign.inkSecondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            Image(systemName: slide.icon)
-              .font(.system(size: 26, weight: .semibold))
-              .foregroundStyle(slide.tint)
-              .frame(width: 54, height: 54)
-              .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                  .fill(slide.tint.opacity(0.14))
-              )
-          }
-          .flatCard()
-          .tag(slide.id)
-        }
-      }
-      .tabViewStyle(.page(indexDisplayMode: .never))
-      .frame(height: 112)
-
-      HStack(spacing: 6) {
-        ForEach(slides) { slide in
-          Button {
-            withAnimation(AppDesign.Motion.quickSpring) {
-              heroIndex = slide.id
-            }
-          } label: {
-            Capsule()
-              .fill(heroIndex == slide.id ? AppDesign.accent : AppDesign.inkTertiary.opacity(0.5))
-              .frame(width: heroIndex == slide.id ? 20 : 6, height: 6)
-          }
-          .buttonStyle(.plain)
-        }
-      }
-    }
-  }
-
-  private var quickSettingsGrid: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      FlatSectionHeader(title: "快捷设置")
-      LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-        quickCard(title: "语音设置", subtitle: "引擎与降噪", icon: "waveform.circle.fill", tint: AppDesign.accent) {
-          router.push(.speechSettings)
-        }
-        quickCard(title: "键盘设置", subtitle: "布局与反馈", icon: "keyboard.fill", tint: AppDesign.teal) {
-          router.push(.keyboardSettings)
-        }
-        quickCard(title: "打字设置", subtitle: "语言与词条", icon: "textformat.abc", tint: AppDesign.manualGreen) {
-          router.push(.typingSettings)
-        }
-        quickCard(title: "添加键盘", subtitle: "三步启用", icon: "plus.circle.fill", tint: .orange) {
-          router.push(.keyboardInstallation)
-        }
-      }
-    }
-  }
-
-  private func quickCard(
-    title: String,
-    subtitle: String,
-    icon: String,
-    tint: Color,
-    action: @escaping () -> Void
-  ) -> some View {
-    Button {
-      AppHaptics.selection()
-      action()
-    } label: {
-      VStack(alignment: .leading, spacing: 10) {
+      VStack(alignment: .leading, spacing: 18) {
         Image(systemName: icon)
-          .font(.system(size: 20, weight: .semibold))
-          .foregroundStyle(tint)
-          .frame(width: 38, height: 38)
-          .background(RoundedRectangle(cornerRadius: AppDesign.Radius.tile, style: .continuous).fill(tint.opacity(0.14)))
-
-        VStack(alignment: .leading, spacing: 2) {
-          Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(AppDesign.ink)
-          Text(subtitle)
-            .font(.caption)
-            .foregroundStyle(AppDesign.inkSecondary)
-            .lineLimit(1)
+          .font(.system(size: 21, weight: .medium))
+          .frame(width: 30, height: 30)
+          .accessibilityHidden(true)
+        HStack(spacing: 5) {
+          Text(title).font(.callout.weight(.medium))
+          Image(systemName: "chevron.right")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(AppDesign.inkTertiary)
         }
       }
+      .foregroundStyle(AppDesign.ink)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .flatCard(padding: 14)
+      .padding(.horizontal, 18)
+      .padding(.vertical, 16)
+      .flatCard(cornerRadius: 22, padding: 0)
+      .contentShape(RoundedRectangle(cornerRadius: 22))
     }
     .buttonStyle(.plain)
   }
 
-  private var recentHistorySection: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        FlatSectionHeader(title: "最近记录")
-        if !controller.library.history.isEmpty {
-          Button {
-            AppHaptics.selection()
-            router.push(.history)
-          } label: {
-            Text("查看全部")
-              .font(.footnote.weight(.medium))
-              .foregroundStyle(AppDesign.accent)
-          }
-          .buttonStyle(.plain)
-          .padding(.trailing, 6)
-          .padding(.bottom, 6)
-        }
-      }
+  private func selectSlide(_ index: Int) {
+    AppHaptics.selection()
+    withAnimation(AppDesign.Motion.resolve(.easeInOut(duration: 0.24), reduceMotion: reduceMotion)) {
+      slide = index
+    }
+  }
+}
 
-      if controller.library.history.isEmpty {
-        FlatEmptyStateView(
-          icon: "clock.arrow.circlepath",
-          title: "尚无语音记录",
-          subtitle: "在键盘中按住蓝麦说话，识别结果会自动沉淀在此"
-        )
-        .flatCard(padding: 8)
+private struct HeroSky: View {
+  let slide: Int
+  @Environment(\.colorScheme) private var scheme
+
+  private let palettes: [(UInt32, UInt32, UInt32)] = [
+    (0x7AB8FF, 0xACD4FF, 0xE3F0FF),
+    (0x86A8FF, 0xB8CAFF, 0xEAEFFF),
+    (0x6CC7E8, 0xA9E1F5, 0xE6F7FC),
+  ]
+
+  var body: some View {
+    if scheme == .dark {
+      Color(rgb: 0x141416)
+    } else {
+      let (top, middle, bottom) = palettes[slide]
+      LinearGradient(colors: [Color(rgb: top), Color(rgb: middle), Color(rgb: bottom)],
+                     startPoint: .top, endPoint: .bottom)
+        .overlay {
+          RadialGradient(colors: [.white.opacity(0.68), .clear],
+                         center: slide == 2 ? .bottomTrailing : .bottomLeading,
+                         startRadius: 0, endRadius: 190)
+        }
+    }
+  }
+}
+
+private struct HeroArtwork: View {
+  let slide: Int
+  let preferences: KeyboardPreferences
+
+  var body: some View {
+    Group {
+      if slide == 0 {
+        DictusKeyboardPreviewCard(scale: 1, placement: preferences.voiceButtonPlacement, compact: true)
       } else {
-        FlatGroupContainer {
-          let recent = Array(controller.library.history.prefix(3))
-          ForEach(Array(recent.enumerated()), id: \.element.id) { index, entry in
-            if index > 0 { FlatRowDivider() }
-            Button {
-              router.push(.historyDetail(entry))
-            } label: {
-              HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                  Text(entry.displayText.isEmpty ? entry.statusTitle : entry.displayText)
-                    .font(.subheadline)
-                    .foregroundStyle(AppDesign.ink)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                  HStack(spacing: 8) {
-                    if let date = entry.date {
-                      Text(date, style: .time)
-                        .font(.caption)
-                        .foregroundStyle(AppDesign.inkTertiary)
-                    }
-                    if let ms = entry.durationMs, ms > 0 {
-                      Text(HistoryFormatting.duration(ms))
-                        .font(.caption)
-                        .foregroundStyle(AppDesign.inkTertiary)
-                    }
-                  }
-                }
-                Spacer(minLength: 8)
-                Button {
-                  UIPasteboard.general.string = entry.displayText
-                  AppHaptics.selection()
-                  DialogAPI.shared.showToast("已复制文字", tone: .success)
-                } label: {
-                  Image(systemName: "doc.on.doc")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(AppDesign.inkSecondary)
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-              }
-              .padding(.horizontal, 16)
-              .padding(.vertical, 12)
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 10) {
+          HStack(spacing: 5) {
+            OpenLessBrandMark(size: 16)
+            Text(slide == 1 ? "润色 · 翻译" : "个人词典").font(.system(size: 11, weight: .bold))
+            Spacer(minLength: 4)
+            chip(slide == 1 ? "口语精简" : "E2EE 同步", color: slide == 1 ? AppDesign.accent : AppDesign.manualGreen)
           }
+          VStack(alignment: .leading, spacing: 8) {
+            if slide == 1 {
+              Text("呃明天三点同步一下那个设计稿").foregroundStyle(AppDesign.inkSecondary).strikethrough()
+              Text("明天下午三点同步移动端设计稿。").fontWeight(.semibold)
+              HStack { chip("EN 实时翻译"); chip("邮件纪要", color: AppDesign.teal) }
+            } else {
+              HStack { chip("OpenLess"); chip("SenseVoice") }
+              HStack { chip("SwiftUI"); chip("液态玻璃") }
+              Text("跨端加密同步 · 识别更精准").foregroundStyle(AppDesign.inkSecondary)
+            }
+          }
+          .font(.system(size: 11))
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12)
+          .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 16))
         }
+        .padding(12)
+        .padding(.top, 4)
+        .background(AppDesign.surfaceSecondary, in: RoundedRectangle(cornerRadius: 26))
       }
     }
+    .foregroundStyle(AppDesign.ink)
+    .padding(.horizontal, 22)
+    .frame(maxWidth: 290)
+    .id(slide)
+    .transition(.opacity)
+  }
+
+  private func chip(_ title: LocalizedStringKey, color: Color = AppDesign.accent) -> some View {
+    Text(title)
+      .font(.system(size: 10.5, weight: .semibold))
+      .foregroundStyle(color)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3)
+      .background(color.opacity(0.12), in: Capsule())
   }
 }

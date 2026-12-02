@@ -8,16 +8,24 @@ import SwiftUI
 final class DialogAPI: ObservableObject {
   static let shared = DialogAPI()
 
-  // MARK: - Confirmation (Official iOS Action Sheet)
+  struct Option: Identifiable {
+    let id = UUID()
+    let title: LocalizedStringKey
+    var role: ButtonRole? = nil
+    let perform: @MainActor () -> Void
+  }
 
-  struct ConfirmationRequest: Identifiable {
+  struct OptionsRequest: Identifiable {
     let id = UUID()
     let title: String
     let message: String?
-    let confirmTitle: String
-    let isDestructive: Bool
-    let cancelTitle: String
-    let onConfirm: @MainActor () -> Void
+    let cancelTitle: LocalizedStringKey
+    let options: [Option]
+  }
+
+  struct SheetRequest: Identifiable {
+    let id = UUID()
+    let content: AnyView
   }
 
   // MARK: - Lightweight Word Input Sheet (No Grabber, No Background Recess)
@@ -49,18 +57,28 @@ final class DialogAPI: ObservableObject {
     }
   }
 
-  @Published var confirmation: ConfirmationRequest?
+  @Published var options: OptionsRequest?
   @Published var wordSheet: WordSheetRequest?
+  @Published var sheet: SheetRequest?
   @Published private(set) var toast: ToastItem?
 
   private var toastDismissTask: Task<Void, Never>?
   private var undoAction: (@MainActor () -> Void)?
   private var pendingDeletionCommit: (@MainActor () -> Void)?
   private var pendingDeletionTask: Task<Void, Never>?
+  private var pendingDeletionToastID: UUID?
 
   private init() {}
 
   // MARK: - Public Programmatic API
+
+  func presentOptions(_ title: String, _ items: [Option]) {
+    options = OptionsRequest(title: title, message: nil, cancelTitle: "取消", options: items)
+  }
+
+  func presentSheet<Content: View>(@ViewBuilder content: () -> Content) {
+    sheet = SheetRequest(content: AnyView(content()))
+  }
 
   /// Presents an official iOS Action Sheet confirmation (`.confirmationDialog`) without recessing background pages.
   func confirm(
@@ -71,13 +89,11 @@ final class DialogAPI: ObservableObject {
     cancelTitle: String = "取消",
     onConfirm: @escaping @MainActor () -> Void
   ) {
-    confirmation = ConfirmationRequest(
+    options = OptionsRequest(
       title: title,
       message: message,
-      confirmTitle: confirmTitle,
-      isDestructive: destructive,
-      cancelTitle: cancelTitle,
-      onConfirm: onConfirm
+      cancelTitle: LocalizedStringKey(cancelTitle),
+      options: [Option(title: LocalizedStringKey(confirmTitle), role: destructive ? .destructive : nil, perform: onConfirm)]
     )
   }
 
@@ -107,6 +123,8 @@ final class DialogAPI: ObservableObject {
     undoTitle: String? = nil,
     onUndo: (@MainActor () -> Void)? = nil
   ) {
+    // Keep an active undo reachable even when unrelated feedback arrives.
+    guard pendingDeletionToastID == nil || onUndo != nil else { return }
     toastDismissTask?.cancel()
     undoAction = onUndo
     let item = ToastItem(
@@ -141,8 +159,10 @@ final class DialogAPI: ObservableObject {
       self.pendingDeletionTask?.cancel()
       self.pendingDeletionTask = nil
       self.pendingDeletionCommit = nil
+      self.pendingDeletionToastID = nil
       onUndo()
     }
+    pendingDeletionToastID = toast?.id
     pendingDeletionTask = Task { [weak self] in
       let ns = UInt64(max(1.0, delay) * 1_000_000_000)
       try? await Task.sleep(nanoseconds: ns)
@@ -154,6 +174,9 @@ final class DialogAPI: ObservableObject {
   func flushPendingDeletionImmediately() {
     pendingDeletionTask?.cancel()
     pendingDeletionTask = nil
+    let toastID = pendingDeletionToastID
+    pendingDeletionToastID = nil
+    if let toastID, toast?.id == toastID { dismissToast() }
     if let commit = pendingDeletionCommit {
       pendingDeletionCommit = nil
       commit()
@@ -181,40 +204,34 @@ final class DialogAPI: ObservableObject {
 struct DialogAPIHostModifier: ViewModifier {
   @ObservedObject var api: DialogAPI
 
-  private var confirmationBinding: Binding<Bool> {
-    Binding(
-      get: { api.confirmation != nil },
-      set: { if !$0 { api.confirmation = nil } }
-    )
-  }
-
   func body(content: Content) -> some View {
     content
-      .confirmationDialog(
-        api.confirmation?.title ?? "",
-        isPresented: confirmationBinding,
-        titleVisibility: .visible
-      ) {
-        if let request = api.confirmation {
-          Button(request.confirmTitle, role: request.isDestructive ? .destructive : nil) {
-            let action = request.onConfirm
-            api.confirmation = nil
-            action()
+      .confirmationDialog(api.options?.title ?? "", isPresented: Binding(
+        get: { api.options != nil },
+        set: { if !$0 { api.options = nil } }
+      ), titleVisibility: .visible) {
+        if let request = api.options {
+          ForEach(request.options) { option in
+            Button(role: option.role) {
+              api.options = nil
+              option.perform()
+            } label: {
+              Text(option.title)
+            }
           }
-          Button(request.cancelTitle, role: .cancel) {
-            api.confirmation = nil
-          }
+          Button(role: .cancel) { api.options = nil } label: { Text(request.cancelTitle) }
         }
       } message: {
-        if let msg = api.confirmation?.message, !msg.isEmpty {
-          Text(msg)
-        }
+        if let message = api.options?.message { Text(LocalizedStringKey(message)) }
+      }
+      .sheet(item: $api.sheet) { request in
+        request.content
       }
       .sheet(item: $api.wordSheet) { request in
         LightweightWordEditorSheet(request: request) {
           api.wordSheet = nil
         }
-        .presentationDetents([.height(216)])
+        .presentationDetents([.height(216), .large])
         .presentationDragIndicator(.hidden)
         .sheetCornerRadius(AppDesign.Radius.sheet)
       }
@@ -263,7 +280,7 @@ private struct TopLiquidToastPill: View {
         .foregroundStyle(iconColor)
         .allowsHitTesting(false)
 
-      Text(toast.message)
+      Text(LocalizedStringKey(toast.message))
         .font(.subheadline.weight(.medium))
         .foregroundStyle(AppDesign.ink)
         .lineLimit(2)
@@ -286,12 +303,15 @@ private struct TopLiquidToastPill: View {
           .background(Capsule().fill(AppDesign.accent))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(LocalizedStringKey(toast.undoTitle ?? "撤销")))
       }
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 10)
-    .liquidGlassCapsule(interactive: toast.hasUndo)
-    .allowsHitTesting(toast.hasUndo)
+    .background {
+      Color.clear.liquidGlassCapsule(interactive: false)
+        .allowsHitTesting(false)
+    }
   }
 }
 
@@ -364,6 +384,7 @@ private struct LightweightWordEditorSheet: View {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 8) {
           TextField("支持中、英文组合，最多 20 字符", text: $phrase)
+            .accessibilityIdentifier("vocabularyPhrase")
             .textFieldStyle(.plain)
             .font(.callout)
             .foregroundStyle(AppDesign.ink)

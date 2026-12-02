@@ -77,9 +77,15 @@ struct TypingSettingsView: View {
                 ForEach(translationTargets, id: \.self) { code in
                   Button {
                     AppHaptics.selection()
-                    controller.preferences.translationOutputLanguage = code
-                    Task { await styleLibrary.setTranslationTarget(code) }
-                    dialogAPI.showToast("默认翻译输出：\(catalogByCode[code] ?? code)", tone: .success)
+                    Task {
+                      let success = await styleLibrary.changeTranslationTargets(action: "selectTranslationTarget", target: code)
+                      if success {
+                        controller.preferences.translationOutputLanguage = code
+                        dialogAPI.showToast("默认翻译输出：\(catalogByCode[code] ?? code)", tone: .success)
+                      } else {
+                        dialogAPI.showToast(styleLibrary.error ?? "无法保存翻译目标", tone: .error)
+                      }
+                    }
                   } label: {
                     if controller.preferences.translationOutputLanguage == code {
                       Label(catalogByCode[code] ?? code, systemImage: "checkmark")
@@ -120,7 +126,7 @@ struct TypingSettingsView: View {
     }
     .softScrollEdges([.top, .bottom])
     .navigationTitle("打字设置")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
     .onAppear {
       Task { await styleLibrary.loadTranslation(force: false) }
     }

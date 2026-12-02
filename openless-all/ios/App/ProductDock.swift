@@ -8,7 +8,7 @@ enum PrimaryTab: Int, CaseIterable, Identifiable {
 
   var id: Int { rawValue }
 
-  var title: String {
+  var title: LocalizedStringKey {
     switch self {
     case .home: "概览"
     case .vocab: "词典"
@@ -36,7 +36,7 @@ enum FABAction: String, Identifiable {
 
   var id: String { rawValue }
 
-  var title: String {
+  var title: LocalizedStringKey {
     switch self {
     case .market: "风格市场"
     case .translation: "翻译"
@@ -70,6 +70,8 @@ struct ProductDock: View {
   @Namespace private var fabNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.appAccent) private var accent
 
   private var contextualAction: FABAction? {
     switch selectedTab {
@@ -99,25 +101,29 @@ struct ProductDock: View {
           }
       }
 
-      VStack(alignment: .trailing, spacing: 12) {
-        LiquidGlassGroup(spacing: 16) {
-          VStack(alignment: .trailing, spacing: 12) {
+      ZStack(alignment: .bottomTrailing) {
+        HStack(spacing: 10) {
+          primaryCapsule
+          Color.clear.frame(width: 56, height: 56).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        LiquidGlassGroup(spacing: reduceMotion ? 0 : 28) {
+          VStack(alignment: .trailing, spacing: 10) {
             if fabOpen {
               fabFlyoutMenu
                 .liquidGlassID("fab-menu", in: fabNS)
-                .transition(.scale(scale: 0.35, anchor: .bottomTrailing).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.25, anchor: .bottomTrailing).combined(with: .opacity))
             }
 
-            HStack(spacing: 12) {
-              primaryCapsule
-              fabButton
-                .liquidGlassID("fab-trigger", in: fabNS)
-            }
+            fabButton
+              .liquidGlassID("fab-trigger", in: fabNS)
           }
         }
+        .zIndex(1)
       }
+      .frame(maxWidth: 520)
       .padding(.horizontal, 14)
       .padding(.bottom, 8)
+      .frame(maxWidth: .infinity)
     }
     .animation(
       AppDesign.Motion.resolve(fabOpen ? AppDesign.Motion.menuOpen : AppDesign.Motion.menuClose, reduceMotion: reduceMotion),
@@ -126,7 +132,7 @@ struct ProductDock: View {
   }
 
   private var primaryCapsule: some View {
-    HStack(spacing: 2) {
+    HStack(spacing: 0) {
       ForEach(PrimaryTab.allCases) { tab in
         let isSelected = selectedTab == tab
         Button {
@@ -138,13 +144,15 @@ struct ProductDock: View {
         } label: {
           VStack(spacing: 3) {
             Image(systemName: tab.symbol)
-              .font(.system(size: 18, weight: isSelected ? .semibold : .medium))
-            Text(tab.title)
-              .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-              .lineLimit(1)
-              .minimumScaleFactor(0.85)
+              .font(.system(size: typeSize.isAccessibilitySize ? 22 : 19, weight: isSelected ? .semibold : .medium))
+            if !typeSize.isAccessibilitySize {
+              Text(tab.title)
+                .font(.caption2.weight(isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.76)
+            }
           }
-          .foregroundStyle(isSelected ? AppDesign.accent : AppDesign.inkSecondary)
+          .foregroundStyle(isSelected ? accent.foreground : AppDesign.ink)
           .frame(maxWidth: .infinity)
           .frame(height: 48)
           .background {
@@ -161,7 +169,8 @@ struct ProductDock: View {
           .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(tab.title)
+        .accessibilityLabel(Text(tab.title))
+        .accessibilityIdentifier("dockTab-\(tab.rawValue)")
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
       }
     }
@@ -181,7 +190,7 @@ struct ProductDock: View {
     } label: {
       Image(systemName: "plus")
         .font(.system(size: 22, weight: .semibold))
-        .foregroundStyle(fabOpen ? AppDesign.ink : AppDesign.accent)
+        .foregroundStyle(AppDesign.ink)
         .rotationEffect(.degrees(fabOpen ? 45 : 0))
         .frame(width: 56, height: 56)
         .contentShape(Circle())
@@ -210,7 +219,7 @@ struct ProductDock: View {
           HStack(spacing: 12) {
             Image(systemName: item.symbol)
               .font(.system(size: 16, weight: .semibold))
-              .foregroundStyle(index == 0 && contextualAction != nil ? AppDesign.accent : AppDesign.ink)
+              .foregroundStyle(index == 0 && contextualAction != nil ? accent.foreground : AppDesign.ink)
               .frame(width: 22)
             Text(item.title)
               .font(.callout.weight(.medium))
@@ -218,14 +227,16 @@ struct ProductDock: View {
             Spacer(minLength: 16)
           }
           .padding(.horizontal, 16)
-          .frame(height: 48)
+          .frame(minHeight: 48)
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("dockAction-\(item.rawValue)")
       }
     }
     .padding(.vertical, 6)
-    .frame(width: 204)
+    .frame(idealWidth: 224, maxWidth: 280)
+    .fixedSize(horizontal: true, vertical: false)
     .liquidGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
   }
 
@@ -239,36 +250,27 @@ struct ProductDock: View {
 /// Contextual floating bottom bar replacing the 4+1 Dock during multi-select mode (Vocabulary).
 struct SelectionActionDockBar: View {
   let selectedCount: Int
+  let emptyTitle: LocalizedStringKey
+  let leadingIcon: String
+  let leadingLabel: LocalizedStringKey
+  let onLeading: () -> Void
   let onDelete: () -> Void
 
   var body: some View {
-    HStack(spacing: 12) {
-      Text("已选 \(selectedCount) 项")
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(AppDesign.ink)
-        .padding(.leading, 8)
-      Spacer()
-      Button {
-        AppHaptics.impact(.medium)
-        onDelete()
-      } label: {
-        HStack(spacing: 6) {
-          Image(systemName: "trash")
-            .font(.system(size: 15, weight: .semibold))
-          Text("删除所选")
-            .font(.subheadline.weight(.semibold))
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 18)
-        .frame(height: 44)
-        .background(Capsule().fill(selectedCount > 0 ? AppDesign.danger : AppDesign.inkTertiary))
+    LiquidGlassGroup(spacing: 0) {
+      HStack(spacing: 10) {
+        LiquidGlassCircleButton(systemName: leadingIcon, accessibilityLabel: leadingLabel, size: 48, action: onLeading)
+          .disabled(selectedCount == 0)
+        Text(selectedCount > 0 ? "已选 \(selectedCount) 项" : emptyTitle)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(AppDesign.ink)
+          .frame(maxWidth: .infinity, minHeight: 48)
+          .liquidGlassCapsule(interactive: false)
+        LiquidGlassCircleButton(systemName: "trash", accessibilityLabel: "删除所选", foreground: AppDesign.danger,
+                                size: 48, action: onDelete)
+          .disabled(selectedCount == 0)
       }
-      .buttonStyle(.plain)
-      .disabled(selectedCount == 0)
     }
-    .padding(.horizontal, 12)
-    .frame(height: 56)
-    .liquidGlassCapsule(interactive: true)
     .padding(.horizontal, 14)
     .padding(.bottom, 8)
   }

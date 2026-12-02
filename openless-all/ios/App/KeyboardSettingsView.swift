@@ -32,7 +32,7 @@ struct KeyboardSettingsView: View {
     }
     .softScrollEdges([.top, .bottom])
     .navigationTitle("键盘设置")
-    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarTitleDisplayMode(.large)
   }
 
   private var layoutSection: some View {
@@ -83,7 +83,7 @@ struct KeyboardSettingsView: View {
           Slider(
             value: $controller.preferences.keyboardScale,
             in: 0.90...1.20,
-            step: 0.05
+            step: 0.10
           )
           .tint(AppDesign.accent)
         }
@@ -159,10 +159,12 @@ struct KeyboardSettingsView: View {
 
 // MARK: - 1:1 DictusEngine Keyboard Live Preview (Iron Law 08)
 
-private struct DictusKeyboardPreviewCard: View {
+struct DictusKeyboardPreviewCard: View {
   let scale: Double
   let placement: VoiceButtonPlacement
+  var compact = false
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var kbBackground: Color {
     colorScheme == .dark ? Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255) : Color(red: 209 / 255, green: 212 / 255, blue: 220 / 255)
@@ -173,109 +175,103 @@ private struct DictusKeyboardPreviewCard: View {
   }
 
   private var keyHeight: CGFloat {
-    34 * CGFloat(scale)
+    (compact ? 20 : 34) * CGFloat(scale)
   }
 
-  private let row1 = ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"]
-  private let row2 = ["A", "S", "D", "F", "G", "H", "J", "K", "L"]
-  private let row3 = ["Z", "X", "C", "V", "B", "N", "M"]
+  private var cornerRadius: CGFloat { compact ? 5.5 : 9 }
+  private var keySpacing: CGFloat { compact ? 2.5 : 4 }
+  private let row1 = Array("qwertyuiop").map(String.init)
+  private let row2 = Array("asdfghjkl").map(String.init)
+  private let row3 = Array("zxcvbnm").map(String.init)
 
   var body: some View {
-    VStack(spacing: 6) {
-      // Top toolbar
+    VStack(spacing: compact ? 3.5 : 6) {
       HStack(spacing: 8) {
-        OpenLessBrandMark(size: 24)
         Spacer()
         HStack(spacing: 4) {
-          Text("原文与润色")
-            .font(.caption2.weight(.semibold))
+          Image(systemName: "sparkles")
+          Text("口语精简")
           Image(systemName: "chevron.down")
-            .font(.system(size: 9, weight: .bold))
         }
+        .font(.system(size: compact ? 9 : 12, weight: .semibold))
         .foregroundStyle(AppDesign.ink)
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(Capsule().fill(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.07)))
+        .padding(.horizontal, compact ? 7 : 10)
+        .frame(height: compact ? 20 : 30)
+        .background(keyFill.opacity(0.82), in: Capsule())
 
         if placement == .toolbar {
-          Capsule()
-            .fill(AppDesign.dictusBlue)
-            .frame(width: 48, height: 32)
-            .overlay(
-              Image(systemName: "mic.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-            )
+          Image(systemName: "mic.fill")
+            .font(.system(size: compact ? 10 : 15, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: compact ? 31 : 50, height: compact ? 19 : 30)
+            .background(AppDesign.dictusBlue, in: Capsule())
+            .padding(2)
+            .overlay(Capsule().strokeBorder(keyFill.opacity(0.8), lineWidth: 1.5))
+        } else {
+          Image(systemName: "keyboard.chevron.compact.down")
+            .font(.system(size: compact ? 10 : 15))
+            .frame(width: compact ? 20 : 34, height: compact ? 20 : 34)
+            .background(keyFill, in: Circle())
         }
       }
-      .padding(.horizontal, 8)
-      .padding(.top, 8)
+      .padding(.horizontal, compact ? 3 : 8)
 
-      // Row 1
-      HStack(spacing: 4) {
+      HStack(spacing: keySpacing) {
         ForEach(row1, id: \.self) { key in keyCap(key) }
       }
-      // Row 2
-      HStack(spacing: 4) {
+      HStack(spacing: keySpacing) {
         ForEach(row2, id: \.self) { key in keyCap(key) }
       }
-      .padding(.horizontal, 14)
-      // Row 3
-      HStack(spacing: 4) {
-        iconKey("shift", width: 34)
+      .padding(.horizontal, compact ? 9 : 14)
+      HStack(spacing: keySpacing) {
+        iconKey("shift", width: compact ? 25 : 34)
         ForEach(row3, id: \.self) { key in keyCap(key) }
-        iconKey("delete.left", width: 34)
+        iconKey("delete.left", width: compact ? 25 : 34)
       }
-      // Row 4
-      HStack(spacing: 5) {
-        textKey("123", width: 42)
-        iconKey("globe", width: 34)
+      HStack(spacing: keySpacing) {
+        textKey("123", width: compact ? 27 : 39)
+        iconKey("globe", width: compact ? 22 : 32)
+        textKey("中", width: compact ? 22 : 32)
         textKey("空格", width: nil)
         if placement == .bottomRight {
-          RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(AppDesign.dictusBlue)
-            .frame(width: 48, height: keyHeight)
-            .overlay(
-              Image(systemName: "mic.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-            )
+          iconKey("mic.fill", width: compact ? 28 : 42, highlighted: true)
         }
-        textKey("换行", width: 54)
+        textKey("换行", width: compact ? 48 : 58, highlighted: true)
       }
-      .padding(.bottom, 8)
     }
-    .padding(.horizontal, 6)
-    .background(RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous).fill(kbBackground))
-    .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous).strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
-    .animation(AppDesign.Motion.quickSpring, value: scale)
-    .animation(AppDesign.Motion.quickSpring, value: placement)
+    .padding(compact ? 4 : 6)
+    .background(kbBackground, in: RoundedRectangle(cornerRadius: compact ? 15 : 20))
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: scale)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: placement)
+    .accessibilityHidden(true)
   }
 
   private func keyCap(_ label: String) -> some View {
     Text(label)
-      .font(.system(size: 14, weight: .regular))
+      .font(.system(size: compact ? 10.5 : 16))
       .foregroundStyle(AppDesign.ink)
       .frame(maxWidth: .infinity)
       .frame(height: keyHeight)
-      .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(keyFill))
+      .background(keyFill, in: RoundedRectangle(cornerRadius: cornerRadius))
   }
 
-  private func textKey(_ label: String, width: CGFloat?) -> some View {
+  private func textKey(_ label: LocalizedStringKey, width: CGFloat?, highlighted: Bool = false) -> some View {
     Text(label)
-      .font(.system(size: 12, weight: .medium))
-      .foregroundStyle(AppDesign.ink)
+      .font(.system(size: compact ? 9 : 12, weight: .medium))
+      .foregroundStyle(highlighted ? .white : AppDesign.ink)
+      .lineLimit(1)
+      .minimumScaleFactor(0.7)
       .frame(maxWidth: width == nil ? .infinity : nil)
       .frame(width: width, height: keyHeight)
-      .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(keyFill))
+      .background(highlighted ? AppDesign.dictusBlue : keyFill, in: RoundedRectangle(cornerRadius: cornerRadius))
   }
 
-  private func iconKey(_ name: String, width: CGFloat) -> some View {
+  private func iconKey(_ name: String, width: CGFloat, highlighted: Bool = false) -> some View {
     Image(systemName: name)
-      .font(.system(size: 13, weight: .medium))
-      .foregroundStyle(AppDesign.ink)
+      .font(.system(size: compact ? 10 : 14, weight: .medium))
+      .foregroundStyle(highlighted ? .white : AppDesign.ink)
       .frame(width: width, height: keyHeight)
-      .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(keyFill))
+      .background(highlighted ? AppDesign.dictusBlue : keyFill, in: RoundedRectangle(cornerRadius: cornerRadius))
   }
 }
 
