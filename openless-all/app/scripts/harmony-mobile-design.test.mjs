@@ -8,7 +8,8 @@ import ts from 'typescript';
 const root = new URL('../../harmony/entry/src/main/ets/', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
 function method(source, name) {
-  const start = source.indexOf('  private ' + name + '(');
+  const syncStart = source.indexOf('  private ' + name + '(');
+  const start = syncStart >= 0 ? syncStart : source.indexOf('  private async ' + name + '(');
   assert.ok(start >= 0, name);
   const open = source.indexOf('{', start);
   let depth = 1;
@@ -90,6 +91,74 @@ test('vocabulary validates trimmed case-insensitive duplicates, edit identity an
     const body = source.slice(start, source.indexOf('\n  private ', start + 1));
     assert.ok(body.indexOf('this.phraseError(') < body.indexOf(call));
   }
+});
+
+test('vocabulary edit save and inline error both use live validation excluding the edited identity', () => {
+  const source = read('pages/LibraryPages.ets');
+  const start = source.indexOf('if (this.editingPhrase)');
+  const editor = source.slice(start, source.indexOf("Text(this.detailPhrase())", start));
+  assert.match(editor, /usable: !this\.busy && this\.phraseError\(this\.editDraft, this\.selectedId\)\.length === 0/);
+  assert.match(editor, /if \(this\.phraseError\(this\.editDraft, this\.selectedId\)\.length > 0\)/);
+  assert.match(editor, /Text\(this\.phraseError\(this\.editDraft, this\.selectedId\)\)/);
+});
+
+test('vocabulary deletion requires native confirmation; cancel, stale selection, repeats and errors are safe', async () => {
+  const source = read('pages/LibraryPages.ets');
+  const calls = [];
+  let dialog;
+  let finish;
+  let fail = false;
+  const { Vocabulary } = compile('export class Vocabulary { ' +
+    method(source, 'confirmRemoveSelected') + method(source, 'removeSelected') + ' }', {
+    Palette: { danger: () => 'danger' },
+    notify: () => {},
+    Api: { removeVocabulary: async (id) => {
+      calls.push(id);
+      if (fail) throw new Error('storage unavailable');
+      await new Promise((resolve) => { finish = resolve; });
+    } },
+  });
+  const vocab = new Vocabulary();
+  vocab.selectedId = 'one';
+  vocab.busy = false;
+  vocab.detailPhrase = () => 'OpenLess';
+  vocab.closeSheet = () => calls.push('close');
+  vocab.reload = async () => calls.push('reload');
+  let dialogs = 0;
+  vocab.getUIContext = () => ({ showAlertDialog: (options) => { dialogs++; dialog = options; } });
+  vocab.confirmRemoveSelected();
+  assert.equal(calls.length, 0, 'opening the dialog never persists a deletion');
+  vocab.confirmRemoveSelected();
+  assert.equal(dialogs, 1, 'only one confirmation is shown');
+  dialog.primaryButton.action();
+  assert.equal(vocab.deleteConfirmOpen, false);
+  vocab.confirmRemoveSelected();
+  dialog.cancel();
+  assert.equal(calls.length, 0, 'outside/back dismissal does not delete');
+  vocab.confirmRemoveSelected();
+  vocab.selectedId = 'two';
+  dialog.secondaryButton.action();
+  assert.equal(calls.length, 0, 'confirmation cannot target a different selection');
+  vocab.selectedId = 'one';
+  vocab.confirmRemoveSelected();
+  dialog.secondaryButton.action();
+  assert.equal(vocab.busy, true);
+  dialog.secondaryButton.action();
+  assert.deepEqual(calls, ['one'], 'busy gate prevents duplicate IPC');
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(vocab.busy, false);
+  assert.equal(vocab.selectedId, '');
+  assert.deepEqual(calls, ['one', 'close', 'reload']);
+  fail = true;
+  vocab.selectedId = 'two';
+  vocab.confirmRemoveSelected();
+  dialog.secondaryButton.action();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(vocab.selectedId, 'two', 'failure keeps the entry selected for retry');
+  assert.equal(vocab.busy, false);
+  assert.equal(vocab.error, 'storage unavailable');
+  assert.match(source, /label: '删除词条'[\s\S]*?onTap: \(\) => \{\s*this\.confirmRemoveSelected\(\)/);
 });
 
 test('history rejects inverted calendar dates without silently exchanging endpoints', () => {

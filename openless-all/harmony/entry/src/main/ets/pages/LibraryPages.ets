@@ -144,11 +144,13 @@ export struct VocabPage {
   private filtered(): DictionaryEntry[] {
     const needle: string = this.query.trim().toLowerCase();
     const result: DictionaryEntry[] = [];
-    for (let index = 0; index < this.entries.length; index++) {
-      const entry: DictionaryEntry = this.entries[index];
+    const entries: DictionaryEntry[] = this.entries;
+    const source: number = this.source;
+    for (let index = 0; index < entries.length; index++) {
+      const entry: DictionaryEntry = entries[index];
       const origin: string = this.sourceOf(entry);
-      if (this.source === 1 && origin !== 'learned') continue;
-      if (this.source === 2 && origin !== 'manual') continue;
+      if (source === 1 && origin !== 'learned') continue;
+      if (source === 2 && origin !== 'manual') continue;
       if (needle.length > 0 && entry.phrase.toLowerCase().indexOf(needle) < 0) continue;
       result.push(entry);
     }
@@ -157,8 +159,10 @@ export struct VocabPage {
 
   /** `-1` when the selection is empty or the entry disappeared after a reload. */
   private detailIndex(): number {
-    for (let index = 0; index < this.entries.length; index++) {
-      if (this.entries[index].id === this.selectedId) return index;
+    const entries: DictionaryEntry[] = this.entries;
+    const selectedId: string = this.selectedId;
+    for (let index = 0; index < entries.length; index++) {
+      if (entries[index].id === selectedId) return index;
     }
     return -1;
   }
@@ -227,8 +231,9 @@ export struct VocabPage {
     if (phrase.length === 0) return '请输入词条';
     if (phrase.length > 20) return '词条最多 20 字符';
     const normalized: string = phrase.toLowerCase();
-    for (let index: number = 0; index < this.entries.length; index++) {
-      const entry: DictionaryEntry = this.entries[index];
+    const entries: DictionaryEntry[] = this.entries;
+    for (let index: number = 0; index < entries.length; index++) {
+      const entry: DictionaryEntry = entries[index];
       if (entry.id !== excludingId && entry.phrase.trim().toLowerCase() === normalized) return '词条已存在';
     }
     return '';
@@ -290,18 +295,49 @@ export struct VocabPage {
     }
   }
 
-  private async removeSelected(): Promise<void> {
+  private deleteConfirmOpen: boolean = false;
+
+  private confirmRemoveSelected(): void {
     const id: string = this.selectedId;
-    if (id.length === 0) return;
+    if (id.length === 0 || this.busy || this.deleteConfirmOpen) return;
+    this.deleteConfirmOpen = true;
+    this.getUIContext().showAlertDialog({
+      title: '删除词条？',
+      message: '将删除「' + this.detailPhrase() + '」，此操作不可撤销。',
+      primaryButton: {
+        value: '取消',
+        defaultFocus: true,
+        action: () => { this.deleteConfirmOpen = false; }
+      },
+      secondaryButton: {
+        value: '删除',
+        fontColor: Palette.danger(),
+        action: () => {
+          this.deleteConfirmOpen = false;
+          this.removeSelected(id);
+        }
+      },
+      cancel: () => { this.deleteConfirmOpen = false; }
+    });
+  }
+
+  private async removeSelected(id: string): Promise<void> {
+    // A delayed confirmation must never delete a newly selected word.
+    if (id.length === 0 || id !== this.selectedId || this.busy) return;
+    this.busy = true;
     try {
       await Api.removeVocabulary(id);
-      this.selectedId = '';
-      this.closeSheet();
+      if (this.selectedId === id) {
+        this.selectedId = '';
+        this.closeSheet();
+      }
       notify('已删除词条');
       await this.reload();
     } catch (error) {
       this.error = (error as Error).message;
       notify('删除失败：' + this.error);
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -562,10 +598,14 @@ export struct VocabPage {
                     this.editDraft = value;
                   }
                 })
+                if (this.phraseError(this.editDraft, this.selectedId).length > 0) {
+                  Text(this.phraseError(this.editDraft, this.selectedId))
+                    .fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
+                }
                 Row({ space: Space.sm }) {
                   PrimaryButton({
                     label: this.busy ? '保存中…' : '保存',
-                    usable: !this.busy && this.editDraft.trim().length > 0,
+                    usable: !this.busy && this.phraseError(this.editDraft, this.selectedId).length === 0,
                     onTap: () => {
                       this.saveEditedPhrase();
                     }
@@ -658,7 +698,7 @@ export struct VocabPage {
           tone: 'danger',
           usable: this.selectedId.length > 0 && !this.busy,
           onTap: () => {
-            this.removeSelected();
+            this.confirmRemoveSelected();
           }
         })
         .width('100%')

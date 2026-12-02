@@ -1,0 +1,90 @@
+# OpenLess 鸿蒙 API 23 原生开发与 DevEco CLI 门禁规范
+
+## 必须遵守的开发红线
+
+- **UI 100% 原生 ArkTS / ArkUI**：禁止 WebView、ArkWeb、React 或桌面 Web 页面承载主 App / IME UI；HTML 仅作设计参考。视图派发意图并渲染 Core 确认的快照，不伪造持久化、登录、解锁或同步成功状态。
+- **最低运行版本 API 23**：高版本 SDK 能编译不等于低版本设备可调用。当前以 API 26 SDK 编译、最低兼容 `6.1.0(23)`；不得为消除报错提高最低版本。可选高版本能力必须先检查设备 API / SysCap，再访问接口；API 23 路径须有原生降级。
+- **严格类型**：禁止 `any` / `unknown`，禁止 `as any` / `as unknown` 绕过检查；显式声明 interface、回调参数、数组元素和返回值。优先 SDK 现成类型，不把 TS 编译器的转译成功当作 ArkTS 类型检查通过。
+- **布局父子关系**：`Blank()` 只能放在 `Row` / `Column` / `Flex` 线性容器中，不能直接放在 `Stack` 中（包括条件分支 / ForEach 间接包裹）。叠层占位用有明确尺寸的原生容器。
+- **剪贴板 / 密码安全**：保留系统 `PasteButton` 安全组件；只在其成功授权回调与现有访问门控通过后读取剪贴板。不得伪装点击、用普通按钮绕过授权或自动读取。保留 `SecurityMode` 订阅、初始查询、未知状态 fail-closed 及密码框语音 / 学习 / 剪贴板限制。
+- **手机与 2-in-1 同时验收**：使用实时底部导航栏 inset，不写死手势条高度；根页为 Dock 留净空，二级页、键盘与弹层正确隐藏 / 禁用 Dock。按窗口断点而非设备名切换布局；保留平板 / PC 原生 rail、旋转与缩放、键鼠焦点、快捷键、悬浮窗避让和状态保持。
+- 未经必要性论证与专项回归，不修改 `PanelLayout.ets` / `KeyHoldGesture.ets` / `SymbolGesture.ets`。
+- 破坏性操作必须原生二次确认；取消、返回、外部点击不落盘。确认固定目标 ID，防过期选中项与重复提交；编辑校验须实时禁用提交并显示原因，提交入口仍需再次校验。
+
+## 先查本地声明与文档，再写代码
+
+以下环境为本机已验证配置；换机器时调整路径，不提交个人签名材料：
+
+```sh
+export DEVECO_CLI_CLT_PATH=/home/aeoform/.local/share/harmony/versions/26.0.0.851/command-line-tools
+export DEVECOCLI=/home/aeoform/.nvm/versions/node/v26.13.1/bin/devecocli
+export SDK_ETS="$DEVECO_CLI_CLT_PATH/sdk/default/openharmony/ets"
+
+"$DEVECOCLI" --version
+"$DEVECOCLI" docs search showAlertDialog --limit 5
+# 从搜索结果复制 documentId，再读取全文（不要猜 ID）：
+"$DEVECOCLI" docs read '<documentId>'
+rg -n 'showAlertDialog|@since' "$SDK_ETS/api/@ohos.arkui.UIContext.d.ts"
+rg -n 'primaryButton|secondaryButton|defaultFocus|fontColor' "$SDK_ETS/component/alert_dialog.d.ts"
+```
+
+重点检查 `@since`、`@throws`、参数类型、系统能力及布局限制。本次采用的 `UIContext.showAlertDialog` 自 API 10 可用，其按钮声明在 `alert_dialog.d.ts`；不是把 Web 弹窗搬进 ArkUI。
+
+## 小步门禁：每个 UI / 类型改动后执行
+
+从仓库根目录开始。CLI 1.3.1-stable 的裸 `devecocli check` **仅显示帮助并退出 1**，必须指定 `lint` 或 `compat`。
+
+```sh
+cd /opt/openless-spare/openless-all/harmony
+
+# 快速检查改动文件；不自动 --fix，先审查报告。
+"$DEVECOCLI" check lint entry/src/main/ets/pages/LibraryPages.ets --limit 30
+# 工程原生视图全量扫描，使用仓库 code-linter.json5 的官方推荐规则集。
+"$DEVECOCLI" check lint entry/src/main/ets \
+  --format json --output-path /tmp/openless-harmony-lint.json
+
+# 兼容性扫描先获取真实版本字符串，不能猜参数。
+"$DEVECOCLI" check compat versions --format json
+# 仅在支持的平台执行；复制 versions 输出中的实际版本：
+"$DEVECOCLI" check compat --source-version '<source>' --target-version '<target>'
+```
+
+**Linux 限制**：本机 CLI 明确返回 `compat only supports macOS and Windows`。因此本机 lint 成功不等于完成 API 23 compat 扫描；必须结合 `.d.ts` / 版本保护、真实 ArkTS 构建和 API 23 实机测试，必要时到 macOS / Windows 的 DevEco Studio 环境（设置 `DEVECO_CLI_STUDIO_PATH`）补跑 compat。不得把“不支持”记录为通过。
+
+### 构建与签名测试包
+
+先用仓库脚本准备 Rust / Rime / 原生工程 staging 并构建签名测试 HAP，避免在源码树塞入生成文件：
+
+```sh
+cd /opt/openless-spare
+bash openless-all/harmony/scripts/build-harmony-app.sh
+
+# 后续小步原生编译可用官方 CLI 检查已准备的 staging 工程。
+# 源码改动后先重新运行上面的脚本同步 staging，不能验证旧副本。
+export OPENLESS_RIME_PREFIX="${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/mobile-rime/harmony/install"
+export HVIGOR_USER_HOME="${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/hvigor"
+cd "${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project"
+# 若曾以不同环境启动 daemon，先停止它，避免沿用缺失 Rime 变量的旧环境。
+DEVECO_SDK_HOME="$DEVECO_CLI_CLT_PATH/sdk" \
+  "$DEVECO_CLI_CLT_PATH/tool/node/bin/node" \
+  "$DEVECO_CLI_CLT_PATH/hvigor/bin/hvigorw.js" --stop-daemon
+"$DEVECOCLI" build --product default --modules entry@default --build-mode debug
+```
+
+CLI 原生编译不能替代 Rust / Rime 准备或测试签名流程；最终交付包以仓库脚本输出为准。本地 debug 签名不代表 AppGallery 发布签名。
+
+### 提交前最终门禁
+
+```sh
+cd /opt/openless-spare
+node --test openless-all/app/scripts/harmony-*.test.mjs
+node openless-all/harmony/scripts/audit-harmony-ipc.mjs --check
+git diff --check
+bash openless-all/harmony/scripts/verify-harmony-hap.sh \
+  "${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/entry-default-signed.hap"
+```
+
+- lint / build **error 必须清零**；warning 逐项判断，不盲目禁规则或为降计数重写安全 / 多端架构。官方推荐 lint 主要覆盖性能与跨设备建议，ArkTS 严格类型仍由真实编译门禁保证。
+- 本次全量 lint 初跑为 0 errors / 104 warnings；修复词典范围内三处循环状态读取后为 **0 errors / 101 warnings**。其余包含组件拆分、颜色、导航与性能建议，不扩大为全站重构。官方 CLI build 也已在 staging 实际通过；初次缺少 Rime 环境、旧 daemon 沿用环境导致的失败已通过上述模板排除。
+- 测试应覆盖删除取消 / 确认 / 错误 / 过期目标 / 防重复，编辑空值 / 大小写重复 / 超长 / 自身身份排除，以及 IME 安全与多端布局。不得仅更新正则断言来掩盖行为回归。
+- 报告必须区分静态检查、编译、签名验证与实机验收；提交前检查工作区，不默认推送。
