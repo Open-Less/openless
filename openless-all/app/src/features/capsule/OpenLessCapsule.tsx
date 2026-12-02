@@ -208,7 +208,7 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
         : [{ transform: from.transform }, { transform: target.transform }],
       {
         duration: transformDuration,
-        easing: leaving ? motionEasing('in') : 'ease',
+        easing: leaving ? motionEasing('in') : 'cubic-bezier(0.2, 1.24, 0.36, 1)',
         fill: 'both',
       },
     );
@@ -218,7 +218,7 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
         [{ opacity: from.opacity }, { opacity: target.opacity }],
         {
           duration: scaledDuration(tokens.toolbar.surfaceOpacityMs, 'toolbar', tokens),
-          easing: 'ease',
+          easing: motionEasing('out'),
           fill: 'both',
         },
       );

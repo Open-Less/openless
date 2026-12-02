@@ -342,8 +342,8 @@ button:disabled {
   opacity: 1;
   overflow: clip;
   transition:
-    height var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong),
-    opacity var(--ol-m-accordion-collapse, 200ms) ease-out var(--ol-m-accordion-content-delay, 40ms);
+    height var(--ol-m-accordion-duration, 300ms) var(--ease-out-strong),
+    opacity var(--ol-m-accordion-collapse, 210ms) var(--ease-out-strong) var(--ol-m-accordion-content-delay, 40ms);
 }
 .ol-collapse[data-starting-style],
 .ol-collapse[data-ending-style],
@@ -359,7 +359,7 @@ button:disabled {
 .ol-collapse > div {
   min-height: 0;
   overflow: hidden;
-  transition: transform var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong)
+  transition: transform var(--ol-m-accordion-duration, 300ms) var(--ease-spring-soft)
     var(--ol-m-accordion-content-delay, 40ms);
 }
 .ol-collapse[data-starting-style] > div,
@@ -392,7 +392,7 @@ button:disabled {
   font-size: 12px;
 }
 .ol-expandable-text svg {
-  transition: transform var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong);
+  transition: transform var(--ol-m-accordion-duration, 300ms) var(--ease-spring-soft);
 }
 .ol-drag-handle {
   display: flex;

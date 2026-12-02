@@ -60,8 +60,8 @@
   text-wrap: pretty;
   transform-origin: var(--transform-origin);
   transition:
-    opacity var(--ol-m-tooltip-opacity, 100ms) ease-out,
-    transform var(--ol-m-tooltip-duration, 140ms) var(--ease-out-strong);
+    opacity var(--ol-m-tooltip-opacity, 110ms) var(--ease-out-strong),
+    transform var(--ol-m-tooltip-duration, 180ms) var(--ease-spring-soft);
 }
 .ol-tooltip-bubble[data-wrap] {
   max-width: min(320px, calc(var(--available-width) / var(--ol-interface-scale, 1)));

@@ -979,7 +979,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
                 : 'ol-opacity-in var(--duration-reduced) var(--ease-out) both'
             : leaving
               ? `capsule-out var(--ol-m-toolbar-exit, ${exitMs}ms) var(--ease-in) forwards`
-              : 'capsule-in var(--ol-m-toolbar-transform, 160ms) ease both',
+              : 'capsule-in var(--ol-m-toolbar-transform, 220ms) var(--ease-spring-soft) both',
         transformOrigin: 'center',
         willChange: isClassic ? 'auto' : 'transform, opacity',
       }}
