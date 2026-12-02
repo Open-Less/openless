@@ -1,11 +1,10 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { uiMaterial } from '@kit.ArkUI';
 import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
-import { Store } from '../common/Store';
 import { dockImageOf, hasDockImage, symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
 
-// ProductDock.swift:186-193 keeps the isolated platter circular at 62pt.
+// Final mobile design: a stable four-item dock and an independent 56vp action button.
 const DOCK_HEIGHT: number = Layout.DOCK_HEIGHT;
 const DOCK_GAP: number = 10;
 
@@ -31,17 +30,8 @@ export class DockMaterialModifier implements AttributeModifier<CommonAttribute> 
  * Huawei multi-input guidance:
  * https://developer.huawei.com/consumer/cn/doc/best-practices-V14/bpta-multi-interaction-V14
  */
-/**
- * iOS `ProductDock` (ProductDock.swift), frame-verified against the demo video:
- *
- *   collapsed  one pill (概览/历史/词典/设置) + a separate Styles pill
- *   expanded   a circular Dictionary platter + a three-item Styles platter:
- *              Dict… | My Style | Marketplace | Translation targets
- *
- * Selected item = accentSoft capsule with accent glyph+label; unselected glyphs
- * use the primary text colour (black in light, white in dark), not grey.
- * Expansion animates 0.28s with a 0.12s easeOut handoff (ProductDock.swift:149,159).
- * https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-animatorproperty
+/** Final mobile DESIGN_SPEC.navV2: 概览 / 词典 / 风格 / 设置 + native menu.
+ * API 23 uses native blur; API 26 material is capability- and version-guarded.
  */
 @Component
 export struct ProductDock {
@@ -77,11 +67,6 @@ export struct ProductDock {
     return this.hasMaterial() ? BlurStyle.NONE : BlurStyle.COMPONENT_ULTRA_THICK;
   }
 
-  /** The styles pill stays expanded for its four sections, 翻译目标 included. */
-  private expanded(): boolean {
-    return Nav.rootOf(this.route) === Nav.STYLE || this.route === Nav.TRANSLATION;
-  }
-
   /**
    * System immersive material for the floating dock (the「沉浸光感」look used by
    * Melotopia and HarmonyOS first-party apps). It is an API 26 surface, so older
@@ -107,11 +92,6 @@ export struct ProductDock {
     return undefined;
   }
 
-  private openStyle(section: number): void {
-    Store.put<number>('styleSection', section);
-    Nav.go(Nav.STYLE);
-  }
-
   /** iOS swaps the whole dock with a spring, not a crossfade. */
   private animateDock(action: () => void): void {
     if (this.reduceMotion) {
@@ -129,25 +109,19 @@ export struct ProductDock {
    * attributes instead of capturing a computed Boolean when the item is created.
    */
   private primaryActive(id: string): boolean {
-    return !this.expanded() && Nav.rootOf(this.route) === id;
+    return this.route === id;
   }
 
   build() {
-    // iOS renders two bars: the primary pill and the styles pill. Collapsed =
-    // 4 + 1; expanded = 词典 + the three style sections (ProductDock.swift:13-24).
+    // Native popup is window-managed, never clipped by a card-local container.
     Row({ space: DOCK_GAP }) {
       Row() {
-        if (this.expanded()) {
-          this.item(Nav.VOCAB, '词典', 'dict')
-        } else {
-          ForEach(Nav.DOCK_MAIN, (id: string) => {
-            this.item(id, Nav.label(id), id)
-          }, (id: string) => 'dock-' + id)
-        }
+        ForEach(Nav.DOCK_MAIN, (id: string) => {
+          this.item(id, Nav.label(id), id)
+        }, (id: string) => 'dock-' + id)
       }
       .id('dock-primary-platter')
-      .layoutWeight(this.expanded() ? 0 : 1)
-      .width(this.expanded() ? DOCK_HEIGHT : undefined)
+      .layoutWeight(1)
       .constraintSize({ minHeight: DOCK_HEIGHT })
       .padding(Space.xxs)
       .linearGradient(this.pillGradient())
@@ -158,20 +132,15 @@ export struct ProductDock {
       .shadow(floatShadow())
       .attributeModifier(this.materialModifier)
 
-      Row() {
-        if (this.expanded()) {
-          this.styleItem('我的风格', 'style', 0)
-          this.styleItem('风格市场', 'marketplace', 1)
-          this.styleItem('翻译目标', 'translation', 2)
-        } else {
-          this.item(Nav.STYLE, '风格', 'style')
-        }
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(symbolOf('add')).fontSize(Size.iconLarge).fontColor([Palette.text1()])
       }
-      .id('dock-style-platter')
-      .layoutWeight(this.expanded() ? 1 : 0)
-      .width(this.expanded() ? undefined : DOCK_HEIGHT)
-      .constraintSize({ minHeight: DOCK_HEIGHT })
-      .padding(Space.xxs)
+      .id('dock-more')
+      .width(DOCK_HEIGHT)
+      .height(DOCK_HEIGHT)
+      .accessibilityText('更多：风格市场、翻译、历史')
+      .hoverEffect(HoverEffect.Highlight)
+      .bindMenu(this.moreMenu, { placement: Placement.TopRight })
       .linearGradient(this.pillGradient())
       .backgroundColor(this.pillFill())
       .backgroundBlurStyle(this.pillBlur())
@@ -206,7 +175,7 @@ export struct ProductDock {
     }
     .id('dock-' + key)
     .layoutWeight(1)
-    .constraintSize({ minHeight: 54 })
+    .constraintSize({ minHeight: 48 })
     .borderRadius(Radius.pill)
     .backgroundColor(this.primaryActive(id) ? Palette.accentSoft() : Color.Transparent)
     .hoverEffect(HoverEffect.Highlight)
@@ -224,42 +193,12 @@ export struct ProductDock {
   }
 
   @Builder
-  styleItem(label: string, symbol: string, section: number) {
-    Button({ type: ButtonType.Normal }) {
-      Column({ space: 2 }) {
-        if (hasDockImage(symbol)) {
-          Image(dockImageOf(symbol))
-            .width(Size.icon).height(Size.icon)
-            .objectFit(ImageFit.Contain)
-            .fillColor(this.styleActive(section) ? Palette.accent() : Palette.text1())
-            .accessibilityLevel('no')
-        } else {
-          SymbolGlyph(symbolOf(symbol)).fontSize(Size.icon)
-            .fontColor([this.styleActive(section) ? Palette.accent() : Palette.text1()])
-        }
-        Text(label).fontSize(Type.caption2).lineHeight(Leading.caption2)
-          .fontColor(this.styleActive(section) ? Palette.accent() : Palette.text2())
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .width('100%')
+  moreMenu() {
+    Menu() {
+      MenuItem({ content: '风格市场' }).onClick(() => Nav.go(Nav.MARKET))
+      MenuItem({ content: '翻译' }).onClick(() => Nav.go(Nav.TRANSLATION))
+      MenuItem({ content: '历史' }).onClick(() => Nav.go(Nav.HISTORY))
     }
-    .id('dock-style-' + section.toString())
-    .layoutWeight(1)
-    .constraintSize({ minHeight: 54 })
-    .borderRadius(Radius.pill)
-    .backgroundColor(this.styleActive(section) ? Palette.accentSoft() : Color.Transparent)
-    .hoverEffect(HoverEffect.Highlight)
-    .accessibilityText(label)
-    .accessibilitySelected(this.styleActive(section))
-    .onClick(() => {
-      if (section === 2) Nav.go(Nav.TRANSLATION);
-      else this.openStyle(section);
-    })
-  }
-
-  private styleActive(section: number): boolean {
-    if (section === 2) return this.route === Nav.TRANSLATION;
-    return this.route === Nav.STYLE && this.section === section;
   }
 }
 
@@ -270,7 +209,7 @@ export struct ProductRail {
   @StorageLink('styleSection') section: number = 0;
 
   private active(id: string): boolean {
-    const destination: string = this.route === Nav.TRANSLATION ? Nav.STYLE : Nav.rootOf(this.route);
+    const destination: string = this.route === Nav.HISTORY ? Nav.HISTORY : Nav.rootOf(this.route);
     return destination === id;
   }
 
@@ -327,7 +266,8 @@ export struct ProductRail {
   }
 
   private styleSelected(section: number): boolean {
-    return section === 2 ? this.route === Nav.TRANSLATION : this.route === Nav.STYLE && this.section === section;
+    if (section === 2) return this.route === Nav.TRANSLATION;
+    return section === 1 ? this.route === Nav.MARKET : this.route === Nav.STYLE;
   }
 
   @Builder
@@ -346,8 +286,7 @@ export struct ProductRail {
       .onClick(() => {
         if (section === 2) Nav.go(Nav.TRANSLATION);
         else {
-          Store.put<number>('styleSection', section);
-          Nav.go(Nav.STYLE);
+          Nav.go(section === 1 ? Nav.MARKET : Nav.STYLE);
         }
       })
   }

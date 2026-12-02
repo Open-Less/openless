@@ -138,15 +138,13 @@ assert.doesNotMatch(shell + theme, /NO_RAIL/, 'wide navigation must not be force
 assert.match(shell, /Layout\.bodyMax/, 'split pages must not be limited to single-column width');
 assert.match(index, /return Nav\.back\(\)/, 'system back follows the shared navigation model');
 
-// 3b. iOS dock: fixed circular Dictionary platter + three-item Styles platter when expanded.
-for (const label of ['我的风格', '风格市场', '翻译目标']) {
-  assert.ok(navigation.includes(`'${label}'`), `expanded dock must offer ${label}`);
+// 3b. Final mobile dock: stable four destinations + a native global menu.
+for (const label of ['风格市场', '翻译', '历史']) {
+  assert.ok(navigation.includes(`content: '${label}'`), `global menu must offer ${label}`);
 }
-assert.match(
-  navigation,
-  /this\.item\(Nav\.VOCAB, '词典'/,
-  'expanded dock keeps 词典 as the way back',
-);
+assert.match(nav, /DOCK_MAIN: string\[\] = \[Nav\.OVERVIEW, Nav\.VOCAB, Nav\.STYLE, Nav\.SETTINGS\]/);
+assert.match(navigation, /\.bindMenu\(this\.moreMenu/);
+assert.doesNotMatch(navigation, /this\.expanded\(\)/);
 assert.match(navigation, /Motion\.dock/, 'dock expansion uses the iOS 0.28s timing');
 assert.doesNotMatch(shell, /DockScrim\(/, 'the dock material must not get an extra opaque scrim');
 assert.doesNotMatch(navigation, /icon2\(\)\)\]/g, 'unselected dock glyphs use the primary ink');

@@ -1,0 +1,64 @@
+# HarmonyOS mobile alignment — independent review handoff
+
+## Baseline and scope
+
+- Branch: `harmony-ime-alignment`.
+- Pre-merge native App / IME checkpoint: `be92f258` (72 Harmony tests passed before committing).
+- Merge: `67c819fa`, incorporating `origin/beta` at `3ae4ba20`.
+- Design sources: `docs/design/mobile-design-summary.md`, `mobile-ui-interaction-audit.md`, `mobile-ui-inventory.md`, and the final `DESIGN_SPEC.navV2` / P01–P16 boards in `mobile-ui-wireframe.html`.
+- The inventory contains archived navigation descriptions. Final HTML and summary take precedence: **概览 / 词典 / 风格 / 设置**, with **市场 / 翻译 / 历史** in the global menu.
+- HTML is a design reference only. No Web/React runtime or assets were added to Harmony.
+
+## Merge decisions
+
+Eleven conflicted paths were resolved:
+
+- `.github/workflows/ci.yml`: use beta's unified CI architecture (including its Harmony HAP job).
+- `.github/workflows/release-harmony.yml` and five retired CI/release scripts/tests: accept beta's removals; do not resurrect obsolete workflows alongside `scripts/cicd/`.
+- `openless-all/README{,.zh}.md`: retain incoming documentation, but point Harmony builds to the native `build-harmony-app.sh`, not the deleted Web frontend builder.
+- `prepare-harmony-sdk.sh`: retain the branch's checksum-pinned, ordered API 26 SDK shards, SDK validation and API 23-compatible product contract. API 26 is the compile toolchain, not the minimum device API. Adapt the incoming packaging test to this SDK source contract; the existing executable SDK fixture tests remain in place.
+- `ipc-audit.json`: regenerate from merged sources, rather than picking either branch's counters. Result: **208 total / 112 wired / 96 unimplemented**. This audit includes shared desktop IPC names; it is not a claim that every command has a native mobile screen.
+
+## Changes against the final mobile design
+
+| Design / audit | Native Harmony change |
+| --- | --- |
+| DOCK-01 / FAB-01 / P01–P08 | Replace compact dual-dock expansion with four stable root buttons and a separate 56vp native menu button. Native `bindMenu` handles popup dismissal, focus and viewport placement; do not embed the HTML Portal/metaball implementation. |
+| SET-01 / P08 / P11 / P12 | Add explicit market routing; treat history, market and translation as secondary tasks. Hide/disable compact Dock there and restore the originating root on back. Preserve the wide native rail and PC shortcut ordering. |
+| DOCK-01 / SET-01 | Reserve 104vp plus the actual navigation-bar inset below compact root content. Retain wide-window rail clearance and capsule collision handling. |
+| HIST-01 / M08 | Place compact history search below the list; keep it near the list on wide workspaces. Reject inverted calendar dates without mutating the accepted range. Compute exclusive end using the next calendar day, not a fixed 24-hour addition. |
+| MKT-01 / M14 | Place compact market search below the list. Installation updates installed badges from the confirmed local pack snapshot without refetching/replacing the entire market list or clearing its query/selection. |
+| VOC-01 / M09 | Validate trimmed, case-insensitive duplicate phrases and 20-character limits before add/edit IPC. Disable invalid additions, display inline validation, reject repeat submissions while busy. Core remains the persistence authority. Remove the lightweight vocabulary sheet's drag handle. |
+| BG-02 / keyboard palette | Match App dark canvas/surface to `#000000` / `#1C1C1E`; neutralize IME selected-panel fill, remove dark key shadow and use the design's blue microphone accent. |
+| API 23 / native platform | Add an all-view regression check against `Blank()` in Stack ancestry. Keep existing version guards for optional API 26 dock material, native `PasteButton`, SecurityMode policy, and IME geometry/gesture ownership. |
+
+`PanelLayout.ets`, `KeyHoldGesture.ets`, and `SymbolGesture.ets` were not changed in this alignment pass.
+
+## Verification and acceptance boundaries
+
+Run from repository root:
+
+```sh
+node --test openless-all/app/scripts/harmony-*.test.mjs
+node openless-all/harmony/scripts/audit-harmony-ipc.mjs --check
+git diff --check
+bash openless-all/harmony/scripts/build-harmony-app.sh
+```
+
+Final results: **79 tests passed, 0 failed**, IPC audit `--check` passed, and `git diff --check` passed. The native build completed successfully, generated a locally debug-signed `entry-default-signed.hap`, and `verify-harmony-hap.sh` verified its signature, native libraries, Rime data and absence of the removed Web bundle. HAP identity: **2.0.4 / 152**, minimum API metadata **60100023 (6.1 / API 23)**, compile SDK **26.0.0.105**.
+
+The new design regression file exercises native navigation/back origins, Dock visibility, phrase validation, date rejection, market refresh behavior, dark tokens and Stack ancestry. Existing IME security, clipboard, voice, layout, multi-input and SDK tests remain part of the suite.
+
+Build output is outside the checkout under `/data-win/openless-cache/harmony/openless-project/entry/build/default/outputs/default/`. Local debug signing is not AppGallery/release signing. Compiler warnings (including potentially throwing system APIs and deprecated `showOptionalInputMethods`) still require review; a successful compile is not an API 23 device test.
+
+### Remaining design / device acceptance work
+
+This is **not** a declaration that all P01–P16 interactions have reached pixel/motion parity:
+
+- Native menu replaces the HTML's exact metaball/anchor-morph animation. Full shared-container transitions, interactive cancellation, staged multiselect/Peel and reduced-motion behavior need independent native interaction review; do not treat the browser prototype's audit results as Harmony results.
+- The current settings presentation, full real-keyboard settings preview, multilingual text/search coverage and full translation-target editing need further inventory-to-native review. The existing functional UI has not been wholesale rewritten to simulate missing backend capabilities.
+- Account/E2EE, provider errors, ZIP validation, model preparation and live synchronization must be tested against real Core/service results, including refusal and cancellation paths. No fake successful login/unlock/import states were introduced to imitate the prototype.
+- Test API 23 phone: bottom gesture bar, rotation, keyboard hide/show, password/security mode, permission denial, explicit secure paste, voice cancel/review/write and app/IME configuration synchronization.
+- Test portrait tablet and PC/2-in-1: resize across breakpoints with drafts/selections alive, split keyboard, native rail, focus/keyboard activation, shortcuts and floating capsule collision/hide behavior.
+
+**Handoff status:** suitable for independent review and test-HAP packaging/device testing. Not yet a final design-completeness, release-signing or real-device acceptance sign-off.

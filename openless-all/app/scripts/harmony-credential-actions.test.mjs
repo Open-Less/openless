@@ -309,7 +309,7 @@ for (const close of ['close', 'back', 'disappear']) {
   h.Nav.go(h.Nav.TRANSLATION);
   h.Nav.go(h.Nav.VOCAB);
   h.Nav.openPrimary(h.Nav.STYLE);
-  assert.equal(h.storage.get('route'), 'translation');
+  assert.equal(h.storage.get('route'), 'style', 'root style tab does not reopen the secondary translation task');
   h.Nav.go(h.Nav.STYLE);
   assert.equal(h.storage.get('route'), 'style', 'explicit expanded section still wins');
   h.Nav.go(h.Nav.VOCAB);
@@ -319,12 +319,12 @@ for (const close of ['close', 'back', 'disappear']) {
 assert.match(shell, /\.enabled\(!this\.overlayOpen\)/, 'back affordance respects modal state');
 assert.match(
   shell,
-  /\.enabled\(!this\.usesRail\(\) && !this\.overlayOpen && !this\.keyboardVisible\)/,
+  /\.enabled\(!this\.dockHidden\(\)\)/,
   'dock cannot receive hits while a modal or keyboard is visible',
 );
 assert.match(
   shell,
-  /\.visibility\(this\.usesRail\(\) \|\| this\.overlayOpen \|\| this\.keyboardVisible \? Visibility\.Hidden : Visibility\.Visible\)/,
+  /\.visibility\(this\.dockHidden\(\) \? Visibility\.Hidden : Visibility\.Visible\)/,
 );
 // Main-window keyboard subscription has stable identity, paired removal and late-event guards.
 {
@@ -384,7 +384,7 @@ console.log(
   'Harmony credential actions: modal/back, busy guards, local drafts, explicit activation, origin routing and style restoration passed',
 );
 
-assert.match(shell, /barHeight\(this\.usesRail\(\) \|\| this\.overlayOpen \|\| this\.keyboardVisible \? 0 : Layout\.dockBarHeight\(this\.navBarBottomVp\)\)/);
+assert.match(shell, /barHeight\(this\.dockHidden\(\) \? 0 : Layout\.dockBarHeight\(this\.navBarBottomVp\)\)/);
 assert.match(credentials, /credentials-editor-scrim/);
 assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
 

@@ -40,7 +40,6 @@ const SHEET_WIDTH_WIDE: number = 420;
 const STYLE_SHEET_WIDTH_WIDE: number = 540;
 const MENU_MORE: string = 'more';
 const MENU_CLEAR: string = 'clear';
-const DAY_MS: number = 24 * 60 * 60 * 1000;
 
 function pad2(value: number): string {
   return value < 10 ? '0' + value.toString() : value.toString();
@@ -223,19 +222,14 @@ export struct HistoryPage {
   // ── Date filter (iOS start-of-day..next-day window) ────────────────────────
 
   private rangeStart(): number {
-    const start: number = new Date(this.startDate.getFullYear(), this.startDate.getMonth(),
+    return new Date(this.startDate.getFullYear(), this.startDate.getMonth(),
       this.startDate.getDate()).getTime();
-    const end: number = new Date(this.endDate.getFullYear(), this.endDate.getMonth(),
-      this.endDate.getDate()).getTime();
-    return Math.min(start, end);
   }
 
   private rangeEnd(): number {
-    const start: number = new Date(this.startDate.getFullYear(), this.startDate.getMonth(),
-      this.startDate.getDate()).getTime();
-    const end: number = new Date(this.endDate.getFullYear(), this.endDate.getMonth(),
-      this.endDate.getDate()).getTime();
-    return Math.max(start, end) + DAY_MS;
+    // Calendar next-day boundary also handles daylight-saving transitions.
+    return new Date(this.endDate.getFullYear(), this.endDate.getMonth(),
+      this.endDate.getDate() + 1).getTime();
   }
 
   private pickDate(start: boolean): void {
@@ -244,6 +238,12 @@ export struct HistoryPage {
       end: new Date(2100, 11, 31),
       selected: start ? this.startDate : this.endDate,
       onDateAccept: (value: Date) => {
+        const day: number = new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+        const last: number = new Date(this.endDate.getFullYear(), this.endDate.getMonth(), this.endDate.getDate()).getTime();
+        if ((start && day > last) || (!start && day < this.rangeStart())) {
+          notify('开始日期不能晚于结束日期');
+          return;
+        }
         if (start) {
           this.startDate = value;
         } else {
@@ -694,22 +694,32 @@ export struct HistoryPage {
       this.filterArea()
       this.errorNote()
       this.listPane()
+      Column() {
+        this.historySearch()
+      }
+      .width('100%')
+      .padding({ bottom: this.navBarBottomVp })
     }
   }
 
-  /** Search first (the iOS drawer sits above the list), then the date filter line. */
+  @Builder
+  historySearch() {
+    PinnedSearchBar({
+      placeholder: '搜索历史',
+      value: this.query,
+      inset: false,
+      showHairline: false,
+      onInput: (value: string) => this.onQuery(value)
+    })
+  }
+
+  /** Wide workspaces keep the search near the list; compact tasks pin it below. */
   @Builder
   filterArea() {
     Column({ space: Space.sm }) {
-      PinnedSearchBar({
-        placeholder: '搜索历史',
-        value: this.query,
-        inset: false,
-        showHairline: false,
-        onInput: (value: string) => {
-          this.onQuery(value);
-        }
-      })
+      if (this.isWide()) {
+        this.historySearch()
+      }
       HistoryDateFilter({
         filterOn: this.dateFilter,
         startLabel: dayLabel(this.startDate),

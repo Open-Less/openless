@@ -474,7 +474,7 @@ test('Android stepped keycaps and centered symbol hints preserve neutral functio
 test('Android keyboard surfaces and cherry red action palette resolve in both appearances', () => {
   const expected = {
     base: ['#F2F2F6', '#FFFFFF', '#E1E1E4', '#17191C', '#666B72', '#2B5EED', '#D7D7DA', '#33000000', '#991A28'],
-    dark: ['#303030', '#343436', '#3C3C3C', '#F1F3F6', '#A6ADB8', '#0A59F7', '#444444', '#66000000', '#991A28'],
+    dark: ['#1A1A1C', '#343436', '#3C3C3C', '#F1F3F6', '#A6ADB8', '#3D7EFF', '#444444', '#00000000', '#991A28'],
   };
   const keys = ['ime_panel_background', 'ime_key_background', 'ime_function_background', 'ime_foreground',
     'ime_secondary', 'ime_accent', 'ime_separator', 'ime_key_shadow', 'ime_key_action'];

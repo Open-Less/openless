@@ -81,19 +81,19 @@ test('the owning window supplies the initial and changing gesture-bar inset in v
 
 test('sm/md get dock plus safe area; lg/xl get a rail without a second content tree', () => {
   const { Layout } = load(ets('common/Theme.ets'));
-  assert.equal(Layout.dockBarHeight(18), 96);
-  assert.equal(Layout.dockClearance(), 90, 'original default geometry is preserved');
+  assert.equal(Layout.dockBarHeight(18), 90);
+  assert.equal(Layout.dockClearance(), 104, 'final mobile spec reserves 104vp below root content');
   for (const bp of ['sm', 'md', 'lg', 'xl']) {
     const { Shell } = load('export class Shell { bp: string; ' + method(shell, 'usesRail') + ' }', { Layout });
     const instance = new Shell();
     instance.bp = bp;
     const wide = bp === 'lg' || bp === 'xl';
     assert.equal(instance.usesRail(), wide);
-    assert.equal(Layout.dockClearance(18, bp), wide ? 42 : 108);
+    assert.equal(Layout.dockClearance(18, bp), wide ? 42 : 122);
   }
   assert.match(shell, /Row\(\) \{\s*if \(this\.usesRail\(\)\) \{\s*ProductRail/);
   assert.match(shell, /if \(!this\.usesRail\(\)\) \{\s*ProductDock\(\{ route: this\.route, navBarBottomVp: this\.navBarBottomVp/);
-  assert.match(shell, /barHeight\(this\.usesRail\(\).*\? 0 : Layout\.dockBarHeight\(this\.navBarBottomVp\)/);
+  assert.match(shell, /barHeight\(this\.dockHidden\(\) \? 0 : Layout\.dockBarHeight\(this\.navBarBottomVp\)/);
   assert.equal(shell.match(/Tabs\(\{/g).length, 1, 'resizing keeps the content mounted');
   assert.match(navigation, /bottom: Space\.xs \+ this\.navBarBottomVp/);
   assert.match(navigation.split('export struct ProductRail')[1], /ForEach\(Nav\.items\(\)/);
@@ -271,7 +271,7 @@ test('the 2-in-1 capsule clears the compact dock, or hides if there is no room',
     const [kind, x, y] = h.events.at(-1);
     assert.equal(kind, 'position');
     assert.equal(x, h.rect.left + width - 360 - 16);
-    assert.equal(y, 482, 'reserve the compact dock clearance in addition to the indicator inset');
+    assert.equal(y, 468, 'reserve the compact dock clearance in addition to the indicator inset');
     assert.ok(y + 120 < h.rect.top + h.rect.height - 78 - 12);
   }
   h.rect.height = 100;

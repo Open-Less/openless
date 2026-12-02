@@ -118,8 +118,8 @@ assert.deepEqual(Array.from(Nav.PRIMARY), ['overview', 'history', 'vocab', 'styl
 assert.equal(Nav.ownerOf(Nav.CORRECTIONS), Nav.VOCAB);
 assert.equal(
   Nav.ownerOf(Nav.TRANSLATION),
-  Nav.TRANSLATION,
-  'translation targets is a dock destination',
+  Nav.STYLE,
+  'translation is a secondary task owned by styles',
 );
 assert.equal(Nav.rootOf(Nav.LOCALASR), Nav.SETTINGS);
 stored.set('route', Nav.HISTORY);

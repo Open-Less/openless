@@ -12,6 +12,7 @@ export class Nav {
   static readonly HISTORY: string = 'history';
   static readonly VOCAB: string = 'vocab';
   static readonly STYLE: string = 'style';
+  static readonly MARKET: string = 'market';
   static readonly SETTINGS: string = 'settings';
   static readonly SELECTION: string = 'selection';
   static readonly TRANSLATION: string = 'translation';
@@ -20,11 +21,11 @@ export class Nav {
   static readonly CREDENTIALS: string = 'credentials';
   static readonly LOCALASR: string = 'localasr';
 
-  /** Stable keyboard order; the compact dock presents style as a separate group. */
+  /** Stable PC keyboard order; compact navigation follows the final mobile 4+1 design. */
   static readonly PRIMARY: string[] = [
     Nav.OVERVIEW, Nav.HISTORY, Nav.VOCAB, Nav.STYLE, Nav.SETTINGS
   ];
-  static readonly DOCK_MAIN: string[] = [Nav.OVERVIEW, Nav.HISTORY, Nav.VOCAB, Nav.SETTINGS];
+  static readonly DOCK_MAIN: string[] = [Nav.OVERVIEW, Nav.VOCAB, Nav.STYLE, Nav.SETTINGS];
 
   static items(): NavItem[] {
     return [
@@ -38,6 +39,7 @@ export class Nav {
 
   static tools(): NavItem[] {
     return [
+      { id: Nav.MARKET, label: '风格市场', group: '风格' },
       { id: Nav.SELECTION, label: '选取助手', group: '内容与工具' },
       { id: Nav.TRANSLATION, label: '翻译', group: '风格' },
       { id: Nav.CORRECTIONS, label: '纠错规则', group: '词典' },
@@ -57,9 +59,8 @@ export class Nav {
 
   static ownerOf(id: string): string {
     if (id === Nav.CORRECTIONS) return Nav.VOCAB;
-    // 翻译目标 is the fourth item of the expanded styles dock, so it is a
-    // destination of its own (no back bar), exactly like the iOS section list.
-    if (id === Nav.TRANSLATION) return Nav.TRANSLATION;
+    if (id === Nav.HISTORY) return Nav.OVERVIEW;
+    if (id === Nav.MARKET || id === Nav.TRANSLATION) return Nav.STYLE;
     if (id === Nav.SELECTION || id === Nav.CREDENTIALS || id === Nav.LOCALASR || id === Nav.QA) {
       return Nav.SETTINGS;
     }
@@ -105,6 +106,10 @@ export class Nav {
       const origin: string = AppStorage.get<string>('credentialsReturn') ?? Nav.SETTINGS;
       return Nav.known(origin) && origin !== Nav.CREDENTIALS ? origin : Nav.SETTINGS;
     }
+    if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
+      const origin: string = AppStorage.get<string>('mobileReturn-' + id) ?? Nav.ownerOf(id);
+      return Nav.DOCK_MAIN.indexOf(origin) >= 0 ? origin : Nav.ownerOf(id);
+    }
     return Nav.ownerOf(id);
   }
 
@@ -114,6 +119,11 @@ export class Nav {
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
     if (id === current) return;
     if (id === Nav.CREDENTIALS) Store.put<string>('credentialsReturn', current);
+    if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
+      Store.put<string>('mobileReturn-' + id, Nav.DOCK_MAIN.indexOf(current) >= 0 ? current : Nav.rootOf(current));
+    }
+    if (id === Nav.MARKET) Store.put<number>('styleSection', 1);
+    if (id === Nav.STYLE) Store.put<number>('styleSection', 0);
     Store.put<string>('navDetail-' + current, AppStorage.get<string>('detailId') ?? '');
     // Credentials is a transient setup flow, not a sticky Settings tab path.
     if (current !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(current), current);
@@ -125,9 +135,8 @@ export class Nav {
 
   static openPrimary(id: string): void {
     if (Nav.blocked()) return;
-    if (id === Nav.STYLE) {
-      const style: string = AppStorage.get<string>('navStyleDestination') ?? Nav.STYLE;
-      Nav.go(style === Nav.TRANSLATION ? Nav.TRANSLATION : Nav.STYLE);
+    if (id === Nav.OVERVIEW || id === Nav.STYLE) {
+      Nav.go(id);
       return;
     }
     const saved: string = AppStorage.get<string>('navPath-' + id) ?? id;

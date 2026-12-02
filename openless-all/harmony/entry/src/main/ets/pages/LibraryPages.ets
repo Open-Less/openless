@@ -222,10 +222,24 @@ export struct VocabPage {
     this.editingPhrase = true;
   }
 
+  private phraseError(value: string, excludingId: string = ''): string {
+    const phrase: string = value.trim();
+    if (phrase.length === 0) return '请输入词条';
+    if (phrase.length > 20) return '词条最多 20 字符';
+    const normalized: string = phrase.toLowerCase();
+    for (let index: number = 0; index < this.entries.length; index++) {
+      const entry: DictionaryEntry = this.entries[index];
+      if (entry.id !== excludingId && entry.phrase.trim().toLowerCase() === normalized) return '词条已存在';
+    }
+    return '';
+  }
+
   private async saveEditedPhrase(): Promise<void> {
     const id: string = this.selectedId;
     const next: string = this.editDraft.trim();
-    if (id.length === 0 || next.length === 0 || this.busy) return;
+    if (id.length === 0 || this.busy) return;
+    const validation: string = this.phraseError(next, id);
+    if (validation.length > 0) { notify(validation); return; }
     this.busy = true;
     try {
       await Api.updateVocabulary(id, next);
@@ -244,7 +258,9 @@ export struct VocabPage {
 
   private async add(): Promise<void> {
     const phrase: string = this.draft.trim();
-    if (phrase.length === 0) return;
+    if (this.busy) return;
+    const validation: string = this.phraseError(phrase);
+    if (validation.length > 0) { notify(validation); return; }
     this.busy = true;
     try {
       await Api.addVocabulary(phrase);
@@ -689,7 +705,7 @@ export struct VocabPage {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 560 : '100%',
         height: this.isWide() ? SheetSize.FIT_CONTENT : SheetSize.MEDIUM,
-        dragBar: true,
+        dragBar: false,
         showClose: this.sheetMode !== SHEET_DETAIL,
         radius: LengthMetrics.vp(Radius.sheet),
         onDisappear: () => {
@@ -743,12 +759,14 @@ export struct VocabPage {
           })
           PrimaryButton({
             label: '添加',
-            usable: this.draft.trim().length > 0 && !this.busy,
+            usable: this.phraseError(this.draft).length === 0 && !this.busy,
             onTap: () => {
               this.add();
             }
           })
           .id('vocab-add-save')
+          Text(this.draft.trim().length > 0 ? this.phraseError(this.draft) : '支持中、英文组合，最多 20 字符')
+            .fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
         }
       }
       .width('100%')
@@ -1922,8 +1940,9 @@ export struct StylePage {
       await Api.installMarketplacePack(id);
       if (!this.viewActive) return;
       notify('已安装到本机');
+      // Installed badges derive from the confirmed local pack snapshot. Do not
+      // replace the market list, query, selection or scroll state on return.
       await this.reload();
-      await this.reloadMarket();
     } catch (error) {
       if (this.viewActive) { this.error = (error as Error).message; notify('安装失败：' + this.error); }
     } finally { this.busy = false; }
@@ -1968,11 +1987,20 @@ export struct StylePage {
           }
         })
       }
-      this.filterRow()
+      if (this.segment === 0 || this.isWide()) {
+        this.filterRow()
+      }
       if (this.isWide()) {
         this.wideBody()
       } else {
         this.narrowBody()
+      }
+      if (this.segment === 1 && !this.isWide()) {
+        Column() {
+          this.filterRow()
+        }
+        .width('100%')
+        .padding({ bottom: this.navBarBottomVp })
       }
       this.sheetHost()
     }

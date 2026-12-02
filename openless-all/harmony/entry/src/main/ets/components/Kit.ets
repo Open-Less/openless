@@ -445,7 +445,7 @@ export struct SearchField {
       }
     }
     .width('100%')
-    .constraintSize({ minHeight: 40 })
+    .constraintSize({ minHeight: 48 })
     .padding({ left: Space.sm, right: Space.sm })
     .backgroundColor(Palette.cardAlt())
     .borderRadius(Radius.control)

@@ -63,6 +63,10 @@ export struct AppShell {
     return Layout.isWide(this.bp);
   }
 
+  private dockHidden(): boolean {
+    return this.usesRail() || this.overlayOpen || this.keyboardVisible || Nav.isSecondary(this.route);
+  }
+
   private bodyMax(): number {
     // The credential page owns a full-window scrim; only its form is bounded.
     if (this.route === Nav.CREDENTIALS) return 10000;
@@ -107,7 +111,7 @@ export struct AppShell {
         .tabBar(this.floatingDock)
       }
       .barOverlap(true)
-      .barHeight(this.usesRail() || this.overlayOpen || this.keyboardVisible ? 0 : Layout.dockBarHeight(this.navBarBottomVp))
+      .barHeight(this.dockHidden() ? 0 : Layout.dockBarHeight(this.navBarBottomVp))
       .barWidth('100%')
       .barMode(BarMode.Fixed)
       .barBackgroundColor(Color.Transparent)
@@ -135,8 +139,8 @@ export struct AppShell {
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .id('shell-floating-dock')
-    .visibility(this.usesRail() || this.overlayOpen || this.keyboardVisible ? Visibility.Hidden : Visibility.Visible)
-    .enabled(!this.usesRail() && !this.overlayOpen && !this.keyboardVisible)
+    .visibility(this.dockHidden() ? Visibility.Hidden : Visibility.Visible)
+    .enabled(!this.dockHidden())
   }
 
   /** App-local key handling. A held key cannot start and then stop dictation by repeat. */
@@ -168,7 +172,7 @@ export struct AppShell {
   content() {
     if (this.route === Nav.HISTORY) {
       HistoryPage()
-    } else if (this.route === Nav.STYLE) {
+    } else if (this.route === Nav.STYLE || this.route === Nav.MARKET) {
       StylePage()
     } else if (this.route === Nav.SETTINGS) {
       SettingsPage()

@@ -118,12 +118,12 @@ assert.match(shell, /if \(this\.usesRail\(\)\) \{\s*ProductRail\(/, 'wide window
 assert.match(nav, /ImmersiveMaterial/, 'the dock paints the system immersive material');
 assert.match(nav, /pillGradient\(\)/, 'older devices keep the painted glass fallback');
 
-// 9. The isolated dock platter is a fixed 62vp circle, not a tablet-width ratio.
-assert.match(ets('common/Theme.ets'), /static readonly DOCK_HEIGHT: number = 62;/);
+// 9. Final mobile spec replaces the archived dual dock with a fixed 4+1 dock.
+assert.match(ets('common/Theme.ets'), /static readonly DOCK_HEIGHT: number = 56;/);
 assert.match(nav, /const DOCK_GAP: number = 10;/);
-assert.match(nav, /\.width\(this\.expanded\(\) \? DOCK_HEIGHT : undefined\)/);
-assert.match(nav, /\.width\(this\.expanded\(\) \? undefined : DOCK_HEIGHT\)/);
-assert.doesNotMatch(nav, /layoutWeight\(this\.expanded\(\) \? (?:1 : 4|3 : 1)\)/);
+assert.match(nav, /\.id\('dock-more'\)[\s\S]*?\.width\(DOCK_HEIGHT\)/);
+assert.match(nav, /\.bindMenu\(this\.moreMenu/);
+assert.doesNotMatch(nav, /this\.expanded\(\)/);
 const metrics = ets('components/overview/TodayMetricsCard.ets');
 assert.match(
   metrics,
@@ -173,10 +173,7 @@ assert.match(
   nav,
   /fillColor\(this\.primaryActive\(id\) \? Palette\.accent\(\) : Palette\.text1\(\)\)/,
 );
-assert.match(
-  nav,
-  /fillColor\(this\.styleActive\(section\) \? Palette\.accent\(\) : Palette\.text1\(\)\)/,
-);
+assert.match(nav, /fillColor\(this\.active\(item\.id\) \? Palette\.accent\(\) : Palette\.icon1\(\)\)/);
 
 // 12. No hard-coded palette or font sizes leaked into any of these files.
 const hex = /#[0-9A-Fa-f]{6,8}\b/;

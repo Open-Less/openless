@@ -276,18 +276,18 @@ export class Layout {
     return 880;
   }
 
-  static readonly DOCK_HEIGHT: number = 62;
+  static readonly DOCK_HEIGHT: number = 56;
   static readonly RAIL_WIDTH: number = 76;
 
   static dockBarHeight(navBarBottomVp: number = 0): number {
     return Layout.DOCK_HEIGHT + Space.xs * 2 + Math.max(0, navBarBottomVp);
   }
 
-  /** Scroll tails reserve the bottom dock only in compact windows. A rail
-   * takes horizontal space instead; retain ordinary padding and system inset. */
+  /** Root scroll tails reserve at least 104vp plus the live system inset.
+   * Wide windows use a rail, retaining ordinary padding and the system inset. */
   static dockClearance(navBarBottomVp: number = 0, bp: string = Layout.SM): number {
     return Layout.isWide(bp) ? Space.lg + Math.max(0, navBarBottomVp)
-      : Layout.dockBarHeight(navBarBottomVp) + Space.sm;
+      : 104 + Math.max(0, navBarBottomVp);
   }
 
   /** Reading columns and multi-pane workspaces have separate width budgets. */
