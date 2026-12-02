@@ -259,18 +259,21 @@ final class OpenLessUITests: XCTestCase {
         goBack(in: settings)
       }
       for _ in 0..<4 { settings.swipeDown() }
-      for labels in [["通用", "General"], ["键盘", "Keyboard"], ["键盘", "Keyboards"]] {
+      let route = [
+        (row: ["通用", "General"], next: ["键盘", "Keyboard"]),
+        (row: ["键盘", "Keyboard"], next: ["键盘", "Keyboards"]),
+        (row: ["键盘", "Keyboards"], next: []),
+      ]
+      for step in route {
         for attempt in 0..<3 {
-          let chinese = settings.cells.containing(.staticText, identifier: labels[0]).firstMatch
-          let english = settings.cells.containing(.staticText, identifier: labels[1]).firstMatch
-          let row = chinese.exists ? chinese : english
+          let row = settings.cells.containing(.staticText, matching: NSPredicate(format: "label IN %@", step.row)).firstMatch
           if !row.exists || !row.isHittable { show(row, in: settings) }
           row.tap()
-          let title = settings.navigationBars.staticTexts.matching(NSPredicate(
-            format: "identifier IN %@ OR label IN %@", labels, labels)).firstMatch
-          let destination = settings.navigationBars.matching(NSPredicate(
-            format: "identifier IN %@ OR label IN %@", labels, labels)).firstMatch
-          if destination.waitForExistence(timeout: 3) || title.exists || add.exists { break }
+          // The middle screen is titled "Keyboards" on some iOS versions even
+          // though its row in General is named "Keyboard". Follow the next row.
+          let next = step.next.isEmpty ? add : settings.cells.containing(.staticText, matching: NSPredicate(
+            format: "label IN %@", step.next)).firstMatch
+          if next.waitForExistence(timeout: 5) { break }
           if attempt == 2 { XCTFail(settings.debugDescription); return }
           if !row.isHittable { goBack(in: settings) }
         }
