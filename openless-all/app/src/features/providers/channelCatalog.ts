@@ -189,6 +189,7 @@ export const LOCAL_MODEL_CHANNEL_PROVIDERS = new Set([
   'local-qwen3-mlx',
   'local-qwen3-c',
   'local-whisper',
+  'foundry-local-whisper',
   'sherpa-onnx-local',
 ]);
 
