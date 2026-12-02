@@ -177,7 +177,6 @@ struct VocabularyView: View {
         } label: {
           ToolbarSymbol(name: "ellipsis", label: "词典菜单")
         }
-        .originMenuAnchor("vocab.more", dialogAPI: dialogAPI)
       }
     }
   }

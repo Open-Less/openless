@@ -235,7 +235,6 @@ struct HistoryView: View {
           } label: {
             ToolbarSymbol(name: "ellipsis", label: "更多操作")
           }
-          .originMenuAnchor("history.more", dialogAPI: dialogAPI)
         }
       }
   }

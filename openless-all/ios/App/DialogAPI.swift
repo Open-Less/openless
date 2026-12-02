@@ -428,14 +428,19 @@ nonisolated struct MorphingMenuRectShape: InsettableShape {
 
 /// Shared menu container whose surface fill, blur material, border, and clipped content
 /// morph inside one geometric shape across opening, mid-frames, closing, and rapid re-taps.
-struct MorphingMenuSurface<Content: View>: View {
-  let progress: CGFloat
+struct MorphingMenuSurface<Content: View>: View, Animatable {
+  var progress: CGFloat
   let collapsedRect: CGRect
   let expandedRect: CGRect
   var startRadius: CGFloat = 22
   var endRadius: CGFloat = 26
   var reduceMotion: Bool
   @ViewBuilder let content: () -> Content
+
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
 
   @Environment(\.colorScheme) private var colorScheme
 
@@ -561,6 +566,11 @@ private struct OriginMenuOverlay: View {
       .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
     }
     .ignoresSafeArea()
+    .onAppear {
+      if request != nil {
+        syncPresentation(request)
+      }
+    }
     .onChange(of: request?.id) { _ in
       syncPresentation(request)
     }

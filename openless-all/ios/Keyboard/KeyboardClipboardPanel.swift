@@ -130,13 +130,14 @@ struct KeyboardClipboardPanel: View {
         emptyMessage(model.history.entries.isEmpty ? "点按粘贴按钮保存当前剪贴板文字" : "未找到匹配的剪贴板记录")
       } else {
         ScrollView {
-          LazyVStack(spacing: 1) {
+          VStack(spacing: 1) {
             ForEach(entries) { entry in
               entryRow(entry)
               if entry.id != entries.last?.id { Divider() }
             }
           }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityIdentifier("keyboardClipboardResults")
       }
     }

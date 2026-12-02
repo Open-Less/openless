@@ -1014,16 +1014,17 @@ struct OpenLessKeyboardChrome: View {
   var body: some View {
     ZStack(alignment: .top) {
       // Keep the toolbar mounted during hold-to-talk so DragGesture never loses touchesEnded.
-      VStack(spacing: 0) {
-        OpenLessToolbarView(model: model)
-        if model.areaMode == .candidatesExpanded {
-          expandedCandidatesGrid
+      if model.areaMode != .clipboard && model.areaMode != .clipboardSearch {
+        VStack(spacing: 0) {
+          OpenLessToolbarView(model: model)
+          if model.areaMode == .candidatesExpanded {
+            expandedCandidatesGrid
+          }
         }
+        .opacity(model.areaMode == .recording ? 0 : 1)
+        .allowsHitTesting(model.areaMode == .keys || model.areaMode == .candidatesExpanded)
+        .accessibilityHidden(model.areaMode != .keys && model.areaMode != .candidatesExpanded)
       }
-      .opacity(model.areaMode == .recording ? 0 : 1)
-      .allowsHitTesting(model.areaMode == .keys || model.areaMode == .candidatesExpanded)
-      .opacity(model.areaMode == .clipboard || model.areaMode == .clipboardSearch ? 0 : 1)
-      .accessibilityHidden(model.areaMode != .keys && model.areaMode != .candidatesExpanded)
 
       if model.areaMode == .recording {
         OpenLessRecordingOverlay(model: model)
