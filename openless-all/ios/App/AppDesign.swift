@@ -154,7 +154,6 @@ enum AppDesign {
     static let card: CGFloat = 16
     static let item: CGFloat = 12
     static let dockClearance: CGFloat = 104
-    static let searchBarClearance: CGFloat = 84
   }
 
   enum Radius {

@@ -194,8 +194,6 @@ struct MarketStyleDetailView: View {
   @ObservedObject var router: AppRouter
   @ObservedObject var dialogAPI: DialogAPI
 
-  @State private var detail: MarketStyleDetail?
-  @State private var loading = true
   @State private var installing = false
 
   private var installedPack: InstalledStyle? {
@@ -225,17 +223,21 @@ struct MarketStyleDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .flatCard()
 
-        VStack(alignment: .leading, spacing: 8) {
-          FlatSectionHeader(title: "语音提示词")
-          if loading && detail == nil {
-            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
-          } else {
-            Text(detail?.prompt ?? "（暂无提示词预览）")
-              .font(.system(.callout, design: .monospaced))
-              .foregroundStyle(AppDesign.ink)
-              .textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .flatCard()
+        FlatGroupContainer {
+          Button {
+            if let pack = installedPack {
+              router.push(.stylePrompt(styleID: pack.id, styleName: pack.name, initialSegment: 0))
+            } else {
+              router.push(.marketPrompt(style))
+            }
+          } label: { contentRow("语音提示词", icon: "text.alignleft") }
+          .buttonStyle(.plain)
+          if let pack = installedPack {
+            FlatRowDivider()
+            Button {
+              router.push(.stylePrompt(styleID: pack.id, styleName: pack.name, initialSegment: 1))
+            } label: { contentRow("使用示例", icon: "text.bubble") }
+            .buttonStyle(.plain)
           }
         }
 
@@ -263,13 +265,19 @@ struct MarketStyleDetailView: View {
       .padding(.bottom, 24)
     }
     .softScrollEdges([.top, .bottom])
-    .navigationTitle(style.name)
+    .navigationTitle("风格详情")
     .navigationBarTitleDisplayMode(.inline)
-    .task {
-      loading = true
-      defer { loading = false }
-      detail = try? await styleLibrary.marketDetail(style.id)
+  }
+
+  private func contentRow(_ title: LocalizedStringKey, icon: String) -> some View {
+    HStack(spacing: 12) {
+      Label(title, systemImage: icon).font(.callout).foregroundStyle(AppDesign.ink)
+      Spacer()
+      Image(systemName: "chevron.forward").font(.caption).foregroundStyle(AppDesign.inkTertiary)
     }
+    .padding(.horizontal, 16)
+    .frame(minHeight: 50)
+    .contentShape(Rectangle())
   }
 
   private var actionButton: some View {
@@ -291,7 +299,7 @@ struct MarketStyleDetailView: View {
             .background(RoundedRectangle(cornerRadius: AppDesign.Radius.panel, style: .continuous).fill(isActive ? AppDesign.inkTertiary : AppDesign.accent))
         }
         .buttonStyle(.plain)
-        .disabled(isActive || styleLibrary.blocked)
+        .disabled(isActive || styleLibrary.capabilities?.canActivate(pack) != true || styleLibrary.blocked)
       } else {
         Button {
           installing = true
@@ -319,5 +327,58 @@ struct MarketStyleDetailView: View {
         .disabled(installing || styleLibrary.blocked)
       }
     }
+  }
+}
+
+struct MarketplacePromptView: View {
+  let style: MarketStyle
+  @ObservedObject var library: StyleLibrary
+  @ObservedObject var dialogs: DialogAPI
+  @State private var prompt: String?
+  @State private var loading = true
+  @State private var failure: String?
+
+  var body: some View {
+    ScrollView {
+      Group {
+        if loading {
+          ProgressView().frame(maxWidth: .infinity).padding(.vertical, 48)
+        } else if let failure {
+          FlatEmptyStateView(icon: "exclamationmark.circle", title: failure, actionTitle: "重试") {
+            Task { await load() }
+          }
+        } else if let prompt, !prompt.isEmpty {
+          Text(prompt)
+            .font(.system(.callout, design: .monospaced))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .flatCard()
+        } else {
+          FlatEmptyStateView(icon: "text.alignleft", title: "（暂无提示词预览）")
+        }
+      }
+      .padding(AppDesign.Space.page)
+    }
+    .navigationTitle("语音提示词")
+    .navigationBarTitleDisplayMode(.inline)
+    .softScrollEdges()
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button {
+          UIPasteboard.general.string = prompt
+          dialogs.showToast("已复制语音提示词", tone: .success)
+        } label: { ToolbarSymbol(name: "doc.on.doc", label: "复制内容") }
+          .disabled(prompt?.isEmpty != false)
+      }
+    }
+    .task { await load() }
+  }
+
+  private func load() async {
+    loading = true
+    failure = nil
+    defer { loading = false }
+    do { prompt = try await library.marketDetail(style.id).prompt }
+    catch is CancellationError {} catch { failure = error.localizedDescription }
   }
 }

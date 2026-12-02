@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Unified programmatic modal, Action Sheet, Toast, and Undo manager (Iron Law 05 & 09).
 /// All confirmations, lightweight word sheets, and non-blocking top toasts are invoked via API
@@ -60,6 +61,7 @@ final class DialogAPI: ObservableObject {
   @Published var options: OptionsRequest?
   @Published var wordSheet: WordSheetRequest?
   @Published var sheet: SheetRequest?
+  @Published var importingStyleArchive = false
   @Published private(set) var toast: ToastItem?
 
   private var toastDismissTask: Task<Void, Never>?
@@ -67,6 +69,7 @@ final class DialogAPI: ObservableObject {
   private var pendingDeletionCommit: (@MainActor () -> Void)?
   private var pendingDeletionTask: Task<Void, Never>?
   private var pendingDeletionToastID: UUID?
+  private var onStyleArchiveImport: ((Result<URL, any Error>) -> Void)?
 
   private init() {}
 
@@ -78,6 +81,17 @@ final class DialogAPI: ObservableObject {
 
   func presentSheet<Content: View>(@ViewBuilder content: () -> Content) {
     sheet = SheetRequest(content: AnyView(content()))
+  }
+
+  func presentArchivePicker(onImport: @escaping (Result<URL, any Error>) -> Void) {
+    onStyleArchiveImport = onImport
+    importingStyleArchive = true
+  }
+
+  func completeArchivePicker(_ result: Result<URL, any Error>) {
+    let completion = onStyleArchiveImport
+    onStyleArchiveImport = nil
+    completion?(result)
   }
 
   /// Presents an official iOS Action Sheet confirmation (`.confirmationDialog`) without recessing background pages.
@@ -226,6 +240,9 @@ struct DialogAPIHostModifier: ViewModifier {
       }
       .sheet(item: $api.sheet) { request in
         request.content
+      }
+      .fileImporter(isPresented: $api.importingStyleArchive, allowedContentTypes: [.zip]) { result in
+        api.completeArchivePicker(result)
       }
       .sheet(item: $api.wordSheet) { request in
         LightweightWordEditorSheet(request: request) {

@@ -199,12 +199,6 @@ struct OverviewMetricsView: View {
     }
   }
 
-  private func formattedCount(_ count: UInt64) -> String {
-    let formatter = NumberFormatter()
-    formatter.numberStyle = .decimal
-    return formatter.string(from: NSNumber(value: count)) ?? "\(count)"
-  }
-
   private func shortDayLabel(_ date: Date) -> String {
     let formatter = DateFormatter()
     formatter.locale = locale

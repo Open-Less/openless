@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct StyleLibraryView: View {
   @ObservedObject var controller: AppController
@@ -10,8 +9,9 @@ struct StyleLibraryView: View {
   let cards: Namespace.ID
 
   @State private var editMode = false
-  @State private var showImporter = false
+  @State private var peelingStyles: Set<String> = []
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   private var packs: [InstalledStyle] {
     styleLibrary.snapshot?.packs ?? []
@@ -79,7 +79,7 @@ struct StyleLibraryView: View {
     }
     .onChange(of: router.pendingImportStyleTrigger) { _ in
       if router.selectedTab == .styles {
-        showImporter = true
+        importStyleArchive()
       }
     }
     .onChange(of: styleLibrary.notice) { msg in
@@ -87,18 +87,17 @@ struct StyleLibraryView: View {
         dialogAPI.showToast(msg, tone: .success)
       }
     }
-    .fileImporter(
-      isPresented: $showImporter,
-      allowedContentTypes: [UTType.zip],
-      allowsMultipleSelection: false
-    ) { result in
+  }
+
+  private func importStyleArchive() {
+    dialogAPI.presentArchivePicker { [weak styleLibrary, weak dialogAPI] result in
       switch result {
-      case .success(let urls):
-        guard let url = urls.first else { return }
+      case .success(let url):
+        guard let styleLibrary else { return }
         styleLibrary.pendingImport = url
         Task { await styleLibrary.importPending() }
       case .failure(let error):
-        dialogAPI.showToast(error.localizedDescription, tone: .error)
+        dialogAPI?.showToast(error.localizedDescription, tone: .error)
       }
     }
   }
@@ -117,7 +116,7 @@ struct StyleLibraryView: View {
     if !editMode {
       if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
       ToolbarItem(placement: .topBarTrailing) {
-        Button { showImporter = true } label: {
+        Button(action: importStyleArchive) {
           ToolbarSymbol(name: "plus", label: "导入风格包", color: AppDesign.accent)
         }
       }
@@ -157,7 +156,10 @@ struct StyleLibraryView: View {
   private func styleCard(_ style: InstalledStyle) -> some View {
     let isActive = style.active || style.id == activeStyleID
     let isActivating = styleLibrary.activatingStyleID == style.id
-    return HStack(spacing: 12) {
+    let layout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+      : AnyLayout(HStackLayout(spacing: 12))
+    return layout {
       Button {
         AppHaptics.selection()
         router.push(.styleDetail(style.id))
@@ -169,20 +171,18 @@ struct StyleLibraryView: View {
             .frame(width: 40, height: 40)
             .background(isActive ? AppDesign.accentSoft : AppDesign.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12))
             .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 4) {
-          HStack(spacing: 6) {
+          VStack(alignment: .leading, spacing: 4) {
             Text(style.name)
               .font(.headline)
               .foregroundStyle(AppDesign.ink)
               .fixedSize(horizontal: false, vertical: true)
+            if !style.description.isEmpty {
+              Text(style.description)
+                .font(.footnote)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .multilineTextAlignment(.leading)
+            }
           }
-          if !style.description.isEmpty {
-            Text(style.description)
-              .font(.footnote)
-              .foregroundStyle(AppDesign.inkSecondary)
-              .multilineTextAlignment(.leading)
-          }
-        }
           Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
@@ -237,6 +237,8 @@ struct StyleLibraryView: View {
     }
     .flatCard(padding: 14)
     .cardTransitionSource("style-\(style.id)", in: cards)
+    .cardPeel(active: peelingStyles.contains(style.id))
+    .zIndex(peelingStyles.contains(style.id) ? 1 : 0)
     .contextMenu {
       if !isActive && styleLibrary.capabilities?.canActivate(style) == true {
         Button {
@@ -283,7 +285,14 @@ struct StyleLibraryView: View {
       destructive: true
     ) {
       Task {
+        if !reduceMotion {
+          _ = withAnimation(AppDesign.Motion.cardPeel) { peelingStyles.insert(style.id) }
+          try? await Task.sleep(for: .milliseconds(360))
+        }
         let ok = await styleLibrary.remove(style)
+        _ = withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+          peelingStyles.remove(style.id)
+        }
         if ok {
           dialogAPI.showToast("已移除「\(style.name)」", tone: .success)
         }

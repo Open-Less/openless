@@ -7,6 +7,7 @@ enum AppRoute: Hashable {
   case historyDetail(CoreHistoryEntry)
   case styleMarket
   case styleMarketDetail(MarketStyle)
+  case marketPrompt(MarketStyle)
   case styleDetail(String)
   case stylePrompt(styleID: String, styleName: String, initialSegment: Int)
   case translation
@@ -189,6 +190,8 @@ struct RootShellView: View {
     case .styleMarketDetail(let style):
       MarketStyleDetailView(style: style, styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI)
         .cardTransition("market-\(style.id)", in: cards, reduceMotion: reduceMotion)
+    case .marketPrompt(let style):
+      MarketplacePromptView(style: style, library: styleLibrary, dialogs: dialogAPI)
     case .styleDetail(let styleID):
       InstalledStyleDetailView(styleID: styleID, styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI)
         .cardTransition("style-\(styleID)", in: cards, reduceMotion: reduceMotion)

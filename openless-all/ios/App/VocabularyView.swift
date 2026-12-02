@@ -9,6 +9,8 @@ struct VocabularyView: View {
   @State private var filter: VocabularySource = .all
   @State private var selectedIDs: Set<String> = []
   @State private var hiddenIDs: Set<String> = []
+  @State private var rowFrames: [String: CGRect] = [:]
+  @State private var selectionBeforeDrag: Set<String> = []
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var visibleEntries: [CoreVocabularyEntry] {
@@ -61,6 +63,9 @@ struct VocabularyView: View {
               wordRow(entry)
             }
           }
+          .coordinateSpace(name: "vocabulary-selection")
+          .onPreferenceChange(VocabularyRowFrames.self) { rowFrames = $0 }
+          .simultaneousGesture(rangeSelection, including: router.vocabSelectionMode ? .all : .none)
 
           if controller.library.vocabulary.count < controller.library.vocabularyTotal {
             Button {
@@ -220,6 +225,14 @@ struct VocabularyView: View {
     .buttonStyle(.plain)
     .accessibilityLabel(Text(verbatim: entry.phrase))
     .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .background {
+      if router.vocabSelectionMode {
+        GeometryReader { proxy in
+          Color.clear.preference(key: VocabularyRowFrames.self,
+                                 value: [entry.id: proxy.frame(in: .named("vocabulary-selection"))])
+        }
+      }
+    }
     .contextMenu {
       if !router.vocabSelectionMode {
         Button {
@@ -252,6 +265,29 @@ struct VocabularyView: View {
   private func updateSelection(_ ids: Set<String>) {
     selectedIDs = ids
     router.vocabSelectedCount = ids.count
+  }
+
+  private var rangeSelection: some Gesture {
+    LongPressGesture(minimumDuration: 0.22)
+      .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("vocabulary-selection")))
+      .onChanged { value in
+        switch value {
+        case .first(true):
+          selectionBeforeDrag = selectedIDs
+        case .second(true, let drag?):
+          let ids = visibleEntries.map(\.id)
+          guard let start = rowFrames.first(where: { $0.value.contains(drag.startLocation) })?.key,
+                let first = ids.firstIndex(of: start),
+                let end = rowFrames.first(where: { $0.value.minY <= drag.location.y && $0.value.maxY >= drag.location.y })?.key,
+                let last = ids.firstIndex(of: end) else { return }
+          let range = Set(ids[min(first, last)...max(first, last)])
+          updateSelection(selectionBeforeDrag.contains(start)
+                          ? selectionBeforeDrag.subtracting(range)
+                          : selectionBeforeDrag.union(range))
+        default:
+          break
+        }
+      }
   }
 
   private func syncSelected() {
@@ -380,5 +416,13 @@ struct VocabularyView: View {
       selectedIDs.removeAll()
       router.vocabSelectedCount = 0
     }
+  }
+}
+
+private struct VocabularyRowFrames: PreferenceKey {
+  static let defaultValue: [String: CGRect] = [:]
+
+  static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+    value.merge(nextValue(), uniquingKeysWith: { _, current in current })
   }
 }
