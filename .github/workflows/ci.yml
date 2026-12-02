@@ -833,6 +833,7 @@ jobs:
           cargo test --locked -p openless-harmony-host
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
           cargo test --locked -p openless-linux-host --all-targets
+          cargo test --locked -p openless-linux-web
           cargo clippy --locked -p openless-linux-host --all-targets -- -D warnings
           node scripts/linux-host-tauri-free-contract.test.mjs
           node scripts/linux-host-release-contract.test.mjs

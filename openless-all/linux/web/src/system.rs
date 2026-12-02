@@ -5,7 +5,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{json, Value};
 
-use crate::{data_dir, find_recording, required_str, Host};
+use crate::{find_recording, required_str, Host};
 
 pub(crate) enum Picker<'a> {
     Directory { title: &'a str },
@@ -343,7 +343,7 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Resul
                     .find(|entry| entry.id == id)
                     .ok_or("History entry not found")?;
                 let source =
-                    find_recording(&data_dir(), id).ok_or("Recording archive not found")?;
+                    find_recording(backend.data_dir(), id).ok_or("Recording archive not found")?;
                 let file_name = format!("openless-recording-{id}.wav");
                 let configured = backend.get_preferences().quick_note_export_directory;
                 let destination = if entry.source == openless_core::HistorySource::QuickNote
@@ -401,7 +401,7 @@ mod tests {
             cloud_sync_status_cache: Mutex::new(None),
             capsule_transcript_visible: Mutex::new(false),
             capsule_language_menu: Mutex::new(false),
-            shortcut_recording_active: Mutex::new(false),
+            shortcut_recording_active: Default::default(),
             host_events: events,
             selection_preview_pending: std::sync::atomic::AtomicBool::new(false),
             voice_edit: Arc::new(crate::voice_edit::VoiceEdit::default()),

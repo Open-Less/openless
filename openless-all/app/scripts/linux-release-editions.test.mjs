@@ -146,10 +146,13 @@ try {
     writeFileSync(qtOutput, 'stale ELF');
     success(run('touch', ['-t', '209901010000', qtOutput]));
     const compileLog = join(temp, 'qt-builds');
-    writeFileSync(join(bin, 'g++'), `#!/bin/sh\necho build >> '${compileLog}'\nwhile [ "$1" != -o ]; do shift; done\ncp '${host}' "$2"\nprintf fresh-qt >> "$2"\n`);
-    chmodSync(join(bin, 'g++'), 0o755);
-    writeFileSync(join(bin, 'pkg-config'), '#!/bin/sh\nexit 0\n');
-    chmodSync(join(bin, 'pkg-config'), 0o755);
+    writeFileSync(join(bin, 'cmake'), `#!/bin/sh
+if [ "$1" = "--build" ]; then
+  echo build >> '${compileLog}'
+  mkdir -p "$2"; cp '${host}' "$2/openless-qt"; printf fresh-qt >> "$2/openless-qt"
+fi
+`);
+    chmodSync(join(bin, 'cmake'), 0o755);
     const buildEnv = { ...env, CARGO_TARGET_DIR: target, OPENLESS_QT_BINARY: '', OPENLESS_SKIP_QT_BUILD: '0' };
     for (let i = 0; i < 2; i++) {
       success(run('bash', [join(scripts, 'package-linux-qt.sh'), '--formats', 'deb'], buildEnv));
@@ -162,7 +165,7 @@ try {
     assert.ok(readFileSync(qtOutput).includes(Buffer.from('fresh-qt')));
     assert.equal(run('bash', [join(scripts, 'package-linux-qt.sh'), '--formats', 'deb'],
       { ...buildEnv, OPENLESS_SKIP_QT_BUILD: '1' }).status, 2);
-    writeFileSync(join(bin, 'g++'), '#!/bin/sh\nexit 99\n');
+    writeFileSync(join(bin, 'cmake'), '#!/bin/sh\nexit 99\n');
     assert.notEqual(run('bash', [join(scripts, 'package-linux-qt.sh'), '--formats', 'deb'], buildEnv).status, 0);
     console.log('Linux editions, single-format output, explicit overrides and unconditional fresh Qt build passed (ELF fixtures)');
   }

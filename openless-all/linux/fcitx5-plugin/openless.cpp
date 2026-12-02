@@ -61,6 +61,7 @@
 #include <fcitx-config/option.h>
 #include <fcitx-utils/dbus/bus.h>
 #include <fcitx-utils/dbus/objectvtable.h>
+#include <fcitx-utils/dbus/servicewatcher.h>
 #include <fcitx-utils/handlertable.h>
 #include <fcitx-utils/i18n.h>
 #include <fcitx-utils/key.h>
@@ -129,6 +130,7 @@ public:
         if (dbusMod) {
             auto *bus = dbusMod->call<IDBusModule::bus>();
             if (bus) {
+                captureWatcher_ = std::make_unique<dbus::ServiceWatcher>(*bus);
                 bus->addObjectVTable(
                     "/openless",
                     "org.fcitx.Fcitx.OpenLess1",
@@ -153,6 +155,10 @@ public:
                 EventWatcherPhase::PreInputMethod,
                 [this](Event &event) {
                     auto &keyEvent = static_cast<KeyEvent &>(event);
+                    const auto keyId = keyEvent.origKey().code() ? static_cast<uint32_t>(keyEvent.origKey().code())
+                        : 0x80000000u | static_cast<uint32_t>(keyEvent.origKey().sym());
+                    const bool repeat = !openless_hotkeys::shouldNotifyAction(true, static_cast<uint32_t>(keyEvent.origKey().states()));
+                    if (captureKeys_.passThrough(!captureOwner_.empty(), keyId, keyEvent.isRelease(), repeat)) return;
                     if (!keyEvent.isRelease()) {
                         savedIc_ = keyEvent.inputContext();
                     }
@@ -377,6 +383,17 @@ public:
 
     ~OpenLess() = default;
 
+    // Let the focused shortcut editor receive the physical events unchanged.
+    // Unique-name lifetime, not a sticky global boolean, handles a crashed UI backend.
+    void beginShortcutCapture() {
+        captureOwner_ = currentMessage()->sender();
+        dictationTriggerHeld_ = switchStyleHeld_ = skipAutoStyleHeld_ = false;
+        captureWatch_ = captureWatcher_->watchService(captureOwner_,
+            [this](const std::string &name, const std::string &, const std::string &owner) {
+                if (name == captureOwner_ && owner.empty()) captureOwner_.clear();
+            });
+    }
+
     // ---- DBus 方法 ----
     // 返回 bool，让调用方区分“无焦点输入上下文”的安全失败和实际提交成功。
 
@@ -432,8 +449,8 @@ public:
         // 互相抢答，出现「拿到的是上一次的选区」这种不准确的情况。现在只留一条。
         // 契约用例通过 `setSelectionCacheReader` 注入固定值，替代 clipboard addon；
         // 运行时没有注入，就走 addon 的 PRIMARY 读取。
-        const auto &surrounding = selectionIc_ ? selectionIc_->surroundingText()
-                                               : fcitx::SurroundingText();
+        const fcitx::SurroundingText emptySurrounding;
+        const auto &surrounding = selectionIc_ ? selectionIc_->surroundingText() : emptySurrounding;
         std::string text = readSelectionText(surrounding);
         if (text.empty()) {
             FCITX_LOGC(openless, Debug)
@@ -877,8 +894,8 @@ public:
     /// 缓存——那是本机唯一还能用的来源。
     std::string getSelectionText() {
         // 与 `captureSelectionTarget` 走同一条读取路径。
-        const auto &surrounding = selectionIc_ ? selectionIc_->surroundingText()
-                                               : fcitx::SurroundingText();
+        const fcitx::SurroundingText emptySurrounding;
+        const auto &surrounding = selectionIc_ ? selectionIc_->surroundingText() : emptySurrounding;
         const std::string text = readSelectionText(surrounding);
         FCITX_LOGC(openless, Debug)
             << "GetSelectionText: " << text.size() << " chars";
@@ -1058,6 +1075,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(revertSelectionTarget, "RevertSelectionTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(rekeySelectionTarget, "RekeySelectionTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelSelectionTarget, "CancelSelectionTarget", "s", "b");
+    FCITX_OBJECT_VTABLE_METHOD(beginShortcutCapture, "BeginShortcutCapture", "", "");
     FCITX_OBJECT_VTABLE_METHOD(setHotkey, "SetHotkey", "as", "");
     FCITX_OBJECT_VTABLE_METHOD(setHotkeyRaw, "SetHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setCustomDictationTrigger, "SetCustomDictationTrigger", "s", "");
@@ -1430,6 +1448,10 @@ private:
     std::vector<std::tuple<std::string, uint32_t, uint32_t>> stylePackHotkeys_;
     Key customDictationKey_;
     bool hasCustomDictationKey_;
+    std::unique_ptr<dbus::ServiceWatcher> captureWatcher_;
+    std::unique_ptr<dbus::ServiceWatcherEntry> captureWatch_;
+    std::string captureOwner_;
+    openless_hotkeys::CaptureKeys captureKeys_;
     bool dictationTriggerHeld_;
     bool dictationTriggerCombined_;
     /// 近似未命中诊断日志的限速时间戳（见 logHotkeyNearMiss）。

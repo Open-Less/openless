@@ -1034,6 +1034,18 @@ fn send_string_message_with_timeout(
         .map_err(|error| platform_error(format!("invalid fcitx5 {method} reply: {error}")))
 }
 
+/// The addon watches this private connection's lifetime: dropping the lease (even
+/// on backend crash) restores normal input without persisting temporary bindings.
+#[cfg(target_os = "linux")]
+pub fn shortcut_capture_lease() -> Result<Option<dbus::blocking::SyncConnection>, BackendError> {
+    use dbus::blocking::BlockingSender;
+    if !available() { return Ok(None); }
+    let bus = dbus::blocking::SyncConnection::new_session().map_err(dbus_error)?;
+    let request = dbus::Message::new_method_call(DESTINATION, OBJECT_PATH, INTERFACE, "BeginShortcutCapture").map_err(dbus_error)?;
+    bus.send_with_reply_and_block(without_activation(request), TIMEOUT).map_err(dbus_error)?;
+    Ok(Some(bus))
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn set_raw_hotkey(method: &str, symbol: u32, states: u32) -> Result<(), BackendError> {
     send_message(method, |message| message.append2(symbol, states))

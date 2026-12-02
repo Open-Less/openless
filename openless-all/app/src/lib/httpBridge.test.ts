@@ -33,6 +33,8 @@ class FakeEventSource {
 Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: FakeEventSource });
 const calls: { command: string; args: Record<string, unknown> }[] = [];
 let savedStore: unknown;
+let deviceTypography: unknown = null;
+let refuseSave = false;
 globalThis.fetch = async (_url, options) => {
   assert.equal((options!.headers as Record<string, string>)['X-OpenLess-Token'], token);
   const request = JSON.parse(options!.body as string);
@@ -41,6 +43,11 @@ globalThis.fetch = async (_url, options) => {
   switch (request.command) {
     case 'get_startup_snapshot':
       value = { contractVersion: '2.0.0', backend: { running: true } };
+      break;
+    case 'get_linux_typography': value = deviceTypography; break;
+    case 'set_linux_typography':
+      if (refuseSave) return { json: async () => ({ ok: false, error: 'disk full' }) } as Response;
+      value = deviceTypography = request.args.typography;
       break;
     case 'list_vocab_groups':
       value = ['user-one', [{ id: 'user-one', name: 'Work', phrases: [] }]];
@@ -73,6 +80,31 @@ assert.deepEqual(calls.slice(1).map(({ command }) => command).filter((command) =
 ]);
 assert.deepEqual(calls.find(({ command }) => command === 'set_active_vocab_group')!.args, { id: null });
 assert.deepEqual(savedStore, { custom: [{ id: 'user-two' }], overrides: [], disabledBuiltinPresetIds: [] });
+
+// Fresh ports have unrelated localStorage. Only a main window may import the
+// current origin's legacy value, and a failed save cannot replace device state.
+const { initLinuxTypography, readTypography, saveTypography, TYPOGRAPHY_PRESETS } = await import('./typography');
+const { emitHostEvent } = await import('./hostEventBus');
+Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+  documentElement: { style: { setProperty() {}, removeProperty() {} } },
+} });
+window.dispatchEvent = () => true;
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+  getItem: () => JSON.stringify(TYPOGRAPHY_PRESETS.reading),
+} });
+await initLinuxTypography(false);
+assert.equal(deviceTypography, null);
+await initLinuxTypography(true);
+assert.deepEqual(readTypography(), TYPOGRAPHY_PRESETS.reading);
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } });
+await initLinuxTypography(true);
+assert.deepEqual(readTypography(), TYPOGRAPHY_PRESETS.reading);
+await saveTypography(TYPOGRAPHY_PRESETS.technical);
+refuseSave = true;
+await assert.rejects(saveTypography(TYPOGRAPHY_PRESETS.native), /disk full/);
+assert.deepEqual(readTypography(), TYPOGRAPHY_PRESETS.technical);
+emitHostEvent('linux:typography-changed', JSON.stringify(TYPOGRAPHY_PRESETS.native));
+assert.deepEqual(readTypography(), TYPOGRAPHY_PRESETS.native);
 
 // Missing credentials fail closed before a command can be sent.
 delete window.__openlessToken;

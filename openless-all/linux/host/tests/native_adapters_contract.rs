@@ -48,6 +48,7 @@ fn service_child() {
                 return true;
             }
             ("org.freedesktop.portal.Session","Close") => {
+                if !message.get_no_reply() { connection.send(message.method_return()).unwrap(); }
                 connection.send(dbus::Message::new_signal(message.path().unwrap().to_string(),"org.freedesktop.portal.Session","Closed").unwrap().append1(PropMap::new())).unwrap();
                 return true;
             }
@@ -117,6 +118,17 @@ async fn client_child() {
         (openless_linux_host::LinuxHotkeyEvent::DictationPressed{press_id:a,..},openless_linux_host::LinuxHotkeyEvent::DictationReleased{press_id:b,..}) => assert_eq!(a,b),
         _ => panic!("portal did not preserve recording edges"),
     }
+    // Capturing a replacement must release the compositor's old binding, not
+    // merely swallow the signal. Restore from the new preferences on close.
+    global.suspend_for_capture().unwrap();
+    assert_eq!(global.status()["enabled"], false);
+    assert!(global.enable(&openless_core::UserPreferences::default()).is_err());
+    assert!(global.finish_capture());
+    global.enable(&openless_core::UserPreferences::default()).unwrap();
+    let _:()=proxy.method_call(CONTROL,"Trigger",(true,)).unwrap();
+    assert!(matches!(wait_event(&global), openless_linux_host::LinuxHotkeyEvent::DictationPressed{..}));
+    let _:()=proxy.method_call(CONTROL,"Trigger",(false,)).unwrap();
+    assert!(matches!(wait_event(&global), openless_linux_host::LinuxHotkeyEvent::DictationReleased{..}));
     global.disable(); assert_eq!(global.status()["enabled"],false);
 
     let access=Arc::new(openless_linux_host::TextAccess::default());

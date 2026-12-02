@@ -147,6 +147,6 @@ export function setStylePackHotkeys(hotkeys: StylePackHotkey[]): Promise<void> {
   });
 }
 
-export function setShortcutRecordingActive(active: boolean): Promise<void> {
-  return invokeOrMock('set_shortcut_recording_active', { active }, () => undefined);
+export function setShortcutRecordingActive(active: boolean, owner?: string): Promise<void> {
+  return invokeOrMock('set_shortcut_recording_active', owner ? { active, owner } : { active }, () => undefined);
 }

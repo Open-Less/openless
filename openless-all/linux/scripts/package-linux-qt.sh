@@ -76,38 +76,17 @@ require_file "$HOST_BIN"
 if [ "$EDITION" != cli ]; then
 # Always compile for the current distro/toolchain, regardless of checkout mtimes.
 # OPENLESS_QT_BINARY is the only explicit opt-in to packaging a prebuilt host.
-QT_HOST_SRC="$APP_ROOT/../linux/qt/src/main.cpp"
 if [ -z "${OPENLESS_QT_BINARY:-}" ]; then
   if [ "${OPENLESS_SKIP_QT_BUILD:-0}" = 1 ]; then
     echo 'OPENLESS_SKIP_QT_BUILD requires an explicit OPENLESS_QT_BINARY' >&2
     exit 2
   fi
-  mkdir -p "$(dirname "$QT_BIN")"
-  echo "编译窗口层：$QT_HOST_SRC"
-  if pkg-config --exists Qt6Core 2>/dev/null; then
-    # 发行版把 Qt 头文件放在 /usr/include/<triplet>/qt6，交给 pkg-config 拼。
-    QT_CFLAGS=$(pkg-config --cflags Qt6Quick Qt6WebEngineWidgets Qt6Widgets Qt6Gui Qt6Core Qt6Network)
-    QT_LIBS=$(pkg-config --libs Qt6Quick Qt6WebEngineWidgets Qt6WebEngineCore Qt6Widgets Qt6Gui Qt6Core Qt6Network)
-    LS_CFLAGS=$(pkg-config --cflags LayerShellQtInterface 2>/dev/null || echo "-I/usr/include")
-    LS_LIBS=$(pkg-config --libs LayerShellQtInterface 2>/dev/null || echo "-lLayerShellQtInterface")
-  else
-    # 没有 dev 包的环境（本机只装了运行时库）：允许用 OPENLESS_QT_PREFIX 指向
-    # 一份解包出来的 Qt 头文件树，链接仍走系统运行库。
-    prefix=${OPENLESS_QT_PREFIX:?未找到 Qt6 开发包：请安装 qt6-base-dev / qt6-webengine-dev，或设置 OPENLESS_QT_PREFIX 指向含 Qt 头文件的目录}
-    QT_INC="$prefix/include/x86_64-linux-gnu/qt6"
-    QT_CFLAGS="-I$QT_INC -I$QT_INC/QtCore -I$QT_INC/QtGui -I$QT_INC/QtWidgets -I$QT_INC/QtNetwork \
-      -I$QT_INC/QtWebEngineCore -I$QT_INC/QtWebEngineWidgets -I$QT_INC/QtQuick \
-      -I$prefix/include"
-    QT_LIBS="/usr/lib/x86_64-linux-gnu/libQt6WebEngineWidgets.so.6 \
-      /usr/lib/x86_64-linux-gnu/libQt6WebEngineCore.so.6 \
-      /usr/lib/x86_64-linux-gnu/libQt6Widgets.so.6 /usr/lib/x86_64-linux-gnu/libQt6Gui.so.6 \
-      /usr/lib/x86_64-linux-gnu/libQt6Core.so.6 /usr/lib/x86_64-linux-gnu/libQt6Network.so.6 \
-      /usr/lib/x86_64-linux-gnu/libQt6Quick.so.6"
-    LS_CFLAGS=""
-    LS_LIBS="/usr/lib/x86_64-linux-gnu/libLayerShellQtInterface.so.6"
-  fi
-  g++ -std=c++17 -O2 -s -fPIC "$QT_HOST_SRC" -o "$QT_BIN" \
-    $QT_CFLAGS $LS_CFLAGS $QT_LIBS $LS_LIBS
+  QT_BUILD=${CARGO_TARGET_DIR:-$APP_ROOT/target}/linux-qt-build
+  qt_args=(-DCMAKE_BUILD_TYPE=Release)
+  if [ -n "${OPENLESS_QT_PREFIX:-}" ]; then qt_args+=("-DCMAKE_PREFIX_PATH=$OPENLESS_QT_PREFIX"); fi
+  cmake -S "$APP_ROOT/../linux/qt" -B "$QT_BUILD" "${qt_args[@]}"
+  cmake --build "$QT_BUILD" --parallel
+  install -Dm755 "$QT_BUILD/openless-qt" "$QT_BIN"
 fi
 GTK_BIN=${OPENLESS_GTK_BINARY:-${CARGO_TARGET_DIR:-$APP_ROOT/target}/release/openless-gtk}
 if [ -z "${OPENLESS_GTK_BINARY:-}" ]; then
@@ -202,15 +181,17 @@ for edition in "${editions[@]}"; do
 PKG_NAME=openless
 ARTIFACT_NAME=OpenLess-Linux
 CONFLICTS=openless-cli
-# Ubuntu 24.04 provides the .so.5 runtime; newer Debian derivatives may
-# provide .so.6. Match the actual ELF rather than assuming a package suffix.
-LS_DEB_PACKAGE=liblayershellqtinterface6
-if [ "$edition" = ui ] && readelf -d "$QT_BIN" | grep -Fq '[libLayerShellQtInterface.so.5]'; then
-  LS_DEB_PACKAGE=liblayershellqtinterface5
-fi
-DEB_DEPENDS='fcitx5, fcitx5-module-dbus, fcitx5-frontend-qt6, libc6, libgcc-s1, libstdc++6, libasound2t64 | libasound2, libdbus-1-3, libpipewire-0.3-0, libqt6core6, libqt6gui6, libqt6widgets6, libqt6network6, libqt6webenginecore6, libqt6webenginewidgets6, liblayershellqtinterface6, qt6-wayland, libfcitx5core7, libfcitx5config6, libfcitx5utils2'
+DEB_DEPENDS='fcitx5, fcitx5-module-dbus, fcitx5-frontend-qt6, libc6, libgcc-s1, libstdc++6, libasound2t64 | libasound2, libdbus-1-3, libpipewire-0.3-0, libqt6core6, libqt6gui6, libqt6widgets6, libqt6network6, libqt6webenginecore6, libqt6webenginewidgets6, qt6-wayland, libfcitx5core7, libfcitx5config6, libfcitx5utils2'
 DEB_RECOMMENDS='Recommends: pavucontrol, mesa-vulkan-drivers, libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4, libgtk4-layer-shell0, libsoup-3.0-0'
-DEB_DEPENDS=${DEB_DEPENDS/liblayershellqtinterface6/$LS_DEB_PACKAGE}
+if [ "$edition" = ui ]; then
+  qt_needed=$(readelf -d "$QT_BIN")
+  if grep -Eq 'libQt5|libLayerShellQtInterface\.so\.5' <<< "$qt_needed"; then
+    echo 'Refusing to package a Qt 6 shell linked against Qt 5' >&2; exit 1
+  fi
+  if grep -Fq '[libLayerShellQtInterface.so.6]' <<< "$qt_needed"; then
+    DEB_DEPENDS+=', liblayershellqtinterface6, layer-shell-qt'
+  fi
+fi
 RPM_DEPENDS='fcitx5, fcitx5-qt6, qt6-qtwebengine, qt6-qtwayland, layer-shell-qt, alsa-lib, dbus-libs, pipewire-libs'
 RPM_RECOMMENDS='Recommends: gtk4, webkitgtk6.0, gtk4-layer-shell, libsoup3'
 if [ "$edition" = cli ]; then
@@ -280,6 +261,7 @@ BuildArch: x86_64
 # Do not strip/split debuginfo after staging: the Fcitx5 addon bytes must
 # still match /usr/share/openless/fcitx5-addon.sha256 in this RPM.
 %global debug_package %{nil}
+%global _build_id_links none
 %global __strip /bin/true
 %global __os_install_post %{nil}
 Requires: $RPM_DEPENDS

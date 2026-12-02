@@ -116,12 +116,15 @@ pub struct GlobalShortcuts {
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
     enabling: AtomicBool,
     pending: Mutex<Option<Arc<AtomicBool>>>,
+    // Some(resume) fences concurrent and in-flight authorization during capture.
+    capture: Mutex<Option<bool>>,
 }
 #[derive(Default)]
 struct State { session: Option<Session>, last_error: Option<String> }
 struct Session {
     connection: Arc<SyncConnection>, owner: String, path: dbus::Path<'static>,
     live: Arc<AtomicBool>, held: Arc<Mutex<HashMap<String,u64>>>, actions: Arc<HashMap<String,Action>>,
+    closed: Arc<(Mutex<bool>, std::sync::Condvar)>,
     target: HotkeyRuntimeTarget, descriptions: serde_json::Value,
 }
 impl GlobalShortcuts {
@@ -138,10 +141,41 @@ impl GlobalShortcuts {
         let changed = self.state.lock().unwrap().session.as_ref().is_some_and(|session| session.target != HotkeyRuntimeTarget::from(preferences));
         if changed { self.disable(); self.state.lock().unwrap().last_error = Some("Shortcut settings changed; authorize the updated desktop shortcuts again".into()); }
     }
+    /// An edit must release compositor-owned accelerators, not just ignore their actions.
+    /// Wait for the portal's Closed signal before telling the editor it owns the keyboard.
+    pub fn suspend_for_capture(&self) -> Result<(), BackendError> {
+        let mut capture = self.capture.lock().unwrap();
+        if capture.is_none() {
+            *capture = Some(self.enabling.load(Ordering::Acquire) || self.state.lock().unwrap().session.as_ref()
+                .is_some_and(|session| session.live.load(Ordering::Acquire)));
+            let closed = self.state.lock().unwrap().session.as_ref()
+                .filter(|session| session.live.load(Ordering::Acquire))
+                .map(|session| (session.closed.clone(), session.live.clone()));
+            self.close_current_inner(true);
+            if let Some((closed, live)) = closed {
+                let (done, wake) = &*closed;
+                let (done, _) = wake.wait_timeout_while(done.lock().unwrap(), TIMEOUT, |done| !*done).unwrap();
+                if !*done {
+                    live.store(false, Ordering::Release);
+                    *capture = None;
+                    self.state.lock().unwrap().last_error = Some("Desktop did not confirm releasing shortcuts; authorize them again".into());
+                    return Err(error("Desktop did not confirm releasing shortcuts for capture"));
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn finish_capture(&self) -> bool { self.capture.lock().unwrap().take().unwrap_or(false) }
     pub fn disable(&self) {
+        let mut capture = self.capture.lock().unwrap();
+        if let Some(resume) = capture.as_mut() { *resume = false; }
+        self.close_current();
+    }
+    fn close_current(&self) { self.close_current_inner(false); }
+    fn close_current_inner(&self, wait_closed: bool) {
         if let Some(pending) = self.pending.lock().unwrap().as_ref() { pending.store(true, Ordering::Release); }
         if let Some(session) = self.state.lock().unwrap().session.take() {
-            session.live.store(false, Ordering::Release);
+            if !wait_closed { session.live.store(false, Ordering::Release); }
             for (id,press_id) in session.held.lock().unwrap().drain() {
                 if let Some(event) = session.actions.get(&id).and_then(|action|action.release(press_id)) { self.queue.lock().unwrap().push_back(event); }
             }
@@ -152,10 +186,13 @@ impl GlobalShortcuts {
     /// May display a desktop-owned authorization dialog. Never called by status,
     /// settings refresh, startup or headless service initialization.
     pub fn enable(&self, preferences: &UserPreferences) -> Result<(), BackendError> {
+        let mut capture = self.capture.lock().unwrap();
+        if let Some(resume) = capture.as_mut() { *resume = true; return Err(error("Desktop shortcuts suspended during shortcut capture")); }
         if self.enabling.swap(true, Ordering::AcqRel) { return Err(error("Global shortcut authorization is already in progress")); }
-        self.disable();
+        self.close_current();
         let cancelled = Arc::new(AtomicBool::new(false));
         *self.pending.lock().unwrap() = Some(cancelled.clone());
+        drop(capture);
         let result = self.authorize(HotkeyRuntimeTarget::from(preferences), &cancelled);
         *self.pending.lock().unwrap() = None;
         self.enabling.store(false, Ordering::Release);
@@ -204,7 +241,9 @@ impl GlobalShortcuts {
                 true
             }).is_err() { live.store(false,Ordering::Release); close_session(&connection,&owner,&path); return Err(error("Could not subscribe to desktop shortcut events")); }
         }
+        let closed = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         for (interface, member) in [("org.freedesktop.portal.Session", "Closed"), (API, "ShortcutsChanged")] {
+            let closed = closed.clone();
             let live = live.clone(); let held = held.clone(); let actions = actions.clone();
             let queue = self.queue.clone(); let waker = self.waker.clone(); let session = path.clone(); let portal_owner = owner.clone();
             let rule = dbus::message::MatchRule::new_signal(interface,member).with_sender(owner.clone())
@@ -216,6 +255,7 @@ impl GlobalShortcuts {
                     if let Some(event) = actions.get(&id).and_then(|action|action.release(press_id)) { queue.lock().unwrap().push_back(event); }
                 }
                 if member == "ShortcutsChanged" { close_session(connection,&portal_owner,&session); }
+                else { *closed.0.lock().unwrap() = true; closed.1.notify_all(); }
                 wake(&waker); true
             }).map_err(|_| { close_session(&connection,&owner,&path); error("Could not monitor desktop shortcut session lifecycle") })?;
         }
@@ -232,7 +272,7 @@ impl GlobalShortcuts {
         }).map_err(|_| { close_session(&connection,&owner,&path); error("Desktop shortcut listener could not start") })?;
         let mut state = self.state.lock().unwrap();
         if cancelled.load(Ordering::Acquire) { live.store(false,Ordering::Release); close_session(&connection,&owner,&path); return Err(error("Desktop shortcut authorization was cancelled")); }
-        *state = State { session:Some(Session { connection,owner,path,live,held,actions,target,descriptions }),last_error:None };
+        *state = State { session:Some(Session { connection,owner,path,live,held,actions,closed,target,descriptions }),last_error:None };
         drop(state);
         wake(&self.waker); Ok(())
     }

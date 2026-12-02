@@ -81,7 +81,7 @@ runs:
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
           qt6-base-dev qt6-declarative-dev qt6-webengine-dev \
-          liblayershellqtinterface-dev qt6-wayland-dev \
+          qt6-wayland-dev \
           libqt6webenginewidgets6 libqt6webenginecore6 \
           libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev
         # Older supported distro releases do not package GTK4 layer-shell yet.

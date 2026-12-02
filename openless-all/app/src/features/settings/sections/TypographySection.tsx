@@ -19,13 +19,17 @@ export function TypographySection() {
   const [scale, setScale] = useState(readFontScale);
   const [error, setError] = useState('');
   const tr = (key: string) => t(`uiRefinement.${key}`);
-  const apply = (next: Typography) => {
-    setValue(next);
+  const [saving, setSaving] = useState(false);
+  const apply = async (next: Typography) => {
+    setSaving(true);
     try {
-      saveTypography(next);
+      await saveTypography(next);
+      setValue(next);
       setError('');
     } catch {
       setError(tr('storageError'));
+    } finally {
+      setSaving(false);
     }
   };
   return (
@@ -33,6 +37,7 @@ export function TypographySection() {
       <SectionTitle>{tr('typography')}</SectionTitle>
       <SettingRow label={tr('family')} desc={tr('fontHint')}>
         <Select
+          disabled={saving}
           value={value.fonts.ui}
           ariaLabel={tr('family')}
           onChange={(next) => {
@@ -66,6 +71,7 @@ export function TypographySection() {
       </SettingRow>
       <SettingRow label={tr('width')}>
         <Select
+          disabled={saving}
           value={value.width}
           ariaLabel={tr('width')}
           onChange={(next) => apply({ ...value, width: next as Typography['width'] })}

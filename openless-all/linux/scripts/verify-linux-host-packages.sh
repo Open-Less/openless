@@ -67,6 +67,8 @@ check_elf() {
   reject_matches 'not found|wry|tauri' "$deps"
   if [ "${2:-}" = cli ]; then
     reject_matches "$gui_pattern" "$deps"
+  elif [ "${2:-}" = qt ]; then
+    reject_matches 'libQt5|libLayerShellQtInterface\.so\.5|webkit' "$deps"
   elif [ "${2:-}" = gtk ]; then
     grep -qi 'webkitgtk' <<< "$deps"
   else
@@ -113,7 +115,7 @@ check_ui() {
   done
   desktop-file-validate "$root/usr/share/applications/openless.desktop"
   appstreamcli validate --no-net "$root/usr/share/metainfo/top.openless.OpenLess.metainfo.xml"
-  check_elf "$root/usr/lib/openless/openless-qt"
+  check_elf "$root/usr/lib/openless/openless-qt" qt
   check_elf "$root/usr/lib/openless/openless-gtk" gtk
   check_elf "$root$plugin"
   if [ "$FORMATS" = rpm ]; then
@@ -143,9 +145,12 @@ for deb in "${debs[@]}"; do
   else
     grep -Fq 'fcitx5' <<< "$DEB_DEPENDS"
     grep -Fq 'libqt6webenginecore6' <<< "$DEB_DEPENDS"
-    grep -Eq 'liblayershellqtinterface[56]' <<< "$DEB_DEPENDS"
-    if readelf -d "$root/deb/usr/lib/openless/openless-qt" | grep -Fq '[libLayerShellQtInterface.so.5]'; then
-      grep -Fq 'liblayershellqtinterface5' <<< "$DEB_DEPENDS"
+    reject_matches 'liblayershellqtinterface5' "$DEB_DEPENDS"
+    needed=$(readelf -d "$root/deb/usr/lib/openless/openless-qt")
+    if grep -Fq '[libLayerShellQtInterface.so.6]' <<< "$needed"; then
+      grep -Fq 'liblayershellqtinterface6' <<< "$DEB_DEPENDS"
+    else
+      reject_matches 'liblayershellqtinterface6|layer-shell-qt' "$DEB_DEPENDS"
     fi
     check_ui "$root/deb" /usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so
   fi

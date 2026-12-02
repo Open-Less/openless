@@ -55,6 +55,7 @@ type XKeysymToKeycodeFn = unsafe extern "C" fn(*mut c_void, c_ulong) -> u8;
 type XGrabKeyFn =
     unsafe extern "C" fn(*mut c_void, c_int, c_uint, c_ulong, c_int, c_int, c_int) -> c_int;
 type XUngrabKeyFn = unsafe extern "C" fn(*mut c_void, c_int, c_uint, c_ulong) -> c_int;
+type XQueryKeymapFn = unsafe extern "C" fn(*mut c_void, *mut c_char) -> c_int;
 type XFlushFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type XPendingFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type XNextEventFn = unsafe extern "C" fn(*mut c_void, *mut XEvent) -> c_int;
@@ -76,6 +77,7 @@ struct X11Api {
     grab_key: XGrabKeyFn,
     ungrab_key: XUngrabKeyFn,
     flush: XFlushFn,
+    query_keymap: XQueryKeymapFn,
     pending: XPendingFn,
     next_event: XNextEventFn,
     peek_event: XPeekEventFn,
@@ -110,6 +112,7 @@ impl X11Api {
                 keysym_to_keycode: sym!(c"XKeysymToKeycode", XKeysymToKeycodeFn),
                 grab_key: sym!(c"XGrabKey", XGrabKeyFn),
                 ungrab_key: sym!(c"XUngrabKey", XUngrabKeyFn),
+                query_keymap: sym!(c"XQueryKeymap", XQueryKeymapFn),
                 flush: sym!(c"XFlush", XFlushFn),
                 pending: sym!(c"XPending", XPendingFn),
                 next_event: sym!(c"XNextEvent", XNextEventFn),
@@ -251,6 +254,7 @@ pub struct X11HotkeyListener {
     desired: Arc<Mutex<HotkeyRuntimeTarget>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl X11HotkeyListener {
@@ -279,7 +283,7 @@ impl X11HotkeyListener {
         let worker_active = Arc::clone(&active);
         let worker_stop = Arc::clone(&stop);
 
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("openless-x11-hotkeys".into())
             .spawn(move || {
                 run_x11_loop(
@@ -304,6 +308,7 @@ impl X11HotkeyListener {
             desired,
             active,
             stop,
+            worker: Some(worker),
         })
     }
 
@@ -331,6 +336,7 @@ impl X11HotkeyListener {
 impl Drop for X11HotkeyListener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
     }
 }
 
@@ -372,7 +378,19 @@ fn run_x11_loop(
                     (api.ungrab_key)(display, keycode, mask, root);
                 }
                 lookup.clear();
-                for spec in collect_grab_specs(&next_target) {
+                let specs = collect_grab_specs(&next_target);
+                // A cancelled editor may close on blur with the old shortcut
+                // still held. Do not turn X11 auto-repeat into a fresh press.
+                let mut keymap = [0 as c_char; 32];
+                (api.query_keymap)(display, keymap.as_mut_ptr());
+                if specs.iter().any(|spec| {
+                    let code = (api.keysym_to_keycode)(display, spec.symbol as c_ulong) as usize;
+                    code != 0 && keymap[code / 8] as u8 & (1 << (code % 8)) != 0
+                }) {
+                    std::thread::sleep(Duration::from_millis(16));
+                    continue;
+                }
+                for spec in specs {
                     let keycode = (api.keysym_to_keycode)(display, spec.symbol as c_ulong);
                     if keycode == 0 {
                         continue;

@@ -54,16 +54,18 @@ pub fn spawn_headless(
     mic_monitor: MicMonitorSlot,
     global: Arc<openless_linux_host::GlobalShortcuts>,
     x11_active: Arc<std::sync::atomic::AtomicBool>,
+    capture: Arc<crate::shortcut_capture::Control>,
 ) {
     std::thread::Builder::new()
         .name("openless-hotkeys".into())
         .spawn(move || {
+                let requests = capture.attach();
                 let mut listener = match Fcitx5HotkeyListener::start() {
                     Ok(listener) => { listener.set_waker(std::thread::current()); Some(listener) },
                     Err(error) => { eprintln!("[linux-web] fcitx5 热键监听不可用：{error}"); None }
                 };
                 let fcitx5_ready = listener.is_some() && openless_linux_host::fcitx5_available();
-                let x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(
+                let mut x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(
                     &backend.get_preferences(),
                     fcitx5_ready,
                 );
@@ -105,8 +107,56 @@ pub fn spawn_headless(
                 println!("[linux-web] 热键监听已启动（听写 / QA）");
                 let mut translation_at: Option<std::time::Instant> = None;
                 let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
+                let mut lease = crate::shortcut_capture::Lease::default();
+                let mut fcitx_lease = None;
+                let mut resume_x11 = false;
                 loop {
                     let prefs = backend.get_preferences();
+                    let mut release = None;
+                    while let Ok(request) = requests.try_recv() {
+                        let result = if request.active && lease.owner().is_none() {
+                            if backend.snapshot().dictation.session_id.is_some() {
+                                Err("Stop dictation before recording a shortcut".to_string())
+                            } else {
+                                openless_linux_host::shortcut_capture_lease().map_err(|e| e.to_string()).and_then(|guard| {
+                                    global.suspend_for_capture().map_err(|e| e.to_string())?;
+                                    fcitx_lease = guard;
+                                    resume_x11 = x11_listener.is_some();
+                                    drop(x11_listener.take()); // joins the X worker and releases XGrabKey
+                                    x11_active.store(false, std::sync::atomic::Ordering::Release);
+                                    translation_at = None;
+                                    lease.renew(request.owner)
+                                })
+                            }
+                        } else if request.active { lease.renew(request.owner) }
+                        else if lease.release(request.owner) { release = Some(request.reply); break; }
+                        else { Ok(()) };
+                        let _ = request.reply.send(result);
+                    }
+                    let expired = lease.expired();
+                    if expired { lease.release(lease.owner().unwrap()); }
+                    if lease.owner().is_some() {
+                        // Discard queued callbacks too: none may be replayed on close.
+                        global.drain();
+                        if let Some(listener) = &listener { listener.drain(|_| {}); }
+                        std::thread::park_timeout(std::time::Duration::from_millis(100));
+                        continue;
+                    }
+                    if release.is_some() || expired {
+                        global.drain();
+                        if let Some(listener) = &listener { listener.drain(|_| {}); }
+                        drop(fcitx_lease.take());
+                        if std::mem::take(&mut resume_x11) {
+                            x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(&prefs, false);
+                            if let Some(x11) = &x11_listener { x11.set_waker(std::thread::current()); }
+                        }
+                        if global.finish_capture() {
+                            let portal = global.clone(); let next = prefs.clone();
+                            // This desktop owns its consent UI: never block the dispatch thread on it.
+                            std::thread::spawn(move || { if let Err(e) = portal.enable(&next) { log::warn!("Could not restore desktop shortcuts: {e}"); } });
+                        }
+                        if let Some(reply) = release { let _ = reply.send(Ok(())); }
+                    }
                     global.check_preferences(&prefs);
                     if allow_fcitx_retry
                         && listener.is_none()

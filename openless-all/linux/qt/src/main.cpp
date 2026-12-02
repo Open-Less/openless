@@ -64,8 +64,10 @@
 #include <functional>
 #include <memory>
 #include "../../shared/web_host_bridge.h"
+#ifdef OPENLESS_LAYER_SHELL_QT6
 #include <LayerShellQt/Shell>
 #include <LayerShellQt/Window>
+#endif
 
 namespace {
 
@@ -395,9 +397,11 @@ void SurfaceWindow::load() {
         // integration，或干脆不显示）。
         // 重建 surface 以应用 layer-shell；随后立刻按当前可见性恢复
         //（否则浮层会在启动时被这一次 show 强行显示出来）。
-        container_->hide();
-        container_->show();
-        topLevel()->setVisible(visible_);
+        if (layerShellActive_) {
+            container_->hide();
+            container_->show();
+            topLevel()->setVisible(visible_);
+        }
     }
     view_->load(QUrl(url_));
     qInfo("surface=%d url=%s", static_cast<int>(kind_), qPrintable(url_));
@@ -413,6 +417,7 @@ void SurfaceWindow::applyLayerShell() {
               static_cast<int>(kind_));
         return;
     }
+#ifdef OPENLESS_LAYER_SHELL_QT6
     auto *layerWindow = LayerShellQt::Window::get(window);
     if (!layerWindow) {
         layerShellActive_ = false;
@@ -438,6 +443,9 @@ void SurfaceWindow::applyLayerShell() {
     }
     layerShellActive_ = true;
     qInfo("surface=%d layer-shell 已安装", static_cast<int>(kind_));
+#else
+    positionFallbackOverlay();
+#endif
 }
 
 void SurfaceWindow::positionFallbackOverlay() {
@@ -740,7 +748,9 @@ int main(int argc, char **argv) {
 
     // 显式启用 layer-shell 集成（Qt 6.5+ 不再必需，但显式声明能避免
     // 平台集成在窗口创建顺序上被 xdg-shell 抢走）。
+#ifdef OPENLESS_LAYER_SHELL_QT6
     LayerShellQt::Shell::useLayerShell();
+#endif
 
     // ── 2. 三个窗口 ─────────────────────────────────────────────────────────
     SurfaceWindow mainWindow(Surface::Main, baseUrl, sessionToken, &app);
