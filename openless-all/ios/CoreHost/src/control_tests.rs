@@ -822,6 +822,297 @@ fn polish_mode_persists_across_reload_and_changes_actual_polisher_strategy_vs_ra
 }
 
 #[test]
+fn llm_asr_and_omni_model_switches_send_exact_new_http_model_and_survive_reload() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    fn parse_chunked(raw: &[u8]) -> Vec<u8> {
+        let mut cursor = 0usize;
+        let mut out = Vec::new();
+        while cursor < raw.len() {
+            let Some(line_end) = raw[cursor..].windows(2).position(|w| w == b"\r\n") else {
+                break;
+            };
+            let size_str = std::str::from_utf8(&raw[cursor..cursor + line_end])
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .trim();
+            let size = usize::from_str_radix(size_str, 16).unwrap_or(0);
+            cursor += line_end + 2;
+            if size == 0 {
+                break;
+            }
+            if cursor + size <= raw.len() {
+                out.extend_from_slice(&raw[cursor..cursor + size]);
+                cursor += size + 2;
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    fn spawn_http_recorder(
+        response_text: &'static str,
+    ) -> (String, mpsc::Receiver<(String, Vec<u8>)>, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        socket.set_nonblocking(false).unwrap();
+                        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let header_end = loop {
+                            let n = socket.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break None;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(pos);
+                            }
+                        };
+                        let Some(header_end) = header_end else { continue };
+                        let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                        let request_line = headers.lines().next().unwrap_or("").to_string();
+                        let lower = headers.to_ascii_lowercase();
+                        let content_len = lower
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok());
+                        let is_chunked = lower.contains("transfer-encoding: chunked");
+                        let mut body_raw = buf[header_end + 4..].to_vec();
+                        if let Some(len) = content_len {
+                            while body_raw.len() < len {
+                                let n = socket.read(&mut tmp).unwrap_or(0);
+                                if n == 0 { break; }
+                                body_raw.extend_from_slice(&tmp[..n]);
+                            }
+                            body_raw.truncate(len);
+                        } else if is_chunked {
+                            while !body_raw.windows(5).any(|w| w == b"0\r\n\r\n") {
+                                let n = socket.read(&mut tmp).unwrap_or(0);
+                                if n == 0 { break; }
+                                body_raw.extend_from_slice(&tmp[..n]);
+                            }
+                            body_raw = parse_chunked(&body_raw);
+                        }
+                        let _ = tx.send((request_line.clone(), body_raw));
+
+                        let payload = if request_line.contains("/audio/transcriptions") {
+                            json!({"text": response_text}).to_string()
+                        } else {
+                            let sse = headers.to_ascii_lowercase().contains("text/event-stream");
+                            if sse {
+                                let chunk = json!({"choices":[{"delta":{"content": response_text},"finish_reason":"stop"}]}).to_string();
+                                let sse_body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                                let reply = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    sse_body.len(),
+                                    sse_body
+                                );
+                                let _ = socket.write_all(reply.as_bytes());
+                                continue;
+                            }
+                            json!({"choices":[{"message":{"content": response_text}}]}).to_string()
+                        };
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            payload.len(),
+                            payload
+                        );
+                        let _ = socket.write_all(reply.as_bytes());
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (endpoint, rx, stop)
+    }
+
+    let (ep1, rx1, stop1) = spawn_http_recorder("result-from-ep1");
+    let (ep2, rx2, stop2) = spawn_http_recorder("result-from-ep2");
+    let directory = tempfile::tempdir().unwrap();
+    let storage = Arc::new(MemoryVault::default());
+    let (h, c) = open_at(directory.path(), true, storage.clone());
+
+    // 1. Configure LLM Channel 1 with model-a and activate it + formal style.
+    let ch1 = result(control(h, c, json!({
+        "action": "saveChannel", "kind": "llm", "providerType": "custom",
+        "name": "Channel One", "endpoint": ep1, "model": "model-a", "apiKey": "k1"
+    })))["channelID"].as_str().unwrap().to_string();
+    result(control(h, c, json!({"action": "setActive", "kind": "llm", "channelID": ch1})));
+    result(control(h, c, json!({"action": "activateStyle", "id": "builtin.light"})));
+
+    let run_polish = |handle: u64, ctx: u64, text: &str| {
+        result(control(handle, ctx, json!({
+            "action": "processTranscript",
+            "rawText": text,
+            "intent": {"kind": "dictation", "stylePackID": "builtin.light"}
+        })))
+    };
+
+    // Initial request sends model-a to ep1.
+    assert_eq!(run_polish(h, c, "first")["text"], "result-from-ep1");
+    let (line, body) = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(line.contains("/chat/completions"), "{line}");
+    let json_body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json_body["model"], "model-a");
+
+    // 2. Draft validate with unsaved model tests model-draft without mutating saved model-a.
+    let draft_check = result(control(h, c, json!({
+        "action": "validate", "kind": "llm", "channelID": ch1,
+        "providerType": "custom", "endpoint": ep1, "model": "model-draft"
+    })));
+    assert_eq!(draft_check["ok"], true);
+    let (_, body) = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["model"], "model-draft");
+    let snap = result(control(h, c, json!({"action": "snapshot"})));
+    assert_eq!(snap["channels"]["llm"][0]["model"], "model-a");
+
+    // 3. Same-channel model edit A -> B sends model-b on the very next session!
+    result(control(h, c, json!({
+        "action": "saveChannel", "kind": "llm", "channelID": ch1, "providerType": "custom",
+        "name": "Channel One", "endpoint": ep1, "model": "model-b", "apiKey": ""
+    })));
+    assert_eq!(run_polish(h, c, "second")["text"], "result-from-ep1");
+    let (_, body) = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["model"], "model-b");
+    assert_eq!(
+        result(control(h, c, json!({"action": "capabilitySnapshot"})))["llm"]["model"],
+        "model-b"
+    );
+
+    // 4. Persisted model-b survives destroy + reopen.
+    ol_ios_destroy(h);
+    let (h, c) = open_at(directory.path(), true, storage.clone());
+    assert_eq!(run_polish(h, c, "reloaded")["text"], "result-from-ep1");
+    let (_, body) = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["model"], "model-b");
+
+    // 5. Cross-channel switch ch1 -> ch2 (with ep2 & model-c) hits ep2 with model-c.
+    let ch2 = result(control(h, c, json!({
+        "action": "saveChannel", "kind": "llm", "providerType": "custom",
+        "name": "Channel Two", "endpoint": ep2, "model": "model-c", "apiKey": "k2"
+    })))["channelID"].as_str().unwrap().to_string();
+    // Saving inactive channel must not silently switch away from active ch1 until setActive runs.
+    assert_eq!(run_polish(h, c, "still ch1")["text"], "result-from-ep1");
+    let (_, body) = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["model"], "model-b");
+
+    result(control(h, c, json!({"action": "setActive", "kind": "llm", "channelID": ch2})));
+    assert_eq!(run_polish(h, c, "now ch2")["text"], "result-from-ep2");
+    let (_, body) = rx2.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["model"], "model-c");
+
+    // 6. Real dictation session (start -> PCM -> stop) with cloud ASR model switch (whisper-a -> whisper-b) + LLM ch2 (model-c).
+    let asr1 = result(control(h, c, json!({
+        "action": "saveChannel", "kind": "asr", "providerType": "openai-compatible",
+        "name": "Cloud ASR", "endpoint": ep1, "model": "whisper-a", "apiKey": "ak1"
+    })))["channelID"].as_str().unwrap().to_string();
+    result(control(h, c, json!({"action": "setActive", "kind": "asr", "channelID": asr1})));
+    result(control(h, c, json!({
+        "action": "saveChannel", "kind": "asr", "channelID": asr1, "providerType": "openai-compatible",
+        "name": "Cloud ASR", "endpoint": ep1, "model": "whisper-b", "apiKey": ""
+    })));
+    assert_eq!(
+        result(control(h, c, json!({"action": "capabilitySnapshot"})))["asr"]["model"],
+        "whisper-b"
+    );
+
+    let client = Uuid::new_v4();
+    assert_eq!(send(h, json!({"operation": "start", "clientSessionID": client, "insert": false})), 0);
+    let session = loop {
+        let ev = next(c);
+        match ev["kind"].as_str() {
+            Some("nativeRequest") => reply(h, &ev, Value::Null),
+            Some("started") => break ev["sessionID"].as_str().unwrap().to_string(),
+            Some("failed") | Some("commandError") => panic!("{ev}"),
+            _ => {}
+        }
+    };
+    let c_session = CString::new(session).unwrap();
+    let pcm = vec![12u8; 3200];
+    assert_eq!(unsafe { ol_ios_feed_pcm(h, c_session.as_ptr(), pcm.as_ptr(), pcm.len()) }, 0);
+    assert_eq!(send(h, json!({"operation": "stop", "clientSessionID": client})), 0);
+    loop {
+        let ev = next(c);
+        match ev["kind"].as_str() {
+            Some("nativeRequest") => reply(h, &ev, Value::Null),
+            Some("completed") => break,
+            Some("failed") => panic!("{ev}"),
+            _ => {}
+        }
+    }
+    let (asr_line, asr_body) = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(asr_line.contains("/audio/transcriptions"), "{asr_line}");
+    let asr_text = String::from_utf8_lossy(&asr_body);
+    assert!(asr_text.contains("whisper-b"), "expected whisper-b in multipart body: {asr_text}");
+    let (_, llm_body) = rx2.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&llm_body).unwrap()["model"], "model-c");
+    let history = host(h).unwrap().backend.list_history().unwrap();
+    assert_eq!(history[0].asr_model.as_deref(), Some("whisper-b"));
+    assert_eq!(history[0].llm_model.as_deref(), Some("model-c"));
+
+    // 7. Omni model switch sends new omni model in HTTP body and updates history attribution.
+    result(control(h, c, json!({
+        "action": "saveChannel", "kind": "omni", "channelID": "custom", "providerType": "custom",
+        "name": "Omni", "endpoint": ep2, "model": "omni-v2", "apiKey": "ok1"
+    })));
+    result(control(h, c, json!({"action": "setActive", "kind": "omni", "channelID": "custom"})));
+    result(control(h, c, json!({"action": "updateSettings", "pipelineMode": "multimodal", "polishEnabled": true})));
+    assert_eq!(
+        result(control(h, c, json!({"action": "capabilitySnapshot"})))["omni"]["model"],
+        "omni-v2"
+    );
+    let client2 = Uuid::new_v4();
+    assert_eq!(send(h, json!({"operation": "start", "clientSessionID": client2, "insert": false})), 0);
+    let session2 = loop {
+        let ev = next(c);
+        match ev["kind"].as_str() {
+            Some("nativeRequest") => reply(h, &ev, Value::Null),
+            Some("started") => break ev["sessionID"].as_str().unwrap().to_string(),
+            Some("failed") | Some("commandError") => panic!("{ev}"),
+            _ => {}
+        }
+    };
+    let c_session2 = CString::new(session2).unwrap();
+    let loud_pcm: Vec<u8> = (0..1600).flat_map(|i| (((i as f32 * 0.1).sin() * 8000.0) as i16).to_le_bytes()).collect();
+    assert_eq!(unsafe { ol_ios_feed_pcm(h, c_session2.as_ptr(), loud_pcm.as_ptr(), loud_pcm.len()) }, 0);
+    assert_eq!(send(h, json!({"operation": "stop", "clientSessionID": client2})), 0);
+    loop {
+        let ev = next(c);
+        match ev["kind"].as_str() {
+            Some("nativeRequest") => reply(h, &ev, Value::Null),
+            Some("completed") => break,
+            Some("failed") => panic!("{ev}"),
+            _ => {}
+        }
+    }
+    let (_, omni_body) = rx2.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&omni_body).unwrap()["model"], "omni-v2");
+    let history2 = host(h).unwrap().backend.list_history().unwrap();
+    assert_eq!(history2[0].llm_model.as_deref(), Some("omni-v2"));
+
+    stop1.store(true, Ordering::Release);
+    stop2.store(true, Ordering::Release);
+    ol_ios_destroy(h);
+}
+
+#[test]
 fn provider_errors_do_not_echo_secrets_in_failed_events() {
     let directory = tempfile::tempdir().unwrap();
     let (handle, context) = open_at(directory.path(), true, Arc::new(MemoryVault::default()));

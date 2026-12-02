@@ -63,7 +63,13 @@ struct VoiceSettingsView: View {
             Text(controller.asrTitle)
               .font(.subheadline.weight(.semibold))
               .foregroundStyle(AppDesign.ink)
-            Text(controller.developerMode ? "开发者模式下由提供商配置决定" : "本机离线识别，无需网络连接")
+            Text(
+              controller.developerMode
+                ? (controller.preferences.voiceCaptureMode == .pipOnDemand
+                    ? "开发者模式下由提供商配置决定"
+                    : "当前网页采集使用本机识别 · 文本润色/翻译使用云端 LLM")
+                : "本机离线识别，无需网络连接"
+            )
               .font(.caption)
               .foregroundStyle(AppDesign.inkSecondary)
           }

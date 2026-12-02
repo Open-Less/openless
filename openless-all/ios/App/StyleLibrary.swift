@@ -238,6 +238,20 @@ final class StyleLibrary: ObservableObject {
     }
   }
 
+  /// Refreshes capabilitySnapshot without resetting Translation or Market scroll/query state.
+  func refreshCapabilities() async {
+    guard ready, !activityBusy else { return }
+    let id = connectionID
+    do {
+      let updated: StyleCapabilities = try await call(["action": "capabilitySnapshot"], id: id)
+      guard connectionID == id else { return }
+      capabilities = updated
+      if persistentCacheEnabled {
+        StyleLibraryDiskCache.update { $0.capabilities = updated }
+      }
+    } catch {}
+  }
+
   /// Dedicated independent loader for Translation Targets screen (#5).
   func loadTranslation(force: Bool = false) async {
     guard ready, !activityBusy else { return }

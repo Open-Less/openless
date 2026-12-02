@@ -3,7 +3,8 @@
 //! in the keyboard container. No editor, transport, or prompt rules live here.
 use super::*;
 use openless_core::credentials::{
-    CredentialKey, CredentialNamespace, LLM_API_KEY_ACCOUNT, LLM_MODEL_ACCOUNT,
+    ASR_MODEL_ACCOUNT, CredentialKey, CredentialNamespace, LLM_API_KEY_ACCOUNT, LLM_MODEL_ACCOUNT,
+    OMNI_MODEL_ACCOUNT,
 };
 use openless_core::domains::{MarketplaceQuery, ProviderKind};
 use openless_core::shared_types::{effective_pipeline_mode, translation_effective, PipelineMode};
@@ -243,6 +244,49 @@ impl Host {
                 .await?
                 .is_some_and(|value| !value.expose_secret().trim().is_empty());
         }
+        let asr_id = self.backend.active_provider(ProviderSlot::Asr).await?;
+        let asr_channel = self
+            .backend
+            .list_channels(ChannelKind::Asr)
+            .await?
+            .into_iter()
+            .find(|channel| channel.id == asr_id && channel.enabled);
+        let asr_provider_type = if self.developer_mode {
+            asr_channel
+                .as_ref()
+                .map(|channel| channel.provider_type.clone())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| asr_id.clone())
+        } else {
+            "ios-sensevoice".to_string()
+        };
+        let asr_model = if self.developer_mode && !asr_id.is_empty() {
+            self.backend
+                .read_credential(CredentialKey::new(
+                    CredentialNamespace::Asr,
+                    Some(asr_id.clone()),
+                    ASR_MODEL_ACCOUNT,
+                )?)
+                .await?
+                .map(|value| value.into_exposed())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let omni_id = self.backend.active_provider(ProviderSlot::Omni).await?;
+        let omni_model = if self.developer_mode && !omni_id.is_empty() {
+            self.backend
+                .read_credential(CredentialKey::new(
+                    CredentialNamespace::Omni,
+                    Some(omni_id.clone()),
+                    OMNI_MODEL_ACCOUNT,
+                )?)
+                .await?
+                .map(|value| value.into_exposed())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let configured = status.llm_configured;
         let pipeline_mode =
             effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
@@ -267,13 +311,14 @@ impl Host {
             "localRaw":{"available":true,"asrProviderType":"ios-sensevoice","requiresCloudCredentials":false,
                 "availabilityMeaning":"registeredNativeRoute","verification":"nativeAdapterNotProbed"},
             "pipelineMode":pipeline_mode,"credentialsStatus":status,
-            "asr":{"providerType":status.active_asr_provider,"configured":status.asr_configured,"verification":"notRecorded"},
+            "asr":{"providerType":asr_provider_type,"channelId":status.active_asr_provider,"model":asr_model,"configured":status.asr_configured,"verification":"notRecorded"},
             "omni":{"enabled":self.developer_mode && !traditional,"configured":status.omni_configured,
-                "providerType":self.backend.active_provider(ProviderSlot::Omni).await?,
+                "providerType":omni_id,"model":omni_model,
                 "verification":"notRecorded","modelAvailability":"unknown","entitlement":"unknown"},
             "selectedStyle":{"id":selected.id,"name":selected.name,"baseMode":selected.base_mode,
                 "enabled":selected.enabled,"recommendedModel":selected.recommended_model},
             "llm":{"enabled":enabled,"configured":configured,"providerSupported":provider_supported,
+                "channelId":channel.as_ref().map(|channel| channel.id.as_str()),
                 "providerType":channel.map(|channel| channel.provider_type),"model":model,
                 "apiKeyPresent":api_key_present,"availability":availability,"canAttemptPolish":can_attempt,
                 "providerConfiguredAndEnabled":provider_ready,

@@ -389,7 +389,7 @@ impl TextInsertionSession for KeyboardInsertion {
         Box::pin(async { Ok(()) })
     }
 }
-struct Spawner(Handle);
+pub(crate) struct Spawner(pub(crate) Handle);
 impl openless_core::TaskSpawner for Spawner {
     fn spawn(&self, future: BoxFuture<'static, ()>) {
         self.0.spawn(future);
@@ -852,8 +852,14 @@ fn create_with_marketplace(
                 Arc::new(provider_service.with_native_transcription(transcription.clone()));
             // Constructing the public marketplace service performs no request.
             deps.marketplace_config = Some(marketplace);
+            let auxiliary_polisher: Arc<dyn TextPolisher> = Arc::new(
+                openless_core::SharedAuxiliaryTextPolisher::new(
+                    credentials.clone(),
+                    polisher.clone(),
+                ),
+            );
             deps.services
-                .configure_auxiliary_runtime(polisher.clone(), transcription);
+                .configure_auxiliary_runtime(auxiliary_polisher, transcription);
             deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
             deps.selection_polisher = Some(polisher.clone());
             deps.host_actions = Arc::new(selection::SelectionPreviewActions);

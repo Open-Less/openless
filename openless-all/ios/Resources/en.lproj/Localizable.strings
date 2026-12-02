@@ -1842,3 +1842,13 @@
 "后台未唤醒，已插入原文；开启画中画可自动润色。" = "Host app was asleep so raw text was inserted; enable PiP for automatic polishing.";
 "润色超时，已保留原文。" = "Polishing timed out; raw text inserted.";
 "润色失败，已保留原文。" = "Polishing failed; raw text inserted.";
+"网页按需采集下，键盘语音仍使用本机识别；切换为画中画保活录音后可使用所选云端语音识别或全模态模型。" = "With WebView on-demand capture, keyboard voice still uses on-device recognition. Switch to PiP keep-alive to use cloud ASR or Omni models.";
+"切换为画中画保活录音" = "Switch to PiP keep-alive";
+"已切换为画中画保活录音" = "Switched to PiP keep-alive";
+"从列表选择模型" = "Pick from fetched models";
+"当前正在使用此配置" = "Currently active";
+"保存并设为当前启用" = "Save and set active";
+"配置已保存，但设为当前启用失败。" = "Saved, but failed to set as active.";
+"当前未开启开发者模式，请先在设置中开启并配置模型。" = "Developer Mode is off. Enable it in Settings to configure models.";
+"当前为多模态音频管道，翻译需切回传统 LLM" = "Multimodal pipeline active; switch to Traditional LLM for translation";
+"当前网页采集使用本机识别 · 文本润色/翻译使用云端 LLM" = "WebView capture uses on-device ASR; cloud LLM handles polish & translation";

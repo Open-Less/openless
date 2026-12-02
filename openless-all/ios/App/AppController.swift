@@ -4,6 +4,10 @@ import OpenLessShared
 import SwiftUI
 import UIKit
 
+extension Notification.Name {
+  static let openlessCoreConfigurationChanged = Notification.Name("app.openless.ios.coreConfigurationChanged")
+}
+
 @MainActor
 final class AppController: ObservableObject {
   static let shared = AppController()
@@ -47,8 +51,13 @@ final class AppController: ObservableObject {
   var asrTitle: String {
     guard developerMode else { return "SenseVoice Small · 本机识别" }
     guard let configuration = developer.configuration else { return "正在读取提供商" }
-    if configuration.isOmni { return "全模态 · " + configuration.active.omni }
-    return configuration.activeASR?.title ?? "请选择 ASR 提供商"
+    if configuration.isOmni {
+      let model = configuration.activeOmni?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return model.isEmpty ? "全模态 · \(configuration.active.omni)" : "全模态 · \(model)"
+    }
+    guard let asr = configuration.activeASR else { return "请选择 ASR 提供商" }
+    let model = asr.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    return model.isEmpty ? asr.title : "\(asr.title) · \(model)"
   }
 
   private var developerObservation: AnyCancellable?
@@ -293,6 +302,7 @@ final class AppController: ObservableObject {
         guard let self else { return }
         self.invalidateKeyboardCapabilities()
         self.scheduleVocabularyBridgeRefresh()
+        NotificationCenter.default.post(name: .openlessCoreConfigurationChanged, object: nil)
         if self.developerMode {
           Task { @MainActor [weak self] in
             await self?.developer.refresh(afterMutation: true)
@@ -312,6 +322,7 @@ final class AppController: ObservableObject {
       developer.connect(core)
       developer.onConfigurationChange = { [weak self] affectsSpeech in
         if affectsSpeech { self?.invalidateSpeechPreparation() }
+        NotificationCenter.default.post(name: .openlessCoreConfigurationChanged, object: nil)
         self?.refreshHistory()
       }
       if developerMode { await developer.refresh() }

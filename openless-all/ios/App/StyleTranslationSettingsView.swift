@@ -81,7 +81,10 @@ struct StyleTranslationSettingsView: View {
       }
     }
     .onAppear {
-      Task { await styleLibrary.loadTranslation(force: false) }
+      Task {
+        await styleLibrary.loadTranslation(force: false)
+        await styleLibrary.refreshCapabilities()
+      }
     }
   }
 
@@ -280,20 +283,45 @@ struct StyleTranslationSettingsView: View {
   }
 
   private var modelStatusCard: some View {
-    let llm = styleLibrary.capabilities?.llm
+    let caps = styleLibrary.capabilities
+    let llm = caps?.llm
+    let isMultimodal = caps?.pipelineMode == "multimodal"
+    let detailText: String = {
+      if let caps, !caps.developerMode {
+        return "当前未开启开发者模式，请先在设置中开启并配置模型。"
+      }
+      if isMultimodal {
+        return "当前为多模态音频管道，翻译需切回传统 LLM"
+      }
+      if let llm, !llm.model.isEmpty {
+        return llm.model
+      }
+      return llm?.configurationDescription ?? "尚未设置"
+    }()
     return VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "翻译模型")
       FlatGroupContainer {
         Button {
           AppHaptics.selection()
-          router.push(.developerMode)
+          if controller.developerMode {
+            router.push(.developerMode)
+          } else {
+            dialogAPI.confirm(
+              title: "智能润色尚未开启",
+              message: "请在设置中开启开发者模式并配置文字模型后使用润色风格。",
+              confirmTitle: "前往设置",
+              destructive: false
+            ) {
+              router.select(.settings)
+            }
+          }
         } label: {
           HStack {
             VStack(alignment: .leading, spacing: 2) {
               Text("配置翻译模型")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(AppDesign.ink)
-              Text(llm?.model.isEmpty == false ? (llm?.model ?? "") : (llm?.configurationDescription ?? "尚未设置"))
+              Text(LocalizedStringKey(detailText))
                 .font(.caption)
                 .foregroundStyle(AppDesign.inkSecondary)
             }

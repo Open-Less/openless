@@ -91,13 +91,29 @@ pub(crate) enum ControlAction {
     },
     ListModels {
         kind: ProviderKind,
-        #[serde(rename = "channelID")]
-        channel_id: String,
+        #[serde(default, rename = "channelID")]
+        channel_id: Option<String>,
+        #[serde(default)]
+        provider_type: Option<String>,
+        #[serde(default)]
+        endpoint: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        api_key: Option<String>,
     },
     Validate {
         kind: ProviderKind,
-        #[serde(rename = "channelID")]
-        channel_id: String,
+        #[serde(default, rename = "channelID")]
+        channel_id: Option<String>,
+        #[serde(default)]
+        provider_type: Option<String>,
+        #[serde(default)]
+        endpoint: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        api_key: Option<String>,
     },
     DeleteChannel {
         kind: ProviderKind,
@@ -673,11 +689,43 @@ impl Host {
                 openless_core::net::set_use_system_proxy(use_system_proxy);
                 serde_json::to_value(outcome).map_err(|_| invalid("invalid settings result"))
             }
-            ControlAction::ListModels { kind, channel_id } => {
-                self.provider_request(kind, channel_id, false).await
+            ControlAction::ListModels {
+                kind,
+                channel_id,
+                provider_type,
+                endpoint,
+                model,
+                api_key,
+            } => {
+                self.provider_request(
+                    kind,
+                    channel_id,
+                    provider_type,
+                    endpoint,
+                    model,
+                    api_key,
+                    false,
+                )
+                .await
             }
-            ControlAction::Validate { kind, channel_id } => {
-                self.provider_request(kind, channel_id, true).await
+            ControlAction::Validate {
+                kind,
+                channel_id,
+                provider_type,
+                endpoint,
+                model,
+                api_key,
+            } => {
+                self.provider_request(
+                    kind,
+                    channel_id,
+                    provider_type,
+                    endpoint,
+                    model,
+                    api_key,
+                    true,
+                )
+                .await
             }
             ControlAction::DeleteChannel { kind, channel_id } => {
                 if kind == ProviderKind::Omni {
@@ -743,35 +791,221 @@ impl Host {
     async fn provider_request(
         &self,
         kind: ProviderKind,
-        channel_id: String,
+        channel_id: Option<String>,
+        provider_type: Option<String>,
+        endpoint: Option<String>,
+        model: Option<String>,
+        api_key: Option<String>,
         validate: bool,
     ) -> Result<Value, BackendError> {
-        self.require_channel(kind, &channel_id).await?;
-        if kind == ProviderKind::Omni
-            && self.backend.active_provider(ProviderSlot::Omni).await? != channel_id
-        {
-            return Err(invalid(
-                "select this Omni provider before listModels/validate",
-            ));
+        let has_draft = provider_type.is_some()
+            || endpoint.is_some()
+            || model.is_some()
+            || api_key.is_some()
+            || channel_id.is_none();
+        if !has_draft {
+            let channel_id = channel_id.ok_or_else(|| invalid("channelID is required"))?;
+            self.require_channel(kind, &channel_id).await?;
+            if kind == ProviderKind::Omni
+                && self.backend.active_provider(ProviderSlot::Omni).await? != channel_id
+            {
+                return Err(invalid(
+                    "select this Omni provider before listModels/validate",
+                ));
+            }
+            let request = ProviderRequest {
+                kind,
+                channel_id: (kind != ProviderKind::Omni).then_some(channel_id),
+                thinking_enabled: self.backend.get_preferences().llm_thinking_enabled,
+            };
+            return if validate {
+                serde_json::to_value(self.backend.services().provider.validate(request).await?)
+                    .map_err(|_| invalid("invalid validation result"))
+            } else {
+                serde_json::to_value(
+                    self.backend
+                        .services()
+                        .provider
+                        .list_models(request)
+                        .await?,
+                )
+                .map_err(|_| invalid("invalid models result"))
+            };
         }
+
+        let target_id = channel_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| {
+                if kind == ProviderKind::Omni {
+                    provider_type.clone().filter(|value| !value.trim().is_empty())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| "__draft__".to_string());
+
+        let resolved_provider_type = if let Some(provider_type) = provider_type.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            if !supported(kind, provider_type) {
+                return Err(error(
+                    BackendErrorCode::Unsupported,
+                    "provider is not supported by the iOS host",
+                ));
+            }
+            provider_type.to_string()
+        } else if let Some(id) = channel_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            self.require_channel(kind, id).await?
+        } else {
+            return Err(invalid("providerType is required for draft validation"));
+        };
+
+        if let Some(id) = channel_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            if kind != ProviderKind::Omni || !SHARED_OMNI_PROVIDER_TYPES.contains(&id) {
+                self.require_channel(kind, id).await?;
+            }
+        }
+
+        let overlay: Arc<dyn CredentialStore> = Arc::new(DraftCredentialStore {
+            inner: self.credentials.clone(),
+            kind,
+            channel_id: target_id.clone(),
+            provider_type: resolved_provider_type,
+            endpoint,
+            model,
+            api_key: api_key.filter(|key| !key.trim().is_empty()),
+        });
+        let spawner: Arc<dyn openless_core::TaskSpawner> =
+            Arc::new(Spawner(self.executor.clone()));
+        #[cfg(test)]
+        let draft_service = if validate {
+            openless_core::ProviderService::new(overlay, spawner)
+        } else {
+            openless_core::ProviderService::new_with_transport(
+                overlay,
+                spawner,
+                Arc::new(control_tests::ModelListFixture),
+            )
+        };
+        #[cfg(not(test))]
+        let draft_service = openless_core::ProviderService::new(overlay, spawner);
         let request = ProviderRequest {
             kind,
-            channel_id: (kind != ProviderKind::Omni).then_some(channel_id),
+            channel_id: (kind != ProviderKind::Omni).then_some(target_id),
             thinking_enabled: self.backend.get_preferences().llm_thinking_enabled,
         };
         if validate {
-            serde_json::to_value(self.backend.services().provider.validate(request).await?)
+            serde_json::to_value(draft_service.validate(request).await?)
                 .map_err(|_| invalid("invalid validation result"))
         } else {
-            serde_json::to_value(
-                self.backend
-                    .services()
-                    .provider
-                    .list_models(request)
-                    .await?,
-            )
-            .map_err(|_| invalid("invalid models result"))
+            serde_json::to_value(draft_service.list_models(request).await?)
+                .map_err(|_| invalid("invalid models result"))
         }
+    }
+}
+
+struct DraftCredentialStore {
+    inner: Arc<dyn CredentialStore>,
+    kind: ProviderKind,
+    channel_id: String,
+    provider_type: String,
+    endpoint: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+}
+
+impl CredentialStore for DraftCredentialStore {
+    fn status(
+        &self,
+        preferences: openless_core::shared_types::UserPreferences,
+    ) -> BoxFuture<'static, Result<openless_core::shared_types::CredentialsStatus, BackendError>> {
+        self.inner.status(preferences)
+    }
+
+    fn read(
+        &self,
+        key: CredentialKey,
+    ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        let (target_ns, endpoint_account, model_account, key_account) = accounts(self.kind);
+        let matches_channel = key.namespace == target_ns
+            && (key.provider_id.as_deref() == Some(self.channel_id.as_str())
+                || (self.kind == ProviderKind::Omni && key.provider_id.is_none()));
+        if matches_channel {
+            if key.account == endpoint_account {
+                if let Some(endpoint) = &self.endpoint {
+                    let endpoint = endpoint.clone();
+                    return Box::pin(async move {
+                        Ok((!endpoint.trim().is_empty()).then(|| SecretValue::new(endpoint)))
+                    });
+                }
+            }
+            if key.account == model_account {
+                if let Some(model) = &self.model {
+                    let model = model.clone();
+                    return Box::pin(async move {
+                        Ok((!model.trim().is_empty()).then(|| SecretValue::new(model)))
+                    });
+                }
+            }
+            if key.account == key_account {
+                if let Some(api_key) = &self.api_key {
+                    let api_key = api_key.clone();
+                    return Box::pin(async move { Ok(Some(SecretValue::new(api_key))) });
+                }
+            }
+        }
+        self.inner.read(key)
+    }
+
+    fn write(
+        &self,
+        _: CredentialKey,
+        _: SecretValue,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Err(invalid("draft validation is read-only")) })
+    }
+
+    fn remove(&self, _: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Err(invalid("draft validation is read-only")) })
+    }
+
+    fn list_channels(
+        &self,
+        kind: ChannelKind,
+    ) -> BoxFuture<'static, Result<Vec<openless_core::credentials::ChannelSummary>, BackendError>>
+    {
+        if self.kind != ProviderKind::Omni && kind == channel_kind(self.kind) {
+            let inner = self.inner.clone();
+            let id = self.channel_id.clone();
+            let provider_type = self.provider_type.clone();
+            return Box::pin(async move {
+                let mut channels = inner.list_channels(kind).await?;
+                if let Some(existing) = channels.iter_mut().find(|c| c.id == id) {
+                    existing.provider_type = provider_type;
+                } else {
+                    channels.push(openless_core::credentials::ChannelSummary {
+                        id,
+                        name: "Draft".into(),
+                        provider_type,
+                        enabled: true,
+                        order: u32::MAX,
+                        last_test: None,
+                    });
+                }
+                Ok(channels)
+            });
+        }
+        self.inner.list_channels(kind)
+    }
+
+    fn active_provider(
+        &self,
+        slot: ProviderSlot,
+    ) -> BoxFuture<'static, Result<String, BackendError>> {
+        if slot == self::slot(self.kind) {
+            let id = self.channel_id.clone();
+            return Box::pin(async move { Ok(id) });
+        }
+        self.inner.active_provider(slot)
     }
 }
 

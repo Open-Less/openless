@@ -10,6 +10,7 @@ struct StyleLibraryTests {
     var selected = "builtin.raw"
     var target = ""
     var targets: [String]?
+    var model = ""
     var directory = "/tmp/unused-style-staging"
     var inspectImport: ((String) throws -> Void)?
     var developerMode = false
@@ -39,7 +40,7 @@ struct StyleLibraryTests {
       case "capabilitySnapshot":
         return try data(["developerMode": developerMode, "pipelineMode": "traditional", "llm": [
           "enabled": developerMode, "configured": true, "providerSupported": true,
-          "providerType": "openai", "model": "", "availability": developerMode ? "configuredNotVerified" : "disabled",
+          "providerType": "openai", "model": model, "availability": developerMode ? "configuredNotVerified" : "disabled",
           "canAttemptPolish": developerMode, "canAttemptTranslation": developerMode && !target.isEmpty,
           "verification": "notRecorded", "modelAvailability": "unknown", "entitlement": "unknown"]])
       case "translationConfiguration": return try data(translation())
@@ -387,6 +388,19 @@ struct StyleLibraryTests {
     #expect(library.error?.contains("Core 已保存，但刷新失败") == true)
     #expect(library.snapshot?.packs.count == 2)
     #expect(library.operation == nil)
+  }
+
+  @Test func refreshCapabilitiesUpdatesTranslationModelAfterDeveloperSwitch() async {
+    let fixture = Fixture()
+    fixture.developerMode = true
+    fixture.model = "model-alpha"
+    let library = fixture.library()
+    await library.loadTranslation()
+    #expect(library.capabilities?.llm.model == "model-alpha")
+
+    fixture.model = "model-beta"
+    await library.refreshCapabilities()
+    #expect(library.capabilities?.llm.model == "model-beta")
   }
 
   private func temporaryDirectory() throws -> URL {

@@ -1320,7 +1320,7 @@ final class KeyboardViewController: UIInputViewController {
           var changed = self.cachedConfiguredCapabilities != capabilities
           let reconciled = KeyboardStyleSelection.reconcile(
             state: self.styleSelectionState,
-            appActiveStyleID: capabilities.activeStyleID
+            appActiveStyleID: capabilities?.activeStyleID
           )
           if reconciled != self.styleSelectionState {
             self.styleSelectionState = reconciled

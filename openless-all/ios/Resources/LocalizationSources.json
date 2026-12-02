@@ -11711,6 +11711,66 @@
         "Keyboard/Voice/KeyboardVoiceController.swift"
       ],
       "translationSource": "Native iOS design followup"
+    },
+    "网页按需采集下，键盘语音仍使用本机识别；切换为画中画保活录音后可使用所选云端语音识别或全模态模型。": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "切换为画中画保活录音": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "已切换为画中画保活录音": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "从列表选择模型": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "当前正在使用此配置": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "保存并设为当前启用": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "配置已保存，但设为当前启用失败。": {
+      "callsites": [
+        "App/DeveloperSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "当前未开启开发者模式，请先在设置中开启并配置模型。": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "当前为多模态音频管道，翻译需切回传统 LLM": {
+      "callsites": [
+        "App/StyleTranslationSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
+    },
+    "当前网页采集使用本机识别 · 文本润色/翻译使用云端 LLM": {
+      "callsites": [
+        "App/VoiceSettingsView.swift"
+      ],
+      "translationSource": "Native iOS design followup"
     }
   },
   "infoPlistEntries": {

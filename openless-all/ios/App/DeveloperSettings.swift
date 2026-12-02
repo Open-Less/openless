@@ -16,6 +16,8 @@ struct DeveloperConfiguration: Decodable {
   let credentialsStatus: Credentials
   var isOmni: Bool { preferences.multimodalPipelineEnabled && preferences.pipelineMode == "multimodal" }
   var activeASR: DeveloperChannel? { channels.asr.first { $0.id == active.asr } }
+  var activeLLM: DeveloperChannel? { channels.llm.first { $0.id == active.llm } }
+  var activeOmni: DeveloperChannel? { omniConfigurations.first { $0.id == active.omni } }
 }
 struct DeveloperProvider: Decodable, Identifiable, Hashable {
   let kind: String
@@ -93,24 +95,30 @@ struct DeveloperChannel: Decodable, Identifiable {
     guard self.core === core else { throw CancellationError() }
     return try JSONDecoder().decode(T.self, from: data)
   }
+  @discardableResult
   func perform(_ action: [String: Any], changesRuntime: Bool = true) async -> Bool {
-    guard !busy else { return false }
+    await performReturningData(action, changesRuntime: changesRuntime) != nil
+  }
+
+  func performReturningData(_ action: [String: Any], changesRuntime: Bool = true) async -> Data? {
+    guard !busy else { return nil }
     let affectsSpeech = changesRuntime && Self.affectsSpeechPreparation(action, currentPipeline: configuration?.preferences.pipelineMode)
     busy = true; error = nil
     defer { busy = false }
+    let resultData: Data
     do {
       guard let core else { throw DeveloperError.unavailable }
-      _ = try await core.control(action)
+      resultData = try await core.control(action)
     } catch {
       let message = error.localizedDescription
       await refresh(afterMutation: true)
       if changesRuntime { onConfigurationChange?(affectsSpeech) }
       self.error = "配置可能部分保存，请核对刷新后的状态。\n" + message
-      return false
+      return nil
     }
     await refresh(afterMutation: true)
     if changesRuntime { onConfigurationChange?(affectsSpeech) }
-    return true
+    return resultData
   }
   nonisolated static func affectsSpeechPreparation(_ action: [String: Any], currentPipeline: String?) -> Bool {
     if let kind = action["kind"] as? String { return kind != "llm" }
@@ -119,17 +127,45 @@ struct DeveloperChannel: Decodable, Identifiable {
     }
     return true
   }
-  func models(kind: String, channelID: String) async -> [String] {
+  func models(
+    kind: String,
+    channelID: String?,
+    providerType: String? = nil,
+    endpoint: String? = nil,
+    model: String? = nil,
+    apiKey: String? = nil
+  ) async -> [String] {
     struct Models: Decodable { let models: [String] }
+    error = nil
+    var payload: [String: Any] = ["action": "listModels", "kind": kind]
+    if let channelID, !channelID.isEmpty { payload["channelID"] = channelID }
+    if let providerType, !providerType.isEmpty { payload["providerType"] = providerType }
+    if let endpoint { payload["endpoint"] = endpoint }
+    if let model { payload["model"] = model }
+    if let apiKey, !apiKey.isEmpty { payload["apiKey"] = apiKey }
     do {
-      let result: Models = try await request(["action": "listModels", "kind": kind, "channelID": channelID])
+      let result: Models = try await request(payload)
       return result.models
     } catch { self.error = error.localizedDescription; return [] }
   }
-  func validate(kind: String, channelID: String) async -> Bool {
+  func validate(
+    kind: String,
+    channelID: String?,
+    providerType: String? = nil,
+    endpoint: String? = nil,
+    model: String? = nil,
+    apiKey: String? = nil
+  ) async -> Bool {
     struct Check: Decodable { let ok: Bool }
+    error = nil
+    var payload: [String: Any] = ["action": "validate", "kind": kind]
+    if let channelID, !channelID.isEmpty { payload["channelID"] = channelID }
+    if let providerType, !providerType.isEmpty { payload["providerType"] = providerType }
+    if let endpoint { payload["endpoint"] = endpoint }
+    if let model { payload["model"] = model }
+    if let apiKey, !apiKey.isEmpty { payload["apiKey"] = apiKey }
     do {
-      let result: Check = try await request(["action": "validate", "kind": kind, "channelID": channelID])
+      let result: Check = try await request(payload)
       if !result.ok { error = "验证未通过，请检查已保存的配置。" }
       return result.ok
     } catch { self.error = error.localizedDescription; return false }

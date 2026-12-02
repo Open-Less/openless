@@ -148,6 +148,11 @@ struct RootShellView: View {
         await styleLibrary.loadTranslation(force: true)
       }
     }
+    .onReceive(NotificationCenter.default.publisher(for: .openlessCoreConfigurationChanged)) { _ in
+      Task {
+        await styleLibrary.refreshCapabilities()
+      }
+    }
     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
       keyboardVisible = true
     }
@@ -225,7 +230,7 @@ struct RootShellView: View {
     case .interfacePreferences:
       InterfacePreferencesView(preferences: controller.interfacePreferences, dialogAPI: dialogAPI)
     case .developerMode:
-      DeveloperSettingsView(controller: controller, dialogAPI: dialogAPI)
+      DeveloperSettingsView(controller: controller, developer: controller.developer, dialogAPI: dialogAPI)
     case .help:
       HelpAboutView(section: .help)
     case .releaseNotes:
