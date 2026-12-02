@@ -2368,13 +2368,14 @@ pub(super) async fn handle_window_hotkey_event(
                     log::info!(
                         "[window-hotkey] companion key pressed during fallback; aborting trigger code={code}"
                     );
-                    super::dictation::handle_trigger_combined(
+                    super::dictation::handle_trigger_combined_async(
                         inner,
                         crate::hotkey::HotkeyCombinedEdge {
                             at: std::time::Instant::now(),
                             press_id,
                         },
-                    );
+                    )
+                    .await;
                 }
             }
             return Ok(());
@@ -3494,5 +3495,49 @@ mod tests {
 
         drop(tx);
         handle.join().unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_window_hotkey_companion_key_cancels_async_without_blocking_runtime() {
+        let coordinator = coordinator_in_processing();
+        let inner = Arc::clone(&coordinator.inner);
+        inner.hotkey_runtime_target.lock().dictation = crate::types::ShortcutBinding {
+            primary: "alt-left".into(),
+            modifiers: vec![],
+        };
+        let press_id = crate::hotkey::next_press_id();
+        inner
+            .window_hotkey_press_id
+            .store(press_id, Ordering::SeqCst);
+
+        // Press a non-modifier companion key while the foreground fallback holds Left Alt.
+        // This runs inside a live Tokio task, so calling `block_on` would panic.
+        handle_window_hotkey_event(
+            &inner,
+            "keydown".into(),
+            "k".into(),
+            "KeyK".into(),
+            false,
+        )
+        .await
+        .expect("companion key cancellation must complete asynchronously");
+
+        assert_eq!(
+            inner.window_hotkey_press_id.load(Ordering::SeqCst),
+            0,
+            "companion key must clear the active fallback press id"
+        );
+
+        // Releasing Left Alt afterwards must be a safe no-op and not panic.
+        handle_window_hotkey_event(
+            &inner,
+            "keyup".into(),
+            "Alt".into(),
+            "AltLeft".into(),
+            false,
+        )
+        .await
+        .expect("modifier keyup after combo cancellation must succeed");
     }
 }

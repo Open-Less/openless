@@ -5307,8 +5307,9 @@ impl TauriTextInsertionSession {
                 }
                 if self.context.insertion.allow_non_tsf_fallback {
                     let context = self.context.clone();
+                    let target = self.insertion_target.clone();
                     let status = tauri::async_runtime::spawn_blocking(move || {
-                        windows_unicode_fallback(&context, &text)
+                        windows_unicode_fallback(&context, &target, &text)
                     })
                     .await
                     .map_err(|error| {
@@ -5409,8 +5410,9 @@ impl TauriTextInsertionSession {
                         && self.context.insertion.allow_non_tsf_fallback
                     {
                         let context = self.context.clone();
+                        let target = self.insertion_target.clone();
                         tauri::async_runtime::spawn_blocking(move || {
-                            windows_unicode_fallback(&context, &text)
+                            windows_unicode_fallback(&context, &target, &text)
                         })
                         .await
                         .map_err(|error| {
@@ -5422,8 +5424,9 @@ impl TauriTextInsertionSession {
                 }
                 openless_core::shared_types::WindowsInsertionMode::SendInput => {
                     let context = self.context.clone();
+                    let target = self.insertion_target.clone();
                     tauri::async_runtime::spawn_blocking(move || {
-                        windows_unicode_fallback(&context, &text)
+                        windows_unicode_fallback(&context, &target, &text)
                     })
                     .await
                     .map_err(|error| {
@@ -5521,9 +5524,13 @@ impl TauriTextInsertionSession {
         tauri::async_runtime::spawn_blocking(move || {
             if crate::selection::windows_foreground_window_matches(&target) {
                 log::info!(
-                    "[core-adapter] Windows same foreground window remains active; falling back to clipboard paste"
+                    "[core-adapter] Windows same foreground window remains active; falling back to guarded clipboard paste"
                 );
-                map_insert_status(windows_clipboard_paste_fallback(&context, &text))
+                map_insert_status(windows_clipboard_paste_fallback_guarded(
+                    &context,
+                    &text,
+                    || crate::selection::windows_foreground_window_matches(&target),
+                ))
             } else {
                 log::info!(
                     "[core-adapter] Windows foreground window changed; copying transcript to clipboard without pasting"
@@ -6070,21 +6077,26 @@ mod mac_insertion_lifecycle_tests {
 const WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD: usize = 120;
 
 #[cfg(target_os = "windows")]
-fn windows_clipboard_paste_fallback(
+fn windows_clipboard_paste_fallback_guarded(
     context: &DictationContext,
     text: &str,
+    still_current: impl FnMut() -> bool,
 ) -> crate::types::InsertStatus {
     let inserter = crate::insertion::TextInserter::new();
-    let status = inserter.insert_via_clipboard_fallback(
+    let status = inserter.insert_via_clipboard_fallback_guarded(
         text,
         context.insertion.restore_clipboard_after_paste,
         context.insertion.paste_shortcut,
+        still_current,
     );
     log::info!(
         "[core-adapter] Windows clipboard paste fallback finished status={status:?} shortcut={:?}",
         context.insertion.paste_shortcut
     );
-    if status == crate::types::InsertStatus::Failed {
+    if matches!(
+        status,
+        crate::types::InsertStatus::Failed | crate::types::InsertStatus::NotRequested
+    ) {
         inserter.copy_fallback(text)
     } else {
         status
@@ -6092,7 +6104,11 @@ fn windows_clipboard_paste_fallback(
 }
 
 #[cfg(target_os = "windows")]
-fn windows_unicode_fallback(context: &DictationContext, text: &str) -> crate::types::InsertStatus {
+fn windows_unicode_fallback(
+    context: &DictationContext,
+    target: &crate::selection::SelectionInsertionTarget,
+    text: &str,
+) -> crate::types::InsertStatus {
     // When TSF fails on a long or multiline prompt, prefer an atomic clipboard paste over slow
     // char-by-char SendInput (which can drop characters or turn newlines into premature Enter).
     if context.insertion.windows_insertion_mode
@@ -6101,10 +6117,12 @@ fn windows_unicode_fallback(context: &DictationContext, text: &str) -> crate::ty
         && (text.chars().count() >= WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD || text.contains('\n'))
     {
         log::info!(
-            "[core-adapter] Windows TSF failed on long/multiline text ({} chars); using clipboard paste fallback",
+            "[core-adapter] Windows TSF failed on long/multiline text ({} chars); using guarded clipboard paste fallback",
             text.chars().count()
         );
-        return windows_clipboard_paste_fallback(context, text);
+        return windows_clipboard_paste_fallback_guarded(context, text, || {
+            crate::selection::windows_foreground_window_matches(target)
+        });
     }
 
     let inserter = crate::insertion::TextInserter::new();
@@ -6121,7 +6139,9 @@ fn windows_unicode_fallback(context: &DictationContext, text: &str) -> crate::ty
     {
         status
     } else {
-        windows_clipboard_paste_fallback(context, text)
+        windows_clipboard_paste_fallback_guarded(context, text, || {
+            crate::selection::windows_foreground_window_matches(target)
+        })
     }
 }
 

@@ -164,10 +164,32 @@ impl TextInserter {
         restore_clipboard_after_paste: bool,
         paste_shortcut: PasteShortcut,
     ) -> InsertStatus {
+        self.insert_via_clipboard_fallback_guarded(
+            text,
+            restore_clipboard_after_paste,
+            paste_shortcut,
+            || true,
+        )
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
+    pub(crate) fn insert_via_clipboard_fallback_guarded(
+        &self,
+        text: &str,
+        restore_clipboard_after_paste: bool,
+        paste_shortcut: PasteShortcut,
+        still_current: impl FnMut() -> bool,
+    ) -> InsertStatus {
         if text.is_empty() {
             return InsertStatus::CopiedFallback;
         }
-        insert_with_clipboard_restore(text, restore_clipboard_after_paste, paste_shortcut)
+        self.insert_guarded(
+            text,
+            restore_clipboard_after_paste,
+            paste_shortcut,
+            None,
+            still_current,
+        )
     }
 
     #[cfg(target_os = "windows")]
@@ -465,7 +487,7 @@ fn copy_to_clipboard(text: &str) -> bool {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
+#[cfg(target_os = "windows")]
 fn insert_with_clipboard_restore(
     text: &str,
     restore_clipboard_after_paste: bool,
@@ -891,5 +913,48 @@ mod tests {
 
         assert_eq!(result, Ok(()));
         assert!(posted);
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn clipboard_fallback_guard_never_pastes_when_window_changes_inside_transaction() {
+        struct FakeClipboard {
+            text: Option<String>,
+            seq: u64,
+            paste_calls: usize,
+        }
+        impl clipboard_delivery::ClipboardDelivery for FakeClipboard {
+            fn text(&mut self) -> Result<Option<String>, String> {
+                Ok(self.text.clone())
+            }
+            fn set_text(&mut self, text: &str) -> Result<(), String> {
+                self.text = Some(text.to_string());
+                self.seq += 1;
+                Ok(())
+            }
+            fn sequence(&self) -> Option<u64> {
+                Some(self.seq)
+            }
+            fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
+                self.paste_calls += 1;
+                Ok(())
+            }
+            fn wait_for_consumption(&mut self) {}
+        }
+
+        // Initial check passes, then user switches windows before Ctrl+V is sent.
+        let mut board = FakeClipboard {
+            text: Some("before".into()),
+            seq: 1,
+            paste_calls: 0,
+        };
+        let mut checks = 0usize;
+        let status = clipboard_delivery::insert_with(&mut board, "hello", true, None, || {
+            checks += 1;
+            checks == 1
+        });
+        assert_eq!(status, InsertStatus::CopiedFallback);
+        assert_eq!(board.paste_calls, 0);
+        assert_eq!(board.text.as_deref(), Some("hello"));
     }
 }

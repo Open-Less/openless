@@ -874,11 +874,24 @@ pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertio
     target.cancelled.load(std::sync::atomic::Ordering::Acquire)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_material_window_matches(
+    captured_pid: Option<i32>,
+    captured_window: Option<u32>,
+    current_pid: Option<i32>,
+    current_window: Option<u32>,
+) -> bool {
+    captured_pid.is_some_and(|pid| {
+        current_pid == Some(pid) && captured_window.is_none_or(|window| current_window == Some(window))
+    })
+}
+
 /// Target guard for ordered material dictation delivery after the user may have
-/// switched tabs/pages within the same app (e.g. taking a screenshot in another
-/// browser tab and returning to the original tab). Still fences explicit
-/// cancellation and app/window switches without rejecting recreated webview AX
-/// elements or shifted caret offsets.
+/// switched tabs/pages within the same top-level window (e.g. taking a screenshot
+/// in another browser tab and returning to the original tab). Still fences explicit
+/// cancellation and app or top-level window switches (including switching to a
+/// different window of the same PID) without rejecting recreated webview AX
+/// elements or shifted caret offsets within the original window.
 pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
     if selection_insertion_target_is_cancelled(target) {
         return false;
@@ -886,22 +899,21 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
     #[cfg(target_os = "windows")]
     {
         return target.windows.is_some_and(|captured| {
-            capture_windows_selection_target().is_some_and(|current| {
-                current.foreground_window == captured.foreground_window
-                    || current.foreground_process_id == captured.foreground_process_id
-            })
+            capture_windows_selection_target()
+                .is_some_and(|current| current.foreground_window == captured.foreground_window)
         });
     }
     #[cfg(target_os = "macos")]
     {
-        // Retain app-level continuity matching ordinary dictation activation:
-        // Electron/browser popovers, sheets, or multi-window switches within the
-        // same app can shift the topmost layer-0 CGWindowNumber without leaving
-        // the target app. Cross-app switches and cancellations remain fenced.
         return target.macos.as_ref().is_some_and(|captured| {
-            captured
-                .front_app_pid
-                .is_some_and(|pid| current_front_app_pid() == Some(pid))
+            let current_pid = current_front_app_pid();
+            let current_window = captured.front_app_pid.and_then(macos_front_window_id);
+            macos_material_window_matches(
+                captured.front_app_pid,
+                captured.dictation_window,
+                current_pid,
+                current_window,
+            )
         });
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -2527,6 +2539,37 @@ mod tests {
                 windows_app: None,
                 ..Default::default()
             }
+        ));
+    }
+
+    #[test]
+    fn macos_material_window_guard_rejects_sibling_window_in_same_process() {
+        // Same PID and same top-level window A passes (allows in-window AX control rebuild).
+        assert!(macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            Some(1001),
+        ));
+        // Switching from Window A to Window B of the same PID must be rejected.
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            Some(2002),
+        ));
+        // Losing window identity or switching apps must also be rejected.
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            None,
+        ));
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(9999),
+            Some(1001),
         ));
     }
 }

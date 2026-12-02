@@ -395,3 +395,24 @@ fn text_only_final_plan_keeps_the_existing_ordinary_insertion_path() {
         panic!("text-only delivery must retain its existing activation/fallback path")
     }).unwrap().is_none());
 }
+
+#[test]
+fn switching_to_sibling_window_of_same_process_blocks_text_and_image_delivery() {
+    let mut board = Board::default();
+    let captured_pid = 4242i32;
+    let captured_window = 1001u32;
+    // Simulate switching from Window A (1001) to Window B (2002) of the same PID.
+    let current_pid = captured_pid;
+    let current_window = 2002u32;
+    let continuity = TargetContinuity::new(
+        Some((0, 0)),
+        move || current_pid == captured_pid && current_window == captured_window,
+        || Some((0, 0)),
+        || Some(0),
+    );
+    let status = material_delivery::deliver(&mut board, &parts(), true, continuity);
+    assert_eq!(status, InsertStatus::NotRequested);
+    assert!(board.sent.is_empty(), "neither text nor image may paste into Window B");
+    assert_eq!((board.text_writes, board.image_writes), (0, 0));
+    assert_eq!(board.value, "original");
+}
