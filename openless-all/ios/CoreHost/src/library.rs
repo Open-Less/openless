@@ -99,9 +99,11 @@ impl Host {
                 "nonempty bounded transcript required",
             ));
         }
-        let options =
-            voice_intent::resolve_dictation_options(&self.backend, self.developer_mode, intent)?;
-        if options.output_target == openless_core::dictation_context::DictationOutputTarget::AskComposer {
+        let options = self.intent_options(intent.as_ref(), false).await?;
+        if intent
+            .as_ref()
+            .is_some_and(voice_intent::VoiceIntent::is_help_write)
+        {
             let prepared = self.backend.services().auxiliary.prepare_voice_compose().await?;
             let preview = prepared.compose(raw_text).await?;
             return Ok(json!({
@@ -111,7 +113,10 @@ impl Host {
                 "translationActive": false
             }));
         }
-        let context = Arc::new(self.backend.capture_host_dictation_context(options.clone()).await?);
+        let context = self
+            .backend
+            .capture_host_dictation_context(options.clone())
+            .await?;
         if options.translation_requested {
             if !context.uses_llm_polisher() && !context.polish.translation_active {
                 return Ok(json!({

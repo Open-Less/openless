@@ -712,9 +712,7 @@ fn polish_mode_persists_across_reload_and_changes_actual_polisher_strategy_vs_ra
                 } else {
                     format!("polished[{:?}]:", context.polish.mode)
                 };
-                Ok(PolishOutput {
-                    text: format!("{prefix}{raw_text}"),
-                })
+                Ok(PolishOutput::text(format!("{prefix}{raw_text}")))
             })
         }
         fn cancel(&self, _session: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {

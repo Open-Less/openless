@@ -18,6 +18,11 @@ pub(super) struct VoiceIntent {
     )]
     style_pack_id: Option<String>,
 }
+impl VoiceIntent {
+    pub(super) fn is_help_write(&self) -> bool {
+        self.kind == IntentKind::HelpWrite
+    }
+}
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum IntentKind {
@@ -81,7 +86,7 @@ impl Host {
         self.maintain_recordings_if_idle_async().await;
         publish
     }
-    async fn intent_options(
+    pub(super) async fn intent_options(
         &self,
         intent: Option<&VoiceIntent>,
         insert: bool,

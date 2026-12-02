@@ -52,6 +52,12 @@ final class AppRouter: ObservableObject {
   func popToRoot() {
     path.removeAll()
   }
+
+  func select(_ tab: PrimaryTab) {
+    fabOpen = false
+    path.removeAll()
+    selectedTab = tab
+  }
 }
 
 struct RootShellView: View {
@@ -189,19 +195,19 @@ struct RootShellView: View {
       HistoryView(controller: controller, router: router, dialogAPI: dialogAPI, library: controller.library, cards: cards)
     case .historyDetail(let entry):
       HistoryDetailView(entry: entry, controller: controller, router: router, dialogAPI: dialogAPI)
-        .background(ProductSharedBackground().ignoresSafeArea())
+        .background(PersistentAppBackground().ignoresSafeArea())
         .cardTransition("history-\(entry.id)", in: cards, reduceMotion: reduceMotion)
     case .styleMarket:
       StyleMarketView(styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI, cards: cards)
     case .styleMarketDetail(let style):
       MarketStyleDetailView(style: style, styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI)
-        .background(ProductSharedBackground().ignoresSafeArea())
+        .background(PersistentAppBackground().ignoresSafeArea())
         .cardTransition("market-\(style.id)", in: cards, reduceMotion: reduceMotion)
     case .marketPrompt(let style):
       MarketplacePromptView(style: style, library: styleLibrary, dialogs: dialogAPI)
     case .styleDetail(let styleID):
       InstalledStyleDetailView(styleID: styleID, styleLibrary: styleLibrary, router: router, dialogAPI: dialogAPI)
-        .background(ProductSharedBackground().ignoresSafeArea())
+        .background(PersistentAppBackground().ignoresSafeArea())
         .cardTransition("style-\(styleID)", in: cards, reduceMotion: reduceMotion)
     case .stylePrompt(let styleID, let styleName, let initialSegment):
       StylePromptViewerView(

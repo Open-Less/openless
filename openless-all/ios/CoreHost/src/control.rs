@@ -1,6 +1,6 @@
 use super::*;
 use openless_core::credentials::*;
-use openless_core::domains::{ProviderKind, ProviderRequest, SelectionPolishRequest};
+use openless_core::domains::{ProviderApi, ProviderKind, ProviderRequest, SelectionPolishRequest};
 use openless_core::events::{BackendEventKind, EventRecvError};
 use openless_core::provider_rules::{provider_descriptor, provider_descriptors};
 use openless_core::settings::{NoopSettingsRuntime, SettingsUpdateOptions};

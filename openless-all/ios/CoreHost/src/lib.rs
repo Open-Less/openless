@@ -791,11 +791,14 @@ fn create_with_marketplace(
         Ok((write_gate, repos))
     })();
 
-    let backend = match storage_init {
-        Err(storage_error) => Arc::new(OpenLessBackend::blocked_startup(
-            backend_config,
-            storage_error,
-        )),
+    let (backend, polisher) = match storage_init {
+        Err(storage_error) => (
+            Arc::new(OpenLessBackend::blocked_startup(
+                backend_config,
+                storage_error,
+            )),
+            Arc::new(TextPolisherRouter::default()),
+        ),
         Ok((write_gate, repos)) => {
             let repos_for_startup = repos.clone();
             let spawner = Arc::new(Spawner(runtime.handle().clone()));
@@ -919,7 +922,7 @@ fn create_with_marketplace(
             }
             openless_core::net::set_use_system_proxy(backend.get_preferences().use_system_proxy);
             control::forward_previews(&backend, broker.clone(), runtime.handle());
-            backend
+            (backend, polisher)
         }
     };
     let owner = Arc::new(Host {
