@@ -82,14 +82,6 @@ temporary directory, and rejects context conflicts before writing anything.
 Local edits require an explicit patch refresh; models and notices cannot be
 silently forked by that command. Unrelated upstream commits create no update.
 
-`.github/workflows/sync-micyou.yml` checks daily, tests relevant changes, then
-creates/updates a draft PR against `beta`. It becomes active after the workflow
-is present on the repository's default branch and Actions is allowed to create
-PRs. Candidate compilation has read-only permissions; the write-permission
-job does not execute candidate code. No automatic merge is enabled. Run normal
-native platform CI on the draft branch before merging; GITHUB_TOKEN-created PRs
-do not automatically trigger separate PR workflows.
-
 Most upstream implementation/model fixes can follow this route without manual
 copying. Upstream API/dependency/format changes that break the adapter or tests
 still require review and a deliberate patch/dependency update.

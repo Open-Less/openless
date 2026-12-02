@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
+import { REPO_ROOT, resolvePythonCommand } from '../../../scripts/cicd/lib/context.mjs';
+import {
+  renderUpdatedCask,
+  resolveCaskVersionFromDmgs,
+} from '../../../scripts/cicd/lib/release/homebrew.mjs';
+import {
+  buildSignatureIndex,
+  stageCompatibilityAliases,
+  writeSha256Sums,
+  writeUpdaterManifest,
+} from '../../../scripts/cicd/lib/release/manifest.mjs';
+
+const sandbox = mkdtempSync(join(tmpdir(), 'openless-release-test-'));
+try {
+  // 1. Updater manifests + signature consolidation + unified SHA256SUMS
+  const stageDir = join(sandbox, 'stage');
+  const updaterDir = join(sandbox, 'updater');
+  const aliasDir = join(sandbox, 'aliases');
+  mkdirSync(stageDir, { recursive: true });
+
+  const fakeSig = Buffer.from(
+    'untrusted comment: sig\nRWQ=\ntrusted comment: version:2.0.3-Beta.6\tfile:OpenLess_2.0.3-Beta.6_arm64-v8a.apk\nAAAA\n',
+  ).toString('base64');
+
+  writeFileSync(join(stageDir, 'OpenLess_aarch64.app.tar.gz'), 'mac-arm-payload');
+  writeFileSync(join(stageDir, 'OpenLess_aarch64.app.tar.gz.sig'), fakeSig);
+  writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_aarch64.dmg'), 'mac-arm-dmg');
+  writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_x64-setup.exe'), 'win-nsis');
+  writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_x64-setup.exe.sig'), fakeSig);
+  writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_arm64-v8a.apk'), 'android-arm64');
+  writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_arm64-v8a.apk.sig'), fakeSig);
+  writeFileSync(join(stageDir, 'OpenLess_harmony_arm64.hap'), 'harmony-hap');
+
+  const manifestRes = writeUpdaterManifest({
+    target: 'darwin',
+    arch: 'aarch64',
+    bundleDir: stageDir,
+    outputDir: updaterDir,
+    version: '2.0.3-Beta.6',
+    channel: 'beta',
+    releaseTag: 'v2.0.3-Beta.6-tauri',
+  });
+  assert.equal(manifestRes.manifestName, 'latest-darwin-aarch64-beta.json');
+  assert.equal(
+    manifestRes.manifest.url,
+    'https://dl.aeoform.com/releases/v2.0.3-Beta.6-tauri/OpenLess_aarch64.app.tar.gz',
+  );
+
+  const aliases = stageCompatibilityAliases({ sourceDir: stageDir, outputDir: aliasDir });
+  assert.equal(aliases.length, 3);
+
+  const sigIndex = buildSignatureIndex({
+    directory: stageDir,
+    releaseTag: 'v2.0.3-Beta.6-tauri',
+    removeDetachedSigs: true,
+  });
+  assert.equal(sigIndex.schema, 1);
+  assert.deepEqual(Object.keys(sigIndex.artifacts), [
+    'OpenLess_2.0.3-Beta.6_arm64-v8a.apk',
+    'OpenLess_2.0.3-Beta.6_x64-setup.exe',
+    'OpenLess_aarch64.app.tar.gz',
+  ]);
+
+  const sums = writeSha256Sums(stageDir, {
+    retainedRemoteHashes: {
+      'OpenLess-Linux-egui-2.0.3-Beta.6-94-x86_64.deb': 'c'.repeat(64),
+    },
+  });
+  assert.equal(sums.count, 7, 'SHA256SUMS must cover every staged asset, retained Draft asset, and updater-signatures.json');
+  const sumsContent = readFileSync(sums.outPath, 'utf8');
+  assert.match(sumsContent, /OpenLess_harmony_arm64\.hap/);
+  assert.match(sumsContent, /OpenLess_2\.0\.3-Beta\.6_aarch64\.dmg/);
+  assert.match(sumsContent, /OpenLess-Linux-egui-2\.0\.3-Beta\.6-94-x86_64\.deb/);
+  assert.match(sumsContent, /updater-signatures\.json/);
+
+  // 2. Homebrew Cask updater safety
+  const caskVersion = resolveCaskVersionFromDmgs('v2.0.3-tauri', [
+    'OpenLess_2.0.3+build.20261201_aarch64.dmg',
+    'OpenLess_2.0.3+build.20261201_x64.dmg',
+  ]);
+  assert.equal(caskVersion, '2.0.3+build.20261201');
+  const originalCask = readFileSync(join(REPO_ROOT, 'Casks', 'openless.rb'), 'utf8');
+  const updatedCask = renderUpdatedCask(originalCask, {
+    version: caskVersion,
+    armSha256: 'a'.repeat(64),
+    intelSha256: 'b'.repeat(64),
+  });
+  assert.match(updatedCask, /arch arm: "aarch64", intel: "x64"/);
+  assert.match(updatedCask, /version "2\.0\.3\+build\.20261201"/);
+
+  // 3. Cache budget pruning plan
+  const GB = 1024 * 1024 * 1024;
+  const plan = planCachePruning(
+    [
+      { id: 1, ref: 'refs/pull/100/merge', key: 'v2-rust-win', size_in_bytes: 0.5 * GB, created_at: '2026-12-01T10:00:00Z' },
+      { id: 2, ref: 'refs/heads/beta', key: 'v0-rust-macos-msrv-old', size_in_bytes: 0.8 * GB, created_at: '2026-12-01T09:00:00Z' },
+      { id: 3, ref: 'refs/heads/beta', key: 'gradle-groovy-dsl-v1-abc', size_in_bytes: 0, created_at: '2026-12-01T09:00:00Z' },
+      { id: 4, ref: 'refs/heads/beta', key: 'node-cache-Linux-x64-npm-' + '1'.repeat(64), size_in_bytes: 0.1 * GB, created_at: '2026-12-01T12:00:00Z' },
+      { id: 5, ref: 'refs/heads/beta', key: 'node-cache-Linux-x64-npm-' + '2'.repeat(64), size_in_bytes: 0.1 * GB, created_at: '2026-12-01T11:00:00Z' },
+      { id: 6, ref: 'refs/heads/beta', key: 'node-cache-Linux-x64-npm-' + '3'.repeat(64), size_in_bytes: 0.1 * GB, created_at: '2026-12-01T10:00:00Z' },
+    ],
+    { openPrNumbers: new Set(), keepPerFamily: 2, limitBytes: 8 * GB },
+  );
+  assert.deepEqual(
+    plan.toDelete.map((d) => d.entry.id).sort((a, b) => a - b),
+    [1, 2, 3, 6],
+  );
+
+  // When open PR inventory cannot be fetched (null), PR caches must NOT be evicted blindly
+  const safePlan = planCachePruning(
+    [{ id: 99, ref: 'refs/pull/100/merge', key: 'v2-rust-win', size_in_bytes: 0.5 * GB, created_at: '2026-12-01T10:00:00Z' }],
+    { openPrNumbers: null, keepPerFamily: 2, limitBytes: 8 * GB },
+  );
+  assert.equal(safePlan.toDelete.length, 0);
+
+  // 4. Python syntax & behavioral verification of mirror-oss.py and windows-symbol-pair.py
+  const py = resolvePythonCommand();
+  const pyEnv = {
+    ...process.env,
+    PYTHONDONTWRITEBYTECODE: '1',
+    PYTHONPYCACHEPREFIX: join(sandbox, 'pycache'),
+  };
+  const pyCompile = spawnSync(
+    py.command,
+    [
+      ...py.prefixArgs,
+      '-B',
+      '-m',
+      'py_compile',
+      join(REPO_ROOT, 'scripts/cicd/lib/release/mirror-oss.py'),
+      join(REPO_ROOT, 'scripts/cicd/lib/acceptance/windows-symbol-pair.py'),
+    ],
+    { encoding: 'utf8', env: pyEnv },
+  );
+  assert.equal(pyCompile.status, 0, pyCompile.stderr);
+
+  const pyUnit = spawnSync(
+    py.command,
+    [
+      ...py.prefixArgs,
+      '-B',
+      '-c',
+      `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("mirror_oss", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+releases = [
+    {"tag_name": "v2.0.3-tauri", "draft": False, "prerelease": False, "published_at": "2026-12-02T10:00:00Z"},
+    {"tag_name": "v2.0.4-tauri", "draft": False, "prerelease": False, "published_at": "2026-12-01T10:00:00Z"},
+    {"tag_name": "v2.0.3-Beta.6-tauri", "draft": False, "prerelease": True, "published_at": "2026-12-02T09:00:00Z"},
+    {"tag_name": "v2.0.3-Beta.10-tauri", "draft": False, "prerelease": True, "published_at": "2026-12-01T09:00:00Z"},
+    {"tag_name": "v2.0.5-tauri", "draft": True, "prerelease": False, "published_at": "2026-12-02T12:00:00Z"},
+]
+sel = mod.select_releases(releases, "all")
+assert sel["stable"]["tag_name"] == "v2.0.4-tauri", sel["stable"]["tag_name"]
+assert sel["beta"]["tag_name"] == "v2.0.3-Beta.10-tauri", sel["beta"]["tag_name"]
+assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
+`,
+      join(REPO_ROOT, 'scripts/cicd/lib/release/mirror-oss.py'),
+    ],
+    { encoding: 'utf8', env: pyEnv },
+  );
+  assert.equal(pyUnit.status, 0, pyUnit.stderr);
+} finally {
+  rmSync(sandbox, { recursive: true, force: true });
+}
+
+console.log('build-release-pipeline.test.mjs passed');

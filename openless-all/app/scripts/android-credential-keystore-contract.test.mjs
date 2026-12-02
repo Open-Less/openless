@@ -19,7 +19,6 @@ const paths = {
   mobileRuntime: new URL('../src-tauri/src/mobile_runtime.rs', import.meta.url),
   channelList: new URL('../src/features/providers/ChannelList.tsx', import.meta.url),
   copyScript: new URL('../../android/scripts/copy-android-scaffolding.mjs', import.meta.url),
-  ci: new URL('../../../.github/workflows/ci.yml', import.meta.url),
 };
 
 function display(url) {
@@ -54,7 +53,6 @@ const [
   mobileRuntime,
   channelList,
   copyScript,
-  ci,
 ] = await Promise.all([
   requiredSource('pure AES-GCM codec', paths.cipher),
   requiredSource('Android Keystore bridge', paths.vault),
@@ -68,7 +66,6 @@ const [
   requiredSource('mobile runtime', paths.mobileRuntime),
   requiredSource('channel list', paths.channelList),
   requiredSource('Android scaffolding copier', paths.copyScript),
-  requiredSource('PR CI workflow', paths.ci),
 ]);
 
 requirePattern(cipher, /AES\/GCM\/NoPadding/, 'cipher must use AES/GCM/NoPadding');
@@ -272,30 +269,6 @@ requirePattern(
   /testInstrumentationRunner[\s\S]*androidx\.test\.runner\.AndroidJUnitRunner/,
   'generated Android project must declare the AndroidX instrumentation runner',
 );
-
-requirePattern(
-  ci,
-  /targets:\s*aarch64-linux-android,x86_64-linux-android/,
-  'PR CI must install the Rust target used by the x86_64 emulator',
-);
-requirePattern(
-  ci,
-  /testX86_64DebugUnitTest/,
-  'PR CI must execute JVM credential tests for the x86_64 flavor',
-);
-requirePattern(
-  ci,
-  /assembleX86_64DebugAndroidTest/,
-  'PR CI must compile x86_64 instrumentation tests',
-);
-requirePattern(
-  ci,
-  /connectedX86_64DebugAndroidTest/,
-  'PR CI must execute x86_64 Android Keystore instrumentation tests on a device',
-);
-if (/:app:(?:testDebugUnitTest|assembleDebugAndroidTest|connectedDebugAndroidTest)\b/.test(ci)) {
-  throw new Error('PR CI must not use Android tasks without the required ABI flavor');
-}
 requirePattern(
   rustStore,
   /successful_v2_rejects_legacy_base64_downgrade/,

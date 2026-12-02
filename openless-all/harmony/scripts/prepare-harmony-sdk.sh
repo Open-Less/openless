@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Prepare a HarmonyOS SDK on a hosted runner.
+# Prepare a local HarmonyOS SDK.
 #
 #   ../harmony/scripts/prepare-harmony-sdk.sh
 #
@@ -18,15 +18,12 @@
 #     `<sdkRoot>/<generated name>` (or sits in a directory called `default`).
 #
 # So the SDK has to be produced by DevEco / the HarmonyOS SDK Manager, which is
-# account-gated. What other HarmonyOS projects do - and what this script
-# implements - is to keep one verified tarball of that tree where CI may read it,
-# pin its SHA-256, and restore it from cache on every run.
+# account-gated. This script downloads a verified toolchain archive with a
+# pinned SHA-256 and skips download when already present locally.
 #
-# A public mirror of the official command-line tools is the default source, which
-# is exactly what other HarmonyOS projects do (sherpa-onnx's `harmony-os` workflow
-# downloads the same archive and caches it by name). Override the URL/checksum when
-# a newer tools release is needed; the checksum is what makes the download
-# trustworthy either way.
+# A public mirror of the official command-line tools is the default source.
+# Override the URL/checksum when a newer tools release is needed; the checksum
+# is what makes the download trustworthy either way.
 #
 # Environment:
 #   HARMONY_SDK_URL     https URL of the tools archive (default below)

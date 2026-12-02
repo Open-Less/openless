@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$MirrorRoot = "$env:TEMP\openless-windows-gnu",
   [string]$ArtifactsRoot = "",
   [switch]$KeepMirror
@@ -117,7 +117,7 @@ try {
   # Build OpenLessIme.dll (x64 + x86) 并导出绝对路径 env var——
   # nsis/openless-ime-hooks.nsh 的 PREINSTALL 用 File "$%OPENLESS_IME_DLL_X64%" / _X86
   # 在 makensis 编译时把 dll 嵌入 NSIS 包；wix/openless-ime.wxs 也用同一对 env 解析
-  # candle/light 的绝对路径（CI release-tauri.yml 同款做法）。
+  # candle/light 的绝对路径。
   foreach ($t in @(
     @{ Platform = 'x64';   Folder = 'x64'; EnvName = 'OPENLESS_IME_DLL_X64' },
     @{ Platform = 'Win32'; Folder = 'x86'; EnvName = 'OPENLESS_IME_DLL_X86' }
