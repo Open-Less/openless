@@ -85,10 +85,10 @@ const androidShell = ['app', 'src-tauri'].join('/');
 for (const directory of [retired, `${androidShell}/backend-tests`]) {
   assert.ok(!existsSync(join(all, directory)), `${directory} must stay retired`);
 }
-for (const name of ['ci', 'core-browser-validation', 'release-tauri', 'dictation-material-hosts']) {
+for (const name of ['ci', 'build', 'release', 'distribute']) {
   const workflow = load(read(join(root, '.github/workflows', `${name}.yml`)));
   for (const [id, job] of Object.entries(workflow.jobs)) {
-    if (name === 'ci' && id === 'android-check') continue;
+    if ((name === 'ci' || name === 'build') && id === 'android') continue;
     const steps = job.steps ?? [];
     for (const step of steps) {
       const definition = JSON.stringify(step).replaceAll('\\\\', '/');
@@ -96,25 +96,20 @@ for (const name of ['ci', 'core-browser-validation', 'release-tauri', 'dictation
         !definition.includes(retired),
         `${name}/${id}/${step.name ?? step.uses} references ${retired}`,
       );
-      if (
-        name === 'release-tauri' &&
-        id === 'build' &&
-        (step.name === 'Resolve Windows source layout' || step.name === 'Cache legacy repair Cargo')
-      ) {
-        if (step.name === 'Resolve Windows source layout') {
-          assert.match(step.run, /INPUT_RELEASE_TAG/);
-        } else {
-          assert.match(step.if ?? '', /inputs\.release_tag != ''/);
-          assert.equal(step.with?.['save-if'], false);
-        }
-        continue;
-      }
       assert.ok(
         !definition.includes(androidShell),
         `${name}/${id}/${step.name ?? step.uses} references ${androidShell}`,
       );
     }
   }
+}
+
+for (const platform of ['macos', 'windows']) {
+  const cicdSource = read(join(root, 'scripts/cicd/lib/platforms', `${platform}.mjs`));
+  assert.ok(
+    !cicdSource.includes(androidShell) && !/\bTAURI_ROOT\b/.test(cicdSource),
+    `scripts/cicd/lib/platforms/${platform}.mjs must not reference ${androidShell} or TAURI_ROOT`,
+  );
 }
 
 console.log('Desktop platform isolation contract passed');

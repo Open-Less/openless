@@ -1,0 +1,154 @@
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { REPO_ROOT, ensureScratchDir, resolveRepository, runCommand } from '../context.mjs';
+import { sha256File } from './manifest.mjs';
+
+export function resolveCaskVersionFromDmgs(tag, filenames) {
+  const match = /^v(\d+\.\d+\.\d+)-tauri$/.exec(tag);
+  if (!match) {
+    throw new Error(`Homebrew cask requires a stable vX.Y.Z-tauri tag (got "${tag}").`);
+  }
+  const base = match[1];
+  const versions = ['aarch64', 'x64'].map((arch) => {
+    const suffix = `_${arch}.dmg`;
+    const hits = filenames.filter(
+      (n) => n.startsWith('OpenLess_') && n.endsWith(suffix) && !n.startsWith('OpenLess_macos_'),
+    );
+    if (hits.length !== 1) {
+      throw new Error(`Expected exactly one ${arch} DMG, found ${hits.length}`);
+    }
+    return hits[0].slice('OpenLess_'.length, -suffix.length);
+  });
+
+  if (versions[0] !== versions[1]) {
+    throw new Error(`macOS DMG version mismatch: aarch64=${versions[0]} vs x64=${versions[1]}`);
+  }
+  const fullVersion = versions[0];
+  const [releasePart, metadata, ...extra] = fullVersion.split('+');
+  if (
+    releasePart !== base ||
+    extra.length > 0 ||
+    (metadata !== undefined && !/^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/.test(metadata))
+  ) {
+    throw new Error(`DMG version "${fullVersion}" does not match stable tag "${tag}"`);
+  }
+  return fullVersion;
+}
+
+export function renderUpdatedCask(caskSource, { version, armSha256, intelSha256 }) {
+  let updated = caskSource;
+  updated = updated.replace(/version\s+"[^"]*"/, `version "${version}"`);
+  updated = updated.replace(/sha256\s+arm:\s+"[^"]*"/, `sha256 arm:   "${armSha256}"`);
+  updated = updated.replace(/^(\s*)intel:\s+"[^"]*"/m, `$1intel: "${intelSha256}"`);
+
+  if (!updated.includes('arch arm: "aarch64", intel: "x64"')) {
+    throw new Error('Cask arch declaration was unexpectedly modified.');
+  }
+  if (!updated.includes(`version "${version}"`)) {
+    throw new Error('Cask version was not updated.');
+  }
+  if (!updated.includes(`"${armSha256}"`) || !updated.includes(`"${intelSha256}"`)) {
+    throw new Error('Cask SHA-256 values were not updated.');
+  }
+  return updated;
+}
+
+export function syncHomebrewCask({
+  tag,
+  repository = resolveRepository(),
+  repoRoot = REPO_ROOT,
+  commitAndPush = false,
+  dryRun = false,
+  env = process.env,
+}) {
+  if (!/^v\d+\.\d+\.\d+-tauri$/.test(tag)) {
+    process.stdout.write(`[homebrew] skipping non-stable tag ${tag}\n`);
+    return { skipped: true, reason: 'non-stable-tag' };
+  }
+
+  if (dryRun) {
+    process.stdout.write(`[dry-run] syncHomebrewCask(${tag})\n`);
+    return { dryRun: true };
+  }
+
+  const relRes = runCommand(
+    'gh',
+    ['release', 'view', tag, '--repo', repository, '--json', 'isDraft,isPrerelease'],
+    { capture: true, env },
+  );
+  const relMeta = JSON.parse(relRes.stdout);
+  const latestRes = runCommand(
+    'gh',
+    ['api', `repos/${repository}/releases/latest`, '--jq', '.tag_name'],
+    { capture: true, env },
+  );
+  const latestTag = latestRes.stdout.trim();
+
+  if (relMeta.isDraft || relMeta.isPrerelease || latestTag !== tag) {
+    process.stdout.write(
+      `[homebrew] skipping ${tag}: only the published latest Stable release updates Homebrew (latest=${latestTag}).\n`,
+    );
+    return { skipped: true, reason: 'not-latest-stable' };
+  }
+
+  const dmgDir = ensureScratchDir('openless-cask-dmg-');
+  runCommand(
+    'gh',
+    [
+      'release',
+      'download',
+      tag,
+      '--repo',
+      repository,
+      '--dir',
+      dmgDir,
+      '--pattern',
+      'OpenLess_[0-9]*_aarch64.dmg',
+      '--pattern',
+      'OpenLess_[0-9]*_x64.dmg',
+    ],
+    { env, title: `Download stable macOS DMGs from ${tag}` },
+  );
+
+  const filenames = readdirSync(dmgDir);
+  const version = resolveCaskVersionFromDmgs(tag, filenames);
+  const armSha256 = sha256File(join(dmgDir, `OpenLess_${version}_aarch64.dmg`));
+  const intelSha256 = sha256File(join(dmgDir, `OpenLess_${version}_x64.dmg`));
+
+  const caskPath = join(repoRoot, 'Casks', 'openless.rb');
+  const currentCask = readFileSync(caskPath, 'utf8');
+  const nextCask = renderUpdatedCask(currentCask, { version, armSha256, intelSha256 });
+
+  if (nextCask === currentCask) {
+    process.stdout.write(`[homebrew] Casks/openless.rb already at ${version}\n`);
+    return { updated: false, version };
+  }
+
+  writeFileSync(caskPath, nextCask, 'utf8');
+  process.stdout.write(`[homebrew] updated Casks/openless.rb -> ${version}\n`);
+
+  if (commitAndPush) {
+    if (!env.HOMEBREW_CASK_ADMIN_TOKEN) {
+      process.stdout.write(
+        '::notice title=Homebrew cask staged::HOMEBREW_CASK_ADMIN_TOKEN is not configured; Casks/openless.rb was updated in workspace without pushing directly to protected branch.\n',
+      );
+      return { updated: true, pushed: false, version, armSha256, intelSha256 };
+    }
+    runCommand('git', ['config', 'user.name', 'github-actions[bot]'], { cwd: repoRoot, env });
+    runCommand(
+      'git',
+      ['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'],
+      { cwd: repoRoot, env },
+    );
+    runCommand('git', ['add', 'Casks/openless.rb'], { cwd: repoRoot, env });
+    runCommand(
+      'git',
+      ['commit', '-m', `[cask] openless ${version} (auto from release) [skip ci]`],
+      { cwd: repoRoot, env },
+    );
+    runCommand('git', ['push'], { cwd: repoRoot, env });
+    return { updated: true, pushed: true, version, armSha256, intelSha256 };
+  }
+
+  return { updated: true, pushed: false, version, armSha256, intelSha256 };
+}

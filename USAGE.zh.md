@@ -22,7 +22,7 @@ brew install --cask openless
 brew update && brew upgrade openless
 ```
 
-公开版本均按 [RELEASING.zh.md](RELEASING.zh.md) 完成签名与公证；单独提供的开发构建可能使用临时签名。
+单独提供的开发构建可能使用临时签名。
 
 ### Windows（10 及以上）
 

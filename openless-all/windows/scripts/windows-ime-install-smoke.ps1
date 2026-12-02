@@ -217,7 +217,6 @@ if ($InstallerKind -eq "nsis") {
       } else {
         $logDirectories = @(
           $logDirectory,
-          $env:RUNNER_TEMP,
           $env:TEMP,
           $env:TMP,
           (Split-Path -Parent $InstallerPath)

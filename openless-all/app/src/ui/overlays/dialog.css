@@ -163,7 +163,8 @@
   color: var(--ol-ink-3);
 }
 .ol-structured-dialog--channel .ol-channel-dialog {
-  flex: 1;
+  /* Start from the form's height so older WebKit can size the auto-height card. */
+  flex: 1 1 auto;
   min-height: 0;
 }
 

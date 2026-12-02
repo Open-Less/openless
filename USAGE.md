@@ -22,7 +22,7 @@ brew install --cask openless
 brew update && brew upgrade openless
 ```
 
-Published releases follow the signing and notarization checks in [RELEASING.md](RELEASING.md). Separately distributed dev builds may use ad-hoc signing.
+Separately distributed dev builds may use ad-hoc signing.
 
 ### Windows (10+)
 

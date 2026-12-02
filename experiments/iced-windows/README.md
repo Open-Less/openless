@@ -4,7 +4,7 @@
 
 ## 在 Windows 上使用
 
-1. 从本分支的 **Iced Windows probe** Actions 下载 `openless-iced-windows-x64-<提交>` 制品，解压整个文件夹。无需安装 Node、Rust 或 WebView2。
+1. 在 Windows 上构建独立运行目录后（如通过本地构建包解压），无需安装 Node、Rust 或 WebView2 即可便携运行。
 2. 双击 `install.cmd`，按当前用户安装到 `%LOCALAPPDATA%\Programs\OpenLess-Iced-Probe`，之后从桌面或开始菜单启动。无需管理员权限。也可直接双击解压目录里的 `openless-iced-probe.exe` 便携运行。如需将报告保存在应用目录，在 PowerShell 运行 `./run.ps1`；直接启动 exe 的报告在 `%TEMP%/openless-iced-probe-<进程号>.jsonl`。
 3. 在主窗口修改模拟识别结果；默认包含中文和 emoji。将焦点放到记事本等外部输入框，按下并松开 **Ctrl+Alt+F8**。经过约 4.2 秒的模拟录音、转写与润色，结果通过真实 `SendInput` 写入输入框。
 4. 按 **Ctrl+Alt+F9** 取消。选中外部输入框中的文本，按 **Ctrl+Alt+F11**，使用固定 mock 改写结果替换真实选区。
@@ -30,16 +30,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ## 如何判断迁移是否可行
 
-先看 [TEST-MATRIX.md](TEST-MATRIX.md) 的真实实现、mock 和未覆盖边界，再在 Windows 实机逐项验收。云端的成功只证明对应 runner 与测试控件的行为。浏览器 DOM 输入框、管理员窗口、中文输入法、跨屏 DPI 与特定编辑器需要实测。
+先看 [TEST-MATRIX.md](TEST-MATRIX.md) 的真实实现、mock 和未覆盖边界，再在 Windows 实机逐项验收。浏览器 DOM 输入框、管理员窗口、中文输入法、跨屏 DPI 与特定编辑器需要实测。
 
 浮窗使用 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`SWP_NOACTIVATE`、`WM_MOUSEACTIVATE → MA_NOACTIVATE`，并通过窗口子类保护被 winit 重写的扩展样式。窗口以隐藏状态创建，完成配置后才显示。显示位置使用目标窗口所在显示器的工作区，避开任务栏。独立问答通过统一 `Popups` API 创建、聚焦、关闭与释放。
 
 `SendInput` 返回成功表示系统接受输入事件，不等于任意软件已经消费文本。因此报告使用 `input_sent`；自动烟测会额外读取外部文本框的最终内容，核对中文、emoji 和选区替换。
 
-## 云端构建与证据
-
-[独立 Windows workflow](https://github.com/Open-Less/openless/blob/experiment/iced-windows-probe/.github/workflows/iced-windows-probe.yml) 只构建这个 crate，在 `windows-latest` 上运行状态机测试、Windows PowerShell 5.1 安装/重装/卸载检查与真实桌面烟测，上传 exe、安装/卸载脚本、锁文件、源码 SHA、exe SHA256、JSONL 事件、逐项结果、截图及单次内存样本。测试产物和 Cargo 下载/编译目录使用带归属标记的临时目录，上传证据后清理。
+## 构建约束与范围说明
 
 内存样本没有同条件的 Tauri 基线，不能据此声称降低了多少内存；tiny-skia 与未来 wgpu 的性能也需要分别测量。现阶段不发布正式版本、不替换原应用、不修改生产工作区。
 
-云端命令：`cargo test --release --locked`、`cargo build --release --locked`，随后执行 `scripts/smoke.ps1`。`Cargo.lock` 首次由云端生成并作为证据上传，再纳入分支；后续使用 `--locked`。
+本地参考构建命令：`cargo test --release --locked`、`cargo build --release --locked`，随后执行 `scripts/smoke.ps1`。

@@ -4128,7 +4128,6 @@ impl EditObservationAdapter for TauriEditObservationAdapter {
         typed_text: String,
         sink: Arc<dyn EditObservationSink>,
     ) -> Result<(), BackendError> {
-        {
         let app = self.app.lock().clone();
         let state = app
             .as_ref()

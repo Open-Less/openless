@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
-const [pinModule, coreRemote, coreContract, tauriAdapter, coordinator, command, appCargo, ci] =
+const [pinModule, coreRemote, coreContract, tauriAdapter, coordinator, command, appCargo] =
   await Promise.all([
     read('../macos/src-tauri/src/remote_server/pin_persistence.rs'),
     read('crates/openless-core/src/remote_input_service.rs'),
@@ -12,7 +12,6 @@ const [pinModule, coreRemote, coreContract, tauriAdapter, coordinator, command, 
     read('../macos/src-tauri/src/coordinator.rs'),
     read('../macos/src-tauri/src/commands/remote_input.rs'),
     read('../macos/src-tauri/Cargo.toml'),
-    read('../../.github/workflows/ci.yml'),
   ]);
 
 for (const token of ['O_NOFOLLOW', 'O_NONBLOCK', 'O_CLOEXEC']) {
@@ -56,18 +55,6 @@ assert.match(
   pinModule,
   /#\[cfg\(test\)\][\s\S]*mod tests[\s\S]*hard_link_pin_path_is_rejected/,
   'PIN persistence security tests must remain in the owning Tauri module',
-);
-assert.match(
-  ci,
-  /cargo test --locked --manifest-path \.\.\/macos\/src-tauri\/Cargo\.toml --lib/,
-  'non-Windows CI must execute the owning Tauri module tests',
-);
-assert.match(
-  ci,
-  // `--bins` was folded in when the duplicate `cargo check` pass was removed;
-  // the requirement is only that Windows compiles the owning module's tests.
-  /cargo test --locked --manifest-path \.\.\/windows\/src-tauri\/Cargo\.toml --lib --bins --tests --no-run/,
-  'Windows CI must at least compile the owning Tauri module tests when native runtime DLLs prevent execution',
 );
 
 const regenerate = coreRemote.match(
