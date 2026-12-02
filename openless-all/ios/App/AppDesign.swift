@@ -180,7 +180,7 @@ enum AppDesign {
   }
 }
 
-private struct CardPeelMask: Shape {
+private nonisolated struct CardPeelMask: Shape {
   var progress: CGFloat
   var animatableData: CGFloat {
     get { progress }
