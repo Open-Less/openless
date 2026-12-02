@@ -27,6 +27,8 @@ const FAILURE_GAP: number = 6;
 
 @Component
 export struct HistoryDetail {
+  @StorageLink('bp') bp: string = Layout.MD;
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @Prop status: string = '';
   @Prop date: string = '';
   @Prop duration: string = '';
@@ -164,7 +166,7 @@ export struct HistoryDetail {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
-      .padding({ bottom: Layout.dockClearance() })
+      .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
     }
     .width('100%')
     .layoutWeight(1)

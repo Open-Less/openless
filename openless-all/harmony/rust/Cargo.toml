@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 openless-core = { path = "../../app/crates/openless-core" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }

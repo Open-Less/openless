@@ -1,11 +1,14 @@
 import { UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { Boot } from '../common/Boot';
+import { FloatingCapsule } from '../common/FloatingCapsule';
 import { Store } from '../common/Store';
 
 export default class EntryAbility extends UIAbility {
   private clipboardRequested: boolean = false;
   private pageLoaded: boolean = false;
+  private navWindow?: window.Window;
+  private navListener?: (options: window.AvoidAreaOptions) => void;
 
   /**
    * `aa start --ps route settings` (or any future notification/deep link) opens
@@ -32,6 +35,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.stopNavigationWatch();
+    FloatingCapsule.shared.detach();
     Boot.mainWindow = undefined;
     if (this.pageLoaded) Store.put<boolean>('appForeground', false);
     this.pageLoaded = false;
@@ -39,6 +44,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    if (this.navWindow !== undefined) this.readNavigationInset(this.navWindow);
     if (this.pageLoaded) Store.put<boolean>('appForeground', true);
     if (this.clipboardRequested) this.requestClipboard();
   }
@@ -55,18 +61,70 @@ export default class EntryAbility extends UIAbility {
       .catch(() => { console.warn('[OpenLess] clipboard permission request unavailable'); });
   }
 
+  private writeNavigationInset(mainWindow: window.Window, heightPx: number): void {
+    try {
+      const heightVp: number = mainWindow.getUIContext().px2vp(heightPx);
+      Store.put<number>('navBarBottomVp', Number.isFinite(heightVp) ? Math.max(0, heightVp) : 0);
+    } catch (error) {
+      // UIContext may not exist until loadContent has completed; read again then.
+    }
+  }
+
+  private readNavigationInset(mainWindow: window.Window): void {
+    try {
+      const area: window.AvoidArea = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      this.writeNavigationInset(mainWindow, area.bottomRect.height);
+    } catch (error) {
+      console.warn('[OpenLess Window] navigation avoid area unavailable');
+    }
+  }
+
+  private watchNavigation(mainWindow: window.Window): void {
+    this.stopNavigationWatch();
+    this.navWindow = mainWindow;
+    const listener = (options: window.AvoidAreaOptions): void => {
+      if (this.navWindow !== mainWindow || this.navListener !== listener ||
+        options.type !== window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) return;
+      this.writeNavigationInset(mainWindow, options.area.bottomRect.height);
+    };
+    try {
+      mainWindow.on('avoidAreaChange', listener);
+      this.navListener = listener;
+    } catch (error) {
+      console.warn('[OpenLess Window] navigation avoid-area listener unavailable');
+    }
+    this.readNavigationInset(mainWindow);
+  }
+
+  private stopNavigationWatch(): void {
+    const mainWindow = this.navWindow;
+    const listener = this.navListener;
+    this.navWindow = undefined;
+    this.navListener = undefined;
+    if (mainWindow !== undefined && listener !== undefined) {
+      try { mainWindow.off('avoidAreaChange', listener); } catch (error) {
+        console.warn('[OpenLess Window] navigation avoid-area listener detach failed');
+      }
+    }
+    Store.put<number>('navBarBottomVp', 0);
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     // Bind before loadContent so Index observes the owning main window, never
     // an overlay returned by getLastWindow. Huawei rotation animation guide:
     // https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/arkts-rotation-transition-animation
     try {
-      Boot.mainWindow = windowStage.getMainWindowSync();
+      const mainWindow: window.Window = windowStage.getMainWindowSync();
+      Boot.mainWindow = mainWindow;
+      this.watchNavigation(mainWindow);
+      FloatingCapsule.shared.attach(windowStage, mainWindow);
     } catch (error) {
       Boot.mainWindow = undefined;
       console.error('[OpenLess Window] main window unavailable: ' + JSON.stringify(error));
     }
     Boot.route = this.initialRoute;
     windowStage.loadContent('pages/Index', () => {
+      if (this.navWindow !== undefined) this.readNavigationInset(this.navWindow);
       this.pageLoaded = true;
       if (this.clipboardRequested) { this.clipboardRequested = false; this.requestClipboard(); }
     });

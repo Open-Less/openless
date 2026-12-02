@@ -4,6 +4,8 @@ import nativeHost from 'libopenless_harmony.so';
 import { Appearance } from '../common/Appearance';
 import { WindowWatcher } from '../common/Breakpoint';
 import { Boot } from '../common/Boot';
+import { FloatingCapsule } from '../common/FloatingCapsule';
+import { PcShortcuts } from '../common/PcShortcuts';
 import { Store } from '../common/Store';
 import { Palette, Radius, Space, Type, Leading } from '../common/Theme';
 import { AppShell } from '../components/AppShell';
@@ -25,9 +27,8 @@ interface NativeError {
  * Native entry point v2.
  *
  * Owns the window size class, boots the Rust core, applies the saved appearance
- * and hosts the route table inside the adaptive shell. The system insets the
- * window (no full-screen drawing), so status bar and gesture area are handled by
- * the platform instead of hand-patched paddings.
+ * and hosts the route table inside the adaptive shell. The ability publishes
+ * the live navigation indicator inset; the compact dock reserves that space.
  */
 @Entry
 @Component
@@ -64,6 +65,8 @@ struct Index {
     AppStorage.setOrCreate<string>('dictPhase', 'idle');
     AppStorage.setOrCreate<number>('dictLevel', 0);
     AppStorage.setOrCreate<string>('dictError', '');
+    AppStorage.setOrCreate<string>('dictTranscript', '');
+    if (AppStorage.get<number>('navBarBottomVp') === undefined) Store.put<number>('navBarBottomVp', 0);
     AppStorage.setOrCreate<number>('backendRevision', 0);
     AppStorage.setOrCreate<number>('micLevel', 0);
     AppStorage.setOrCreate<boolean>('reduceMotion', false);
@@ -171,6 +174,9 @@ struct Index {
         console.warn('[OpenLess Boot] version unavailable');
       }
       await Api.bridgeOf().restoreCredentials();
+      try { await PcShortcuts.load(context); } catch (error) {
+        console.warn('[OpenLess Boot] shortcut preferences unavailable');
+      }
       await this.applySavedAppearance(context);
       this.ready = true;
       console.info('[OpenLess Native] core ready');
@@ -184,6 +190,7 @@ struct Index {
     try {
       const snapshot: SettingsSnapshot = await Api.settings();
       const prefs: UserPreferences = snapshot.preferences;
+      FloatingCapsule.publishPreferences(prefs);
       Appearance.apply(context, prefs.themeMode ?? 'system');
     } catch (error) {
       console.warn('[OpenLess Boot] appearance preference unavailable');

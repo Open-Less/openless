@@ -92,6 +92,7 @@ function dayLabel(date: Date): string {
 @Component
 export struct HistoryPage {
   @StorageLink('bp') bp: string = 'md';
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
   @StorageLink('detailId') @Watch('onDetailChange') detailId: string = '';
   @StorageLink('backendRevision') @Watch('onRevision') revision: number = 0;
@@ -789,7 +790,7 @@ export struct HistoryPage {
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
       .cachedCount(6)
-      .contentEndOffset(Layout.dockClearance())
+      .contentEndOffset(Layout.dockClearance(this.navBarBottomVp, this.bp))
     }
   }
 
@@ -895,7 +896,7 @@ export struct HistoryPage {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
-      .padding({ bottom: Layout.dockClearance() })
+      .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
     }
     .width('100%')
     .layoutWeight(1)

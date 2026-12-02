@@ -3,6 +3,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import nativeHost from 'libopenless_harmony.so';
 import { HarmonyApi } from '../HarmonyApi';
 import { StyleEditing } from './StyleEditing';
+import { Labels } from '../common/Labels';
 import {
   ActivityDay,
   Channel,
@@ -196,25 +197,35 @@ export class Api {
     return JSON.parse(await Api.value('list_channels', '{"kind":' + JSON.stringify(kind) + '}')) as Channel[];
   }
 
-  /**
-   * Provider ids with at least one saved non-empty `omni.*` field, read from the
-   * hydrated system-keystore vault. Ids only: no secret, no catalogue, no network.
-   * Endpoint- or model-only drafts count; unknown ids survive so config is not lost.
-   */
-  static async configuredOmniProviders(): Promise<string[]> {
-    return JSON.parse(await Api.value('list_configured_omni_providers', '{}')) as string[];
+  static async activeDictation(): Promise<DictationRouting> {
+    const status: CredentialStatus = await Api.credentialStatus();
+    if (status.pipelineMode === 'multimodal') {
+      return { pipelineMode: 'multimodal', speech: await Api.channelLabel('omni', status.activeOmniProvider) };
+    }
+    if (status.pipelineMode === 'deepseek') {
+      return { pipelineMode: 'deepseek', speech: 'DeepSeek' };
+    }
+    return { pipelineMode: 'traditional', speech: await Api.channelLabel('asr', status.activeAsrProvider) };
   }
 
-  static async activateAsrProvider(provider: string): Promise<SettingsSnapshot> {
-    return JSON.parse(await Api.value('set_active_asr_provider', '{"provider":' + JSON.stringify(provider) + '}')) as SettingsSnapshot;
+  private static async channelLabel(kind: string, id: string | undefined): Promise<string> {
+    if (id === undefined || id.length === 0) return '未选用';
+    const channels: Channel[] = await Api.channels(kind);
+    const channel: Channel | undefined = channels.find((entry: Channel) => entry.id === id);
+    if (channel !== undefined && channel.name.trim().length > 0) return channel.name;
+    return Labels.provider(channel?.providerType ?? id);
   }
 
-  static async activateLlmProvider(provider: string): Promise<SettingsSnapshot> {
-    return JSON.parse(await Api.value('set_active_llm_provider', '{"provider":' + JSON.stringify(provider) + '}')) as SettingsSnapshot;
+  static async activateAsrProvider(provider: string): Promise<void> {
+    await Api.value('set_active_asr_provider', '{"provider":' + JSON.stringify(provider) + '}');
   }
 
-  static async activateOmniProvider(provider: string): Promise<SettingsSnapshot> {
-    return JSON.parse(await Api.value('set_active_omni_provider', '{"provider":' + JSON.stringify(provider) + '}')) as SettingsSnapshot;
+  static async activateLlmProvider(provider: string): Promise<void> {
+    await Api.value('set_active_llm_provider', '{"provider":' + JSON.stringify(provider) + '}');
+  }
+
+  static async activateOmniProvider(provider: string): Promise<void> {
+    await Api.value('set_active_omni_provider', '{"provider":' + JSON.stringify(provider) + '}');
   }
 
   // ── Credentials and channels ───────────────────────────────────────────────
@@ -225,6 +236,18 @@ export class Api {
    */
   static async credentialStatus(): Promise<CredentialStatus> {
     return JSON.parse(await Api.value('get_credentials', '{}')) as CredentialStatus;
+  }
+
+  /** The editor only calls this for non-secret fields. */
+  static async readCredential(account: string, provider: string): Promise<string | null> {
+    return JSON.parse(await Api.value('read_credential',
+      '{"account":' + JSON.stringify(account) + ',"provider":' + JSON.stringify(provider) + '}')) as string | null;
+  }
+
+  static async hasCredential(account: string, provider: string): Promise<boolean> {
+    return JSON.parse(await Api.value('read_credential',
+      '{"account":' + JSON.stringify(account) + ',"provider":' + JSON.stringify(provider) +
+        ',"presenceOnly":true}')) as boolean;
   }
 
   static async setCredential(account: string, value: string, provider: string): Promise<void> {
@@ -268,7 +291,7 @@ export class Api {
   static async validateChannel(kind: string, channelId: string): Promise<boolean> {
     const wire = await Api.value('validate_provider_credentials',
       '{"kind":' + JSON.stringify(kind) + ',"channelId":' + JSON.stringify(channelId) + '}');
-    return wire.indexOf('"ok":true') >= 0;
+    return (JSON.parse(wire) as ChannelValidation).ok === true;
   }
 
   static async listModels(kind: string, channelId: string): Promise<string[]> {
@@ -385,8 +408,8 @@ export class Api {
   }
 
   // ── Microphone test, diagnostics, GitHub ───────────────────────────────────
-  static async startMicrophoneMonitor(): Promise<void> {
-    await Api.value('start_microphone_level_monitor', '{}');
+  static async startMicrophoneMonitor(deviceName: string): Promise<void> {
+    await Api.value('start_microphone_level_monitor', '{"deviceName":' + JSON.stringify(deviceName) + '}');
   }
 
   static async stopMicrophoneMonitor(): Promise<void> {
@@ -460,8 +483,8 @@ export class Api {
 
   /** Mirrors the mode chips into the pipeline so dictation picks it up at once. */
   static async setDefaultPolishMode(mode: string): Promise<SettingsSnapshot> {
-    return JSON.parse(await Api.value('set_default_polish_mode',
-      '{"mode":' + JSON.stringify(mode) + '}')) as SettingsSnapshot;
+    await Api.value('set_default_polish_mode', '{"mode":' + JSON.stringify(mode) + '}');
+    return await Api.settings();
   }
 
   static async marketplaceLogout(): Promise<void> {
@@ -626,8 +649,20 @@ export interface ModelList {
   models?: string[];
 }
 
+export interface ChannelValidation {
+  ok: boolean;
+}
+
+export interface DictationRouting {
+  pipelineMode: string;
+  speech: string;
+}
+
 export interface CredentialStatus {
   pipelineMode?: string;
+  activeAsrProvider?: string;
+  activeLlmProvider?: string;
+  activeOmniProvider?: string;
   asrConfigured?: boolean;
   llmConfigured?: boolean;
   omniConfigured?: boolean;

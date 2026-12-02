@@ -72,6 +72,7 @@ function pad2(value: number): string {
 @Component
 export struct OverviewPage {
   @StorageLink('bp') bp: string = 'md';
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
   @StorageLink('dictPhase') @Watch('onPhase') phase: string = 'idle';
   @StorageLink('dictLevel') level: number = 0;
@@ -81,7 +82,7 @@ export struct OverviewPage {
 
   @State private busy: boolean = false;
   @State private error: string = '';
-  @State private result: string = '';
+  @StorageLink('dictTranscript') @Watch('onTranscript') result: string = '';
   @State private copied: boolean = false;
   @State private micDenied: boolean = false;
   @State private loading: boolean = false;
@@ -170,7 +171,7 @@ export struct OverviewPage {
     if (this.phase === 'recording') return '轻点结束。';
     if (this.phase === 'processing') return '麦克风已释放，请稍候。';
     if (this.phase === 'cancelling') return '正在丢弃这一段录音。';
-    if (!this.configured) return '去「大模型配置」填一个语音渠道密钥，录音才能变成文字。';
+    if (!this.configured) return '去「模型与服务配置」添加语音渠道，录音才能变成文字。';
     return '轻点开始，再点结束。';
   }
 
@@ -465,6 +466,10 @@ export struct OverviewPage {
 
   // ── dictation ──────────────────────────────────────────────────────────────
 
+  private onTranscript(): void {
+    this.copied = false;
+  }
+
   private async toggleDictation(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
@@ -529,7 +534,7 @@ export struct OverviewPage {
           })
         }
         .width('100%')
-        .padding({ top: Space.sm, bottom: Layout.dockClearance() })
+        .padding({ top: Space.sm, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       }
       .layoutWeight(1)
       .width('100%')

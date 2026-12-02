@@ -168,6 +168,7 @@ export interface UserPreferences {
   vocabularyLearning?: VocabularyLearning;
   correctionRulesEnabled?: boolean;
   localAsrEnabled?: boolean;
+  localAsrFallbackEnabled?: boolean;
   localAsrModel?: string;
   polishMode?: string;
 }

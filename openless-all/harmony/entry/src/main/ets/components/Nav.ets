@@ -42,8 +42,8 @@ export class Nav {
       { id: Nav.TRANSLATION, label: '翻译', group: '风格' },
       { id: Nav.CORRECTIONS, label: '纠错规则', group: '词典' },
       { id: Nav.QA, label: '问答', group: '内容与工具' },
-      { id: Nav.CREDENTIALS, label: '大模型配置', group: '语音与模型' },
-      { id: Nav.LOCALASR, label: '端侧模型', group: '语音与模型' }
+      { id: Nav.CREDENTIALS, label: '模型与服务配置', group: '模型与语音' },
+      { id: Nav.LOCALASR, label: '系统语音试用', group: '模型与语音' }
     ];
   }
 

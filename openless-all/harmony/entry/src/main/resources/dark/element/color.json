@@ -6,15 +6,15 @@
     },
     {
       "name": "ime_panel_background",
-      "value": "#1C1D1F"
+      "value": "#303030"
     },
     {
       "name": "ime_key_background",
-      "value": "#393B3E"
+      "value": "#343436"
     },
     {
       "name": "ime_function_background",
-      "value": "#2F333B"
+      "value": "#3C3C3C"
     },
     {
       "name": "ime_foreground",
@@ -30,11 +30,67 @@
     },
     {
       "name": "ime_separator",
-      "value": "#3A3A3C"
+      "value": "#444444"
     },
     {
       "name": "ime_key_shadow",
       "value": "#66000000"
+    },
+    {
+      "name": "ime_key_stroke",
+      "value": "#66000000"
+    },
+    {
+      "name": "ime_key_action",
+      "value": "#991A28"
+    },
+    {
+      "name": "ime_status_ready",
+      "value": "#58D68D"
+    },
+    {
+      "name": "ime_status_local",
+      "value": "#FFC466"
+    },
+    {
+      "name": "ime_voice_surface",
+      "value": "#292C31"
+    },
+    {
+      "name": "ime_voice_primary",
+      "value": "#E7E9ED"
+    },
+    {
+      "name": "ime_voice_on_primary",
+      "value": "#17191C"
+    },
+    {
+      "name": "ime_voice_recording",
+      "value": "#FF453A"
+    },
+    {
+      "name": "ime_voice_wave",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "ime_voice_teal",
+      "value": "#5AC8D8"
+    },
+    {
+      "name": "ime_voice_blue",
+      "value": "#64A5FF"
+    },
+    {
+      "name": "ime_panel_surface",
+      "value": "#292C31"
+    },
+    {
+      "name": "ime_panel_elevated",
+      "value": "#393D44"
+    },
+    {
+      "name": "ime_panel_selected",
+      "value": "#243C68"
     },
     {
       "name": "ol_bg",

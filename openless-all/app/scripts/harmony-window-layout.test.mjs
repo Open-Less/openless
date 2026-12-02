@@ -214,7 +214,7 @@ assert.doesNotMatch(
 );
 assert.match(shell, /shell-content-viewport/);
 assert.match(shell, /shell-floating-dock/);
-assert.match(read('pages/HistoryPage.ets'), /contentEndOffset\(Layout\.dockClearance\(\)\)/);
+assert.match(read('pages/HistoryPage.ets'), /contentEndOffset\(Layout\.dockClearance\(this\.navBarBottomVp, this\.bp\)\)/);
 for (const file of [
   'pages/OverviewPage.ets',
   'pages/SettingsPage.ets',
@@ -223,7 +223,7 @@ for (const file of [
 ]) {
   assert.match(
     read(file),
-    /bottom: Layout\.dockClearance\(\)/,
+    /bottom: Layout\.dockClearance\(this\.navBarBottomVp, this\.bp\)/,
     `${file} must reserve space at the scroll tail, not around the viewport`,
   );
 }

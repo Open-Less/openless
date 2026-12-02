@@ -123,6 +123,7 @@ vm.runInNewContext(
     uiMaterial,
     console,
     Palette: { dockTint: () => '#ffffff' },
+    Layout: { DOCK_HEIGHT: 62 },
     Nav: {
       OVERVIEW: 'overview',
       STYLE: 'style',

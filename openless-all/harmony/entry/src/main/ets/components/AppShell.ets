@@ -1,8 +1,10 @@
-import { KeyCode } from '@kit.InputKit';
-import { Layout, Palette, Space } from '../common/Theme';
-import { PageBackBar } from './Kit';
+import { FloatingCapsule } from '../common/FloatingCapsule';
+import { PcActions } from '../common/PcActions';
+import { PcShortcuts } from '../common/PcShortcuts';
+import { Layout, Palette } from '../common/Theme';
+import { PageBackBar, notify } from './Kit';
 import { Nav } from './Nav';
-import { ProductDock } from './ProductNavigation';
+import { ProductDock, ProductRail } from './ProductNavigation';
 import { CredentialsPage } from '../pages/CredentialsPage';
 import { HistoryPage } from '../pages/HistoryPage';
 import { CorrectionsPage, StylePage, VocabPage } from '../pages/LibraryPages';
@@ -20,12 +22,46 @@ import { LocalAsrPage } from '../pages/ModelsPage';
  */
 @Component
 export struct AppShell {
-  @StorageLink('bp') bp: string = 'sm';
+  @StorageLink('bp') @Watch('onBreakpointChange') bp: string = 'sm';
   @StorageLink('route') route: string = 'overview';
-  /** Portrait (phone-like) presentation: bottom dock, single column. */
-  @StorageLink('phoneLayout') phoneLayout: boolean = true;
-  @StorageLink('overlayOpen') overlayOpen: boolean = false;
-  @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
+  @StorageLink('navBarBottomVp') @Watch('onNavigationInset') navBarBottomVp: number = 0;
+  @StorageLink('overlayOpen') @Watch('syncCapsule') overlayOpen: boolean = false;
+  @StorageLink('keyboardVisible') @Watch('syncCapsule') keyboardVisible: boolean = false;
+  @StorageLink('appForeground') @Watch('onForegroundChange') appForeground: boolean = true;
+  @StorageLink('showCapsule') @Watch('syncCapsule') showCapsule: boolean = false;
+  private heldKeys: Set<number> = new Set<number>();
+
+  aboutToAppear(): void {
+    this.syncCapsule();
+  }
+
+  aboutToDisappear(): void {
+    FloatingCapsule.shared.setVisible(false);
+  }
+
+  private onForegroundChange(): void {
+    if (!this.appForeground) this.heldKeys.clear();
+    this.syncCapsule();
+  }
+
+  private onBreakpointChange(): void {
+    this.syncCapsule();
+    // A 2-in-1 can keep the capsule visible while the dock replaces the rail.
+    FloatingCapsule.shared.reposition();
+  }
+
+  private onNavigationInset(): void {
+    FloatingCapsule.shared.reposition();
+  }
+
+  private syncCapsule(): void {
+    FloatingCapsule.shared.setVisible(this.appForeground && this.showCapsule && !this.overlayOpen &&
+      !this.keyboardVisible && FloatingCapsule.supportedLayout(this.bp));
+  }
+
+  private usesRail(): boolean {
+    return Layout.isWide(this.bp);
+  }
 
   private bodyMax(): number {
     // The credential page owns a full-window scrim; only its form is bounded.
@@ -34,94 +70,96 @@ export struct AppShell {
   }
 
   build() {
-    // The system material is supported in an actual bottom TabBar, not a plain
-    // Stack content layer. One persistent host owns geometry; Nav owns the
-    // five destinations and their detail state without duplicating page trees.
-    // https://developer.huawei.com/consumer/cn/doc/doccenter-capabilities/arkts-immersive-light-sense-faq
-    Tabs({ barPosition: BarPosition.End }) {
-      TabContent() {
-      Column() {
-        if (Nav.isSecondary(this.route)) {
-          Row() {
-            PageBackBar({
-              label: Nav.label(Nav.backTarget(this.route)),
-              onTap: () => Nav.back()
-            })
-          }
-          .width('100%')
-          .constraintSize({ maxWidth: this.bodyMax() })
-          .enabled(!this.overlayOpen)
-          .padding({ left: Layout.gutter(this.bp), right: Layout.gutter(this.bp) })
-        }
-        Row() {
+    Row() {
+      if (this.usesRail()) {
+        ProductRail({ route: this.route }).enabled(!this.overlayOpen)
+      }
+      // Keep one Tabs host when resizing. Compact windows need a real TabBar
+      // for material; wide windows collapse that bar without remounting content.
+      Tabs({ barPosition: BarPosition.End }) {
+        TabContent() {
           Column() {
-            this.content()
+            if (Nav.isSecondary(this.route)) {
+              Row() {
+                PageBackBar({ label: Nav.label(Nav.backTarget(this.route)), onTap: () => Nav.back() })
+              }
+              .width('100%')
+              .constraintSize({ maxWidth: this.bodyMax() })
+              .enabled(!this.overlayOpen)
+              .padding({ left: Layout.gutter(this.bp), right: Layout.gutter(this.bp) })
+            }
+            Row() {
+              Column() {
+                this.content()
+              }
+              .width('100%')
+              .height('100%')
+              .constraintSize({ maxWidth: this.bodyMax() })
+            }
+            .width('100%')
+            .layoutWeight(1)
+            .justifyContent(FlexAlign.Center)
           }
           .width('100%')
           .height('100%')
-          .constraintSize({ maxWidth: this.bodyMax() })
+          .id('shell-content-viewport')
         }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
+        .tabBar(this.floatingDock)
       }
-      .width('100%')
+      .barOverlap(true)
+      .barHeight(this.usesRail() || this.overlayOpen || this.keyboardVisible ? 0 : Layout.dockBarHeight(this.navBarBottomVp))
+      .barWidth('100%')
+      .barMode(BarMode.Fixed)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .scrollable(false)
+      .animationDuration(0)
+      .layoutWeight(1)
       .height('100%')
-      // Keep the full viewport behind the dock. Individual scroll tails reserve
-      // its height; shrinking this Column creates an opaque empty bottom strip.
-      .id('shell-content-viewport')
-
-      }
-      .tabBar(this.floatingDock)
     }
-    .barOverlap(true)
-    .barHeight(this.overlayOpen || this.keyboardVisible ? 0 : 78)
-    .barWidth('100%')
-    .barMode(BarMode.Fixed)
-    .barBackgroundColor(Color.Transparent)
-    .barBackgroundBlurStyle(BlurStyle.NONE)
-    .scrollable(false)
-    .animationDuration(0)
     .width('100%')
     .height('100%')
     .backgroundColor(Palette.bg())
     .focusable(true)
+    .defaultFocus(true)
     .onKeyEvent((event: KeyEvent) => this.handleKey(event))
   }
 
   @Builder
   floatingDock() {
     Row() {
-      ProductDock({ route: this.route })
+      if (!this.usesRail()) {
+        ProductDock({ route: this.route, navBarBottomVp: this.navBarBottomVp })
+      }
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .id('shell-floating-dock')
-    .visibility(this.overlayOpen || this.keyboardVisible ? Visibility.Hidden : Visibility.Visible)
-    .enabled(!this.overlayOpen && !this.keyboardVisible)
+    .visibility(this.usesRail() || this.overlayOpen || this.keyboardVisible ? Visibility.Hidden : Visibility.Visible)
+    .enabled(!this.usesRail() && !this.overlayOpen && !this.keyboardVisible)
   }
 
-  /** Native focus bubbling: consume only handled Ctrl/Meta+1..5 shortcuts. */
+  /** App-local key handling. A held key cannot start and then stop dictation by repeat. */
   private handleKey(event: KeyEvent): void {
-    if (event.type !== KeyType.Down) return;
-    // getModifierKeyState accepts Ctrl/Alt/Shift only; Meta is a separate field.
-    // https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-universal-events-key
-    let withModifier: boolean = event.metaKey === 1;
-    if (!withModifier && event.getModifierKeyState !== undefined) {
-      try {
-        withModifier = event.getModifierKeyState(['Ctrl']);
-      } catch (error) {
-        return;
-      }
+    if (event.type === KeyType.Up) {
+      this.heldKeys.delete(event.keyCode);
+      return;
     }
-    if (!withModifier) return;
-    const slots: number[] = [KeyCode.KEYCODE_1, KeyCode.KEYCODE_2, KeyCode.KEYCODE_3,
-      KeyCode.KEYCODE_4, KeyCode.KEYCODE_5];
-    for (let index = 0; index < slots.length; index++) {
-      if (event.keyCode === slots[index]) {
-        Nav.openPrimary(Nav.PRIMARY[index]);
-        event.stopPropagation();
-        return;
+    if (event.type !== KeyType.Down || Nav.blocked()) return;
+    const action: number = PcShortcuts.match(event, PcShortcuts.current());
+    if (action < 0) return;
+    event.stopPropagation();
+    if (this.heldKeys.has(event.keyCode)) return;
+    this.heldKeys.add(event.keyCode);
+    if (action < Nav.PRIMARY.length) {
+      Nav.openPrimary(Nav.PRIMARY[action]);
+    } else if (action === 5) {
+      PcActions.toggleDictation().catch((error: Error) => notify(error.message));
+    } else if (action === 6) {
+      if (FloatingCapsule.supportedLayout(this.bp)) {
+        PcActions.toggleCapsule().catch(() => notify('无法更改听写悬浮窗设置'));
+      } else {
+        notify('请在宽窗口或 2-in-1 设备上使用听写悬浮窗');
       }
     }
   }

@@ -1,3 +1,4 @@
+use crate::omni_channels::OmniDirectory;
 use futures_util::future::BoxFuture;
 use openless_core::{
     credentials::*, BackendError, BackendErrorCode, CredentialsStatus, UserPreferences,
@@ -10,6 +11,13 @@ use std::{
 
 fn failure(e: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, e.to_string())
+}
+
+fn channel_namespace(kind: ChannelKind) -> CredentialNamespace {
+    match kind {
+        ChannelKind::Asr => CredentialNamespace::Asr,
+        ChannelKind::Llm => CredentialNamespace::Llm,
+    }
 }
 fn read_metadata(path: &std::path::Path) -> Result<CredentialMetadata, BackendError> {
     match std::fs::read(path) {
@@ -43,13 +51,15 @@ impl CredentialMetadataStore for DiskMetadata {
     }
     fn channel_has_secrets(
         &self,
-        _kind: ChannelKind,
+        kind: ChannelKind,
         id: String,
     ) -> BoxFuture<'static, Result<bool, BackendError>> {
         let values = self.values.clone();
         Box::pin(async move {
             Ok(values.lock().map_err(failure)?.iter().any(|(key, value)| {
-                key.provider_id.as_deref() == Some(&id) && !value.expose_secret().is_empty()
+                key.namespace == channel_namespace(kind)
+                    && key.provider_id.as_deref() == Some(&id)
+                    && !value.expose_secret().is_empty()
             }))
         })
     }
@@ -58,6 +68,7 @@ pub struct HarmonyCredentials {
     siwc: Arc<openless_core::siwc::SiwcService>,
     directory: CredentialDirectory,
     metadata: Arc<DiskMetadata>,
+    pub(super) omni: Arc<OmniDirectory>,
     values: Values,
     dirty: Dirty,
 }
@@ -71,6 +82,9 @@ impl HarmonyCredentials {
         Self {
             siwc: crate::siwc::service(),
             directory: CredentialDirectory::new(metadata.clone()),
+            omni: Arc::new(OmniDirectory::new(
+                metadata.path.with_file_name("omni-channels.json"),
+            )),
             metadata,
             values,
             dirty: Arc::new(Mutex::new(HashMap::new())),
@@ -78,11 +92,45 @@ impl HarmonyCredentials {
     }
 }
 impl HarmonyCredentials {
+    pub(super) fn legacy_omni_selection(&self) -> Result<String, BackendError> {
+        Ok(read_metadata(&self.metadata.path)?.active_provider(ProviderSlot::Omni))
+    }
+
+    pub(super) fn forget_omni_credentials(&self, id: &str) -> Result<(), BackendError> {
+        let legacy = self.legacy_omni_selection()?;
+        let omni = self.omni.load().map_err(failure)?;
+        let remove_legacy = omni.legacy_owner(&legacy) == id;
+        let mut values = self.values.lock().map_err(failure)?;
+        let keys: Vec<_> = values
+            .keys()
+            .filter(|key| {
+                key.namespace == CredentialNamespace::Omni && key.provider_id.as_deref() == Some(id)
+            })
+            .cloned()
+            .collect();
+        let mut dirty = self.dirty.lock().map_err(failure)?;
+        for mut key in keys {
+            values.remove(&key);
+            dirty.insert(key.clone(), None);
+            if remove_legacy {
+                key.provider_id = None;
+                dirty.insert(key, None);
+            }
+        }
+        Ok(())
+    }
+
     pub fn hydrate(&self, mut key: CredentialKey, value: SecretValue) -> Result<(), BackendError> {
         let legacy_omni = key.namespace == CredentialNamespace::Omni && key.provider_id.is_none();
         if legacy_omni {
-            key.provider_id =
-                Some(read_metadata(&self.metadata.path)?.active_provider(ProviderSlot::Omni));
+            let legacy = self.legacy_omni_selection()?;
+            key.provider_id = Some(
+                self.omni
+                    .load()
+                    .map_err(failure)?
+                    .legacy_owner(&legacy)
+                    .into(),
+            );
         }
         let mut values = self.values.lock().map_err(failure)?;
         if legacy_omni {
@@ -142,12 +190,15 @@ impl CredentialStore for HarmonyCredentials {
         prefs: UserPreferences,
     ) -> BoxFuture<'static, Result<CredentialsStatus, BackendError>> {
         let metadata = self.metadata.clone();
+        let omni_directory = self.omni.clone();
         let values = self.values.clone();
         Box::pin(async move {
             let meta = metadata.load_metadata().await?;
-            let asr = meta.active_provider(ProviderSlot::Asr);
-            let llm = meta.active_provider(ProviderSlot::Llm);
-            let omni = meta.active_provider(ProviderSlot::Omni);
+            let asr = meta.selected_provider(ProviderSlot::Asr);
+            let llm = meta.selected_provider(ProviderSlot::Llm);
+            let legacy = meta.active_provider(ProviderSlot::Omni);
+            let omni_channels = omni_directory.load().map_err(failure)?;
+            let omni = omni_channels.selected(&legacy);
             let values = values.lock().map_err(failure)?;
             let get = |provider: &str, account: &str| {
                 values
@@ -193,9 +244,9 @@ impl CredentialStore for HarmonyCredentials {
                     &llm_type,
                     get(&llm, "ark.endpoint").as_deref(),
                 ),
-                omni_api_key: has(&omni, "omni.api_key"),
-                omni_endpoint: has(&omni, "omni.endpoint"),
-                omni_model: has(&omni, "omni.model"),
+                omni_api_key: has(omni, "omni.api_key"),
+                omni_endpoint: has(omni, "omni.endpoint"),
+                omni_model: has(omni, "omni.model"),
                 ..Default::default()
             };
             let pipeline_mode = openless_core::shared_types::effective_pipeline_mode(
@@ -222,7 +273,7 @@ impl CredentialStore for HarmonyCredentials {
                 pipeline_mode,
                 asr_configured,
                 llm_configured,
-                omni_configured: openless_core::provider_rules::omni_configured(&omni, &config),
+                omni_configured: openless_core::provider_rules::omni_configured(omni, &config),
                 volcengine_configured: openless_core::provider_rules::volcengine_configured(
                     &config,
                 ),
@@ -236,6 +287,7 @@ impl CredentialStore for HarmonyCredentials {
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
         let values = self.values.clone();
         let original_key = key.clone();
+        let omni_provider = self.active_provider(ProviderSlot::Omni);
         let directory = self.directory.clone();
         Box::pin(async move {
             if key.provider_id.is_none()
@@ -244,15 +296,16 @@ impl CredentialStore for HarmonyCredentials {
                     CredentialNamespace::Asr | CredentialNamespace::Llm | CredentialNamespace::Omni
                 )
             {
-                key.provider_id = Some(
+                key.provider_id = Some(if key.namespace == CredentialNamespace::Omni {
+                    omni_provider.await?
+                } else {
                     directory
                         .active_provider(match key.namespace {
                             CredentialNamespace::Llm => ProviderSlot::Llm,
-                            CredentialNamespace::Omni => ProviderSlot::Omni,
                             _ => ProviderSlot::Asr,
                         })
-                        .await?,
-                );
+                        .await?
+                });
             }
             let values = values.lock().map_err(failure)?;
             Ok(values
@@ -268,30 +321,67 @@ impl CredentialStore for HarmonyCredentials {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let values = self.values.clone();
         let dirty = self.dirty.clone();
+        let active = self.active_provider(ProviderSlot::Omni);
+        let omni = self.omni.clone();
         let directory = self.directory.clone();
         Box::pin(async move {
-            let legacy = key.clone();
+            let mut legacy = key.clone();
             if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
-                key.provider_id = Some(directory.active_provider(ProviderSlot::Omni).await?);
+                key.provider_id = Some(active.await?);
+            }
+            let empty = value.expose_secret().is_empty();
+            if key.namespace == CredentialNamespace::Omni {
+                let metadata = omni.load().map_err(failure)?;
+                if empty {
+                    let legacy_selection = directory.active_provider(ProviderSlot::Omni).await?;
+                    if key.provider_id.as_deref() == Some(metadata.legacy_owner(&legacy_selection))
+                    {
+                        legacy.provider_id = None;
+                    }
+                }
+                let changed = values.lock().map_err(failure)?.get(&key) != Some(&value);
+                if changed
+                    && metadata.channels.iter().any(|channel| {
+                        key.provider_id.as_deref() == Some(&channel.id)
+                            && channel.last_test.is_some()
+                    })
+                {
+                    omni.update(|metadata| {
+                        if let Some(channel) = metadata
+                            .channels
+                            .iter_mut()
+                            .find(|channel| key.provider_id.as_deref() == Some(&channel.id))
+                        {
+                            channel.last_test = None;
+                        }
+                        Ok(())
+                    })
+                    .map_err(failure)?;
+                }
             }
             let mut writes = dirty.lock().map_err(failure)?;
             if key != legacy {
                 writes.insert(legacy, None);
             }
-            writes.insert(key.clone(), Some(value.clone()));
+            writes.insert(key.clone(), (!empty).then(|| value.clone()));
             drop(writes);
-            values.lock().map_err(failure)?.insert(key, value);
+            let mut values = values.lock().map_err(failure)?;
+            if empty {
+                values.remove(&key);
+            } else {
+                values.insert(key, value);
+            }
             Ok(())
         })
     }
     fn remove(&self, mut key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
         let values = self.values.clone();
         let dirty = self.dirty.clone();
-        let directory = self.directory.clone();
+        let active = self.active_provider(ProviderSlot::Omni);
         Box::pin(async move {
             let legacy = key.clone();
             if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
-                key.provider_id = Some(directory.active_provider(ProviderSlot::Omni).await?);
+                key.provider_id = Some(active.await?);
             }
             let mut writes = dirty.lock().map_err(failure)?;
             if key != legacy {
@@ -318,20 +408,22 @@ impl CredentialStore for HarmonyCredentials {
         let values = self.values.clone();
         let dirty = self.dirty.clone();
         let removed = match &m {
-            ChannelMutation::Delete { id, .. } | ChannelMutation::DeleteIfBlank { id, .. } => {
-                Some(id.clone())
+            ChannelMutation::Delete { kind, id } | ChannelMutation::DeleteIfBlank { kind, id } => {
+                Some((channel_namespace(*kind), id.clone()))
             }
             _ => None,
         };
         Box::pin(async move {
             let result = d.mutate_channel(m).await?;
-            if let Some(id) =
+            if let Some((namespace, id)) =
                 removed.filter(|_| !matches!(result, ChannelMutationResult::DeletedIfBlank(false)))
             {
                 let mut values = values.lock().map_err(failure)?;
                 let keys: Vec<_> = values
                     .keys()
-                    .filter(|key| key.provider_id.as_deref() == Some(&id))
+                    .filter(|key| {
+                        key.namespace == namespace && key.provider_id.as_deref() == Some(&id)
+                    })
                     .cloned()
                     .collect();
                 let mut dirty = dirty.lock().map_err(failure)?;
@@ -345,7 +437,22 @@ impl CredentialStore for HarmonyCredentials {
     }
     fn active_provider(&self, s: ProviderSlot) -> BoxFuture<'static, Result<String, BackendError>> {
         let d = self.directory.clone();
-        Box::pin(async move { d.active_provider(s).await })
+        let omni = self.omni.clone();
+        Box::pin(async move {
+            let legacy = d.active_provider(s).await?;
+            if s != ProviderSlot::Omni {
+                return Ok(legacy);
+            }
+            let metadata = omni.load().map_err(failure)?;
+            let selected = metadata.selected(&legacy);
+            if selected.is_empty() && metadata.selected.is_some() {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "没有选用的全模态渠道",
+                ));
+            }
+            Ok(selected.into())
+        })
     }
     fn set_active_provider(
         &self,
@@ -353,7 +460,25 @@ impl CredentialStore for HarmonyCredentials {
         id: String,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let d = self.directory.clone();
-        Box::pin(async move { d.set_active_provider(s, id).await })
+        let omni = self.omni.clone();
+        Box::pin(async move {
+            if s != ProviderSlot::Omni {
+                return d.set_active_provider(s, id).await;
+            }
+            let legacy = d.active_provider(s).await?;
+            omni.update(|metadata| {
+                if metadata
+                    .channels
+                    .iter()
+                    .any(|channel| channel.id == id && !channel.enabled)
+                {
+                    return Err("无法选用已停用的全模态渠道".into());
+                }
+                metadata.select(&legacy, id);
+                Ok(())
+            })
+            .map_err(failure)
+        })
     }
 }
 

@@ -133,7 +133,7 @@ assert.match(
   'the compact dock groups primary items separately from styles',
 );
 assert.match(shell, /ProductDock\(/, 'shell delegates compact navigation');
-assert.doesNotMatch(shell, /ProductRail\(/, 'iOS keeps the tab bar on tablets, so no side rail');
+assert.match(shell, /ProductRail\(/, 'wide Harmony windows use a native rail');
 assert.doesNotMatch(shell + theme, /NO_RAIL/, 'wide navigation must not be forced off');
 assert.match(shell, /Layout\.bodyMax/, 'split pages must not be limited to single-column width');
 assert.match(index, /return Nav\.back\(\)/, 'system back follows the shared navigation model');
@@ -276,13 +276,8 @@ for (const [label, file, api] of [
 // 10. One UI for phone, tablet and 2-in-1 within the signing profile.
 assert.match(
   moduleJson,
-  /"deviceTypes":\s*\[\s*\n\s*"phone",\s*\n\s*"tablet"\s*\n\s*\]/,
-  'deviceTypes must be phone + tablet',
-);
-assert.doesNotMatch(
-  moduleJson,
-  /"2in1"/,
-  'a 2in1 device type needs a 2-in-1 signing profile first',
+  /"deviceTypes":\s*\[\s*"phone",\s*"tablet",\s*"2in1"\s*\]/,
+  'the source manifest supports phone, tablet and PC 2-in-1',
 );
 assert.match(moduleJson, /"orientation": "auto_rotation"/, 'the window must be free to rotate');
 assert.doesNotMatch(

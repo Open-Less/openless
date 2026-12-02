@@ -4064,6 +4064,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "openless-core",
+ "serde",
  "serde_json",
  "tokio",
 ]

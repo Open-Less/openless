@@ -89,7 +89,7 @@ bash "$HARMONY_ROOT/scripts/build-harmony-backend.sh"
 export OPENLESS_HARMONY_MOBILE_IME="${OPENLESS_HARMONY_MOBILE_IME:-$APP_ROOT/mobile-ime}"
 python3 - "$HARMONY_ROOT" "$BUILD_PROJECT" << 'PY'
 from pathlib import Path
-import json, os, shutil, sys
+import json, os, re, shutil, sys
 source, target = map(Path, sys.argv[1:])
 mobile_ime = Path(os.environ['OPENLESS_HARMONY_MOBILE_IME'])
 # Replace the staged ArkTS source tree so deleted modules are not recompiled.
@@ -102,31 +102,28 @@ shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_pattern
 stale_web = target / 'entry/src/main/resources/rawfile/web'
 if stale_web.exists():
     shutil.rmtree(stale_web)
-# The repository ships the phone/tablet declaration because that is what the local
-# debug profile grants. Store channels are signed with the AGC release profile, which
-# also covers 2-in-1 - declare it there so the release build can actually run on PC
-# with free-form windows. A profile without 2in1 would make the system reject the
-# app ("不支持 PC 和 2in1 设备"), so this stays tied to the signed channel.
-if os.environ.get('OPENLESS_HARMONY_STORE_SIGNING'):
+# The source manifest targets all three form factors. The standard local debug
+# profile only grants phone/tablet; strip desktop declarations in its staged copy.
+# With a 2-in-1 debug profile, opt in via OPENLESS_HARMONY_DESKTOP_PROFILE=1.
+desktop_profile = os.environ.get('OPENLESS_HARMONY_STORE_SIGNING') or os.environ.get('OPENLESS_HARMONY_DESKTOP_PROFILE') == '1'
+clipboard = os.environ['OPENLESS_HARMONY_CLIPBOARD_ACCESS'] == '1'
+if not desktop_profile or clipboard:
     manifest = target / 'entry/src/main/module.json5'
-    text = manifest.read_text()
-    text = text.replace('"deviceTypes": [\n      "phone",\n      "tablet"\n    ],',
-                        '"deviceTypes": [\n      "phone",\n      "tablet",\n      "2in1"\n    ],')
-    text = text.replace('"supportWindowMode": [\n          "fullscreen",\n          "split"\n        ]',
-                        '"supportWindowMode": [\n          "fullscreen",\n          "split",\n          "floating"\n        ]')
-    manifest.write_text(text)
-
-if os.environ['OPENLESS_HARMONY_CLIPBOARD_ACCESS'] == '1':
-    manifest = target / 'entry/src/main/module.json5'
-    module = json.loads(manifest.read_text())
-    module['module']['requestPermissions'].append({
-        'name': 'ohos.permission.READ_PASTEBOARD',
-        'reason': '$string:clipboard_reason',
-        'usedScene': {'abilities': ['EntryAbility', 'OpenLessInputMethod'], 'when': 'inuse'},
-    })
-    manifest.write_text(json.dumps(module, ensure_ascii=False, indent=2))
-    flags = target / 'entry/src/main/resources/base/element/boolean.json'
-    flags.write_text(json.dumps({'boolean': [{'name': 'ime_clipboard_auto_read', 'value': True}]}))
+    module = json.loads(re.sub(r'(?m)^[ \t]*//[^\n]*\n', '', manifest.read_text()))
+    if not desktop_profile:
+        module['module']['deviceTypes'].remove('2in1')
+        for ability in module['module']['abilities']:
+            if 'floating' in ability.get('supportWindowMode', []):
+                ability['supportWindowMode'].remove('floating')
+    if clipboard:
+        module['module']['requestPermissions'].append({
+            'name': 'ohos.permission.READ_PASTEBOARD',
+            'reason': '$string:clipboard_reason',
+            'usedScene': {'abilities': ['EntryAbility', 'OpenLessInputMethod'], 'when': 'inuse'},
+        })
+        flags = target / 'entry/src/main/resources/base/element/boolean.json'
+        flags.write_text(json.dumps({'boolean': [{'name': 'ime_clipboard_auto_read', 'value': True}]}))
+    manifest.write_text(json.dumps(module, ensure_ascii=False, indent=2) + '\n')
 # mobile-ime is an app/ source tree; with the platform split the ArkTS project no
 # longer sits beside it, so the path arrives through the environment.
 shutil.copytree(mobile_ime, target / 'mobile-ime', dirs_exist_ok=True)

@@ -18,7 +18,7 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 const tick = async () => {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
 };
 function compile(source, globals) {
   const exports = {};
@@ -71,10 +71,11 @@ function harness() {
     settings: async () => ({
       preferences: { activeLlmProvider: active.llm, activeAsrProvider: active.asr },
     }),
-    credentialStatus: async () => ({ llmConfigured: true }),
+    credentialStatus: async () => ({ pipelineMode: 'traditional', activeLlmProvider: active.llm, activeAsrProvider: active.asr }),
     channels: async () => [],
     providerDescriptors: async () => [],
-    configuredOmniProviders: async () => [],
+    readCredential: async () => null,
+    hasCredential: async () => false,
   };
   for (const name of [
     'createChannel',
@@ -109,11 +110,10 @@ function harness() {
   page = new CredentialsPage();
   page.aboutToAppear();
   const { Index } = compile('export class Index {' + method(index, 'onBackPress') + '}', { Nav });
-  const keys = { KEYCODE_1: 1, KEYCODE_2: 2, KEYCODE_3: 3, KEYCODE_4: 4, KEYCODE_5: 5 };
-  const { AppShell } = compile('export class AppShell {' + method(shell, 'handleKey') + '}', {
+  const { AppShell } = compile('export class AppShell { private heldKeys = new Set<number>(); ' + method(shell, 'handleKey') + '}', {
     Nav,
-    KeyCode: keys,
-    KeyType: { Down: 0 },
+    PcShortcuts: { current: () => ({}), match: () => 0 },
+    KeyType: { Down: 0, Up: 1 },
   });
   const event = { type: 0, keyCode: 1, metaKey: 1, stopPropagation() {} };
   return {
@@ -126,8 +126,9 @@ function harness() {
     back: () => new Index().onBackPress(),
     shortcut: () => new AppShell().handleKey(event),
     count: (name) => calls.filter((call) => call[0] === name).length,
-    openEdit: () =>
-      page.openEdit('llm', { id: 'existing', name: 'Existing', providerType: 'openai' }),
+    openCreate: () => page.openCreate('llm'),
+    openEdit: () => page.openEdit('llm', { id: 'existing', name: 'Existing', providerType: 'openai' }),
+    activate: () => page.activateChannel('llm', { id: 'draft-channel', enabled: true }),
     wait(name) {
       const wait = deferred();
       pending.set(name, wait);
@@ -141,7 +142,7 @@ for (const close of ['close', 'back', 'disappear']) {
   const h = harness();
   await tick();
   h.Nav.go(h.Nav.CREDENTIALS);
-  h.page.openCreate();
+  h.openCreate();
   assert.equal(h.storage.get('overlayOpen'), true);
   if (close === 'close') h.page.closeEditor();
   else if (close === 'back') assert.equal(h.back(), true);
@@ -159,7 +160,7 @@ for (const close of ['close', 'back', 'disappear']) {
   const h = harness();
   await tick();
   h.Nav.go(h.Nav.CREDENTIALS);
-  h.openEdit();
+  await h.openEdit();
   h.page.drafts.set('ark.api_key', 'fixture-key');
   const saving = h.wait('setCredential');
   const work = h.page.saveEditor();
@@ -174,7 +175,7 @@ for (const close of ['close', 'back', 'disappear']) {
   assert.equal(h.storage.get('overlayOpen'), true);
   assert.equal(h.page.editorOpen, true);
   await h.page.deleteEditorChannel();
-  await h.page.activateEditorChannel();
+  await h.activate();
   assert.equal(h.count('deleteChannel'), 0);
   assert.equal(h.count('activateLlmProvider'), 0);
   saving.resolve();
@@ -184,53 +185,59 @@ for (const close of ['close', 'back', 'disappear']) {
   assert.equal(h.storage.get('route'), 'style');
 }
 
-// Freeze provider identity, reject duplicate create/type changes, and never auto-activate drafts.
+// Cancel is a local discard; nothing was created, written or deleted.
 {
   const h = harness();
   await tick();
-  h.page.openCreate();
-  h.page.editorName = 'Draft';
-  const creating = h.wait('createChannel');
-  const work = h.page.chooseProvider('openai');
-  h.page.selectKind(1);
-  assert.equal(h.page.editorKind, 'llm');
-  await h.page.chooseProvider('another');
-  assert.equal(h.count('createChannel'), 1);
-  h.page.editorKind = 'asr'; // Even an external mutation must not retarget the awaited result.
-  h.back();
-  h.back();
-  assert.equal(h.storage.get('overlayOpen'), true);
-  creating.resolve({ id: 'draft-channel', providerType: 'openai', name: 'Draft' });
-  await work;
-  assert.equal(h.page.editorKind, 'llm');
-  assert.equal(h.page.editorActive, false);
-  assert.equal(h.count('activateLlmProvider') + h.count('activateAsrProvider'), 0);
+  h.openCreate();
+  h.page.chooseProvider('openai');
+  h.page.updateDraft('ark.endpoint', 'unsaved');
   h.page.closeEditor();
-  await tick();
-  assert.deepEqual(
-    h.calls.filter((call) => call[0] === 'deleteChannel'),
-    [['deleteChannel', 'llm', 'draft-channel']],
-  );
-  assert.equal(h.active.llm, 'old-llm');
-  assert.equal(h.active.asr, 'old-asr');
+  assert.deepEqual(h.calls, []);
   assert.equal(h.storage.get('overlayOpen'), false);
 }
 
-// A create finishing after teardown cleans its uncommitted channel, never revives an overlay.
+// Creation already sent to Core can finish, but a closed editor must not write credentials.
 {
   const h = harness();
   await tick();
-  h.page.openCreate();
+  h.openCreate();
+  h.page.chooseProvider('openai');
+  h.page.editorName = 'Saved';
+  h.page.updateDraft('ark.endpoint', 'saved-endpoint');
   const creating = h.wait('createChannel');
-  const work = h.page.chooseProvider('openai');
+  const work = h.page.saveEditor();
+  await h.page.saveEditor();
+  assert.deepEqual(h.calls[0], ['createChannel', 'llm', 'openai', 'Saved']);
+  assert.equal(h.count('createChannel'), 1);
   h.page.aboutToDisappear();
-  creating.resolve({ id: 'late-draft', providerType: 'openai', name: 'Late' });
+  creating.resolve({ id: 'late-channel', providerType: 'openai', name: 'Saved' });
   await work;
-  await tick();
-  assert.equal(h.page.editorOpen, false);
   assert.equal(h.storage.get('overlayOpen'), false);
-  assert.ok(h.calls.some((call) => call[0] === 'deleteChannel' && call[2] === 'late-draft'));
+  assert.equal(h.count('deleteChannel'), 0);
+  assert.equal(h.count('setCredential'), 0);
   assert.equal(h.active.llm, 'old-llm');
+}
+
+// Closing during an in-flight field write prevents any remaining writes or fetch.
+{
+  const h = harness();
+  await tick();
+  await h.openEdit();
+  h.page.updateDraft('ark.endpoint', 'pending-endpoint');
+  h.page.updateDraft('ark.model_id', 'discarded-model');
+  const saving = h.wait('setCredential');
+  const work = h.page.fetchModels();
+  assert.deepEqual(h.calls, [['setCredential', 'ark.endpoint', 'pending-endpoint', 'existing']]);
+  h.page.closeEditor();
+  await tick();
+  await h.openEdit();
+  h.page.updateDraft('ark.model_id', 'replacement-editor-model');
+  saving.resolve();
+  await work;
+  assert.equal(h.count('setCredential'), 1);
+  assert.equal(h.count('listModels'), 0);
+  assert.equal(h.page.drafts.get('ark.model_id'), 'replacement-editor-model');
 }
 
 // Testing blocks repeated test/save/activation; late results cannot alter a later editor.
@@ -238,7 +245,7 @@ for (const close of ['close', 'back', 'disappear']) {
   const h = harness();
   await tick();
   h.Nav.go(h.Nav.CREDENTIALS);
-  h.openEdit();
+  await h.openEdit();
   const testing = h.wait('validateChannel');
   const work = h.page.runTest();
   await tick();
@@ -250,7 +257,8 @@ for (const close of ['close', 'back', 'disappear']) {
   assert.equal(h.storage.get('overlayOpen'), true);
   h.page.aboutToDisappear();
   h.page.aboutToAppear();
-  h.page.openCreate();
+  await tick();
+  h.openCreate();
   testing.resolve(true);
   await work;
   assert.equal(h.count('recordChannelTest'), 0);
@@ -259,22 +267,22 @@ for (const close of ['close', 'back', 'disappear']) {
   assert.equal(h.storage.get('overlayOpen'), true);
 }
 
-// Only explicit activation changes routing; cancellation after use must retain the channel.
+// Inline selection is independent of Save and only targets enabled channels.
 {
   const h = harness();
   await tick();
-  h.page.openCreate();
-  await h.page.chooseProvider('openai');
-  await h.page.activateEditorChannel();
+  h.openCreate();
+  h.page.chooseProvider('openai');
+  await h.page.saveEditor();
+  assert.equal(h.active.llm, 'old-llm');
+  await h.activate();
   assert.equal(h.active.llm, 'draft-channel');
-  h.page.closeEditor();
-  await tick();
   assert.equal(h.count('deleteChannel'), 0);
 }
 {
   const h = harness();
   await tick();
-  h.openEdit();
+  await h.openEdit();
   const deleting = h.wait('deleteChannel');
   const work = h.page.deleteEditorChannel();
   await h.page.deleteEditorChannel();
@@ -311,12 +319,12 @@ for (const close of ['close', 'back', 'disappear']) {
 assert.match(shell, /\.enabled\(!this\.overlayOpen\)/, 'back affordance respects modal state');
 assert.match(
   shell,
-  /\.enabled\(!this\.overlayOpen && !this\.keyboardVisible\)/,
+  /\.enabled\(!this\.usesRail\(\) && !this\.overlayOpen && !this\.keyboardVisible\)/,
   'dock cannot receive hits while a modal or keyboard is visible',
 );
 assert.match(
   shell,
-  /\.visibility\(this\.overlayOpen \|\| this\.keyboardVisible \? Visibility\.Hidden : Visibility\.Visible\)/,
+  /\.visibility\(this\.usesRail\(\) \|\| this\.overlayOpen \|\| this\.keyboardVisible \? Visibility\.Hidden : Visibility\.Visible\)/,
 );
 // Main-window keyboard subscription has stable identity, paired removal and late-event guards.
 {
@@ -373,10 +381,10 @@ assert.match(
   /this\.animateDock\(\(\) => \{\s*Nav\.openPrimary\(Nav\.STYLE\)/,
 );
 console.log(
-  'Harmony credential actions: modal/back, busy guards, deferred identities, draft cleanup, explicit activation, origin routing and style restoration passed',
+  'Harmony credential actions: modal/back, busy guards, local drafts, explicit activation, origin routing and style restoration passed',
 );
 
-assert.match(shell, /barHeight\(this\.overlayOpen \|\| this\.keyboardVisible \? 0 : 78\)/);
+assert.match(shell, /barHeight\(this\.usesRail\(\) \|\| this\.overlayOpen \|\| this\.keyboardVisible \? 0 : Layout\.dockBarHeight\(this\.navBarBottomVp\)\)/);
 assert.match(credentials, /credentials-editor-scrim/);
 assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
 
@@ -384,7 +392,7 @@ assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
 {
   const h = harness();
   await tick();
-  h.openEdit();
+  await h.openEdit();
   h.page.llmDescriptors = [
     { providerType: 'openai', staticModels: [' model-1 ', 'preset'], defaultModel: 'default' },
   ];
@@ -415,7 +423,7 @@ assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
 {
   const h = harness();
   await tick();
-  h.openEdit();
+  await h.openEdit();
   h.page.updateDraft('ark.model_id', 'manual-model');
   const fetching = h.wait('listModels');
   const work = h.page.fetchModels();
@@ -424,7 +432,7 @@ assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
   await h.page.fetchModels();
   await h.page.saveEditor();
   await h.page.runTest();
-  await h.page.activateEditorChannel();
+  await h.activate();
   await h.page.deleteEditorChannel();
   assert.equal(h.count('listModels'), 1);
   assert.equal(
@@ -442,12 +450,13 @@ assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
 {
   const h = harness();
   await tick();
-  h.openEdit();
+  await h.openEdit();
   const fetching = h.wait('listModels');
   const work = h.page.fetchModels();
   await tick();
   h.page.closeEditor();
-  h.page.openCreate();
+  await tick();
+  h.openCreate();
   fetching.resolve(['late-result']);
   await work;
   assert.equal(h.page.editorStep, 'pick');
@@ -458,7 +467,7 @@ assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
 {
   const h = harness();
   await tick();
-  h.openEdit();
+  await h.openEdit();
   const fetching = h.wait('listModels');
   const work = h.page.fetchModels();
   await tick();
@@ -469,6 +478,24 @@ assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
   h.page.updateDraft('ark.model_id', 'still-editable');
   assert.equal(h.page.drafts.get('ark.model_id'), 'still-editable');
 }
+// Model discovery is not a connection test. A failed fetch after changing the
+// credentials must not display the test pass for the previous configuration.
+for (const edited of [true, false]) {
+  const h = harness();
+  await tick();
+  await h.page.openEdit('llm', { id: 'existing', name: 'Existing', providerType: 'openai', lastTest: { ok: true } });
+  h.page.editorTestNote = 'Previous connection passed';
+  if (edited) h.page.updateDraft('ark.endpoint', 'different-endpoint');
+  const fetching = h.wait('listModels');
+  const work = h.page.fetchModels();
+  await tick();
+  assert.equal(h.page.editorTest, edited ? 'idle' : 'ok');
+  fetching.reject(new Error('fixture unavailable'));
+  await work;
+  assert.equal(h.page.editorTest, edited ? 'idle' : 'ok');
+  assert.equal(h.page.editorTestNote, edited ? '' : 'Previous connection passed');
+  assert.equal(h.page.editorError, 'fixture unavailable');
+}
 assert.match(credentials, /Select\(this\.modelOptions\(\)\)/);
 assert.match(credentials, /credentials-model-fetch/);
 assert.match(credentials, /credentials-model-select/);
@@ -477,14 +504,11 @@ console.log(
   'Harmony model selector: full catalogue, dedup, manual ids, no implicit activation, busy guards and late fetch isolation passed',
 );
 
-// Provider slots have no persisted Core channel-test history or custom names.
+// Saved test results and enablement are rendered the same for every kind.
 {
   const h = harness();
-  await tick();
-  const channel = { id: 'gemini', providerType: 'gemini', name: 'gemini' };
-  assert.match(h.page.channelSubtitle(channel, 'omni'), /配置已保存/);
-  assert.doesNotMatch(h.page.channelSubtitle(channel, 'omni'), /还没测试过/);
-  assert.match(h.page.channelSubtitle(channel, 'llm'), /还没测试过/);
+  const channel = { id: 'gemini', providerType: 'gemini', name: 'gemini', enabled: true };
+  assert.match(h.page.channelSubtitle(channel), /未测试/);
+  assert.match(h.page.channelSubtitle({ ...channel, lastTest: { ok: true } }), /连接测试通过/);
+  assert.match(h.page.channelSubtitle({ ...channel, enabled: false }), /已停用/);
 }
-assert.match(credentials, /if \(this\.editorKind !== 'omni'\) \{\s*InputField\(\{\s*label: '名称'/);
-assert.match(credentials, /拉取前会先保存已填写配置/);

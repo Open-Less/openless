@@ -10,6 +10,10 @@ import {
 } from '../components/settings/SettingsRows';
 import { common } from '@kit.AbilityKit';
 import { Appearance } from '../common/Appearance';
+import { Labels } from '../common/Labels';
+import { FloatingCapsule } from '../common/FloatingCapsule';
+import { PcActions } from '../common/PcActions';
+import { PcShortcuts, ShortcutPreferences } from '../common/PcShortcuts';
 import { Layout, Leading, Palette, Radius, Space, Type } from '../common/Theme';
 import {
   EmptyHint,
@@ -26,7 +30,7 @@ import {
   notify
 } from '../components/Kit';
 import { Nav } from '../components/Nav';
-import { Api, NetworkState, UpdateCheckResult } from '../data/Api';
+import { Api, DictationRouting, NetworkState, UpdateCheckResult } from '../data/Api';
 import {
   CloudSyncStatus,
   HistoryEntry,
@@ -41,6 +45,8 @@ const THEME_IDS: string[] = ['system', 'light', 'dark'];
 const THEME_LABELS: string[] = ['跟随系统', '浅色', '深色'];
 const UPDATE_CHANNELS: string[] = ['stable', 'beta'];
 const UPDATE_CHANNEL_LABELS: string[] = ['正式版', 'Beta'];
+const CAPSULE_FONT_SIZES: number[] = [12, 14, 16, 18, 20];
+const CAPSULE_FONT_LABELS: string[] = ['12', '14', '16', '18', '20'];
 /** Native names, as `translation_target_language` expects; empty = translation off. */
 const LANG_IDS: string[] = ['', '简体中文', 'English', '日本語', '한국어'];
 const LANG_LABELS: string[] = ['关闭翻译', '简体中文', 'English', '日本語', '한국어'];
@@ -65,10 +71,10 @@ interface SettingsGroupSpec {
 const GROUP_SPECS: SettingsGroupSpec[] = [
   {
     id: 'models',
-    title: '大模型与凭据',
+    title: '模型与语音',
     symbol: 'sparkles',
-    keywords: '大模型与凭据 大模型 凭据 密钥 渠道 引擎 模型 转写 文字模型 风格 翻译 入口 ' +
-      'model credentials key channel engine style translation'
+    keywords: '模型与语音 模型与服务配置 听写管线 语音 识别 转写 润色 全模态 凭据 密钥 渠道 引擎 ' +
+      '系统语音试用 端侧模型 麦克风 电平 输入设备 测试 model speech credentials key channel engine microphone device level'
   },
   {
     id: 'account',
@@ -78,17 +84,18 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
       'account profile cloud sync backup login'
   },
   {
-    id: 'voice',
-    title: '语音与模型',
-    symbol: 'localasr',
-    keywords: '语音与模型 语音 识别 识别方式 端侧模型 麦克风 麦克风电平 输入设备 电平 测试 ' +
-      'speech recognition local model microphone device level'
-  },
-  {
     id: 'keyboard',
     title: '键盘与输入',
     symbol: 'square_grid_2x2',
     keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 打字 剪贴板 keyboard input ime typing clipboard'
+  },
+  {
+    id: 'shortcuts', title: '快捷键配置', symbol: 'square_grid_2x2',
+    keywords: '快捷键配置 听写 开始 停止 切换 悬浮窗 导航 标签页 ctrl meta keyboard shortcuts hotkey'
+  },
+  {
+    id: 'capsule', title: '悬浮窗配置', symbol: 'mic',
+    keywords: '悬浮窗配置 听写悬浮窗 转写文字 字号 capsule floating window transcript'
   },
   {
     id: 'appearance',
@@ -132,11 +139,8 @@ interface ThemeCarrier {
 /**
  * Settings, ported row by row from `ios/App/SettingsView.swift`.
  *
- * The page is one inset-grouped list in iOS order: 大模型与凭据 (the iOS
- * "风格与翻译" entry position, and the only way into model configuration on
- * Harmony) → 账户与云备份 (the iOS account section, with the
- * `AccountProfileHeader` avatar/status row) → 语音与模型 → 键盘与输入 →
- * 外观与语言 → 权限与数据 → 帮助与关于 → the centred version footnote.
+ * One inset-grouped list, with Harmony's models, speech and audio input
+ * settings together at the top and the centred version footnote at the end.
  *
  * A pinned iOS `PinnedSearchBar` filters sections locally by group and row
  * titles, exactly like `SettingsView.matches`. Wide windows keep the two-pane
@@ -153,8 +157,17 @@ export struct SettingsPage {
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
   @StorageLink('backendRevision') revision: number = 0;
   @StorageLink('micLevel') micLevel: number = 0;
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
+  @StorageLink('pcShortcutSettings') shortcuts: ShortcutPreferences = PcShortcuts.defaults();
+  @StorageLink('showCapsule') showCapsule: boolean = false;
+  @StorageLink('capsuleTranscriptEnabled') capsuleTranscriptEnabled: boolean = true;
+  @StorageLink('capsuleTranscriptFontSize') capsuleTranscriptFontSize: number = 14;
+  @StorageLink('capsuleWindowStatus') capsuleWindowStatus: string = 'hidden';
+  @State private shortcutsSaving: boolean = false;
+  @State private capsuleSaving: boolean = false;
 
   @State private prefs: UserPreferences = {};
+  @State private dictation: DictationRouting = { pipelineMode: '', speech: '读取中…' };
   @State private themeMode: string = 'system';
   @State private microphones: string[] = [];
   @State private network: string = '检测中…';
@@ -189,6 +202,7 @@ export struct SettingsPage {
   @State private updateReleaseUrl: string = '';
   @State private updateAvailable: boolean = false;
   @State private micTesting: boolean = false;
+  @State private micChanging: boolean = false;
   @State private micPermission: string = 'unknown';
   @State private logPath: string = '';
   @State private syncing: boolean = false;
@@ -227,6 +241,7 @@ export struct SettingsPage {
     try {
       const snapshot: SettingsSnapshot = await Api.settings();
       this.prefs = snapshot.preferences;
+      FloatingCapsule.publishPreferences(this.prefs);
       this.themeMode = this.readThemeMode(snapshot);
       const startup: StartupSnapshot = await Api.startupSnapshot();
       this.contract = startup.contractVersion ?? '';
@@ -234,6 +249,7 @@ export struct SettingsPage {
       const network: NetworkState = await Api.network();
       this.network = network.online ? '已连接' : '未连接';
       this.microphones = await Api.microphoneDevices();
+      this.dictation = await Api.activeDictation();
       const history: HistoryEntry[] = await Api.history();
       this.historyCount = history.length;
       await this.loadSyncStatus();
@@ -417,6 +433,42 @@ export struct SettingsPage {
     }
   }
 
+  private async saveShortcut(action: string, index: number): Promise<void> {
+    if (this.shortcutsSaving || index < 0) return;
+    const next: ShortcutPreferences = {
+      dictation: action === 'dictation' ? index : this.shortcuts.dictation,
+      capsule: action === 'capsule' ? index : this.shortcuts.capsule,
+      tabs: action === 'tabs' ? index : this.shortcuts.tabs
+    };
+    this.shortcutsSaving = true;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await PcShortcuts.save(context, next);
+    } catch (error) {
+      notify('无法保存快捷键');
+    } finally {
+      this.shortcutsSaving = false;
+    }
+  }
+
+  private async saveCapsule(pointer: string, jsonValue: string): Promise<void> {
+    if (this.capsuleSaving) return;
+    this.capsuleSaving = true;
+    try {
+      await PcActions.writeCapsule(pointer, jsonValue);
+    } catch (error) {
+      notify((error as Error).message || '无法保存悬浮窗设置');
+    } finally {
+      this.capsuleSaving = false;
+    }
+  }
+
+  private changeCapsuleFont(index: number): void {
+    if (index >= 0 && index < CAPSULE_FONT_SIZES.length) {
+      this.saveCapsule('/capsuleTranscriptFontSize', CAPSULE_FONT_SIZES[index].toString());
+    }
+  }
+
   // ── Appearance ──────────────────────────────────────────────────────────────
 
   /**
@@ -471,19 +523,24 @@ export struct SettingsPage {
   // ── Microphone and permissions ──────────────────────────────────────────────
 
   private async toggleMicTest(): Promise<void> {
+    if (!this.viewActive || this.micChanging) return;
+    this.micChanging = true;
     try {
       if (this.micTesting) {
         await Api.stopMicrophoneMonitor();
         this.micTesting = false;
         notify('已停止电平检测');
       } else {
-        await Api.startMicrophoneMonitor();
+        await Api.startMicrophoneMonitor(this.prefs.microphoneDeviceName ?? '');
         this.micTesting = true;
+        if (!this.viewActive) await this.stopMicTest();
       }
       this.error = '';
     } catch (error) {
       this.error = (error as Error).message;
       this.micTesting = false;
+    } finally {
+      this.micChanging = false;
     }
   }
 
@@ -826,17 +883,6 @@ export struct SettingsPage {
     return '未登录 · 登录后可同步词典、纠错规则与风格包';
   }
 
-  private asrValue(): string {
-    return '自动识别';
-  }
-
-  private asrHint(): string {
-    if (this.capabilities.supportsLocalAsr === true) {
-      return '转写引擎按音频自动判定语种；端侧模型可在「端侧模型」里配置';
-    }
-    return '当前引擎按音频自动识别语种；此设备暂未开放端侧识别';
-  }
-
   private lastSyncValue(): string {
     return this.syncLast.length > 0 ? this.syncLast : '—';
   }
@@ -956,7 +1002,7 @@ export struct SettingsPage {
         this.groups()
       }
       .width('100%')
-      .padding({ bottom: Layout.dockClearance() })
+      .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
@@ -970,37 +1016,33 @@ export struct SettingsPage {
   @Builder
   wideBody() {
     Row({ space: Space.lg }) {
-      Column({ space: Space.xs }) {
-        Text('分组')
-          .fontSize(Type.caption)
-          .lineHeight(Leading.caption)
-          .fontColor(Palette.text2())
-          .width('100%')
-          .padding({ left: 6 })
-
-        Group() {
-          ForEach(this.navEntries(), (entry: SettingsNavEntry, index: number) => {
-            SettingsNavRow({
-              title: entry.title,
-              symbol: entry.symbol,
-              selected: this.section === entry.id,
-              showDivider: index < this.navEntries().length - 1,
-              onTap: () => {
-                this.section = entry.id;
-              }
-            })
-          }, (entry: SettingsNavEntry) => 'nav-' + entry.id)
+      Scroll() {
+        Column({ space: Space.xs }) {
+          Text('分组').fontSize(Type.caption).lineHeight(Leading.caption)
+            .fontColor(Palette.text2()).width('100%').padding({ left: 6 })
+          Group() {
+            ForEach(this.navEntries(), (entry: SettingsNavEntry, index: number) => {
+              SettingsNavRow({ title: entry.title, symbol: entry.symbol, selected: this.section === entry.id,
+                showDivider: index < this.navEntries().length - 1,
+                onTap: () => { this.section = entry.id; } })
+            }, (entry: SettingsNavEntry) => 'nav-' + entry.id)
+          }
         }
+        .width('100%')
+        .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
+        .alignItems(HorizontalAlign.Start)
       }
-      .width(240)
-      .alignItems(HorizontalAlign.Start)
+      .width(this.bp === Layout.XL ? 240 : 188)
+      .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
 
       Scroll() {
         Column({ space: Space.lg }) {
           this.groups()
         }
         .width('100%')
-        .padding({ bottom: Layout.dockClearance() })
+        .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
         .alignItems(HorizontalAlign.Start)
       }
       .layoutWeight(1)
@@ -1022,11 +1064,14 @@ export struct SettingsPage {
     if (this.shows('account')) {
       this.accountGroup()
     }
-    if (this.shows('voice')) {
-      this.voiceGroup()
-    }
     if (this.shows('keyboard')) {
       this.keyboardGroup()
+    }
+    if (this.shows('shortcuts')) {
+      this.shortcutsGroup()
+    }
+    if (this.shows('capsule')) {
+      this.capsuleGroup()
     }
     if (this.shows('appearance')) {
       this.appearanceGroup()
@@ -1048,30 +1093,6 @@ export struct SettingsPage {
           hint: '换个关键词，例如「云备份」「麦克风」「外观」'
         })
       }
-    }
-  }
-
-  /**
-   * The one entry to model configuration, sitting exactly where iOS puts the
-   * "风格与翻译" entry (SettingsView.swift:88-98): one sparkles row that owns the
-   * whole page of engines, models, channels and keys.
-   */
-  @Builder
-  modelsGroup() {
-    SettingsSection({
-      title: '大模型与凭据',
-      footer: '引擎、文字模型、服务渠道与密钥都集中在这一页。'
-    }) {
-      RowItem({
-        symbol: 'sparkles',
-        title: '大模型配置',
-        subtitle: '转写引擎、文字模型、服务渠道与密钥',
-        showChevron: true,
-        showDivider: false,
-        onTap: () => {
-          Nav.go(Nav.CREDENTIALS);
-        }
-      })
     }
   }
 
@@ -1166,31 +1187,13 @@ export struct SettingsPage {
     }
   }
 
-  /** iOS 语音识别 section: recognition mode, the on-device model, the microphone. */
   @Builder
-  voiceGroup() {
-    SettingsSection({
-      title: '语音与模型',
-      footer: '识别由引擎决定；录音只在你主动按下麦克风时采集。'
-    }) {
-      RowItem({
-        symbol: 'localasr',
-        title: '识别方式',
-        value: this.asrValue(),
-        subtitle: this.asrHint(),
-        showDivider: true
-      })
-      RowItem({
-        symbol: 'square_grid_2x2',
-        title: '端侧模型',
-        value: this.capabilities.supportsLocalAsr === true ? '可配置' : '未开放',
-        subtitle: '设备上的离线转写模型与下载管理',
-        showChevron: true,
-        showDivider: true,
-        onTap: () => {
-          Nav.go(Nav.LOCALASR);
-        }
-      })
+  modelsGroup() {
+    SettingsSection({ title: '模型与语音' }) {
+      RowItem({ symbol: 'sparkles', title: '模型与服务配置', subtitle: '切换管线、管理服务渠道与密钥',
+        showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
+      RowItem({ symbol: 'localasr', title: '当前听写管线', value: Labels.pipeline(this.dictation.pipelineMode),
+        subtitle: '语音服务：' + this.dictation.speech })
       RowItem({
         symbol: 'mic',
         title: '输入设备',
@@ -1206,14 +1209,16 @@ export struct SettingsPage {
       SettingsMeterRow({
         title: '麦克风电平',
         hint: this.micTesting ? '正在采集，说一句话看条形' : '测一下，确认设备真的在收音',
-        label: this.micTesting ? '停止' : '测试',
+        label: this.micChanging ? '处理中…' : (this.micTesting ? '停止' : '测试'),
         level: this.micLevel,
         testing: this.micTesting,
-        showDivider: false,
+        showDivider: true,
         onTap: () => {
           this.toggleMicTest();
         }
       })
+      RowItem({ symbol: 'square_grid_2x2', title: '系统语音试用', subtitle: '独立试用离线识别，不切换主听写服务',
+        showChevron: true, showDivider: false, onTap: () => Nav.go(Nav.LOCALASR) })
     }
   }
 
@@ -1245,6 +1250,38 @@ export struct SettingsPage {
         subtitle: '不默认申请后台读取剪贴板；主应用只写不读，输入法内可通过系统粘贴控件主动粘贴',
         showDivider: false
       })
+    }
+  }
+
+  @Builder
+  shortcutsGroup() {
+    SettingsSection({ title: '快捷键配置', footer: '仅在 OpenLess 主窗口获得焦点时生效，不注册全局快捷键。' }) {
+      SettingsChoiceRow({ title: '开始／停止听写', hint: 'Ctrl 或 Meta + 所选功能键',
+        items: PcShortcuts.DICTATION_LABELS, selected: this.shortcuts.dictation,
+        onSelect: (index: number) => this.saveShortcut('dictation', index) }).enabled(!this.shortcutsSaving)
+      SettingsChoiceRow({ title: '显示／隐藏听写悬浮窗', hint: 'Ctrl 或 Meta + 所选功能键',
+        items: PcShortcuts.CAPSULE_LABELS, selected: this.shortcuts.capsule,
+        onSelect: (index: number) => this.saveShortcut('capsule', index) }).enabled(!this.shortcutsSaving)
+      SettingsChoiceRow({ title: '标签页导航 · 1–5', hint: '概览、历史、词典、风格、设置', items: PcShortcuts.TAB_LABELS,
+        selected: this.shortcuts.tabs, showDivider: false,
+        onSelect: (index: number) => this.saveShortcut('tabs', index) }).enabled(!this.shortcutsSaving)
+    }
+  }
+
+  @Builder
+  capsuleGroup() {
+    SettingsSection({ title: '悬浮窗配置', footer: '悬浮窗仅在支持子窗口的宽窗口或 2-in-1 主应用中显示，切到后台时隐藏。' }) {
+      SettingSwitch({ label: '显示听写悬浮窗', checked: this.showCapsule,
+        hint: this.capsuleWindowStatus === 'unavailable' ? '当前窗口无法创建悬浮窗，仍可在概览页听写。' : '',
+        onToggle: (enabled: boolean) => this.saveCapsule('/showCapsule', enabled ? 'true' : 'false') })
+        .enabled(!this.capsuleSaving)
+      SettingSwitch({ label: '显示转写文字', hint: '在悬浮窗内显示本次听写结果。', checked: this.capsuleTranscriptEnabled,
+        onToggle: (enabled: boolean) => this.saveCapsule('/capsuleTranscriptEnabled', enabled ? 'true' : 'false') })
+        .enabled(!this.capsuleSaving)
+      SettingsChoiceRow({ title: '转写字号 · ' + this.capsuleTranscriptFontSize.toString() + ' fp',
+        items: CAPSULE_FONT_LABELS, selected: CAPSULE_FONT_SIZES.indexOf(this.capsuleTranscriptFontSize),
+        showDivider: false, onSelect: (index: number) => this.changeCapsuleFont(index) })
+        .enabled(!this.capsuleSaving && this.capsuleTranscriptEnabled)
     }
   }
 
@@ -1552,7 +1589,7 @@ export struct SettingsPage {
             .width('100%')
           } else {
             Group() {
-              RowItem({ title: '1. 配置语音与模型', subtitle: '进入「大模型配置」添加转写引擎与润色模型（或切换到全模态单模型），点击测试调用通过后设为当前使用。', showDivider: true })
+              RowItem({ title: '1. 配置模型与语音', subtitle: '进入「模型与服务配置」选择两段式或全模态。添加并保存渠道后，可测试连接并设为当前使用。', showDivider: true })
               RowItem({ title: '2. 开启 OpenLess 输入法', subtitle: '在「系统设置 → 系统和更新 → 语言和输入法」启用 OpenLess 输入法，在其他应用输入框内长按空格或点工具栏麦克风即可语音上屏。', showDivider: true })
               RowItem({ title: '3. 词典、纠错与风格市场', subtitle: '在「词典」维护专有名词，在「风格」管理自定义提示词或浏览风格市场，在「翻译目标」设置目标语言与默认润色模式。', showDivider: true })
               RowItem({ title: '4. 历史回放与重新润色', subtitle: '开启「保留录音以便重新转写」后，可在历史详情里回放录音、切换风格重新润色或重新转写。', showDivider: true })

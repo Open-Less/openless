@@ -1,5 +1,6 @@
 mod credentials;
 mod history;
+mod omni_channels;
 mod self_test;
 mod siwc;
 mod update;
@@ -132,10 +133,10 @@ fn build_host(
         )),
         transcription,
     );
-    dependencies.services.provider = Arc::new(openless_core::ProviderService::new(
-        credentials.clone(),
-        dependencies.task_spawner.clone(),
-    ));
+    dependencies.services.provider = Arc::new(
+        openless_core::ProviderService::new(credentials.clone(), dependencies.task_spawner.clone())
+            .with_scoped_omni_providers(),
+    );
     let backend = Arc::new(
         OpenLessBackend::new(
             BackendConfig {
@@ -200,6 +201,19 @@ fn ime_dictionary_base(host: &Host) -> PathBuf {
 
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     let b = &host.backend;
+    if args["kind"] == "omni"
+        && matches!(
+            command,
+            "list_channels"
+                | "create_channel"
+                | "rename_channel"
+                | "delete_channel"
+                | "set_channel_enabled"
+                | "record_channel_test"
+        )
+    {
+        return omni_channels::dispatch(host, command, &args);
+    }
     let value = match command {
         "__export_voice_configuration" => voice_configuration::export(host)?,
         "__import_voice_configuration" => voice_configuration::import(host, args)?,
@@ -443,10 +457,18 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             })?
         }
         "get_settings" => json!(b.get_preferences()),
-        "get_credentials" => json!(host
-            .runtime
-            .block_on(b.get_credentials_status())
-            .map_err(|e| e.to_string())?),
+        "get_credentials" => {
+            let mut status = json!(host
+                .runtime
+                .block_on(b.get_credentials_status())
+                .map_err(|e| e.to_string())?);
+            let legacy = host
+                .credentials
+                .legacy_omni_selection()
+                .map_err(|e| e.to_string())?;
+            status["activeOmniProvider"] = json!(host.credentials.omni.load()?.selected(&legacy));
+            status
+        }
         "get_settings_snapshot" => {
             json!({"preferences":b.get_preferences(),"revision":b.snapshot().preferences_revision})
         }
@@ -837,11 +859,17 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             Value::Null
         }
-        "read_credential" => json!(host
-            .runtime
-            .block_on(b.read_credential(credential_key(&args)?))
-            .map_err(|e| e.to_string())?
-            .map(|v| v.into_exposed())),
+        "read_credential" => {
+            let value = host
+                .runtime
+                .block_on(b.read_credential(credential_key(&args)?))
+                .map_err(|e| e.to_string())?;
+            if args["presenceOnly"] == true {
+                json!(value.is_some_and(|v| !v.expose_secret().trim().is_empty()))
+            } else {
+                json!(value.map(|v| v.into_exposed()))
+            }
+        }
         "set_credential" => json!(host
             .runtime
             .block_on(b.set_credential(

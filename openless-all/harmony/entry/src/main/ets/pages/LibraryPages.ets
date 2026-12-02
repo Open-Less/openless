@@ -86,6 +86,7 @@ const MARKET_SORTS: string[] = ['按热度', '最新'];
 @Component
 export struct VocabPage {
   @StorageLink('bp') bp: string = 'md';
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
   @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
 
@@ -329,7 +330,7 @@ export struct VocabPage {
           }
         }
         .width('100%')
-        .padding({ top: Space.lg, bottom: Layout.dockClearance() + 76 })
+        .padding({ top: Space.lg, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) + 76 })
       }
       .layoutWeight(1)
       .width('100%')
@@ -418,7 +419,7 @@ export struct VocabPage {
     }
     .width('100%')
     .padding({ left: Space.xxs, right: Space.xxs, top: Space.sm, bottom: Space.sm })
-    .margin({ bottom: this.keyboardVisible ? 0 : Layout.dockClearance() })
+    .margin({ bottom: this.keyboardVisible ? 0 : Layout.dockClearance(this.navBarBottomVp, this.bp) })
   }
 
   @Builder
@@ -762,6 +763,7 @@ export struct VocabPage {
 @Component
 export struct CorrectionsPage {
   @StorageLink('bp') bp: string = 'md';
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
 
   @State private rules: CorrectionRule[] = [];
@@ -1023,7 +1025,7 @@ export struct CorrectionsPage {
         this.listBody()
       }
       .width('100%')
-      .padding({ bottom: Layout.dockClearance() })
+      .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -1041,7 +1043,7 @@ export struct CorrectionsPage {
             this.listBody()
           }
           .width('100%')
-          .padding({ bottom: Layout.dockClearance() })
+          .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
         }
         .width('100%')
         .layoutWeight(1)
@@ -1365,6 +1367,7 @@ export struct CorrectionsPage {
 @Component
 export struct StylePage {
   @StorageLink('bp') bp: string = 'md';
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
   @StorageLink('backendRevision') revision: number = 0;
 
@@ -2087,7 +2090,7 @@ export struct StylePage {
         }
       }
       .width('100%')
-      .padding({ bottom: Layout.dockClearance() })
+      .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -2110,7 +2113,7 @@ export struct StylePage {
             }
           }
           .width('100%')
-          .padding({ bottom: Layout.dockClearance() })
+          .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
         }
         .width('100%')
         .layoutWeight(1)
@@ -2141,7 +2144,7 @@ export struct StylePage {
               }
             }
             .width('100%')
-            .padding({ bottom: Layout.dockClearance() })
+            .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
           }
           .width('100%')
           .layoutWeight(1)
@@ -2166,7 +2169,7 @@ export struct StylePage {
               }
             }
             .width('100%')
-            .padding({ bottom: Layout.dockClearance() })
+            .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
           }
           .width('100%')
           .layoutWeight(1)

@@ -515,7 +515,7 @@ export struct QaPage {
   answerBanner() {
     Banner({
       title: '回答不在这台设备上',
-      text: '鸿蒙宿主没有浮窗与选区读取能力（supportsOverlay=false）。这一页负责把问题转成干净文本，回答交给桌面端或你常用的模型客户端。',
+      text: '鸿蒙端不提供跨应用问答浮窗或选区读取。这一页负责把问题转成干净文本，回答交给桌面端或你常用的模型客户端。',
       tone: 'accent',
       action: '去设置模型',
       actionSymbol: 'settings',
@@ -616,7 +616,7 @@ export struct QaPage {
           showDivider: true
         })
         RowItem({
-          title: '浮窗与选区',
+          title: '跨应用浮窗与选区',
           subtitle: '桌面端的「问任何问题」面板依赖的能力',
           value: this.capabilities.supportsOverlay === true ? '支持' : '不支持',
           showDivider: true

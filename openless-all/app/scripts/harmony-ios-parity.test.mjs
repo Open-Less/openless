@@ -113,12 +113,13 @@ assert.match(
   /static readonly dock: number = 280;/,
   'dock expansion uses the iOS 0.28s',
 );
-assert.doesNotMatch(shell, /DockScrim\(|ProductRail\(/, 'the shell mounts only the floating dock');
+assert.doesNotMatch(shell, /DockScrim\(/, 'the compact dock does not introduce a full-page scrim');
+assert.match(shell, /if \(this\.usesRail\(\)\) \{\s*ProductRail\(/, 'wide windows mount a native rail');
 assert.match(nav, /ImmersiveMaterial/, 'the dock paints the system immersive material');
 assert.match(nav, /pillGradient\(\)/, 'older devices keep the painted glass fallback');
 
 // 9. The isolated dock platter is a fixed 62vp circle, not a tablet-width ratio.
-assert.match(nav, /const DOCK_HEIGHT: number = 62;/);
+assert.match(ets('common/Theme.ets'), /static readonly DOCK_HEIGHT: number = 62;/);
 assert.match(nav, /const DOCK_GAP: number = 10;/);
 assert.match(nav, /\.width\(this\.expanded\(\) \? DOCK_HEIGHT : undefined\)/);
 assert.match(nav, /\.width\(this\.expanded\(\) \? undefined : DOCK_HEIGHT\)/);

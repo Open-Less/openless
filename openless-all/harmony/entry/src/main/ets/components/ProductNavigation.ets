@@ -1,12 +1,12 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { uiMaterial } from '@kit.ArkUI';
-import { Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
+import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
 import { Store } from '../common/Store';
 import { dockImageOf, hasDockImage, symbolOf } from './Icons';
-import { Nav } from './Nav';
+import { Nav, NavItem } from './Nav';
 
 // ProductDock.swift:186-193 keeps the isolated platter circular at 62pt.
-const DOCK_HEIGHT: number = 62;
+const DOCK_HEIGHT: number = Layout.DOCK_HEIGHT;
 const DOCK_GAP: number = 10;
 
 /** API 23 must never invoke an API 26 modifier, even with an undefined material.
@@ -46,6 +46,7 @@ export class DockMaterialModifier implements AttributeModifier<CommonAttribute> 
 @Component
 export struct ProductDock {
   @Prop route: string = Nav.OVERVIEW;
+  @Prop navBarBottomVp: number = 0;
   @StorageLink('styleSection') section: number = 0;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   private mat: SystemUiMaterial | undefined = undefined;
@@ -180,7 +181,7 @@ export struct ProductDock {
       .attributeModifier(this.materialModifier)
     }
     .width('100%')
-    .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
+    .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs + this.navBarBottomVp })
   }
 
   @Builder
@@ -259,5 +260,95 @@ export struct ProductDock {
   private styleActive(section: number): boolean {
     if (section === 2) return this.route === Nav.TRANSLATION;
     return this.route === Nav.STYLE && this.section === section;
+  }
+}
+
+/** Compact desktop rail: the same five destinations and selected-detail state as the dock. */
+@Component
+export struct ProductRail {
+  @Prop route: string = Nav.OVERVIEW;
+  @StorageLink('styleSection') section: number = 0;
+
+  private active(id: string): boolean {
+    const destination: string = this.route === Nav.TRANSLATION ? Nav.STYLE : Nav.rootOf(this.route);
+    return destination === id;
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: Space.xs }) {
+        ForEach(Nav.items(), (item: NavItem) => {
+          this.destination(item)
+          if (item.id === Nav.STYLE && this.active(item.id)) {
+            this.styleLink('我的风格', 0)
+            this.styleLink('风格市场', 1)
+            this.styleLink('翻译目标', 2)
+          }
+        }, (item: NavItem) => item.id)
+      }
+      .width('100%')
+      .padding({ left: Space.xs, right: Space.xs, top: Space.md, bottom: Space.md })
+    }
+    .id('shell-navigation-rail')
+    .width(Layout.RAIL_WIDTH)
+    .height('100%')
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .backgroundColor(Palette.bgElevated())
+    .border({ width: { right: 0.5 }, color: Palette.line() })
+  }
+
+  @Builder
+  destination(item: NavItem) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: Space.xxs }) {
+        if (hasDockImage(item.id)) {
+          Image(dockImageOf(item.id)).width(Size.icon).height(Size.icon)
+            .objectFit(ImageFit.Contain).fillColor(this.active(item.id) ? Palette.accent() : Palette.icon1())
+            .accessibilityLevel('no')
+        } else {
+          SymbolGlyph(symbolOf(item.id)).fontSize(Size.icon)
+            .fontColor([this.active(item.id) ? Palette.accent() : Palette.icon1()])
+        }
+        Text(item.label).fontSize(Type.caption2).lineHeight(Leading.caption2)
+          .fontColor(this.active(item.id) ? Palette.accent() : Palette.text2())
+      }
+      .width('100%')
+    }
+    .id('rail-' + item.id)
+    .width('100%')
+    .height(Size.row)
+    .borderRadius(Radius.control)
+    .backgroundColor(this.active(item.id) ? Palette.accentSoft() : Color.Transparent)
+    .hoverEffect(HoverEffect.Highlight)
+    .accessibilityText(item.label)
+    .accessibilitySelected(this.active(item.id))
+    .onClick(() => Nav.openPrimary(item.id))
+  }
+
+  private styleSelected(section: number): boolean {
+    return section === 2 ? this.route === Nav.TRANSLATION : this.route === Nav.STYLE && this.section === section;
+  }
+
+  @Builder
+  styleLink(label: string, section: number) {
+    Button(label, { type: ButtonType.Normal })
+      .id('rail-style-' + section.toString())
+      .width('100%')
+      .height(Size.touch)
+      .padding(0)
+      .fontSize(Type.caption2)
+      .fontColor(this.styleSelected(section) ? Palette.accent() : Palette.text2())
+      .borderRadius(Radius.control)
+      .backgroundColor(this.styleSelected(section) ? Palette.accentSoft() : Color.Transparent)
+      .hoverEffect(HoverEffect.Highlight)
+      .accessibilitySelected(this.styleSelected(section))
+      .onClick(() => {
+        if (section === 2) Nav.go(Nav.TRANSLATION);
+        else {
+          Store.put<number>('styleSection', section);
+          Nav.go(Nav.STYLE);
+        }
+      })
   }
 }

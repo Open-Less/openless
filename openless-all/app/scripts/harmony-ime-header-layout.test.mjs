@@ -209,7 +209,7 @@ assert.ok(
 
 assert.ok(
   source.includes('fontSize(glyphSecondarySize(this.keyHeight))'),
-  '按键右上提示应使用 clamped 字号',
+  '按键顶部提示应使用 clamped 字号',
 );
 assert.ok(
   source.includes('glyphPrimarySize(this.keyFontSize, this.keyHeight, !letter)'),
@@ -242,7 +242,7 @@ assert.ok(
   '系统 PasteButton 只能在 FULL 分支渲染',
 );
 assert.ok(
-  clipboardPanel.includes('.enabled(this.fullAccess && this.connected && !this.pendingCommit)'),
+  clipboardPanel.includes('.enabled(this.fullAccess && this.connected && !this.pendingCommit && !this.commitNeedsConfirmation && !this.writeInFlight)'),
   'BASIC 历史记录不可粘贴',
 );
 assert.ok(
@@ -607,12 +607,12 @@ assert.ok(
 // Screenshot review: keep the iOS navigation contract, while sharing the
 // Android keycap palette and semantic action colors (presentation only).
 const palette = JSON.parse(readFileSync(new URL('../../harmony/entry/src/main/resources/base/element/color.json', import.meta.url), 'utf8'));
-assert.equal(palette.color.find((entry) => entry.name === 'ime_panel_background').value, '#D5D8DE');
+assert.equal(palette.color.find((entry) => entry.name === 'ime_panel_background').value, '#F2F2F6');
 assert.ok(builderBody('keyGap').includes('return 5;'), 'standard horizontal gutters match Android; vertical row gaps stay unchanged');
 assert.ok(builderBody('characterKey').includes('auxiliary ? FUNCTION_KEY : KEY'));
 assert.ok(builderBody('punctuation').includes("this.keyboardLayout === 'split' ? 0.85 : 0.9, false, true"));
 assert.ok(bottom.includes(".fontColor('#FFFFFF')"), 'primary action label has contrast on the accent key');
-assert.ok(bottom.includes('.backgroundColor(ACCENT).keySurface()'), 'primary action is distinct from auxiliary keys');
+assert.ok(bottom.includes('.backgroundColor(ACTION_KEY).keySurface()'), 'primary action is distinct from auxiliary keys');
 assert.ok(bottom.includes('inputSession.enter()'), 'visual changes keep the existing enter action');
 assert.ok(spaceKey.includes("this.voiceHolding ? '松开输入' : (this.chinese ? '空格' : 'space')"));
 assert.ok(!spaceKey.includes(".fontSize(9)"), 'standard space uses one centered legend, not a second idle hint line');

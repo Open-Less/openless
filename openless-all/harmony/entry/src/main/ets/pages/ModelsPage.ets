@@ -1,22 +1,20 @@
 import { Labels } from '../common/Labels';
-import { Layout, Space } from '../common/Theme';
+import { Layout } from '../common/Theme';
 import { AdaptiveColumns } from '../components/AdaptiveLayout';
-import { Banner, ErrorNote, Group, PageScaffold, RowItem, SectionTitle, SettingSwitch, Surface, notify } from '../components/Kit';
+import { Banner, ErrorNote, Group, PageScaffold, RowItem, SettingSwitch, notify } from '../components/Kit';
 import { SystemSpeechCard } from '../components/models/SystemSpeechCard';
 import { Nav } from '../components/Nav';
-import { Api } from '../data/Api';
+import { Api, DictationRouting } from '../data/Api';
 import { PlatformCapabilities, SettingsSnapshot, UserPreferences } from '../data/Types';
 
-/** System-owned offline ASR and Core-managed downloadable models are different
- * capabilities. A successful trial must not silently change the main engine.
- * https://developer.huawei.com/consumer/cn/doc/doccenter-references/api/hms-ai-speechrecognizer
- */
+/** System speech trials are independent of the main dictation pipeline. */
 @Component
 export struct LocalAsrPage {
   @StorageLink('bp') bp: string = Layout.SM;
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
   @State private capabilities: PlatformCapabilities = { platform: 'harmony' };
   @State private prefs: UserPreferences = {};
+  @State private dictation: DictationRouting = { pipelineMode: '', speech: '读取中…' };
   @State private error: string = '';
   @State private busy: boolean = false;
 
@@ -26,6 +24,7 @@ export struct LocalAsrPage {
 
   private async reload(): Promise<void> {
     try {
+      this.dictation = await Api.activeDictation();
       this.capabilities = await Api.platformCapabilities();
       const settings: SettingsSnapshot = await Api.settings();
       this.prefs = settings.preferences;
@@ -35,13 +34,13 @@ export struct LocalAsrPage {
     }
   }
 
-  private async enableLocal(value: boolean): Promise<void> {
+  private async enableLocalFallback(value: boolean): Promise<void> {
     if (this.busy || this.capabilities.supportsLocalAsr !== true) return;
     this.busy = true;
     try {
       const settings: SettingsSnapshot = await Api.writeBool('/localAsrFallbackEnabled', value);
       this.prefs = settings.preferences;
-      notify(value ? '已启用本地转写回退' : '已关闭本地转写回退');
+      this.error = '';
     } catch (error) {
       this.error = (error as Error).message;
     } finally {
@@ -50,18 +49,18 @@ export struct LocalAsrPage {
   }
 
   build() {
-    PageScaffold({ title: '端侧模型', subtitle: '系统离线语音与模型能力',
+    PageScaffold({ title: '系统语音试用', subtitle: '试用本机离线识别，不改变主听写配置',
       actionLabel: '刷新', actionSymbol: 'refresh', onAction: () => this.reload() }) {
       if (this.error.length > 0) {
         ErrorNote({ message: this.error, onRetry: () => this.reload() })
       }
       AdaptiveColumns({ bp: this.bp, singleColumn: this.phoneLayout, secondaryWidth: 280,
-        primary: () => { this.modelContent() }, secondary: () => { this.engineContent() } })
+        primary: () => { this.trialContent() }, secondary: () => { this.engineContent() } })
     }
   }
 
   @Builder
-  modelContent() {
+  trialContent() {
     SystemSpeechCard({ onCopy: (text: string): void => {
       Api.copyText(text).then((): void => {
         notify('已复制识别结果');
@@ -69,31 +68,26 @@ export struct LocalAsrPage {
         notify('复制失败，请重试');
       });
     } })
-    Surface() {
-      SectionTitle({ title: '自选端侧模型', hint: '与系统内置语音服务分开管理' })
-      if (this.capabilities.supportsLocalAsr === true) {
-        SettingSwitch({ label: '启用核心本地转写', checked: this.prefs.localAsrEnabled === true,
-          showDivider: false, onToggle: (value: boolean) => this.enableLocal(value) })
-        RowItem({ title: '当前模型', value: this.prefs.localAsrModel ?? '未安装', showDivider: false })
-      } else {
-        Banner({ title: '自选模型尚未接入',
-          text: '当前版本暂不提供模型下载、导入或切换。系统离线语音可在上方独立试用；它不代表已接入主听写流程。', tone: 'neutral' })
-      }
-    }
+    Banner({ title: '试用结果只在本页显示',
+      text: '不会写入听写历史、自动上屏或发送给润色服务。需要时可手动复制。', tone: 'neutral' })
   }
 
   @Builder
   engineContent() {
     Group() {
-      RowItem({ symbol: 'settings', title: '主听写引擎', value: Labels.provider(this.prefs.activeAsrProvider),
-        subtitle: '试用端侧语音不会修改此配置', showChevron: true,
-        onTap: () => Nav.go(Nav.CREDENTIALS) })
-      RowItem({ title: '处理管线', value: Labels.pipeline(this.prefs.pipelineMode), showDivider: false,
-        showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
+      RowItem({ symbol: 'localasr', title: '主听写使用的语音服务', value: Labels.pipeline(this.dictation.pipelineMode),
+        subtitle: this.dictation.speech })
+      RowItem({ symbol: 'settings', title: '模型与服务配置', subtitle: '更改听写管线或当前渠道',
+        showDivider: false, showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
     }
-    Banner({ title: '离线识别 ≠ 离线润色',
-      text: '系统语音试用在设备上识别中文，结果只显示在本页，不写入历史、不自动上屏、不发送给云端润色服务。复制需要手动操作。', tone: 'neutral' })
-    Banner({ title: '模型适配说明',
-      text: '端侧模型需要匹配的权重、词表和推理实现。鸿蒙 MindSpore Lite 提供 CPU 推理及可选的硬件加速；拥有 NPU 不等于任意模型都能直接运行。', tone: 'neutral' })
+    if (this.capabilities.supportsLocalAsr === true) {
+      Group() {
+        SettingSwitch({ label: '本地转写回退', hint: '这是主听写设置，与系统语音试用无关。',
+          checked: this.prefs.localAsrFallbackEnabled === true,
+          onToggle: (value: boolean) => this.enableLocalFallback(value) })
+          .enabled(!this.busy)
+        RowItem({ title: '当前端侧模型', value: this.prefs.localAsrModel ?? '未安装', showDivider: false })
+      }
+    }
   }
 }

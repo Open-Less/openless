@@ -264,6 +264,8 @@ function compile(source, globals = {}) {
     Api,
     AppStorage: { get: () => '2.0.2' },
     Appearance: { apply() {} },
+    FloatingCapsule: { publishPreferences() {} },
+    PcShortcuts: { defaults: () => ({ dictation: 0, capsule: 0, tabs: 0 }) },
     Layout: { isWide: () => false },
     THEME_IDS: ['system', 'light', 'dark'],
     THEME_LABELS: ['跟随系统', '浅色', '深色'],
@@ -394,15 +396,15 @@ function compile(source, globals = {}) {
       .replace('export struct CredentialsPage', 'export class CredentialsPage') + '\n}\n';
   const calls = [];
   let pipelineMode = 'traditional';
+  let omniChannels = [];
   const Api = {
     settings: async () => ({
       preferences: { pipelineMode, multimodalPipelineEnabled: pipelineMode === 'multimodal' },
     }),
     credentialStatus: async () => ({ pipelineMode, omniConfigured: true }),
-    channels: async (kind) => {
-      assert.notEqual(kind, 'omni', 'ChannelKind only supports asr and llm');
-      return [];
-    },
+    channels: async (kind) => (kind === 'omni' ? omniChannels : []),
+    readCredential: async () => null,
+    hasCredential: async () => false,
     providerDescriptors: async (kind) =>
       kind === 'omni'
         ? [
@@ -420,7 +422,6 @@ function compile(source, globals = {}) {
             },
           ]
         : [],
-    configuredOmniProviders: async () => [],
     writePipelineMode: async (mode) => {
       pipelineMode = mode;
       calls.push(['pipeline', mode]);
@@ -436,18 +437,8 @@ function compile(source, globals = {}) {
       calls.push(['validate', kind, id]);
       return true;
     },
-    createChannel: async () => {
-      throw new Error('omni must not call createChannel');
-    },
-    renameChannel: async () => {
-      throw new Error('omni must not call renameChannel');
-    },
-    recordChannelTest: async () => {
-      throw new Error('omni must not call recordChannelTest');
-    },
-    deleteChannel: async () => {
-      throw new Error('omni must not call deleteChannel');
-    },
+    recordChannelTest: async (...args) => calls.push(['record', ...args]),
+    deleteChannel: async (...args) => calls.push(['delete', ...args]),
   };
   const { CredentialsPage } = compile(controller, {
     Api,
@@ -461,7 +452,7 @@ function compile(source, globals = {}) {
   page.pageActive = true;
   await page.reload();
   assert.equal(page.omniChannels.length, 0, 'provider catalogue is not an added-channel list');
-  Api.configuredOmniProviders = async () => ['gemini'];
+  omniChannels = [{ id: 'gemini', providerType: 'gemini', name: 'Gemini', enabled: true }];
   await page.reload();
   assert.equal(page.omniChannels.length, 1);
   assert.equal(page.omniChannels[0].id, 'gemini');
@@ -487,14 +478,14 @@ function compile(source, globals = {}) {
   await page.switchPipeline(true);
   assert.deepEqual(calls[0], ['pipeline', 'multimodal']);
   assert.equal(page.isMultimodal(), true);
-  page.openCreate();
-  page.selectKind(2);
-  assert.equal(page.editorKind, 'omni');
-  await page.chooseProvider('gemini');
+  assert.deepEqual(Array.from(page.providerOptions('omni'), (d) => d.providerType), ['not-added']);
+  await page.activateChannel('omni', omniChannels[0]);
+  await page.openEdit('omni', omniChannels[0]);
   await page.runTest();
-  await page.activateEditorChannel();
   await page.deleteEditorChannel();
-  assert.ok(calls.some((c) => c[0] === 'validate' && c[1] === 'omni' && c[2] === 'gemini'));
+  for (const method of ['validate', 'record', 'delete']) {
+    assert.ok(calls.some((c) => c[0] === method && c[1] === 'omni' && c[2] === 'gemini'), method);
+  }
   assert.ok(calls.some((c) => c[0] === 'activateOmni' && c[1] === 'gemini'));
 }
 

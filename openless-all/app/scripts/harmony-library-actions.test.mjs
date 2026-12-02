@@ -334,7 +334,7 @@ assert.doesNotMatch(
 );
 assert.match(
   library,
-  /Layout\.dockClearance\(\) \+ 76/,
+  /Layout\.dockClearance\(this\.navBarBottomVp, this\.bp\) \+ 76/,
   'vocabulary floating actions keep existing layout clearance',
 );
 console.log(

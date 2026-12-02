@@ -234,6 +234,7 @@ export class HarmonyApi {
     if (this.voicePhase !== 'idle') throw new Error('请先结束当前录音');
     if (AppStorage.get<boolean>('systemSpeechBusy') === true) throw new Error('请先结束端侧语音试用');
     const epoch = ++this.voiceEpoch;
+    AppStorage.setOrCreate<string>('dictTranscript', '');
     this.publishVoice('starting');
     try {
       await this.stopMonitor();
@@ -266,6 +267,7 @@ export class HarmonyApi {
       const result = await this.voice.stop();
       if (epoch !== this.voiceEpoch) throw new Error('录音已取消');
       this.voiceEpoch++;
+      AppStorage.setOrCreate<string>('dictTranscript', result.polishedText || result.rawText);
       this.publishVoice('idle');
       publishBackendChanged();
       return result;
@@ -277,6 +279,7 @@ export class HarmonyApi {
 
   private async cancelDictation(): Promise<void> {
     const epoch = ++this.voiceEpoch;
+    AppStorage.setOrCreate<string>('dictTranscript', '');
     this.publishVoice('cancelling');
     try { await this.voice.cancel(); } finally { if (epoch === this.voiceEpoch) this.publishVoice('idle'); }
   }

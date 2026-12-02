@@ -37,6 +37,8 @@ vm.runInNewContext(
     UIAbility,
     Boot,
     Store,
+    FloatingCapsule: { shared: { attach() {}, detach() {} } },
+    window: { AvoidAreaType: { TYPE_NAVIGATION_INDICATOR: 4 } },
     console,
     abilityAccessCtrl: {
       createAtManager: () => ({
@@ -48,7 +50,11 @@ vm.runInNewContext(
     },
   },
 );
-const mainWindow = { name: 'owning-main-window' };
+const mainWindow = {
+  name: 'owning-main-window', on() {}, off() {},
+  getUIContext: () => ({ px2vp: (px) => px }),
+  getWindowAvoidArea: () => ({ bottomRect: { height: 0 } }),
+};
 const stage = {
   getMainWindowSync: () => mainWindow,
   loadContent: (page, ready) => {

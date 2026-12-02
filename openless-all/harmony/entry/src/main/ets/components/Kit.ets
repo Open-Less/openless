@@ -739,6 +739,7 @@ export struct PageScaffold {
   };
   @BuilderParam content: () => void;
   @StorageLink('bp') bp: string = 'md';
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('shortWindow') shortWindow: boolean = false;
 
   build() {
@@ -835,7 +836,7 @@ export struct PageScaffold {
             this.content()
           }
           .width('100%')
-          .padding({ top: Space.sm, bottom: Layout.dockClearance() })
+          .padding({ top: Space.sm, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
         }
         .layoutWeight(1)
         .width('100%')
