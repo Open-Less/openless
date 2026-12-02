@@ -40,7 +40,7 @@ final class OnDemandAudioController {
   private let callObserver = CXCallObserver()
   private var keepStandbyArmed = false
   private var isStarting = false
-  private var notificationTokens: [NSObjectProtocol] = []
+  private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
 
   // Thread-safe generation counter so stale audio tap callbacks never race after stop/rebuild
   // and real-time audio threads never capture `self` strongly or weakly.

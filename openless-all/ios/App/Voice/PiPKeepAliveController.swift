@@ -46,7 +46,7 @@ final class PiPKeepAliveController: NSObject {
   private let hostView = PiPHostLayerView()
   private var pipController: AVPictureInPictureController?
   private var observations: [NSKeyValueObservation] = []
-  private var notificationTokens: [NSObjectProtocol] = []
+  private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
   private var currentPhase: VoicePhase = .inactive
   private var startDebounceTask: Task<Void, Never>?
   private var frameCounter: Int64 = 0
