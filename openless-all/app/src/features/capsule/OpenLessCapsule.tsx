@@ -5,6 +5,7 @@ import { Icon } from '../../components/Icon';
 import { VoiceOrbStage } from './VoiceOrbStage';
 import { useReducedMotion } from '../../lib/motion';
 import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
+import { getMotionTokens, scaledDuration, useMotionTokens } from '../../lib/motionTokens';
 import type { OS } from '../../components/WindowChrome';
 import type { CapsuleState, CapsuleStyle } from '../../lib/types';
 import {
@@ -22,7 +23,6 @@ import './OpenLessCapsule.css';
 
 // Measured from the 60 fps reference: 232×64 physical pixels at 2×.
 const ENVELOPE = [0.22, 0.34, 0.48, 0.65, 0.82, 1, 0.82, 0.65, 0.48, 0.34, 0.22];
-const MORPH = { duration: motionDuration.sm / 1000, ease: motionCurve.move };
 export const DEFAULT_CAPSULE_EXIT_MS = motionDuration.exitSm;
 
 const WAVE_BUBBLES = [
@@ -176,12 +176,13 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    // GPU-composited opacity + translate3d only (avoid animating filter: blur alongside
-    // backdrop-filter, which causes software repaints and flicker on Windows WebView2).
-    const visible = { opacity: 1, transform: 'translate3d(0, 0px, 0) scale(1)' };
+    const tokens = getMotionTokens();
+    // 2e: Floating toolbar over content — no overshoot; surface fades in 140ms + settles from
+    // translateY(-3px) scale(0.96) over 160ms ease; inner controls slide 30ms behind.
+    const visible = { opacity: 1, transform: 'none' };
     const hidden = {
       opacity: 0,
-      transform: reduced ? visible.transform : 'translate3d(0, 44px, 0) scale(0.94)',
+      transform: reduced ? 'none' : 'translate3d(0, -3px, 0) scale(0.96)',
     };
     const target = leaving ? hidden : visible;
     const apply = () => {
@@ -193,14 +194,59 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
       return;
     }
     const painted = interrupted.current ?? (leaving ? visible : hidden);
-    const from = reduced ? { ...painted, transform: visible.transform } : painted;
+    const from = reduced ? { ...painted, transform: 'none' } : painted;
     interrupted.current = null;
-    node.style.willChange = 'opacity, transform';
-    const animation = node.animate([from, target], {
-      duration: reduced ? motionDuration.reduced : leaving ? DEFAULT_CAPSULE_EXIT_MS : motionDuration.sm,
-      easing: motionEasing(leaving ? 'in' : 'out'),
-      fill: 'both',
-    });
+    node.style.willChange = reduced ? 'opacity' : 'opacity, transform';
+    const transformDuration = reduced
+      ? motionDuration.reduced
+      : leaving
+        ? scaledDuration(tokens.toolbar.exitMs, 'toolbar', tokens)
+        : scaledDuration(tokens.toolbar.surfaceTransformMs, 'toolbar', tokens);
+    const animation = node.animate(
+      leaving || reduced
+        ? [from, target]
+        : [{ transform: from.transform }, { transform: target.transform }],
+      {
+        duration: transformDuration,
+        easing: leaving ? motionEasing('in') : 'ease',
+        fill: 'both',
+      },
+    );
+    let opacityAnimation: Animation | null = null;
+    if (!leaving && !reduced) {
+      opacityAnimation = node.animate(
+        [{ opacity: from.opacity }, { opacity: target.opacity }],
+        {
+          duration: scaledDuration(tokens.toolbar.surfaceOpacityMs, 'toolbar', tokens),
+          easing: 'ease',
+          fill: 'both',
+        },
+      );
+    }
+    // 2e: Buttons trail by lagMs (30ms), sliding from 6-10px left & opacity 0.72 over 280ms.
+    const buttonAnims: Animation[] = [];
+    if (!leaving && !reduced) {
+      const delay = scaledDuration(tokens.toolbar.lagMs, 'toolbar', tokens);
+      const btnDuration = scaledDuration(tokens.toolbar.buttonDurationMs, 'toolbar', tokens);
+      const slide = tokens.toolbar.slidePx;
+      node.querySelectorAll<HTMLElement>('.ol-default-action').forEach((btn) => {
+        if (typeof btn.animate !== 'function') return;
+        buttonAnims.push(
+          btn.animate(
+            [
+              { opacity: tokens.toolbar.buttonOpacityFrom, transform: `translate3d(${-slide}px, 0, 0)` },
+              { opacity: 1, transform: 'none' },
+            ],
+            {
+              delay,
+              duration: btnDuration,
+              easing: motionEasing('strong'),
+              fill: 'backwards',
+            },
+          ),
+        );
+      });
+    }
     animation.id = 'ol-capsule-presence';
     let cancelled = false;
     void animation.finished
@@ -208,17 +254,20 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
         if (cancelled) return;
         apply();
         animation.cancel();
+        opacityAnimation?.cancel();
       })
       .catch(() => {});
     return () => {
       cancelled = true;
-      const painted = getComputedStyle(node);
+      const paintedNow = getComputedStyle(node);
       interrupted.current = {
-        opacity: painted.opacity,
-        transform: painted.transform,
+        opacity: paintedNow.opacity,
+        transform: paintedNow.transform,
       };
       Object.assign(node.style, interrupted.current, { willChange: '' });
       animation.cancel();
+      opacityAnimation?.cancel();
+      for (const anim of buttonAnims) anim.cancel();
     };
   }, [ref, leaving, preview, reduced]);
 }
@@ -292,7 +341,14 @@ export function OpenLessPill({
 }: OpenLessPillProps) {
   const { t } = useTranslation();
   const reduced = useReducedMotion();
+  const motionTokens = useMotionTokens();
   const root = useRef<HTMLDivElement>(null);
+  const morphTransition = reduced
+    ? { duration: 0 }
+    : {
+        duration: scaledDuration(motionTokens.toolbar.materialMs, 'toolbar', motionTokens) / 1000,
+        ease: motionCurve.strong,
+      };
   useCapsulePresence(root, leaving, preview);
   const recording = state === 'recording';
   const processing = state === 'transcribing' || state === 'polishing';
@@ -378,7 +434,7 @@ export function OpenLessPill({
       animate={{
         width: targetWidth,
       }}
-      transition={reduced ? { duration: 0 } : MORPH}
+      transition={morphTransition}
     >
       {showWave && (
         <CapsuleWaterWave
