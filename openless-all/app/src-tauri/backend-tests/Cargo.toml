@@ -42,6 +42,7 @@ core-foundation = "0.10"
 global-hotkey = "0.6"
 
 [target.'cfg(windows)'.dev-dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
 windows-core = "0.58"
 windows = { version = "0.58", features = ["implement", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
