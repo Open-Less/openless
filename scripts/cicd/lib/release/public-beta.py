@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -226,8 +227,9 @@ if __name__ == '__main__':
     check = sub.add_parser('observe')
     check.add_argument('sha')
     check.add_argument('--timeout', type=int, default=60)
-    measure = sub.add_parser('measure', help='Run the source commit and release command under the observer clock')
+    measure = sub.add_parser('measure', help='Commit staged product sources and run the delivery command under one clock')
     measure.add_argument('--timeout', type=int, default=7200)
+    measure.add_argument('-m', '--message', required=True, help='Message for the new measured source commit')
     measure.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.action == 'seal':
@@ -237,18 +239,24 @@ if __name__ == '__main__':
     elif args.action == 'observe':
         observe(args.sha, time.monotonic() + args.timeout)
     else:
-        before = git('rev-parse', 'HEAD')
         cmd = args.command[1:] if args.command[:1] == ['--'] else args.command
         if not cmd:
-            parser.error('Provide a command that creates and pushes a new source commit and release tag')
+            parser.error('Provide the command that delivers HEAD to the release branch and pushes its Beta tag')
+        before = git('rev-parse', 'HEAD')
+        edits = git('diff', '--cached', '--name-only', before, '--', 'openless-all', 'scripts/cicd/ios-source.rev').splitlines()
+        if not any(not name.endswith('.md') for name in edits):
+            parser.error('Stage a product source change before starting the measurement')
         start = time.monotonic()
         try:
-            subprocess.run(cmd, check=True)
+            # Binding the newly created commit to this observation prevents a
+            # switch to a previously built descendant from passing as a new release.
+            nonce = secrets.token_hex(16)
+            subprocess.run(['git', 'commit', '-m', args.message, '-m', f'Beta-Measurement: {nonce}'], check=True)
             after = git('rev-parse', 'HEAD')
-            subprocess.run(['git', 'merge-base', '--is-ancestor', before, after], check=True)
-            edits = git('diff', '--name-only', before, after, '--', 'openless-all', 'scripts/cicd/ios-source.rev').splitlines()
-            if before == after or not any(not name.endswith('.md') for name in edits):
-                raise ValueError('Measurement requires a new product source commit')
+            if git('rev-parse', f'{after}^') != before or f'Beta-Measurement: {nonce}' not in git('log', '-1', '--format=%B', after).splitlines():
+                raise ValueError('Unexpected source commit while measuring')
+            tag, _ = source_release(after)
+            subprocess.run(cmd, check=True, env={**os.environ, 'OPENLESS_RELEASE_SHA': after, 'OPENLESS_RELEASE_TAG': tag})
             elapsed = observe(after, start + args.timeout, start)
         except Exception as error:
             print(json.dumps(dict(verified=False, within_30s=False, elapsed_seconds=time.monotonic()-start,

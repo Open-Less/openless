@@ -10,6 +10,10 @@ inputs:
   flavor:
     description: Web bundle to build (shared or gtk)
     default: shared
+outputs:
+  cache-hit:
+    description: Whether this exact web compilation was reused
+    value: ${{ steps.dist.outputs.cache-hit }}
 runs:
   using: composite
   steps:
