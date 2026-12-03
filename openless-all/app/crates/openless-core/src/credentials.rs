@@ -29,7 +29,7 @@ impl SyncCredentials {
             .map_err(|_| {
                 BackendError::new(
                     BackendErrorCode::InvalidArgument,
-                    "invalid encrypted sync credential set",
+                    "invalid encrypted sync credential set (core-change-e2e)",
                 )
             })
     }
