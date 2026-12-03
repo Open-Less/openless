@@ -35,7 +35,7 @@ runs:
           rustc -vV
           cargo -V
           if [ "$PLATFORM" = macos ]; then xcodebuild -version; xcrun --show-sdk-build-version; fi
-          node -p 'JSON.stringify(Object.entries(process.env).filter(([k]) => /^(CARGO_PROFILE_|CARGO_TARGET_|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTFLAGS$|RUSTC_WRAPPER$|CC$|CXX$|CFLAGS$|CXXFLAGS$|SDKROOT$|DEVELOPER_DIR$|LIB$|INCLUDE$|ImageVersion$|ImageOS$|RUNNER_ARCH$)/.test(k)).sort())'
+          node -p 'JSON.stringify(Object.entries(process.env).filter(([k]) => /^(CARGO_PROFILE_|CARGO_TARGET_|CARGO_INCREMENTAL$|CARGO_BUILD_INCREMENTAL$|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTFLAGS$|RUSTC_WRAPPER$|CC$|CXX$|CFLAGS$|CXXFLAGS$|SDKROOT$|DEVELOPER_DIR$|LIB$|INCLUDE$|ImageVersion$|ImageOS$|RUNNER_ARCH$)/.test(k)).sort())'
           echo "$TARGET $deployment"
           echo "${OPENLESS_BETA_TOOLCHAIN_ID:-}"
         } | node -e 'const data = require("node:fs").readFileSync(0); console.log("digest=" + require("node:crypto").createHash("sha256").update(data).digest("hex"))' >> "$GITHUB_OUTPUT"

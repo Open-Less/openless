@@ -31,7 +31,7 @@ runs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-build-version
           echo "${OPENLESS_BETA_TOOLCHAIN_ID:-}"
-          node -p 'JSON.stringify(Object.entries(process.env).filter(([k]) => /^(CARGO_PROFILE_|CARGO_TARGET_|CARGO_ENCODED_RUSTFLAGS|RUSTFLAGS$|RUSTC_WRAPPER$|CC$|CXX$|CFLAGS$|CXXFLAGS$|DEVELOPER_DIR$|ImageOS$|ImageVersion$|RUNNER_ARCH$)/.test(k)).sort())'
+          node -p 'JSON.stringify(Object.entries(process.env).filter(([k]) => /^(CARGO_PROFILE_|CARGO_TARGET_|CARGO_INCREMENTAL$|CARGO_BUILD_INCREMENTAL$|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTFLAGS$|RUSTC_WRAPPER$|CC$|CXX$|CFLAGS$|CXXFLAGS$|DEVELOPER_DIR$|ImageOS$|ImageVersion$|RUNNER_ARCH$)/.test(k)).sort())'
         } | shasum -a 256 | awk '{print "digest=" $1}' >> "$GITHUB_OUTPUT"
 
     - uses: actions/cache/restore@v5
