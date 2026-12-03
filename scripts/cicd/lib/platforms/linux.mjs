@@ -16,16 +16,20 @@ export function buildLinux({
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'linux', mode });
 
-  runCommand(
-    'cargo',
-    ['build', '--locked', ...(mode === 'debug' ? [] : ['--release']), '-p', 'openless-linux-web'],
-    {
-      cwd: APP_ROOT,
-      env: cargoEnv,
-      dryRun,
-      title: `Build Linux web backend (${mode})`,
-    },
-  );
+  // Release packaging builds both host and web backend itself for the current
+  // source tree. Avoid compiling the web backend twice in that path.
+  if (!packageArtifacts || mode === 'debug') {
+    runCommand(
+      'cargo',
+      ['build', '--locked', ...(mode === 'debug' ? [] : ['--release']), '-p', 'openless-linux-web'],
+      {
+        cwd: APP_ROOT,
+        env: cargoEnv,
+        dryRun,
+        title: `Build Linux web backend (${mode})`,
+      },
+    );
+  }
 
   const pluginDir = join(LINUX_ROOT, 'fcitx5-plugin');
   const pluginBuildDir = join(pluginDir, 'build');

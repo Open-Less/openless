@@ -323,6 +323,16 @@ jobs:
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
+      - name: Upload macOS Cargo timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-cargo-timings-macos-${{ matrix.arch }}
+          path: openless-all/macos/src-tauri/target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 5
+
       - name: Upload macOS package artifacts (${{ matrix.arch }})
         if: needs.plan.outputs.cache_only != 'true'
         uses: actions/upload-artifact@v6
@@ -335,16 +345,6 @@ jobs:
             openless-all/macos/src-tauri/target/release/bundle/dmg/*.dmg
             openless-all/macos/src-tauri/target/release/bundle/macos/*.app.tar.gz
             openless-all/macos/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
-
-      - name: Upload macOS Cargo timings
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v6
-        continue-on-error: true
-        with:
-          name: build-cargo-timings-macos-${{ matrix.arch }}
-          path: openless-all/app/src-tauri/target/cargo-timings/*.html
-          if-no-files-found: ignore
-          retention-days: 5
 
   windows:
     name: Build Windows (x64)
@@ -401,6 +401,16 @@ jobs:
           [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
+      - name: Upload Windows Cargo timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-cargo-timings-windows-x64
+          path: openless-all/windows/src-tauri/target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 5
+
       - name: Upload Windows package & diagnostic symbol artifacts
         if: needs.plan.outputs.cache_only != 'true'
         uses: actions/upload-artifact@v6
@@ -416,16 +426,6 @@ jobs:
             openless-all/windows/src-tauri/target/release/bundle/msi/*.msi.sig
             openless-all/windows/src-tauri/target/release/openless.pdb
             openless-all/windows/src-tauri/target/release/bundle/provenance/*.json
-
-      - name: Upload Windows Cargo timings
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v6
-        continue-on-error: true
-        with:
-          name: build-cargo-timings-windows-x64
-          path: openless-all/app/src-tauri/target/cargo-timings/*.html
-          if-no-files-found: ignore
-          retention-days: 5
 
   android:
     name: Build Android (${{ matrix.abi }})
