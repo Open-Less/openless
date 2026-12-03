@@ -74,7 +74,13 @@ export function prepareAndroidProject({
     if (!content.includes(mirror)) {
       const repositories = /(allprojects\s*\{\s*repositories\s*\{)/;
       if (!repositories.test(content)) throw new Error('Missing Android project repositories for lint dependency');
-      writeFileSync(projectFile, content.replace(repositories, `$1${mirror}`));
+      // Google's Central mirror serves the same published Maven coordinates.
+      // Keep google() first for Android artifacts, then fall back to Central.
+      const central = 'mavenCentral()';
+      const index = content.indexOf(central, repositories.exec(content).index);
+      if (index < 0) throw new Error('Missing Maven Central in Android project repositories');
+      const withCentralMirror = content.slice(0, index) + 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\n        ' + content.slice(index);
+      writeFileSync(projectFile, withCentralMirror.replace(repositories, `$1${mirror}`));
     }
   }
 

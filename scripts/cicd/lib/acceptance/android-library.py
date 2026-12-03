@@ -40,7 +40,7 @@ tools = max((p for p in build_tools.iterdir() if re.fullmatch(r'\d+\.\d+\.\d+', 
 cert = subprocess.check_output(['keytool', '-exportcert', '-keystore', keystore, '-storepass:env',
                                 'ANDROID_KEYSTORE_PASSWORD', '-alias', os.environ['ANDROID_KEY_ALIAS']])
 result = subprocess.check_output([tools / 'apksigner', 'verify', '--print-certs', apk], text=True)
-signers = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)$', result, re.M)
-if signers != [hashlib.sha256(cert).hexdigest()]:
-    raise ValueError('APK signer does not match the configured release certificate')
+signers = re.findall(r'^Signer (?:#\d+|\(minSdkVersion=\d+, maxSdkVersion=\d+\)) certificate SHA-256 digest: ([a-fA-F0-9]{64})$', result, re.M)
+if {digest.lower() for digest in signers} != {hashlib.sha256(cert).hexdigest()}:
+    raise ValueError(f'APK signer differs from the configured release certificate ({len(signers)} signer records)')
 print(f'Verified {abi} JNI bytes, ELF architecture, Tauri entry point and Android release certificate')
