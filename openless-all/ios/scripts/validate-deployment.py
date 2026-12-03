@@ -42,12 +42,20 @@ if args.app:
         with (bundle / "Info.plist").open("rb") as stream:
             info = plistlib.load(stream)
         minimum = info.get("MinimumOSVersion")
-        if minimum is None or version(minimum) > maximum:
+        if bundle == args.app:
+            app_id = info["CFBundleIdentifier"]
+        widget = (bundle != args.app
+                  and info.get("CFBundleIdentifier") == app_id + ".recording"
+                  and info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.widgetkit-extension")
+        ceiling = version("18.0") if widget else maximum
+        if minimum is None or version(minimum) > ceiling:
             parser.error(f"Unsupported MinimumOSVersion in {bundle}: {minimum}")
-        add_native(bundle / info["CFBundleExecutable"], maximum)
+        add_native(bundle / info["CFBundleExecutable"], ceiling)
         for path in sorted(bundle.glob("*.dylib")):
-            add_native(path, maximum)
-        add_frameworks(bundle / "Frameworks", maximum)
+            add_native(path, ceiling)
+        add_frameworks(bundle / "Frameworks", ceiling)
+    # App-level shared frameworks were checked with the app ceiling above.
+    # Only binaries private to the widget receive the iOS 18 ceiling.
 
 if not files:
     parser.error("Provide native files or --app")

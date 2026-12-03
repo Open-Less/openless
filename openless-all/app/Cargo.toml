@@ -4,9 +4,10 @@ members = [
     "crates/openless-core",
     "crates/micyou-dsp",
     "crates/micyou-infer",
-    "../linux/egui",
     "crates/openless-capsule",
+    "../linux/host",
     "../harmony/rust",
+    "../linux/web",
 ]
 exclude = [
     "crates/openless-tauri-shared",

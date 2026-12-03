@@ -1,0 +1,1028 @@
+//! Optional AT-SPI text targets. Enabling observes focus metadata only; document
+//! reads require an explicit full-field capture or opted-in cursor context.
+//! Never starts an IME, guesses a field from a window title, or sends Ctrl+A.
+use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
+use openless_core::{BackendError, BackendErrorCode};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+
+const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const TEXT: &str = "org.a11y.atspi.Text";
+const EDITABLE: &str = "org.a11y.atspi.EditableText";
+const TIMEOUT: Duration = Duration::from_millis(500);
+const MAX_CHARS: i32 = 65_536;
+fn unavailable() -> BackendError {
+    BackendError::new(BackendErrorCode::Unsupported, "No verified editable AT-SPI text target; enable accessibility capture and focus the intended text field first")
+}
+fn changed() -> BackendError {
+    BackendError::new(BackendErrorCode::InvalidState, "The original text target changed or was revoked; capture it again. No replacement was performed")
+}
+fn outcome_unknown(message: &'static str) -> BackendError {
+    BackendError::new(BackendErrorCode::OutcomeUnknown, message)
+}
+
+#[derive(Default)]
+pub struct TextAccess {
+    enabled: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
+    target: Arc<Mutex<Option<NativeTarget>>>,
+}
+#[derive(Clone)]
+struct NativeTarget {
+    connection: Arc<SyncConnection>,
+    owner: String,
+    path: dbus::Path<'static>,
+    captured: Instant,
+    epoch: u64,
+    generation: Arc<AtomicU64>,
+    enabled: Arc<AtomicBool>,
+    program: String,
+    editable: bool,
+    alive: Arc<AtomicBool>,
+}
+
+impl TextAccess {
+    pub fn status(&self) -> serde_json::Value {
+        let enabled = self.enabled.load(Ordering::Acquire);
+        let available = enabled
+            && self.target.lock().unwrap().as_ref().is_some_and(|target| {
+                target.editable
+                    && target.alive.load(Ordering::Acquire)
+                    && target.epoch == self.generation.load(Ordering::Acquire)
+                    && target.captured.elapsed() < Duration::from_secs(1800)
+            });
+        serde_json::json!({ "enabled": enabled, "targetAvailable": available })
+    }
+    pub fn disable(&self) {
+        self.enabled.store(false, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        *self.target.lock().unwrap() = None;
+    }
+    /// Explicit activation only. Resolve an already running accessibility bus;
+    /// checking status never activates the bus or registers an event listener.
+    pub fn enable(&self) -> Result<(), BackendError> {
+        if self.enabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        *self.target.lock().unwrap() = None;
+        let session = SyncConnection::new_session().map_err(|_| unavailable())?;
+        let bus = session.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
+        let (owner,): (String,) = bus
+            .method_call("org.freedesktop.DBus", "GetNameOwner", ("org.a11y.Bus",))
+            .map_err(|_| unavailable())?;
+        let (address,): (String,) = session
+            .with_proxy(owner, "/org/a11y/bus", TIMEOUT)
+            .method_call("org.a11y.Bus", "GetAddress", ())
+            .map_err(|_| unavailable())?;
+        let events = SyncConnection::new_address(&address).map_err(|_| unavailable())?;
+        let metadata = Arc::new(SyncConnection::new_address(&address).map_err(|_| unavailable())?);
+        let bus = metadata.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
+        let (registry,): (String,) = bus
+            .method_call(
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                ("org.a11y.atspi.Registry",),
+            )
+            .map_err(|_| unavailable())?;
+        let epoch = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let target = self.target.clone();
+        let generation = self.generation.clone();
+        let enabled = self.enabled.clone();
+        let gui_pid =
+            std::env::var_os("OPENLESS_GUI_EXECUTABLE").map(|_| unsafe { libc::getppid() as u32 });
+        let metadata_for_events = metadata.clone();
+        let enabled_for_events = enabled.clone();
+        let generation_for_events = generation.clone();
+        events
+            .add_match(
+                dbus::message::MatchRule::new_signal("org.a11y.atspi.Event.Object", "StateChanged"),
+                move |_: (), _, message| {
+                    if !enabled_for_events.load(Ordering::Acquire)
+                        || generation_for_events.load(Ordering::Acquire) != epoch
+                    {
+                        return true;
+                    }
+                    let mut args = message.iter_init();
+                    let detail = args.read::<String>().unwrap_or_default();
+                    let focused = args.read::<i32>().unwrap_or(0);
+                    if std::env::var_os("OPENLESS_TEXT_TRACE").is_some() {
+                        eprintln!("[text-access] focus event detail={detail} state={focused}");
+                    }
+                    let Some(owner) = message.sender().map(|owner| owner.to_string()) else {
+                        return true;
+                    };
+                    let Some(path) = message.path().map(|path| path.into_static()) else {
+                        return true;
+                    };
+                    let same =
+                        |current: &NativeTarget| current.owner == owner && current.path == path;
+                    if (detail == "defunct" && focused == 1)
+                        || (detail == "focused" && focused == 0)
+                    {
+                        let mut current = target.lock().unwrap();
+                        if current.as_ref().is_some_and(same) {
+                            revoke(&mut current);
+                        }
+                        return true;
+                    }
+                    if detail != "focused" || focused != 1 {
+                        return true;
+                    }
+                    {
+                        let mut current = target.lock().unwrap();
+                        if current.as_ref().is_some_and(same) {
+                            return true;
+                        }
+                        // Revoke immediately, including focus moving to our own window or
+                        // an unreadable widget. Returning to an object grants a new lease.
+                        revoke(&mut current);
+                    }
+                    let bus = metadata_for_events.with_proxy(
+                        "org.freedesktop.DBus",
+                        "/org/freedesktop/DBus",
+                        TIMEOUT,
+                    );
+                    let Ok((pid,)): Result<(u32,), _> = bus.method_call(
+                        "org.freedesktop.DBus",
+                        "GetConnectionUnixProcessID",
+                        (owner.clone(),),
+                    ) else {
+                        return true;
+                    };
+                    if owned_process(pid, gui_pid) {
+                        return true;
+                    }
+                    let program = std::fs::read_link(format!("/proc/{pid}/exe"))
+                        .ok()
+                        .and_then(|path| {
+                            path.file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_default();
+                    let mut candidate = NativeTarget {
+                        connection: metadata_for_events.clone(),
+                        owner,
+                        path,
+                        captured: Instant::now(),
+                        epoch,
+                        generation: generation_for_events.clone(),
+                        enabled: enabled_for_events.clone(),
+                        program,
+                        editable: false,
+                        alive: Arc::new(AtomicBool::new(true)),
+                    };
+                    candidate.editable = candidate.validate().is_ok();
+                    if candidate.ensure_live().is_ok() {
+                        *target.lock().unwrap() = Some(candidate);
+                    }
+                    true
+                },
+            )
+            .map_err(|_| unavailable())?;
+        let registry = events.with_proxy(registry, "/org/a11y/atspi/registry", TIMEOUT);
+        for event in [
+            "object:state-changed:focused",
+            "object:state-changed:defunct",
+        ] {
+            let _: () = registry
+                .method_call(
+                    "org.a11y.atspi.Registry",
+                    "RegisterEvent",
+                    (event, Vec::<String>::new(), ""),
+                )
+                .map_err(|_| unavailable())?;
+        }
+        self.enabled.store(true, Ordering::Release);
+        std::thread::Builder::new()
+            .name("openless-text-focus".into())
+            .spawn(move || {
+                while enabled.load(Ordering::Acquire) && generation.load(Ordering::Acquire) == epoch
+                {
+                    if events.process(Duration::from_secs(1)).is_err() {
+                        break;
+                    }
+                }
+                if generation.load(Ordering::Acquire) == epoch {
+                    enabled.store(false, Ordering::Release);
+                }
+            })
+            .map_err(|_| {
+                self.disable();
+                unavailable()
+            })?;
+        Ok(())
+    }
+    fn focused_target(&self) -> Result<NativeTarget, BackendError> {
+        self.target.lock().unwrap().clone().ok_or_else(unavailable)
+    }
+    pub fn capture_field(&self) -> Result<EditableField, BackendError> {
+        EditableField::capture(Arc::new(self.focused_target()?))
+    }
+    pub fn capture_selection(&self) -> Result<EditableSelection, BackendError> {
+        EditableSelection::capture(Arc::new(self.focused_target()?))
+    }
+    pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
+        // Capture offsets only. Ordinary dictation must not read the full field
+        // without opt-in; explicit edits below do freeze the entire document.
+        let target = self.focused_target()?;
+        target.validate()?;
+        let position = target.position()?;
+        if position.selection.is_some() {
+            return Err(unavailable());
+        }
+        target.validate_focus()?;
+        Ok(InsertionTarget { target, position })
+    }
+    pub(crate) fn focused_app(
+        &self,
+        include_title: bool,
+    ) -> Option<crate::active_window::ActiveApp> {
+        self.focused_target().ok()?.app_metadata(include_title)
+    }
+}
+
+fn revoke(slot: &mut Option<NativeTarget>) {
+    if let Some(target) = slot.take() {
+        target.alive.store(false, Ordering::Release);
+    }
+}
+fn owned_process(mut pid: u32, gui_pid: Option<u32>) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let Some(gui_pid) = gui_pid else {
+        return false;
+    };
+    for _ in 0..16 {
+        if pid == gui_pid {
+            return true;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            break;
+        };
+        let Some((_, tail)) = stat.rsplit_once(") ") else {
+            break;
+        };
+        let Some(parent) = tail
+            .split_whitespace()
+            .nth(1)
+            .and_then(|value| value.parse().ok())
+        else {
+            break;
+        };
+        if parent == 0 || parent == pid {
+            break;
+        }
+        pid = parent;
+    }
+    false
+}
+fn permitted(role: u32, state: &[u32]) -> bool {
+    let has = |bit: usize| {
+        state
+            .get(bit / 32)
+            .is_some_and(|word| word & (1 << (bit % 32)) != 0)
+    };
+    matches!(role, 61 | 79) && has(7) && has(12) && (has(8) || has(24)) && !has(6) && !has(43)
+}
+impl NativeTarget {
+    fn proxy(&self) -> dbus::blocking::Proxy<'_, &SyncConnection> {
+        self.connection
+            .with_proxy(self.owner.as_str(), self.path.clone(), TIMEOUT)
+    }
+    fn ensure_live(&self) -> Result<(), BackendError> {
+        if !self.alive.load(Ordering::Acquire)
+            || !self.enabled.load(Ordering::Acquire)
+            || self.generation.load(Ordering::Acquire) != self.epoch
+            || self.captured.elapsed() > Duration::from_secs(1800)
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+    fn validate_focus(&self) -> Result<(), BackendError> {
+        self.ensure_live()?;
+        let (states,): (Vec<u32>,) = self
+            .proxy()
+            .method_call(ACCESSIBLE, "GetState", ())
+            .map_err(|_| changed())?;
+        if !states
+            .first()
+            .is_some_and(|word| word & (1 << 12) != 0 && word & (1 << 6) == 0)
+        {
+            return Err(changed());
+        }
+        self.ensure_live()
+    }
+    fn app_metadata(&self, include_title: bool) -> Option<crate::active_window::ActiveApp> {
+        self.validate_focus().ok()?;
+        let proxy = self.proxy();
+        type Address = (String, dbus::Path<'static>);
+        let metadata_timeout = Duration::from_millis(125);
+        // Only an Application or top-level Frame/Window/Dialog may supply a
+        // label. Never request an accessible field's Name or text here.
+        let application: Option<(Address,)> =
+            proxy.method_call(ACCESSIBLE, "GetApplication", ()).ok();
+        let name: Option<String> = application.and_then(|((bus, path),)| {
+            if bus != self.owner {
+                return None;
+            }
+            self.connection
+                .with_proxy(bus, path, metadata_timeout)
+                .get(ACCESSIBLE, "Name")
+                .ok()
+        });
+        let mut path = self.path.clone();
+        let mut title: Option<String> = None;
+        for _ in 0..if include_title { 8 } else { 0 } {
+            let proxy =
+                self.connection
+                    .with_proxy(self.owner.as_str(), path.clone(), metadata_timeout);
+            let Ok((bus, parent)): Result<Address, _> = proxy.get(ACCESSIBLE, "Parent") else {
+                break;
+            };
+            if bus != self.owner || parent == path || &*parent == "/org/a11y/atspi/null" {
+                break;
+            }
+            let proxy =
+                self.connection
+                    .with_proxy(self.owner.as_str(), parent.clone(), metadata_timeout);
+            let Ok((role,)): Result<(u32,), _> = proxy.method_call(ACCESSIBLE, "GetRole", ())
+            else {
+                break;
+            };
+            if matches!(role, 16 | 23 | 69) {
+                title = proxy.get(ACCESSIBLE, "Name").ok();
+                break;
+            }
+            if role == 75 {
+                break;
+            }
+            path = parent;
+        }
+        self.validate_focus().ok()?;
+        crate::active_window::ActiveApp::from_metadata(
+            None,
+            Some(&self.program),
+            name.as_deref(),
+            title.as_deref(),
+        )
+        .or_else(|| {
+            crate::active_window::ActiveApp::from_metadata(
+                name.as_deref(),
+                Some(&self.program),
+                name.as_deref(),
+                title.as_deref(),
+            )
+        })
+    }
+    fn validate(&self) -> Result<(), BackendError> {
+        self.ensure_live()?;
+        if crate::host_context::is_sensitive_program(&self.program) {
+            return Err(unavailable());
+        }
+        let proxy = self.proxy();
+        let (role,): (u32,) = proxy
+            .method_call(ACCESSIBLE, "GetRole", ())
+            .map_err(|_| unavailable())?;
+        let (states,): (Vec<u32>,) = proxy
+            .method_call(ACCESSIBLE, "GetState", ())
+            .map_err(|_| unavailable())?;
+        let (interfaces,): (Vec<String>,) = proxy
+            .method_call(ACCESSIBLE, "GetInterfaces", ())
+            .map_err(|_| unavailable())?;
+        if std::env::var_os("OPENLESS_TEXT_TRACE").is_some() {
+            eprintln!("[text-access] role={role} state={states:?} interfaces={interfaces:?}");
+        }
+        if !states.first().is_some_and(|word| word & (1 << 12) != 0) {
+            return Err(changed());
+        }
+        if !permitted(role, &states)
+            || !interfaces.iter().any(|value| value == TEXT)
+            || !interfaces.iter().any(|value| value == EDITABLE)
+        {
+            return Err(unavailable());
+        }
+        self.ensure_live()
+    }
+    fn position(&self) -> Result<Position, BackendError> {
+        let proxy = self.proxy();
+        let count: i32 = proxy
+            .get(TEXT, "CharacterCount")
+            .map_err(|_| unavailable())?;
+        let caret: i32 = proxy.get(TEXT, "CaretOffset").map_err(|_| unavailable())?;
+        if !(0..=MAX_CHARS).contains(&count) || !(0..=count).contains(&caret) {
+            return Err(changed());
+        }
+        let (selections,): (i32,) = proxy
+            .method_call(TEXT, "GetNSelections", ())
+            .map_err(|_| unavailable())?;
+        let selection = match selections {
+            0 => None,
+            1 => {
+                let (a, b): (i32, i32) = proxy
+                    .method_call(TEXT, "GetSelection", (0i32,))
+                    .map_err(|_| unavailable())?;
+                let (start, end) = (a.min(b), a.max(b));
+                if start < 0 || end > count {
+                    return Err(changed());
+                }
+                (start != end).then_some((start, end))
+            }
+            _ => return Err(unavailable()), // No atomic edit for non-contiguous selections.
+        };
+        Ok(Position {
+            count,
+            caret,
+            selection,
+        })
+    }
+    fn read_text(&self, count: i32) -> Result<String, BackendError> {
+        let (text,): (String,) = self
+            .proxy()
+            .method_call(TEXT, "GetText", (0i32, count))
+            .map_err(|_| unavailable())?;
+        if text.chars().count() != count as usize {
+            return Err(changed());
+        }
+        Ok(text)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Position {
+    count: i32,
+    caret: i32,
+    selection: Option<(i32, i32)>,
+}
+#[derive(PartialEq, Eq)] // Never Debug/Serialize document contents.
+struct Document {
+    text: String,
+    position: Position,
+}
+
+trait EditableTarget: Send + Sync {
+    fn program(&self) -> &str;
+    fn snapshot(&self) -> Result<Document, BackendError>;
+    fn check_focus(&self) -> Result<(), BackendError>;
+    fn set_text(&self, text: &str) -> Result<bool, BackendError>;
+    fn delete(&self, start: i32, end: i32) -> Result<bool, BackendError>;
+    fn insert(&self, at: i32, text: &str, bytes: i32) -> Result<bool, BackendError>;
+}
+impl EditableTarget for NativeTarget {
+    fn program(&self) -> &str {
+        &self.program
+    }
+    fn snapshot(&self) -> Result<Document, BackendError> {
+        self.validate()?;
+        let position = self.position()?;
+        let text = self.read_text(position.count)?;
+        // AT-SPI has no document revision or atomic compare-and-swap. Bracket
+        // the content and selection reads and fail closed on inconsistent data.
+        if self.read_text(position.count)? != text || self.position()? != position {
+            return Err(changed());
+        }
+        self.validate_focus()?;
+        Ok(Document { text, position })
+    }
+    fn check_focus(&self) -> Result<(), BackendError> {
+        self.validate()
+    }
+    fn set_text(&self, text: &str) -> Result<bool, BackendError> {
+        let (accepted,): (bool,) = self
+            .proxy()
+            .method_call(EDITABLE, "SetTextContents", (text,))
+            .map_err(|_| write_unknown())?;
+        Ok(accepted)
+    }
+    fn delete(&self, start: i32, end: i32) -> Result<bool, BackendError> {
+        let (accepted,): (bool,) = self
+            .proxy()
+            .method_call(EDITABLE, "DeleteText", (start, end))
+            .map_err(|_| write_unknown())?;
+        Ok(accepted)
+    }
+    fn insert(&self, at: i32, text: &str, bytes: i32) -> Result<bool, BackendError> {
+        let (accepted,): (bool,) = self
+            .proxy()
+            .method_call(EDITABLE, "InsertText", (at, text, bytes))
+            .map_err(|_| write_unknown())?;
+        Ok(accepted)
+    }
+}
+
+fn write_unknown() -> BackendError {
+    outcome_unknown("AT-SPI writeback could not be verified; inspect the original field before capturing it again")
+}
+fn verify_write(target: &dyn EditableTarget, expected: &str) -> Result<Document, BackendError> {
+    match target.snapshot() {
+        Ok(snapshot) if snapshot.text == expected => Ok(snapshot),
+        _ => Err(write_unknown()),
+    }
+}
+fn byte_offset(text: &str, index: i32) -> Option<usize> {
+    let index = usize::try_from(index).ok()?;
+    let mut offsets = text
+        .char_indices()
+        .map(|(offset, _)| offset)
+        .chain(std::iter::once(text.len()));
+    offsets.nth(index)
+}
+fn byte_range(text: &str, start: i32, end: i32) -> Result<std::ops::Range<usize>, BackendError> {
+    if start > end {
+        return Err(changed());
+    }
+    Ok(
+        byte_offset(text, start).ok_or_else(changed)?
+            ..byte_offset(text, end).ok_or_else(changed)?,
+    )
+}
+
+fn replace_span(
+    target: &dyn EditableTarget,
+    before: &Document,
+    start: i32,
+    end: i32,
+    replacement: &str,
+) -> Result<Document, BackendError> {
+    let range = byte_range(&before.text, start, end)?;
+    let bytes = i32::try_from(replacement.len()).map_err(|_| unavailable())?;
+    let mut deleted = before.text.clone();
+    deleted.replace_range(range.clone(), "");
+    let mut expected = before.text.clone();
+    expected.replace_range(range, replacement);
+    if expected.chars().count() > MAX_CHARS as usize || replacement.contains('\0') {
+        return Err(unavailable());
+    }
+    if target.snapshot()? != *before {
+        return Err(changed());
+    }
+    target.check_focus()?;
+    if start != end {
+        if !target.delete(start, end)? {
+            return Err(unavailable());
+        }
+        // Deletion is a committed mutation. A failed check or rejected insert
+        // from here on is terminal, not permission to retry/revert automatically.
+        verify_write(target, &deleted)?;
+    }
+    if !replacement.is_empty() {
+        (if start == end {
+            target.check_focus()
+        } else {
+            target.check_focus().map_err(|_| write_unknown())
+        })?;
+        if !target.insert(start, replacement, bytes)? {
+            return Err(if start == end {
+                unavailable()
+            } else {
+                write_unknown()
+            });
+        }
+    }
+    verify_write(target, &expected)
+}
+/// Sensitive field contents deliberately have no Debug/Serialize implementation.
+pub struct EditableField {
+    target: Arc<dyn EditableTarget>,
+    original: Document,
+    completion: Mutex<Option<Result<(), BackendError>>>,
+}
+impl EditableField {
+    fn capture(target: Arc<dyn EditableTarget>) -> Result<Self, BackendError> {
+        let original = target.snapshot()?;
+        Ok(Self {
+            target,
+            original,
+            completion: Mutex::new(None),
+        })
+    }
+    pub fn original(&self) -> &str {
+        &self.original.text
+    }
+    pub fn replace(&self, expected: &str, replacement: &str) -> Result<(), BackendError> {
+        let mut completion = self.completion.lock().unwrap();
+        if let Some(result) = completion.as_ref() {
+            return result
+                .as_ref()
+                .err()
+                .cloned()
+                .map_or_else(|| Err(changed()), Err);
+        }
+        if expected != self.original.text || self.target.snapshot()? != self.original {
+            return Err(changed());
+        }
+        if replacement.chars().count() > MAX_CHARS as usize || replacement.contains('\0') {
+            return Err(unavailable());
+        }
+        self.target.check_focus()?;
+        let result = match self.target.set_text(replacement) {
+            Ok(true) => verify_write(self.target.as_ref(), replacement).map(|_| ()),
+            Ok(false) => Err(unavailable()),
+            Err(error) => Err(error),
+        };
+        if result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|error| error.code == BackendErrorCode::OutcomeUnknown)
+        {
+            *completion = Some(result.clone());
+        }
+        result
+    }
+}
+
+/// Compare both the selected range and the complete surrounding field before
+/// applying; retain the verified postimage to constrain a later explicit revert.
+pub struct EditableSelection {
+    target: Arc<dyn EditableTarget>,
+    before: Document,
+    start: i32,
+    end: i32,
+    original: String,
+    state: Mutex<SelectionWrite>,
+}
+enum SelectionWrite {
+    Pending,
+    Applied(Document),
+    Revoked,
+    Unknown,
+}
+impl EditableSelection {
+    fn capture(target: Arc<dyn EditableTarget>) -> Result<Self, BackendError> {
+        let before = target.snapshot()?;
+        let (start, end) = before.position.selection.ok_or_else(unavailable)?;
+        let original = before.text[byte_range(&before.text, start, end)?].to_owned();
+        if original.trim().is_empty() {
+            return Err(unavailable());
+        }
+        Ok(Self {
+            target,
+            before,
+            start,
+            end,
+            original,
+            state: Mutex::new(SelectionWrite::Pending),
+        })
+    }
+    pub fn original(&self) -> &str {
+        &self.original
+    }
+    pub fn program(&self) -> &str {
+        self.target.program()
+    }
+    pub fn replace(&self, expected: &str, replacement: &str) -> Result<(), BackendError> {
+        let mut state = self.state.lock().unwrap();
+        match *state {
+            SelectionWrite::Pending if expected == self.original => {}
+            SelectionWrite::Unknown => return Err(write_unknown()),
+            _ => return Err(changed()),
+        }
+        match replace_span(
+            self.target.as_ref(),
+            &self.before,
+            self.start,
+            self.end,
+            replacement,
+        ) {
+            Ok(after) => {
+                *state = SelectionWrite::Applied(after);
+                Ok(())
+            }
+            Err(error) => {
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    *state = SelectionWrite::Unknown;
+                }
+                Err(error)
+            }
+        }
+    }
+    pub fn revert(&self, expected_replacement: &str) -> Result<(), BackendError> {
+        let mut state = self.state.lock().unwrap();
+        let after = match &*state {
+            SelectionWrite::Applied(after) => after,
+            SelectionWrite::Unknown => return Err(write_unknown()),
+            _ => return Err(changed()),
+        };
+        let rep_end = self.start
+            + i32::try_from(expected_replacement.chars().count()).map_err(|_| changed())?;
+        if after.text[byte_range(&after.text, self.start, rep_end)?] != *expected_replacement {
+            return Err(changed());
+        }
+        match replace_span(
+            self.target.as_ref(),
+            after,
+            self.start,
+            rep_end,
+            &self.original,
+        ) {
+            Ok(_) => {
+                *state = SelectionWrite::Revoked;
+                Ok(())
+            }
+            Err(error) => {
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    *state = SelectionWrite::Unknown;
+                }
+                Err(error)
+            }
+        }
+    }
+}
+#[derive(Clone)]
+pub(crate) struct InsertionTarget {
+    target: NativeTarget,
+    position: Position,
+}
+impl openless_core::ports::HostContextAdapter for InsertionTarget {
+    fn input_app(&self) -> Option<openless_core::app_style_routing::InputApp> {
+        crate::active_window::input_app_from_program(&self.target.program)
+    }
+    fn capture(
+        &self,
+        include_cursor: bool,
+    ) -> futures_util::future::BoxFuture<
+        'static,
+        Result<openless_core::HostContextCapture, BackendError>,
+    > {
+        let target = self.clone();
+        Box::pin(async move {
+            let front_app = Some(target.target.program.clone());
+            if !include_cursor {
+                return Ok(openless_core::HostContextCapture {
+                    front_app,
+                    cursor_context: None,
+                });
+            }
+            let cursor_context = tokio::task::spawn_blocking(move || {
+                let snapshot = target.target.snapshot()?;
+                if snapshot.position != target.position {
+                    return Err(changed());
+                }
+                let caret = target.position.caret as usize;
+                Ok(crate::host_context::cursor_context_from(
+                    &crate::fcitx5::SurroundingText {
+                        program: target.target.program.clone(),
+                        text: snapshot.text,
+                        cursor: caret,
+                        anchor: caret,
+                    },
+                ))
+            })
+            .await
+            .map_err(|_| unavailable())??;
+            Ok(openless_core::HostContextCapture {
+                front_app,
+                cursor_context,
+            })
+        })
+    }
+}
+
+impl InsertionTarget {
+    pub(crate) fn insert(&self, text: &str, cancelled: &AtomicBool) -> Result<(), BackendError> {
+        self.target.validate()?;
+        if self.target.position()? != self.position {
+            return Err(changed());
+        }
+        let bytes = i32::try_from(text.len()).map_err(|_| unavailable())?;
+        let chars = i32::try_from(text.chars().count()).map_err(|_| unavailable())?;
+        let end = self
+            .position
+            .caret
+            .checked_add(chars)
+            .ok_or_else(unavailable)?;
+        let next_count = self
+            .position
+            .count
+            .checked_add(chars)
+            .ok_or_else(unavailable)?;
+        if text.contains('\0') || next_count > MAX_CHARS {
+            return Err(unavailable());
+        }
+        self.target.validate_focus()?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "Insertion was cancelled before writeback",
+            ));
+        }
+        if !EditableTarget::insert(&self.target, self.position.caret, text, bytes)? {
+            return Err(unavailable());
+        }
+        // Verify only the newly inserted span; no read of the surrounding field.
+        let proxy = self.target.proxy();
+        let count: i32 = proxy
+            .get(TEXT, "CharacterCount")
+            .map_err(|_| write_unknown())?;
+        let (inserted,): (String,) = proxy
+            .method_call(TEXT, "GetText", (self.position.caret, end))
+            .map_err(|_| write_unknown())?;
+        if count != next_count || inserted != text {
+            return Err(write_unknown());
+        }
+        self.target.validate_focus().map_err(|_| write_unknown())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_live_editable_text_controls_are_permitted() {
+        let state = [(1 << 7) | (1 << 8) | (1 << 12), 0];
+        assert!(permitted(79, &state));
+        assert!(permitted(61, &state));
+        assert!(
+            permitted(61, &[(1 << 7) | (1 << 12) | (1 << 24), 0]),
+            "GTK reports SENSITIVE rather than ENABLED for editable TextView controls"
+        );
+        for role in [40, 60, 73, 94] {
+            assert!(!permitted(role, &state));
+        }
+        assert!(!permitted(79, &[state[0] | (1 << 6), 0]));
+        assert!(!permitted(79, &[state[0], 1 << (43 - 32)]));
+        assert!(!permitted(79, &[(1 << 7) | (1 << 8)]));
+    }
+
+    #[derive(Default)]
+    struct FixtureState {
+        text: String,
+        selection: Option<(i32, i32)>,
+        focused: bool,
+        writes: Vec<(&'static str, i32, i32)>,
+        lose_reply: Option<&'static str>,
+        reject_insert: bool,
+        revoke_after_delete: bool,
+    }
+    struct Fixture(Mutex<FixtureState>);
+    impl Fixture {
+        fn new() -> Arc<Self> {
+            Arc::new(Self(Mutex::new(FixtureState {
+                text: "aね🙂z".into(),
+                selection: Some((1, 3)),
+                focused: true,
+                ..Default::default()
+            })))
+        }
+    }
+    impl EditableTarget for Fixture {
+        fn program(&self) -> &str {
+            "editor"
+        }
+        fn snapshot(&self) -> Result<Document, BackendError> {
+            let state = self.0.lock().unwrap();
+            if !state.focused {
+                return Err(changed());
+            }
+            let count = state.text.chars().count() as i32;
+            Ok(Document {
+                text: state.text.clone(),
+                position: Position {
+                    count,
+                    caret: state.selection.map_or(0, |(_, end)| end),
+                    selection: state.selection,
+                },
+            })
+        }
+        fn check_focus(&self) -> Result<(), BackendError> {
+            if self.0.lock().unwrap().focused {
+                Ok(())
+            } else {
+                Err(changed())
+            }
+        }
+        fn set_text(&self, text: &str) -> Result<bool, BackendError> {
+            let mut state = self.0.lock().unwrap();
+            state.writes.push(("set", 0, 0));
+            state.text = text.into();
+            state.selection = None;
+            if state.lose_reply == Some("set") {
+                Err(write_unknown())
+            } else {
+                Ok(true)
+            }
+        }
+        fn delete(&self, start: i32, end: i32) -> Result<bool, BackendError> {
+            let mut state = self.0.lock().unwrap();
+            let range = byte_range(&state.text, start, end)?;
+            state.writes.push(("delete", start, end));
+            state.text.replace_range(range, "");
+            state.selection = None;
+            if state.revoke_after_delete {
+                state.focused = false;
+            }
+            if state.lose_reply == Some("delete") {
+                Err(write_unknown())
+            } else {
+                Ok(true)
+            }
+        }
+        fn insert(&self, at: i32, text: &str, bytes: i32) -> Result<bool, BackendError> {
+            let mut state = self.0.lock().unwrap();
+            state.writes.push(("insert", at, bytes));
+            if state.reject_insert {
+                return Ok(false);
+            }
+            let offset = byte_offset(&state.text, at).unwrap();
+            state.text.insert_str(offset, text);
+            if state.lose_reply == Some("insert") {
+                Err(write_unknown())
+            } else {
+                Ok(true)
+            }
+        }
+    }
+
+    #[test]
+    fn changed_selection_same_length_context_and_revoked_focus_cannot_write() {
+        for edit in 0..3 {
+            let target = Fixture::new();
+            let selected = EditableSelection::capture(target.clone()).unwrap();
+            let field = EditableField::capture(target.clone()).unwrap();
+            {
+                let mut state = target.0.lock().unwrap();
+                match edit {
+                    0 => state.selection = Some((0, 2)),
+                    1 => state.text = "bね🙂z".into(), // Same count, selected span unchanged.
+                    _ => state.focused = false,
+                }
+            }
+            assert_eq!(
+                selected.replace("ね🙂", "X").unwrap_err().code,
+                BackendErrorCode::InvalidState
+            );
+            assert_eq!(
+                field.replace("aね🙂z", "X").unwrap_err().code,
+                BackendErrorCode::InvalidState
+            );
+            assert!(target.0.lock().unwrap().writes.is_empty());
+        }
+    }
+
+    #[test]
+    fn selection_replace_and_revert_use_unicode_offsets_and_utf8_lengths() {
+        let target = Fixture::new();
+        let selection = EditableSelection::capture(target.clone()).unwrap();
+        assert_eq!(selection.original(), "ね🙂");
+        selection.replace("ね🙂", "🦀").unwrap();
+        assert_eq!(target.0.lock().unwrap().text, "a🦀z");
+        selection.revert("🦀").unwrap();
+        let state = target.0.lock().unwrap();
+        assert_eq!(state.text, "aね🙂z");
+        assert_eq!(
+            state.writes,
+            [
+                ("delete", 1, 3),
+                ("insert", 1, 4),
+                ("delete", 1, 2),
+                ("insert", 1, 7)
+            ]
+        );
+    }
+
+    #[test]
+    fn partial_failure_and_lost_reply_are_terminal_for_the_lease() {
+        for (lose_reply, reject_insert, revoke_after_delete, writes) in [
+            (Some("delete"), false, false, 1),
+            (Some("insert"), false, false, 2),
+            (None, true, false, 2),
+            (None, false, true, 1),
+        ] {
+            let target = Fixture::new();
+            {
+                let mut state = target.0.lock().unwrap();
+                state.lose_reply = lose_reply;
+                state.reject_insert = reject_insert;
+                state.revoke_after_delete = revoke_after_delete;
+            }
+            let selection = EditableSelection::capture(target.clone()).unwrap();
+            for result in [
+                selection.replace("ね🙂", "X"),
+                selection.replace("ね🙂", "X"),
+                selection.revert("X"),
+            ] {
+                assert_eq!(result.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+            }
+            assert_eq!(target.0.lock().unwrap().writes.len(), writes);
+        }
+    }
+
+    #[test]
+    fn full_field_lost_acknowledgement_cannot_repeat_set_text() {
+        let target = Fixture::new();
+        target.0.lock().unwrap().lose_reply = Some("set");
+        let field = EditableField::capture(target.clone()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                field.replace("aね🙂z", "new").unwrap_err().code,
+                BackendErrorCode::OutcomeUnknown
+            );
+        }
+        let state = target.0.lock().unwrap();
+        assert_eq!(state.text, "new");
+        assert_eq!(state.writes.len(), 1);
+    }
+}

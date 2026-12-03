@@ -46,7 +46,7 @@ export function versionPaths(repoRoot = REPO_ROOT) {
     windowsCargoToml: hosts.windows.cargoToml,
     windowsCargoLock: hosts.windows.cargoLock,
     hosts,
-    packageRevision: join(allRoot, 'linux', 'egui', 'package-revision'),
+    packageRevision: join(allRoot, 'linux', 'host', 'package-revision'),
     iosVersionXcconfig: join(allRoot, 'ios', 'Config', 'Version.xcconfig'),
   };
 }

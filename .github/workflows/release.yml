@@ -235,6 +235,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           EXPECTED_PLATFORMS: ${{ inputs.platforms || 'all' }}
+          LINUX_ACCEPTED_RELEASE_TAG: ${{ vars.LINUX_ACCEPTED_RELEASE_TAG }}
         run: |
           set -euo pipefail
           node scripts/cicd/cli.mjs release publish "$RELEASE_TAG" \

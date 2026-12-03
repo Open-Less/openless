@@ -663,8 +663,8 @@ jobs:
     name: Build Linux Packages (.deb & .rpm)
     needs: [plan]
     if: needs.plan.outputs.build_linux == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -674,7 +674,7 @@ jobs:
 
       - uses: ./.github/actions/setup-linux-deps
         with:
-          profile: linux-egui
+          profile: linux-host
 
       - uses: actions/setup-node@v6
         with:
@@ -682,7 +682,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: linux-egui
+          cache-key: linux-host
           profile: release
           workspaces: openless-all/app -> target
 
@@ -695,4 +695,8 @@ jobs:
           name: openless-linux-x86_64
           retention-days: 14
           if-no-files-found: error
-          path: openless-all/app/target/linux-egui-packages/*
+          path: |
+            openless-all/app/target/linux-host-packages/*.deb
+            openless-all/app/target/linux-host-packages/*.rpm
+            openless-all/app/target/linux-host-packages/SHA256SUMS*
+            openless-all/app/target/linux-host-packages/direct-download/*

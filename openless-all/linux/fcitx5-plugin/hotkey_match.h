@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_set>
 
 namespace openless_hotkeys {
 
@@ -33,11 +34,25 @@ inline bool shouldNotifyAction(bool isPress, uint32_t originalStates) {
     return !isPress || (originalStates & (1u << 31)) == 0;
 }
 
+// Forward captured gestures (including the final key-up) to the editor. If
+// focus changed and we missed a release, the next non-repeat press is fresh.
+class CaptureKeys {
+public:
+    bool passThrough(bool capturing, uint32_t key, bool release, bool repeat) {
+        if (release) return held_.erase(key) != 0 || capturing;
+        if (capturing) { held_.insert(key); return true; }
+        if (!repeat) held_.erase(key);
+        return held_.count(key) != 0;
+    }
+private:
+    std::unordered_set<uint32_t> held_;
+};
+
 /// X11 modifier keysyms (Shift_L … Hyper_R) plus CapsLock/ShiftLock.
 inline bool isModifierSym(uint32_t sym) { return sym >= 0xffe1 && sym <= 0xffee; }
 
 /// US-layout base <-> shifted symbol pairs. Mirrors the host's table in
-/// `../linux/egui/src/settings.rs::primary_keysym`; keep both in sync.
+/// `linux-host/src/settings.rs::primary_keysym`; keep both in sync.
 inline bool isShiftPair(uint32_t left, uint32_t right) {
     if (left == right) {
         return false;

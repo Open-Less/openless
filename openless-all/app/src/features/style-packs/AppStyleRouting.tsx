@@ -192,7 +192,8 @@ export function AppStyleRouting() {
     const identifiable = platform.isMac
       ? ids.macosBundleIds.length ||
         (ids.macosBundlePrefixes?.length && ids.installedWebAppNames.length)
-      : platform.isWindows && ids.windowsExecutableStems.length;
+      : platform.isWindows ? ids.windowsExecutableStems.length
+      : (ids.linuxProgramNames?.length ?? 0) + (ids.linuxDesktopIds?.length ?? 0);
     if (!identifiable) continue;
     const id = `catalog:${client.id}`;
     const category =

@@ -39,6 +39,7 @@ pub mod coding_agent_guard;
 mod compat_v1_wire;
 pub mod config;
 pub mod correction;
+pub mod credential_accounts;
 pub mod credentials;
 pub mod credentials_legacy;
 pub mod deepseek_suite;

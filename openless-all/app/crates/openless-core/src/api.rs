@@ -2113,6 +2113,8 @@ struct ActiveTextInsertion {
 #[derive(Default)]
 struct ActiveTextInsertionState {
     stream: crate::streaming_insert::StreamingInsertState,
+    /// A native write may have landed. No reconciliation or clipboard fallback is safe.
+    uncertain_write: Option<BackendError>,
     scheduled: bool,
     /// Newest transcript partial not yet sent as a composition update.
     partial_pending: Option<String>,
@@ -2312,7 +2314,12 @@ impl ActiveTextInsertion {
                         "host inserted only {written}/{expected} characters"
                     ));
                 }
-                Err(error) => state.stream.failed = Some(error.to_string()),
+                Err(error) => {
+                    state.stream.failed = Some(error.to_string());
+                    if error.code == BackendErrorCode::OutcomeUnknown {
+                        state.uncertain_write = Some(error);
+                    }
+                }
             }
             if state.stream.failed.is_some() || state.stream.pending.is_empty() {
                 state.scheduled = false;
@@ -2381,6 +2388,9 @@ impl ActiveTextInsertion {
                 log::warn!("[insertion] composition update stopped chars={chars}: {error}");
                 let mut state = self.state.lock().expect("text insertion lock poisoned");
                 state.partial_failed = true;
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    state.uncertain_write = Some(error);
+                }
                 state.partial_pending = None;
                 state.partial_running = false;
                 self.drained.notify_waiters();
@@ -2473,40 +2483,40 @@ impl ActiveTextInsertion {
     }
 
     async fn finish_committed(&self, final_text: String) -> Result<InsertOutcome, BackendError> {
-        let (reconciliation, typed_empty, cancelled) = {
+        let (uncertain_write, reconciliation, typed_empty, cancelled) = {
             let state = self.state.lock().expect("text insertion lock poisoned");
             (
+                state.uncertain_write.clone(),
                 state.stream.reconcile_final(&final_text),
                 state.stream.typed_text.is_empty(),
                 state.stream.failed.as_deref() == Some("text insertion session was cancelled"),
             )
         };
+        if let Some(error) = uncertain_write {
+            // Cancel only releases the native session; never send text or copy here.
+            let _ = self.platform.cancel().await;
+            return Err(error);
+        }
         use crate::streaming_insert::FinalReconciliation;
         match reconciliation {
             FinalReconciliation::InsertFinal(text) => self.finish_platform(text).await,
             FinalReconciliation::WriteTail(tail) => {
                 let expected = tail.chars().count();
                 let written = self.write_text(tail, "tail").await;
+                if let Err(error) = &written {
+                    if error.code == BackendErrorCode::OutcomeUnknown {
+                        let _ = self.platform.cancel().await;
+                        return Err(error.clone());
+                    }
+                }
                 let complete = matches!(written, Ok(result) if result.written_chars >= expected);
                 if complete {
-                    if self.save_streamed_text_to_clipboard {
-                        if let Err(error) = self.platform.copy(final_text).await {
-                            log::warn!("failed to preserve streamed text on clipboard: {error}");
-                        }
-                    }
-                    self.finish_platform(String::new()).await
+                    self.finish_streamed(final_text).await
                 } else {
                     self.finish_with_fallback(final_text).await
                 }
             }
-            FinalReconciliation::Complete => {
-                if self.save_streamed_text_to_clipboard {
-                    if let Err(error) = self.platform.copy(final_text).await {
-                        log::warn!("failed to preserve streamed text on clipboard: {error}");
-                    }
-                }
-                self.finish_platform(String::new()).await
-            }
+            FinalReconciliation::Complete => self.finish_streamed(final_text).await,
             FinalReconciliation::CopyFallback(text) => {
                 if self.platform.supports_zero_typed_final_fallback() && typed_empty && !cancelled {
                     log::info!(
@@ -2521,6 +2531,19 @@ impl ActiveTextInsertion {
         }
     }
 
+    async fn finish_streamed(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        if self.save_streamed_text_to_clipboard {
+            if let Err(error) = self.platform.copy(text).await {
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    let _ = self.platform.cancel().await;
+                    return Err(error);
+                }
+                log::warn!("failed to preserve streamed text on clipboard: {error}");
+            }
+        }
+        self.finish_platform(String::new()).await
+    }
+
     async fn finish_with_fallback(&self, text: String) -> Result<InsertOutcome, BackendError> {
         let copied = self.platform.copy(text).await;
         log::info!(
@@ -2528,6 +2551,12 @@ impl ActiveTextInsertion {
             self.session_id,
             copied.as_ref().map_err(|error| error.code),
         );
+        if let Err(error) = &copied {
+            if error.code == BackendErrorCode::OutcomeUnknown {
+                let _ = self.platform.cancel().await;
+                return Err(error.clone());
+            }
+        }
         let closed = self.finish_platform(String::new()).await;
         copied?;
         closed?;
@@ -3566,11 +3595,12 @@ impl OpenLessBackend {
         let app_styles = if restore_guard.is_some() {
             AppStyleStore::in_memory()
         } else {
-            AppStyleStore::open(
+            AppStyleStore::open_with_profile(
                 &config.data_dir,
                 deps.marketplace_config
                     .as_ref()
                     .map(|config| config.base_url.clone()),
+                &config.platform_profile,
             )
         };
         let events = Arc::new(EventBus::new(256));
@@ -9292,10 +9322,38 @@ impl OpenLessBackend {
         self.start_reserved_dictation(reservation, options).await
     }
 
+    /// Terminal-only policy: no persistent preference mutation and no effect on
+    /// desktop, remote-input, QA, or wake-word recordings.
+    pub async fn start_terminal_dictation(&self, options: DictationStartOptions) -> Result<SessionId, BackendError> {
+        self.start_terminal_dictation_with_feedback(options, || async { Ok(()) }).await
+    }
+
+    /// Reserve capture ownership before pre-capture feedback, preventing a
+    /// second start chime from leaking into another session's microphone.
+    pub async fn start_terminal_dictation_with_feedback<F, Fut>(&self, mut options: DictationStartOptions, feedback: F) -> Result<SessionId, BackendError>
+    where F: FnOnce() -> Fut, Fut: std::future::Future<Output = Result<(), BackendError>> {
+        options.insert_text = false;
+        let reservation = self.reserve_dictation_session(&options, None)?;
+        if let Err(error) = feedback().await {
+            let _ = self.cancel_dictation(Some(reservation.session_id)).await;
+            return Err(error);
+        }
+        self.start_reserved_dictation_policy(reservation, options, true).await
+    }
+
     async fn start_reserved_dictation(
         &self,
         reservation: DictationReservation,
         options: DictationStartOptions,
+    ) -> Result<SessionId, BackendError> {
+        self.start_reserved_dictation_policy(reservation, options, false).await
+    }
+
+    async fn start_reserved_dictation_policy(
+        &self,
+        reservation: DictationReservation,
+        options: DictationStartOptions,
+        terminal_silence_stop: bool,
     ) -> Result<SessionId, BackendError> {
         let DictationReservation {
             session_id,
@@ -9337,7 +9395,12 @@ impl OpenLessBackend {
             )
             .await
         {
-            Ok(context) => Arc::new(context),
+            Ok(mut context) => {
+                if terminal_silence_stop {
+                    context.recording.silence_after_ms = Some(15_000);
+                }
+                Arc::new(context)
+            }
             Err(error) => {
                 self.schedule_pending_audio_capture_discard(pending_capture.take());
                 self.mark_dictation_failed(session_id, &error);
@@ -17893,6 +17956,58 @@ mod tests {
         backend.shutdown().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn terminal_silence_stop_uses_volume_and_does_not_change_desktop_preferences() {
+        let (backend, _) = backend();
+        backend.start().await.unwrap();
+        let preferences = backend.get_preferences();
+        assert!(!preferences.silence_auto_stop_enabled);
+        let id = backend.start_terminal_dictation(DictationStartOptions::default()).await.unwrap();
+        let context = backend.state.read().unwrap().dictation_context.clone().unwrap();
+        assert_eq!(context.recording.silence_after_ms, Some(15_000));
+        let mut events = backend.subscribe();
+        let progress = backend.engine_progress_sink();
+        progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms: 9_000, level: 0.0 }).unwrap();
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event.kind, BackendEventKind::RecordingControlRequested(_)));
+        }
+        progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms: 10_000, level: 0.0 }).unwrap();
+        let mut cancelled = false;
+        while let Ok(event) = events.try_recv() {
+            if let BackendEventKind::RecordingControlRequested(control) = event.kind {
+                assert_eq!(control.action, crate::RecordingControlAction::Cancel);
+                cancelled = true;
+            }
+        }
+        assert!(cancelled);
+        backend.cancel_dictation(Some(id)).await.unwrap();
+        let id = backend.start_terminal_dictation(DictationStartOptions::default()).await.unwrap();
+        let mut events = backend.subscribe();
+        for elapsed_ms in [100, 200, 300] {
+            progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms, level: 0.1 }).unwrap();
+        }
+        progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms: 15_299, level: 0.0 }).unwrap();
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event.kind, BackendEventKind::RecordingControlRequested(_)));
+        }
+        progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms: 15_300, level: 0.0 }).unwrap();
+        let mut stopped = false;
+        while let Ok(event) = events.try_recv() {
+            if let BackendEventKind::RecordingControlRequested(control) = event.kind {
+                assert_eq!(control.action, crate::RecordingControlAction::Stop);
+                stopped = true;
+            }
+        }
+        assert!(stopped);
+        backend.cancel_dictation(Some(id)).await.unwrap();
+        assert_eq!(backend.get_preferences().silence_auto_stop_enabled, preferences.silence_auto_stop_enabled);
+        backend.start_dictation_with_options(DictationStartOptions { insert_text: false, ..Default::default() }).await.unwrap();
+        let context = backend.state.read().unwrap().dictation_context.clone().unwrap();
+        assert_eq!(context.recording.silence_after_ms, None);
+        backend.cancel_dictation(None).await.unwrap();
+        backend.shutdown().await.unwrap();
+    }
+
     async fn start_voice_test_session(
         backend: &OpenLessBackend,
         timeout: Option<std::time::Duration>,
@@ -20909,6 +21024,46 @@ mod tests {
             .expect("native cleanup must release the prior voice session");
             let next = backend.start_dictation().await.unwrap();
             backend.cancel_dictation(Some(next)).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn uncertain_stream_or_tail_never_copies_or_recommits() {
+        struct LostReply(Arc<Mutex<Vec<&'static str>>>);
+        impl TextInsertionSession for LostReply {
+            fn supports_streaming(&self) -> bool { true }
+            fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+                self.0.lock().unwrap().push("write");
+                boxed(async { Err(BackendError::new(BackendErrorCode::OutcomeUnknown, "native reply lost")) })
+            }
+            fn copy(&self, _: String) -> BoxFuture<'static, Result<(), BackendError>> {
+                self.0.lock().unwrap().push("copy");
+                boxed(async { Ok(()) })
+            }
+            fn finish(&self, _: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+                self.0.lock().unwrap().push("finish");
+                boxed(async { Ok(InsertOutcome::Inserted) })
+            }
+            fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                self.0.lock().unwrap().push("cancel");
+                boxed(async { Ok(()) })
+            }
+        }
+        for streaming_chunk in [false, true] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let gate = Arc::new(crate::voice_session::VoiceSessionGate::default());
+            let id = SessionId::new();
+            gate.acquire(id, crate::voice_session::VoiceSessionKind::Dictation).unwrap();
+            let insertion = ActiveTextInsertion::new(id, Arc::new(LostReply(log.clone())),
+                &DictationContext::default(), Arc::new(TokioTaskSpawner), gate.hold_resources(id).unwrap());
+            if streaming_chunk {
+                insertion.state.lock().unwrap().stream.push_delta(0, "first");
+                insertion.clone().flush_loop().await;
+            } else {
+                insertion.state.lock().unwrap().stream.typed_text = "first".into();
+            }
+            assert_eq!(insertion.finish("first and last".into()).await.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+            assert_eq!(*log.lock().unwrap(), ["write", "cancel"]);
         }
     }
 

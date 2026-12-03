@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# One launcher, one backend instance. Qt is the default; GTK is explicitly opt-in,
+# and headless/CLI modes run directly on openless-linux-web with no GUI required.
+set -euo pipefail
+# Resolve relative symlinks without GNU-only readlink -f (BSD/macOS lacks it).
+launcher=$0
+while [[ -L "$launcher" ]]; do
+  launcher_dir=$(cd -P -- "$(dirname -- "$launcher")" && pwd)
+  launcher=$(readlink "$launcher")
+  [[ "$launcher" == /* ]] || launcher="$launcher_dir/$launcher"
+done
+bin_dir=$(cd -P -- "$(dirname -- "$launcher")" && pwd)
+lib="$bin_dir/../lib/openless"
+share="$bin_dir/../share/openless"
+if (($# >= 1)) && [[ "$1" == "ctl" || "$1" == "cli" ]]; then
+  shift
+  exec "$lib/openless-linux-web" --ctl "$@"
+fi
+frontend=qt
+headless=0
+args=()
+while (($#)); do
+  case "$1" in
+    --frontend=*) frontend=${1#*=}; shift ;;
+    --frontend)
+      (($# >= 2)) || { echo '--frontend requires qt, gtk, or auto' >&2; exit 2; }
+      frontend=$2; shift 2 ;;
+    --headless) headless=1; shift ;;
+    --version) cat "$share/version"; exit 0 ;;
+    --help|-h)
+      printf 'OpenLess\nUsage: openless [--frontend=qt|gtk|auto] [--minimized]\n       openless --headless\n       openless ctl <daemon|status|events|tui|dictate|config|wallet|toggle|styles|style|mics|mic|history|init|quit>\nDefault frontend: qt; gtk is an optional WebKitGTK shell.\nCLI-only edition (no UI shells): defaults to foreground headless mode.\n'
+      exit 0 ;;
+    --minimized) args+=("$1"); shift ;;
+    *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
+  esac
+done
+if ((headless)); then
+  exec "$lib/openless-linux-web" --headless
+fi
+case "$frontend" in
+  qt|gtk|auto) ;;
+  *) echo "Unknown frontend: $frontend (choose qt, gtk, or auto)" >&2; exit 2 ;;
+esac
+# The CLI edition deliberately contains neither shell. Do not probe/build a GUI
+# or require a display just because the user launched the common entry point.
+if [[ ! -x "$lib/openless-qt" && ! -x "$lib/openless-gtk" ]]; then
+  echo 'OpenLess CLI-only mode: running headless in foreground; use openless ctl daemon start for background operation.' >&2
+  exec "$lib/openless-linux-web" --headless
+fi
+case "$frontend" in
+  qt|gtk) ;;
+  auto)
+    if [[ -x "$lib/openless-qt" ]]; then
+      frontend=qt
+    elif [[ -x "$lib/openless-gtk" ]]; then
+      frontend=gtk
+    else
+      echo "No GUI frontend installed under $lib; use \`openless --headless\`" >&2
+      exit 1
+    fi
+    ;;
+  *) echo "Unknown frontend: $frontend (choose qt, gtk, or auto)" >&2; exit 2 ;;
+esac
+binary="$lib/openless-$frontend"
+if [[ ! -x "$binary" ]]; then
+  if [[ "$frontend" == "qt" && -x "$lib/openless-gtk" ]]; then
+    echo "Qt frontend unavailable ($binary); falling back to GTK frontend" >&2
+    binary="$lib/openless-gtk"
+  else
+    echo "Frontend $frontend is not installed: $binary" >&2
+    exit 1
+  fi
+fi
+# Login entries always use the default launcher rather than pinning a toolkit.
+export OPENLESS_LAUNCHER="$bin_dir/openless"
+# Bash 3.2 (macOS) treats an empty array as unset under nounset.
+exec "$binary" ${args[@]+"${args[@]}"}

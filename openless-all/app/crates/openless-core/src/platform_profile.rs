@@ -162,6 +162,7 @@ pub struct PlatformProfile {
     pub default_asr_provider: String,
     pub activity_apps_file: String,
     pub front_app_label_has_bundle_id: bool,
+    pub enrich_linux_app_catalog: bool,
     pub local_asr_storage_namespace: String,
     pub deprecated_preference_keys: Vec<String>,
     pub preference_extensions: Vec<PreferenceExtensionSpec>,
@@ -181,6 +182,7 @@ impl PlatformProfile {
             default_asr_provider: "volcengine".into(),
             activity_apps_file: "activity-apps.json".into(),
             front_app_label_has_bundle_id: false,
+            enrich_linux_app_catalog: false,
             local_asr_storage_namespace: "OpenLess".into(),
             deprecated_preference_keys: Vec::new(),
             preference_extensions: Vec::new(),
@@ -236,11 +238,13 @@ impl PlatformProfile {
     }
 
     pub fn linux() -> Self {
-        Self::new(
+        let mut profile = Self::new(
             Self::desktop_capabilities(),
             HotkeyAdapterKind::Fcitx5,
             BuiltinShortcutPlatformRules::linux(),
-        )
+        );
+        profile.enrich_linux_app_catalog = true;
+        profile
     }
 
     pub fn android(supports_local_asr: bool) -> Self {

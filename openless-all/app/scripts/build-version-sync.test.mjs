@@ -41,7 +41,7 @@ try {
   const allDir = join(sandbox, 'openless-all');
   const appDir = join(allDir, 'app');
   mkdirSync(appDir, { recursive: true });
-  mkdirSync(join(allDir, 'linux', 'egui'), { recursive: true });
+  mkdirSync(join(allDir, 'linux', 'host'), { recursive: true });
   mkdirSync(join(allDir, 'ios', 'Config'), { recursive: true });
 
   writeFileSync(join(sandbox, 'VERSION'), '2.0.3\n');
@@ -105,7 +105,7 @@ try {
       ].join('\n'),
     );
   }
-  writeFileSync(join(allDir, 'linux', 'egui', 'package-revision'), '94\n');
+  writeFileSync(join(allDir, 'linux', 'host', 'package-revision'), '94\n');
   writeFileSync(
     join(allDir, 'ios', 'Config', 'Version.xcconfig'),
     'MARKETING_VERSION = 0.1.0\nCURRENT_PROJECT_VERSION = 16\n',

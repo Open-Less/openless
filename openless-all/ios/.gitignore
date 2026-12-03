@@ -22,5 +22,8 @@ Resources/Rime/build/
 Resources/Rime/user.yaml
 Resources/Prediction/*.sqlite3
 Resources/Prediction/*.building.sqlite3
-# Generated from project.yml via XcodeGen (scripts/build.sh, scripts/test.sh, scripts/preview.sh).
-OpenLess.xcodeproj/
+!OpenLess.xcodeproj/
+!OpenLess.xcodeproj/project.pbxproj
+!OpenLess.xcodeproj/xcshareddata/
+!OpenLess.xcodeproj/xcshareddata/xcschemes/
+!OpenLess.xcodeproj/xcshareddata/xcschemes/*.xcscheme

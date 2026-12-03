@@ -133,6 +133,9 @@
         "running": true,
         "processingDictations": [],
         "dictation": {
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null,
           "phase": "idle",
           "sessionId": null,
           "elapsedMs": 0,
@@ -384,11 +387,11 @@
               "counts": {},
               "deviceSettingsToReview": [],
               "conflicts": [],
-              "localUpdatedAt": null,
-              "remoteUpdatedAt": null,
               "localDeviceOs": null,
+              "localUpdatedAt": null,
+              "recommendedMode": null,
               "remoteDeviceOs": null,
-              "recommendedMode": null
+              "remoteUpdatedAt": null
             }
           }
         }
@@ -597,6 +600,9 @@
         "running": true,
         "processingDictations": [],
         "dictation": {
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null,
           "phase": "idle",
           "sessionId": null,
           "elapsedMs": 0,

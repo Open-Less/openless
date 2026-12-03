@@ -30,6 +30,13 @@ static void expect(bool actual, const char *what) {
 }
 
 int main() {
+    openless_hotkeys::CaptureKeys capture;
+    expect(capture.passThrough(true, 42, false, false), "recording forwards the bound key");
+    expect(capture.passThrough(false, 42, false, true), "held key cannot trigger on close");
+    expect(capture.passThrough(false, 42, true, false), "late release remains captured");
+    expect(!capture.passThrough(false, 42, false, false), "fresh press resumes actions");
+    expect(capture.passThrough(true, 42, false, false), "new capture starts");
+    expect(!capture.passThrough(false, 42, false, false), "fresh press recovers from a missed release");
     // 1. The reported bug: Ctrl+Shift+; registered as ';' + Shift must fire
     //    when the frontend reports the level-applied ':' symbol.
     expect(matches(':', kCtrl | kShift, ';', kCtrl | kShift),

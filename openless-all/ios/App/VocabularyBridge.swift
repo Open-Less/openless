@@ -12,34 +12,17 @@ import OpenLessShared
   @Published private(set) var errorMessage: String?
   private let control: Control
   private let mailbox: Mailbox?
-  private var pendingRefresh = false
 
   init(control: @escaping Control, mailbox: Mailbox?) {
     self.control = control
     self.mailbox = mailbox
   }
   func refresh() async throws {
-    if isBusy {
-      pendingRefresh = true
-      return
-    }
+    guard !isBusy else { throw VocabularyBridgeError.busy }
     isBusy = true
-    defer {
-      isBusy = false
-      if pendingRefresh {
-        pendingRefresh = false
-        Task { @MainActor [weak self] in
-          try? await self?.refresh()
-        }
-      }
-    }
-    do {
-      try await load()
-      errorMessage = nil
-    } catch {
-      errorMessage = "词典确认状态不可用，请刷新后重试。"
-      throw error
-    }
+    defer { isBusy = false }
+    do { try await load(); errorMessage = nil }
+    catch { clearPublishedState(); throw error }
   }
   /// Call only from an explicit confirmation UI (including manual add/update).
   /// Never invoke this for all rows returned by a vocabulary refresh.
@@ -62,23 +45,12 @@ import OpenLessShared
   private func mutate(_ request: [String: Any]) async throws {
     guard !isBusy else { throw VocabularyBridgeError.busy }
     isBusy = true
-    defer {
-      isBusy = false
-      if pendingRefresh {
-        pendingRefresh = false
-        Task { @MainActor [weak self] in
-          try? await self?.refresh()
-        }
-      }
-    }
+    defer { isBusy = false }
     do {
       _ = try await send(request)
       try await load()
       errorMessage = nil
-    } catch {
-      errorMessage = "词典确认状态不可用，请刷新后重试。"
-      throw error
-    }
+    } catch { clearPublishedState(); throw error }
   }
   private func send(_ request: [String: Any]) async throws -> Data {
     let data = try await control(["action": "vocabularyBridge", "request": request])

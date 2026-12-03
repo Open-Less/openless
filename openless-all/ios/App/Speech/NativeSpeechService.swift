@@ -17,14 +17,11 @@ final class NativeSpeechService {
 
   func prepare(provider: String, allowDownload: Bool) async throws {
     if provider == "apple-speech" {
-      guard await AppleSpeechService.speechAuthorization() == .authorized else { throw VoiceFailure.permission }
+      guard await AppleSpeechService.permissions() else { throw VoiceFailure.permission }
       try await AppleSpeechService.prepareAssets(allowDownload: allowDownload)
       return
     }
-    try await prepareLocalModel(provider: provider)
-  }
-
-  private func prepareLocalModel(provider: String) async throws {
+    guard await AppleSpeechService.microphonePermission() else { throw VoiceFailure.permission }
     if provider == "sensevoice" || provider == "ios-sensevoice" {
       guard let model = Bundle.main.url(forResource: "model.int8", withExtension: "onnx", subdirectory: "SenseVoice"),
         let tokens = Bundle.main.url(forResource: "tokens", withExtension: "txt", subdirectory: "SenseVoice")
@@ -49,7 +46,7 @@ final class NativeSpeechService {
       if provider == "apple-speech" {
         try await apple.start(id: id, preview: preview, failed: failed)
       } else {
-        try await prepareLocalModel(provider: provider)
+        try await prepare(provider: provider, allowDownload: false)
       }
       guard session === current, !Task.isCancelled else { throw VoiceFailure.cancelled }
     } catch {

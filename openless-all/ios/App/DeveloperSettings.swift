@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Combine
 
 struct DeveloperConfiguration: Decodable {
   struct Preferences: Decodable { let pipelineMode: String; let multimodalPipelineEnabled: Bool }
@@ -53,39 +53,17 @@ struct DeveloperChannel: Decodable, Identifiable {
   var title: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? providerType }
 }
 
-@MainActor final class DeveloperSettings: ObservableObject {
+final class DeveloperSettings: ObservableObject {
   private weak var core: CoreBridge?
-  private var refreshRevision = 0
-  private var refreshing = false
   @Published var configuration: DeveloperConfiguration?
   @Published var busy = false
   @Published var error: String?
   var onConfigurationChange: ((Bool) -> Void)?
-  func connect(_ core: CoreBridge?) {
-    guard self.core !== core else { return }
-    self.core = core
-    refreshRevision &+= 1
-    refreshing = false
-    configuration = nil
-    error = nil
-  }
-  func refresh(afterMutation: Bool = false) async {
-    guard core != nil else { return }
-    guard afterMutation || (!refreshing && !busy) else { return }
-    refreshRevision &+= 1
-    let revision = refreshRevision
-    refreshing = true
-    defer { if refreshRevision == revision { refreshing = false } }
-    do {
-      let next: DeveloperConfiguration = try await request(["action": "snapshot"])
-      guard refreshRevision == revision else { return }
-      configuration = next
-      error = nil
-    } catch is CancellationError {
-    } catch {
-      guard refreshRevision == revision else { return }
-      self.error = error.localizedDescription
-    }
+  func connect(_ core: CoreBridge?) { self.core = core; configuration = nil; error = nil }
+  func refresh() async {
+    do { configuration = try await request(["action": "snapshot"]); error = nil }
+    catch is CancellationError {}
+    catch { configuration = nil; self.error = error.localizedDescription }
   }
   private func request<T: Decodable>(_ action: [String: Any]) async throws -> T {
     guard let core else { throw DeveloperError.unavailable }
@@ -101,18 +79,18 @@ struct DeveloperChannel: Decodable, Identifiable {
     do {
       guard let core else { throw DeveloperError.unavailable }
       _ = try await core.control(action)
+      await refresh()
+      if changesRuntime { onConfigurationChange?(affectsSpeech) }
+      return true
     } catch {
       let message = error.localizedDescription
-      await refresh(afterMutation: true)
+      await refresh()
       if changesRuntime { onConfigurationChange?(affectsSpeech) }
       self.error = "配置可能部分保存，请核对刷新后的状态。\n" + message
       return false
     }
-    await refresh(afterMutation: true)
-    if changesRuntime { onConfigurationChange?(affectsSpeech) }
-    return true
   }
-  nonisolated static func affectsSpeechPreparation(_ action: [String: Any], currentPipeline: String?) -> Bool {
+  static func affectsSpeechPreparation(_ action: [String: Any], currentPipeline: String?) -> Bool {
     if let kind = action["kind"] as? String { return kind != "llm" }
     if action["action"] as? String == "updateSettings" {
       return action["pipelineMode"] as? String != currentPipeline

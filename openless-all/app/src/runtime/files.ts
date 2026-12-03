@@ -1,4 +1,4 @@
-import { getRuntimeEnvironment } from './environment';
+import { getRuntimeEnvironment, isLinuxHost } from './environment';
 import { invokeOrPreview, requireBackendReady } from './transport';
 
 const zipFilter = [{ name: 'Style Pack ZIP', extensions: ['zip'] }];
@@ -39,8 +39,12 @@ export async function selectDirectory(options: {
   previewPath?: string;
   prompt?: { label: string; value?: string };
 }): Promise<string | null> {
-  const { host } = getRuntimeEnvironment();
+  const environment = getRuntimeEnvironment();
+  const { host } = environment;
   if (host === 'preview' && options.previewPath !== undefined) return options.previewPath;
+  if (isLinuxHost(environment)) {
+    return invokeOrPreview('pick_directory', { title: options.title }, () => null);
+  }
   if (host !== 'tauri') {
     // Harmony can accept a user-entered path but does not expose a directory picker.
     if (host === 'harmony') await requireBackendReady();

@@ -1579,7 +1579,7 @@ impl DspProcessor {
     }
 
     #[cfg(feature = "dsp")]
-    fn apply_speex(&mut self, data: &mut Vec<f32>, channels: usize, intensity: f32) {
+    fn apply_speex(&mut self, data: &mut [f32], channels: usize, intensity: f32) {
         let input_len = data.len();
 
         // Stereo: separate channels, process each with independent state, re-interleave

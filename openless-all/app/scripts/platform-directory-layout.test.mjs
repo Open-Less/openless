@@ -16,8 +16,9 @@ const required = [
   'android/aidl',
   'harmony/entry/src/main/cpp/CMakeLists.txt',
   'harmony/rust/Cargo.toml',
-  'linux/egui/Cargo.toml',
-  'linux/egui/package-revision',
+  'linux/host/Cargo.toml',
+  'linux/host/package-revision',
+  'linux/web/Cargo.toml',
   'linux/fcitx5-plugin/CMakeLists.txt',
   'windows/ime/OpenLessIme.sln',
   'windows/nsis/openless-ime-hooks.nsh',
@@ -77,7 +78,7 @@ for (const [platform, paths] of [
       `${platform} Tauri asset: ${path}`,
     );
 }
-for (const member of ['linux/egui', 'harmony/rust']) {
+for (const member of ['linux/host', 'linux/web', 'harmony/rust']) {
   assert.match(read(`${member}/Cargo.toml`), /workspace = "\.\.\/\.\.\/app"/);
   assert.match(read(`${member}/Cargo.toml`), /path = "\.\.\/\.\.\/app\/crates\/openless-core"/);
   assert.ok(read('app/Cargo.toml').includes(`"../${member}"`));

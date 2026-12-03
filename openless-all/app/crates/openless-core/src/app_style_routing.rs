@@ -167,18 +167,48 @@ pub(crate) struct AppStyleStore {
 }
 
 impl AppStyleStore {
+    #[cfg(test)]
     pub(crate) fn open(data_dir: &Path, base_url: Option<reqwest::Url>) -> Self {
+        Self::open_with_linux_enrichment(data_dir, base_url, false)
+    }
+
+    pub(crate) fn open_with_profile(
+        data_dir: &Path,
+        base_url: Option<reqwest::Url>,
+        profile: &crate::PlatformProfile,
+    ) -> Self {
+        Self::open_with_linux_enrichment(data_dir, base_url, profile.enrich_linux_app_catalog)
+    }
+
+    fn open_with_linux_enrichment(
+        data_dir: &Path,
+        base_url: Option<reqwest::Url>,
+        enrich_linux: bool,
+    ) -> Self {
         let path = data_dir.join("app-style-routing.json");
         Self {
-            catalog: Arc::new(AppCatalogStore::open(data_dir, base_url)),
+            catalog: Arc::new(AppCatalogStore::open_with_linux_enrichment(
+                data_dir,
+                base_url,
+                enrich_linux,
+            )),
             state: Mutex::new(read_or_default(&path)),
             path,
         }
     }
 
     pub(crate) fn in_memory() -> Self {
+        Self::in_memory_with_linux_enrichment(false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_memory_with_profile(profile: &crate::PlatformProfile) -> Self {
+        Self::in_memory_with_linux_enrichment(profile.enrich_linux_app_catalog)
+    }
+
+    fn in_memory_with_linux_enrichment(enrich_linux: bool) -> Self {
         Self {
-            catalog: Arc::new(AppCatalogStore::in_memory()),
+            catalog: Arc::new(AppCatalogStore::in_memory_with_linux_enrichment(enrich_linux)),
             path: PathBuf::new(),
             state: Mutex::new(Ok(RoutingState::default())),
         }
@@ -567,6 +597,19 @@ mod tests {
         assert_eq!(reopened.snapshot().unwrap().apps[0].category, None);
         assert_eq!(reopened.candidates(&editor), ["specific-style"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn offline_linux_categories_select_styles_and_preserve_manual_overrides() {
+        let store = AppStyleStore::in_memory_with_profile(&crate::PlatformProfile::linux());
+        let app = InputApp { id: "linux:code".into(), name: "code".into() };
+        store.set(AppStyleAssignment::Category { category: "coding".into(), style_pack_id: Some("code-style".into()) }).unwrap();
+        assert_eq!(store.candidates(&app), ["code-style"]);
+        store.observe(&app).unwrap();
+        store.set(AppStyleAssignment::App { app_id: app.id.clone(), style_pack_id: Some("explicit-style".into()) }).unwrap();
+        assert_eq!(store.candidates(&app), ["explicit-style", "code-style"]);
+        store.set(AppStyleAssignment::Membership { member_id: "catalog:vscode".into(), category: None }).unwrap();
+        assert_eq!(store.candidates(&app), ["explicit-style"]);
     }
 
     #[test]

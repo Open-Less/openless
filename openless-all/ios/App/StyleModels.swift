@@ -1,6 +1,6 @@
 import Foundation
 
-struct InstalledStyle: Codable, Identifiable {
+struct InstalledStyle: Decodable, Identifiable {
   let id: String
   let name: String
   let description: String
@@ -14,48 +14,21 @@ struct InstalledStyle: Codable, Identifiable {
   let originAuthorLogin: String?
   var isRaw: Bool { id == "builtin.raw" }
   var canRemove: Bool { kind == "imported" }
-
-  func replacing(enabled: Bool? = nil, active: Bool? = nil) -> InstalledStyle {
-    InstalledStyle(
-      id: id,
-      name: name,
-      description: description,
-      version: version,
-      kind: kind,
-      baseMode: baseMode,
-      enabled: enabled ?? self.enabled,
-      active: active ?? self.active,
-      recommendedModel: recommendedModel,
-      originPackId: originPackId,
-      originAuthorLogin: originAuthorLogin
-    )
-  }
 }
 
-struct StyleArchivePolicy: Codable, Sendable {
+struct StyleArchivePolicy: Decodable, Sendable {
   let format: String
   let maxCompressedBytes: Int
   let stagingDirectory: String
 }
 
-struct StyleLibrarySnapshot: Codable {
+struct StyleLibrarySnapshot: Decodable {
   let packs: [InstalledStyle]
   let activeStylePackId: String
   let archive: StyleArchivePolicy
   let editorSupported: Bool
   let updateSupported: Bool
   let repeatImportBehavior: String
-
-  func replacing(packs: [InstalledStyle], activeStylePackId: String? = nil) -> StyleLibrarySnapshot {
-    StyleLibrarySnapshot(
-      packs: packs,
-      activeStylePackId: activeStylePackId ?? self.activeStylePackId,
-      archive: archive,
-      editorSupported: editorSupported,
-      updateSupported: updateSupported,
-      repeatImportBehavior: repeatImportBehavior
-    )
-  }
 }
 
 struct StyleDetail: Decodable {
@@ -90,8 +63,8 @@ struct StyleDetail: Decodable {
   let runtime: Runtime
 }
 
-struct StyleCapabilities: Codable {
-  struct LLM: Codable {
+struct StyleCapabilities: Decodable {
+  struct LLM: Decodable {
     let enabled: Bool
     let configured: Bool
     let providerSupported: Bool
@@ -99,7 +72,6 @@ struct StyleCapabilities: Codable {
     let model: String
     let availability: String
     let canAttemptPolish: Bool
-    let providerConfiguredAndEnabled: Bool?
     let canAttemptTranslation: Bool
     let verification: String
     let modelAvailability: String
@@ -122,7 +94,7 @@ struct StyleCapabilities: Codable {
   func canChangeEnabled(_ style: InstalledStyle) -> Bool { developerMode || !style.isRaw }
 }
 
-struct MarketStyle: Codable, Identifiable, Hashable {
+struct MarketStyle: Decodable, Identifiable {
   let id: String
   let name: String
   let description: String
@@ -151,8 +123,8 @@ struct MarketStyleDetail: Decodable {
 
 /// Replace this single-target consumer when lane T's Host wire contract lands.
 /// workingLanguages is recognition context, never an ordered target collection.
-struct StyleTranslationConfiguration: Codable {
-  struct Language: Codable, Identifiable {
+struct StyleTranslationConfiguration: Decodable {
+  struct Language: Decodable, Identifiable {
     let code: String
     let nativeName: String
     var id: String { code }
@@ -167,18 +139,4 @@ struct StyleTranslationConfiguration: Codable {
   let targetOrderingSupported: Bool
   let providerLanguageSupport: String
   let effective: Bool
-
-  func replacing(orderedTargets: [String]) -> StyleTranslationConfiguration {
-    StyleTranslationConfiguration(
-      catalog: catalog,
-      targetLanguage: orderedTargets.first ?? targetLanguage,
-      targetLanguages: orderedTargets,
-      workingLanguages: workingLanguages,
-      maxTargets: maxTargets,
-      multipleTargetsSupported: multipleTargetsSupported,
-      targetOrderingSupported: targetOrderingSupported,
-      providerLanguageSupport: providerLanguageSupport,
-      effective: effective
-    )
-  }
 }
