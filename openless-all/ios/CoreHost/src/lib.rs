@@ -23,7 +23,8 @@ use control::ControlAction;
 use openless_core::dictation_context::{DictationContext, DictationStartOptions};
 use openless_core::errors::{BackendError, BackendErrorCode};
 use openless_core::ports::*;
-use openless_core::shared_types::{CredentialsStatus, PlatformCapabilities, UserPreferences};
+use openless_core::shared_types::{CredentialsStatus, UserPreferences};
+use openless_core::PlatformProfile;
 use openless_core::types::{PolishMode, SessionId};
 use openless_core::{
     BackendConfig, BackendDependencies, BackendRepositories, CredentialStore, OpenLessBackend,
@@ -763,13 +764,7 @@ fn create_with_marketplace(
     let backend_config = BackendConfig {
         cache_dir: config.data_dir.join("cache"),
         data_dir: config.data_dir,
-        platform: PlatformCapabilities {
-            platform: "ios".into(),
-            supports_ime_input: true,
-            supports_local_asr: true,
-            supports_in_app_dictation: true,
-            ..Default::default()
-        },
+        platform_profile: PlatformProfile::ios(),
         locale: "zh-CN".into(),
         ..Default::default()
     };

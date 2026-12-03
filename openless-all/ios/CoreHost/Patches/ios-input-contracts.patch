@@ -1,8 +1,8 @@
 diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
-index 9ad7426..111a54d 100644
+index 2d18dc5..5a271b5 100644
 --- a/crates/openless-core/src/api.rs
 +++ b/crates/openless-core/src/api.rs
-@@ -6949,8 +6949,13 @@ impl OpenLessBackend {
+@@ -6981,8 +6981,13 @@ impl OpenLessBackend {
          };
          // Keep finalization outside this critical section. A failed save changes neither
          // the active target nor the remembered choice, and no other preference is overwritten.
@@ -18,7 +18,7 @@ index 9ad7426..111a54d 100644
          state.dictation_context = Some(Arc::new(updated));
          // The common stop boundary must also send the changed context to a streaming engine.
          state.dictation_translation_requested = Some(true);
-@@ -7824,6 +7829,146 @@ impl OpenLessBackend {
+@@ -7856,6 +7861,146 @@ impl OpenLessBackend {
          self.preferences.get()
      }
  
@@ -165,7 +165,7 @@ index 9ad7426..111a54d 100644
      /// Consumes the "first launch of this major version" splash PV marker:
      /// returns false when the config's `splash_seen_version` matches the
      /// given current major (no replay); on mismatch it writes back the major
-@@ -7951,6 +8096,7 @@ impl OpenLessBackend {
+@@ -7992,6 +8137,7 @@ impl OpenLessBackend {
              };
          crate::sync_dictation_hotkey_legacy_fields(&mut previous);
          crate::sync_dictation_hotkey_legacy_fields(&mut preferences);
@@ -173,7 +173,7 @@ index 9ad7426..111a54d 100644
          // The splash marker may only advance via take_splash_playback: when a
          // whole-document submit (old frontend, or a request that hasn't read
          // the marker back) omits the field, serde's default would write the
-@@ -9288,6 +9434,18 @@ impl OpenLessBackend {
+@@ -9341,6 +9487,18 @@ impl OpenLessBackend {
          self.start_reserved_dictation_policy(reservation, options, true).await
      }
  
@@ -192,7 +192,7 @@ index 9ad7426..111a54d 100644
      async fn start_reserved_dictation(
          &self,
          reservation: DictationReservation,
-@@ -9301,6 +9459,16 @@ impl OpenLessBackend {
+@@ -9354,6 +9512,16 @@ impl OpenLessBackend {
          reservation: DictationReservation,
          options: DictationStartOptions,
          terminal_silence_stop: bool,
@@ -209,7 +209,7 @@ index 9ad7426..111a54d 100644
      ) -> Result<SessionId, BackendError> {
          let DictationReservation {
              session_id,
-@@ -9327,7 +9495,17 @@ impl OpenLessBackend {
+@@ -9381,7 +9549,17 @@ impl OpenLessBackend {
              self.reset_dictation_session(session_id);
              return Err(error);
          }
@@ -228,8 +228,8 @@ index 9ad7426..111a54d 100644
              .capture_dictation_context_with_host(
                  &options,
                  DictationContextPurpose::Dictation,
-@@ -9338,7 +9516,9 @@ impl OpenLessBackend {
-                 },
+@@ -9394,7 +9572,9 @@ impl OpenLessBackend {
+                 insertion_preferences.as_deref(),
              )
              .await
 -        {
@@ -239,7 +239,7 @@ index 9ad7426..111a54d 100644
              Ok(mut context) => {
                  if terminal_silence_stop {
                      context.recording.silence_after_ms = Some(15_000);
-@@ -11154,6 +11334,36 @@ impl OpenLessBackend {
+@@ -11297,6 +11477,36 @@ impl OpenLessBackend {
          }
      }
  
@@ -276,7 +276,7 @@ index 9ad7426..111a54d 100644
      async fn capture_dictation_context(
          &self,
          options: &DictationStartOptions,
-@@ -11244,6 +11454,11 @@ impl OpenLessBackend {
+@@ -11391,6 +11601,11 @@ impl OpenLessBackend {
              assigned_ids.iter().map(String::as_str), active_id, &preferences.active_style_pack_id,
          )?;
          let mut captured_options = options.clone();
@@ -288,7 +288,7 @@ index 9ad7426..111a54d 100644
          if !allow_document_context {
              // This switch controls document text, including text supplied by
              // callers. Front-application metadata is still needed for history,
-@@ -14894,6 +15109,285 @@ mod tests {
+@@ -15120,6 +15335,285 @@ mod tests {
          let _ = std::fs::remove_dir_all(data_dir);
      }
  
@@ -574,7 +574,7 @@ index 9ad7426..111a54d 100644
      #[test]
      fn focused_microphone_selection_persists_and_publishes_once() {
          let (backend, _) = backend();
-@@ -16978,6 +17472,7 @@ mod tests {
+@@ -17275,6 +17769,7 @@ mod tests {
              backend.get_preferences().translation_target_language,
              "日本語"
          );
@@ -582,7 +582,7 @@ index 9ad7426..111a54d 100644
          assert_eq!(
              backend.get_preferences().microphone_device_name,
              "next microphone"
-@@ -16994,6 +17489,35 @@ mod tests {
+@@ -17291,6 +17786,35 @@ mod tests {
          backend.shutdown().await.unwrap();
      }
  
@@ -619,7 +619,7 @@ index 9ad7426..111a54d 100644
      async fn translation_picker_save_failure_keeps_active_and_saved_targets() {
          let data_dir = TestDataDir::new("translation-picker-save-failure");
 diff --git a/crates/openless-core/src/auxiliary.rs b/crates/openless-core/src/auxiliary.rs
-index 2fe7f42..030d99f 100644
+index 86924a8..7a05ffe 100644
 --- a/crates/openless-core/src/auxiliary.rs
 +++ b/crates/openless-core/src/auxiliary.rs
 @@ -64,7 +64,106 @@ impl RetranscriptionFailure {
@@ -729,7 +729,7 @@ index 2fe7f42..030d99f 100644
      fn repolish(
          &self,
          request: RepolishRequest,
-@@ -221,6 +320,62 @@ impl AuxiliaryService {
+@@ -229,6 +328,62 @@ impl AuxiliaryService {
  }
  
  impl AuxiliaryApi for AuxiliaryService {
@@ -792,7 +792,7 @@ index 2fe7f42..030d99f 100644
      fn repolish(
          &self,
          request: RepolishRequest,
-@@ -626,6 +781,50 @@ mod tests {
+@@ -635,6 +790,50 @@ mod tests {
          }
      }
  
@@ -844,7 +844,7 @@ index 2fe7f42..030d99f 100644
      async fn untouched_builtin_raw_repolish_is_a_true_passthrough() {
          let (service, path) = service(
 diff --git a/crates/openless-core/src/cloud_providers.rs b/crates/openless-core/src/cloud_providers.rs
-index 8f7617e..6138a7d 100644
+index 1132196..269f12d 100644
 --- a/crates/openless-core/src/cloud_providers.rs
 +++ b/crates/openless-core/src/cloud_providers.rs
 @@ -1218,7 +1218,91 @@ fn usage_purpose(context: &DictationContext) -> crate::usage_ledger::ServicePurp
@@ -939,11 +939,34 @@ index 8f7617e..6138a7d 100644
      fn polish(
          &self,
          session_id: SessionId,
+diff --git a/crates/openless-core/src/cloud_sync_e2ee/service.rs b/crates/openless-core/src/cloud_sync_e2ee/service.rs
+index 4b6bfbf..4a260b9 100644
+--- a/crates/openless-core/src/cloud_sync_e2ee/service.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee/service.rs
+@@ -850,7 +850,17 @@ impl EncryptedSyncService {
+                 .marketplace
+                 .sync_identity()
+                 .await
+-                .map_err(|_| error("sign_in_required"))?;
++                .map_err(|err| match err.code {
++                    crate::BackendErrorCode::PermissionDenied => error("sign_in_required"),
++                    crate::BackendErrorCode::Cancelled => error("account_changed"),
++                    crate::BackendErrorCode::Provider
++                        if err.message == "github_identity_rate_limited" =>
++                    {
++                        error("rate_limited")
++                    }
++                    crate::BackendErrorCode::Provider => error("transport_failed"),
++                    _ => error("sign_in_required"),
++                })?;
+             self.check_cancelled()?;
+             let session = transport
+                 .exchange(token.expose_secret(), &account.github_id)
 diff --git a/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs b/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs
-index 18aaed2..b0880cd 100644
+index 95e66c3..563f557 100644
 --- a/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs
 +++ b/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs
-@@ -382,6 +382,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
+@@ -389,6 +389,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
          shape: PreferenceShape::TextList,
          reason: "portable_setting",
      },
@@ -958,12 +981,12 @@ index 18aaed2..b0880cd 100644
          rust_name: "translation_target_language",
          key: "translationTargetLanguage",
 diff --git a/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs b/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs
-index 09faa45..7d53ddc 100644
+index d725ce4..733b3f0 100644
 --- a/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs
 +++ b/crates/openless-core/src/cloud_sync_e2ee_documents/tests.rs
-@@ -108,6 +108,22 @@ fn all_current_preference_fields_have_an_explicit_registration() {
-                 .map(|(name, _)| name)
-         })
+@@ -110,6 +110,22 @@ fn all_current_preference_fields_have_an_explicit_registration() {
+         // The flattened map has no wire key. Its entries are classified by the host.
+         .filter(|name| *name != "host_extensions")
          .collect();
 +    // Wire-presence metadata is not persisted or synced. Verify the explicit
 +    // exception against actual serialization rather than exempting new fields.
@@ -984,11 +1007,54 @@ index 09faa45..7d53ddc 100644
      let registered: std::collections::BTreeSet<_> = registry::PREFERENCE_FIELDS
          .iter()
          .map(|field| field.rust_name)
+diff --git a/crates/openless-core/src/compat_v1_wire.rs b/crates/openless-core/src/compat_v1_wire.rs
+index 27ee9eb..6e128e9 100644
+--- a/crates/openless-core/src/compat_v1_wire.rs
++++ b/crates/openless-core/src/compat_v1_wire.rs
+@@ -124,6 +124,8 @@ struct UserPreferencesWire {
+     #[serde(default)]
+     translation_target_language: String,
+     #[serde(default)]
++    translation_target_languages: Option<Vec<String>>,
++    #[serde(default)]
+     chinese_script_preference: ChineseScriptPreference,
+     #[serde(default)]
+     output_language_preference: OutputLanguagePreference,
+@@ -526,6 +528,17 @@ impl UserPreferencesWire {
+         } else {
+             skip_auto_style_hotkey
+         };
++        let translation_target_languages_present = wire.translation_target_languages.is_some();
++        let translation_target_language_input = wire
++            .translation_target_languages
++            .as_ref()
++            .filter(|targets| targets.is_empty())
++            .map(|_| wire.translation_target_language.clone());
++        let (translation_target_languages, translation_target_language) =
++            crate::settings::migrate_translation_targets(
++                wire.translation_target_languages,
++                &wire.translation_target_language,
++            );
+         Ok(UserPreferences {
+             hotkey,
+             dictation_hotkey,
+@@ -599,7 +612,10 @@ impl UserPreferencesWire {
+             ),
+             windows_show_openless_in_keyboard_list: wire.windows_show_openless_in_keyboard_list,
+             working_languages: wire.working_languages,
+-            translation_target_language: wire.translation_target_language,
++            translation_target_language,
++            translation_target_languages,
++            translation_target_languages_present,
++            translation_target_language_input,
+             chinese_script_preference: wire.chinese_script_preference,
+             output_language_preference: wire.output_language_preference,
+             qa_hotkey: if profile.hotkeys.supports_qa_hotkey {
 diff --git a/crates/openless-core/src/dictation_context.rs b/crates/openless-core/src/dictation_context.rs
-index 34a4aa2..f83da74 100644
+index 77e4910..0151e97 100644
 --- a/crates/openless-core/src/dictation_context.rs
 +++ b/crates/openless-core/src/dictation_context.rs
-@@ -44,6 +44,9 @@ pub enum DictationOutputTarget {
+@@ -62,6 +62,9 @@ pub enum DictationOutputTarget {
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub struct DictationStartOptions {
      pub translation_requested: bool,
@@ -998,7 +1064,7 @@ index 34a4aa2..f83da74 100644
      pub skip_auto_style: bool,
      pub audio_source: DictationAudioSource,
      pub insert_text: bool,
-@@ -57,6 +60,7 @@ impl Default for DictationStartOptions {
+@@ -75,6 +78,7 @@ impl Default for DictationStartOptions {
      fn default() -> Self {
          Self {
              translation_requested: false,
@@ -1006,7 +1072,7 @@ index 34a4aa2..f83da74 100644
              skip_auto_style: false,
              audio_source: DictationAudioSource::Microphone,
              insert_text: true,
-@@ -134,6 +138,8 @@ pub struct DictationPolishContext {
+@@ -152,6 +156,8 @@ pub struct DictationPolishContext {
      pub hotwords: Vec<String>,
      pub working_languages: Vec<String>,
      pub translation_target_language: String,
@@ -1015,7 +1081,7 @@ index 34a4aa2..f83da74 100644
      pub translation_active: bool,
      pub edit_plan_input: bool,
      /// Selected text uses its own prompt envelope, separate from voice transcripts.
-@@ -313,8 +319,12 @@ impl DictationContext {
+@@ -345,8 +351,12 @@ impl DictationContext {
              omni,
          } = providers;
          let hotwords = normalize_hotwords(hotwords);
@@ -1030,7 +1096,7 @@ index 34a4aa2..f83da74 100644
          let translation_active = translation_effective(
              options.translation_requested,
              &translation_target_language,
-@@ -453,6 +463,7 @@ impl DictationContext {
+@@ -486,6 +496,7 @@ impl DictationContext {
                  hotwords,
                  working_languages: preferences.working_languages.clone(),
                  translation_target_language,
@@ -1038,7 +1104,7 @@ index 34a4aa2..f83da74 100644
                  translation_active,
                  edit_plan_input: false,
                  selection_input: false,
-@@ -1049,6 +1060,56 @@ mod tests {
+@@ -1084,6 +1095,56 @@ mod tests {
          assert_eq!(local_asr_fallback(&no_model, &cloud_asr(), true), None);
      }
  
@@ -1096,10 +1162,10 @@ index 34a4aa2..f83da74 100644
      fn selection_polish_uses_the_selected_text_envelope() {
          let mut context = DictationContext::default();
 diff --git a/crates/openless-core/src/dictation_engine.rs b/crates/openless-core/src/dictation_engine.rs
-index 9505d15..5aaa8df 100644
+index 13988e1..f17b9b2 100644
 --- a/crates/openless-core/src/dictation_engine.rs
 +++ b/crates/openless-core/src/dictation_engine.rs
-@@ -1456,6 +1456,13 @@ impl PipelineDictationEngine {
+@@ -1486,6 +1486,13 @@ impl PipelineDictationEngine {
                  !materials.has_text_materials() && context.skips_polish_for_short_text(&transcript.text);
              // Optional polish may be skipped after fallback; an explicit translation is still required.
              let translation_active = context.polish.translation_active;
@@ -1113,7 +1179,7 @@ index 9505d15..5aaa8df 100644
              let uses_polisher = !strategy_skips
                  && context.uses_llm_polisher()
                  && !transcript.text.trim().is_empty()
-@@ -1534,6 +1541,16 @@ impl PipelineDictationEngine {
+@@ -1564,6 +1571,16 @@ impl PipelineDictationEngine {
                          )
                          .await
                  };
@@ -1130,7 +1196,7 @@ index 9505d15..5aaa8df 100644
                  let result = match output {
                      Ok(text) => (text, false, true),
                      // Offline after local recognition: the raw transcript is the
-@@ -4770,6 +4787,37 @@ mod tests {
+@@ -4800,6 +4817,37 @@ mod tests {
          assert_eq!(result.polished_text, "raw text");
      }
  
@@ -1168,6 +1234,40 @@ index 9505d15..5aaa8df 100644
      #[tokio::test]
      async fn custom_strategy_skip_bypasses_the_polisher() {
          let fixture = fixture_engine(
+diff --git a/crates/openless-core/src/domains.rs b/crates/openless-core/src/domains.rs
+index 17e8fde..8be8601 100644
+--- a/crates/openless-core/src/domains.rs
++++ b/crates/openless-core/src/domains.rs
+@@ -1520,6 +1520,12 @@ pub enum OAuthPollResult {
+     Error { message: String },
+ }
+ 
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct VerifiedGithubIdentity {
++    pub github_id: u64,
++    pub login: String,
++}
++
+ pub trait MarketplaceApi: Send + Sync {
+     fn list(
+         &self,
+@@ -1557,6 +1563,16 @@ pub trait MarketplaceApi: Send + Sync {
+         flow_id: Option<String>,
+     ) -> BoxFuture<'static, Result<(), BackendError>>;
+     fn logout(&self) -> BoxFuture<'static, Result<(), BackendError>>;
++    fn verify_github_identity(
++        &self,
++    ) -> BoxFuture<'static, Result<VerifiedGithubIdentity, BackendError>> {
++        Box::pin(async {
++            Err(BackendError::new(
++                BackendErrorCode::Unsupported,
++                "verify_github_identity is not configured",
++            ))
++        })
++    }
+ }
+ 
+ pub trait CodingAgentApi: Send + Sync {
 diff --git a/crates/openless-core/src/language_catalog.rs b/crates/openless-core/src/language_catalog.rs
 index 6bcfcf2..b8ac2f0 100644
 --- a/crates/openless-core/src/language_catalog.rs
@@ -1210,8 +1310,178 @@ index 6bcfcf2..b8ac2f0 100644
      #[test]
      fn extended_names_route_to_iso_and_apple_identifiers() {
          for (name, code, locale) in [
+diff --git a/crates/openless-core/src/marketplace.rs b/crates/openless-core/src/marketplace.rs
+index 7b11880..c3366a6 100644
+--- a/crates/openless-core/src/marketplace.rs
++++ b/crates/openless-core/src/marketplace.rs
+@@ -466,7 +466,25 @@ impl MarketplaceService {
+         &self,
+     ) -> Result<(SecretValue, crate::cloud_sync_e2ee_protocol::types::Account), BackendError> {
+         use crate::cloud_sync_e2ee_protocol::types::{Account, GithubId};
+-        use futures_util::StreamExt;
++        let (token, identity) = self.fetch_github_identity().await?;
++        let github_id = GithubId::parse(&identity.github_id.to_string()).map_err(|_| {
++            BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_invalid_response",
++            )
++        })?;
++        Ok((
++            token,
++            Account {
++                github_id,
++                login: identity.login,
++            },
++        ))
++    }
++
++    async fn fetch_github_identity(
++        &self,
++    ) -> Result<(SecretValue, crate::domains::VerifiedGithubIdentity), BackendError> {
+         let token = self.read_access_token().await?;
+         let response = crate::net::credential_http_for_url(self.config.github_user_url.as_str())
+             .get(self.config.github_user_url.clone())
+@@ -476,16 +494,65 @@ impl MarketplaceService {
+             .bearer_auth(token.expose_secret())
+             .send()
+             .await
+-            .map_err(|_| Self::authentication_required())?;
+-        if !response.status().is_success() {
+-            return Err(Self::authentication_required());
++            .map_err(|_| {
++                BackendError::new(
++                    BackendErrorCode::Provider,
++                    "github_identity_network_unavailable",
++                )
++            })?;
++        let status = response.status();
++        if status == reqwest::StatusCode::UNAUTHORIZED {
++            return match self.read_access_token().await {
++                Ok(current) if current == token => Err(BackendError::new(
++                    BackendErrorCode::PermissionDenied,
++                    "github_token_revoked",
++                )),
++                _ => Err(BackendError::new(
++                    BackendErrorCode::Cancelled,
++                    "github_token_changed",
++                )),
++            };
++        }
++        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
++            return Err(BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_rate_limited",
++            ));
++        }
++        if status == reqwest::StatusCode::FORBIDDEN {
++            let rate_limited = response
++                .headers()
++                .get("x-ratelimit-remaining")
++                .and_then(|v| v.to_str().ok())
++                == Some("0")
++                || response.headers().contains_key("retry-after");
++            let reason = if rate_limited {
++                "github_identity_rate_limited"
++            } else {
++                "github_identity_forbidden"
++            };
++            return Err(BackendError::new(BackendErrorCode::Provider, reason));
++        }
++        if !status.is_success() {
++            return Err(BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_upstream_error",
++            ));
+         }
+         let mut bytes = Vec::new();
+         let mut stream = response.bytes_stream();
+         while let Some(chunk) = stream.next().await {
+-            let chunk = chunk.map_err(|_| Self::authentication_required())?;
++            let chunk = chunk.map_err(|_| {
++                BackendError::new(
++                    BackendErrorCode::Provider,
++                    "github_identity_network_unavailable",
++                )
++            })?;
+             if bytes.len().saturating_add(chunk.len()) > 16 * 1024 {
+-                return Err(Self::authentication_required());
++                return Err(BackendError::new(
++                    BackendErrorCode::Provider,
++                    "github_identity_invalid_response",
++                ));
+             }
+             bytes.extend_from_slice(&chunk);
+         }
+@@ -494,25 +561,42 @@ impl MarketplaceService {
+             id: u64,
+             login: String,
+         }
+-        let user: User =
+-            serde_json::from_slice(&bytes).map_err(|_| Self::authentication_required())?;
+-        if user.login.is_empty()
+-            || user.login.len() > 128
+-            || self.read_access_token().await? != token
+-        {
+-            return Err(Self::authentication_required());
++        let user: User = serde_json::from_slice(&bytes).map_err(|_| {
++            BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_invalid_response",
++            )
++        })?;
++        if user.login.is_empty() || user.login.len() > 128 {
++            return Err(BackendError::new(
++                BackendErrorCode::Provider,
++                "github_identity_invalid_response",
++            ));
++        }
++        match self.read_access_token().await {
++            Ok(current) if current == token => {}
++            _ => {
++                return Err(BackendError::new(
++                    BackendErrorCode::Cancelled,
++                    "github_token_changed",
++                ));
++            }
+         }
+-        let github_id =
+-            GithubId::parse(&user.id.to_string()).map_err(|_| Self::authentication_required())?;
+         Ok((
+             token,
+-            Account {
+-                github_id,
++            crate::domains::VerifiedGithubIdentity {
++                github_id: user.id,
+                 login: user.login,
+             },
+         ))
+     }
+ 
++    async fn verify_github_identity_impl(
++        &self,
++    ) -> Result<crate::domains::VerifiedGithubIdentity, BackendError> {
++        Ok(self.fetch_github_identity().await?.1)
++    }
++
+     async fn clear_authentication(&self) -> Result<(), BackendError> {
+         self.auth_tombstoned.store(true, Ordering::Release);
+         let remove_result = self.credential_store.remove(Self::token_key()?).await;
+@@ -1151,6 +1235,13 @@ impl MarketplaceApi for MarketplaceService {
+         let this = self.clone();
+         Box::pin(async move { this.clear_authentication().await })
+     }
++
++    fn verify_github_identity(
++        &self,
++    ) -> BoxFuture<'static, Result<crate::domains::VerifiedGithubIdentity, BackendError>> {
++        let this = self.clone();
++        Box::pin(async move { this.verify_github_identity_impl().await })
++    }
+ }
+ 
+ async fn read_bounded_json<T: serde::de::DeserializeOwned>(
 diff --git a/crates/openless-core/src/ports.rs b/crates/openless-core/src/ports.rs
-index 62e6e69..6befebf 100644
+index 919c5dd..3d3e479 100644
 --- a/crates/openless-core/src/ports.rs
 +++ b/crates/openless-core/src/ports.rs
 @@ -908,6 +908,15 @@ impl<T: DictationEngine + ?Sized> PreparedTranscription for DeferredDictationPre
@@ -1231,24 +1501,25 @@ index 62e6e69..6befebf 100644
          &self,
          session_id: SessionId,
 diff --git a/crates/openless-core/src/preference_patch.rs b/crates/openless-core/src/preference_patch.rs
-index 61d51de..33b84d0 100644
+index 5334371..b69e19b 100644
 --- a/crates/openless-core/src/preference_patch.rs
 +++ b/crates/openless-core/src/preference_patch.rs
-@@ -23,7 +23,9 @@ pub fn patch_preferences(
+@@ -55,7 +55,10 @@ pub fn patch_preferences_with_profile(
      if let Some(mode) = edits.get("/capsuleDisplayMode") {
          document["capsuleDisplayModeV2"] = mode.clone();
      }
--    serde_json::from_value(document).map_err(invalid)
-+    let mut patched = serde_json::from_value(document).map_err(invalid)?;
+-    UserPreferences::decode_value_with_profile(document, profile).map_err(invalid)
++    let mut patched =
++        UserPreferences::decode_value_with_profile(document, profile).map_err(invalid)?;
 +    crate::settings::reconcile_translation_settings(current, &mut patched)?;
 +    Ok(patched)
  }
  
  fn invalid(error: impl std::fmt::Display) -> BackendError {
-@@ -57,6 +59,24 @@ pub fn update_fields(
- #[cfg(test)]
- mod tests {
-     use super::*;
+@@ -145,6 +148,23 @@ mod tests {
+         }
+         assert_eq!(current.host_extensions["rules"]["a/b"][0]["match"], "foo");
+     }
 +
 +    #[test]
 +    fn translation_drafts_survive_rebasing_and_serialization_before_save() {
@@ -1266,32 +1537,31 @@ index 61d51de..33b84d0 100644
 +        assert!(cleared.translation_target_language.is_empty());
 +        assert!(cleared.translation_target_languages.is_empty());
 +    }
-+
      #[test]
      fn capsule_display_edits_establish_v2_without_opt_in_from_unrelated_edits() {
          let mut current = UserPreferences::default();
 diff --git a/crates/openless-core/src/preferences.rs b/crates/openless-core/src/preferences.rs
-index 5e3b5da..c9bca79 100644
+index 2babac3..719d991 100644
 --- a/crates/openless-core/src/preferences.rs
 +++ b/crates/openless-core/src/preferences.rs
-@@ -303,6 +303,7 @@ impl PreferencesStore {
-     }
- 
-     pub fn set(&self, mut preferences: UserPreferences) -> Result<(), BackendError> {
-+        crate::settings::reconcile_translation_settings(&self.get(), &mut preferences)?;
-         self.update(|current| {
+@@ -440,6 +440,7 @@ impl PreferencesStore {
+     ) -> Result<UserPreferences, BackendError> {
+         self.try_update(|current| {
+             reconcile_whole_document_host_extensions(current, &mut preferences, &self.profile)?;
++            crate::settings::reconcile_translation_settings(current, &mut preferences)?;
              // The sync transaction owns this field; stale whole-document saves cannot reroute its token.
              preferences.sync_custom_server_origin = current.sync_custom_server_origin.clone();
-@@ -415,6 +416,7 @@ impl PreferencesStore {
-         &self,
-         mut preferences: UserPreferences,
+             *current = preferences;
+@@ -617,6 +618,7 @@ impl PreferencesStore {
      ) -> Result<(), BackendError> {
-+        crate::settings::reconcile_translation_settings(&self.get(), &mut preferences)?;
-         self.update(|current| {
+         self.try_update(|current| {
+             reconcile_whole_document_host_extensions(current, &mut preferences, &self.profile)?;
++            crate::settings::reconcile_translation_settings(current, &mut preferences)?;
              preferences.preserve_style_preferences_from(current);
              preferences.sync_custom_server_origin = current.sync_custom_server_origin.clone();
+             *current = preferences;
 diff --git a/crates/openless-core/src/provider_registry.rs b/crates/openless-core/src/provider_registry.rs
-index aed15ca..16b2465 100644
+index c7b86ba..2ec4e33 100644
 --- a/crates/openless-core/src/provider_registry.rs
 +++ b/crates/openless-core/src/provider_registry.rs
 @@ -136,6 +136,17 @@ impl TextPolisherRouter {
@@ -1313,10 +1583,10 @@ index aed15ca..16b2465 100644
          &self,
          session_id: SessionId,
 diff --git a/crates/openless-core/src/settings.rs b/crates/openless-core/src/settings.rs
-index 6d9ed12..8680ca8 100644
+index 3b6d628..fcca8e6 100644
 --- a/crates/openless-core/src/settings.rs
 +++ b/crates/openless-core/src/settings.rs
-@@ -19,6 +19,125 @@ pub(crate) fn ensure_testing_features_enabled(
+@@ -124,6 +124,125 @@ pub(crate) fn ensure_testing_features_enabled(
      }
  }
  
@@ -1442,8 +1712,8 @@ index 6d9ed12..8680ca8 100644
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
  #[serde(rename_all = "snake_case")]
  pub enum SettingsCollisionPolicy {
-@@ -295,3 +414,141 @@ mod tests {
-         assert!(!tsf_with_hidden_pref.windows_show_openless_in_keyboard_list);
+@@ -455,3 +574,141 @@ mod tests {
+         }
      }
  }
 +
@@ -1585,10 +1855,10 @@ index 6d9ed12..8680ca8 100644
 +    }
 +}
 diff --git a/crates/openless-core/src/shared_types.rs b/crates/openless-core/src/shared_types.rs
-index 77880d9..16d600f 100644
+index a3283c6..6225a8e 100644
 --- a/crates/openless-core/src/shared_types.rs
 +++ b/crates/openless-core/src/shared_types.rs
-@@ -573,12 +573,21 @@ pub struct UserPreferences {
+@@ -564,12 +564,21 @@ pub struct UserPreferences {
      /// model knows which languages the user works in. See issue #4.
      #[serde(default = "default_working_languages")]
      pub working_languages: Vec<String>,
@@ -1614,52 +1884,7 @@ index 77880d9..16d600f 100644
      /// Chinese output script preference (not exposed as a UI switch):
      /// - Simplified: prefer simplified for Chinese output
      /// - Traditional: prefer traditional for Chinese output
-@@ -1159,6 +1168,8 @@ struct UserPreferencesWire {
-     windows_show_openless_in_keyboard_list: bool,
-     working_languages: Vec<String>,
-     translation_target_language: String,
-+    #[serde(default)]
-+    translation_target_languages: Option<Vec<String>>,
-     chinese_script_preference: ChineseScriptPreference,
-     #[serde(default)]
-     output_language_preference: OutputLanguagePreference,
-@@ -1435,6 +1446,7 @@ impl Default for UserPreferencesWire {
-             windows_show_openless_in_keyboard_list: prefs.windows_show_openless_in_keyboard_list,
-             working_languages: prefs.working_languages,
-             translation_target_language: prefs.translation_target_language,
-+            translation_target_languages: None,
-             chinese_script_preference: prefs.chinese_script_preference,
-             output_language_preference: prefs.output_language_preference,
-             qa_hotkey: prefs.qa_hotkey,
-@@ -1570,6 +1582,15 @@ impl<'de> Deserialize<'de> for UserPreferences {
-                 selection_polish_hotkey = None;
-             }
-         }
-+        let translation_target_languages_present = wire.translation_target_languages.is_some();
-+        let translation_target_language_input = wire.translation_target_languages.as_ref()
-+            .filter(|targets| targets.is_empty())
-+            .map(|_| wire.translation_target_language.clone());
-+        let (translation_target_languages, translation_target_language) =
-+            crate::settings::migrate_translation_targets(
-+                wire.translation_target_languages,
-+                &wire.translation_target_language,
-+            );
-         let streaming_insert_default_migrated = wire.streaming_insert_default_migrated;
-         let streaming_insert = if streaming_insert_default_migrated {
-             wire.streaming_insert
-@@ -1699,7 +1720,10 @@ impl<'de> Deserialize<'de> for UserPreferences {
-             ),
-             windows_show_openless_in_keyboard_list: wire.windows_show_openless_in_keyboard_list,
-             working_languages: wire.working_languages,
--            translation_target_language: wire.translation_target_language,
-+            translation_target_language,
-+            translation_target_languages,
-+            translation_target_languages_present,
-+            translation_target_language_input,
-             chinese_script_preference: wire.chinese_script_preference,
-             output_language_preference: wire.output_language_preference,
-             qa_hotkey: if cfg!(target_os = "linux") {
-@@ -2133,6 +2157,9 @@ impl Default for UserPreferences {
+@@ -1177,6 +1186,9 @@ impl UserPreferences {
              windows_show_openless_in_keyboard_list: true,
              working_languages: default_working_languages(),
              translation_target_language: String::new(),
@@ -1668,240 +1893,9 @@ index 77880d9..16d600f 100644
 +            translation_target_language_input: None,
              chinese_script_preference: ChineseScriptPreference::Auto,
              output_language_preference: OutputLanguagePreference::Auto,
-             qa_hotkey: default_qa_hotkey(),
-diff --git a/crates/openless-core/src/cloud_sync_e2ee/service.rs b/crates/openless-core/src/cloud_sync_e2ee/service.rs
---- a/crates/openless-core/src/cloud_sync_e2ee/service.rs
-+++ b/crates/openless-core/src/cloud_sync_e2ee/service.rs
-@@ -843,10 +843,20 @@
-         } else {
-             let (token, account) = self
-                 .0
-                 .marketplace
-                 .sync_identity()
-                 .await
--                .map_err(|_| error("sign_in_required"))?;
-+                .map_err(|err| match err.code {
-+                    crate::BackendErrorCode::PermissionDenied => error("sign_in_required"),
-+                    crate::BackendErrorCode::Cancelled => error("account_changed"),
-+                    crate::BackendErrorCode::Provider
-+                        if err.message == "github_identity_rate_limited" =>
-+                    {
-+                        error("rate_limited")
-+                    }
-+                    crate::BackendErrorCode::Provider => error("transport_failed"),
-+                    _ => error("sign_in_required"),
-+                })?;
-             self.check_cancelled()?;
-             let session = transport
-                 .exchange(token.expose_secret(), &account.github_id)
-diff --git a/crates/openless-core/src/domains.rs b/crates/openless-core/src/domains.rs
---- a/crates/openless-core/src/domains.rs
-+++ b/crates/openless-core/src/domains.rs
-@@ -1520,6 +1520,12 @@
-     Error { message: String },
- }
- 
-+#[derive(Debug, Clone, PartialEq, Eq)]
-+pub struct VerifiedGithubIdentity {
-+    pub github_id: u64,
-+    pub login: String,
-+}
-+
- pub trait MarketplaceApi: Send + Sync {
-     fn list(
-         &self,
-@@ -1557,6 +1563,16 @@
-         flow_id: Option<String>,
-     ) -> BoxFuture<'static, Result<(), BackendError>>;
-     fn logout(&self) -> BoxFuture<'static, Result<(), BackendError>>;
-+    fn verify_github_identity(
-+        &self,
-+    ) -> BoxFuture<'static, Result<VerifiedGithubIdentity, BackendError>> {
-+        Box::pin(async {
-+            Err(BackendError::new(
-+                BackendErrorCode::Unsupported,
-+                "verify_github_identity is not configured",
-+            ))
-+        })
-+    }
- }
- 
- pub trait CodingAgentApi: Send + Sync {
-diff --git a/crates/openless-core/src/marketplace.rs b/crates/openless-core/src/marketplace.rs
---- a/crates/openless-core/src/marketplace.rs
-+++ b/crates/openless-core/src/marketplace.rs
-@@ -463,56 +463,140 @@
-     /// Establish the numeric identity used to bind encrypted snapshots. The
-     /// stored display login is never an authorization or account-isolation key.
-     pub(crate) async fn sync_identity(
-         &self,
-     ) -> Result<(SecretValue, crate::cloud_sync_e2ee_protocol::types::Account), BackendError> {
-         use crate::cloud_sync_e2ee_protocol::types::{Account, GithubId};
--        use futures_util::StreamExt;
-+        let (token, identity) = self.fetch_github_identity().await?;
-+        let github_id = GithubId::parse(&identity.github_id.to_string()).map_err(|_| {
-+            BackendError::new(
-+                BackendErrorCode::Provider,
-+                "github_identity_invalid_response",
-+            )
-+        })?;
-+        Ok((
-+            token,
-+            Account {
-+                github_id,
-+                login: identity.login,
-+            },
-+        ))
-+    }
-+
-+    async fn fetch_github_identity(
-+        &self,
-+    ) -> Result<(SecretValue, crate::domains::VerifiedGithubIdentity), BackendError> {
-         let token = self.read_access_token().await?;
-         let response = crate::net::credential_http_for_url(self.config.github_user_url.as_str())
-             .get(self.config.github_user_url.clone())
-             .header("Accept", "application/vnd.github+json")
-             .header("User-Agent", "OpenLess-encrypted-sync")
-             .timeout(Duration::from_secs(15))
-             .bearer_auth(token.expose_secret())
-             .send()
-             .await
--            .map_err(|_| Self::authentication_required())?;
--        if !response.status().is_success() {
--            return Err(Self::authentication_required());
-+            .map_err(|_| {
-+                BackendError::new(
-+                    BackendErrorCode::Provider,
-+                    "github_identity_network_unavailable",
-+                )
-+            })?;
-+        let status = response.status();
-+        if status == reqwest::StatusCode::UNAUTHORIZED {
-+            return match self.read_access_token().await {
-+                Ok(current) if current == token => Err(BackendError::new(
-+                    BackendErrorCode::PermissionDenied,
-+                    "github_token_revoked",
-+                )),
-+                _ => Err(BackendError::new(
-+                    BackendErrorCode::Cancelled,
-+                    "github_token_changed",
-+                )),
-+            };
-+        }
-+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-+            return Err(BackendError::new(
-+                BackendErrorCode::Provider,
-+                "github_identity_rate_limited",
-+            ));
-+        }
-+        if status == reqwest::StatusCode::FORBIDDEN {
-+            let rate_limited = response
-+                .headers()
-+                .get("x-ratelimit-remaining")
-+                .and_then(|v| v.to_str().ok())
-+                == Some("0")
-+                || response.headers().contains_key("retry-after");
-+            let reason = if rate_limited {
-+                "github_identity_rate_limited"
-+            } else {
-+                "github_identity_forbidden"
-+            };
-+            return Err(BackendError::new(BackendErrorCode::Provider, reason));
-+        }
-+        if !status.is_success() {
-+            return Err(BackendError::new(
-+                BackendErrorCode::Provider,
-+                "github_identity_upstream_error",
-+            ));
-         }
-         let mut bytes = Vec::new();
-         let mut stream = response.bytes_stream();
-         while let Some(chunk) = stream.next().await {
--            let chunk = chunk.map_err(|_| Self::authentication_required())?;
-+            let chunk = chunk.map_err(|_| {
-+                BackendError::new(
-+                    BackendErrorCode::Provider,
-+                    "github_identity_network_unavailable",
-+                )
-+            })?;
-             if bytes.len().saturating_add(chunk.len()) > 16 * 1024 {
--                return Err(Self::authentication_required());
-+                return Err(BackendError::new(
-+                    BackendErrorCode::Provider,
-+                    "github_identity_invalid_response",
-+                ));
-             }
-             bytes.extend_from_slice(&chunk);
-         }
-         #[derive(serde::Deserialize)]
-         struct User {
-             id: u64,
-             login: String,
-         }
--        let user: User =
--            serde_json::from_slice(&bytes).map_err(|_| Self::authentication_required())?;
--        if user.login.is_empty()
--            || user.login.len() > 128
--            || self.read_access_token().await? != token
--        {
--            return Err(Self::authentication_required());
-+        let user: User = serde_json::from_slice(&bytes).map_err(|_| {
-+            BackendError::new(
-+                BackendErrorCode::Provider,
-+                "github_identity_invalid_response",
-+            )
-+        })?;
-+        if user.login.is_empty() || user.login.len() > 128 {
-+            return Err(BackendError::new(
-+                BackendErrorCode::Provider,
-+                "github_identity_invalid_response",
-+            ));
-         }
--        let github_id =
--            GithubId::parse(&user.id.to_string()).map_err(|_| Self::authentication_required())?;
-+        match self.read_access_token().await {
-+            Ok(current) if current == token => {}
-+            _ => {
-+                return Err(BackendError::new(
-+                    BackendErrorCode::Cancelled,
-+                    "github_token_changed",
-+                ));
-+            }
-+        }
-         Ok((
-             token,
--            Account {
--                github_id,
-+            crate::domains::VerifiedGithubIdentity {
-+                github_id: user.id,
-                 login: user.login,
-             },
-         ))
-     }
- 
-+    async fn verify_github_identity_impl(
-+        &self,
-+    ) -> Result<crate::domains::VerifiedGithubIdentity, BackendError> {
-+        Ok(self.fetch_github_identity().await?.1)
-+    }
-+
-     async fn clear_authentication(&self) -> Result<(), BackendError> {
-         self.auth_tombstoned.store(true, Ordering::Release);
-         let remove_result = self.credential_store.remove(Self::token_key()?).await;
-@@ -1169,4 +1232,11 @@
-         let this = self.clone();
-         Box::pin(async move { this.clear_authentication().await })
-     }
-+
-+    fn verify_github_identity(
-+        &self,
-+    ) -> BoxFuture<'static, Result<crate::domains::VerifiedGithubIdentity, BackendError>> {
-+        let this = self.clone();
-+        Box::pin(async move { this.verify_github_identity_impl().await })
-+    }
- }
+             qa_hotkey: profile
 diff --git a/crates/openless-core/tests/linux_archive_ranges.rs b/crates/openless-core/tests/linux_archive_ranges.rs
-index a46b2e5..a5b2b23 100644
+index a46b2e5..f50dc0b 100644
 --- a/crates/openless-core/tests/linux_archive_ranges.rs
 +++ b/crates/openless-core/tests/linux_archive_ranges.rs
 @@ -1,3 +1,3 @@
