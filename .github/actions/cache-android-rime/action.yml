@@ -4,6 +4,10 @@ inputs:
   abi:
     description: Android Gradle ABI
     required: true
+outputs:
+  cache-hit:
+    description: Whether an exact JNI and dictionary cache was restored
+    value: ${{ steps.read.outputs.cache-hit || steps.write.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -24,12 +28,14 @@ runs:
         echo "key=$family-v1-ubuntu24.04-$RUNNER_ARCH-ndk$ndk_revision-$ABI-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
 
     - uses: actions/cache/restore@v5
+      id: read
       if: github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta')
       with:
         path: ${{ steps.cache.outputs.path }}
         key: ${{ steps.cache.outputs.key }}
 
     - uses: actions/cache@v5
+      id: write
       if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
       with:
         path: ${{ steps.cache.outputs.path }}

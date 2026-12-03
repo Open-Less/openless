@@ -32,6 +32,10 @@ inputs:
     description: Tune macOS or Windows package compiler concurrency to runner capacity
     required: false
     default: 'false'
+  cache-on-failure:
+    description: Allow saving partial Rust dependencies on a failed job
+    required: false
+    default: 'true'
 
 outputs:
   cache-hit:
@@ -96,7 +100,7 @@ runs:
         prefix-key: ${{ inputs.prefix-key }}
         shared-key: ${{ inputs.cache-key }}
         workspaces: ${{ inputs.workspaces }}
-        cache-on-failure: ${{ inputs.desktop-package != 'true' }}
+        cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
         save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
 
     - name: Set desktop package compiler concurrency
