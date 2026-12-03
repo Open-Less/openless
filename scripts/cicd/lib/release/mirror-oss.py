@@ -195,10 +195,11 @@ def generate_manifests(
             )
 
 
-def rclone_copy_dir(directory: Path, destination: str, cache_control: str, budget_seconds: int) -> None:
+def rclone_copy_dir(directory: Path, destination: str, cache_control: str, budget_seconds: int, *, immutable: bool = False) -> None:
     subprocess.run(
         [
             'rclone', 'copy', str(directory), destination, '--max-depth', '1', '--checksum',
+            *(['--immutable'] if immutable else []),
             '--transfers', str(PARALLEL_TRANSFERS), '--checkers', '8', '--retries', '2',
             '--retries-sleep', '5s', '--timeout', '60s', '--contimeout', '20s',
             '--stats', '30s', '--stats-one-line', '--stats-log-level', 'NOTICE', '--log-level', 'INFO',
@@ -340,7 +341,7 @@ def main() -> None:
                     cdn_base,
                     digests,
                 )
-                rclone_copy_dir(stage_dir, f"oss:{bucket}/releases/{tag}", "public, max-age=31536000, immutable", 3600)
+                rclone_copy_dir(stage_dir, f"oss:{bucket}/releases/{tag}", "public, max-age=31536000, immutable", 3600, immutable=BETA_PROOF in digests)
                 if channel == "stable":
                     alias_dir = work_root / "aliases" / tag
                     alias_dir.mkdir(parents=True, exist_ok=True)

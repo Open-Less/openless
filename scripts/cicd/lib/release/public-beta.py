@@ -136,7 +136,7 @@ def activate(directory, sha):
         with ThreadPoolExecutor(max_workers=2) as pool:
             github = pool.submit(stage_github)
             objects = pool.submit(mirror.rclone_copy_dir, directory, f'oss:{bucket}/releases/{tag}',
-                                  'public, max-age=31536000, immutable', 3600)
+                                  'public, max-age=31536000, immutable', 3600, immutable=True)
             github.result()
             objects.result()
         if release['draft']:

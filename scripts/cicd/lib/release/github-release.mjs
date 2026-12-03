@@ -340,7 +340,9 @@ export function publishReleaseAssets({
   if (!release) {
     throw new Error(`Draft release ${tag} does not exist. Run "release prepare" first.`);
   }
-  if (!release.isDraft) {
+  const resumePublicBeta = fullBeta && release.isPrerelease && release.tagName === tag &&
+    release.assets?.some(asset => asset.name === 'SHA256SUMS.minisig');
+  if (!release.isDraft && !resumePublicBeta) {
     throw new Error(`Refusing to upload assets to already-published release ${tag}.`);
   }
 
