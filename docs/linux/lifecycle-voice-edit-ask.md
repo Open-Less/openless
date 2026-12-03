@@ -144,9 +144,10 @@ Manual acceptance still required on GNOME/KDE, X11/Wayland:
 2. Voice Activation: separately deliver wake-model lifecycle/device ownership,
    suspend/lock privacy gating, bounded buffering and false-wake tests; only
    then add opt-in settings, background startup and soak/power tests.
-3. IBus: implement engine registration/capability detection first, then focused
-   context and commit/preedit transactions, then Fcitx/IBus arbitration and
-   multi-application tests. Do not have two IMEs own one insertion session.
+3. IBus: explicit registration, arbitration and a guarded basic dictation
+   commit bridge are now implemented (`modern-desktop-compat.md`). Extend real
+   toolkit/preedit coverage and multi-application acceptance next. Do not have
+   two IMEs own one insertion session.
 4. Wallet-independent credentials: define the threat model and explicit storage
    choices first; add a passphrase-encrypted backend with atomic migration and
    rollback, then CLI unlock/lock and GUI prompts. Never silently fall back to

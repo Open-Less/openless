@@ -35,7 +35,8 @@ preserved in local commit `7b6e2f33`. Nothing is pushed by this workflow.
 - Requests are never replayed into a new generation. A dispatched mutation with
   no verified receipt returns OutcomeUnknown, not permission to try another
   writer. Native Wayland/X11 availability and toolkit restrictions still apply;
-  this batch does not add a GNOME background clipboard privilege or ext-data-control.
+  this batch does not add a GNOME background clipboard privilege. The subsequent
+  dual-stack implementation prefers ext-data-control; see `modern-desktop-compat.md`.
 
 ### GlobalShortcuts Portal
 

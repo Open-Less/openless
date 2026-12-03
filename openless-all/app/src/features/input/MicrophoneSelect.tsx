@@ -47,7 +47,9 @@ export function MicrophoneSelect({
     let timer: number | undefined;
     let renew: number | undefined;
     const dismiss = () => setOpen(false);
-    const visibility = () => { if (document.visibilityState === 'hidden') dismiss(); };
+    const visibility = () => {
+      if (document.visibilityState === 'hidden') dismiss();
+    };
     window.addEventListener('blur', dismiss);
     document.addEventListener('visibilitychange', visibility);
 
@@ -65,9 +67,14 @@ export function MicrophoneSelect({
             }
             unlisten = stopListening;
             await startMicrophoneLevelMonitor(selectedName);
-            if (!cancelled && isLinuxHost()) renew = window.setInterval(() => {
-              void renewLinuxMicrophoneLevelMonitor().then((alive) => { if (!alive) dismiss(); }).catch(dismiss);
-            }, 1000);
+            if (!cancelled && isLinuxHost())
+              renew = window.setInterval(() => {
+                void renewLinuxMicrophoneLevelMonitor()
+                  .then((alive) => {
+                    if (!alive) dismiss();
+                  })
+                  .catch(dismiss);
+              }, 1000);
             if (cancelled) {
               unlisten?.();
               unlisten = undefined;
