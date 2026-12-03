@@ -118,7 +118,6 @@ jobs:
       channel: ${{ steps.resolve.outputs.channel }}
       mode: ${{ steps.resolve.outputs.mode }}
       cache_only: ${{ steps.resolve.outputs.cache_only }}
-      need_frontend: ${{ steps.resolve.outputs.need_frontend }}
       build_macos: ${{ steps.resolve.outputs.build_macos }}
       macos_matrix: ${{ steps.resolve.outputs.macos_matrix }}
       build_windows: ${{ steps.resolve.outputs.build_windows }}
@@ -149,6 +148,7 @@ jobs:
           INPUT_HARMONY_CHANNEL: ${{ inputs.harmony_channel || 'none' }}
           INPUT_SOURCE_REF: ${{ inputs.source_ref }}
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
+          INTEL_RUNNER: ${{ vars.OPENLESS_MACOS_INTEL_RUNNER || 'macos-15' }}
           INPUT_RELEASE_SIGNING: ${{ inputs.release_signing == true }}
         run: |
           set -euo pipefail
@@ -165,6 +165,12 @@ jobs:
             *) echo "::error::Invalid macos_arm_runner: $INPUT_MACOS_ARM_RUNNER"; exit 1 ;;
           esac
           source_sha="$(git rev-parse HEAD)"
+          # Older tagged build scripts can only produce native macOS packages.
+          if [ "$source_sha" != "$GITHUB_SHA" ]; then INTEL_RUNNER=macos-15-intel; fi
+          case "$INTEL_RUNNER" in
+            macos-15|macos-15-intel) ;;
+            *) echo "::error::Invalid macOS Intel build runner: $INTEL_RUNNER"; exit 1 ;;
+          esac
           node scripts/cicd/cli.mjs version check --github-output
           echo "checkout_ref=${INPUT_SOURCE_REF:-$source_sha}" >> "$GITHUB_OUTPUT"
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
@@ -216,15 +222,10 @@ jobs:
               items.push({ arch: "aarch64", runner: process.env.ARM_RUNNER, rust_target: "aarch64-apple-darwin" });
             }
             if (process.env.MACOS_X64 === "true") {
-              items.push({ arch: "x86_64", runner: "macos-15-intel", rust_target: "x86_64-apple-darwin" });
+              items.push({ arch: "x86_64", runner: process.env.INTEL_RUNNER, rust_target: "x86_64-apple-darwin" });
             }
             process.stdout.write(JSON.stringify(items));
           ')"
-
-          need_frontend=false
-          if [ "$build_macos" = true ] || [ "$windows" = true ] || [ "$android" = true ]; then
-            need_frontend=true
-          fi
 
           release_signing=false
           if [ "$INPUT_RELEASE_SIGNING" = "true" ] && [ -n "$INPUT_SOURCE_REF" ]; then
@@ -235,7 +236,6 @@ jobs:
           {
             echo "mode=$INPUT_MODE"
             echo "cache_only=$CACHE_ONLY"
-            echo "need_frontend=$need_frontend"
             echo "build_macos=$build_macos"
             echo "macos_matrix=$macos_matrix"
             echo "build_windows=$windows"
@@ -249,20 +249,24 @@ jobs:
 
   frontend:
     name: Build Shared Frontend Bundle
-    needs: [plan]
-    if: needs.plan.outputs.need_frontend == 'true'
+    if: >-
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/beta') ||
+      (github.event_name != 'schedule' && contains(fromJSON('["macos","macos-aarch64","macos-x86_64","windows","android","all"]'), inputs.platform || 'macos'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.plan.outputs.source_sha }}
+          ref: ${{ inputs.source_ref || github.sha }}
           submodules: false
           persist-credentials: false
 
+      - id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - uses: ./.github/actions/build-frontend
         with:
-          source-sha: ${{ needs.plan.outputs.source_sha }}
+          source-sha: ${{ steps.source.outputs.sha }}
           artifact-name: build-frontend-dist
 
   macos:
@@ -304,6 +308,7 @@ jobs:
             openless-all/macos/native-capsule -> target
 
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
+        id: package
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
         env:
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
@@ -342,9 +347,9 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: |
-            openless-all/macos/src-tauri/target/release/bundle/dmg/*.dmg
-            openless-all/macos/src-tauri/target/release/bundle/macos/*.app.tar.gz
-            openless-all/macos/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+            ${{ steps.package.outputs.bundle_dir || 'openless-all/macos/src-tauri/target/release/bundle' }}/dmg/*.dmg
+            ${{ steps.package.outputs.bundle_dir || 'openless-all/macos/src-tauri/target/release/bundle' }}/macos/*.app.tar.gz
+            ${{ steps.package.outputs.bundle_dir || 'openless-all/macos/src-tauri/target/release/bundle' }}/macos/*.app.tar.gz.sig
 
   windows:
     name: Build Windows (x64)

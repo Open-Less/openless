@@ -12,9 +12,18 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-APP="src-tauri/target/release/bundle/macos/OpenLess.app"
+TARGET_DIR=src-tauri/target
+CROSS_TARGET="${OPENLESS_MACOS_CROSS_TARGET:-}"
+if [ -n "$CROSS_TARGET" ]; then
+  case "$CROSS_TARGET" in
+    x86_64-apple-darwin|aarch64-apple-darwin) ;;
+    *) echo "Unsupported macOS target: $CROSS_TARGET" >&2; exit 1 ;;
+  esac
+  TARGET_DIR="$TARGET_DIR/$CROSS_TARGET"
+fi
+APP="$TARGET_DIR/release/bundle/macos/OpenLess.app"
 INFO="$APP/Contents/Info.plist"
-DMG_DIR="src-tauri/target/release/bundle/dmg"
+DMG_DIR="$TARGET_DIR/release/bundle/dmg"
 INSTALL="${INSTALL:-1}"
 
 if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
@@ -32,11 +41,14 @@ echo "▶ Rust proc-macro host wrapper: ${RUSTC_WRAPPER}"
 # Downloadable model assets are installed separately from the app bundle.
 echo "▶ tauri build"
 TAURI_BUILD_ARGS=(build --ci)
-case "$(uname -m)" in
-  arm64)
+if [ -n "$CROSS_TARGET" ]; then
+  TAURI_BUILD_ARGS+=(--target "$CROSS_TARGET")
+fi
+case "${CROSS_TARGET:-$(uname -m)}" in
+  arm64|aarch64-apple-darwin)
     MAC_BUNDLE_ARCH="aarch64"
     ;;
-  x86_64)
+  x86_64|x86_64-apple-darwin)
     MAC_BUNDLE_ARCH="x64"
     ;;
   *)
