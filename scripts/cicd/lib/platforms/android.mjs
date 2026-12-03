@@ -60,6 +60,23 @@ export function prepareAndroidProject({
     });
   }
 
+  if (env.OPENLESS_ANDROID_LINT_REPOSITORY && !dryRun) {
+    const projectFile = join(TAURI_ROOT, 'gen', 'android', 'build.gradle.kts');
+    const content = readFileSync(projectFile, 'utf8');
+    const mirror = `
+        providers.environmentVariable("OPENLESS_ANDROID_LINT_REPOSITORY").orNull?.let { localRepo ->
+            maven {
+                url = uri(localRepo)
+                content { includeVersion("org.codehaus.groovy", "groovy", "3.0.22") }
+            }
+        }`;
+    if (!content.includes(mirror)) {
+      const repositories = /(allprojects\s*\{\s*repositories\s*\{)/;
+      if (!repositories.test(content)) throw new Error('Missing Android project repositories for lint dependency');
+      writeFileSync(projectFile, content.replace(repositories, `$1${mirror}`));
+    }
+  }
+
   const steps = [
     'copy-android-scaffolding.mjs',
     'merge-android-v1-manifest.mjs',
