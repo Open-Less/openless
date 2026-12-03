@@ -2,6 +2,18 @@ import OpenLessShared
 import SwiftUI
 import UIKit
 
+extension Color {
+  init(rgb: UInt32, alpha: Double = 1.0) {
+    self.init(
+      .sRGB,
+      red: Double((rgb >> 16) & 0xFF) / 255.0,
+      green: Double((rgb >> 8) & 0xFF) / 255.0,
+      blue: Double(rgb & 0xFF) / 255.0,
+      opacity: alpha
+    )
+  }
+}
+
 /// Unified L1–L7 design tokens aligned with `ios-ui-architecture-redesign.md`
 /// and `mobile-ui-wireframe.html` (Apple Liquid Glass + Flat 2D Dark Mode).
 enum AppDesign {

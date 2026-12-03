@@ -119,7 +119,7 @@ final class LiveAppUIAdapter: ObservableObject, ContentLibraryUIAdapter, Prefere
     await controller.library.loadVocabulary(query: query, source: source, more: more)
   }
   func saveVocabulary(phrase: String, entryID: String?) async -> Bool {
-    await controller.library.saveVocabulary(phrase: phrase, entryID: entryID)
+    await controller.library.saveVocabulary(phrase: phrase, entryID: entryID) != nil
   }
   func setVocabularyEnabled(id: String, enabled: Bool) async -> Bool {
     await controller.library.mutate([

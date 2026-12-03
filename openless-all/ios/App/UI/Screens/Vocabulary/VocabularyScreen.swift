@@ -406,7 +406,7 @@ struct VocabularyScreen: View {
         ? "添加人名、专有名词或常用术语，提升识别准确度。"
         : "尝试换一个关键词或切换筛选来源。",
       actionTitle: searchQuery.isEmpty ? "添加新词" : nil,
-      action: searchQuery.isEmpty ? presentAddWord : nil
+      action: searchQuery.isEmpty ? { presentAddWord() } : nil
     )
     .padding(.top, 24)
   }
@@ -494,7 +494,7 @@ struct VocabularyScreen: View {
         dialogAPI.showToast(validation, tone: .warning)
         return false
       }
-      let ok = await library.saveVocabulary(phrase: phrase, entryID: nil)
+      let ok = await library.saveVocabulary(phrase: phrase, entryID: nil) != nil
       dialogAPI.showToast(ok ? "已添加词条" : (library.vocabularyError ?? "添加失败"), tone: ok ? .success : .error)
       return ok
     }
@@ -532,7 +532,7 @@ struct VocabularyScreen: View {
         dialogAPI.showToast(validation, tone: .warning)
         return false
       }
-      let ok = await library.saveVocabulary(phrase: phrase, entryID: entry.id)
+      let ok = await library.saveVocabulary(phrase: phrase, entryID: entry.id) != nil
       dialogAPI.showToast(ok ? "已更新词条" : (library.vocabularyError ?? "更新失败"), tone: ok ? .success : .error)
       return ok
     }

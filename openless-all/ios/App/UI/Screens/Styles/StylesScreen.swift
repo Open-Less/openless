@@ -431,7 +431,7 @@ struct StylesScreen: View {
       destructive: true
     ) {
       Task {
-        withAnimation(.easeOut(duration: AppDesign.Motion.peelDuration)) {
+        _ = withAnimation(.easeOut(duration: AppDesign.Motion.peelDuration)) {
           departingIDs.insert(style.id)
         }
         try? await Task.sleep(nanoseconds: 200_000_000)

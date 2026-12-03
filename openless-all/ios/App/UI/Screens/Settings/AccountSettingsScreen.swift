@@ -194,7 +194,7 @@ struct AccountSettingsScreen: View {
               .font(.subheadline)
               .foregroundStyle(AppDesign.inkSecondary)
             Spacer()
-            Text(accountSettings.userCode)
+            Text(accountSettings.userCode ?? "")
               .font(.system(.title3, design: .monospaced).weight(.bold))
               .foregroundStyle(AppDesign.ink)
               .textSelection(.enabled)

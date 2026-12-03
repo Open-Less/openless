@@ -224,7 +224,7 @@ struct SettingsScreen: View {
           id: "developer",
           title: "开发者设置",
           keywords: ["开发者", "模型", "api", "asr", "llm", "omni"],
-          icon: .developer,
+          icon: .braces,
           tint: Color.orange,
           route: .developerMode,
           value: nil,

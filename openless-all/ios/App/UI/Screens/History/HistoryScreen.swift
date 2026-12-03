@@ -195,7 +195,7 @@ struct HistoryScreen: View {
   private var pendingSection: some View {
     VStack(alignment: .leading, spacing: 8) {
       FlatSectionHeader(title: "待插入")
-      ForEach(controller.pending) { item in
+      ForEach(controller.pending, id: \.id) { item in
         RigidCardContainer {
           HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
