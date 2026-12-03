@@ -7,7 +7,7 @@ export function extractCacheFamily(key) {
     return k.replace(/-[0-9a-f]{32,64}$/, '');
   }
   if (k.startsWith('frontend-dist-')) {
-    return k.replace(/-[0-9a-f]{40}$/, '');
+    return k.replace(/-(?:[0-9a-f]{40}|[0-9a-f]{64})$/, '');
   }
   if (k.startsWith('gradle-home-v1|')) {
     return k.replace(/-[0-9a-f]{40}$/, '');

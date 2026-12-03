@@ -25,21 +25,17 @@ jobs:
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-node-deps
       - id: version
         run: |
           node --input-type=module -e '
-            import { readLinuxPackageVersion, buildLinuxFrontend } from "./scripts/cicd/lib/platforms/linux.mjs";
+            import { readLinuxPackageVersion } from "./scripts/cicd/lib/platforms/linux.mjs";
             import { writeGithubOutput } from "./scripts/cicd/lib/context.mjs";
-            writeGithubOutput({ version: readLinuxPackageVersion() });
-            buildLinuxFrontend();'
-      - uses: actions/upload-artifact@v6
+            writeGithubOutput({ version: readLinuxPackageVersion() });'
+      - uses: ./.github/actions/build-frontend
         with:
-          name: linux-gtk-dist
-          path: openless-all/linux/web/dist/
-          if-no-files-found: error
-          include-hidden-files: true
-          retention-days: 1
+          source-sha: ${{ inputs.source_sha }}
+          artifact-name: linux-gtk-dist
+          flavor: gtk
 
   package:
     name: Build and verify ${{ matrix.format }}

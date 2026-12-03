@@ -1,5 +1,5 @@
 name: Build or restore shared frontend bundle
-description: Reuse the exact source commit's frontend bundle across GitHub workflow runs.
+description: Reuse a web bundle built from identical source, toolchain and environment inputs.
 inputs:
   source-sha:
     description: SHA of the checked-out source commit
@@ -7,38 +7,71 @@ inputs:
   artifact-name:
     description: Artifact name for downstream jobs in this workflow
     required: true
+  flavor:
+    description: Web bundle to build (shared or gtk)
+    default: shared
 runs:
   using: composite
   steps:
-    - name: Restore frontend bundle for this source commit
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '22'
+
+    - name: Select and fingerprint the web build inputs
+      id: inputs
+      shell: bash
+      env:
+        BUNDLE_FLAVOR: ${{ inputs.flavor }}
+        SOURCE_SHA: ${{ inputs.source-sha }}
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+        case "$BUNDLE_FLAVOR" in
+          shared) path=openless-all/app/dist ;;
+          gtk) path=openless-all/linux/web/dist ;;
+          *) exit 1 ;;
+        esac
+        git sparse-checkout set --no-cone --stdin < .github/actions/build-frontend/inputs
+        echo "path=$path" >> "$GITHUB_OUTPUT"
+        node .github/actions/build-frontend/key.mjs
+
+    - name: Restore matching frontend bundle
       uses: actions/cache/restore@v5
       id: dist
       with:
-        path: openless-all/app/dist
-        key: ${{ format('{0}-v1-{1}-{2}-node22-{3}', 'frontend-dist', runner.os, runner.arch, inputs.source-sha) }}
+        path: ${{ steps.inputs.outputs.path }}
+        key: ${{ format('{0}-v2-{1}-{2}', 'frontend-dist', inputs.flavor, steps.inputs.outputs.digest) }}
 
     - uses: ./.github/actions/setup-node-deps
       if: steps.dist.outputs.cache-hit != 'true'
+      with:
+        node-version: ''
 
     - name: Compile frontend bundle
-      if: steps.dist.outputs.cache-hit != 'true'
+      if: steps.dist.outputs.cache-hit != 'true' && inputs.flavor == 'shared'
       shell: bash
       run: node scripts/cicd/cli.mjs frontend
 
-    - name: Save frontend bundle for this source commit
+    - name: Compile GTK frontend bundle
+      if: steps.dist.outputs.cache-hit != 'true' && inputs.flavor == 'gtk'
+      shell: bash
+      run: node --input-type=module -e 'import { buildLinuxFrontend } from "./scripts/cicd/lib/platforms/linux.mjs"; buildLinuxFrontend()'
+
+    - name: Save frontend bundle by input digest
       if: >-
         steps.dist.outputs.cache-hit != 'true' && github.event_name != 'pull_request' &&
         (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' ||
          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')))
       uses: actions/cache/save@v5
       with:
-        path: openless-all/app/dist
+        path: ${{ steps.inputs.outputs.path }}
         key: ${{ steps.dist.outputs.cache-primary-key }}
 
     - name: Upload shared frontend bundle for downstream jobs
       uses: actions/upload-artifact@v6
       with:
         name: ${{ inputs.artifact-name }}
-        path: openless-all/app/dist/
+        path: ${{ steps.inputs.outputs.path }}
         if-no-files-found: error
+        include-hidden-files: true
         retention-days: 3
