@@ -151,6 +151,10 @@ Linux CI 在测试和 Clippy 后也会构建发布包。Linux CI 和标签打包
 | [2.0.4-Beta.1 Release](https://github.com/Open-Less/openless/actions/runs/46857962268) | 38 分 16 秒 | 首次成功的发布样本，最后完成的是 ARM64 打包任务，约 9 分钟后取得 runner |
 | [iOS Dev IPA](https://github.com/Open-Less/openless/actions/runs/47001611810) | 工作流 43 分 31 秒，IPA 任务 18 分 50 秒 | 该分支开启的模拟器依赖准备 18 分 15 秒，冒烟及单测 24 分 13 秒 |
 
+验证分支 `ci/release-cache-reuse` 的 [Android CI](https://github.com/Open-Less/openless/actions/runs/47028718770) 在 14 分 01 秒通过前端契约、Rust 检查与模拟器验收。提交 `a16e2f82` 在 [CI](https://github.com/Open-Less/openless/actions/runs/47030450499) 首次生成前端 bundle 的任务用时 41 秒，[Build](https://github.com/Open-Less/openless/actions/runs/47030643049) 同提交命中缓存后用时 16 秒。两份制品解包后的文件逐字节一致。
+
+[macOS ARM64 发版配置冒烟构建](https://github.com/Open-Less/openless/actions/runs/47027649984)在 `xcode-27` runner 上用时 24 分 12 秒，打包、临时签名与校验用时 22 分 22 秒。
+
 ## 6. 签名、安装验收与苹果端隔离属性处理
 
 - **macOS**：未配置付费 Developer ID 证书时统一采用 **ad-hoc 签名（`APPLE_SIGNING_IDENTITY="-"`）+ `xattr -cr` 清除隔离扩展属性**，构建与冒烟阶段强制校验 `Info.plist` 麦克风权限描述、录音 Entitlement、`codesign --verify --deep --strict` 及无残留 `com.apple.quarantine`；Release 说明自动附带首次安装执行 `xattr -cr /Applications/OpenLess.app` 的指引。若注入 `APPLE_CERTIFICATE` 与公证凭据，自动切换至临时独立 Keychain 签名公证并在任务结束时销毁 Keychain。

@@ -462,9 +462,9 @@ jobs:
         with:
           profile: linux-host
 
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/setup-node-deps
         with:
-          node-version: '22'
+          install: 'false'
 
       - uses: ./.github/actions/setup-rust
         with:
