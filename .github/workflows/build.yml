@@ -396,7 +396,7 @@ jobs:
     name: Build Windows (x64)
     needs: [plan, frontend]
     if: needs.plan.outputs.build_windows == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ inputs.full_beta && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' && fromJSON(format('["self-hosted","Windows","X64",{0}]', toJSON(vars.OPENLESS_WINDOWS_BETA_RUNNER))) || 'windows-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -426,6 +426,7 @@ jobs:
           cache-key: tauri-windows-x64-${{ needs.plan.outputs.mode }}
           profile: ${{ needs.plan.outputs.mode }}
           desktop-package: 'true'
+          persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' }}
           workspaces: |
             openless-all/windows/src-tauri -> target
             openless-all/windows/native-capsule -> target
