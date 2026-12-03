@@ -1,0 +1,47 @@
+{
+  "platform": "windows-x86_64",
+  "clock": "checkout through compiled-source check, installer build, update signature verification, installation and uninstallation on one worker",
+  "columns": ["case", "commit", "verified_seconds", "cargo_seconds", "dirty_units", "exe_bytes", "installer_bytes"],
+  "runs": [
+    {
+      "github_run": 47128197569,
+      "profile": "original release",
+      "samples": [
+        ["parent", "fac57a89515b3120fd28a3b4c702e320bf35c86f", 984.875, 787.5, 878, 72629760, 25425229],
+        ["windows", "1f386010d2d8a98b82f4c3f08f2df9c66abf1bd5", 534.828, 488.5, 2, 72630272, 25431904],
+        ["core", "703c96127dfcaf57650fd6586ea6b599cc08bdfd", 570.453, 534.2, 4, 72630272, 25408092],
+        ["dependency", "b0f7e2df2a2409d44f852163eda38f83a404ba6a", 598.953, 556.5, 27, 72843776, 25462810]
+      ]
+    },
+    {
+      "github_run": 47128197569,
+      "profile": "incremental, 16 codegen units, LTO off",
+      "samples": [
+        ["parent", "fac57a89515b3120fd28a3b4c702e320bf35c86f", 915.109, 691.7, 878, 86044672, 26919424],
+        ["windows", "1f386010d2d8a98b82f4c3f08f2df9c66abf1bd5", 261.313, 210.7, 2, 86045696, 26908070],
+        ["core", "703c96127dfcaf57650fd6586ea6b599cc08bdfd", 341.422, 291.3, 4, 86045696, 26896956],
+        ["dependency", "b0f7e2df2a2409d44f852163eda38f83a404ba6a", 370.782, 326.2, 27, 85064704, 26534192]
+      ]
+    },
+    {
+      "github_run": 47130901550,
+      "profile": "incremental, final executable build ID, zlib NSIS",
+      "samples": [
+        ["parent", "023c65fc15bcc41d72d9c3db7e670fb209f9866c", 1174.703, 921.0, 878, 86056448, 35578919],
+        ["windows", "11ea79d1e014e681e5df68e1f5ff69527d85e598", 299.187, 274.7, 2, 86057472, 35573406],
+        ["core", "d55a0dcf3b03dac7a267bf8db397b0a0703008f2", 411.828, 387.9, 4, 86057472, 35573146],
+        ["dependency", "7af16304bf14e9a683d4f09f5b21dc0162470f81", 443.547, 419.9, 27, 85041664, 35080366]
+      ]
+    },
+    {
+      "github_run": 47146514011,
+      "profile": "incremental, final executable build ID, zlib NSIS, Tauri build-script codegen",
+      "samples": [
+        ["parent", "98532c8ffaa2dfcf5b410cb13d225ad6dcddcaa1", 1116.719, 899.0, 878, 86076416, 35581760],
+        ["windows", "4aa3de34df4f63202f8491f4abf2b25c4f774fe9", 31.469, 6.4, 1, 86076928, 35578292],
+        ["core", "d8c18b80d311942b60d3e749bd7a5d64c89818e4", 403.531, 379.9, 4, 86076928, 35578652],
+        ["dependency", "9bc6964c6e3a2bc22673aa26f8aca105f3c6f06e", 438.656, 415.4, 27, 85060096, 35081524]
+      ]
+    }
+  ]
+}
