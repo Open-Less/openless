@@ -6,6 +6,7 @@ extern "system" {
     fn OpenClipboard(window: Handle) -> i32; fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32; fn SetClipboardData(format: u32, data: Handle) -> Handle;
     fn GetClipboardData(format: u32) -> Handle; fn GetClipboardSequenceNumber() -> u32;
+    fn GetClipboardOwner() -> Handle;
     fn RegisterClipboardFormatW(name: *const u16) -> u32;
     fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, width: i32, height: i32, parent: Handle, menu: Handle, instance: Handle, param: Handle) -> Handle;
     fn DestroyWindow(window: Handle) -> i32;
@@ -19,21 +20,27 @@ struct Clipboard;
 struct Owner(Handle);
 impl Drop for Owner { fn drop(&mut self) { unsafe { DestroyWindow(self.0); } } }
 thread_local! { static OWNER: std::cell::RefCell<Option<Owner>> = const { std::cell::RefCell::new(None) }; }
+fn create_message_window() -> Result<Owner, String> {
+    let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+    let window = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, -3isize as Handle, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+    if window.is_null() { return Err("clipboard owner window unavailable".into()); }
+    Ok(Owner(window))
+}
 fn owner() -> Result<Handle, String> {
     OWNER.with(|owner| {
         let mut owner = owner.borrow_mut();
         if owner.is_none() {
-            let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
-            let window = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, -3isize as Handle, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
-            if window.is_null() { return Err("clipboard owner window unavailable".into()); }
-            *owner = Some(Owner(window));
+            *owner = Some(create_message_window()?);
         }
         Ok(owner.as_ref().unwrap().0)
     })
 }
 impl Clipboard {
     fn open() -> Result<Self, String> {
-        let owner = owner()?;
+        Self::open_for(owner()?)
+    }
+
+    fn open_for(owner: Handle) -> Result<Self, String> {
         for attempt in 0..10 {
             if unsafe { OpenClipboard(owner) } != 0 {
                 return Ok(Self);
@@ -99,12 +106,13 @@ fn write_after(
     expected: Option<u64>,
     after_close: impl FnOnce(),
 ) -> Result<Receipt, String> {
+    let owner_hwnd = owner()?;
     let format_name = format_id.to_string();
     let token = marker(&format_name, &bytes);
     let payload_digest = digest(&bytes);
     let size = bytes.len();
     {
-        let _clipboard = Clipboard::open()?;
+        let _clipboard = Clipboard::open_for(owner_hwnd)?;
         unsafe {
             if expected.is_some_and(|r| r != GetClipboardSequenceNumber() as u64) {
                 return Err("clipboard ownership changed".into());
@@ -122,8 +130,11 @@ fn write_after(
         }
     } // CloseClipboard() commits synthesized formats (CF_LOCALE/CF_TEXT/CF_OEMTEXT or CF_DIB/CF_BITMAP) and finalizes the sequence number.
     after_close();
-    let _clipboard = Clipboard::open()?;
+    let _clipboard = Clipboard::open_for(owner_hwnd)?;
     unsafe {
+        if GetClipboardOwner() != owner_hwnd {
+            return Err("clipboard ownership changed".into());
+        }
         let receipt = Receipt {
             revision: GetClipboardSequenceNumber() as u64,
             token,
@@ -210,6 +221,30 @@ mod receipt_tests {
         }
     }
 
+    fn external_republish_preserving_marker(text: &str) -> Owner {
+        let other = create_message_window().unwrap();
+        {
+            let _clipboard = Clipboard::open_for(other.0).unwrap();
+            unsafe {
+                let marker_fmt = format(MARKER);
+                assert_ne!(marker_fmt, 0);
+                let memory = GetClipboardData(marker_fmt);
+                assert!(!memory.is_null());
+                let size = GlobalSize(memory);
+                assert!((1..=4096).contains(&size));
+                let data = GlobalLock(memory);
+                assert!(!data.is_null());
+                let marker_bytes = std::slice::from_raw_parts(data, size).to_vec();
+                GlobalUnlock(memory);
+
+                assert_ne!(EmptyClipboard(), 0);
+                put(13, &utf16_bytes(text)).unwrap();
+                put(marker_fmt, &marker_bytes).unwrap();
+            }
+        }
+        other
+    }
+
     #[test]
     fn windows_receipt_matches_post_close_sequence_and_rejects_external_overwrite() {
         let receipt = write_text("application A", None).unwrap();
@@ -240,6 +275,19 @@ mod receipt_tests {
         });
         assert!(raced.is_err(), "external B must not acquire a receipt for A's write");
         assert!(!is_own_offer());
+
+        // Even if a different window republishes the exact same text AND preserves our marker
+        // between CloseClipboard() and reopen, GetClipboardOwner() mismatch must reject it.
+        let mut other_owner = None;
+        let raced_preserving_marker = write_after(13, utf16_bytes("application A"), None, || {
+            other_owner = Some(external_republish_preserving_marker("application A"));
+        });
+        assert_eq!(
+            raced_preserving_marker.err().as_deref(),
+            Some("clipboard ownership changed"),
+            "different window republishing with preserved marker must not be claimed"
+        );
+        drop(other_owner);
 
         let mut png_bytes = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png_bytes)
