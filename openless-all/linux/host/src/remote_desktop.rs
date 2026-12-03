@@ -33,7 +33,7 @@ pub fn enable()->Result<Value,BackendError>{
   }
  });
  match result{
-  Ok(live)if EPOCH.load(Ordering::Acquire)==epoch=>{let live=Arc::new(live);monitor(live.clone());state().lock().unwrap().live=Some(live);state().lock().unwrap().error=false;Ok(status())},
+  Ok(live)if EPOCH.load(Ordering::Acquire)==epoch=>{let live=Arc::new(live);monitor(live.clone());state().lock().unwrap().live=Some(live);state().lock().unwrap().error=false;drop(_auth);Ok(status())},
   Ok(live)=>{drop(Pending(Some(live.session)));Err(failure(BackendErrorCode::Cancelled))},
   Err(error)=>{state().lock().unwrap().error=true;Err(error)},
  }
