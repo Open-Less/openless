@@ -1,8 +1,4 @@
-//! Session-scoped external PCM input.
-//!
-//! Network transports and native hosts own authentication and framing. This
-//! module only accepts the core's canonical 16 kHz / mono / signed 16-bit
-//! little-endian PCM contract and routes it to the active pipeline session.
+//! Session-scoped routing for canonical 16 kHz mono s16le external PCM input.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -124,8 +120,6 @@ impl AudioRecorder for ExternalAudioRecorder {
                 ))
             });
         }
-        // Check for duplicate sessions before archive creation/cleanup, so an
-        // in-progress recording's files are never deleted by mistake.
         let mut sessions = self
             .sessions
             .lock()

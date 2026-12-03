@@ -8,9 +8,10 @@ import {
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { useHotkeySettings } from '../../data/preferences';
 import { Card } from '../../ui/layout/Card';
-import { btnGhostStyle } from '../../ui/controls/settingsFieldStyles';
+import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { ExperimentalSectionTitle } from '../../ui/layout/ExperimentalSectionTitle';
 import { SettingRow, Toggle } from '../../ui/controls/SettingRow';
+import { Button } from '../../ui/controls/Button';
 
 export function ExpressionLearningSection() {
   const { t } = useTranslation();
@@ -35,7 +36,7 @@ export function ExpressionLearningSection() {
       readGeneration.current++;
     };
   }, []);
-  if (!prefs) return null;
+  if (!prefs) return <PageSkeleton rows={2} />;
   return (
     <Card>
       <ExperimentalSectionTitle badge={t('common.experimental')}>
@@ -81,10 +82,11 @@ export function ExpressionLearningSection() {
           ))}
         </ul>
       )}
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        size="sm"
+        tone="danger"
         className="ol-expression-clear"
-        style={btnGhostStyle}
         disabled={busy}
         onClick={async () => {
           if (deleteRequest.current) return;
@@ -116,7 +118,7 @@ export function ExpressionLearningSection() {
         }}
       >
         {t('settings.expressionLearning.clear')}
-      </button>
+      </Button>
       {error && <p role="alert">{t('settings.expressionLearning.error')}</p>}
     </Card>
   );

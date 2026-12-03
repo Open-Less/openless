@@ -21,8 +21,6 @@ export function useTranslationSettings() {
   const [stylePackLoadFailed, setStylePackLoadFailed] = useState(false);
   const [languageQuery, setLanguageQuery] = useState('');
   const locale = i18n.resolvedLanguage ?? i18n.language;
-  // The translation trigger key is user-configurable; UI text must not hardcode
-  // "Shift" (issue #1358).
   const translationShortcutLabel = formatComboLabel(
     prefs?.translationHotkey ?? { primary: 'Shift', modifiers: [] },
   );
@@ -83,7 +81,6 @@ export function useTranslationSettings() {
         });
     };
     void loadStyle();
-    // Restore can replace an active pack without changing its ID.
     void listenPreferenceChanges(() => {
       if (!cancelled) void loadStyle();
     })

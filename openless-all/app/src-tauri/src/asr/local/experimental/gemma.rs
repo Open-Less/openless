@@ -18,7 +18,6 @@ unsafe extern "C" {
     fn openless_gemma_release(handle: *mut c_void);
 }
 pub struct Handle(*mut c_void);
-// Always accessed under the runtime slot mutex, including deallocation.
 unsafe impl Send for Handle {}
 unsafe fn take_string(value: *mut c_char) -> String {
     if value.is_null() {

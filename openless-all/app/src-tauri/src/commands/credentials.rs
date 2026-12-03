@@ -8,11 +8,7 @@ const MARKETPLACE_GITHUB_TOKEN_ACCOUNT: &str = "github.oauth_token";
 const CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT: &str =
     openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT;
 
-/// Tauri host adapter for the framework-independent core credential port.
-///
-/// The implementation keeps the existing system vault format while Core's
-/// [`openless_core::credentials::CredentialDirectory`] owns channel policy.
-/// Secrets cross the boundary only as [`openless_core::SecretValue`].
+/// Tauri host adapter for the core credential store.
 pub(crate) struct SystemCredentialStore {
     model_store: Option<std::sync::Arc<openless_core::ModelStore>>,
     directory: openless_core::credentials::CredentialDirectory,
@@ -600,8 +596,6 @@ fn require_readable_vault() -> Result<(), openless_core::BackendError> {
     }
 }
 
-/// Call after a real vault load/retry. Surfaces the recorded Keystore chain
-/// instead of a generic English anyhow mapping, and never short-circuits first.
 fn after_vault_attempt<T>(
     result: Result<T, anyhow::Error>,
 ) -> Result<T, openless_core::BackendError> {
@@ -696,9 +690,6 @@ fn configured(field: &Option<String>) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether the multimodal (Omni) model is configured: the OpenAI-compatible channel requires
-/// API Key + Base URL + Model; the Gemini channel requires API Key + Model (empty Base URL falls
-/// back to the backend's official default).
 pub(crate) fn omni_configured_for_active_provider(snap: &CredentialsSnapshot) -> bool {
     openless_core::provider_rules::omni_configured(
         &snap.active_omni_provider,
@@ -887,8 +878,6 @@ pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> R
             .await
             .map_err(|error| error.to_string())?;
     }
-    // Selecting a provider must never start local inference. The first recording
-    // (or an explicit model test/load action) owns runtime initialization.
     Ok(())
 }
 
@@ -908,9 +897,7 @@ pub async fn set_active_omni_provider(core: CoreState<'_>, provider: String) -> 
         .map_err(|error| error.to_string())
 }
 
-/// Read an account's actual value (used to pre-fill settings forms).
-/// Credentials come from the system keychain; only the main settings window may read raw secrets,
-/// keeping auxiliary windows (capsule / QA etc.) from exposing them by default.
+/// Reads a credential value from the system keychain (main window only).
 #[tauri::command]
 pub async fn read_credential(
     core: CoreState<'_>,
@@ -967,8 +954,6 @@ enum CredentialProviderKind {
     Omni,
 }
 
-/// Which provider map a credential account belongs to — decides which namespace an explicit
-/// provider id routes to.
 fn account_provider_kind(account: CredentialAccount) -> CredentialProviderKind {
     match account {
         CredentialAccount::ArkApiKey

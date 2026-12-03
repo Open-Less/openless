@@ -230,6 +230,9 @@ impl StandaloneQaService {
         preparation: &AskPreparation,
         cancellation: &AskCancellation,
     ) -> Result<Resolved, BackendError> {
+        if self.0.deps.context.has_turn_reference(key) {
+            return Ok(Resolved { route: AskRoute::Answer, missing_selection: false, continuation: None });
+        }
         let require_tool = preparation.intent_mode == AskIntentMode::MainModelTool;
         let separate = if preparation.intent_mode == AskIntentMode::SeparateModel {
             Some(tokio::select! {
@@ -247,9 +250,6 @@ impl StandaloneQaService {
                 "askIntentToolUnsupported",
             ));
         }
-        // Hybrid uses the current model's semantic decision, never punctuation/keyword routing.
-        // Routing only needs recent references. The assistant receives the full live dialogue
-        // and owns its compaction; a long dialogue must not exhaust this small classifier first.
         let mut routing_history = Vec::new();
         let mut history_bytes = 0usize;
         for message in self.live_messages(key)?.into_iter().rev().take(4) {

@@ -1,4 +1,4 @@
-//! Selection-voice edit session (issue #987 desktop MVP, Windows-first).
+//! Selection-voice edit session host coordinator.
 
 use std::sync::{Arc, Weak};
 
@@ -12,9 +12,6 @@ use openless_core::{
     SelectionVoicePhase, SelectionVoiceRoute, SessionId as CoreSessionId,
 };
 
-/// Platform half of automatic recording control. Core owns the silence/fault
-/// decision; this object only reaches the capture handle kept by the Tauri
-/// coordinator and performs the requested stop/cancel effect.
 struct SelectionVoiceRecordingControl {
     inner: Weak<Inner>,
     pending: parking_lot::Mutex<Vec<(CoreSessionId, openless_core::RecordingControlAction)>>,
@@ -89,15 +86,9 @@ impl openless_core::RecordingControlSink for SelectionVoiceRecordingControl {
             )
         })?;
         if action == openless_core::RecordingControlAction::Cancel {
-            // Cancellation must synchronously revoke the Starting owner first.
-            // It must not queue behind capture installation: Core has already
-            // invalidated the token, so a late native handle is only closed,
-            // never attached.
             Self::apply(&inner, session_id, action);
             return Ok(());
         }
-        // Serialize against flush: a start event must not be enqueued after
-        // flush has already read an empty queue.
         let mut pending = self.pending.lock();
         let ready = inner
             .selection_voice_capture
@@ -108,9 +99,6 @@ impl openless_core::RecordingControlSink for SelectionVoiceRecordingControl {
             drop(pending);
             Self::apply(&inner, session_id, action);
         } else {
-            // cpal may report a device fault immediately after starting its
-            // stream, before the returned capture reaches the Host slot.
-            // Preserve that Core decision and replay it after installation.
             pending.push((session_id, action));
         }
         Ok(())
@@ -140,8 +128,6 @@ fn emit_selection_voice_begin_error(inner: &Arc<Inner>, error: &str) {
         Some(selection_voice_user_message(error)),
         None,
     );
-    // On begin failures like "no selection" the capsule stops at Error; same
-    // convention as dictation Done/Error, auto-hidden after 2s.
     schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
     log::info!(
         "[selection-voice] begin error capsule shown error={error} auto_hide_ms={CAPSULE_AUTO_HIDE_DELAY_MS}"
@@ -195,16 +181,9 @@ fn selection_voice_apply_outcome(
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct SelectionVoiceHostState {
-    /// Opaque native target only. Selection text, instruction, intent and
-    /// preview remain exclusively owned by `openless-core`.
     target_session_id: Option<CoreSessionId>,
     insertion_target: SelectionInsertionTarget,
-    /// Claim the shared capsule before clipboard capture finishes so a late
-    /// dictation Done/Idle cannot paint 「录音已完成」over the new session.
     owns_capsule: bool,
-    /// Live mic levels only while Recording. Cleared on stop → Transcribing so
-    /// late `SelectionVoiceLevel` cannot re-emit Recording and bump the capsule
-    /// epoch (which would make hide_core_capsule_if_current no-op).
     accepts_level: bool,
 }
 
@@ -228,7 +207,6 @@ pub(super) fn selection_voice_owns_capsule(inner: &Arc<Inner>) -> bool {
     inner.selection_voice_host.lock().owns_capsule
 }
 
-/// Accept live meter frames only while Recording for this claimed session.
 pub(super) fn selection_voice_accepts_level(inner: &Arc<Inner>, session_id: &str) -> bool {
     let host = inner.selection_voice_host.lock();
     host.owns_capsule
@@ -239,8 +217,6 @@ pub(super) fn selection_voice_accepts_level(inner: &Arc<Inner>, session_id: &str
             .is_some_and(|id| id.to_string() == session_id)
 }
 
-/// Terminal dismiss: Done (visible end anim) then Idle after the same dwell as
-/// dictation — never jump straight to Idle (instant window.hide kills Siri exit).
 fn finish_selection_voice_capsule(inner: &Arc<Inner>, message: Option<String>) {
     emit_capsule(inner, CapsuleState::Done, 0.0, 0, message, None);
     schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
@@ -350,8 +326,6 @@ pub(super) async fn handle_selection_voice_released(inner: &Arc<Inner>) {
 }
 
 async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String> {
-    // Claim + show Recording before Ctrl+C capture (~0.5–1s). Otherwise the
-    // previous dictation Done / streaming text stays visible as 「录音已完成」.
     claim_selection_voice_capsule(inner);
     emit_capsule(inner, CapsuleState::Recording, 0.0, 0, None, None);
 
@@ -369,7 +343,6 @@ async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String>
         release_selection_voice_capsule_claim(inner);
         return Err("selectionVoiceTargetUnavailable".into());
     }
-    // Empty selection is allowed when the insertion target is valid (Help me write / QA).
     let selection = match selection_opt {
         Some(selection) => selection,
         None => {
@@ -384,8 +357,6 @@ async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String>
             }
         }
     };
-    // The stored text is only a head/tail stand-in. Continuing would paste a
-    // rewrite of that stand-in over the whole live selection and delete the middle.
     if selection.omits_middle {
         log::warn!(
             "[selection-voice] begin refused: selection longer than the replacement limit ({})",
@@ -419,8 +390,6 @@ async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String>
         host.accepts_level = true;
     }
 
-    // Re-assert Recording after core begin so a racing dictation event cannot
-    // leave the capsule on Done while the mic is open.
     emit_capsule(inner, CapsuleState::Recording, 0.0, 0, None, None);
     let recording_control = Arc::new(SelectionVoiceRecordingControl::new(inner));
     match inner
@@ -434,10 +403,6 @@ async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String>
         Ok(capture) => {
             let capture = Arc::new(capture);
             let installed = {
-                // A cancel during startup revokes the target owner first.
-                // Owner check and capture installation share this lock section,
-                // so a late device start cannot overwrite the next round's
-                // handle.
                 let host = inner.selection_voice_host.lock();
                 if host.target_session_id == Some(session_id) {
                     *inner.selection_voice_capture.lock() = Some(Arc::clone(&capture));
@@ -448,8 +413,6 @@ async fn begin_selection_voice_session(inner: &Arc<Inner>) -> Result<(), String>
             };
             if !installed {
                 let _ = capture.cancel().await;
-                // The user already cancelled or started a new round; do not
-                // surface the stale late start as an error.
                 return Ok(());
             }
             recording_control.flush(session_id);
@@ -498,9 +461,6 @@ async fn end_selection_voice_session(
     let session_id = snapshot
         .session_id
         .ok_or_else(|| "selectionVoiceSessionUnavailable".to_string())?;
-    // A delayed mute event carries the old generation; Core's mark_processing
-    // re-validates under the same state lock, so a cancel / new round that
-    // happens after the check cannot slip through either.
     if expected_session.is_some_and(|expected| expected != session_id) {
         return Ok(());
     }
@@ -511,10 +471,7 @@ async fn end_selection_voice_session(
         .mark_processing(session_id)
         .await
         .map_err(core_error)?;
-    // Stop meter before Transcribing so late levels cannot clobber processing
-    // or bump capsule_event_epoch past the hide/Done gate.
     stop_selection_voice_level_meter(inner);
-    // Keep processing visible until recognition and insertion finish.
     let _ = emit_capsule(inner, CapsuleState::Transcribing, 0.0, 0, None, None);
     let workflow: Result<EndWorkflowOutcome, String> = async {
         let capture = inner
@@ -524,9 +481,6 @@ async fn end_selection_voice_session(
             .filter(|capture| capture.session_id() == session_id)
             .cloned()
             .ok_or_else(|| "selectionVoiceAsrUnavailable".to_string())?;
-        // Keep the Arc in the registry during ASR finish so cancellation can
-        // still abort the same provider. After finish returns, remove only this
-        // handle; an old task must not clear the next round's capture.
         let result = capture.finish().await;
         {
             let mut current = inner.selection_voice_capture.lock();
@@ -559,7 +513,6 @@ async fn end_selection_voice_session(
             return Ok(EndWorkflowOutcome::Finished);
         }
 
-        // Intent classify + compose/edit LLM — match dictation Polishing orb.
         emit_capsule(inner, CapsuleState::Polishing, 0.0, 0, None, None);
         let disposition = inner
             .backend
@@ -586,9 +539,6 @@ async fn end_selection_voice_session(
             if snapshot.session_id != Some(session_id)
                 || snapshot.phase == SelectionVoicePhase::Cancelled
             {
-                // A stale provider result after cancellation only cleans up its
-                // own owner; no error capsule is emitted, otherwise it could
-                // overwrite the UI of the next round's recording in flight.
                 clear_host_session(inner, session_id);
                 return Ok(());
             }
@@ -627,8 +577,6 @@ async fn continue_selection_voice_disposition(
         .map_err(core_error)?;
     match route {
         SelectionVoiceRoute::AwaitingIntent { .. } => {
-            // Keep insertion target for later confirm; only drop meter + capsule claim
-            // for Done dwell. Re-claim in continue_confirmed_selection_voice_intent.
             stop_selection_voice_level_meter(inner);
             release_selection_voice_capsule_claim(inner);
             finish_selection_voice_capsule(inner, Some("请选择意图".into()));
@@ -641,9 +589,6 @@ async fn continue_selection_voice_disposition(
             Ok(EndWorkflowOutcome::Finished)
         }
         SelectionVoiceRoute::EditConversationOpened { .. } => {
-            // Keep opaque insertion_target for QA apply (prebound session still
-            // resolves via target_for_session). Only drop meter + claim so Done
-            // can dismiss and dictation is not blocked forever.
             stop_selection_voice_level_meter(inner);
             release_selection_voice_capsule_claim(inner);
             finish_selection_voice_capsule(inner, Some("已打开润色".into()));
@@ -668,8 +613,6 @@ impl Coordinator {
         disposition: SelectionVoiceDisposition,
     ) -> Result<(), String> {
         self.inner.host.hide_selection_voice_intent_prompt();
-        // Re-claim so concurrent dictation cannot overwrite Polishing/Done while
-        // post-intent LLM / apply still runs (AwaitingIntent released the claim).
         {
             let mut host = self.inner.selection_voice_host.lock();
             if host.target_session_id == Some(session_id) {
@@ -696,9 +639,6 @@ impl Coordinator {
     }
 
     pub(crate) fn finish_cancelled_selection_voice_host(&self, session_id: CoreSessionId) {
-        // Revoke the owner first so a start task still awaiting cannot install
-        // resources; then take only the recording of the matching generation,
-        // so an old cancel callback cannot abort a new round.
         let was_current = clear_host_session(&self.inner, session_id);
         let capture = {
             let mut current = self.inner.selection_voice_capture.lock();
@@ -795,8 +735,6 @@ impl Coordinator {
         if !crate::selection::reactivate_selection_insertion_target(&insertion_target) {
             return Err("selectionVoiceTargetUnavailable".to_string());
         }
-        // Empty source_text = caret insert (Help me write). Skip Ctrl+C content
-        // re-validation that assumes a non-empty selection (#1014).
         if !ticket.source_text.trim().is_empty() {
             let validation = crate::selection::validate_selection_insertion_target(
                 &insertion_target,
@@ -852,7 +790,6 @@ mod tests {
             &coordinator.inner,
             &other.to_string()
         ));
-        // Meter off while claim remains: processing must reject late levels.
         stop_selection_voice_level_meter(&coordinator.inner);
         assert!(!selection_voice_accepts_level(
             &coordinator.inner,

@@ -1,9 +1,4 @@
 import { TextField } from '../../../ui/controls/TextField';
-// Advanced → Debug tools: troubleshooting entries such as keeping raw recordings and exporting
-// the error log.
-// The recordAudioForDebug row was split out of RecordingSection in Settings.tsx;
-// export-error-log migrated from AboutMini in SettingsModal — debug-related entries are
-// centralized here.
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -13,6 +8,7 @@ import type { HostDocumentReadResult } from '../../../api/contracts';
 import { useHotkeySettings } from '../../../data/preferences';
 import { Button as Btn } from '../../../ui/controls/Button';
 import { Card } from '../../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../../ui/feedback/LoadingSkeleton';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
@@ -24,8 +20,6 @@ export function DebugToolsSection() {
   const [exportStatus, setExportStatus] = useState<'idle' | 'busy' | 'ok' | 'err'>('idle');
   const [exportMessage, setExportMessage] = useState<string>('');
   const exportTimerRef = useRef<number | null>(null);
-  // Cursor context probe. The countdown gives the user time to switch to the target app — see
-  // onProbeCursorContext.
   const [probeCountdown, setProbeCountdown] = useState(0);
   const [probeResult, setProbeResult] = useState<HostDocumentReadResult | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -39,12 +33,7 @@ export function DebugToolsSection() {
     [],
   );
 
-  /// Click → count down a few seconds → read the foreground app's cursor context once.
-  ///
-  /// A countdown is required: at the moment the button is clicked the foreground app is OpenLess
-  /// itself, so reading directly would only read our own settings window. During the countdown the
-  /// user switches to Notes / VS Code / WeChat and clicks into an input field, and only then does
-  /// the probe read something real.
+  /// Waits PROBE_DELAY_SECONDS so the user can focus a target app, then reads cursor context.
   const PROBE_DELAY_SECONDS = 5;
   const onProbeCursorContext = async () => {
     setProbeResult(null);
@@ -90,13 +79,12 @@ export function DebugToolsSection() {
   if (!prefs) {
     return (
       <Card>
-        <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+        <SettingsRowsSkeleton rows={3} label={t('common.loading')} />
       </Card>
     );
   }
 
   const onRecordAudioForDebugChange = (recordAudioForDebug: boolean) => {
-    // 打开主开关时如果两项都没勾，默认勾上「处理后」，否则开了开关却什么都不写。
     const keepSomething =
       prefs.debugArchiveProcessed || prefs.debugArchiveRaw || !recordAudioForDebug;
     void savePrefs({
@@ -109,7 +97,6 @@ export function DebugToolsSection() {
     void savePrefs({ ...prefs, debugArchiveProcessed });
   const onDebugArchiveRawChange = (debugArchiveRaw: boolean) =>
     void savePrefs({ ...prefs, debugArchiveRaw });
-  // Empty means unlimited, falling back to null → the backend applies its 200 default.
   const onAudioRecordingMaxEntriesChange = (raw: string) => {
     const trimmed = raw.trim();
     if (trimmed === '') {
@@ -123,7 +110,10 @@ export function DebugToolsSection() {
 
   return (
     <Card>
-      <SettingRow label={t('settings.recording.recordAudioForDebugLabel')}>
+      <SettingRow
+        label={t('settings.recording.recordAudioForDebugLabel')}
+        desc={t('settings.recording.recordAudioForDebugDesc')}
+      >
         <Toggle on={prefs.recordAudioForDebug} onToggle={onRecordAudioForDebugChange} />
       </SettingRow>
       {prefs.recordAudioForDebug && (
@@ -148,7 +138,10 @@ export function DebugToolsSection() {
           </SettingRow>
         </>
       )}
-      <SettingRow label={t('settings.recording.audioRecordingMaxEntriesLabel')}>
+      <SettingRow
+        label={t('settings.recording.audioRecordingMaxEntriesLabel')}
+        desc={t('settings.recording.audioRecordingMaxEntriesDesc')}
+      >
         <div
           style={{
             display: 'flex',
@@ -166,13 +159,7 @@ export function DebugToolsSection() {
             value={prefs.audioRecordingMaxEntries ?? ''}
             onChange={(e) => onAudioRecordingMaxEntriesChange(e.target.value)}
             style={{ width: mobile ? '100%' : 80, textAlign: 'right' }}
-            disabled={!prefs.recordAudioForDebug}
           />
-          {mobile && (
-            <span style={{ fontSize: 11, color: 'var(--ol-ink-4)', lineHeight: 1.45 }}>
-              {t('settings.recording.audioRecordingMaxEntriesDesc')}
-            </span>
-          )}
         </div>
       </SettingRow>
       {/* Cursor context probe. Milestone 1's deliverable "see with your own eyes what it reads in
@@ -206,7 +193,7 @@ export function DebugToolsSection() {
                 background: 'var(--ol-surface-2)',
                 border: '0.5px solid var(--ol-line-strong)',
                 maxWidth: 420,
-                wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
               }}
             >
               <div>
@@ -247,7 +234,7 @@ export function DebugToolsSection() {
                 whiteSpace: mobile ? 'normal' : 'nowrap',
                 overflow: mobile ? 'visible' : 'hidden',
                 textOverflow: mobile ? 'clip' : 'ellipsis',
-                wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
                 maxWidth: mobile ? '100%' : 220,
               }}
               title={exportMessage}
@@ -262,7 +249,7 @@ export function DebugToolsSection() {
                 fontSize: 11,
                 color: 'var(--ol-err)',
                 lineHeight: 1.45,
-                wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
                 maxWidth: mobile ? '100%' : 280,
               }}
               title={exportMessage}

@@ -10,8 +10,6 @@ pub(super) struct CapsuleSnapshotState {
     pub(super) payload: Option<CapsulePayload>,
     pub(super) payload_revision: u64,
     pub(super) pending_payload_revision: Option<u64>,
-    // QA and Less Computer claim the transcript only after their existing
-    // business ownership checks actually present the matching capsule frame.
     pending_session_id: Option<String>,
     pub(super) session_id: Option<String>,
     pub(super) sequence: u64,
@@ -59,9 +57,6 @@ fn payload_matches_backend_event(payload: &CapsulePayload, event: &BackendEventK
             };
             payload.state == expected
         }
-        // QA projections do not own the transcript session. They still use
-        // the same revision path, but their detailed phase is resolved by
-        // the async QA snapshot before presentation.
         BackendEventKind::QaLevel(_) | BackendEventKind::QaState(_) => true,
         _ => false,
     }
@@ -125,9 +120,6 @@ impl CapsuleSnapshotState {
         true
     }
 
-    // Expire the committed presentation, not the newest backend event. A
-    // pending projection can belong to another session and need not ever
-    // present a capsule; leave its revision, owner and transcript intact.
     pub(super) fn expire_terminal_capsule(&mut self) -> Option<CapsulePayload> {
         let displayed = self.payload.as_mut()?;
         if !matches!(
@@ -137,6 +129,8 @@ impl CapsuleSnapshotState {
             return None;
         }
         *displayed = CapsulePayload {
+            reference_count: 0,
+            reference_notice: None,
             session_id: displayed.session_id.clone(),
             state: CapsuleState::Idle,
             level: 0.0,
@@ -163,8 +157,6 @@ impl CapsuleSnapshotState {
         }
         let event_session = event.session_id.map(|session| session.to_string());
         if let BackendEventKind::DictationJobsChanged(jobs) = &event.kind {
-            // A job list containing the event owner is the device-release edge.
-            // Removal of another job cannot retarget a displayed recording.
             let submitted = jobs.iter().any(|job| job.session_id == event.session_id);
             let settled_display = event_session == snapshot.session_id
                 && snapshot.payload.as_ref().is_none_or(|payload| payload.state != CapsuleState::Recording);
@@ -199,8 +191,6 @@ impl CapsuleSnapshotState {
             }) => event_session.clone(),
             _ => None,
         };
-        // The result receipt already projects Done. The subsequent Completed
-        // snapshot has no window projection and must not leave replay pending.
         let payload_projection_pending = matches!(
             &event.kind,
             BackendEventKind::DictationStateChanged(state) if state.phase != DictationPhase::Completed
@@ -292,9 +282,6 @@ impl CapsuleSnapshotState {
         snapshot.sequence = event.sequence;
         if payload_projection_pending {
             snapshot.revision = event.sequence;
-            // Only an actual precommit carrying this exact event revision is
-            // coherent. In particular, an old Recording payload must not be
-            // promoted when the next Recording event is just a PCM update.
             if snapshot.payload_revision == event.sequence
                 && snapshot
                     .payload
@@ -308,8 +295,6 @@ impl CapsuleSnapshotState {
                 snapshot.pending_session_id = pending_session_id;
             }
         } else if snapshot.pending_payload_revision.is_none() {
-            // Unrelated events keep the committed payload but advance both
-            // watermarks, matching the frontend's global event revision.
             snapshot.revision = event.sequence;
             snapshot.payload_revision = event.sequence;
         }
@@ -326,6 +311,8 @@ mod tests {
 
     fn payload(session_id: SessionId, state: CapsuleState) -> CapsulePayload {
         CapsulePayload {
+            reference_count: 0,
+            reference_notice: None,
             session_id: Some(session_id.to_string()),
             state,
             level: 0.0,
@@ -430,8 +417,6 @@ mod tests {
                 session_id: Some(next),
                 kind,
             });
-            // Merely observing another domain's event must not claim the rail:
-            // forward_legacy_event can still reject a superseded/background owner.
             assert_eq!(snapshot.session_id, Some(previous.to_string()));
             assert_eq!(snapshot.text, "previous transcript");
             let mut anonymous = payload(next, CapsuleState::Idle);

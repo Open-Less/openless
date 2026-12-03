@@ -8,8 +8,7 @@ pub(crate) fn duration_ms(bytes: u64) -> u64 {
     bytes.saturating_mul(1_000) / (u64::from(crate::DICTATION_SAMPLE_RATE) * 2)
 }
 
-/// Keep every original character, including whitespace at a chunk boundary.
-/// Prefer sentence/paragraph boundaries without allowing an unbounded request.
+/// Split long text into bounded chunks along sentence or paragraph boundaries.
 pub(crate) fn text_chunks(text: &str) -> Vec<&str> {
     let mut chunks = Vec::new();
     let mut rest = text;

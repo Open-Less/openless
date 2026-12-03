@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.util.Log
 import rikka.shizuku.Shizuku
 
-/** Translucent activity that requests Shizuku binder permission from the user. */
 class ShizukuPermissionActivity : Activity(), Shizuku.OnRequestPermissionResultListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -113,7 +113,6 @@ fn scoped_retirement(store: &ModelStore, root: &Path) -> Result<()> {
 }
 
 pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<()> {
-    // Never accept the installed application's data directory or follow a supplied symlink.
     ensure!(
         root.is_absolute()
             && root.file_name().is_some_and(|name| name
@@ -143,6 +142,7 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::default());
     let runtime = ExperimentalNativeRuntime::new();
     let state = root.join("experimental-asr.json");
+    super::super::sherpa_engine::prepare_in(root.clone(), download).await?;
     let models = service(
         store.clone(),
         credentials.clone(),
@@ -150,7 +150,6 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
         state.clone(),
     )?;
     models.resume();
-    // Cold startup/status is file-only, even with saved enabled models.
     for _ in 0..3 {
         models.status()?;
     }
@@ -334,7 +333,6 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
                 "SSE remained after finish"
             );
         }
-        // Exercise the real public Core channel mutation, not a test-only release.
         backend
             .set_channel_enabled(ChannelKind::Asr, model.channel_id().into(), false)
             .await?;

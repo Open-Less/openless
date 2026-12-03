@@ -27,6 +27,7 @@ class OpenLessAccessibilityService : AccessibilityService() {
     private var selectionGeneration = 0L
     private var capturedSelection: OpenLessAccessibilitySelection? = null
     private var capturedSelectionNode: AccessibilityNodeInfo? = null
+    private var capturedInsertionStrict = false
     private var vocabularyGeneration = 0L
     private var vocabularyNode: AccessibilityNodeInfo? = null
     private var vocabularyDeadline = 0L
@@ -231,6 +232,7 @@ class OpenLessAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance?.takeIf { it !== this }?.releaseNativeInsertionLifecycle()
         instance = this
         vocabularyEpoch++
         refreshVocabularyCard()
@@ -263,11 +265,13 @@ class OpenLessAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        releaseNativeInsertionLifecycle()
         invalidateVocabularyLifecycle()
         invalidateSelectionTarget()
     }
 
     override fun onDestroy() {
+        releaseNativeInsertionLifecycle()
         invalidateVocabularyLifecycle()
         mainHandler.removeCallbacks(keyboardRefreshRunnable)
         invalidateEditableCache()
@@ -276,6 +280,20 @@ class OpenLessAccessibilityService : AccessibilityService() {
             instance = null
         }
         super.onDestroy()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        releaseNativeInsertionLifecycle()
+        if (capturedInsertionStrict) invalidateSelectionTarget()
+        return super.onUnbind(intent)
+    }
+
+    private fun releaseNativeInsertionLifecycle() {
+        runCatching { capturedInsertionCleanup?.invoke(this) }
+    }
+
+    internal fun releaseCapturedInsertionTarget(generation: Long) {
+        if (capturedInsertionStrict && generation > 0L && selectionGeneration == generation) invalidateSelectionTarget()
     }
 
     private fun scheduleKeyboardOverlayRefresh() {
@@ -344,7 +362,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
         val capturedNode = capturedSelectionNode
         val root = rootInActiveWindow ?: return AccessibilityPasteResult.NO_FOCUSED_EDITOR
         val target = try {
-            // The main panel temporarily owns focus until its task moves to the background.
             if (root.packageName?.toString() == this.packageName) {
                 return AccessibilityPasteResult.NO_FOCUSED_EDITOR
             }
@@ -365,7 +382,8 @@ class OpenLessAccessibilityService : AccessibilityService() {
             val start = target.textSelectionStart
             val end = target.textSelectionEnd
             val packageName = target.packageName?.toString()
-            if (target.isPassword ||
+            if ((capturedInsertionStrict && !strictInsertionField(target)) ||
+                target.isPassword ||
                 packageName == this.packageName ||
                 !OpenLessAccessibilityTarget.isPasteTarget(target) ||
                 !target.isFocused ||
@@ -404,9 +422,13 @@ class OpenLessAccessibilityService : AccessibilityService() {
         capturedSelectionNode?.recycle()
         capturedSelectionNode = null
         capturedSelection = null
+        capturedInsertionStrict = false
     }
 
-    private fun captureSelectionTargetInternal(): String {
+    private fun strictInsertionField(target: AccessibilityNodeInfo): Boolean =
+        strictInsertionFieldEvidence(target.isEditable, target.isPassword, target.inputType)
+
+    private fun captureSelectionTargetInternal(strictInsertion: Boolean = false): String {
         invalidateSelectionTarget()
         val root = rootInActiveWindow ?: return ""
         val target = try {
@@ -420,7 +442,8 @@ class OpenLessAccessibilityService : AccessibilityService() {
             val start = target.textSelectionStart
             val end = target.textSelectionEnd
             val packageName = target.packageName?.toString().orEmpty()
-            if (target.isPassword ||
+            if ((strictInsertion && !strictInsertionField(target)) ||
+                target.isPassword ||
                 packageName == this.packageName ||
                 !OpenLessAccessibilityTarget.isPasteTarget(target) ||
                 !target.isFocused ||
@@ -432,6 +455,7 @@ class OpenLessAccessibilityService : AccessibilityService() {
                 val nextGeneration = selectionGeneration + 1L
                 selectionGeneration = if (nextGeneration == 0L) 1L else nextGeneration
                 capturedSelectionNode = AccessibilityNodeInfo.obtain(target)
+                capturedInsertionStrict = strictInsertion
                 capturedSelection = OpenLessAccessibilitySelection(
                     packageName = packageName,
                     windowId = target.windowId,
@@ -757,6 +781,8 @@ class OpenLessAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        @Volatile internal var capturedInsertionCleanup: ((OpenLessAccessibilityService) -> Unit)? = null
+
         internal fun sendVocabularyCommand(operation: String, generation: Long = 0L) {
             val context = OpenLessAppContext.context ?: return
             val intent = Intent(context, OpenLessAccessibilityCommandReceiver::class.java).apply {
@@ -782,7 +808,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
         @Keep @JvmStatic fun armVocabularyObservation(generation: Long) = sendVocabularyCommand("arm", generation)
         @Keep @JvmStatic fun disarmVocabularyObservation(generation: Long) = sendVocabularyCommand("disarm", generation)
         @Keep @JvmStatic fun showVocabularySuggestions(json: String) = sendVocabularyCommand("refresh")
-        /** Matches [isEnabled] / Settings.Secure component id format (full class name). */
         @JvmStatic
         fun serviceComponentId(): String =
             "${BuildConfig.APPLICATION_ID}/${OpenLessAccessibilityService::class.java.name}"
@@ -812,7 +837,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
             return captureSelectedTextFromAccessibilityProcess()
         }
 
-        /** Captures a versioned target fingerprint for a later selection replace. */
         @JvmStatic
         @Keep
         fun captureSelectionTarget(): String {
@@ -855,7 +879,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
             }
         }
 
-        /** Replaces the captured range or complete captured field; no append/paste fallback. */
         @JvmStatic
         @Keep
         fun replaceCapturedSelection(generation: Long, replacementText: String): String {
@@ -939,6 +962,21 @@ class OpenLessAccessibilityService : AccessibilityService() {
 
         internal fun captureSelectedTextFromCommand(): String? {
             return instance?.captureSelectedTextFromFocusedNode()
+        }
+
+        internal fun strictInsertionFieldEvidence(editable: Boolean, password: Boolean, inputType: Int): Boolean {
+            if (!editable || password || inputType == android.text.InputType.TYPE_NULL) return false
+            val cls = inputType and android.text.InputType.TYPE_MASK_CLASS
+            val variation = inputType and android.text.InputType.TYPE_MASK_VARIATION
+            if (cls !in setOf(android.text.InputType.TYPE_CLASS_TEXT, android.text.InputType.TYPE_CLASS_NUMBER,
+                    android.text.InputType.TYPE_CLASS_PHONE, android.text.InputType.TYPE_CLASS_DATETIME)) return false
+            return !(cls == android.text.InputType.TYPE_CLASS_NUMBER && variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD) &&
+                !(cls == android.text.InputType.TYPE_CLASS_TEXT && variation in setOf(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+        }
+
+        internal fun captureInsertionTargetFromCommand(): String? {
+            return instance?.captureSelectionTargetInternal(strictInsertion = true)
         }
 
         internal fun captureSelectionTargetFromCommand(): String? {

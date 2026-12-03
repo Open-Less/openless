@@ -1,5 +1,3 @@
-//! Tauri compatibility adapter for shared HTTP endpoint validation.
-
 pub(crate) use openless_core::endpoint_security::ResolvedEndpoint;
 
 pub(crate) fn validate_http_endpoint(raw: &str) -> anyhow::Result<()> {

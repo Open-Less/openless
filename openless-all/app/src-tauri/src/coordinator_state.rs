@@ -1,8 +1,4 @@
-//! Pure state-transition layer of the Coordinator.
-//!
-//! This module has no dependency on Tauri / audio / the system clipboard; it only describes the
-//! Rust state machine of a dictation session. That way Windows CI can run real backend unit tests
-//! without booting the full Tauri test harness.
+//! Pure dictation session state machine (framework-independent).
 
 use std::time::Instant;
 
@@ -24,38 +20,23 @@ pub(crate) enum SessionPhase {
     Starting,
     Listening,
     Processing,
-    /// Window after the last cancel check, about to invoke / already invoking inserter.insert.
-    /// cancel_session refuses to intervene in this phase: the simulated Cmd+V has started or has
-    /// been sent and cannot be undone; forcing cancelled=true cannot rescue it and would only
-    /// leave the UI showing "cancelled" while the text was still inserted. See the PR fixing
-    /// Codex audit HIGH #2.
+    /// Active text-insertion phase (non-cancellable).
     Inserting,
 }
 
 pub(crate) struct SessionState {
     pub(crate) phase: SessionPhase,
     pub(crate) started_at: Instant,
-    /// A stop edge pressed during Starting (ASR handshake; second toggle press / hold release) →
-    /// end_session fires immediately once the handshake completes and phase=Listening, so the
-    /// edge is not lost. issue #51.
+    /// Stop edge buffered during `Starting`, handled immediately on entering `Listening`.
     pub(crate) pending_stop: bool,
-    /// Esc pressed during Processing: end_session skips insert + history.append at the
-    /// polish/insert checkpoints. issue #52.
+    /// Cancellation flag checked at polish/insert checkpoints.
     pub(crate) cancelled: bool,
     pub(crate) focus_target: Option<usize>,
-    /// Fresh UUID session id generated on each begin_session.
-    /// The recorder error monitor holds the captured id; if it differs from the current one at
-    /// handling time, the error is a late one from the previous session and must be dropped, not
-    /// abort the current active session.
+    /// Unique UUID generated for each `begin_session`.
     pub(crate) session_id: SessionId,
-    /// Foreground app label when the user started dictation
-    /// ("Mail (com.apple.mail)" / Windows window title).
-    /// Used as context precondition for LLM polish/translate so the model adapts style per app.
-    /// See issue #116.
+    /// Foreground app label captured at dictation start.
     pub(crate) front_app: Option<String>,
-    /// Less Computer voice mode: set true when the dedicated Agent key is pressed. On getting the
-    /// transcript, end_session branches on it — no polish-and-insert; instead the transcript goes
-    /// to Claude to run a task and the result pops the capsule. Defaults to false.
+    /// Routes the session transcript to Less Computer instead of polish-and-insert.
     pub(crate) voice_agent: bool,
 }
 
@@ -74,8 +55,6 @@ impl Default for SessionState {
     }
 }
 
-/// In-lock transition of begin_session: only Idle may enter Starting, and a new session id is
-/// generated.
 pub(crate) fn begin_session_state(
     state: &mut SessionState,
     focus_target: Option<usize>,
@@ -84,10 +63,7 @@ pub(crate) fn begin_session_state(
     begin_session_state_with_id(state, focus_target, front_app, new_session_id())
 }
 
-/// Same as [`begin_session_state`], but lets the host generate the session id before entering the
-/// Coordinator state machine. Less Computer needs to hand the same id to both the Core capture
-/// lease and the host recording resources, so two states do not generate separate UUIDs that
-/// cannot reliably cancel the same session.
+/// Transitions `Idle` to `Starting` using a caller-supplied `session_id`.
 pub(crate) fn begin_session_state_with_id(
     state: &mut SessionState,
     focus_target: Option<usize>,
@@ -104,14 +80,10 @@ pub(crate) fn begin_session_state_with_id(
     state.focus_target = focus_target;
     state.session_id = session_id;
     state.front_app = front_app;
-    // Every new session defaults to plain dictation; the Less Computer entry point explicitly
-    // marks it as a voice Agent.
     state.voice_agent = false;
     Some(state.session_id)
 }
 
-/// stop_dictation / hold release during Starting only records pending_stop, processed after
-/// startup completes.
 pub(crate) fn request_stop_during_starting_state(state: &mut SessionState) -> bool {
     if state.phase != SessionPhase::Starting {
         return false;
@@ -123,15 +95,9 @@ pub(crate) fn request_stop_during_starting_state(state: &mut SessionState) -> bo
 /// Result of the cancel race check between awaits inside begin_session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BeginOutcome {
-    /// The startup continuation belongs to an old session; must not touch current session state.
     StaleContinuation,
-    /// Entered Listening normally.
     Started,
-    /// A pending_stop edge accumulated during Starting; end_session must run immediately (fast
-    /// hold release / rapid toggle double press).
     PendingStop,
-    /// cancel_session fired meanwhile (cancelled=true or phase externally reset to Idle).
-    /// Must roll back recorder + ASR resources; do not enter Listening.
     CancelRaced,
 }
 
@@ -180,8 +146,6 @@ pub(crate) struct CancelDecision {
     pub(crate) session_id: SessionId,
 }
 
-/// In-lock first half of cancel_session. Idle / Inserting cannot be cancelled; other phases set
-/// cancelled.
 pub(crate) fn begin_cancel_session_state(state: &mut SessionState) -> Option<CancelDecision> {
     let phase = state.phase;
     if matches!(phase, SessionPhase::Idle | SessionPhase::Inserting) {
@@ -194,11 +158,7 @@ pub(crate) fn begin_cancel_session_state(state: &mut SessionState) -> Option<Can
     })
 }
 
-/// In-lock wrap-up of cancel_session after external resource cleanup. In Processing, the phase is
-/// left for end_session to finish itself (avoiding a race with the polish/insert path), but
-/// focus_target is the current session's window resource handle and must be released on cancel
-/// regardless of phase, so the gap before the next session is not polluted by a stale value. See
-/// audit 3.3.5.
+/// Clears `focus_target` and resets non-`Processing` phases to `Idle` after cancel cleanup.
 pub(crate) fn finish_cancel_session_state(state: &mut SessionState, decision: CancelDecision) {
     state.focus_target = None;
     if decision.phase != SessionPhase::Processing {
@@ -206,11 +166,7 @@ pub(crate) fn finish_cancel_session_state(state: &mut SessionState, decision: Ca
     }
 }
 
-/// Completes the cancel wrap-up for a session that already entered Processing.
-///
-/// cancel_session must not move Processing straight to Idle, or it would race with end_session's
-/// polish/insert wrap-up; end_session therefore calls this at its cancel early-exit points. The
-/// session id check keeps a late continuation from an old session from mutating the new one.
+/// Resets `Processing` to `Idle` at cancel checkpoints when `session_id` still matches.
 pub(crate) fn finish_cancelled_processing_state(
     state: &mut SessionState,
     session_id: SessionId,
@@ -302,9 +258,6 @@ mod tests {
 
     #[test]
     fn begin_session_resets_voice_agent_flag() {
-        // Safety guard: a stale voice_agent=true from the previous session must never let the
-        // next plain dictation be misjudged as Cloud Agent (otherwise the dictation text would be
-        // sent to run Claude instead of being inserted at the cursor).
         let mut state = SessionState {
             voice_agent: true,
             ..Default::default()
@@ -448,9 +401,6 @@ mod tests {
 
             assert_eq!(state.phase, expected_phase, "initial={initial:?}");
             assert_eq!(state.cancelled, expected_cancelled, "initial={initial:?}");
-            // Any phase accepted by begin_cancel_session_state (i.e. not Idle/Inserting) must
-            // clear focus_target, including Processing — this is the regression card for audit
-            // 3.3.5.
             if expected_cancelled {
                 assert!(
                     state.focus_target.is_none(),

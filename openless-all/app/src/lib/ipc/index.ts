@@ -1,9 +1,7 @@
-// Barrel — re-exports every public symbol from the domain modules.
-// Must preserve identical exports to the old src/lib/ipc.ts.
+// Re-exports public IPC symbols from the domain modules.
 
 export type { UpdateChannel, PlatformCapabilities } from '../types';
 
-// platform & android
 export { isAndroid, isDesktop, isMobile } from './platform-exports';
 export {
   getAndroidOverlayStatus,
@@ -14,13 +12,10 @@ export {
   requestAndroidAccessibilityPermission,
 } from './platform-exports';
 
-// shared
 export { isTauri, invokeOrMock, getPlatformCapabilities } from './shared';
 
-// local migration
 export { openAndroidLocalMigration } from './local-migration';
 
-// settings
 export type { StartupSnapshot } from './settings';
 export {
   BACKEND_CONTRACT_VERSION,
@@ -32,7 +27,6 @@ export {
   setSettings,
 } from './settings';
 
-// asr-credentials
 export type { ProviderCheckResult, ProviderModelsResult } from './asr-credentials';
 export {
   getCredentials,
@@ -49,7 +43,6 @@ export type { AuthRequirement, ProviderDescriptor, ProviderKind } from './provid
 export { listProviderDescriptors } from './providers';
 export * from './siwc';
 
-// channels (channel cards)
 export type { Channel, ChannelKind, ChannelTestResult } from './channels';
 export {
   listChannels,
@@ -63,7 +56,6 @@ export {
   recordChannelTest,
 } from './channels';
 
-// history
 export { listHistory, getActivityStats } from './history';
 export {
   deleteHistoryEntry,
@@ -73,7 +65,6 @@ export {
   applyQuickNoteRepolish,
 } from '../../api/history';
 
-// vocab
 export {
   listVocab,
   addVocab,
@@ -94,7 +85,6 @@ export {
   saveVocabPresets,
 } from './vocab';
 
-// dictation
 export {
   startDictation,
   stopDictation,
@@ -103,11 +93,11 @@ export {
   setCapsuleTranscriptVisible,
   handleWindowHotkeyEvent,
   getDictationStyleTarget,
+  getCapsuleStyleMenuRequest,
   updateDictationStyle,
   setCapsuleStyleMenu,
 } from './dictation';
 
-// style-packs
 export {
   repolish,
   setDefaultPolishMode,
@@ -126,7 +116,6 @@ export {
   exportStylePackToZip,
 } from './style-packs';
 
-// permissions
 export {
   checkAccessibilityPermission,
   requestAccessibilityPermission,
@@ -138,11 +127,11 @@ export {
   resetAccessibilityPermissionAndRestartApp,
 } from './permissions';
 
-// hotkeys
 export {
   getHotkeyStatus,
   getHotkeyCapability,
   getWindowsImeStatus,
+  getImeBackendStatus,
   validateComboHotkey,
   setComboHotkey,
   validateShortcutBinding,
@@ -156,8 +145,8 @@ export {
   setStylePackHotkeys,
   setShortcutRecordingActive,
 } from './hotkeys';
+export type { ImeBackendStatus } from './hotkeys';
 
-// devices
 export type { NetworkCheckResult } from './devices';
 export {
   checkNetwork,
@@ -189,10 +178,8 @@ export {
 } from './voice-edit-session';
 export type { VoiceEditSnapshot } from './voice-edit-session';
 
-// chat-panel (shared by QA / Less Computer)
 export { chatPanelFocusKeyboard } from './chat-panel';
 
-// updater
 export type { LatestBetaRelease, AppUpdateMetadata } from './updater';
 export {
   getUpdateChannel,
@@ -203,7 +190,6 @@ export {
   appUpdateGithubFallback,
 } from './updater';
 
-// remote-server
 export type { RemoteInputStatus } from './remote-server';
 export {
   getRemoteInputStatus,
@@ -212,7 +198,6 @@ export {
   setRemoteLocale,
 } from './remote-server';
 
-// marketplace
 export {
   listMarketplace,
   fetchMarketplaceDetail,
@@ -225,7 +210,6 @@ export {
   marketplaceDelete,
 } from './marketplace';
 
-// github-oauth
 export type {
   GithubDeviceStartResponse,
   GithubDevicePollResult,
@@ -242,7 +226,6 @@ export {
   marketplaceLogout,
 } from './github-oauth';
 
-// marketplace-cache
 export {
   readMarketplaceListCache,
   writeMarketplaceListCache,
@@ -250,12 +233,9 @@ export {
   writeMarketplaceDetailCache,
 } from './marketplace-cache';
 
-// splash (2.0 intro-video first-launch marker)
 export { takeSplashPlayback, SPLASH_MAJOR } from './splash';
 
-// utils
 export { openExternal, exportErrorLog, logClientError, debugReadCursorContext } from './utils';
 
-// Personal cloud backups use the native credential store and Core-owned data.
 export { cloudSyncStatus, cloudSyncUpload, cloudSyncRestore, cloudSyncDelete } from './cloud-sync';
 export type { CloudSyncStatus, CloudSyncUiPreferences, CloudSyncRestoreResult } from './cloud-sync';

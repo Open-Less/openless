@@ -12,13 +12,6 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
 fn platform_open_external_url(url: &str) -> Result<(), String> {
     use jni::objects::{JObject, JValue};
 
-    // Routed through the shared registered-Activity Context (see
-    // android::jni::android::ACTIVE_CONTEXT's doc comment) rather than
-    // deriving a Context here directly — both alternatives tried for that
-    // (a once-only cached ndk_context registry, and tao's live-but-
-    // resumed-only tracked-Activity map) have real failure modes for a
-    // Context used outside the exact moment an Activity is both alive and
-    // foregrounded.
     crate::android::jni::android::with_android_env(|env, context| {
         let action = env
             .new_string("android.intent.action.VIEW")
@@ -43,7 +36,6 @@ fn platform_open_external_url(url: &str) -> Result<(), String> {
             )
             .map_err(|error| format!("create Android Intent: {error}"))?;
 
-        // Context may be an application context; NEW_TASK keeps startActivity valid there.
         env.call_method(
             &intent,
             "addFlags",
@@ -58,7 +50,6 @@ fn platform_open_external_url(url: &str) -> Result<(), String> {
             &[JValue::Object(&intent)],
         )
         .map_err(|error| {
-            // A failed browser Intent must not poison the pooled JNI thread or log its URL.
             let _ = env.exception_clear();
             format!("start Android URL activity: {error}")
         })?;

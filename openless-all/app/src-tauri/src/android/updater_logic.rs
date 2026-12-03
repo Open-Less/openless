@@ -4,7 +4,6 @@
 pub const UPDATER_PUBKEY_B64: &str =
     "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFERUFBODAzNTY0QzMyM0YKUldRL01reFdBNmpxSGE1K0JadlpONXNWTzhJcGZCRGxjUVdIWExNNFJpeUNsSGZwazdlQThhemkK";
 
-/// Returned when Kotlin `installApk` cannot open the system installer (e.g. missing install permission).
 pub const INSTALLER_NOT_OPENED_MSG: &str =
     "无法打开系统安装器：请先在系统设置中允许 OpenLess 安装未知应用，然后重新点击更新";
 
@@ -28,7 +27,6 @@ pub fn version_is_newer(remote: &str, current: &str) -> bool {
     remote.cmp_precedence(&current).is_gt()
 }
 
-/// Human-readable manifest fetch failure for UI tooltips.
 pub fn format_manifest_error(status: u16, url: &str) -> String {
     if status == 404 {
         format!("更新清单不存在 (404): {url}")
@@ -37,13 +35,7 @@ pub fn format_manifest_error(status: u16, url: &str) -> String {
     }
 }
 
-/// Unwrap a Tauri updater blob into minisign text.
-///
-/// `plugins.updater.pubkey` and `.sig` files store the minisign file as
-/// standard Base64. Desktop `tauri-plugin-updater` base64-decodes first, then
-/// calls `PublicKey::decode` / `Signature::decode`. Passing the wrapped pubkey
-/// to `PublicKey::from_base64` fails with "Invalid encoding in minisign data"
-/// because that API expects the 42-byte key line, not the 114-byte file.
+/// Base64-decodes a Tauri updater blob into minisign text.
 pub fn decode_tauri_minisign_text(encoded: &str) -> Result<String, String> {
     let trimmed = encoded.trim();
     if trimmed.is_empty() {
@@ -69,7 +61,6 @@ pub fn parse_updater_signature(signature: &str) -> Result<minisign_verify::Signa
     minisign_verify::Signature::decode(&text).map_err(|e| format!("decode signature: {e}"))
 }
 
-/// Verify APK bytes against a Tauri updater signature (prehashed, same as desktop).
 pub fn verify_updater_signature(
     data: &[u8],
     signature: &str,
@@ -83,7 +74,6 @@ pub fn verify_updater_signature(
     Ok(())
 }
 
-/// Every fallback retains the matching URL, version and detached signature as one unit.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct UpdateCandidate {
     pub version: String,
@@ -135,9 +125,7 @@ pub fn newest_candidates(candidates: Vec<UpdateCandidate>) -> Vec<UpdateCandidat
         .collect()
 }
 
-/// Estimated completion = first-byte latency + artifact bytes / sampled throughput.
-/// Unknown sizes use the same conservative 100 MiB reference on every source.
-/// Invalid/failed samples sort last but remain usable as same-version fallbacks.
+/// Ranks candidates by estimated completion time (`latency + bytes / throughput`).
 pub fn rank_download_candidates(
     candidates: Vec<(UpdateCandidate, Option<(f64, f64)>)>,
 ) -> Vec<UpdateCandidate> {

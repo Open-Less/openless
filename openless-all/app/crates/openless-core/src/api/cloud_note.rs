@@ -14,7 +14,7 @@ fn remove_if_present(path: &std::path::Path) -> Result<(), BackendError> {
     }
 }
 impl OpenLessBackend {
-    fn cloud_note_marker(&self, id: SessionId) -> std::path::PathBuf {
+    pub(super) fn cloud_note_marker(&self, id: SessionId) -> std::path::PathBuf {
         self.config
             .data_dir
             .join("cloud-note-cleanup")
@@ -30,6 +30,8 @@ impl OpenLessBackend {
         id: SessionId,
         enabled: bool,
     ) -> Result<(), BackendError> {
+        let gate = self.history.recording_io(id);
+        let _io = gate.lock().expect("recording IO poisoned");
         let mut state = self.state.write().expect("backend state lock poisoned");
         ensure_active_session(&state, id)?;
         if !matches!(
@@ -69,6 +71,8 @@ impl OpenLessBackend {
         id: SessionId,
         finished: bool,
     ) -> Result<(), BackendError> {
+        let gate = self.history.recording_io(id);
+        let _io = gate.lock().expect("recording IO poisoned");
         if !self.is_cloud_note(id) {
             return Ok(());
         }
@@ -89,7 +93,6 @@ impl OpenLessBackend {
         }
         for entry in std::fs::read_dir(directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
-            // A file name must be a canonical UUID before it can address any recording.
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(uuid) = uuid::Uuid::parse_str(&name) else {
                 continue;

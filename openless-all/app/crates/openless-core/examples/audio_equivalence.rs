@@ -37,8 +37,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     });
                     let mut random = 42u32;
                     let mut input = Vec::new();
-                    // Silence, speech-band harmonics with deterministic noise,
-                    // near-Nyquist interference, impulses, and an unaligned tail.
                     for i in 0..rate + 37 {
                         random = random.wrapping_mul(1664525).wrapping_add(1013904223);
                         let t = i as f32 / rate as f32;

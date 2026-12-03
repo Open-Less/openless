@@ -1,5 +1,3 @@
-//! Draws the default recording capsule, translation target, transcript rail and
-//! selection notice, anchored to the bottom of the helper window.
 use crate::motion::{Spring, Tween, EASE, LINEAR, MORPH};
 use crate::renderer::CapsuleAction;
 use crate::{icons, shapes, Frame};
@@ -15,19 +13,15 @@ const RADIUS: u8 = 16;
 const RECORDING_WIDTH: f32 = 116.0;
 const COMPACT_WIDTH: f32 = 68.0;
 const STATUS_PADDING: f32 = 14.0;
-/// `getCapsuleHostMetrics(.., 'classic').bottomInset`.
 const BOTTOM_INSET: f32 = 16.0;
 const BUTTON_RADIUS: f32 = 12.0;
-/// Buttons sit 4px inside the fixed 116px recording layer.
 const BUTTON_OFFSET: f32 = RECORDING_WIDTH / 2.0 - 4.0 - BUTTON_RADIUS;
-// Measured from the 60 fps reference: 232×64 physical pixels at 2×.
 const ENVELOPE: [f32; 11] = [0.22, 0.34, 0.48, 0.65, 0.82, 1.0, 0.82, 0.65, 0.48, 0.34, 0.22];
 const STACK_GAP: f32 = 24.0;
 const BADGE_HEIGHT: f32 = 28.0;
 const RAIL_HEIGHT: f32 = 52.0;
 const RAIL_PAD: f32 = 18.0;
 const RAIL_MIN_WIDTH: f32 = 72.0;
-/// `maxWidth={hostMetrics.width - 16}` in the 460px Classic host.
 const RAIL_MAX_WIDTH: f32 = 444.0;
 const RAIL_TAIL_CHARS: usize = 160;
 
@@ -84,7 +78,6 @@ fn pill_palette(dark: bool) -> PillPalette {
     }
 }
 
-/// App-theme surfaces shared with the WebView pill, badge and transcript rail.
 struct Tokens {
     pill: PillPalette,
     surface: Color32,
@@ -135,13 +128,9 @@ fn tokens(dark: bool) -> Tokens {
     }
 }
 
-/// Families the helper installs for static CJK faces at CSS weights 500 and
-/// 600 (`Proportional` is 400). The variable system face covers every weight.
 pub const MEDIUM_FAMILY: &str = "openless-medium";
 pub const SEMIBOLD_FAMILY: &str = "openless-semibold";
 
-/// `--ol-font-sans` at a CSS weight: the static face CSS weight matching
-/// would pick, with the variable face's weight and optical size set exactly.
 fn format(size: f32, weight: f32, line_height: f32, color: Color32) -> TextFormat {
     let family = if weight < 450.0 {
         egui::FontFamily::Proportional
@@ -159,7 +148,6 @@ fn format(size: f32, weight: f32, line_height: f32, color: Color32) -> TextForma
     }
 }
 
-/// One line, ellipsized like `text-overflow: ellipsis` (cut at any glyph).
 fn line(painter: &Painter, text: &str, format: TextFormat, max_width: f32) -> Arc<egui::Galley> {
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     job.wrap = TextWrapping {
@@ -177,7 +165,6 @@ fn text(pos: Pos2, galley: Arc<egui::Galley>, opacity: f32) -> Shape {
         .into()
 }
 
-/// Physical-pixel aligned square for a texture rasterized at `size` points.
 fn snapped_square(center: Pos2, size: f32, pixels_per_point: f32) -> Rect {
     let side = (size * pixels_per_point).round() / pixels_per_point;
     let min = center - vec2(side, side) * 0.5;
@@ -192,13 +179,10 @@ fn snapped_square(center: Pos2, size: f32, pixels_per_point: f32) -> Rect {
 enum Target {
     Cancel,
     Confirm,
-    /// `.ol-default-processing-cancel`: the whole processing pill.
     Processing,
     Background,
 }
 
-/// `CapsuleWaveform`: the level is smoothed per frame, then shaped by the
-/// envelope and a slow ripple.
 #[derive(Default)]
 struct Waveform {
     smoothed: f32,
@@ -209,7 +193,6 @@ struct Waveform {
 impl Waveform {
     fn heights(&mut self, now: f64, level: f32, active: bool, reduced: bool) -> [f32; 11] {
         if self.active != Some(active) {
-            // The effect restarts from rest whenever `active` flips.
             self.active = Some(active);
             self.smoothed = 0.0;
             self.previous = None;
@@ -220,7 +203,6 @@ impl Waveform {
             0.0
         };
         if reduced {
-            // Under reduced motion the WebView draws a single frame per level.
             self.smoothed = voice * (1.0 - (-16.0_f32 / 35.0).exp());
         } else {
             let dt = self
@@ -243,8 +225,6 @@ impl Waveform {
     }
 }
 
-/// `CapsuleTranscriptRail` (frost): a right-anchored line whose shell hugs the
-/// text, growing on a spring and re-centring a little later.
 struct Rail {
     text: String,
     births: Vec<f64>,
@@ -263,7 +243,6 @@ impl Rail {
             text: String::new(),
             births: Vec::new(),
             galley_width: 0.0,
-            // INSERT_TEXT_MOTION.widthSpring / recenterSpring / shiftSpring.
             width: Spring::new(RAIL_MIN_WIDTH, 330.0, 32.0, 0.9),
             right: Spring::new(stage_center + RAIL_MIN_WIDTH / 2.0, 180.0, 27.0, 1.0),
             shift: Spring::new(0.0, 260.0, 30.0, 1.0),
@@ -273,7 +252,6 @@ impl Rail {
         }
     }
 
-    /// Births are per character of the whole transcript; only the tail is drawn.
     fn tail(&self) -> (&str, &[f64]) {
         let count = self.births.len();
         let skip = count.saturating_sub(RAIL_TAIL_CHARS);
@@ -289,12 +267,10 @@ impl Rail {
         let (tail, births) = self.tail();
         let mut job = LayoutJob::default();
         let mut format = format(size, weight, size * 1.2, ink);
-        // `glyphGapPx`: every measured glyph carries 1.4px of air.
         format.extra_letter_spacing = 1.4;
         let mut start = 0;
         let mut current = None;
         for ((index, _), birth) in tail.char_indices().zip(births) {
-            // INSERT_TEXT_MOTION.bornFadeMs, quantized so a line keeps few sections.
             let alpha = (((now - birth) / 0.18).clamp(0.0, 1.0) * 16.0).round() as u8;
             if current.is_some_and(|value| value != alpha) {
                 let mut section = format.clone();
@@ -332,7 +308,6 @@ impl Rail {
                 .count();
             self.births.truncate(common);
             let born = text.chars().count() - common;
-            // bornStaggerMs between the glyphs of one insertion.
             self.births
                 .extend((0..born).map(|index| if reduced { 0.0 } else { now + 0.008 * index as f64 }));
             self.text = text.to_owned();
@@ -348,12 +323,9 @@ impl Rail {
                 self.width.jump(target);
                 self.right.jump(right);
             } else {
-                // `planCapsuleInsertMotion`: the change ripples out from where
-                // the new glyphs are born, then the shell re-centres.
                 let width_delay = (12.0 + (old_content / 2.35).min(96.0)) as f64 / 1000.0;
                 self.width_at = Some((now + width_delay, target));
                 self.right_at = Some((now + width_delay + 0.14, right));
-                // Retained glyphs keep their place and slide to the new anchor.
                 self.shift.value += delta;
             }
         }
@@ -366,7 +338,6 @@ impl Rail {
             (&mut self.right, &mut self.right_at),
         ] {
             match *pending {
-                // A stopped motion value holds still until its delayed spring starts.
                 Some((at, _)) if now < at => {}
                 Some((_, target)) => {
                     spring.jump(spring.value);
@@ -390,6 +361,88 @@ impl Rail {
     }
 }
 
+/// Decelerating progress fill that surges to 100% on completion.
+#[derive(Debug, Default)]
+struct ProcessingSweep {
+    session_id: String,
+    started_at: Option<f64>,
+    finishing: Option<(f64, f32)>,
+}
+
+impl ProcessingSweep {
+    const ASYMPTOTIC_CAP: f64 = 0.93;
+    const DECAY_TAU_SECS: f64 = 0.85;
+    const SURGE_SECS: f64 = 0.22;
+    const FADE_DELAY_SECS: f64 = 0.18;
+    const FADE_DURATION_SECS: f64 = 0.22;
+
+    fn curve(elapsed: f64) -> f32 {
+        let t = elapsed.max(0.0);
+        (Self::ASYMPTOTIC_CAP * (1.0 - (-t / Self::DECAY_TAU_SECS).exp())) as f32
+    }
+
+    fn update(&mut self, now: f64, session_id: &str, phase: &str, leaving: bool, reduced: bool) {
+        if reduced {
+            self.started_at = None;
+            self.finishing = None;
+            self.session_id.clear();
+            return;
+        }
+        let processing = matches!(phase, "transcribing" | "polishing");
+        if processing && !leaving {
+            if self.started_at.is_none() || self.session_id != session_id {
+                self.session_id.clear();
+                self.session_id.push_str(session_id);
+                self.started_at = Some(now);
+                self.finishing = None;
+            }
+            return;
+        }
+
+        let finished_normally = (phase == "completed" || (processing && leaving))
+            && self.session_id == session_id;
+        if finished_normally {
+            if let Some(started) = self.started_at.take() {
+                self.finishing = Some((now, Self::curve(now - started)));
+            }
+            if let Some((finish_at, _)) = self.finishing {
+                if (now - finish_at) >= Self::FADE_DELAY_SECS + Self::FADE_DURATION_SECS {
+                    self.finishing = None;
+                }
+            }
+        } else {
+            self.started_at = None;
+            self.finishing = None;
+            self.session_id.clear();
+        }
+    }
+
+    fn sample(&self, now: f64) -> Option<(f32, f32)> {
+        if let Some(started) = self.started_at {
+            return Some((Self::curve(now - started), 1.0));
+        }
+        let (finish_at, from) = self.finishing?;
+        let dt = (now - finish_at).max(0.0);
+        if dt >= Self::FADE_DELAY_SECS + Self::FADE_DURATION_SECS {
+            return None;
+        }
+        let u = (dt / Self::SURGE_SECS).clamp(0.0, 1.0) as f32;
+        let eased = 1.0 - (1.0 - u).powi(3);
+        let progress = from + (1.0 - from) * eased;
+        let alpha = if dt <= Self::FADE_DELAY_SECS {
+            1.0
+        } else {
+            (1.0 - ((dt - Self::FADE_DELAY_SECS) / Self::FADE_DURATION_SECS) as f32)
+                .clamp(0.0, 1.0)
+        };
+        Some((progress, alpha))
+    }
+
+    fn active(&self, now: f64) -> bool {
+        self.sample(now).is_some()
+    }
+}
+
 pub struct DefaultCapsule {
     glass: Option<(Rect, f32)>,
     rear: Option<Rect>,
@@ -407,7 +460,7 @@ pub struct DefaultCapsule {
     badge_opacity: Tween,
     badge_lift: Tween,
     badge_scale: Tween,
-    sweep_since: Option<f64>,
+    sweep: ProcessingSweep,
     waveform: Waveform,
     pressed: Option<Target>,
     rail: Option<Rail>,
@@ -432,7 +485,7 @@ impl Default for DefaultCapsule {
             badge_opacity: Tween::at(0.0),
             badge_lift: Tween::at(7.0),
             badge_scale: Tween::at(0.94),
-            sweep_since: None,
+            sweep: ProcessingSweep::default(),
             waveform: Waveform::default(),
             pressed: None,
             rail: None,
@@ -440,11 +493,9 @@ impl Default for DefaultCapsule {
     }
 }
 
-/// `OpenLessPill`'s label for the non-recording states.
 fn status_label(frame: &Frame) -> String {
     let state = &frame.state;
     let labels = &frame.labels;
-    // Capsule.tsx shows the local recognition while transcribing.
     let live = frame.transcript.trim();
     let message = if state.phase == "transcribing" && !live.is_empty() {
         live
@@ -477,8 +528,6 @@ fn status_label(frame: &Frame) -> String {
 }
 
 impl DefaultCapsule {
-    /// The platform material follows the painted pill, never the transparent host rectangle.
-    /// Only real controls own input; the transcript and central label are visual surfaces.
     pub fn input_regions(&self, frame: &Frame) -> Vec<Rect> {
         if !frame.interactive || frame.leaving || frame.state.selection_polish || frame.state.style == "siri"
             || !matches!(frame.state.phase.as_str(), "recording" | "transcribing" | "polishing") { return Vec::new(); }
@@ -503,8 +552,6 @@ impl DefaultCapsule {
         self.glass
     }
 
-    /// Draws the capsule for `frame` and reports a clicked control. `dark`
-    /// is the resolved app theme for the pill and every companion surface.
     pub fn show(
         &mut self,
         ui: &egui::Ui,
@@ -526,6 +573,7 @@ impl DefaultCapsule {
         }
 
         let state = &frame.state;
+        let reference_notice = crate::reference_notice_for_paint(ui.ctx(), state);
         let phase = state.phase.as_str();
         let recording = phase == "recording";
         let warming = recording && state.warming;
@@ -537,7 +585,6 @@ impl DefaultCapsule {
             .layout_job(LayoutJob::single_section(label.clone(), label_format.clone()))
             .size()
             .x;
-        // `scrollWidth + 28`, rounded up so a label that fits is never ellipsized.
         let status_width = if phase != "failed" { RECORDING_WIDTH } else { (label_width.ceil() + 2.0 * STATUS_PADDING + if processing { 28.0 } else { 0.0 }).clamp(RECORDING_WIDTH, if label == frame.labels.empty_transcript { 444.0 } else { 300.0 }) };
         let time = |seconds: f64| if reduced { 0.0 } else { seconds };
 
@@ -553,7 +600,6 @@ impl DefaultCapsule {
                 self.lift.jump(0.0);
             }
         }
-        // Animate shell geometry independently from the content opacity.
         let width = if leaving || warming {
             COMPACT_WIDTH
         } else if recording {
@@ -576,7 +622,6 @@ impl DefaultCapsule {
             0.0,
             MORPH,
         );
-        // CSS opacity transitions of the layers inside the shell.
         let layer_visible = recording || warming;
         self.layer
             .set(now, layer_visible as u8 as f32, time(0.09), time(0.06), LINEAR);
@@ -594,7 +639,7 @@ impl DefaultCapsule {
             time(if layer_visible { 0.0 } else { 0.12 }),
             LINEAR,
         );
-        let badge_visible = (state.translation_active && matches!(phase, "recording" | "transcribing" | "polishing")
+        let badge_visible = ((state.translation_active || state.reference_count > 0 || reference_notice.is_some()) && matches!(phase, "recording" | "transcribing" | "polishing")
             || state.qa
                 && matches!(
                     state.phase.as_str(),
@@ -609,13 +654,8 @@ impl DefaultCapsule {
         ] {
             tween.set(now, target, time(badge_duration), time(badge_delay), MORPH);
         }
-        if processing {
-            self.sweep_since.get_or_insert(now);
-        } else {
-            self.sweep_since = None;
-        }
+        self.sweep.update(now, &frame.session_id, phase, leaving, reduced);
 
-        // Geometry: the Classic stack is bottom-anchored in the 460px host.
         let center_x = stage.center().x;
         let body_bottom = stage.bottom() - BOTTOM_INSET;
         let body_top = body_bottom - HEIGHT;
@@ -644,7 +684,6 @@ impl DefaultCapsule {
         let cancel_center = pos2(if processing { shell.left() + 16.0 } else { center_x - BUTTON_OFFSET }, shell.center().y);
         let confirm_center = pos2(center_x + BUTTON_OFFSET, shell.center().y);
 
-        // Pointer ownership is restricted to the end controls, including cancellation while processing.
         let (pointer, pressed, released, down) = ui.input(|input| {
             (
                 input.pointer.hover_pos(),
@@ -712,7 +751,6 @@ impl DefaultCapsule {
             EASE,
         );
 
-        // Rail and badge sit above the pill and never move with its lift.
         let font_size = frame.transcript_font_size.clamp(12.0, 20.0);
         let rail_text = frame.transcript.trim();
         let rail_visible = frame.show_transcript
@@ -744,7 +782,7 @@ impl DefaultCapsule {
         }
         let badge_bottom = body_top
             - STACK_GAP
-            - if rail_visible && (state.translation_active || state.qa) {
+            - if rail_visible && (state.translation_active || state.qa || state.reference_count > 0 || reference_notice.is_some()) {
                 RAIL_HEIGHT + 8.0
             } else {
                 0.0
@@ -774,7 +812,6 @@ impl DefaultCapsule {
             }
         }
 
-        // The pill keeps a translucent material, a lit rim and readable controls in both themes.
         let fade = |color: Color32| color.gamma_multiply(opacity);
         let pixels_per_point = ui.ctx().pixels_per_point();
         painter.add(
@@ -803,14 +840,15 @@ impl DefaultCapsule {
             ));
         }
         painter.rect_stroke(shell, RADIUS, Stroke::new(1.0, fade(tokens.pill.border)), StrokeKind::Inside);
-        if let Some(since) = self.sweep_since.filter(|_| !reduced) {
-            // `ol-capsule-sweep`: −100% → 0 over 85% of 2.4s, linear, then hold.
-            let progress = (((now - since) % 2.4) / (2.4 * 0.85)).min(1.0) as f32;
+        if let Some((progress, sweep_alpha)) = self.sweep.sample(now) {
             let sweep = shapes::stadium(shell.translate(vec2(-width * (1.0 - progress), 0.0)));
-            painter.add(shapes::fill_clipped(&sweep, &outline, fade(tokens.pill.sweep)));
+            painter.add(shapes::fill_clipped(
+                &sweep,
+                &outline,
+                fade(tokens.pill.sweep).gamma_multiply(sweep_alpha),
+            ));
         }
 
-        // Recording layer: waveform and the two buttons, clipped by the shell.
         let layer = self.layer.value(now) * opacity;
         if layer > 0.0 {
             let heights = self.waveform.heights(
@@ -850,7 +888,6 @@ impl DefaultCapsule {
                         2.0,
                     ),
                 ] {
-                    // `:active { scale: 0.92 }`, around the button centre.
                     let scale = if held == Some(target) { 0.92 } else { 1.0 };
                     painter.add(shapes::fill_clipped(
                         &shapes::circle(center, BUTTON_RADIUS * scale),
@@ -882,7 +919,6 @@ impl DefaultCapsule {
             }
         }
 
-        // Status: one centred, ellipsized line inside 14px padding.
         let status = self.status.value(now) * opacity;
         if status > 0.0 {
             let galley = line(
@@ -911,7 +947,7 @@ impl DefaultCapsule {
         ]
         .iter()
         .any(|tween| tween.active(now))
-            || (!reduced && ((recording && !leaving) || self.sweep_since.is_some()))
+            || (!reduced && ((recording && !leaving) || self.sweep.active(now)))
             || self.badge_bottom.as_ref().is_some_and(|tween| tween.active(now))
             || self.rail.as_ref().is_some_and(|rail| rail.animating(now));
         if animating {
@@ -925,8 +961,6 @@ fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
     from.lerp_to_gamma(to, t.clamp(0.0, 1.0))
 }
 
-/// `.ol-classic-translation`: translation status and the active target chip.
-/// The chip is a label here: the native helper has no language menu.
 fn badge(
     painter: &Painter,
     frame: &Frame,
@@ -935,11 +969,15 @@ fn badge(
     opacity: f32,
     pixels_per_point: f32,
 ) -> Vec<Shape> {
+    let material = frame.labels.reference_label(frame.state.reference_count, crate::reference_notice_for_paint(painter.ctx(), &frame.state));
+    let max_width = (painter.clip_rect().width() - 32.0).max(160.0);
     if frame.state.qa || frame.state.phase != "recording" || !frame.state.translation_active {
-        let label = painter.layout_job(LayoutJob::single_section(
-            if frame.state.qa { frame.labels.asking.clone() } else { frame.labels.translating.clone() },
+        let context = if frame.state.qa { frame.labels.asking.as_str() } else if frame.state.translation_active { frame.labels.translating.as_str() } else { "" };
+        let label = line(painter,
+            &if material.is_empty() { context.into() } else if context.is_empty() { material.clone() } else { format!("{material} · {context}") },
             format(11.0, 500.0, 16.5, tokens.pill.ink),
-        ));
+            max_width - 20.0,
+        );
         let size = label.size();
         let rect = Rect::from_min_size(
             pos2(
@@ -959,17 +997,12 @@ fn badge(
         ];
     }
     let fade = |color: Color32| color.gamma_multiply(opacity);
-    let label = painter.layout_job(LayoutJob::single_section(
-        frame.labels.translating.clone(),
-        format(11.0, 400.0, 16.5, tokens.pill.ink),
-    ));
     let target = frame
         .state
         .translation_target
         .as_deref()
         .filter(|target| !target.trim().is_empty())
         .unwrap_or("…");
-    // SelectLite trigger: 0.5px border + 7px padding, 8px gap and an 11px chevron.
     let value_width = painter
         .layout_job(LayoutJob::single_section(
             target.to_owned(),
@@ -977,7 +1010,13 @@ fn badge(
         ))
         .size()
         .x;
-    let chip_width = (value_width.ceil() + 34.0).clamp(92.0, 174.0);
+    let max_chip_width = (max_width - 96.0).clamp(56.0, 174.0);
+    let chip_width = (value_width.ceil() + 34.0).clamp(56.0, max_chip_width);
+    let label = line(painter,
+        &if material.is_empty() { frame.labels.translating.clone() } else { format!("{material} · {}", frame.labels.translating) },
+        format(11.0, 400.0, 16.5, tokens.pill.ink),
+        (max_width - chip_width - 24.0).max(16.0),
+    );
     let value = line(
         painter,
         target,
@@ -1038,10 +1077,8 @@ fn badge(
     ]
 }
 
-/// `--ol-capsule-pill-shadow` + `--ol-capsule-pill-inset` around a frost shell.
 fn frost_shell(painter: &Painter, rect: Rect, stage: Rect, tokens: &Tokens, border: Color32) {
     let radius = rect.height() / 2.0;
-    // 0 18px 50px -10px: σ = 25 around the box shrunk by 10 and lowered 18.
     painter.add(shapes::soft_shadow(
         rect.shrink(10.0).translate(vec2(0.0, 18.0)),
         25.0,
@@ -1072,7 +1109,6 @@ fn draw_rail(
     now: f64,
 ) {
     let width = rail.width.value;
-    // The rendered frame stays inside the stage while the shell re-centres.
     let right = rail.right.value.min(stage.right()).max(stage.left() + width);
     let rect = Rect::from_min_max(pos2(right - width, bottom - RAIL_HEIGHT), pos2(right, bottom));
     frost_shell(painter, rect, stage, tokens, tokens.line);
@@ -1089,7 +1125,6 @@ fn draw_rail(
         1.0,
     ));
     if size.x > track.width() {
-        // `mask-image: linear-gradient(to right, transparent, #000 22px)`.
         let mut mesh = egui::epaint::Mesh::default();
         let fade = Rect::from_min_size(track.min, vec2(22.0, track.height()));
         mesh.colored_vertex(fade.left_top(), tokens.surface);
@@ -1102,8 +1137,7 @@ fn draw_rail(
     }
 }
 
-/// `SelectionPolishNotice`: a non-interactive one-line status. Returns true
-/// while its spinner turns.
+/// Draws the selection-polish notice; returns true while animating.
 fn notice(painter: &Painter, stage: Rect, frame: &Frame, tokens: &Tokens, now: f64) -> bool {
     let state = &frame.state;
     let labels = &frame.labels;
@@ -1140,7 +1174,6 @@ fn notice(painter: &Painter, stage: Rect, frame: &Frame, tokens: &Tokens, now: f
     frost_shell(painter, rect, stage, tokens, border);
     let icon_center = pos2(rect.left() + 15.0 + icon_width / 2.0, rect.center().y);
     if processing {
-        // 12px ring, 2px border, the top quarter coloured, turning every .75s.
         painter.circle_stroke(
             icon_center,
             5.0,
@@ -1272,7 +1305,6 @@ mod tests {
         thinking.state.translation_active = true;
         assert_eq!(status_label(&thinking), "正在翻译");
 
-        // While transcribing, the live recognition replaces the message.
         let mut transcribing = frame("transcribing");
         transcribing.state.text = "server".into();
         transcribing.transcript = "  你好  ".into();
@@ -1293,11 +1325,39 @@ mod tests {
         for frame in 1..30 {
             loud = waveform.heights(frame as f64 / 60.0, 1.0, true, false);
         }
-        // Full voice: the centre bar approaches 1.5 + 14.5 × ripple.
         assert!(loud[5] > 13.0 && loud[5] <= 16.0);
         assert!(loud[0] < loud[5] * 0.3);
-        // Leaving (inactive) drops straight back to dots.
         let dots = waveform.heights(1.0, 1.0, false, false);
         assert!(dots.iter().all(|height| (height - 1.5).abs() < 1e-4));
+    }
+
+    #[test]
+    fn processing_sweep_decelerates_asymptotically_and_surges_to_full_on_complete() {
+        let mut sweep = ProcessingSweep::default();
+        sweep.update(10.0, "s1", "polishing", false, false);
+        let (p0, a0) = sweep.sample(10.0).expect("active at start");
+        let (p_early, _) = sweep.sample(10.5).expect("active at 0.5s");
+        let (p_mid, _) = sweep.sample(11.0).expect("active at 1.0s");
+        let (p_late, _) = sweep.sample(11.5).expect("active at 1.5s");
+        let (p_slow, _) = sweep.sample(15.0).expect("active at 5.0s");
+        assert!(p0.abs() < 1e-4 && (a0 - 1.0).abs() < 1e-4);
+        assert!(p_early > 0.35, "fast initial advance: {p_early}");
+        assert!(p_early - p0 > p_mid - p_early, "velocity must decelerate");
+        assert!(p_mid - p_early > p_late - p_mid, "velocity must keep slowing");
+        assert!(p_slow < 0.95 && p_slow > p_late, "asymptotic cap below 100%: {p_slow}");
+
+        sweep.update(10.6, "s1", "completed", false, false);
+        let (at_done, alpha_done) = sweep.sample(10.6).expect("surge begins");
+        assert!(at_done > 0.40 && at_done < 0.60 && (alpha_done - 1.0).abs() < 1e-4);
+        let (at_full, _) = sweep.sample(10.82).expect("reaches 100%");
+        assert!((at_full - 1.0).abs() < 1e-4, "must reach 100%: {at_full}");
+        let (_, fading) = sweep.sample(10.90).expect("fades out");
+        assert!(fading < 1.0 && fading > 0.0);
+        sweep.update(11.10, "s1", "completed", false, false);
+        assert!(sweep.sample(11.10).is_none(), "finishes cleanly after fade");
+
+        sweep.update(20.0, "s2", "polishing", false, false);
+        sweep.update(20.4, "s2", "cancelled", false, false);
+        assert!(sweep.sample(20.4).is_none());
     }
 }

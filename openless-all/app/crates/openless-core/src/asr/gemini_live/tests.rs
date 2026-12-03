@@ -26,7 +26,6 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 const PENDING_WINDOW: Duration = Duration::from_millis(100);
 const API_KEY: &str = "test-gemini-secret";
 
-/// Fake-server credentials stay on loopback and never contact the Gemini service.
 fn config(endpoint: &str) -> GeminiLiveConfig {
     GeminiLiveConfig {
         api_key: API_KEY.to_owned(),
@@ -38,7 +37,6 @@ fn config(endpoint: &str) -> GeminiLiveConfig {
     }
 }
 
-/// Bound every server wait so a broken lifecycle fails instead of hanging the suite.
 async fn serve<F, Fut>(handler: F) -> (String, JoinHandle<()>)
 where
     F: FnOnce(ServerSocket) -> Fut + Send + 'static,
@@ -47,7 +45,6 @@ where
     serve_with_timeout(TEST_TIMEOUT, handler).await
 }
 
-/// Larger replay probes still have a fixed deadline independent of production timeouts.
 async fn serve_with_timeout<F, Fut>(deadline: Duration, handler: F) -> (String, JoinHandle<()>)
 where
     F: FnOnce(ServerSocket) -> Fut + Send + 'static,
@@ -68,7 +65,6 @@ where
     (endpoint, task)
 }
 
-/// Start the public client through the same injected executor used by the hosts.
 async fn connect(endpoint: &str, capture: Arc<dyn TextStreamSink>) -> Arc<GeminiLiveASR> {
     timeout(
         TEST_TIMEOUT,
@@ -79,7 +75,6 @@ async fn connect(endpoint: &str, capture: Arc<dyn TextStreamSink>) -> Arc<Gemini
     .unwrap()
 }
 
-/// Read client JSON without using the production decoder to validate its wire contract.
 async fn receive(socket: &mut ServerSocket) -> Value {
     let message = socket.next().await.expect("client closed early").unwrap();
     match message {
@@ -89,7 +84,6 @@ async fn receive(socket: &mut ServerSocket) -> Value {
     }
 }
 
-/// Google emits binary JSON, while some gateways emit text JSON.
 async fn send(socket: &mut ServerSocket, value: Value, binary: bool) {
     let message = if binary {
         Message::binary(serde_json::to_vec(&value).unwrap())
@@ -99,7 +93,6 @@ async fn send(socket: &mut ServerSocket, value: Value, binary: bool) {
     socket.send(message).await.unwrap();
 }
 
-/// Complete setup before allowing the client to delimit the recording's activity.
 async fn ready(socket: &mut ServerSocket) {
     let setup = receive(socket).await;
     assert_eq!(setup["setup"]["model"], format!("models/{MODEL}"));
@@ -110,7 +103,6 @@ async fn ready(socket: &mut ServerSocket) {
     );
 }
 
-/// Return only raw PCM observed before the manual stop marker.
 async fn receive_audio_until_end(socket: &mut ServerSocket) -> Vec<u8> {
     let mut audio = Vec::new();
     loop {
@@ -129,7 +121,6 @@ async fn receive_audio_until_end(socket: &mut ServerSocket) -> Vec<u8> {
     }
 }
 
-/// Accept a close handshake or released transport, but never further application traffic.
 async fn assert_closed(socket: &mut ServerSocket) {
     match socket.next().await {
         None | Some(Ok(Message::Close(_))) | Some(Err(_)) => {}
@@ -137,7 +128,6 @@ async fn assert_closed(socket: &mut ServerSocket) {
     }
 }
 
-/// A notification follows each captured snapshot, avoiding sleeps for protocol ordering.
 struct NotifyingCapture {
     snapshots: TranscriptCapture,
     published: mpsc::UnboundedSender<()>,

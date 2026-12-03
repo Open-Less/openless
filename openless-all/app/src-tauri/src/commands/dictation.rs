@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(not(mobile))]
+#[path = "capsule_picker.rs"]
+mod capsule_picker;
+
 #[tauri::command]
 pub async fn get_startup_snapshot(
     core: CoreState<'_>,
@@ -149,8 +153,6 @@ pub async fn set_capsule_transcript_visible(
     window: tauri::WebviewWindow,
     visible: bool,
 ) -> Result<(), String> {
-    // The caller is injected by Tauri, not supplied in the IPC payload. Retained mirror
-    // webviews must not change the primary capsule's shared native layout state.
     if window.label() != "capsule" {
         return Ok(());
     }
@@ -184,10 +186,7 @@ pub async fn inject_hotkey_click_for_dev(coord: CoordinatorState<'_>) -> Result<
     coord.inject_hotkey_click_for_dev().await
 }
 
-/// Omitting `style_pack_id` = use the currently active style pack (history
-/// page "retry"); passing an id = trial-polish once with that style pack
-/// (history page "re-polish with another style") without changing the active
-/// one.
+/// Re-polishes text with `style_pack_id`, or the active style pack if `None`.
 #[tauri::command]
 pub async fn repolish(
     core: CoreState<'_>,
@@ -239,7 +238,18 @@ pub async fn set_capsule_language_menu(
     session_id: openless_core::SessionId,
     open: bool,
 ) -> Result<(), String> {
-    set_capsule_picker_menu_impl(window, coord, session_id, open, false).await
+    set_capsule_picker_menu_impl(window, coord, session_id, open, false, None, None).await.map(|_| ())
+}
+
+#[cfg(not(mobile))]
+#[tauri::command]
+pub fn get_capsule_style_menu_request(
+    window: Window,
+) -> Result<Option<crate::capsule_style_menu::Request>, String> {
+    if !crate::capsule_style_menu::capsule_label(window.label()) {
+        return Err("capsule_window_required".into());
+    }
+    Ok(crate::capsule_style_menu::pending(window.label()))
 }
 
 #[cfg(not(mobile))]
@@ -249,11 +259,12 @@ pub async fn set_capsule_style_menu(
     coord: CoordinatorState<'_>,
     session_id: openless_core::SessionId,
     open: bool,
-) -> Result<(), String> {
-    set_capsule_picker_menu_impl(window, coord, session_id, open, true).await
+    request_id: Option<String>,
+    menu_id: Option<String>,
+) -> Result<Option<crate::capsule_style_menu::Owner>, String> {
+    set_capsule_picker_menu_impl(window, coord, session_id, open, true, request_id, menu_id).await
 }
 
-/// Shared geometry, focus policy and session-bound lifecycle for both pickers.
 #[cfg(not(mobile))]
 async fn set_capsule_picker_menu_impl(
     window: Window,
@@ -261,9 +272,11 @@ async fn set_capsule_picker_menu_impl(
     session_id: openless_core::SessionId,
     open: bool,
     style: bool,
-) -> Result<(), String> {
+    request_id: Option<String>,
+    menu_id: Option<String>,
+) -> Result<Option<crate::capsule_style_menu::Owner>, String> {
     let label = window.label().to_string();
-    if label != "capsule" && !label.starts_with("capsule-mirror-") {
+    if !crate::capsule_style_menu::capsule_label(&label) {
         return Err("capsule_window_required".into());
     }
     let core = coord.backend();
@@ -273,16 +286,14 @@ async fn set_capsule_picker_menu_impl(
         .ok_or("capsule_window_unavailable")?;
     let (send, receive) = tokio::sync::oneshot::channel();
     capsule.run_on_main_thread(move |capsule| {
-        let mutable = if style {
-            core.dictation_style_target().is_some_and(|active| active.mutable && active.session_id == session_id)
-        } else {
-            core.dictation_translation_target().is_some_and(|active| active.mutable && active.session_id == session_id)
-        };
-        if open && !mutable {
-            let _ = send.send(Err(if style { "recording_style_required" } else { "recording_translation_required" }.into()));
-            return;
-        }
-        let _ = send.send(capsule.set_translation_menu_open(label, session_id, open));
+        let result = capsule_picker::dispatch(&core, session_id, open, style, || {
+            if style {
+                capsule.set_style_menu_open(label, session_id, open, request_id, menu_id)
+            } else {
+                capsule.set_translation_menu_open(label, session_id, open).map(|_| None)
+            }
+        });
+        let _ = send.send(result);
     })?;
     receive
         .await

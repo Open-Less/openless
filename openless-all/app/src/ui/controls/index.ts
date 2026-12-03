@@ -1,4 +1,5 @@
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button';
+export { BackButton, type BackButtonProps } from './BackButton';
 export { Select } from './Select';
 export { SelectLite, type SelectOption } from './SelectLite';
 export { Segmented, type SegmentedOption } from './Segmented';

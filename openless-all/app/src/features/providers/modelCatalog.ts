@@ -5,8 +5,7 @@ type CatalogState = {
   error?: unknown;
 };
 
-/** Catalog responses only update the candidates; the config version and request sequence
-    together decide whether a response is valid. */
+/** Tracks model catalog candidates gated by config version and request sequence. */
 export class ModelCatalog {
   private state: CatalogState | null = null;
   private request = 0;

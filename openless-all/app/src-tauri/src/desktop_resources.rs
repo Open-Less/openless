@@ -27,10 +27,7 @@ pub(crate) fn configure(context: &mut tauri::Context<tauri::Wry>, enabled: bool)
 pub(crate) struct MainWindowState {
     pub closing: bool,
     pub reopen_pending: bool,
-    /// Deferred destruction: the window is hidden at once, but kept alive for
-    /// a short grace period so an accidental close/reopen cycle preserves
-    /// unsaved form state. `(token, deadline)`; the token guards against a
-    /// second close resetting the deadline while the first timer is pending.
+    /// Pending deferred-destroy `(token, deadline)` for the hidden main window.
     pub hide_grace: Option<(u64, std::time::Instant)>,
     pub hide_grace_seq: u64,
     #[cfg(target_os = "macos")]
@@ -63,7 +60,6 @@ mod launch_cover {
 
     pub(super) fn install<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
         if let Ok(handle) = window.ns_window() {
-            // Callers run on AppKit's main thread and own the native window.
             unsafe { openless_install_main_launch_cover(handle) };
             true
         } else {
@@ -140,12 +136,10 @@ fn request_main_on_main_thread<R: tauri::Runtime>(
         presentation.ticket
     };
 
-    // Cover the transparent WebView before ordering the window, never after the first frame.
     if launch_cover::install(window) {
         show_prepared_main(window, focus);
     }
 
-    // An actual startup failure must stay recoverable even if JS never reports a frame.
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -195,7 +189,6 @@ pub(crate) fn main_frame_ready(window: &tauri::WebviewWindow) {
 
 #[cfg(not(mobile))]
 pub(crate) fn initialize_main<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
-    // macOS launch glass is transient; an opaque React surface owns steady-state painting.
     #[cfg(target_os = "windows")]
     {
         if let Err(error) = window_vibrancy::apply_mica(window, None) {
@@ -218,8 +211,6 @@ pub(crate) fn ensure_main<R: tauri::Runtime>(
             state.reopen_pending = true;
             return Ok(None);
         }
-        // Reopening inside the grace window cancels the pending destroy; the
-        // hidden WebView is still alive, so drafts and scroll state survive.
         state.hide_grace = None;
     }
     if let Some(window) = app.get_webview_window("main") {
@@ -268,16 +259,11 @@ pub(crate) fn close_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             state.presentation.pending = false;
         }
         state.maximized = window.is_maximized().unwrap_or(false);
-        // Keep the last normal bounds: reopening a maximized window must not
-        // overwrite its restore size with the monitor's dimensions.
         if !state.maximized {
             state.size = window.inner_size().ok();
             state.position = window.outer_position().ok();
         }
     }
-    // Let the WebView unload its document before destroying the native window. WebKit can
-    // otherwise keep the page's JS/DOM allocator in the shared content process used by the
-    // resident capsule, which makes a closed main window look like a memory leak.
     let _ = window.hide();
     #[cfg(target_os = "macos")]
     launch_cover::remove(&window);
@@ -301,9 +287,6 @@ pub(crate) fn close_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 } else {
                     false
                 };
-                // The unload step intentionally replaced the document before destroy. If the
-                // native destroy fails, restore the main document before the next open instead
-                // of leaving a hidden, reusable about:blank WebView behind.
                 if let Some(page_url) = page_url {
                     let _ = window.navigate(page_url);
                 }
@@ -316,8 +299,7 @@ pub(crate) fn close_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     });
 }
 
-/// How long a hidden WebView remains alive before a real destroy, so accidental
-/// close/reopen cycles preserve unsaved state.
+/// Grace period before destroying a hidden main WebView.
 #[cfg(not(mobile))]
 pub(crate) const MAIN_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -353,7 +335,6 @@ pub(crate) fn hide_main_with_grace<R: tauri::Runtime>(app: &tauri::AppHandle<R>)
         tokio::time::sleep(MAIN_CLOSE_GRACE).await;
         let app_for_main = app_for_destroy.clone();
         let _ = app_for_destroy.run_on_main_thread(move || {
-            // Recheck after dispatch: reopening must cancel even an already-fired timer.
             let destroy = app_for_main.try_state::<MainWindowLifecycle>().is_some_and(|lifecycle| {
                 matches!(lifecycle.lock().hide_grace, Some((pending, _)) if pending == token)
             });
@@ -379,8 +360,6 @@ pub(crate) fn main_destroyed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// Error/correction cards keep their existing UI, but their WebView is created
-/// only while a card is on screen. No recording capsule/rail WebView is needed.
 #[cfg(not(mobile))]
 pub(crate) fn ensure_card_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -412,8 +391,6 @@ pub(crate) fn ensure_card_window<R: tauri::Runtime>(
     Ok(())
 }
 
-/// Release disposable card content after every dismissal. Shared with the
-/// macOS lifecycle fixture so it exercises the production hide/destroy path.
 #[cfg(not(mobile))]
 pub(crate) fn hide_capsule_window<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,

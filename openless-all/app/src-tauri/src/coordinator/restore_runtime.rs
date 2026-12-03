@@ -1,6 +1,4 @@
-//! Journal-fenced reconciliation of actual Host state. This is deliberately
-//! separate from ordinary settings persistence: credentials and preferences
-//! have already been restored under the exclusive source permit.
+//! Journal-fenced reconciliation of Host state after restore.
 use super::*;
 use futures_util::future::BoxFuture;
 use openless_core::{BackendError, BackendErrorCode};
@@ -35,8 +33,6 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             };
             let work_target = target.clone();
             let work_inner = Arc::clone(&inner);
-            // Ordinary settings transactions take this same Host lock and are
-            // refused by Core's restoring guard before preparing new effects.
             inner
                 .host
                 .spawn_blocking(move || {
@@ -84,17 +80,12 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             }
             .map_err(|_| failure("restore_android_overlay_failed"))?;
 
-            // Enabled remains receiver-local consent. Its restored port still
-            // has to reach the actual listener; configure owns stop/start and
-            // exposes bind failures to the journal's rollback path.
             reconcile_remote_input(
                 inner.backend.services().remote_input.as_ref(),
                 target.remote_input_enabled,
                 target.remote_input_port,
             )
             .await?;
-            // The presentation cache enqueues a native refresh. A final main
-            // thread acknowledgement keeps that refresh inside the fence.
             let (send, receive) = tokio::sync::oneshot::channel();
             inner
                 .host
@@ -174,8 +165,6 @@ fn reconcile_hotkeys(
         .map_err(|_| failure("restore_dictation_monitor_failed"))?;
     let (send, receive) = mpsc::sync_channel(1);
     let inner = Arc::clone(&coord.inner);
-    // No timeout success and no abandoned queued registration: keep waiting
-    // for this exact callback before the journal can roll back another target.
     coord
         .inner
         .host
@@ -204,8 +193,6 @@ fn reconcile_hotkeys_on_main(
     inner: &Arc<Inner>,
     target: &openless_core::HotkeyRuntimeTarget,
 ) -> Result<(), String> {
-    // Release old combinations together before applying an absolute target;
-    // this also permits swapping two bindings during a restore.
     inner.combo_hotkey.lock().take();
     inner.translation_hotkey.lock().take();
     inner.skip_auto_style_hotkey.lock().take();
@@ -333,7 +320,6 @@ mod tests {
         assert_eq!(remote.status().unwrap().port, 9443);
         assert_eq!(runtime.server_start_count(), 2);
         assert_eq!(runtime.server_stop_count(), 1);
-        // The journal invokes the same absolute callback with its old target.
         reconcile_remote_input(&remote, true, 8443).await.unwrap();
         assert!(remote.status().unwrap().running);
         assert_eq!(remote.status().unwrap().port, 8443);

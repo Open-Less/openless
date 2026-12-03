@@ -120,7 +120,6 @@ foreach ($style in @('classic', 'typeless', 'siri')) {
       if ($process.ExitCode -ne 0) { throw "Helper exit $($process.ExitCode): $($stderr.Result)" }
       $results += [pscustomobject]@{ style = $style; theme = $theme; ending = $ending; readyMs = $readyMs; visibleAfterFrameMs = $visibleMs; exitMs = $exitTimer.ElapsedMilliseconds; privateMiB = $privateMiB; workingSetMiB = $workingMiB }
     } finally {
-      # Only reap the helper started by this iteration; never stop a user's OpenLess instance.
       if ($started -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
       if ($started) {
         $stderr.Wait(2000) | Out-Null

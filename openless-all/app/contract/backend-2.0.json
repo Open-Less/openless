@@ -1,5 +1,15 @@
 {
   "contractVersion": "2.0.0",
+  "dictationReferences": {
+    "hosts": ["macos", "windows"],
+    "preferences": { "dictationReferencesEnabled": true },
+    "capsule": { "referenceCount": 0, "referenceNotice": [null, "tooLarge", "captureFailed"] },
+    "commands": {
+      "get_dictation_references_status": { "scope": "desktop", "args": {}, "result": { "supported": "boolean" } }
+    },
+    "retentionDays": 7,
+    "delivery": "named local references; no native attachments; local access is not guaranteed"
+  },
   "testingFeatures": {
     "preferenceField": "testingFeaturesEnabled",
     "default": false,
@@ -123,13 +133,19 @@
         "running": true,
         "processingDictations": [],
         "dictation": {
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null,
           "phase": "idle",
           "sessionId": null,
           "elapsedMs": 0,
           "level": 0.0,
           "message": null,
           "translationActive": false,
-          "recordingReady": false
+          "recordingReady": false,
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null
         },
         "vocabularyRevision": 0,
         "historyRevision": 0,
@@ -210,7 +226,10 @@
             "level": 0.0,
             "message": null,
             "translationActive": false,
-            "recordingReady": false
+            "recordingReady": false,
+            "skipAutoStyle": false,
+            "stylePackId": null,
+            "stylePackName": null
           }
         }
       },
@@ -329,6 +348,7 @@
               "enabled": false,
               "authState": "signed_out",
               "keyState": "locked",
+              "keyRemembered": false,
               "syncState": "disabled",
               "account": null,
               "vaultId": null,
@@ -344,7 +364,8 @@
               "taskId": null,
               "serviceOrigin": "https://apic.openless.top:9443",
               "consentVersion": null,
-              "backupRetentionDays": null
+              "backupRetentionDays": null,
+              "keyRemembered": false
             }
           }
         }
@@ -367,7 +388,12 @@
               "localGeneration": "1",
               "counts": {},
               "deviceSettingsToReview": [],
-              "conflicts": []
+              "conflicts": [],
+              "localDeviceOs": null,
+              "localUpdatedAt": null,
+              "recommendedMode": null,
+              "remoteDeviceOs": null,
+              "remoteUpdatedAt": null
             }
           }
         }
@@ -576,13 +602,19 @@
         "running": true,
         "processingDictations": [],
         "dictation": {
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null,
           "phase": "idle",
           "sessionId": null,
           "elapsedMs": 0,
           "level": 0.0,
           "message": null,
           "translationActive": false,
-          "recordingReady": false
+          "recordingReady": false,
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null
         },
         "vocabularyRevision": 0,
         "historyRevision": 0,

@@ -1900,10 +1900,10 @@ impl ModelStore {
         Ok(())
     }
 
-    /// Remove only known, application-managed legacy macOS ASR paths. Called
+    /// Remove only known, application-managed generic local ASR paths. Called
     /// for both the configured and default roots so migration cannot resurrect
     /// old downloads. Never remove the root, experimental packages or symlink targets.
-    pub fn retire_macos_local_models(&self, root: &Path) -> Result<(), BackendError> {
+    pub fn retire_generic_local_models(&self, root: &Path) -> Result<(), BackendError> {
         // A symlinked root grants no authority over the directory it points at.
         // The configured/default root itself must be an owned directory.
         if std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
@@ -1937,6 +1937,11 @@ impl ModelStore {
             }
         }
         Ok(())
+    }
+
+    // Step 5: remove this wrapper after the macOS host migrates.
+    pub fn retire_macos_local_models(&self, root: &Path) -> Result<(), BackendError> {
+        self.retire_generic_local_models(root)
     }
 
     pub fn delete_model(&self, target: &LocalAsrTarget) -> Result<(), BackendError> {

@@ -4,7 +4,6 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.Keep
 
-/** Rust calls back into this object to refresh overlay UI state. */
 @Keep
 object OpenLessOverlayBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -15,14 +14,25 @@ object OpenLessOverlayBridge {
 
     interface OverlayStateListener {
         fun onCapsuleStateChanged(state: String, message: String?, level: Float)
+
+        fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
+            onCapsuleStateChanged(state, message, level)
+        }
     }
 
     @Keep
     @JvmStatic
     fun onCapsuleStateChanged(state: String, message: String?, level: Float) {
+        onCapsuleStateChangedWithSession(state, message, level, null)
+    }
+
+    @Keep
+    @JvmStatic
+    fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
+        val identity = sessionId?.takeUnless { it.isBlank() }
         mainHandler.post {
-            listener?.onCapsuleStateChanged(state, message, level)
-            imeListener?.onCapsuleStateChanged(state, message, level)
+            listener?.onCapsuleStateChangedWithSession(state, message, level, identity)
+            imeListener?.onCapsuleStateChangedWithSession(state, message, level, identity)
         }
     }
 

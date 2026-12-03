@@ -8,6 +8,7 @@ import {
   newGuideProgress,
   readGuideProgress,
   saveGuideProgress,
+  markTutorialSeen,
   setDesktopOnboardingFinished,
   type GuideAnswer,
   type GuideProgress,
@@ -22,6 +23,9 @@ import {
 } from '../../api/permissions';
 import { getCredentials } from '../../api/providers';
 import { useHotkeySettings } from '../../data/preferences';
+import { buildTutorialLabels } from './tutorialLabels';
+import { DESKTOP_GUIDE_TUTORIAL } from './tutorialManifest';
+import { APP_VERSION } from '../../lib/appVersion';
 import { useProviderForm } from '../providers/ProviderForm';
 import { getRuntimeOS, isPreviewHost, isTauriHost } from '../../runtime/environment';
 
@@ -143,8 +147,6 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
   };
   const leaveGuide = (finished: boolean) =>
     run(async () => {
-      // Persist before the parent swaps surfaces; the main WebView may be destroyed after the
-      // handoff, so completion cannot depend on a post-handoff localStorage write.
       deferPostGuidePrompts();
       const next = { ...progress, name: name.trim().slice(0, 40), finished };
       const hasProgress = Boolean(next.name || Object.keys(next.answers).length);
@@ -156,6 +158,11 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
         } catch {
           setStorageError(true);
         }
+      }
+      if (finished || steps.indexOf(step) >= steps.indexOf('tutorialShortcut')) {
+        await markTutorialSeen(DESKTOP_GUIDE_TUTORIAL, APP_VERSION, { skipped: !finished }).catch(
+          (reason) => console.warn('[onboarding] tutorial record failed', reason),
+        );
       }
       if (isTauriHost()) await setDesktopOnboardingFinished(finished);
       await onComplete();
@@ -173,9 +180,7 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
       if (mic && os === 'win') {
         await openSystemSettings('microphone');
       } else {
-        // Accessibility authorization can remain stale after an ad-hoc update. The native
-        // request command resets this app's TCC row before asking macOS to show its prompt;
-        // only fall back to System Settings when the prompt did not grant access.
+        // Reset stale TCC entry and prompt; open System Settings if still not granted.
         const next = await (mic ? requestMicrophonePermission() : requestAccessibilityPermission());
         if (mic) setMicrophone(next);
         else setAccessibility(next);
@@ -204,6 +209,8 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
       setEditing(false);
       persist({ ...progress, step: steps[Math.max(0, index - 1)] });
     });
+  const tutorialLabels = buildTutorialLabels(prefs, t);
+  const dictationKey = tutorialLabels.dictationKey;
   const title = (id: GuideStep) =>
     t(
       `desktopGuide.${id === 'welcome' ? 'title' : id === 'recognition' && multimodal ? 'omniTitle' : `${id}Title`}`,
@@ -211,6 +218,7 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
         name: progress.name
           ? `${i18n.language.startsWith('zh') ? '，' : ', '}${progress.name}`
           : '',
+        key: dictationKey,
       },
     );
   const body = (id: GuideStep) =>
@@ -307,5 +315,6 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
     primaryLabel,
     primaryDisabled,
     primaryAction,
+    tutorialLabels,
   };
 }

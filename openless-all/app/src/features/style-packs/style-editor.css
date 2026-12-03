@@ -1,0 +1,106 @@
+.ol-dialog-overlay.ol-style-editor-overlay {
+  place-items: stretch end;
+  padding: 16px;
+}
+
+.ol-dialog-overlay.ol-style-editor-overlay--mobile {
+  place-items: stretch;
+  padding: 0;
+}
+
+.ol-dialog-overlay > .ol-dialog-card.ol-style-editor-dialog {
+  height: 100%;
+  max-height: 100%;
+}
+
+.ol-style-editor-card {
+  position: relative;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.ol-style-editor-header {
+  padding: 16px 18px;
+  border-bottom: 0.5px solid var(--ol-line);
+  flex-shrink: 0;
+}
+
+.ol-style-editor-body {
+  overflow: auto;
+  padding: 18px 18px 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ol-style-editor-card[data-mobile='true'] .ol-style-editor-body {
+  padding: 16px 16px calc(96px + env(safe-area-inset-bottom, 0px));
+}
+
+.ol-style-editor-dock {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.ol-style-editor-card[data-mobile='true'] .ol-style-editor-dock {
+  left: 12px;
+  right: 12px;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+}
+
+.ol-style-editor-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  max-width: 100%;
+  padding: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.74);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 0.5px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 12px 30px -10px rgba(15, 23, 42, 0.2),
+    0 2px 6px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+}
+
+.ol-style-editor-pill--end {
+  margin-left: auto;
+}
+
+.ol-style-editor-pill .ol-button {
+  border-radius: 999px;
+}
+
+[data-ol-theme='dark'] .ol-style-editor-pill {
+  background: rgba(36, 36, 42, 0.76);
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 14px 34px -10px rgba(0, 0, 0, 0.58),
+    0 2px 8px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+html[data-ol-platform='android'] .ol-style-editor-pill {
+  background: var(--ol-surface-raised);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 0.5px solid var(--ol-line-strong);
+}

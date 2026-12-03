@@ -410,7 +410,6 @@ async fn portable_data_round_trips_without_uploading_credentials_or_device_setti
         legacy_target.backend.get_preferences().capsule_display_mode,
         CapsuleDisplayMode::PrimaryScreen
     );
-    // Read transitional snapshots without re-emitting fields rejected by plaintext V1 readers.
     for mode in [
         "cursorScreen",
         "primaryScreen",
@@ -570,7 +569,6 @@ fn production_cloud_sync_targets_the_dedicated_port_on_the_marketplace_host() {
         "https",
         "the production sync endpoint must be HTTPS"
     );
-    // Contract tests point both services at one local mock through `new`.
     let local = MarketplaceConfig::new("http://127.0.0.1:8080/").unwrap();
     assert_eq!(local.cloud_sync_base_url.as_str(), "http://127.0.0.1:8080/");
 }

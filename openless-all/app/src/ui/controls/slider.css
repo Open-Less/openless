@@ -14,6 +14,7 @@
   align-items: center;
   width: 100%;
   min-height: 32px;
+  cursor: pointer;
   touch-action: pan-y;
   user-select: none;
 }
@@ -38,6 +39,7 @@
   border-radius: 50%;
   background: var(--slider-surface);
   box-shadow: 0 1px 3px #0002;
+  cursor: pointer;
   transition: scale 180ms var(--ol-motion-quick), box-shadow 180ms var(--ol-motion-quick);
 }
 .ol-slider-thumb::after {
@@ -51,6 +53,10 @@
 }
 .ol-slider[data-disabled] {
   opacity: 0.45;
+}
+.ol-slider[data-disabled] .ol-slider-control,
+.ol-slider[data-disabled] .ol-slider-thumb {
+  cursor: not-allowed;
 }
 .ol-slider--square .ol-slider-thumb {
   border-radius: 3px;
@@ -111,14 +117,35 @@
   background: var(--ol-ink, #202820);
   color: var(--ol-bg-base, #fff);
   white-space: nowrap;
+  opacity: 0;
   visibility: hidden;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+  transition:
+    opacity 60ms var(--ease-in) 0ms,
+    visibility 0s linear 60ms;
 }
 .ol-slider-thumb:has(:focus-visible) .ol-slider-tooltip,
-.ol-slider[data-dragging] .ol-slider-tooltip,
-.ol-slider-thumb:hover .ol-slider-tooltip {
+.ol-slider[data-dragging] .ol-slider-tooltip {
+  opacity: 1;
   visibility: visible;
+  transition:
+    opacity 140ms var(--ease-out) 0ms,
+    visibility 0s linear 0ms;
+}
+@media (hover: hover) {
+  .ol-slider-thumb:hover .ol-slider-tooltip {
+    opacity: 1;
+    visibility: visible;
+    transition:
+      opacity 140ms var(--ease-out) 500ms,
+      visibility 0s linear 500ms;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-slider-tooltip {
+    transition: none;
+  }
 }
 .ol-slider[data-orientation='vertical'] {
   width: 32px;

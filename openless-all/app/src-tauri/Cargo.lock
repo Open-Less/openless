@@ -4511,7 +4511,7 @@ dependencies = [
 
 [[package]]
 name = "openless"
-version = "2.0.3-Beta.3+build.noask.20261123"
+version = "2.0.4-Beta.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4536,9 +4536,11 @@ dependencies = [
  "hmac 0.12.1",
  "hyper",
  "hyper-util",
+ "image",
  "jni 0.21.1",
  "keyring",
  "libc",
+ "libloading 0.8.9",
  "local-ip-address",
  "log",
  "md-5 0.10.6",

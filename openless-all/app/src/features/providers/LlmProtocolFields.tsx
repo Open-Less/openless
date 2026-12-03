@@ -87,7 +87,6 @@ export function LlmProtocolFields({
       !loaded || saving || dirty || error !== null || validation !== null,
     );
   }, [loaded, saving, dirty, error, validation, onBlockedChange]);
-  // The host Modal converges unwritten changes before close/switch; flush always reads the latest dirty state.
   useEffect(() => form?.register('protocol', () => flushRef.current()), [form?.register]);
 
   const save = (next: ProtocolValues): Promise<boolean> => {

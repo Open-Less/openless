@@ -2,7 +2,6 @@ import { desktopGuideZhTW as desktopGuide } from './desktopGuide';
 import { siwcZhTW as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
 
-// Traditional Chinese resources, sharing the same copy keys as the other seven locales.
 import { uiRefinementZhTW as uiRefinement } from './uiRefinement';
 import { experimentalAsrZhTW as experimentalAsr } from './experimentalAsr';
 import { askEntrySettingsZhTW as askEntrySettings } from './askEntrySettings';
@@ -22,6 +21,8 @@ export const zhTW: typeof zhCN = {
   experimentalAsr,
   askEntrySettings,
   uiRefinement,
+  voiceEditLinuxArm: '編輯選取的文字',
+  voiceEditLinuxHint: '請在 30 秒內切換到目標應用程式，選取文字，再按選取範圍潤飾快速鍵。',
   voiceEdit: {
     title: '語音編輯工作階段',
     description: '口述草稿或讀取目標文字，再以多輪語音指令修改，確認後寫回輸入欄位。',
@@ -168,10 +169,15 @@ export const zhTW: typeof zhCN = {
     restoreDescription: '請檢查下列資料類別，敏感值不會顯示。確認之前不會還原任何內容。',
     deviceReview: '還原後請核對 {{count}} 項裝置設定，包括快捷鍵、模型目錄、麥克風及系統授權。',
     restoreMode: '還原方式',
+    keepLocal: '保留本機資料並加密上傳覆蓋雲端',
+    keepLocalHint: '保留本機目前設定與資料，加密打包上傳覆蓋雲端，同時保留其他平台的按鍵設定。',
+    latestTag: '最新',
+    platformKeysPreserved: '跨平台同步會自動保留本機平台的快速鍵與按鍵設定。',
     merge: '合併，並逐項處理衝突',
     replace: '使用雲端資料取代本機同步資料',
     replaceWarning: '此操作會取代同步範圍內的本機資料。若要保留本機修改，請選擇合併。',
-    mergeOverwriteDirection: '發生衝突時，選擇本機版本會在合併同步時覆蓋對應的雲端項目，選擇雲端版本會覆蓋對應的本機項目。',
+    mergeOverwriteDirection:
+      '發生衝突時，選擇本機版本會在合併同步時覆蓋對應的雲端項目，選擇雲端版本會覆蓋對應的本機項目。',
     restoreCheck: '我已檢查還原方式和衝突處理選擇。',
     applyRestore: '確認還原',
     conflictProgress: '已處理 {{selected}} / {{total}} 項衝突',
@@ -292,6 +298,8 @@ export const zhTW: typeof zhCN = {
     tagline: '自然說話，完美書寫',
   },
   common: {
+    // 尚未在 Linux 上实现的功能：整块置灰并标注，避免假开关。
+    comingSoon: '即將支援',
     loading: '載入中…',
     retry: '重試',
     settingsLoadFailed: '設定載入失敗',
@@ -314,11 +322,16 @@ export const zhTW: typeof zhCN = {
     copied: '已複製',
     operationFailed: '操作失敗',
     add: '新增',
-    durationSeconds: '{{value}} 秒',
-    durationMillis: '{{value}} 毫秒',
-    durationMinutes: '{{value}} 分鐘',
+    durationSeconds: '{{value}}\u00a0秒',
+    durationMillis: '{{value}}\u00a0毫秒',
+    durationMinutes: '{{value}}\u00a0分鐘',
   },
   capsule: {
+    references: '素材',
+    referenceNotice: {
+      tooLarge: '素材過大',
+      captureFailed: '未收集素材',
+    },
     emptyTranscript: '空稿 · 未辨識到語音',
     transcribing: '處理中',
     asking: '隨便問',
@@ -330,6 +343,9 @@ export const zhTW: typeof zhCN = {
     inserted: '已插入 {{count}}',
     translateTo: '翻譯為',
     translationChangeFailed: '語言切換失敗，請重新選擇。',
+    styleChoose: '選擇輸出風格',
+    styleChangeFailed: '風格切換失敗，請重新選擇。',
+    styleStatus: '輸出風格',
     translating: '正在翻譯',
     selectionPolish: {
       polishing: '正在潤色…',
@@ -638,6 +654,8 @@ export const zhTW: typeof zhCN = {
     actions: {
       refresh: '重新讀取',
       services: 'AI 與模型',
+      // Linux 宿主不提供本地模型，副标题不再提它。
+      servicesNoLocalModels: '選擇語音辨識與文字處理服務，管理渠道與網路代理。',
       general: '通用',
       shortcuts: '快捷鍵',
       privacy: '權限與資料',
@@ -710,7 +728,7 @@ export const zhTW: typeof zhCN = {
       last30Days: '近 30 天',
       dailyAverage: '日均 {{value}}',
       minutes: '{{value}} 分鐘',
-      hoursMinutes: '{{hours}} 小時 {{minutes}} 分',
+      hoursMinutes: '{{hours}}\u00a0小時 {{minutes}}\u00a0分',
     },
     metricName: {
       ariaLabel: '統計指標',
@@ -740,6 +758,10 @@ export const zhTW: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: '選取範圍潤色',
+    selectionPolishStyle: '選取範圍潤色：{{style}}',
+    selectionVoiceEdit: '選取範圍語音編輯',
+    voiceEdit: '語音編輯',
     exportError: '匯出錄音失敗，請重試。',
     kicker: 'HISTORY',
     title: '歷史記錄',
@@ -768,10 +790,12 @@ export const zhTW: typeof zhCN = {
     defaultSaveDirectory: '每次匯出時選擇',
     saveDirectoryFailed: '保存位置更新失敗：{{err}}',
     retranscribe: '重新轉錄',
+    retranscribeTab: '轉錄',
     retranscribing: '轉錄中…',
     retranscribeFailed: '重新轉錄失敗：{{err}}',
     retranscribeErrors: {
       NoSpeech: '辨識服務未傳回文字；原錄音已保留',
+      CaptureFiltered: '錄音輸入被系統靜音門檻或語音隔離過濾，未能完整進入辨識管線；原錄音已保留',
       Missing: '原錄音檔案不存在',
       InvalidAudio: '錄音為空或格式損壞',
       Permission: '無法讀取錄音，請檢查檔案權限',
@@ -783,9 +807,28 @@ export const zhTW: typeof zhCN = {
       Provider: '辨識服務請求失敗，請檢查渠道或網路後重試',
       InvalidId: '這筆記錄的錄音識別碼無效',
     },
+    failedStatus: {
+      recordingFailed: '錄音中斷',
+      emptyTranscript: '未辨識到語音',
+      transcribeFailed: '辨識失敗',
+      polishFailed: '處理失敗',
+      insertFailed: '插入失敗',
+    },
+    audioRetranscribeHint: '已保留原錄音，可播放或重新轉錄。',
+    audioPlayableHint: '已保留原錄音。',
+    audioUnavailableHint: '未保留可用錄音，無法重新轉錄。',
     showRaw: '查看原文',
     hideRaw: '隱藏原文',
     rawLabel: '原文',
+    copiedContent: '複製的內容',
+    copiedImageLabel: '圖片{{index}}',
+    deleteCopiedImage: '刪除圖片',
+    confirmDeleteCopiedImage: '刪除「{{label}}」？記錄中將僅保留編號佔位。',
+    previewCopiedImage: '檢視{{label}}',
+    copyOriginal: '複製原文',
+    selectOriginals: '選擇原文',
+    selectAllOriginals: '全選原文',
+    copyOriginals: '複製所選原文',
     rawEmpty: '（空）',
     selectHint: '左側選一條檢視詳情。',
     recorded: '錄音 {{duration}}',
@@ -805,6 +848,7 @@ export const zhTW: typeof zhCN = {
     backToList: '返回列表',
     repolish: {
       title: '重新潤色',
+      pendingTab: '待確定',
       hint: '基於上面的原文再跑一次潤色。結果只在本次檢視時顯示，不寫回這條記錄。原風格包已刪除或舊記錄時，重試將使用當前風格。',
       retry: '用原風格重試',
       retrying: '重試中…',
@@ -939,13 +983,13 @@ export const zhTW: typeof zhCN = {
       },
       structured: {
         name: '清晰結構',
-        desc: '多個主題或步驟時，自動組織為分點列表。',
-        sample: '1. 主題一\na. 要點\nb. 要點\n2. 主題二\na. 要點\nb. 要點',
+        desc: '融合「語修」完全結構化整理與 AI 程式輔助，精準糾錯並按標題與編號分層輸出。',
+        sample: '1. 核心目標與模組調整\n   (a) 拆分執行邏輯...\n   (b) 保留完整參數...',
       },
       formal: {
         name: '正式表達',
-        desc: '工作溝通和郵件場景，更專業更完整。',
-        sample: '郵件場景自動識別問候 / 落款；不引入空泛客套。',
+        desc: '融匯「語修」整理能力與正式書面風範，運用「您」「貴方」等敬語得體表達。',
+        sample: '運用「您」「貴方」「煩請」「敬請」等敬語規範表達，清晰彙報、禮貌得體。',
       },
     },
     pack: {
@@ -964,7 +1008,7 @@ export const zhTW: typeof zhCN = {
       uploadIcon: '為「{{name}}」上傳 SVG 圖示',
       resetIcon: '還原預設圖示',
       iconSaved: '圖示已儲存',
-      iconInvalid: '請選擇不含外部資源的有效 SVG 圖示（最大 256 KB）。',
+      iconInvalid: '請選擇不含外部資源的有效 SVG 圖示（最大 256 KB）。',
       iconSaveFailed: '圖示儲存失敗，請再試一次。',
       selectionListTitle: '選區書面潤色風格',
       selectionListDesc:
@@ -1157,7 +1201,8 @@ export const zhTW: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: '向「隨便問」提供應用程式名稱',
-      description: '喚起「隨便問」時，記錄前景及已開啟的應用程式名稱，並在送出問題時提供給模型。不讀取視窗內容。',
+      description:
+        '喚起「隨便問」時，記錄前景及已開啟的應用程式名稱，並在送出問題時提供給模型。不讀取視窗內容。',
       saveFailed: '無法更新「隨便問」的桌面內容權限。',
     },
     title: '隨便問',
@@ -1216,6 +1261,10 @@ export const zhTW: typeof zhCN = {
       phoneTitle: '手機與遠端輸入',
       phoneDesc: '連接手機或其他裝置進行遠端輸入。',
     },
+    dictationReferences: {
+      enabledLabel: '聽寫時插入素材',
+      enabledDesc: '錄音時收集剪貼簿素材，文字素材會提供給潤色模型，依語意和擷取時機判斷插入位置',
+    },
     advancedPages: {
       polishStrategyTitle: '潤飾策略',
       webSearch: '配置追问联网、免费搜索和搜索 API。',
@@ -1223,6 +1272,7 @@ export const zhTW: typeof zhCN = {
       liveInputTitle: '文字插入',
       experiments: '設定實驗功能與擴充選項。',
       voiceEnhancementTitle: '語音增強與播放抑制',
+      dictationReferencesTitle: '聽寫素材',
       cursorContextTitle: '感知',
       startupDiagnosticsTitle: '啟動診斷',
       cursorContextHint: '預設開啟。',
@@ -1241,6 +1291,13 @@ export const zhTW: typeof zhCN = {
       title: '選區助手',
       hint: '選中文字後按同一快捷鍵：關閉語音編輯時直接潤色；開啟後口述指令，說完再選擇「提問」或「編輯選區」。',
       polishHotkey: '選區助手快捷鍵',
+      // 选区助手：语音编辑与预览确认在 Linux 上还没做，先标注清楚。
+      voiceEditComingSoonDesc:
+        '語音編輯視窗還沒在 Linux 上實作：接入後可以按住快捷鍵口述指令，讓模型按指令改寫選取範圍。',
+      polishDeliveryComingSoonDesc:
+        'Linux 目前直接取代選取範圍（預覽確認需要確認介面，還在進行）。',
+      previewConfirmComingSoonHint:
+        '預覽確認在 Linux 上還沒做：缺少確認介面，暫時只能直接取代。',
       polishHotkeyDesc:
         '關閉語音編輯時直接潤色；開啟語音編輯時按住口述指令（錄音方式跟隨全域設定）。',
       polishDelivery: '結果處理',
@@ -1289,11 +1346,16 @@ export const zhTW: typeof zhCN = {
       exclamationsLess: '減少驚嘆號',
       terminalPunctuationMore: '保留句末標點',
       terminalPunctuationLess: '減少句末標點',
+      listUsageMore: '更常使用清單',
+      listUsageLess: '更常用一般分行',
+      courteousToneMore: '偏好禮貌稱謂',
+      courteousToneLess: '偏好日常稱謂',
+      conciseWordingMore: '偏好簡潔措辭',
+      conciseWordingLess: '偏好完整措辭',
 
       title: '表達習慣',
       enabled: '學習表達習慣',
-      description:
-        '學習分行和標點習慣，用於後續潤飾。',
+      description: '學習分行和標點習慣，用於後續潤飾。',
       status: '已形成 {{count}} 項穩定偏好',
       clear: '清除表達習慣',
       error: '無法讀取或儲存表達習慣，請重試。',
@@ -1316,15 +1378,13 @@ export const zhTW: typeof zhCN = {
       characters: '{{count}} 個字元',
       reset: '恢復預設參數',
       saveError: '儲存失敗，請重試。',
-      description:
-        '從聽寫後的手動改詞中學習，確認後加入詞典。',
+      description: '從聽寫後的手動改詞中學習，確認後加入詞典。',
     },
     dataStorage: {
       title: '資料儲存',
       desc: '本機保留的歷史會話與對話上下文。',
       cursorContextLabel: '遊標上下文（實驗）',
-      cursorContextDesc:
-        '潤飾時將游標附近的文字提供給模型參考。',
+      cursorContextDesc: '潤飾時將游標附近的文字提供給模型參考。',
     },
     localMigration: {
       title: '本機設定遷移',
@@ -1413,6 +1473,7 @@ export const zhTW: typeof zhCN = {
       stableTranscriptionDesc:
         '開啟後，錄音期間不連接 ASR，停止後才提交整段音訊。結果會較晚出現，但錄音不受連線延遲和錄音期間的網路波動影響。',
       lowLatencyDictationLabel: '低延遲錄音',
+      linuxEarlyCaptureDesc: '按下快速鍵時立即啟用麥克風。正式錄音前，音訊只暫存在記憶體；取消時會捨棄。待機時不使用麥克風。',
       lowLatencyDictationDesc:
         '保持麥克風串流就緒，並在記憶體中保留最多 500 毫秒音訊，減少按下熱鍵後第一句話被漏辨識的情況。確認錄音前不會儲存或上傳音訊；此模式會增加耗電並保持系統麥克風指示燈亮起。',
       dsp: {
@@ -1420,13 +1481,12 @@ export const zhTW: typeof zhCN = {
         systemNoise: '系統降噪',
         systemAgc: '系統自動增益',
         unavailable: '目前裝置不支援',
-        androidEffectsHint:
-          '使用裝置提供的回聲消除、降噪和自動增益。',
+        androidEffectsHint: '使用裝置提供的回聲消除、降噪和自動增益。',
         effectsActive: '本次錄音已啟用系統音效。',
         spectrum: '輸入／處理後頻譜',
         spectrumHint:
           '比較錄音處理前後的頻譜。',
-        spectrumLegend: '灰色：輸入 · 彩色：處理後 · 20 Hz–24 kHz',
+        spectrumLegend: '灰色：輸入 · 彩色：處理後 · 20 Hz–24 kHz',
         spectrumWaiting: '等待錄音',
         presets: '均衡器預設',
         choosePreset: '選擇預設',
@@ -1468,11 +1528,9 @@ export const zhTW: typeof zhCN = {
         reset: '恢復增強預設設定',
       },
       echoCancellationLabel: '播放回聲抑制',
-      echoCancellationDesc:
-        '使用本機播放參考，抑制錄音中的系統聲音回聲。下次錄音生效。',
+      echoCancellationDesc: '使用本機播放參考，抑制錄音中的系統聲音回聲。下次錄音生效。',
       audioEnhancementLabel: '語音增強',
-      audioEnhancementDesc:
-        '降低背景噪音，並自動調整音量。下次錄音生效。',
+      audioEnhancementDesc: '降低背景噪音，並自動調整音量。下次錄音生效。',
       muteDuringRecordingLabel: '錄音時靜音',
       muteDuringRecordingDesc: '錄音期間臨時靜音系統輸出，避免揚聲器迴音。',
       audioCueLabel: '錄音提示音',
@@ -1483,6 +1541,8 @@ export const zhTW: typeof zhCN = {
       recognitionGroupTitle: '監聽與提示',
       feedbackGroupTitle: '監聽與提示',
       insertGroupTitle: '插入與剪貼簿',
+      insertAtCurrentCursorLabel: '不偵測先前所在的輸入框',
+      insertAtCurrentCursorDesc: '開啟後，結束錄音時游標在哪裡，文字就直接插入到哪裡。',
       restoreClipboardLabel: '插入後還原剪貼簿',
       restoreClipboardDesc: '貼上成功後還原你原來的剪貼簿內容（僅 Windows / Linux）。',
       pasteShortcutLabel: '模擬貼上快捷鍵',
@@ -1586,6 +1646,7 @@ export const zhTW: typeof zhCN = {
       startupGroupTitle: '啟動',
       startMinimizedLabel: '啟動時靜默執行',
       startMinimizedDesc: '所有啟動路徑都不彈主視窗，僅選單欄 / 託盤執行。',
+      startMinimizedDescLinux: '只影響開機自啟：自啟時在背景執行，手動開啟仍會顯示主視窗。',
       autoUpdateCheckLabel: '自動檢查更新',
       autoUpdateCheckDesc: '啟動時及每 60 分鐘自動檢查更新。',
       marketplaceGroupTitle: '風格市場',
@@ -1618,7 +1679,7 @@ export const zhTW: typeof zhCN = {
       failureKeepsEnabled:
         '驗證失敗不會自動停用。請求仍使用列表中第一個已啟用的渠道，不會自動改用下一個。',
       reverify: '重新驗證',
-      elapsed: '耗時 {{ms}} ms',
+      elapsed: '耗時 {{ms}}\u00a0ms',
       staleResult: '結果已超過 24 小時',
       connectionTitle: '服務連線',
       modelTitle: '模型設定',
@@ -1914,6 +1975,9 @@ export const zhTW: typeof zhCN = {
       cancel: '取消本次錄音',
       confirm: '膠囊確認插入',
       switchStyle: '切換到上一個風格',
+      skipAutoStyle: '跳過自動風格',
+      skipAutoStylePicker: '按下時選擇輸出風格',
+      skipAutoStyleComboRequired: '請使用組合鍵。',
       openApp: '開啟 OpenLess',
       stylePackTitle: '風格直達快捷鍵',
       stylePackDesc: '為常用風格包各配一個快捷鍵，按下直接切換；停用中的包會自動啟用。',
@@ -1962,6 +2026,12 @@ export const zhTW: typeof zhCN = {
       hotkeyStarting: '安裝中…',
       hotkeyFailed: '監聽失敗',
       windowsImeLabel: 'Windows 輸入法後端',
+      // Linux 的「输入法后端」是 fcitx5 插件，不是 Windows TSF。
+      imeBackendLabel: '輸入法後端',
+      imeBackendChecking: '正在檢查…',
+      imeBackendReady: '已就緒（fcitx5 外掛已載入）',
+      imeBackendDaemonDown: 'fcitx5 未執行（登入後自動啟動）',
+      imeBackendPluginMissing: '外掛未安裝，請重新安裝 OpenLess',
       windowsImeDesc:
         '透過與輸入法並存的 OpenLess TSF 文字服務插入文字，不切換輸入法，避免剪貼簿插入限制。',
       windowsImeInstalled: '已安裝',
@@ -2151,12 +2221,16 @@ export const zhTW: typeof zhCN = {
       macosCompositionInputDesc:
         '錄音時在原輸入框顯示辨識文字，完成後整段取代為整理或翻譯結果。需要輔助使用授權及編輯器支援；移動游標或手動編輯會停止即時取代。',
       windowsCompositionInputLabel: '即時原文顯示在輸入框',
+      liveInputComingSoonDesc:
+        'Linux 版正在補即時上屏（邊聽邊把文字寫進輸入框）。接入後這裡會出現與 Windows 組合輸入等價的開關。',
       windowsCompositionInputDesc:
         '錄音時把辨識到的文字以帶底線的組合文字顯示在輸入框中，結束後替換為最終結果。需要啟用 OpenLess 的 TSF 輸入法元件，且目標應用支援文字服務框架（TSF）。',
       streamingInsertSaveClipboardLabel: '同步到剪貼簿',
       streamingInsertSaveClipboardHint:
         '插入成功後把最終文字寫入剪貼簿，方便 Cmd+V 再次貼上；關閉後流式過程不動剪貼簿。',
       localAsrTitle: '本地 ASR 模型',
+      localAsrComingSoonDesc:
+        'Linux 版把本地語音辨識（sherpa-onnx / Whisper）排在後面：模型下載與推論執行時正在接入，接入後這裡可以直接選模型、離線辨識。',
       localAsrDesc: '把轉寫從雲端切到本機推理。僅推薦離線 / 隱私敏感場景。',
       localAsrWarningShort: '本地推理較慢，配置不足時可能吞字。',
       localAsrFallbackLabel: '雲端辨識失敗時改用本機模型',
@@ -2212,8 +2286,7 @@ export const zhTW: typeof zhCN = {
     remoteInput: {
       title: '遠端輸入',
       enableLabel: '啟用遠端輸入',
-      enableDesc:
-        '手機/平板瀏覽器連到電腦錄音，語音即時落到電腦遊標處（需 HTTPS，首次存取要信任憑證）',
+      enableDesc: '手機或平板透過瀏覽器遠端錄音，文字輸入到電腦游標處。',
       portLabel: '監聽連線埠',
       defaultModeLabel: '預設錄音方式',
       modeToggle: '點選切換',
@@ -2224,16 +2297,15 @@ export const zhTW: typeof zhCN = {
       portInUse: '連線埠 {{port}} 被佔用，請更換',
       startError: '遠端輸入服務啟動失敗：{{reason}}',
       securityHint: '僅同一區域網路可存取，需輸入配對碼；不用時建議關閉。',
-      certHint: '首次存取瀏覽器會提示憑證不受信任，按提示選擇「繼續存取」。',
+      certHint: '首次連線需先核對憑證指紋，再選擇信任。',
       certFingerprintLabel: '本機根憑證 SHA-256',
       certFingerprintCopy: '複製完整指紋',
       certFingerprintCopied: '已複製指紋',
       certFingerprintUnavailable: '完整指紋無法取得。請勿安裝或信任下載的憑證。',
       certVerifyHint:
-        '在手機系統的憑證詳細資訊中找到 SHA-256，與此處全部 64 個字元逐一核對（忽略空格和冒號）。必須在開啟完全信任前完成。網頁、描述檔名稱與識別碼不能證明憑證身分；若不一致或無法查看完整指紋，請停止並移除已下載或安裝的描述檔。',
-      certProfileHint: '描述檔應只包含一張根憑證。若有其他憑證、VPN 或裝置管理設定，請勿安裝。',
-      certTrustWarning:
-        '該憑證僅用於本機遠端輸入服務（無法簽發其他憑證），請勿信任來源不明的憑證；不再使用時可在手機系統設定中移除。',
+        '在手機的憑證詳細資料中核對 SHA-256，與上方 64 個字元完全一致後再信任；不一致或無法查看完整指紋時，請停止並移除憑證。',
+      certProfileHint: '描述檔只應包含這一張根憑證。',
+      certTrustWarning: '僅在可信的私人網路中安裝；不再使用時，請從手機移除憑證。',
       certSetupLink: '複製 iPhone 憑證連結',
       waitingStart: '服務尚未啟動。請關閉開關再開啟一次，不要重啟軟體。',
       starting: '正在啟動遠端輸入服務…',
@@ -2475,6 +2547,11 @@ export const zhTW: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: '本機推論引擎',
+    sherpaEnginePreparing: '正在準備載入…',
+    sherpaEngineVerifying: '正在驗證下載檔案…',
+    sherpaEngineExtracting: '正在解壓縮執行階段程式庫…',
+    sherpaEngineReady: '已就緒',
     kicker: '本地 ASR',
     title: '模型設定',
     desc: '管理本機語音識別模型。',
@@ -2538,7 +2615,7 @@ export const zhTW: typeof zhCN = {
     foundryPrepareModelSkipped: '模型已下載，跳過下載階段',
     foundryPrepareDone: '已完成',
     foundryPrepareWaiting: '等待中',
-    foundryApproxSizeMb: '約 {{mb}} MB',
+    foundryApproxSizeMb: '約 {{mb}} MB',
     foundryLanguageLabel: '識別語言',
     foundryLanguageAuto: '自動',
     foundryLanguageZh: '中文 zh',

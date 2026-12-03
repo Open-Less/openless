@@ -67,18 +67,28 @@ export function createPreviewHistory(
       if (entryFor(id).hasAudioRecording !== true) throw new Error('recording not found');
       return previewRecording();
     },
+    readReferenceImage(_id: string, _fileName: string): string | null {
+      return null;
+    },
+    deleteReferenceImage(id: string, sequence: number): DictationSession | null {
+      const entry = entries.find((item) => item.id === id);
+      if (!entry) return null;
+      const references = (entry.references ?? []).map((ref) =>
+        ref.sequence === sequence ? { ...ref, storedFile: null } : ref,
+      );
+      return replaceEntry({ ...entry, references });
+    },
     retranscribe(id: string) {
       const entry = entryFor(id);
       if (active === id)
         throw new Error('recording is still active; stop it before retranscribing');
-      if (!entry.hasAudioRecording) throw new Error('history entry has no archived recording');
-      if (entry.pipelineMode === 'multimodal' && entry.source !== 'quick_note') {
-        throw new Error('multimodal history does not support retranscription');
-      }
+      if (!entry.hasAudioRecording) throw new Error('historyRetranscribeMissing');
       const text = entry.rawTranscript || 'Preview transcription';
       const shouldRepair =
         entry.source === 'quick_note' ||
-        ['transcribeFailed', 'emptyTranscript', 'recording'].includes(entry.errorCode ?? '');
+        ['transcribeFailed', 'emptyTranscript', 'recordingFailed', 'recording'].includes(
+          entry.errorCode ?? '',
+        );
       return {
         text,
         updatedEntry: shouldRepair

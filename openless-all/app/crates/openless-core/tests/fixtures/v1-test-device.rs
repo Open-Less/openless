@@ -6,7 +6,6 @@ pub(super) fn fixture_for_device(id: &str) -> Fixture {
     device.id = id.into();
     fixture.scope.device_id = id.into();
     fixture.scope.owner_github_id = "11".into();
-    // Reopen caches before binding this test device's activity provenance.
     fixture.repo = BackendRepositories::open(&fixture._temp.0).unwrap();
     fixture.store = CoreSyncStore::new(
         fixture.repo.clone(),

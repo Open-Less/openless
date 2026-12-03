@@ -26,8 +26,6 @@ pub struct StylePackStore {
     state: Mutex<Vec<StylePack>>,
 }
 
-/// New asset paths have no live references until the index commits. Keep them only
-/// on a confirmed or uncertain index commit; all earlier errors clean them up.
 #[derive(Default)]
 struct UncommittedSyncIcons(Vec<PathBuf>);
 impl Drop for UncommittedSyncIcons {
@@ -204,7 +202,6 @@ impl StylePackStore {
             .lock()
             .map_err(|_| persistence_error("style pack state poisoned"))?;
         let mut prepared = Vec::with_capacity(records.len());
-        // Validate all resource bytes before allocating paths or mutating the index.
         for record in records {
             let mut pack: StylePack = serde_json::from_value(record.pack.expose().clone())
                 .map_err(|_| persistence_error("decode restored style pack"))?;
@@ -296,8 +293,6 @@ impl StylePackStore {
         self.get_for_dictation([], active_id)
     }
 
-    /// Capture all alternatives under one catalog lock, so editing a pack
-    /// during native startup cannot give the toggle two versions of one style.
     pub(crate) fn capture_dictation_styles<'a>(
         &self,
         assigned_ids: impl IntoIterator<Item = &'a str>,
@@ -402,14 +397,7 @@ impl StylePackStore {
         )
     }
 
-    /// Save a PNG icon in this pack's owned asset directory, or clear it with `None`.
-    ///
-    /// Metadata is committed before the old file is removed. A failed metadata
-    /// write leaves the previous image and in-memory pack unchanged.
-    ///
-    /// # Errors
-    /// Returns an error for an unknown/invalid pack ID, an invalid PNG, an image
-    /// over 64 KiB, an unavailable asset directory, or a failed filesystem write.
+    /// Saves or clears a style pack's PNG icon (max 64 KiB).
     pub fn update_icon(&self, id: &str, png: Option<&[u8]>) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
             self.path.as_deref(),
@@ -456,7 +444,6 @@ impl StylePackStore {
                             "style pack icon directory is outside its asset root",
                         ));
                     }
-                    // A new filename keeps the previous image valid until metadata commits.
                     let target =
                         directory.join(format!("icon-{}.png", uuid::Uuid::new_v4().simple()));
                     atomic_write(&target, bytes)?;
@@ -493,13 +480,7 @@ impl StylePackStore {
         )
     }
 
-    /// Read a pack icon as a PNG/JPEG/WebP data URL without exposing filesystem access.
-    ///
-    /// Missing icons return `None`. Reads are limited to 64 KiB and must resolve
-    /// inside the repository's asset directory.
-    ///
-    /// # Errors
-    /// Returns an error for an unknown pack, an invalid image or path, or a read failure.
+    /// Reads a pack icon (max 64 KiB) as a data URL, or `None` if missing.
     pub fn icon_data_url(&self, id: &str) -> Result<Option<String>, BackendError> {
         let pack = self.get(id)?;
         self.icon_data_url_for_pack(&pack)
@@ -692,10 +673,7 @@ impl StylePackStore {
         )
     }
 
-    /// Imports a validated Marketplace archive while committing its remote
-    /// origin in the same persisted style-pack document. Callers never observe
-    /// an imported pack without the origin required for later supersede/fork
-    /// decisions.
+    /// Imports a validated Marketplace ZIP archive together with its upstream origin metadata.
     pub fn import_from_zip_bytes_with_origin(
         &self,
         bytes: &[u8],
@@ -961,12 +939,10 @@ fn write_packs(path: &Path, packs: &[StylePack]) -> Result<(), BackendError> {
 fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
     use crate::style_packs::{
         is_known_intent_release, normalize_synced_builtin_pack, released_dictation_version,
-        BUILTIN_INTENT_ID,
+        upgrade_shipped_builtin_metadata, BUILTIN_INTENT_ID,
     };
     let mut changed = false;
     for builtin in builtin_style_packs() {
-        // Every proven alias upgrades in place, even if a canonical copy also exists.
-        // Never merge IDs: preferences and app/category references keep their entity.
         let indices: Vec<usize> = packs.iter().enumerate()
             .filter(|(_, pack)| pack.id == builtin.id
                 || builtin.id == BUILTIN_INTENT_ID && is_known_intent_release(pack))
@@ -989,6 +965,8 @@ fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
                     if intent {
                         local.selection_prompt = builtin.selection_prompt.clone();
                         local.kind = StylePackKind::Builtin;
+                    } else {
+                        upgrade_shipped_builtin_metadata(local, &builtin);
                     }
                     local.updated_at = Some(chrono::Utc::now().to_rfc3339());
                     changed = true;

@@ -19,8 +19,6 @@ struct Host {
     credentials: std::sync::Arc<credentials::HarmonyCredentials>,
 }
 static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
-// Reload and start must use the same host. Cancellation and PCM delivery stay
-// independent so a slow provider cannot block either operation.
 static VOICE_CONTROL: Mutex<()> = Mutex::new(());
 fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
     openless_core::shared_types::PlatformCapabilities {
@@ -140,7 +138,7 @@ fn build_host(
             BackendConfig {
                 data_dir: data,
                 cache_dir: cache,
-                platform: capabilities(),
+                platform_profile: openless_core::PlatformProfile::harmony().with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
                 ..BackendConfig::default()
             },
@@ -328,8 +326,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "cancel_dictation" => {
             let id = serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?;
             if let Err(error) = host.runtime.block_on(b.cancel_dictation(id)) {
-                // Cleanup may race a completed stop or a previous cancel.
-                // Never absorb a mismatched ID targeting a newer session.
                 if error.code != openless_core::BackendErrorCode::InvalidState
                     || error.message != "no active dictation session"
                     || b.snapshot().dictation.session_id.is_some()
@@ -612,7 +608,11 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "take_splash_playback" => json!(b.take_splash_playback("2")),
         "set_settings" => {
-            let prefs = serde_json::from_value(args["prefs"].clone()).map_err(|e| e.to_string())?;
+            let prefs = openless_core::UserPreferences::decode_value_with_profile(
+                args["prefs"].clone(),
+                b.platform_profile(),
+            )
+            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             json!(
                 b.update_settings(
@@ -626,9 +626,12 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "update_setting_fields" => {
             let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
-            let preferences =
-                openless_core::preference_patch::patch_preferences(&b.get_preferences(), &edits)
-                    .map_err(|e| e.to_string())?;
+            let preferences = openless_core::preference_patch::patch_preferences_with_profile(
+                &b.get_preferences(),
+                &edits,
+                b.platform_profile(),
+            )
+            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             let outcome = b
                 .update_settings(

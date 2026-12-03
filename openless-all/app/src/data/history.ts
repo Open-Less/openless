@@ -17,7 +17,6 @@ export async function getActivityApps(year: number): Promise<YearlyActivityApps>
   try {
     return { status: 'available', rows: await readActivityApps(year) };
   } catch (error) {
-    // Older hosts may not expose the command. Do not label a backend read failure unsupported.
     const message = error instanceof Error ? error.message : String(error);
     if (
       /(?:command|get_activity_apps).*(?:not found|not implemented|unsupported|unknown)/i.test(
@@ -58,7 +57,6 @@ export function createHistoryStore(source: HistorySource) {
     subscribed ??= source
       .listen((revision) => {
         if (revision !== undefined) {
-          // Concurrent producers can emit different revisions out of numeric order.
           if (revisions.has(revision)) return;
           revisions.add(revision);
         }
@@ -115,14 +113,11 @@ export function createHistoryStore(source: HistorySource) {
           resolveWrites = resolve;
         });
       try {
-        // Pair any push emitted during the invocation with its post-commit refresh.
-        // A listener failure must not substitute for the actual command result.
         await start().catch(() => undefined);
         const result = await command();
         if (changesRecords(result)) records.invalidate();
         return result;
       } catch (error) {
-        // A transport can reject after a commit; only a new snapshot can reconcile that state.
         records.invalidate();
         throw error;
       } finally {
@@ -148,7 +143,6 @@ export const historyStore = createHistoryStore({
       },
   listen(onChange) {
     return listenHistoryChanges(onChange).then((unlisten) => {
-      // Keep one native subscription for this WebView; tab switches don't leave a gap.
       if (typeof window !== 'undefined') {
         const regainFocus = () => {
           if (document.visibilityState !== 'hidden') onChange();

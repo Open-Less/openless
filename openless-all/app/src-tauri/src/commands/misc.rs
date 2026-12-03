@@ -9,14 +9,6 @@ pub struct NetworkCheckResult {
 
 #[tauri::command]
 pub async fn check_network() -> NetworkCheckResult {
-    // Probe a real endpoint. The old logic probed `/health` — it actually returns 404, so the
-    // status stayed "offline" even with a working link; it also used HEAD while the backend only
-    // mounts GET. Now GET `/packs` with any HTTP response counts as online.
-    //
-    // Single shot, no send_with_retry: this status probe runs every 30s and needs to be fast. Ten
-    // backoff retries would stretch the probe to nearly a minute on filtered / black-holed
-    // networks, making the status light look stuck. Occasional transient misjudgments are
-    // corrected automatically on the next 30s cycle. Still uses net::http()'s shared pool.
     let url = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
     let start = std::time::Instant::now();
     match net::http()
@@ -36,11 +28,7 @@ pub async fn check_network() -> NetworkCheckResult {
     }
 }
 
-/// Splash-video first-launch decision: read the `splashSeenVersion` marker in preferences.json
-/// and compare it with the current app major version (first segment of `CARGO_PKG_VERSION`,
-/// 2.0.0-Beta.1 → "2"). On mismatch (including never written) core writes the marker back and
-/// returns true, so the frontend plays the bundled splash animation once; afterwards it always
-/// returns false within the same generation.
+/// Returns whether the splash animation should play once for the current major version.
 #[tauri::command]
 pub fn take_splash_playback(core: CoreState<'_>) -> bool {
     let major = env!("CARGO_PKG_VERSION")
@@ -60,6 +48,29 @@ pub fn get_desktop_onboarding_state() -> Result<crate::persistence::DesktopOnboa
 pub fn set_desktop_onboarding_finished(finished: bool) -> Result<(), String> {
     crate::persistence::set_desktop_onboarding_finished(finished)
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn mark_tutorial_seen(
+    id: String,
+    revision: u32,
+    app_version: String,
+    skipped: bool,
+    completed_at: String,
+) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64 {
+        return Err("invalid tutorial id".into());
+    }
+    crate::persistence::mark_tutorial_seen(
+        id,
+        crate::persistence::TutorialRecord {
+            revision,
+            completed_at,
+            app_version,
+            skipped,
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -106,6 +117,18 @@ pub fn set_shortcut_recording_active(coord: CoordinatorState<'_>, active: bool) 
 #[cfg(not(mobile))]
 pub fn get_windows_ime_status() -> WindowsImeStatus {
     crate::windows_ime_profile::get_windows_ime_status()
+}
+
+#[tauri::command]
+#[cfg(not(mobile))]
+pub fn get_macos_microphone_mode() -> crate::macos_mic_mode::MacosMicrophoneModeSnapshot {
+    crate::macos_mic_mode::snapshot()
+}
+
+#[tauri::command]
+#[cfg(not(mobile))]
+pub fn open_macos_microphone_mode_picker() -> Result<(), String> {
+    crate::macos_mic_mode::open_picker()
 }
 
 #[tauri::command]
@@ -254,14 +277,7 @@ pub async fn stop_microphone_level_monitor(app: AppHandle) {
     }
 }
 
-/// Copy the current session's openless.log to a user-chosen location (the frontend obtains
-/// target_path via plugin-dialog). The path comes from lib::log_dir_path() —
-/// mac: ~/Library/Logs/OpenLess/openless.log,
-/// windows: %LOCALAPPDATA%\OpenLess\Logs\openless.log.
-///
-/// On Android the dialog returns a `content://` URI which `std::fs::copy` cannot handle; write
-/// through the JNI ContentResolver instead, avoiding the 0-byte files caused by
-/// tauri-plugin-fs's detachFd.
+/// Copies `openless.log` to `target_path` (via `ContentResolver` on Android `content://` URIs).
 #[tauri::command]
 pub fn export_error_log(target_path: String) -> Result<(), String> {
     let src = resolve_openless_log_path()?;
@@ -289,8 +305,7 @@ pub fn export_error_log(target_path: String) -> Result<(), String> {
     }
 }
 
-/// Android：直接把当前会话日志写入公共 Downloads，绕过部分 ROM 上
-/// 无法正常弹出的 CREATE_DOCUMENT / SAF 保存对话框。
+/// Android：将当前会话日志直接写入公共 Downloads 目录。
 #[cfg(target_os = "android")]
 #[tauri::command]
 pub fn export_error_log_to_downloads(file_name: String) -> Result<String, String> {
@@ -319,8 +334,6 @@ fn resolve_openless_log_path() -> Result<std::path::PathBuf, String> {
     Err(format!("日志文件不存在（已尝试：{tried}）"))
 }
 
-// ─────────────────────────── cursor context (debug only) ───────────────────────────
-
 /// Probe "the body text around the host app's cursor" once and hand the result to the caller.
 ///
 /// **Debug only, wired into no product path** (milestone 1 delivered "module works but nobody
@@ -342,8 +355,6 @@ pub async fn debug_read_cursor_context(
     delay_ms: Option<u64>,
 ) -> crate::host_document::HostDocumentReadResult {
     if let Some(delay) = delay_ms.filter(|ms| *ms > 0) {
-        // Cap at 30s: this is a manual debug entry point and must not be dragged into a
-        // never-returning command by arguments.
         tokio::time::sleep(std::time::Duration::from_millis(delay.min(30_000))).await;
     }
     let budget = budget_chars
@@ -352,8 +363,6 @@ pub async fn debug_read_cursor_context(
         .min(crate::host_document::MAX_BUDGET_CHARS);
 
     let result = crate::host_document::probe_around_cursor(budget).await;
-    // Also log it: install verification usually involves switching to another app and clicking
-    // manually, and digging through the log is easier than digging through devtools.
     log::info!(
         "[cursor-context] status={:?} reason={:?} chars={} elapsed={}ms",
         result.status,

@@ -185,8 +185,17 @@
      // RNNoise states - separate per channel to avoid RNN state cross-contamination
      #[cfg(feature = "dsp")]
      denoiser_left: Box<DenoiseState<'static>>,
-@@ -1009,9 +919,6 @@
-     speex_ns: SpeexStyleNS,
+@@ -1004,14 +914,13 @@
+     #[cfg(feature = "noise-suppression")]
+     far_end: FarEndBuffer,
+ 
+-    // Speexdsp-style NS
++    // Speexdsp-style NS (independent per-channel state prevents stereo cross-contamination)
+     #[cfg(feature = "dsp")]
+-    speex_ns: SpeexStyleNS,
++    speex_ns_left: SpeexStyleNS,
++    #[cfg(feature = "dsp")]
++    speex_ns_right: SpeexStyleNS,
      // Equalizer
      equalizer: EqualizerEffect,
 -    // Adaptive Resampler
@@ -195,7 +204,7 @@
      // Dereverb state
      dereverb_buffer_left: Vec<f32>,
      dereverb_buffer_right: Vec<f32>,
-@@ -1022,6 +929,9 @@
+@@ -1022,6 +931,9 @@
      agc_smoothed_gain: f32,
      // VAD fade state (0.0 = muted, 1.0 = full)
      vad_fade: f32,
@@ -205,7 +214,7 @@
      // Spectrum snapshots
      raw_spectrum: Vec<f32>,
      processed_spectrum: Vec<f32>,
-@@ -1064,10 +974,59 @@
+@@ -1064,10 +976,59 @@
  
  const RNNOISE_FRAME_SIZE: usize = 480;
  
@@ -265,9 +274,14 @@
              #[cfg(feature = "dsp")]
              denoiser_left: DenoiseState::new(),
              #[cfg(feature = "dsp")]
-@@ -1095,13 +1054,15 @@
+@@ -1093,15 +1054,19 @@
+             far_end: FarEndBuffer::new(),
+ 
              #[cfg(feature = "dsp")]
-             speex_ns: SpeexStyleNS::new(),
+-            speex_ns: SpeexStyleNS::new(),
++            speex_ns_left: SpeexStyleNS::new(),
++            #[cfg(feature = "dsp")]
++            speex_ns_right: SpeexStyleNS::new(),
              equalizer: EqualizerEffect::new(),
 -            buffer_manager: BufferLevelManager::new(),
              dereverb_buffer_left: vec![0.0; 480],
@@ -282,7 +296,7 @@
              raw_spectrum: vec![0.0; 64],
              processed_spectrum: vec![0.0; 64],
              accum_buffer: Vec::new(),
-@@ -1127,6 +1088,7 @@
+@@ -1127,6 +1092,7 @@
          }
  
          let raw_rms = compute_rms(data);
@@ -290,7 +304,7 @@
          self.compute_spectrum(data, true);
  
          // Frame accumulation: align to 480*channels samples before processing,
-@@ -1202,6 +1164,14 @@
+@@ -1202,6 +1168,14 @@
                              settings.agc_target,
                              attack_rate,
                              decay_rate,
@@ -305,7 +319,7 @@
                          );
                      }
                  }
-@@ -1212,7 +1182,12 @@
+@@ -1212,7 +1186,12 @@
                      // Legacy synthetic plugin stage (may be absent): runs
                      // every registered plugin at this chain position.
                      if let Some(hook) = &mut self.external_hook {
@@ -319,7 +333,7 @@
                      }
                  }
                  node if node.starts_with(PLUGIN_NODE_PREFIX) => {
-@@ -1226,8 +1201,8 @@
+@@ -1226,8 +1205,8 @@
              }
          }
  
@@ -330,7 +344,7 @@
  
          // Soft clip — avoids harsh hard-clipping artifacts (crackling/pops)
          for sample in self.output_buffer.iter_mut() {
-@@ -1394,14 +1369,45 @@
+@@ -1394,14 +1373,45 @@
          channels: usize,
          settings: &AudioDspSettings,
      ) {
@@ -380,7 +394,7 @@
          }
      }
  
-@@ -1423,18 +1429,19 @@
+@@ -1423,18 +1433,19 @@
              }
  
              // Process each channel with its own denoiser (no RNN state cross-contamination)
@@ -402,7 +416,7 @@
  
              data.clear();
              for i in 0..frames {
-@@ -1442,7 +1449,7 @@
+@@ -1442,7 +1453,7 @@
                  data.push(right[i]);
              }
          } else {
@@ -411,7 +425,7 @@
                  data,
                  &mut self.ns_buffer_left,
                  &mut self.denoiser_left,
-@@ -1457,12 +1464,13 @@
+@@ -1457,12 +1468,13 @@
          ns_buffer: &mut Vec<f32>,
          denoiser: &mut DenoiseState<'static>,
          intensity: f32,
@@ -426,7 +440,7 @@
  
          while ns_buffer.len() >= RNNOISE_FRAME_SIZE {
              let frame: Vec<f32> = ns_buffer.drain(..RNNOISE_FRAME_SIZE).collect();
-@@ -1470,7 +1478,8 @@
+@@ -1470,7 +1482,8 @@
              let input_frame: Vec<f32> = frame.iter().map(|s| s * 32767.0).collect();
              let mut output_frame = vec![0.0f32; RNNOISE_FRAME_SIZE];
  
@@ -436,7 +450,7 @@
  
              for i in 0..RNNOISE_FRAME_SIZE {
                  let clean = output_frame[i] / 32767.0;
-@@ -1489,6 +1498,7 @@
+@@ -1489,6 +1502,7 @@
          }
  
          data.copy_from_slice(&output);
@@ -444,7 +458,54 @@
      }
  
      #[cfg(feature = "noise-suppression")]
-@@ -1644,7 +1654,14 @@
+@@ -1565,31 +1579,30 @@
+     }
+ 
+     #[cfg(feature = "dsp")]
+-    fn apply_speex(&mut self, data: &mut Vec<f32>, channels: usize, intensity: f32) {
++    fn apply_speex(&mut self, data: &mut [f32], channels: usize, intensity: f32) {
+         let input_len = data.len();
+ 
+-        // Stereo: separate channels, process each independently, re-interleave
+-        if channels >= 2 && input_len >= 2 {
+-            let frames = input_len / 2;
++        // Stereo: separate channels, process each with independent state, re-interleave
++        if channels >= 2 && input_len >= channels {
++            let frames = input_len / channels;
+             let mut left: Vec<f32> = Vec::with_capacity(frames);
+             let mut right: Vec<f32> = Vec::with_capacity(frames);
+             for i in 0..frames {
+-                left.push(data[i * 2]);
+-                right.push(data[i * 2 + 1]);
+-            }
+-
+-            self.speex_ns.process(&mut left, intensity);
+-            self.speex_ns.process(&mut right, intensity);
+-
+-            // Re-interleave
+-            data.clear();
++                left.push(data[i * channels]);
++                right.push(data[i * channels + 1]);
++            }
++
++            self.speex_ns_left.process(&mut left, intensity);
++            self.speex_ns_right.process(&mut right, intensity);
++
++            // Re-interleave in place preserving any extra channels if channels > 2
+             for i in 0..frames {
+-                data.push(left[i]);
+-                data.push(right[i]);
++                data[i * channels] = left[i];
++                data[i * channels + 1] = right[i];
+             }
+         } else {
+             // Mono
+-            self.speex_ns.process(data, intensity);
++            self.speex_ns_left.process(data, intensity);
+         }
+     }
+ 
+@@ -1644,7 +1657,14 @@
  
      // ── AGC ─────────────────────────────────────────────────────────────────
  
@@ -460,7 +521,7 @@
          let target_linear = target / 32767.0;
          // Noise gate threshold: below this level, don't apply AGC gain
          // (prevents amplifying hiss/noise floor during speech pauses)
-@@ -1659,7 +1676,7 @@
+@@ -1659,7 +1679,7 @@
              }
              if self.agc_envelope > gate_threshold {
                  let desired_gain = target_linear / self.agc_envelope;
@@ -469,7 +530,7 @@
                  // Smooth gain transition to avoid pops (exponential moving average)
                  let smooth_factor = 0.005_f32;
                  self.agc_smoothed_gain += smooth_factor * (clamped_gain - self.agc_smoothed_gain);
-@@ -1697,59 +1714,34 @@
+@@ -1697,59 +1717,34 @@
  
      // ── Spectrum ─────────────────────────────────────────────────────────────
  
@@ -552,7 +613,7 @@
      }
  }
  
-@@ -2026,46 +2018,6 @@
+@@ -2026,46 +2021,6 @@
              "AGC should have amplified the signal"
          );
      }
@@ -599,7 +660,7 @@
  }
  
  // ─── Native model property tests ──────────────────────────────────────────
-@@ -2162,11 +2114,13 @@
+@@ -2162,11 +2117,13 @@
      #[test]
      fn dsp_processor_chain_smoke() {
          // Full chain: AEC → PureVox NS through the public DspProcessor API.
@@ -618,7 +679,7 @@
          let settings = Arc::new(RwLock::new(settings));
          let mut dsp = DspProcessor::new(settings, None);
  
-@@ -2193,3 +2147,42 @@
+@@ -2193,3 +2150,42 @@
          );
      }
  }
@@ -683,6 +744,132 @@
  use std::fmt;
  
  mod ops;
+@@ -281,7 +294,12 @@
+                 }
+                 shape.push(d as u32);
+             }
+-            let numel = shape.iter().fold(1usize, |a, &d| a * d as usize);
++            let mut numel: usize = 1;
++            for &d in &shape {
++                numel = numel
++                    .checked_mul(d as usize)
++                    .ok_or(InferError::Truncated)?;
++            }
+             slots.push(Slot {
+                 kind,
+                 shape: shape.into_boxed_slice(),
+@@ -396,28 +414,61 @@
+                     return Err(InferError::BadSlot(sid));
+                 }
+             }
++            for &sid in op.ins.iter() {
++                if sid == NULL_SLOT {
++                    continue;
++                }
++                let s = &self.slots[sid as usize];
++                let root = &self.slots[s.root as usize];
++                let Some(end) = (root.off as usize).checked_add(s.numel) else {
++                    return Err(InferError::LayoutOverlap { op: oi });
++                };
++                match root.kind {
++                    SLOT_ARENA if end > self.arena_len => {
++                        return Err(InferError::LayoutOverlap { op: oi });
++                    }
++                    SLOT_CONST if end > self.const_data.len() => {
++                        return Err(InferError::Truncated);
++                    }
++                    _ => {}
++                }
++            }
+             for &sid in op.outs.iter() {
+                 if sid == NULL_SLOT {
+                     continue;
+                 }
+-                let root = self.slots[sid as usize].root as usize;
+-                if self.slots[root].kind != SLOT_ARENA {
+-                    return Err(InferError::BadOperand("op output is not an ARENA slot"));
+-                }
+-                let end = self.slots[root].off as usize + self.slots[sid as usize].numel;
++                let s = &self.slots[sid as usize];
++                // `exec()` writes directly to `arena.add(slots[o].off)`, so op outputs must be concrete ARENA slots.
++                if s.kind != SLOT_ARENA {
++                    return Err(InferError::BadOperand("op output must be a concrete ARENA slot"));
++                }
++                let Some(end) = (s.off as usize).checked_add(s.numel) else {
++                    return Err(InferError::LayoutOverlap { op: oi });
++                };
+                 if end > self.arena_len {
+                     return Err(InferError::LayoutOverlap { op: oi });
+                 }
+             }
+         }
+-        #[cfg(debug_assertions)]
++        for &sid in self.inputs.iter().chain(self.outputs.iter()) {
++            if sid as usize >= self.slots.len() {
++                return Err(InferError::BadSlot(sid));
++            }
++            let s = &self.slots[sid as usize];
++            let root = &self.slots[s.root as usize];
++            if root.kind == SLOT_ARENA {
++                let end = (root.off as usize).saturating_add(s.numel);
++                if end > self.arena_len {
++                    return Err(InferError::Truncated);
++                }
++            }
++        }
+         self.validate_layout()?;
+         Ok(())
+     }
+ 
+-    /// Debug-build check of the core soundness invariant: per op, output
+-    /// regions never overlap input regions of the same op.
+-    #[cfg(debug_assertions)]
++    /// One-time load-time soundness check (all build modes): per op, output
++    /// regions never overlap input regions (including aliased inputs) or other outputs.
+     fn validate_layout(&self) -> Result<()> {
+         for (oi, op) in self.ops.iter().enumerate() {
+             let mut regions: Vec<(usize, usize, bool)> = Vec::new(); // (start, end, is_out)
+@@ -426,11 +477,14 @@
+                     continue;
+                 }
+                 let s = &self.slots[sid as usize];
+-                if s.kind != SLOT_ARENA {
++                let root = &self.slots[s.root as usize];
++                if root.kind != SLOT_ARENA {
+                     continue;
+                 }
+-                let root = &self.slots[s.root as usize];
+-                regions.push((root.off as usize, root.off as usize + s.numel, false));
++                let end = (root.off as usize)
++                    .checked_add(s.numel)
++                    .ok_or(InferError::LayoutOverlap { op: oi })?;
++                regions.push((root.off as usize, end, false));
+             }
+             for &sid in op.outs.iter() {
+                 if sid == NULL_SLOT {
+@@ -438,7 +492,10 @@
+                 }
+                 let s = &self.slots[sid as usize];
+                 let root = &self.slots[s.root as usize];
+-                regions.push((root.off as usize, root.off as usize + s.numel, true));
++                let end = (root.off as usize)
++                    .checked_add(s.numel)
++                    .ok_or(InferError::LayoutOverlap { op: oi })?;
++                regions.push((root.off as usize, end, true));
+             }
+             for i in 0..regions.len() {
+                 if !regions[i].2 {
+@@ -448,8 +505,8 @@
+                     if i == j {
+                         continue;
+                     }
+-                    // inputs may overlap each other (read-read is fine)
+-                    if !regions[j].2 && regions[i].0 < regions[j].1 && regions[j].0 < regions[i].1 {
++                    // Outputs must never overlap inputs OR other outputs of the same op.
++                    if regions[i].0 < regions[j].1 && regions[j].0 < regions[i].1 {
+                         return Err(InferError::LayoutOverlap { op: oi });
+                     }
+                 }
 --- a/crates/micyou-infer/src/ops.rs
 +++ b/crates/micyou-infer/src/ops.rs
 @@ -396,9 +396,7 @@

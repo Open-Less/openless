@@ -2,7 +2,7 @@
 //!
 //! Hosts own file selection and optional foreground-application capture. The
 //! core owns style selection, immutable provider snapshots, cancellation and
-//! attribution so Tauri and egui cannot drift in their business behaviour.
+//! attribution so the desktop host and the Linux host cannot drift in their business behaviour.
 
 use std::sync::Arc;
 
@@ -92,6 +92,7 @@ pub trait AuxiliaryApi: Send + Sync {
 }
 
 pub(crate) struct AuxiliaryService {
+    config: Arc<crate::BackendConfig>,
     preferences: Arc<PreferencesStore>,
     style_packs: Arc<StylePackStore>,
     vocabulary: Arc<DictionaryStore>,
@@ -104,6 +105,7 @@ pub(crate) struct AuxiliaryService {
 impl AuxiliaryService {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         preferences: Arc<PreferencesStore>,
         style_packs: Arc<StylePackStore>,
         vocabulary: Arc<DictionaryStore>,
@@ -113,6 +115,7 @@ impl AuxiliaryService {
         task_spawner: Arc<dyn TaskSpawner>,
     ) -> Self {
         Self {
+            config,
             preferences,
             style_packs,
             vocabulary,
@@ -186,25 +189,23 @@ impl AuxiliaryService {
                 .style_packs
                 .get_or_default_active(&preferences.active_style_pack_id)?,
         };
-        let hotwords = self
-            .vocabulary
-            .list()?
-            .into_iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| entry.phrase)
-            .collect();
+        let hotwords = self.vocabulary.effective_phrases()?;
         let options = DictationStartOptions {
             style_pack_id: Some(style_pack.id.clone()),
             front_app,
             ..DictationStartOptions::default()
         };
-        let mut context = DictationContext::capture(
+        let mut context = DictationContext::capture_with_policy(
             &preferences,
             &style_pack,
             providers,
             hotwords,
             Vec::new(),
             &options,
+            crate::dictation_context::DictationCapturePolicy::without_inserter(
+                &self.config.platform_profile,
+                &preferences,
+            ),
         );
         context.pipeline_mode = crate::shared_types::effective_pipeline_mode(
             preferences.multimodal_pipeline_enabled,
@@ -215,6 +216,7 @@ impl AuxiliaryService {
 
     fn clone_for_future(&self) -> Self {
         Self {
+            config: Arc::clone(&self.config),
             preferences: Arc::clone(&self.preferences),
             style_packs: Arc::clone(&self.style_packs),
             vocabulary: Arc::clone(&self.vocabulary),
@@ -556,6 +558,7 @@ mod tests {
         ));
         (
             AuxiliaryService::new(
+                Arc::new(crate::BackendConfig::default()),
                 Arc::new(PreferencesStore::in_memory()),
                 Arc::new(StylePackStore::in_memory()),
                 Arc::new(DictionaryStore::at_path(dictionary_path.clone())),

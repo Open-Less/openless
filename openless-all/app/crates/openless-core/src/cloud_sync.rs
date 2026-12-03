@@ -56,6 +56,7 @@ pub struct CloudSyncRestoreResult {
 }
 
 pub(crate) struct CloudSyncService {
+    config: Arc<crate::BackendConfig>,
     marketplace: Arc<MarketplaceService>,
     repositories: BackendRepositories,
     settings_gate: Arc<Mutex<()>>,
@@ -65,12 +66,14 @@ pub(crate) struct CloudSyncService {
 
 impl CloudSyncService {
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         marketplace: Arc<MarketplaceService>,
         repositories: BackendRepositories,
         settings_gate: Arc<Mutex<()>>,
         legacy_restore_allowed: bool,
     ) -> Self {
         Self {
+            config,
             marketplace,
             repositories,
             settings_gate,
@@ -128,7 +131,6 @@ impl CloudSyncService {
         let payload = snapshot.payload.as_ref().ok_or_else(|| {
             BackendError::new(BackendErrorCode::InvalidState, "云端还没有可恢复的备份。")
         })?;
-        // A sign-out or account switch while downloading must not apply the previous account's data.
         if self.marketplace.read_access_token().await? != token {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
@@ -181,7 +183,6 @@ impl CloudSyncService {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        // Mutations are never retried automatically: a dropped response can follow a committed write.
         let response = request.send().await.map_err(|_| {
             BackendError::new(
                 if is_read {
@@ -248,7 +249,6 @@ impl CloudSyncService {
             .settings_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // This order is also used by restore; no store lock is held across a network await.
         let (_dictionary_guard, dictionary_path) =
             self.repositories.vocabulary.cloud_sync_access()?;
         let (_corrections_guard, corrections_path) =
@@ -318,9 +318,6 @@ impl CloudSyncService {
     }
 
     fn restore_local_unchecked(&self, payload: &CloudSyncPayload) -> Result<(), BackendError> {
-        // The legacy protocol is still constrained by the same registered write barrier as
-        // encrypted sync and local migration. Validation and transaction logic below run inside
-        // the permit acquired by restore_local.
         validate_payload(payload).map_err(|_| invalid_remote())?;
         let mut next_packs = validated_native_packs(payload)?;
         let dictionary: Vec<DictionaryEntry> = payload
@@ -364,12 +361,17 @@ impl CloudSyncService {
         let mut next_preferences = preferences.clone();
         apply_preferences(&mut next_preferences, &payload.preferences);
         crate::sync_style_pack_preferences(&mut next_preferences, &next_packs);
-        if !crate::SettingsEffectPlan::between(&preferences, &next_preferences).is_empty() {
+        if !crate::SettingsEffectPlan::between_with_profile(
+            &preferences,
+            &next_preferences,
+            &self.config.platform_profile,
+        )
+        .is_empty()
+        {
             return Err(invalid("云端偏好包含不能跨设备还原的运行设置。"));
         }
         let mut writes = Vec::new();
         for (wire, pack) in payload.style_packs.iter().zip(next_packs.iter_mut()) {
-            // `validated_native_packs` retains source order; normalisation happens after icon assignment.
             if let Some(encoded) = &wire.icon_png_base64 {
                 let png = STANDARD.decode(encoded).map_err(|_| invalid_remote())?;
                 crate::style_pack_archive::validate_icon_content("png", &png)
@@ -385,7 +387,15 @@ impl CloudSyncService {
             (dictionary_path.to_path_buf(), encode(&dictionary)?),
             (corrections_path.to_path_buf(), encode(&corrections)?),
             (packs_path.to_path_buf(), encode(&next_packs)?),
-            (preferences_path.to_path_buf(), encode(&next_preferences)?),
+            (
+                preferences_path.to_path_buf(),
+                encode(
+                    &self
+                        .repositories
+                        .preferences
+                        .disk_value(&next_preferences)?,
+                )?,
+            ),
         ]);
         RestoreTransaction::prepare(writes)?.commit()?;
         *packs = next_packs;
@@ -767,6 +777,7 @@ mod encrypted_gate_tests {
         )
         .unwrap();
         CloudSyncService::new(
+            Arc::new(crate::BackendConfig::default()),
             Arc::new(marketplace),
             repositories,
             Arc::new(Mutex::new(())),

@@ -17,6 +17,14 @@ const GlobalDownloadProgress = lazy(() =>
   })),
 );
 
+const DevMotionTuningPanel = import.meta.env?.DEV
+  ? lazy(() =>
+      import('../features/motion-tuner/MotionTuningPanel').then((module) => ({
+        default: module.DevMotionTuningPanel,
+      })),
+    )
+  : null;
+
 interface AppProps {
   kind: WindowKind;
   os: OS;
@@ -46,7 +54,6 @@ export function App({
         if (!active) return;
         markStartup('backend');
         if (kind === 'main' && host === 'tauri') {
-          // Listener installation must not hold the first frame behind native storage.
           void installEncryptedSyncUiBridge()
             .then(() => markStartup('sync'))
             .catch(() => {});
@@ -87,6 +94,11 @@ export function App({
           ) : (
             <Suspense fallback={<CoreStartupScreen compact={compact} />}>
               <WindowRoutes kind={kind} os={os} previewOnboarding={previewOnboarding} />
+            </Suspense>
+          )}
+          {DevMotionTuningPanel && kind === 'main' && (
+            <Suspense fallback={null}>
+              <DevMotionTuningPanel />
             </Suspense>
           )}
         </TooltipProvider>

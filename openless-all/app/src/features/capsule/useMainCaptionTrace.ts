@@ -53,8 +53,6 @@ export function useMainCaptionTrace(
       );
     };
     if (!receipt || !isCurrent()) return;
-    // This runs after a React commit, at the browser's next frame callback.
-    // It cannot attest that the OS displayed or composited the window.
     const frame = requestAnimationFrame(() => {
       if (enabled.current && isCurrent()) report('render_callback', receipt);
     });

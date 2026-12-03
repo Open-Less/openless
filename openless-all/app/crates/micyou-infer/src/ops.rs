@@ -13,26 +13,8 @@
  * GNU General Public License for more details.
  */
 
-//! Numeric kernels for the MCYI VM.
-//!
-//! Every kernel is a mechanical transcription of the corresponding numpy
-//! reference in `onnxref/replay.py` (libmicyou repository, `tools/onnx-port`;
-//! itself validated bit-approximately against onnxruntime). All arithmetic is
-//! f32; rounding points mirror the reference so streaming goldens stay
-//! within ~1e-5.
-//!
-//! # Safety & performance contract
-//!
-//! Kernels receive raw pointers (the VM cannot express disjoint arena
-//! borrows through `&mut Vec`). Each kernel immediately re-materializes
-//! them as `&[f32]`/`&mut [f32]` slices. This is sound **and** essential
-//! for speed: the compiler's live-range packing guarantees output regions
-//! never overlap input regions of the same op (re-validated in debug
-//! builds), and slice references give LLVM the `noalias` facts it needs —
-//! the same loops over raw pointers derived from one arena base do **not**
-//! auto-vectorize (~2.5× slower in measurements).
+//! Numeric kernels for the MCYI inference VM.
 
-/// Element-wise binary operations.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BinOp {
     Add,
@@ -73,7 +55,7 @@ fn broadcast_strides(ish: &[u32], osh: &[u32]) -> [usize; MAX_NDIM] {
     let pad = n - ish.len();
     for k in 0..n {
         if k < pad {
-            out[k] = 0; // axis absent in input → broadcast
+            out[k] = 0;
         } else {
             let ik = k - pad;
             out[k] = if ish[ik] == 1 { 0 } else { own[ik] };
@@ -82,28 +64,15 @@ fn broadcast_strides(ish: &[u32], osh: &[u32]) -> [usize; MAX_NDIM] {
     out
 }
 
-/// Cephes-style f32 `exp`: degree-6 Taylor on the reduced argument,
-/// relative error ≈ 1.2e-7 — indistinguishable from libm `expf` at the
-/// tolerances this VM is validated against (2e-4), and several times
-/// faster with straight-line vectorizable code (sigmoid/tanh dominate the
-/// GRU/gate paths: >100k calls per AEC7 frame).
-///
-/// Range behavior (matches expf within 1e-37 absolute — far below any
-/// tolerance-relevant threshold):
-/// * `x > 88.0`  → +inf
-/// * `x < -87.0` → 0.0
+/// Degree-6 Taylor f32 `exp` (saturates to 0.0 / +inf outside [-87, 88]).
 #[inline]
 pub fn fast_exp(x: f32) -> f32 {
-    const LN2_HI: f32 = 0.6931457519531250; // trailing zero bits → k*LN2_HI exact
+    const LN2_HI: f32 = 0.6931457519531250;
     const LN2_LO: f32 = 1.4286068203094172e-6;
     const LOG2E: f32 = 1.4426950408889634;
-    // Fully branchless (clamp + copysign) so callers vectorize: outside the
-    // f32-normal range the result saturates to ~1.7e38 / ~2e-38 — within
-    // 1e-37 absolute of the true expf value, i.e. far below any tolerance
-    // that matters here (sigmoid/tanh saturate identically).
     let xc = x.clamp(-87.3, 88.0);
     let t = xc * LOG2E;
-    let k = (t + 0.5f32.copysign(t)) as i32; // round-to-nearest, branchless
+    let k = (t + 0.5f32.copysign(t)) as i32;
     let kf = k as f32;
     let r = (xc - kf * LN2_HI) - kf * LN2_LO;
     let p = 1.0
@@ -114,11 +83,8 @@ pub fn fast_exp(x: f32) -> f32 {
     p * f32::from_bits(bits)
 }
 
-/// `tanh` via `fast_exp(2z)`: absolute error ≈ 6e-8 near zero, ~1.2e-7
-/// elsewhere — within golden tolerances, avoids libm call overhead.
 #[inline]
 pub fn fast_tanh(z: f32) -> f32 {
-    // branchless: fast_exp saturates at ~1.7e38, so (e-1)/(e+1) → 1.0 in f32
     let e = fast_exp(2.0 * z);
     (e - 1.0) / (e + 1.0)
 }
@@ -128,16 +94,7 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + fast_exp(-x))
 }
 
-/// NumPy-style broadcasting binary op. `osh` is the (statically known)
-/// broadcast result shape.
-///
-/// Per-op dispatch happens ONCE per call (never per element) so every inner
-/// loop monomorphizes into branch-free, auto-vectorizable code. The Pow
-/// scalar-square case (the only Pow in both models) ignores `y` and becomes
-/// a bare x*x — bit-identical to correctly-rounded powf(x, 2).
-///
-/// # Safety
-/// See module docs.
+/// NumPy-style broadcasting binary op; see module docs for safety.
 #[inline(always)]
 pub(crate) unsafe fn binary_impl(
     op: BinOp,
@@ -180,14 +137,12 @@ fn binary_core<F: Fn(f32, f32) -> f32>(
     let on = o.len();
     let n = osh.len();
 
-    // fast path: identical shapes → flat zip
     if a.len() == on && b.len() == on && ash == osh && bsh == osh {
         for i in 0..on {
             o[i] = f(a[i], b[i]);
         }
         return;
     }
-    // scalar fast paths
     if b.len() == 1 && a.len() == on && ash == osh {
         let bv = b[0];
         for i in 0..on {
@@ -256,7 +211,6 @@ fn binary_core<F: Fn(f32, f32) -> f32>(
                 }
             }
         }
-        // odometer over outer axes 0..n-2
         if n >= 2 {
             let mut k = n - 2;
             loop {
@@ -274,10 +228,7 @@ fn binary_core<F: Fn(f32, f32) -> f32>(
     }
 }
 
-/// SIGMOID (6) / SQRT (7) / LOG (8).
-///
-/// # Safety
-/// See module docs.
+/// SIGMOID (6) / SQRT (7) / LOG (8); see module docs for safety.
 #[inline(always)]
 pub(crate) unsafe fn unary_impl(opcode: u16, xp: *const f32, op_: *mut f32, n: usize) {
     let x = std::slice::from_raw_parts(xp, n);
@@ -301,8 +252,7 @@ pub(crate) unsafe fn unary_impl(opcode: u16, xp: *const f32, op_: *mut f32, n: u
     }
 }
 
-/// # Safety
-/// See module docs.
+/// # Safety: see module docs.
 pub unsafe fn clip(xp: *const f32, op_: *mut f32, n: usize, lo: Option<f32>, hi: Option<f32>) {
     let x = std::slice::from_raw_parts(xp, n);
     let o = std::slice::from_raw_parts_mut(op_, n);
@@ -332,11 +282,7 @@ pub unsafe fn clip(xp: *const f32, op_: *mut f32, n: usize, lo: Option<f32>, hi:
     }
 }
 
-/// Batched MatMul: `a [..., M, K] × b [..., K, N] → o [..., M, N]` with
-/// numpy batch broadcasting (b is 2-D in both shipped models).
-///
-/// # Safety
-/// See module docs.
+/// Batched MatMul `[..., M, K] x [..., K, N]`; see module docs for safety.
 #[inline(always)]
 pub(crate) unsafe fn matmul_impl(
     ap: *const f32,
@@ -358,9 +304,6 @@ pub(crate) unsafe fn matmul_impl(
     let k = ash[ash.len() - 1] as usize;
     debug_assert_eq!(bsh[bsh.len() - 2] as usize, k);
 
-    // Batch-axis strides come from the FULL tensor layout (a batch step
-    // skips the whole trailing [M,K] / [K,N] block), right-aligned with
-    // stride-0 broadcasting for size-1 batch dims.
     fn batch_strides(ish: &[u32], nb: usize) -> [usize; MAX_NDIM] {
         let full = row_major_strides(ish);
         let mut out = [0usize; MAX_NDIM];
@@ -386,8 +329,8 @@ pub(crate) unsafe fn matmul_impl(
             aoff += coords[d] * astr[d];
             boff += coords[d] * bstr[d];
         }
-        let abase = &a[aoff..]; // [M, K]
-        let bbase = &b[boff..]; // [K, N]
+        let abase = &a[aoff..];
+        let bbase = &b[boff..];
         let obase = &mut o[batch * m * n..(batch + 1) * m * n];
         for i in 0..m {
             let orow = &mut obase[i * n..(i + 1) * n];
@@ -416,9 +359,6 @@ pub(crate) unsafe fn matmul_impl(
     }
 }
 
-/// Conv2d / ConvTranspose2d attribute block (decoded by the VM from the
-/// op's i64 attribute table). `pb`/`pr`/`opt_*` are carried for
-/// completeness — output sizes come from the compiled output slot shapes.
 #[allow(dead_code)]
 pub struct ConvAttrs {
     pub kh: usize,
@@ -436,12 +376,7 @@ pub struct ConvAttrs {
     pub opt_w: usize,
 }
 
-/// NCHW Conv2d (`transpose == false`, weight `[M, C/g, kh, kw]`) or
-/// ConvTranspose2d (`transpose == true`, weight `[C, M/g, kh, kw]`).
-/// `scratch` is used for im2col staging (general path only).
-///
-/// # Safety
-/// See module docs.
+/// NCHW Conv2d / ConvTranspose2d; see module docs for safety.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(crate) unsafe fn conv_impl(
@@ -486,7 +421,6 @@ pub(crate) unsafe fn conv_impl(
         let mpg = m_out / group;
 
         if kh == 1 && kw == 1 && sh == 1 && sw == 1 && dh == 1 && dw == 1 {
-            // pointwise == GEMM per group: [mpg, cpg] × [cpg, HW]
             for nb in 0..nbatch {
                 for gi in 0..group {
                     let xg = &x[nb * c_in * hw_in + gi * cpg * hw_in..];
@@ -508,8 +442,6 @@ pub(crate) unsafe fn conv_impl(
         }
 
         if group == c_in && m_out == c_in {
-            // depthwise: w [C, 1, kh, kw] — axpy passes so the output row is
-            // contiguous in the inner loop.
             for nb in 0..nbatch {
                 for c in 0..c_in {
                     let xp_ = &x[(nb * c_in + c) * hw_in..];
@@ -528,7 +460,6 @@ pub(crate) unsafe fn conv_impl(
                             for j in 0..kw {
                                 let wv = wp_[i * kw + j];
                                 let base = j as i64 * dw as i64 - pl;
-                                // valid ow: 0 ≤ ow*sw + base < w_in
                                 let lo = if base >= 0 {
                                     0
                                 } else {
@@ -548,7 +479,6 @@ pub(crate) unsafe fn conv_impl(
             return;
         }
 
-        // general grouped conv: im2col + GEMM
         let col_k = cpg * kh * kw;
         scratch.clear();
         scratch.resize(col_k * hw_out, 0.0);
@@ -598,7 +528,6 @@ pub(crate) unsafe fn conv_impl(
         return;
     }
 
-    // ── ConvTranspose: scatter-add ──
     let mpg = wsh[1] as usize;
     let m_out = mpg * group;
     debug_assert_eq!(osh[1] as usize, m_out);
@@ -649,15 +578,7 @@ pub(crate) unsafe fn conv_impl(
     }
 }
 
-/// ONNX GRU (gate order z,r,h; optional biases; forward/backward/
-/// bidirectional; `linear_before_reset` 0/1).
-///
-/// X `[seq, batch, in]`, W `[dir, 3h, in]`, R `[dir, 3h, h]`,
-/// B `[dir, 6h]` (W-biases ‖ R-biases), H0 `[dir, batch, h]`.
-/// Y `[seq, dir, batch, h]` (optional), Y_h `[dir, batch, h]` (optional).
-///
-/// # Safety
-/// See module docs.
+/// ONNX GRU (z,r,h gates; optional biases/H0; bidirectional); see module docs for safety.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(crate) unsafe fn gru_impl(
@@ -691,9 +612,7 @@ pub(crate) unsafe fn gru_impl(
     let mut y = y.map(|yp| std::slice::from_raw_parts_mut(yp, seq * num_dir * batch * h));
     let mut yh = yh.map(|yp| std::slice::from_raw_parts_mut(yp, num_dir * batch * h));
 
-    // scratch layout (split_at_mut → mutually noalias slices → vectorizes):
-    //   wt [in*h3] | rt [h*h3] | xproj [seq*batch*h3] | state [batch*h]
-    //   | rproj [batch*h3] | bz [h3] | zt [batch*h] | rtg [batch*h]
+    // Scratch layout: wt | rt | xproj | state | rproj | bz | zt | rtg
     let wt_n = in_dim * h3;
     let rt_n = h * h3;
     let xp_n = seq * batch * h3;
@@ -712,10 +631,6 @@ pub(crate) unsafe fn gru_impl(
     for w_idx in 0..num_dir {
         let reverse = direction == 1 || (direction == 2 && w_idx == 1);
 
-        // Projections need W/R transposed to [in][3h] / [h][3h] for
-        // contiguous inner loops. For constant weights (the shipped models)
-        // the Session pre-transposes once; otherwise fall back to a
-        // per-call transpose into scratch.
         let (wt_use, rt_use): (&[f32], &[f32]) = match pre {
             Some((pw, pr)) => (
                 &pw[w_idx * wt_n..(w_idx + 1) * wt_n],
@@ -735,11 +650,6 @@ pub(crate) unsafe fn gru_impl(
                 (&*wt_s, &*rt_s)
             }
         };
-        // xproj[t] = X[t] @ Wdᵀ : [batch, in] × [in, h3]
-        // Loop order kk-outer keeps each transposed weight row L1-hot while
-        // it feeds every batch row (batch-major would re-stream the whole
-        // weight matrix per row). Per-element accumulation order over kk is
-        // unchanged → bit-identical results.
         for t in 0..seq {
             let xb = &x[t * batch * in_dim..(t + 1) * batch * in_dim];
             let pb = &mut xproj_s[t * batch * h3..(t + 1) * batch * h3];
@@ -753,7 +663,6 @@ pub(crate) unsafe fn gru_impl(
                 }
             }
         }
-        // combined gate biases bz[j] = Wb[j] + Rb[j]
         bz_s[..h3].fill(0.0);
         if let Some(bb) = b {
             let bd = &bb[w_idx * 6 * h..(w_idx + 1) * 6 * h];
@@ -761,7 +670,6 @@ pub(crate) unsafe fn gru_impl(
                 bz_s[j] = bd[j] + bd[h3 + j];
             }
         }
-        // initial state
         state_s[..batch * h].fill(0.0);
         if let Some(hp) = h0 {
             state_s[..batch * h].copy_from_slice(&hp[w_idx * batch * h..(w_idx + 1) * batch * h]);
@@ -770,8 +678,6 @@ pub(crate) unsafe fn gru_impl(
         for si in 0..seq {
             let t = if reverse { seq - 1 - si } else { si };
             let pb = &xproj_s[t * batch * h3..(t + 1) * batch * h3];
-            // rproj = state @ Rᵀ : [batch, h] × [h, h3] — kk-outer for
-            // weight reuse (same accumulation order → bit-identical)
             rproj_s.fill(0.0);
             for kk in 0..h {
                 let wrow = &rt_use[kk * h3..(kk + 1) * h3];
@@ -781,8 +687,6 @@ pub(crate) unsafe fn gru_impl(
                     axpy(orow, wrow, sv);
                 }
             }
-            // gates (elementwise passes — vectorize; rounding order matches
-            // replay.py exactly)
             for i in 0..batch {
                 let prow = &pb[i * h3..(i + 1) * h3];
                 let rprow = &rproj_s[i * h3..(i + 1) * h3];
@@ -841,7 +745,6 @@ pub(crate) unsafe fn gru_impl(
                 }
             }
             if let Some(ys) = y.as_deref_mut() {
-                // Y layout [seq, dir, batch, h]
                 let dst = &mut ys[(t * num_dir + w_idx) * batch * h..][..batch * h];
                 dst.copy_from_slice(&state_s[..batch * h]);
             }
@@ -853,10 +756,8 @@ pub(crate) unsafe fn gru_impl(
     }
 }
 
-/// BatchNormalization (inference), NCHW, channels on axis 1.
-///
-/// # Safety
-/// See module docs.
+/// NCHW inference BatchNormalization.
+/// # Safety: see module docs.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn batch_norm(
     xp: *const f32,
@@ -889,11 +790,7 @@ pub unsafe fn batch_norm(
     }
 }
 
-/// LayerNormalization (opset-17 semantics): normalize over dims `axis..`;
-/// scale/bias have the shape of the normalized tail.
-///
-/// # Safety
-/// See module docs.
+/// Opset-17 LayerNormalization over dims `axis..`; see module docs for safety.
 #[inline(always)]
 pub(crate) unsafe fn layer_norm_impl(
     xp: *const f32,
@@ -943,9 +840,7 @@ pub(crate) unsafe fn layer_norm_impl(
 }
 
 /// General N-D transpose.
-///
-/// # Safety
-/// See module docs.
+/// # Safety: see module docs.
 pub unsafe fn transpose(xp: *const f32, xsh: &[u32], perm: &[i64], op_: *mut f32) {
     let n = xsh.len();
     debug_assert!(n <= MAX_NDIM && n == perm.len());
@@ -957,7 +852,6 @@ pub unsafe fn transpose(xp: *const f32, xsh: &[u32], perm: &[i64], op_: *mut f32
         osh[k] = xsh[perm[k] as usize];
     }
     let xstr = row_major_strides(xsh);
-    // source-index delta when the output odometer advances on axis k
     let mut dsrc = [0usize; MAX_NDIM];
     for k in 0..n {
         dsrc[k] = xstr[perm[k] as usize];
@@ -987,9 +881,7 @@ pub unsafe fn transpose(xp: *const f32, xsh: &[u32], perm: &[i64], op_: *mut f32
 }
 
 /// Concat along `axis`.
-///
-/// # Safety
-/// See module docs.
+/// # Safety: see module docs.
 pub unsafe fn concat(ins: &[(*const f32, &[u32])], axis: usize, op_: *mut f32, osh: &[u32]) {
     let inner: usize = osh[axis + 1..].iter().fold(1usize, |a, &d| a * d as usize);
     let outer: usize = osh[..axis].iter().fold(1usize, |a, &d| a * d as usize);
@@ -1009,13 +901,8 @@ pub unsafe fn concat(ins: &[(*const f32, &[u32])], axis: usize, op_: *mut f32, o
     }
 }
 
-/// Slice with compile-time-normalized ranges.
-/// i64 attrs: `[n, (axis, start, end, step) × n]`; for negative steps,
-/// `end == -1` means "through index 0" (ONNX semantics) and the compiler
-/// encodes an empty selection as `(start=0, end=0)`.
-///
-/// # Safety
-/// See module docs.
+/// Slice with attrs `[n, (axis, start, end, step) * n]`.
+/// # Safety: see module docs.
 pub unsafe fn slice(xp: *const f32, xsh: &[u32], attrs: &[i64], op_: *mut f32, osh: &[u32]) {
     let n = xsh.len();
     debug_assert!(n <= MAX_NDIM && n >= 1);
@@ -1043,7 +930,7 @@ pub unsafe fn slice(xp: *const f32, xsh: &[u32], attrs: &[i64], op_: *mut f32, o
         let c = if st > 0 {
             ((e - s) + st - 1) / st
         } else if s == 0 && e == 0 {
-            0 // empty-selection sentinel from the compiler
+            0
         } else {
             ((s - e) + (-st) - 1) / (-st)
         };
@@ -1052,7 +939,6 @@ pub unsafe fn slice(xp: *const f32, xsh: &[u32], attrs: &[i64], op_: *mut f32, o
     debug_assert_eq!(counts[..n].iter().fold(1usize, |a, &d| a * d), total);
     let xstr = row_major_strides(xsh);
 
-    // fast path: contiguous run along the last axis
     if n == 1 || step[n - 1] == 1 {
         let inner_run = counts[n - 1];
         let outer_n = total / inner_run.max(1);
@@ -1083,7 +969,6 @@ pub unsafe fn slice(xp: *const f32, xsh: &[u32], attrs: &[i64], op_: *mut f32, o
         return;
     }
 
-    // general path: per-element odometer
     let mut coords = [0usize; MAX_NDIM];
     for oi in 0..total {
         if oi > 0 {
@@ -1108,10 +993,8 @@ pub unsafe fn slice(xp: *const f32, xsh: &[u32], attrs: &[i64], op_: *mut f32, o
     }
 }
 
-/// Constant padding. i64 attrs: `[begin_0..begin_{n-1}, end_0..end_{n-1}]`.
-///
-/// # Safety
-/// See module docs.
+/// Constant padding with attrs `[begin_0..n-1, end_0..n-1]`.
+/// # Safety: see module docs.
 pub unsafe fn pad(xp: *const f32, xsh: &[u32], pads: &[i64], cv: f32, op_: *mut f32, osh: &[u32]) {
     let n = xsh.len();
     debug_assert!(n <= MAX_NDIM && pads.len() == 2 * n);
@@ -1123,7 +1006,7 @@ pub unsafe fn pad(xp: *const f32, xsh: &[u32], pads: &[i64], cv: f32, op_: *mut 
     }
     let x = std::slice::from_raw_parts(xp, in_total);
     let ostr = row_major_strides(osh);
-    let inner = xsh[n - 1] as usize; // contiguous in both src and dst
+    let inner = xsh[n - 1] as usize;
     let outer = in_total / inner;
     let mut coords = [0usize; MAX_NDIM];
     for oi in 0..outer {
@@ -1149,10 +1032,8 @@ pub unsafe fn pad(xp: *const f32, xsh: &[u32], pads: &[i64], cv: f32, op_: *mut 
     }
 }
 
-/// Broadcast copy (Expand): every input dim is 1 or equal to the out dim.
-///
-/// # Safety
-/// See module docs.
+/// Broadcast copy (Expand).
+/// # Safety: see module docs.
 pub unsafe fn expand(xp: *const f32, xsh: &[u32], op_: *mut f32, osh: &[u32]) {
     let n = osh.len();
     let on = numel(osh);
@@ -1199,10 +1080,8 @@ pub unsafe fn expand(xp: *const f32, xsh: &[u32], op_: *mut f32, osh: &[u32]) {
     }
 }
 
-/// Gather with constant indices (`idx` = attribute values after the axis).
-///
-/// # Safety
-/// See module docs.
+/// Gather with constant indices.
+/// # Safety: see module docs.
 pub unsafe fn gather(
     xp: *const f32,
     xsh: &[u32],
@@ -1233,10 +1112,7 @@ pub unsafe fn gather(
     }
 }
 
-/// ReduceMean / ReduceL2 over the given axes (l2 = sqrt of summed squares).
-///
-/// # Safety
-/// See module docs.
+/// ReduceMean / ReduceL2 over `axes`; see module docs for safety.
 #[inline(always)]
 pub(crate) unsafe fn reduce_impl(
     l2: bool,
@@ -1264,7 +1140,6 @@ pub(crate) unsafe fn reduce_impl(
         reduced[a] = true;
     }
 
-    // Vectorized special cases (cover every reduction in both models):
     if axes.len() == 1 {
         let ax = {
             let a = axes[0];
@@ -1275,7 +1150,6 @@ pub(crate) unsafe fn reduce_impl(
             }
         };
         if ax == n - 1 && n >= 1 {
-            // contiguous trailing axis → row sums
             let run = xsh[ax] as usize;
             let rows = total_out;
             for row in 0..rows {
@@ -1297,7 +1171,6 @@ pub(crate) unsafe fn reduce_impl(
             return;
         }
         if ax == 1 && n == 4 {
-            // NCHW channel axis → axpy passes over the contiguous HW plane
             let c = xsh[1] as usize;
             let hw = (xsh[2] as usize) * (xsh[3] as usize);
             let nb = xsh[0] as usize;
@@ -1329,7 +1202,6 @@ pub(crate) unsafe fn reduce_impl(
             return;
         }
     }
-    // output flat index as a linear form over input coordinates
     let mut ostr = [0usize; MAX_NDIM];
     {
         let mut acc = 1usize;
@@ -1351,7 +1223,6 @@ pub(crate) unsafe fn reduce_impl(
     let mut coords = [0usize; MAX_NDIM];
     for xi in 0..total_in {
         if xi > 0 {
-            // advance the input odometer, maintaining dst incrementally
             let mut k = n - 1;
             loop {
                 coords[k] += 1;
@@ -1382,12 +1253,8 @@ pub(crate) unsafe fn reduce_impl(
     }
 }
 
-/// Resize: linear mode, half_pixel transform, target sizes from `osh`.
-/// Separable per-dimension passes ping-pong between the scratch buffers;
-/// the final pass writes to `o`.
-///
-/// # Safety
-/// See module docs.
+/// Linear half-pixel Resize via separable passes.
+/// # Safety: see module docs.
 pub unsafe fn resize(
     xp: *const f32,
     xsh: &[u32],
@@ -1422,8 +1289,6 @@ pub unsafe fn resize(
     let s1 = scratch.as_mut_ptr();
     let s2 = scratch2.as_mut_ptr();
 
-    // pass p: src = x (p=0) / s1 (odd) / s2 (even, >0); dst = o (last) /
-    // s1 (even) / s2 (odd) — src and dst are always distinct buffers.
     let mut cur_shape = [0u32; MAX_NDIM];
     cur_shape[..n].copy_from_slice(xsh);
     for pass in 0..m {
@@ -1439,7 +1304,6 @@ pub unsafe fn resize(
         let cur_total = outer * in_d * inner;
         let out_pass_total = outer * out_d * inner;
 
-        // per-dim coordinate tables (tiny; recomputed per pass)
         let mut lohi: Vec<(i64, i64)> = Vec::with_capacity(out_d);
         let mut frac_tab: Vec<f32> = Vec::with_capacity(out_d);
         for p in 0..out_d {
@@ -1498,12 +1362,6 @@ fn resize_pass(
     }
 }
 
-// ─── AVX2+FMA runtime dispatch ─────────────────────────────────────────────
-//
-// Use baseline SIMD on x86-64 and NEON-enabled ARM64 targets. Vectorize rows
-// without changing reduction order or using fused multiply-add: recurrent
-// models retain the scalar rounding contract. No extra model/runtime/thread
-// pool is loaded alongside local ASR.
 #[inline(always)]
 fn axpy(output: &mut [f32], input: &[f32], scale: f32) {
     assert_eq!(output.len(), input.len());
@@ -1521,8 +1379,6 @@ fn axpy(output: &mut [f32], input: &[f32], scale: f32) {
     };
     #[cfg(target_arch = "x86_64")]
     let offset = unsafe {
-        // SSE2 is part of the x86-64 baseline. Unaligned loads/stores support
-        // every tensor row; no AVX CPU requirement or FMA rounding changes.
         use std::arch::x86_64::{_mm_add_ps, _mm_loadu_ps, _mm_mul_ps, _mm_set1_ps, _mm_storeu_ps};
         let factor = _mm_set1_ps(scale);
         let mut offset = 0;
@@ -1543,15 +1399,6 @@ fn axpy(output: &mut [f32], input: &[f32], scale: f32) {
         *dst += scale * src;
     }
 }
-
-// The workspace builds for baseline x86-64 (SSE2) so the shipped binaries
-// run everywhere; ONNX Runtime's MLAS gets its speed from runtime CPUID
-// dispatch to AVX kernels. We mirror that: each hot kernel body is compiled
-// twice from the SAME source (an `#[inline(always)]` impl inlined into a
-// `#[target_feature(enable = "avx2,fma")]` wrapper and into the baseline
-// entry point), selected once per process via `is_x86_feature_detected`.
-// Non-x86 targets (e.g. macOS arm64) use the baseline path, where LLVM
-// already auto-vectorizes with NEON.
 
 #[cfg(target_arch = "x86_64")]
 fn have_avx2() -> bool {

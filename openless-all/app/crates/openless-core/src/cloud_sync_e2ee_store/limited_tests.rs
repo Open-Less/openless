@@ -282,7 +282,6 @@ async fn limited_wrong_account_key_generation_missing_style_and_unconfirmed_coll
         full.documents.documents().documents
     );
     assert_eq!(after.generation, full.generation);
-    // A real ordinary write after preview is retained, never overwritten by stale restore.
     f.repo
         .preferences
         .update(|prefs| prefs.show_capsule = !prefs.show_capsule)
@@ -407,7 +406,6 @@ async fn limited_restore_blocks_concurrent_repository_and_credential_mutations()
     assert!(!restore.is_finished());
     assert!(f.repo.vocabulary.add("Concurrent".into(), None).is_err());
     assert!(f.store.inner.gate.begin_mutation().is_err());
-    // Fixture effects also assert that the credential store's exact shared gate is held.
     barrier.wait().await;
     restore.await.unwrap().unwrap();
 }
@@ -439,7 +437,6 @@ async fn limited_wrong_journal_key_cannot_replay_or_clear_pending_local_recovery
         DocumentError::RecoveryRequired
     );
     let dictionary_path = f._temp.0.join("dictionary.json");
-    // Snapshot real local file bytes even when the normal API is recovery-fenced.
     let dictionary_before = std::fs::read(&dictionary_path).unwrap();
     let preferences_before = std::fs::read(f._temp.0.join("preferences.json")).unwrap();
     let pending_before = f.store.inner.gate.registered_recovery_scopes().unwrap();
@@ -518,6 +515,4 @@ async fn limited_public_factory_uses_core_local_storage_without_full_service_or_
             .unwrap();
     store.export(scope, confirmed).await.unwrap();
     assert!(!store.is_recovering());
-    // Production export above needed no crypto key yet. Restore still requires the real
-    // platform effects + secure vault hooks; this fixture cannot silently substitute them.
 }

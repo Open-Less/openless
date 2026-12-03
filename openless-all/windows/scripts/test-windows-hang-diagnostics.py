@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-source = Path(__file__).resolve().parents[2] / "app" / "src-tauri/src/issue1266_debug.rs"
+source = Path(__file__).resolve().parents[1] / "src-tauri/src/issue1266_debug.rs"
 with tempfile.TemporaryDirectory(prefix="openless-hang-tests-") as directory:
     root = Path(directory)
     (root / "src/bin").mkdir(parents=True)

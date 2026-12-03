@@ -558,7 +558,6 @@ async fn all_three_packages_install_independently_without_loading_and_migrate_tw
         "resume cannot install or execute a module again"
     );
     assert_eq!(f.runtime.prepares.load(Ordering::SeqCst), 0);
-    // The legacy two-slot file must not shift SenseVoice/Gemma into TextStream.
     std::fs::write(&f.path, br#"[{"enabled":true},{"enabled":false}]"#).unwrap();
     let upgraded = ExperimentalAsrService::new(
         f.store.clone(),
@@ -591,11 +590,7 @@ async fn optional_runtime_files_are_not_download_progress() {
     let directory = f.store.model_dir(&Model::TextStream.target()).unwrap();
     std::fs::create_dir_all(directory.join(".runtime/cache")).unwrap();
     let unrelated = std::fs::File::create(directory.join(".runtime/cache/wheels")).unwrap();
-    // A modest non-model file is enough to catch accidental runtime-directory
-    // accounting without relying on sparse-file support from the host filesystem.
     unrelated.set_len(5 * 1024 * 1024).unwrap();
-    // Release the handle before the download commits a replacement model directory;
-    // Windows otherwise reports access denied while removing the fixture tree.
     drop(unrelated);
     let status = f.service.status().unwrap();
     assert_eq!(status[Model::TextStream.index()].downloaded_bytes, 0);

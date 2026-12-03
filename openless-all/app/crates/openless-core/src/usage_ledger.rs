@@ -54,8 +54,6 @@ pub enum CacheInputAccounting {
     ExcludesCache,
 }
 
-/// Values are retained as the provider reported them. Cache accounting differs
-/// between protocols, so these fields must not be summed implicitly.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReportedTokens {
     pub input_accounting: Option<CacheInputAccounting>,
@@ -82,8 +80,6 @@ impl ReportedTokens {
                     .filter(|usage| usage.is_object())
             })
             .or_else(|| value.get("usageMetadata").filter(|usage| usage.is_object()))?;
-        // Canonical response fields define accounting, never the selected vendor label.
-        // Mixed field families from an unknown gateway remain unclassified.
         let additive = usage.get("cache_read_input_tokens").is_some()
             || usage.get("cache_creation_input_tokens").is_some();
         let inclusive = usage.get("prompt_tokens").is_some()
@@ -181,7 +177,6 @@ impl ReportedTokens {
     }
 }
 
-/// Quantities are optional because provider responses may not disclose them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageRecord {
@@ -220,7 +215,6 @@ fn identifier_valid(value: &str) -> bool {
             .all(|character| character.is_alphanumeric() || "._-/+:".contains(character))
 }
 
-/// Adapters may omit untrusted or invalid identifiers without dropping usage.
 pub fn sanitized_identifier(value: &str) -> Option<String> {
     let value = value.trim();
     identifier_valid(value).then(|| value.to_owned())
@@ -245,7 +239,6 @@ struct UsageDocument {
     records: Vec<UsageRecord>,
 }
 
-/// A single shared instance must own a given file within a process.
 pub struct UsageLedger {
     path: PathBuf,
     records: Mutex<Option<Vec<UsageRecord>>>,
@@ -258,7 +251,6 @@ enum WriterCommand {
     Clear(mpsc::Sender<Result<(), BackendError>>),
 }
 
-/// A bounded worker keeps disk writes off recognition and model response paths.
 pub struct UsageRecorder {
     ledger: Arc<UsageLedger>,
     sender: mpsc::SyncSender<WriterCommand>,
@@ -271,8 +263,6 @@ impl UsageRecorder {
         Self::start_with_change_listener(ledger, || {})
     }
 
-    /// Notify hosts after persisted data or the failure count changes.
-    /// The listener must not synchronously call back into this recorder.
     pub fn start_with_change_listener(
         ledger: Arc<UsageLedger>,
         on_change: impl Fn() + Send + Sync + 'static,
@@ -338,7 +328,6 @@ impl UsageRecorder {
         }
     }
 
-    /// Call from a blocking worker, never from an audio or UI thread.
     pub fn snapshot(&self) -> Result<(Vec<UsageRecord>, u64), BackendError> {
         let (send, receive) = mpsc::channel();
         self.sender
@@ -353,7 +342,6 @@ impl UsageRecorder {
         ))
     }
 
-    /// Queued records precede the clear; in-flight pre-clear requests are rejected later.
     pub fn clear(&self) -> Result<(), BackendError> {
         let (send, receive) = mpsc::channel();
         self.sender
@@ -371,7 +359,6 @@ impl UsageRecorder {
 }
 
 impl UsageLedger {
-    /// Replacing an unreadable ledger requires an explicit user reset.
     pub fn reset(path: PathBuf) -> Result<Self, BackendError> {
         atomic_write(&path, EMPTY_DOCUMENT)?;
         Self::open(path)

@@ -21,11 +21,7 @@ pub struct AudioProcessingConfig {
     pub dsp: crate::audio_dsp::AudioDspConfig,
 }
 
-/// 扬声器回环（far-end）参考音频的交接队列。
-///
-/// AEC 需要「扬声器此刻在放什么」。宿主在一条独立的采集流里拿到输出音频后，
-/// 按自己的采样率塞进这里；DSP 线程在处理每一帧之前把它取走、重采样到 48 kHz
-/// 单声道后交给 MicYou。队列有上限：AEC 只关心最近的参考，堆积只会拖慢。
+/// 扬声器回环（far-end）参考音频的交接队列，供 AEC 按帧消费。
 #[derive(Clone, Default)]
 pub struct FarEndQueue {
     inner: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<FarEndFrame>>>,
@@ -97,10 +93,7 @@ const ECHO_ADAPTATION_RATE: f32 = 0.12;
 const ECHO_DOUBLE_TALK_RATIO: f32 = 2.5;
 const ECHO_MIN_REFERENCE_POWER: f32 = 0.000_001;
 
-/// 轻量回声消除：有界归一化 LMS（沿用 #1228 的实现）。
-///
-/// 学的是「扬声器 → 麦克风」这条声学路径；近端能量明显强于估计回声（双讲）时
-/// 暂停自适应，避免把说话人自己的声音学掉。单核开销约 3%，弱机可用。
+/// 轻量归一化 LMS 回声消除器（双讲时暂停自适应）。
 #[derive(Debug, Clone)]
 struct LightEchoCanceller {
     coefficients: Vec<f32>,
@@ -131,8 +124,6 @@ impl LightEchoCanceller {
         }
         let mut output = Vec::with_capacity(microphone.len());
         for (index, &sample) in microphone.iter().enumerate() {
-            // 块边界处重采样可能少一个样本：保留麦克风样本、等下一块重建对齐，
-            // 不要把上一个参考值铺满，那样会教坏滤波器。
             let Some(&reference_sample) = reference.get(index) else {
                 output.push(sample);
                 continue;
@@ -170,10 +161,7 @@ impl LightEchoCanceller {
     }
 }
 
-/// Shared processor for native and external microphone hosts.
-/// Enhancement starts with the session's settings and may be disabled under
-/// load. Hosts must deliver every returned tail before feeding more input or
-/// closing their ASR consumer or recording archive.
+/// Shared audio processor for microphone hosts; hosts must deliver returned tails before closing.
 pub struct AudioProcessor {
     config: AudioProcessingConfig,
     normalizer: PcmNormalizer,
@@ -201,7 +189,6 @@ impl std::fmt::Debug for AudioProcessor {
 
 impl AudioProcessor {
     pub fn new(mut config: AudioProcessingConfig) -> Self {
-        // The independent playback-cancellation switch owns AEC when enabled; never stack cancellers.
         if config.echo_cancellation_enabled {
             config.dsp.aec_mode = crate::audio_dsp::AecMode::Off;
         }
@@ -223,10 +210,7 @@ impl AudioProcessor {
         }
     }
 
-    /// 把参考队列里的帧转成「与麦克风同一采样率」的单声道，供轻量抵消器使用。
-    ///
-    /// NLMS 的抽头是按样本对齐的，采样率不一致就完全对不上 —— 早先版本把参考重
-    /// 采样到 16 kHz 却拿 48 kHz 的麦克风样本做抵消，实测 ERLE ≈ 0（等于没做）。
+    /// 把参考队列中的帧重采样为与麦克风相同采样率的单声道信号。
     fn light_reference_at(
         &mut self,
         queue: &FarEndQueue,
@@ -280,7 +264,6 @@ impl AudioProcessor {
         output
     }
 
-    /// 会话结束时清掉抵消器状态，避免上一场的声学路径带到下一场。
     pub fn reset_echo_cancellers(&mut self) {
         if let Some(canceller) = self.light_aec.as_mut() {
             canceller.reset();
@@ -290,8 +273,7 @@ impl AudioProcessor {
         self.light_reference_pending.clear();
     }
 
-    /// 接上扬声器回环参考队列。只有 AEC 打开且宿主真的采到了输出音频时才有意义；
-    /// 没接或队列为空时 AEC 按「无参考」处理（MicYou 内部会退化）。
+    /// 接入扬声器回环参考队列。
     pub fn attach_far_end(&mut self, queue: FarEndQueue) {
         self.far_end = Some(queue);
     }
@@ -300,7 +282,6 @@ impl AudioProcessor {
         *self = Self::new(self.config);
     }
 
-    /// Visual analysis is opt-in and does not open a microphone or retain PCM.
     pub fn set_monitoring_enabled(&mut self, enabled: bool) {
         self.monitoring = enabled;
         if let Some(stream) = &mut self.enhanced {
@@ -322,8 +303,7 @@ impl AudioProcessor {
             .flatten()
     }
 
-    /// Flush delayed enhanced samples before switching to basic normalization.
-    /// The change lasts until the processor is replaced for a new capture.
+    /// Flush delayed enhanced samples and switch to basic normalization.
     pub fn disable_enhancement(&mut self) -> Option<NormalizedPcmChunk> {
         if !self.config.enhancement_enabled || self.finished {
             return None;
@@ -344,8 +324,6 @@ impl AudioProcessor {
         if self.finished || input.is_empty() || channels == 0 || rate == 0 {
             return None;
         }
-        // 轻量 AEC 在主链之前做：抵消后的信号再进降噪/增益，顺序与 MicYou 的
-        // 链路一致（AEC 必须拿到尚未被其它处理改过的信号）。
         let mut cancelled: Option<Vec<f32>> = None;
         if self.light_aec.is_some() {
             let needed_frames = input.len() / channels;
@@ -357,7 +335,6 @@ impl AudioProcessor {
         }
         let input = cancelled.as_deref().unwrap_or(input);
 
-        // 模型 AEC（`AecMode::Model`）走 MicYou 链路；增强关掉时也要能单独跑。
         let aec_standalone = matches!(self.config.dsp.aec_mode, crate::audio_dsp::AecMode::Model)
             && self.far_end.is_some();
         if !self.config.enhancement_enabled && !aec_standalone {
@@ -387,7 +364,6 @@ impl AudioProcessor {
         );
         stream.interleaved.drain(..complete);
         stream.input_frames += stream.mono.len() as u64;
-        // 参考音频必须早于本帧进入 AEC：MicYou 用最近的历史做自适应滤波。
         if let Some(far_end) = self.far_end.as_ref().filter(|queue| !queue.is_empty()) {
             let frames = far_end.drain();
             stream.push_far_end(frames);
@@ -416,8 +392,7 @@ impl AudioProcessor {
         self.process(&samples, 1, DICTATION_SAMPLE_RATE)
     }
 
-    /// Idempotent end-of-stream barrier. Flushes fractional resampling state,
-    /// a partial 10 ms frame and model lookahead without adding padding to PCM.
+    /// Idempotent end-of-stream flush of resampling state and lookahead.
     pub fn finish(&mut self) -> Option<NormalizedPcmChunk> {
         if self.finished {
             return None;
@@ -463,9 +438,6 @@ impl EnhancedStream {
         Self {
             channels,
             rate,
-            // Preserve the original input filter even at 48 kHz: cached
-            // coefficients remove redundant computation without changing
-            // the signal presented to the denoiser.
             input_resampler: Some(crate::audio_dsp::SpeechResampler::new(rate, work_rate)),
             output_resampler: (work_rate != DICTATION_SAMPLE_RATE)
                 .then(|| crate::audio_dsp::SpeechResampler::new(work_rate, DICTATION_SAMPLE_RATE)),
@@ -491,7 +463,6 @@ impl EnhancedStream {
         }
     }
 
-    /// 把宿主采到的回环参考帧转成 48 kHz 单声道后交给 AEC。
     /// 把宿主采到的回环参考帧转成 48 kHz 单声道后交给 AEC。
     fn push_far_end(&mut self, frames: Vec<FarEndFrame>) {
         for frame in frames {
@@ -537,8 +508,6 @@ impl EnhancedStream {
                 resampler.push_into(&[], true, &mut self.output);
             }
         }
-        // The last padded model frame may produce additional samples. Bound
-        // output by real capture duration, independently of callback sizes.
         let valid = (self.input_frames * DICTATION_SAMPLE_RATE as u64).div_ceil(self.rate as u64);
         self.output
             .truncate(valid.saturating_sub(self.emitted_frames) as usize);
@@ -558,11 +527,7 @@ fn pcm_chunk(samples: &[f32]) -> Option<NormalizedPcmChunk> {
     })
 }
 
-/// Stateful interleaved-audio normalizer.
-///
-/// Native adapters convert their device sample format to `f32` and pass each
-/// callback here. The output contract is always 16 kHz, mono, signed 16-bit
-/// little-endian PCM plus the UI level used by both hosts.
+/// Stateful normalizer converting device `f32` audio to 16 kHz mono s16le PCM and UI level.
 const ANTI_ALIAS_CUTOFF_RATIO: f64 = 0.42;
 
 #[derive(Debug, Clone, Copy)]
@@ -891,8 +856,7 @@ fn downmix_to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
         .collect()
 }
 
-/// f32 交织采样 → 小端 i16 字节流，供宿主把「处理前」的原始 PCM 也写成 WAV
-/// （调试时与处理后那份做 A/B 对照）。量化规则与 [`AudioProcessor`] 内部一致。
+/// 将 f32 交织采样量化为小端 i16 字节流。
 pub fn pcm_f32_to_i16_le(samples: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(samples.len() * 2);
     for sample in samples {
@@ -1193,8 +1157,8 @@ mod tests {
     #[test]
     fn normalizer_downsampling_suppresses_out_of_band_aliasing() {
         for source_rate in [44_100u32, 48_000, 96_000] {
-            let len = source_rate as usize / 2; // 0.5 s -> 8,000 samples @ 16 kHz
-            let chunk_len = source_rate as usize / 50; // ~20 ms callbacks
+            let len = source_rate as usize / 2;
+            let chunk_len = source_rate as usize / 50;
             let mix: Vec<f32> = (0..len)
                 .map(|i| {
                     let t = i as f64 / source_rate as f64;
@@ -1217,7 +1181,6 @@ mod tests {
                 "expected 12 kHz -> 4 kHz alias suppression at {source_rate} Hz, got {mag_alias_4k}"
             );
 
-            // Verify upper speech band (4 kHz) itself remains essentially unattenuated.
             let speech_4k: Vec<f32> = (0..len)
                 .map(|i| {
                     let t = i as f64 / source_rate as f64;
@@ -1281,7 +1244,6 @@ mod tests {
         dirty[201] = f32::NEG_INFINITY;
         let _ = normalizer.process(&dirty, 1, 48_000);
 
-        // Next clean 1 kHz buffer at 48 kHz must remain finite and recover steady tone.
         let clean: Vec<f32> = (0..19_200)
             .map(|i| {
                 let t = i as f64 / 48_000.0;
@@ -1300,7 +1262,6 @@ mod tests {
             "expected recovery after NaN/Inf, got {mag_1k}"
         );
 
-        // Switching to passthrough (16 kHz) clears the anti-alias filter cleanly.
         assert!(normalizer.anti_alias.is_some());
         let pass = vec![0.25f32; 320];
         let pass_out = normalizer.process(&pass, 1, 16_000).expect("16k pass");

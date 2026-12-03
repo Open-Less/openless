@@ -1,10 +1,4 @@
-// localAsr.ts — IPC + event types for the local ASR engines and model management.
-//
-// Backend command definitions: openless-all/app/src-tauri/src/commands.rs `local_asr_*`
-// Events: local-asr-download-progress / local-asr-token
-//
-// Note: the model file list and sizes are not hardcoded here — they are fetched live from
-// the selected model source via `fetchLocalAsrRemoteInfo()`.
+// IPC and event types for local ASR engines and model management.
 
 import { invokeOrMock } from './ipc';
 import type { OS } from '../runtime/environment';
@@ -28,7 +22,6 @@ export interface LocalAsrSettings {
   mirror: string;
   modelsBaseDir: string | null;
   modelsRootDir: string;
-  /** Tauri 仅 macOS 编入本地 C 引擎；MLX 仅在 macOS 可用。 */
   engineAvailable: boolean;
 }
 
@@ -304,7 +297,6 @@ export function fetchLocalAsrRemoteInfo(
   }));
 }
 
-/** HF model card: downloads / likes / description (shown on the right of the download modal). */
 export interface HfModelCard {
   modelId: string;
   mirror: string;
@@ -335,7 +327,6 @@ export function deleteLocalAsrModel(modelId: string): Promise<void> {
   return invokeOrMock('local_asr_delete_model', { modelId }, () => undefined);
 }
 
-/** Cleans up staging directories left by interrupted downloads; installed models are untouched. */
 export function cleanupIncompleteLocalAsrModel(modelId: string): Promise<void> {
   return invokeOrMock('local_asr_cleanup_incomplete', { modelId }, () => undefined);
 }
@@ -374,7 +365,6 @@ export function testLocalAsrModel(modelId: string): Promise<LocalAsrTestResult> 
   }));
 }
 
-/** Validates a local channel from the settings page without changing the globally active channel. */
 export function testLocalAsrChannel(channelId: string): Promise<LocalAsrTestResult> {
   return invokeOrMock('local_asr_test_channel', { channelId }, () => ({
     backend: 'mock',
@@ -475,8 +465,6 @@ export function deleteFoundryLocalAsrModel(modelAlias: string): Promise<void> {
 export function revealFoundryLocalAsrModelDir(modelAlias: string): Promise<void> {
   return invokeOrMock('foundry_local_asr_reveal_model_dir', { modelAlias }, () => undefined);
 }
-
-// ─── Sherpa-Onnx Local ASR ───────────────────────────────────────────
 
 export type SherpaOnnxModelAlias =
   | 'sense-voice-small-zh'

@@ -9,18 +9,15 @@ import {
   type RefObject,
 } from 'react';
 import { useReducedMotion } from '../../lib/motion';
+import { motionDuration, motionEasing } from '../../lib/motionTiming';
+import { getMotionTokens, scaledDuration } from '../../lib/motionTokens';
 import { useSmoothWheelScroll } from '../../lib/useSmoothWheelScroll';
 import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import './viewport.css';
 
-const crossfadeEasing = 'cubic-bezier(0.22, 1, 0.36, 1)';
-const pageExitEasing = 'cubic-bezier(0.4, 0, 0.73, 0.55)';
-const PAGE_EXIT_MS = 54;
-const PAGE_ENTER_MS = 96;
-const PAGE_READY_WAIT_MS = 32;
+const PAGE_READY_WAIT_MS = 16;
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
-const blurred = { ...hidden, filter: 'blur(3px)' };
 
 interface Props {
   contentKey: string;
@@ -30,7 +27,6 @@ interface Props {
   style?: CSSProperties;
   scrollRef?: RefObject<HTMLDivElement>;
   page?: string;
-  pace?: 'default' | 'gentle';
   mode?: 'crossfade' | 'page';
   onEntered?: () => void;
 }
@@ -50,7 +46,6 @@ export function TransitionViewport({
   style,
   scrollRef,
   page,
-  pace = 'default',
   mode = 'crossfade',
   onEntered,
 }: Props) {
@@ -65,7 +60,7 @@ export function TransitionViewport({
   const entered = useRef(onEntered);
   entered.current = onEntered;
   const lastRequested = useRef(contentKey);
-  const pendingEntry = useRef(reduced);
+  const pendingEntry = useRef(false);
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const switching = committed.key !== contentKey;
   const revealing = switching && handoff?.requestId === target.id;
@@ -75,8 +70,6 @@ export function TransitionViewport({
   useLayoutEffect(() => {
     latest.current = { request, id: target.id };
     if (!switching) retained.current = request;
-    if (reduced && switching) setCommitted(request);
-    if (reduced && handoff !== null) setHandoff(null);
   });
   useLayoutEffect(() => {
     if (lastRequested.current !== contentKey) {
@@ -92,26 +85,26 @@ export function TransitionViewport({
   // An animation can queue a commit just as navigation returns to the retained page.
   // Only reuse the cached children when their key still belongs to the outgoing state.
   const outgoing = retained.current.key === committed.key ? retained.current : committed;
-  const surfaces = switching && !reduced ? [outgoing, request] : [request];
+  const surfaces = switching ? [outgoing, request] : [request];
 
   return (
     <div
       className="ol-transition-viewport"
       data-ol-transition={mode}
-      aria-busy={(!reduced && (switching || restoring)) || undefined}
+      aria-busy={(switching && !entering) || undefined}
     >
       {surfaces.map((surface) => {
-        const incoming = !reduced && switching && surface.key === contentKey;
-        const leaving = !reduced && revealing && !incoming;
+        const incoming = switching && surface.key === contentKey;
+        const leaving = revealing && !incoming;
         const phase = incoming
           ? entering
             ? 'enter'
             : 'waiting'
           : leaving
-            ? mode === 'page' ? 'retained' : 'exit'
-            : !reduced && restoring
+            ? 'exit'
+            : restoring
               ? 'restore'
-              : !reduced && switching && mode === 'page'
+              : switching && mode === 'page'
                 ? 'retained'
                 : 'settled';
         return (
@@ -120,7 +113,6 @@ export function TransitionViewport({
             surfaceKey={surface.key}
             phase={phase}
             reduced={reduced}
-            pace={pace}
             mode={mode}
             className={surface.className}
             style={surface.style}
@@ -128,7 +120,10 @@ export function TransitionViewport({
             scrollRef={surface.key === contentKey ? scrollRef : undefined}
             page={surface.page}
             onReady={() => {
-              if (latest.current.id === target.id) {
+              // ReadyFrame checks synchronously in useLayoutEffect before the parent
+              // layout effect advances latest.current.id, so <= accepts the current
+              // commit while still rejecting any stale callback from an older request.
+              if (latest.current.id <= target.id) {
                 setHandoff({ requestId: target.id, stage: 'exit' });
               }
             }}
@@ -145,15 +140,7 @@ export function TransitionViewport({
                 );
               }
             }}
-            onExited={() => {
-              if (latest.current.id === target.id && mode === 'page') {
-                setHandoff((current) =>
-                  current?.requestId === target.id && current.stage === 'exit'
-                    ? { requestId: target.id, stage: 'enter' }
-                    : current,
-                );
-              }
-            }}
+            onExited={() => {}}
           >
             {surface.children}
           </TransitionSurface>
@@ -167,7 +154,6 @@ function TransitionSurface({
   surfaceKey,
   phase,
   reduced,
-  pace,
   mode,
   children,
   header,
@@ -182,7 +168,6 @@ function TransitionSurface({
   surfaceKey: string;
   phase: Phase;
   reduced: boolean;
-  pace: 'default' | 'gentle';
   mode: 'crossfade' | 'page';
   children: ReactNode;
   header?: ReactNode;
@@ -200,14 +185,20 @@ function TransitionSurface({
   completed.current = onEntered;
   const exited = useRef(onExited);
   exited.current = onExited;
+  const interruptedPose = useRef<{ opacity: string; transform: string; filter: string } | null>(
+    null,
+  );
   const initialPose = useRef(phase === 'waiting' ? hidden : settled);
-  const interactive = phase === 'settled';
+  const interactive = phase === 'settled' || phase === 'enter' || phase === 'restore';
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
     let cancelled = false;
+    let settleTimer = 0;
+    let animation: Animation | null = null;
+    const tokens = getMotionTokens();
+    const offset = reduced ? 0 : tokens.page.offset;
     const target = phase === 'exit' || phase === 'waiting' ? hidden : settled;
-    const pageMotion = mode === 'page';
     const apply = () => {
       node.style.opacity = String(target.opacity);
       node.style.transform = target.transform;
@@ -215,13 +206,17 @@ function TransitionSurface({
       node.style.willChange = '';
     };
     if (
-      reduced ||
       phase === 'waiting' ||
       phase === 'settled' ||
       phase === 'retained' ||
       typeof node.animate !== 'function'
     ) {
+      interruptedPose.current = null;
       apply();
+      if (phase === 'waiting' && !reduced) {
+        node.style.transform = `translate3d(0, ${offset}px, 0)`;
+        node.style.willChange = 'opacity, transform';
+      }
       if (phase === 'enter' || phase === 'restore' || phase === 'exit') {
         // The parent records the accepted request in its own layout effect.
         queueMicrotask(() => {
@@ -236,49 +231,151 @@ function TransitionSurface({
       }
       return;
     }
-    const current = getComputedStyle(node);
-    const from = {
-      opacity: current.opacity,
-      transform: current.transform,
-      filter: current.filter,
-    };
-    // Filter only this bounded page, never the window or its portal layers.
-    node.style.willChange = pageMotion ? 'opacity, filter' : 'opacity';
-    const animation = node.animate([from, pageMotion && phase === 'exit' ? blurred : target], {
-      duration: pageMotion
-        ? phase === 'exit'
-          ? PAGE_EXIT_MS
-          : PAGE_ENTER_MS
-        : pace === 'gentle'
-          ? 160
-          : 120,
-      easing: pageMotion && phase === 'exit' ? pageExitEasing : crossfadeEasing,
-      fill: 'both',
-    });
-    animation.id = `ol-page-${phase}`;
-    void animation.finished
+    const leaving = phase === 'exit';
+    // High-frequency navigation:
+    // - Outgoing surface blurs out rapidly (~35ms) on an accelerating curve.
+    // - Different pages (mode === 'page') snap in sharp (no blur) over ~35ms with subtle Q-spring curve.
+    // - Same-page crossfades (mode === 'crossfade') resolve from a light blur into focus (~50ms).
+    const crossfadeBlurEnter = !reduced && mode === 'crossfade';
+    let from: { opacity: string; transform: string; filter: string };
+    const freshEnter = phase === 'enter' && !interruptedPose.current && node.style.opacity === '0';
+    if (interruptedPose.current) {
+      from = {
+        ...interruptedPose.current,
+        transform: reduced ? 'none' : interruptedPose.current.transform,
+        filter: crossfadeBlurEnter ? interruptedPose.current.filter : 'none',
+      };
+      interruptedPose.current = null;
+    } else if (freshEnter) {
+      from = {
+        opacity: '0',
+        transform: reduced ? 'none' : `translate3d(0, ${offset}px, 0) scale(0.992)`,
+        filter: crossfadeBlurEnter ? 'blur(4px)' : 'none',
+      };
+    } else if (leaving && node.style.opacity === '1') {
+      from = { opacity: '1', transform: 'none', filter: 'none' };
+    } else {
+      const current = getComputedStyle(node);
+      from = {
+        opacity: current.opacity,
+        transform: reduced ? 'none' : current.transform,
+        filter: reduced ? 'none' : current.filter === 'none' ? 'none' : current.filter,
+      };
+    }
+    const to = leaving
+      ? {
+          opacity: '0',
+          transform: reduced ? 'none' : `translate3d(0, ${-offset}px, 0) scale(0.992)`,
+          filter: reduced ? 'none' : mode === 'page' ? 'blur(6px)' : 'blur(5px)',
+        }
+      : { opacity: '1', transform: 'none', filter: 'none' };
+    node.style.willChange = reduced
+      ? 'opacity'
+      : leaving || crossfadeBlurEnter
+        ? 'opacity, transform, filter'
+        : 'opacity, transform';
+    let done = false;
+    const enterBaseMs = mode === 'crossfade' ? Math.max(tokens.page.durationMs, 50) : tokens.page.durationMs;
+    const duration = reduced
+      ? motionDuration.reduced
+      : leaving
+        ? scaledDuration(tokens.page.exitMs, 'page', tokens)
+        : scaledDuration(enterBaseMs, 'page', tokens);
+    const enterCurve = 'cubic-bezier(0.2, 1.32, 0.36, 1)';
+    const exitCurve = 'cubic-bezier(0.32, 0, 0.67, 0)';
+    const anim = node.animate(
+      reduced
+        ? [{ opacity: from.opacity }, { opacity: to.opacity }]
+        : [
+            { opacity: from.opacity, transform: from.transform, filter: from.filter },
+            { opacity: to.opacity, transform: to.transform, filter: to.filter },
+          ],
+      {
+        duration,
+        easing: reduced ? motionEasing(leaving ? 'in' : 'out') : leaving ? exitCurve : enterCurve,
+        fill: 'both',
+      },
+    );
+    animation = anim;
+    anim.id = `ol-page-${phase}`;
+    void anim.finished
       .then(() => {
         if (cancelled) return;
+        done = true;
         apply();
-        animation.cancel();
-        if (phase === 'enter' || phase === 'restore') completed.current();
+        anim.cancel();
+        if (phase === 'enter' || phase === 'restore') {
+          settleTimer = window.setTimeout(() => {
+            if (!cancelled) completed.current();
+          }, 0);
+        }
         if (phase === 'exit') exited.current();
       })
       .catch(() => {});
     return () => {
       cancelled = true;
+      if (settleTimer) window.clearTimeout(settleTimer);
+      if (done) return;
       const painted = getComputedStyle(node);
       const pose = {
         opacity: painted.opacity,
         transform: painted.transform,
         filter: painted.filter,
       };
+      interruptedPose.current = pose;
       Object.assign(node.style, pose);
-      animation.cancel();
+      animation?.cancel();
       node.style.willChange = '';
     };
-  }, [phase, reduced, pace, mode]);
+  }, [phase, reduced, mode]);
   const contentRef = header ? scrollerRef : ref;
+  const readyCallback = useRef(onReady);
+  readyCallback.current = onReady;
+  useLayoutEffect(() => {
+    if (phase !== 'waiting') return;
+    const node = contentRef.current;
+    if (!node) return;
+    const loading =
+      mode === 'page'
+        ? '.ol-page-skeleton'
+        : '[aria-busy="true"], .ol-page-skeleton, .ol-loading-spinner';
+    if (node.childElementCount > 0 && !node.querySelector(loading)) {
+      readyCallback.current();
+      return;
+    }
+    let frame = 0;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      window.clearTimeout(deadline);
+      readyCallback.current();
+    };
+    const check = () => {
+      frame = 0;
+      if (node.childElementCount > 0 && !node.querySelector(loading)) finish();
+    };
+    const scheduleCheck = () => {
+      if (!frame) frame = requestAnimationFrame(check);
+    };
+    const observer = new MutationObserver(scheduleCheck);
+    observer.observe(node, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-busy', 'class'],
+    });
+    // A slow module or local request can show its loading state on the new page.
+    const deadline = window.setTimeout(finish, PAGE_READY_WAIT_MS);
+    return () => {
+      finished = true;
+      observer.disconnect();
+      clearTimeout(deadline);
+      cancelAnimationFrame(frame);
+    };
+  }, [phase, contentRef, mode]);
   useSmoothWheelScroll(contentRef, surfaceKey);
   useEffect(() => {
     const node = contentRef.current;
@@ -306,17 +403,10 @@ function TransitionSurface({
       }
     };
   }, [interactive, scrollRef, contentRef]);
-  const ready = phase === 'waiting' && (
-    <ReadyFrame container={contentRef} onReady={onReady} pageMotion={mode === 'page'} />
-  );
   const content = (
-    <>
-      <Suspense fallback={interactive || mode === 'page' ? <PageSkeleton /> : null}>
-        {children}
-        {mode === 'crossfade' && ready}
-      </Suspense>
-      {mode === 'page' && ready}
-    </>
+    <Suspense fallback={interactive || mode === 'page' ? <PageSkeleton /> : null}>
+      {children}
+    </Suspense>
   );
   return (
     <div
@@ -326,7 +416,6 @@ function TransitionSurface({
       data-transition-phase={phase}
       aria-hidden={!interactive || undefined}
       style={{
-        backgroundColor: mode === 'page' ? 'var(--ol-surface)' : undefined,
         ...(header ? undefined : style),
         ...initialPose.current,
         position: 'absolute',
@@ -355,60 +444,4 @@ function TransitionSurface({
       )}
     </div>
   );
-}
-
-function ReadyFrame({
-  container,
-  onReady,
-  pageMotion,
-}: {
-  container: RefObject<HTMLDivElement>;
-  onReady: () => void;
-  pageMotion: boolean;
-}) {
-  const callback = useRef(onReady);
-  callback.current = onReady;
-  useEffect(() => {
-    const node = container.current;
-    if (!node) return;
-    let frame = 0;
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-      window.clearTimeout(deadline);
-      callback.current();
-    };
-    const loading = pageMotion
-      ? '.ol-page-skeleton'
-      : '[aria-busy="true"], .ol-page-skeleton, .ol-loading-spinner';
-    const check = () => {
-      frame = 0;
-      if (node.childElementCount > 0 && !node.querySelector(loading)) finish();
-    };
-    const scheduleCheck = () => {
-      if (!frame) frame = requestAnimationFrame(check);
-    };
-    const observer = new MutationObserver(scheduleCheck);
-    observer.observe(node, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['aria-busy', 'class'],
-    });
-    // A slow module or local request can show its loading state on the new page.
-    const deadline = window.setTimeout(finish, pageMotion ? PAGE_READY_WAIT_MS : 1200);
-    // Ready page content has committed its layout before this effect runs.
-    if (pageMotion) check();
-    else scheduleCheck();
-    return () => {
-      finished = true;
-      observer.disconnect();
-      clearTimeout(deadline);
-      cancelAnimationFrame(frame);
-    };
-  }, [container, pageMotion]);
-  return null;
 }

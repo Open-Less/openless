@@ -1,5 +1,4 @@
-//! Narrow Host injection seam for opt-in limited domain data. Deliberately has
-//! no upload method: the existing remote protocol exposes a singleton full vault.
+//! Narrow host injection seam for opt-in limited domain sync data.
 
 use crate::cloud_sync_e2ee_documents::{
     AllowedSyncScope, ConfirmedVocabularySelection, DocumentError, DocumentResult,
@@ -10,8 +9,7 @@ use crate::{marketplace::MarketplaceService, BackendError};
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
 
-/// Verified immutable numeric identity. Display login and OAuth secrets are not exposed.
-/// Obtain a fresh value from MarketplaceService; do not persist it as authorization.
+/// Verified numeric account identity without display login or OAuth secrets.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifiedSyncAccount {
@@ -23,9 +21,7 @@ impl VerifiedSyncAccount {
     }
 }
 
-/// Inject the actual account authority, without constructing/enabling full sync.
-/// Implementations must revalidate sign-out/account switch on every call; never use a
-/// cached display login. Hosts normally inject their existing MarketplaceService.
+/// Provider for the authenticated sync account.
 pub trait SyncAccountProvider: Send + Sync {
     fn verified_sync_account(&self) -> BoxFuture<'_, Result<VerifiedSyncAccount, BackendError>>;
 }
@@ -55,10 +51,7 @@ pub struct LimitedSyncStore {
     accounts: Arc<dyn SyncAccountProvider>,
 }
 impl LimitedSyncStore {
-    /// Compose the actual Core protected local store without constructing or enabling the
-    /// full-snapshot service. Choose one policy per repository instance: its activity/vault
-    /// gate binds one device identity. The limited root has a separate durable device ID,
-    /// wrapping-key AAD, extension buckets and journal identity from desktop full sync.
+    /// Compose a dedicated Core protected local store for limited sync.
     #[allow(clippy::too_many_arguments)]
     pub fn build(
         config: super::EncryptedSyncConfig,
@@ -83,8 +76,7 @@ impl LimitedSyncStore {
         Self::new((*store).clone(), allowed, accounts).map_err(super::document_error)
     }
 
-    /// Inject an already composed, dedicated limited-policy store. Do not reuse a full
-    /// service's local device identity; use `build` for the standard protected composition.
+    /// Wrap an already composed dedicated limited-policy store.
     pub fn new(
         store: CoreSyncStore,
         allowed: AllowedSyncScope,
@@ -133,9 +125,7 @@ impl LimitedSyncStore {
         Ok(())
     }
 
-    /// Coherent local capture, projected before being returned to Host. No sync-vault I/O;
-    /// the account provider may perform authentication I/O. Capture still requires real
-    /// credential gate/batch hooks, never an empty-vault fallback.
+    /// Capture and project limited sync documents from the local state.
     pub async fn export(
         &self,
         scope: SyncScope,
@@ -150,9 +140,7 @@ impl LimitedSyncStore {
         })
     }
 
-    /// Explicit restore/merge result, not last-writer-wins. Caller supplies the generation
-    /// reviewed in its preview; all later local mutations cause StalePreview. Existing Core
-    /// exclusive gate, encrypted before/after journal, recovery and rollback remain authoritative.
+    /// Apply a previewed limited sync restore/merge guarded by `generation`.
     pub async fn restore(
         &self,
         desired: LimitedSyncDocuments,

@@ -5,7 +5,6 @@ import android.util.Log
 import java.io.File
 import org.json.JSONObject
 
-/** Reads Android-visible preferences without depending on the Rust coordinator. */
 object OpenLessAndroidPreferences {
     private const val TAG = "OpenLessAndroidPrefs"
     private const val APP_DIR = "OpenLess"
@@ -39,10 +38,8 @@ object OpenLessAndroidPreferences {
         return shouldDisplayOverlay(overlayTriggerMode(context))
     }
 
-    /** The `never` mode blocks every automatic overlay creation path. */
     internal fun shouldDisplayOverlay(trigger: String?): Boolean = trigger != "never"
 
-    /** True when preferences still store legacy `"keyboard"` (before migration). */
     fun isKeyboardOverlayTrigger(context: Context): Boolean {
         return readPreferenceString(context, KEY_OVERLAY_TRIGGER) == "keyboard"
     }
@@ -165,13 +162,11 @@ object OpenLessAndroidPreferences {
 
     private fun preferenceFiles(context: Context): List<File> {
         val files = mutableListOf<File>()
-        // Prefer app-private filesDir (Rust data_dir); never rely on /data/local/tmp.
         files += File(File(context.filesDir, APP_DIR), PREFERENCES_FILE)
         val envDir = System.getenv("TAURI_ANDROID_APP_DATA_DIR")
         if (!envDir.isNullOrBlank()) {
             files += File(File(envDir), APP_DIR).resolve(PREFERENCES_FILE)
         }
-        // Legacy probe only — some older builds may have written under cacheDir.
         files += File(File(context.cacheDir, APP_DIR), PREFERENCES_FILE)
         return files
     }

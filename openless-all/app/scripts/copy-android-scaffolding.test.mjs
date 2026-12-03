@@ -89,7 +89,6 @@ for (const application of [
   assert.equal((merged.content.match(/<application\b/g) ?? []).length, 1);
   assert.equal((merged.content.match(/<\/application>/g) ?? []).length, 1);
   assert.equal(mergeKeyboardSettingsDebugActivity(merged.content).changed, false);
-  // Registering a UI test must not enable the Rust-backed Application or services.
   assert.doesNotMatch(merged.content, /OpenLessApplication|OpenLessRuntimeService/);
 }
 assert.equal(
@@ -113,7 +112,6 @@ try {
   cpSync(new URL('../../android', import.meta.url), join(fixture, '../android'), {
     recursive: true,
   });
-  // The normal build generates this source before copying the scaffolding.
   writeFileSync(
     join(fixture, '../android/kotlin/OpenLessBuildInfo.kt'),
     'package com.openless.app\n',
@@ -153,6 +151,26 @@ try {
     ),
     'runtime lifecycle regression must reach the generated instrumentation source set',
   );
+  for (const [source, destination] of [
+    ['kotlin/ImeGestureSession.kt', 'src/main/java/com/openless/app/ImeGestureSession.kt'],
+    ['kotlin/OpenLessProducerCaptureBridge.kt', 'src/main/java/com/openless/app/OpenLessProducerCaptureBridge.kt'],
+    ['kotlin/ImeKeyboardModels.kt', 'src/main/java/com/openless/app/ImeKeyboardModels.kt'],
+    ['kotlin/ImeTypingPanel.kt', 'src/main/java/com/openless/app/ImeTypingPanel.kt'],
+    [
+      'kotlin/androidTest/ImeTypingPanelInstrumentedTest.kt',
+      'src/androidTest/java/com/openless/app/ImeTypingPanelInstrumentedTest.kt',
+    ],
+    [
+      'kotlin/test/ImeGestureSessionTest.kt',
+      'src/test/java/com/openless/app/ImeGestureSessionTest.kt',
+    ],
+  ]) {
+    assert.equal(
+      readFileSync(join(app, destination), 'utf8'),
+      readFileSync(new URL(`../../android/${source}`, import.meta.url), 'utf8'),
+      'gesture behavior model and JVM tests must reach the generated Android project',
+    );
+  }
   assert.match(first, /android:usesCleartextTraffic="true"/);
   assert.equal(run(), first, 'repeated scaffolding copies must preserve the debug manifest');
 } finally {

@@ -70,12 +70,27 @@ impl CoreSyncStore {
                 )
                 .collect();
             for tombstone in &baseline.tombstones {
-                if present.insert((tombstone.kind, tombstone.id.clone())) {
+                if self.permits_sync_document(tombstone.kind, &tombstone.id)
+                    && present.insert((tombstone.kind, tombstone.id.clone()))
+                {
                     current.tombstones.push(tombstone.clone());
                 }
             }
+            let profile = self.inner.repositories.preferences.platform_profile();
             for old in &baseline.documents {
-                if present.insert((old.kind, old.id.clone())) {
+                if !self.permits_sync_document(old.kind, &old.id)
+                    || !present.insert((old.kind, old.id.clone()))
+                {
+                    continue;
+                }
+                if old.kind == DocumentKind::Preferences
+                    && registry::preference_field(&old.id).is_none()
+                    && profile.preference_extension(&old.id).is_none()
+                {
+                    // Losing a declaration leaves the receiver's disk value private. Only
+                    // the common ancestor can stand in for this unobserved preference.
+                    current.documents.push(old.clone());
+                } else {
                     current.tombstones.push(Tombstone {
                         id: old.id.clone(),
                         kind: old.kind,
@@ -166,11 +181,6 @@ impl CoreSyncStore {
             &presets.disabled_builtin_preset_ids,
             &builtin_ids,
         )?;
-        // Populated lazily: nothing writes this slot until the user explicitly
-        // changes locale/font scale once sync is enabled (see
-        // `encryptedSyncUiBridge.ts`). A device that never touched that setting
-        // still needs a valid first snapshot/restore, so fall back to sane
-        // defaults instead of failing the whole capture.
         let ui_preferences = self
             .inner
             .extensions
@@ -198,6 +208,23 @@ impl CoreSyncStore {
         }
         .map_err(|error| capture_backend_error("credentials", error))?;
         validate_credential_set(&credentials.channels, &credentials.credentials)?;
+        let retained_documents = state
+            .retained_documents
+            .iter()
+            .filter(|doc| {
+                if doc.kind != DocumentKind::Preferences {
+                    return true;
+                }
+                repositories
+                    .preferences
+                    .platform_profile()
+                    .preference_extension(&doc.id)
+                    .is_none_or(|spec| {
+                        spec.permits_sync() && preferences.expose().get(&doc.id).is_none()
+                    })
+            })
+            .cloned()
+            .collect();
         Ok(ExportSnapshot {
             source_device: self.inner.device.clone(),
             exported_at: chrono::Utc::now().to_rfc3339(),
@@ -214,8 +241,13 @@ impl CoreSyncStore {
             history,
             activity,
             window_positions,
-            retained_documents: state.retained_documents.clone(),
-            tombstones: state.tombstones.clone(),
+            retained_documents,
+            tombstones: state
+                .tombstones
+                .iter()
+                .filter(|mark| self.permits_sync_document(mark.kind, &mark.id))
+                .cloned()
+                .collect(),
         })
     }
 
@@ -236,7 +268,6 @@ impl CoreSyncStore {
         state.baseline_revision = revision;
         state.observed_revision = state.observed_revision.max(revision);
         state.baseline = Some(validated.documents().clone());
-        // Do not replace retained documents or local tombstones: later local changes may exist.
         self.inner
             .extensions
             .write_scope(scope.clone(), state.secret_json()?)
@@ -244,8 +275,6 @@ impl CoreSyncStore {
     }
 }
 
-/// Values, paths, record IDs and error bodies may contain private user data.
-/// A capture diagnostic therefore records only an audited stage and enum code.
 fn capture_backend_error(stage: &'static str, error: crate::BackendError) -> DocumentError {
     log::warn!("[e2ee-capture] stage={stage} code={:?}", error.code);
     DocumentError::CaptureFailed

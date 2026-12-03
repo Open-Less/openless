@@ -22,7 +22,7 @@ brew install --cask openless
 brew update && brew upgrade openless
 ```
 
-Published releases follow the signing and notarization checks in [RELEASING.md](RELEASING.md). Separately distributed dev builds may use ad-hoc signing.
+Separately distributed dev builds may use ad-hoc signing.
 
 ### Windows (10+)
 
@@ -32,9 +32,9 @@ Published releases follow the signing and notarization checks in [RELEASING.md](
 
 ### Linux
 
-Linux runs on a native `egui` host with no Tauri or WebKitGTK dependency.
+Linux runs on a Rust host with a Qt6 WebEngine frontend (`openless-all/linux/host` + `openless-all/linux/qt` + `openless-all/linux/web`, with GTK and CLI fallbacks) and Fcitx5 integration.
 
-1. Linux release packaging is currently paused pending on-device acceptance; build from source using [openless-all/README.md#shared-backend-and-linux-host](openless-all/README.md#shared-backend-and-linux-host).
+1. Build or package `.deb`/`.rpm` from source using [openless-all/README.md#shared-backend-and-linux-host](openless-all/README.md#shared-backend-and-linux-host) and [docs/linux-cli-and-fallbacks.md](docs/linux-cli-and-fallbacks.md).
 2. Requires glibc ≥ 2.39 (Ubuntu 24.04 or equivalent).
 3. Global hotkeys are handled by the `fcitx5` plugin — enable the OpenLess addon in `fcitx5` and bind a trigger key. Linux has no AppImage and no in-app updater.
 
@@ -47,8 +47,8 @@ Linux runs on a native `egui` host with no Tauri or WebKitGTK dependency.
 
 ### iOS (16+)
 
-1. Pre-signed IPAs are not distributed. Build from `openless-all/ios/` with Xcode and sign with your personal Apple team.
-2. Follow [openless-all/ios/README.md](openless-all/ios/README.md) for build, signing, and keyboard setup.
+1. The legacy iOS host and keyboard implementation has been cleared for a clean-slate rewrite.
+2. See [docs/design/ios-ui-architecture-redesign.md](docs/design/ios-ui-architecture-redesign.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for the rewrite specification.
 
 ### HarmonyOS (adapting)
 

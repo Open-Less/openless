@@ -1,0 +1,1553 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenLess iOS UI 等轴测分层爆炸图</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #080a0f;
+      --panel: #10141d;
+      --panel-2: #171d29;
+      --ink: #edf2f8;
+      --ink-2: #8b96a9;
+      --border: rgba(255, 255, 255, 0.1);
+      --accent: #3b82f6;
+      --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif);
+      --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, monospace);
+    }
+
+    body[data-theme="light"] {
+      --bg: #f8fafc;
+      --panel: #ffffff;
+      --panel-2: #f1f5f9;
+      --ink: #0f172a;
+      --ink-2: #64748b;
+      --border: rgba(15, 23, 42, 0.1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--ink);
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      -webkit-font-smoothing: antialiased;
+      transition: background 200ms ease, color 200ms ease;
+    }
+
+    /* Compact Header */
+    .header {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      z-index: 10;
+    }
+
+    .title-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .title-wrap h1 {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .title-wrap span {
+      font-size: 11px;
+      color: var(--ink-2);
+    }
+
+    .controls-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .seg {
+      display: inline-flex;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg button, .btn {
+      border: 0;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .seg button:hover { color: var(--ink); }
+    .seg button.active { background: var(--accent); color: #fff; }
+
+    .btn {
+      background: var(--panel-2);
+      color: var(--ink);
+      border: 1px solid var(--border);
+    }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .btn.active { background: rgba(59, 130, 246, 0.16); border-color: var(--accent); color: var(--accent); }
+
+    /* Main Layout: Large 3D Isometric Canvas + Slim Right Spec Card */
+    .main {
+      flex: 1 1 auto;
+      display: grid;
+      grid-template-columns: 1fr 296px;
+      min-height: 0;
+      position: relative;
+    }
+
+    @media (max-width: 900px) {
+      .main { grid-template-columns: 1fr; }
+      .inspector { display: none; }
+    }
+
+    .viewport {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    #three-host {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+    }
+    #three-host:active { cursor: grabbing; }
+
+    /* SVG Leader Lines + Crisp Isometric Labels Overlay */
+    .overlay-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+    }
+
+    .callout-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .iso-label {
+      position: absolute;
+      transform: translate(0, -50%);
+      pointer-events: auto;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      transition: background 140ms ease, border-color 140ms ease, opacity 160ms ease;
+      white-space: nowrap;
+    }
+
+    .iso-label:hover {
+      background: rgba(59, 130, 246, 0.12);
+      border-color: rgba(59, 130, 246, 0.4);
+    }
+
+    .iso-label.selected {
+      background: rgba(59, 130, 246, 0.18);
+      border-color: rgba(59, 130, 246, 0.72);
+    }
+
+    .iso-label-code {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .iso-label-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .iso-label-sub {
+      font-size: 10.5px;
+      color: var(--ink-2);
+    }
+
+    /* Callout badges */
+    .comp-badge {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      background: #0b0e14;
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      white-space: nowrap;
+      pointer-events: none;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+    }
+    body[data-theme="light"] .comp-badge {
+      background: #111827;
+      color: #f8fafc;
+    }
+
+    /* Bottom Floating Control Bar */
+    .bottom-hud {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      pointer-events: none;
+      flex-wrap: wrap;
+    }
+
+    .hud-box {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+    }
+
+    .hud-box input[type="range"] {
+      width: 136px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .caption-corner {
+      position: absolute;
+      left: 18px;
+      top: 14px;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .caption-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink-2);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22c55e;
+    }
+
+    /* Right Inspector */
+    .inspector {
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sec-title {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--ink-2);
+    }
+
+    .layer-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .ln-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .ln-item:hover { background: var(--panel-2); }
+    .ln-item.active { background: rgba(59, 130, 246, 0.14); border-color: rgba(59, 130, 246, 0.55); }
+
+    .ln-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      flex: 0 0 auto;
+    }
+
+    .ln-code {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-2);
+      width: 24px;
+    }
+
+    .ln-name {
+      flex: 1 1 auto;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .eye {
+      border: 0;
+      background: transparent;
+      color: var(--ink-2);
+      cursor: pointer;
+      font-size: 12px;
+      padding: 2px 4px;
+    }
+    .eye:hover { color: var(--ink); }
+
+    .detail-box {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .detail-box h3 {
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .detail-box p {
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--ink-2);
+    }
+
+    .detail-box ul {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+      line-height: 1.48;
+    }
+
+    .detail-box li {
+      padding-left: 12px;
+      position: relative;
+    }
+    .detail-box li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 7px;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    .chip-mono {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--ink-2);
+      background: rgba(127, 127, 127, 0.12);
+      padding: 4px 7px;
+      border-radius: 5px;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body data-theme="dark">
+  <header class="header">
+    <div class="title-wrap">
+      <h1>OpenLess iOS UI 等轴测分层爆炸图</h1>
+      <span>正交等轴测 · 从手机桌面逐层向上 · 卡片容器文字刚性锁定</span>
+    </div>
+
+    <div class="controls-row">
+      <div class="seg" id="theme-seg">
+        <button type="button" data-theme="dark" class="active">深色线框</button>
+        <button type="button" data-theme="light">浅色蓝图</button>
+      </div>
+
+      <button type="button" class="btn active" id="btn-card-anim">卡片删除动画</button>
+      <button type="button" class="btn" id="btn-reset-cam">重置等轴视角</button>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="viewport">
+      <div id="three-host"></div>
+      <svg class="overlay-svg" id="leader-svg"></svg>
+      <div class="callout-layer" id="callout-layer"></div>
+
+      <div class="caption-corner">
+        <div class="caption-pill">
+          <span class="dot" id="status-dot"></span>
+          <span id="status-text">OpenLess iOS 新 UI 8 层空间骨架：每层职责清晰，L3 卡片内文字作为子节点刚性锁定在容器内</span>
+        </div>
+        <div class="caption-pill" style="font-family:var(--mono);font-size:10.5px">
+          左键旋转 · 滚轮缩放 · 右键平移 · 点击任意层聚焦
+        </div>
+      </div>
+
+      <div class="bottom-hud">
+        <div class="hud-box">
+          <span style="font-weight:600">分层间距</span>
+          <input id="explode-range" type="range" min="0" max="100" value="84" />
+          <span id="explode-pct" style="font-family:var(--mono);font-size:11px;width:32px;text-align:right">84%</span>
+          <button type="button" class="btn" id="btn-collapse">合拢</button>
+        </div>
+
+        <div class="hud-box">
+          <button type="button" class="btn" data-cam="iso">标准等轴</button>
+          <button type="button" class="btn" data-cam="side">正侧剖面</button>
+          <button type="button" class="btn" data-cam="card">L3 卡片文字特写</button>
+          <button type="button" class="btn" id="btn-solo">仅看选中层</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="inspector">
+      <div class="sec-title">垂直分层栈（顶 → 底）</div>
+      <div class="layer-nav" id="layer-nav"></div>
+      <div id="detail-host"></div>
+    </aside>
+  </main>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // =========================================================================
+    // 1. 8 Crisp Architectural Layers (Vertical Stack along Y: Bottom -> Top)
+    // =========================================================================
+    const LAYERS = [
+      {
+        id: 'L0',
+        rank: 0,
+        code: 'L0',
+        name: '手机机身与 iOS 桌面底座',
+        short: 'SpringBoard / 机身基准',
+        colorDark: 0x475569,
+        colorLight: 0x1e293b,
+        accentHex: '#64748b',
+        carrier: 'iPhone Display + SpringBoard Home Screen',
+        summary: '最底层物理屏幕与系统桌面（壁纸、图标网格、系统 Dock），OpenLess 主应用与后台 PiP 均以此为坐标基准。',
+        items: [
+          '手机圆角实体底盘（393 × 852 pt 逻辑坐标系）',
+          '系统桌面图标网格与底部 Dock 参考基准',
+          '应用内任意转场与侧滑返回均保持连续底层覆盖'
+        ]
+      },
+      {
+        id: 'L1',
+        rank: 1,
+        code: 'L1',
+        name: '窗口基底与持久共享画布',
+        short: 'UIWindow 背景（全安全区）',
+        colorDark: 0x94a3b8,
+        colorLight: 0x475569,
+        accentHex: '#94a3b8',
+        carrier: 'UIWindow Persistent Canvas · ignoresSafeArea(.all)',
+        summary: '独立常驻于导航栈之外的全局底色与天蓝氛围层，覆盖顶部 54pt 与底部 34pt 安全区。',
+        items: [
+          '浅色：#ECEEF2 底色 + 顶部柔光天蓝氛围；深色：纯平 #000000',
+          '二级页（帮助中心与全部设置子页）自带与 L1 同源的不透明连续画布',
+          '推入与侧滑返回沿平滑曲线连续过渡'
+        ]
+      },
+      {
+        id: 'L2',
+        rank: 2,
+        code: 'L2',
+        name: '页面布局结构与滚动视口',
+        short: '安全区网格 · 104pt 净空',
+        colorDark: 0x60a5fa,
+        colorLight: 0x2563eb,
+        accentHex: '#60a5fa',
+        carrier: 'Root Scroll Container + Safe Clearance Layout',
+        summary: '定义顶栏大标题区、内容滚动区与底部 104pt 底栏净空区；首次启动与使用中保持统一页面骨架。',
+        items: [
+          '概览区：SVG 轮播区 + 2 列核心统计（总输入次数 / 节省时间）+ 添加键盘入口 + 2×2 快捷网格',
+          '列表区：左右 16pt 统一外边距，滚动穿过顶部与底部柔化边缘',
+          '概览、词典、风格、设置共享同一套安全区与净空契约'
+        ]
+      },
+      {
+        id: 'L3',
+        rank: 3,
+        code: 'L3',
+        name: '卡片固定容器与锁定文字',
+        short: '文字刚性锁死在卡片内',
+        colorDark: 0x3b82f6,
+        colorLight: 0x1d4ed8,
+        accentHex: '#3b82f6',
+        carrier: 'Rigid Composite Card (compositingGroup + Fixed Local Bounds)',
+        summary: '每张卡片（圆角容器 + 内部图标 + 标题 + 正文）作为一个不可拆分的刚性合成体，内部文字严格锁定在容器局部坐标系内。',
+        items: [
+          '卡片壳体与内部文字为父子刚体绑定，剥离与补位只变换整张容器',
+          '历史页删除：被删卡整卡剥离上翻，下方卡片连同文字 1:1 同步平滑上移',
+          '风格与风格市场卡片保持简洁标题，编辑态整行右移露出选择框'
+        ]
+      },
+      {
+        id: 'L4',
+        rank: 4,
+        code: 'L4',
+        name: '原生导航栏与液态玻璃底栏',
+        short: '镂空外框 · 原生 TabBar / 搜索',
+        colorDark: 0x06b6d4,
+        colorLight: 0x0891b2,
+        accentHex: '#06b6d4',
+        carrier: 'Native UINavigationBar + iOS 26 UITabBar Liquid Glass',
+        summary: '承载导航框架与底栏控件（中央内容区完全镂空），采用 iOS 26 官方原生组件与 Kubai SVG 图标。',
+        items: [
+          '顶部：44×44pt 原生圆钮 + 设置页右侧原位向左平滑展开搜索栏与独立 × 按钮',
+          '底部左侧：官方原生 4 项液态玻璃底栏 [概览 | 词典 | 风格 | 设置]',
+          '底部右侧：独立 56×56pt「+」液态玻璃按钮位；二级任务页展示底部 48pt 液态搜索栏'
+        ]
+      },
+      {
+        id: 'L5',
+        rank: 5,
+        code: 'L5',
+        name: '全视口暗遮与高斯模糊层',
+        short: '完整覆盖顶部 54pt 状态栏',
+        colorDark: 0x6366f1,
+        colorLight: 0x4338ca,
+        accentHex: '#818cf8',
+        carrier: 'Root-Level Backdrop Scrim · ignoresSafeArea(.all)',
+        summary: '挂载在最外层窗口坐标系，展开右下「+」菜单或长按居中浮起时，均匀覆盖包含状态栏在内的整个视口。',
+        items: [
+          '从 y = 0 连续覆盖至 y = 852pt（包含顶部 54pt 状态栏与底部安全区）',
+          '点击空白处平滑收起弹层并隔离下层触控',
+          '常规原生下拉 Menu 保持轻量呈现，不触发全屏暗遮'
+        ]
+      },
+      {
+        id: 'L6',
+        rank: 6,
+        code: 'L6',
+        name: '浮层 / 原生菜单 / 居中浮起弹窗',
+        short: '原生 Menu · 居中浮起 · DialogAPI',
+        colorDark: 0xa855f7,
+        colorLight: 0x7c3aed,
+        accentHex: '#a855f7',
+        carrier: 'Native UIMenu / Liquid Glass FAB / Center Lift / DialogAPI',
+        summary: '承载全部悬浮交互：右下「+」液态飞出菜单、全站原生下拉与右上角 ··· 菜单、风格长按页面正中浮起、词典键盘贴合编辑面板与标准对齐 Action Sheet。',
+        items: [
+          '全站下拉选择与右上角 ··· 菜单统一采用 iOS 官方原生 Menu 自动锚定',
+          '风格卡片长按浮起在页面正中央并附带操作菜单',
+          '词典编辑面板与破坏性删除确认框统一通过 DialogAPI 编程式唤起并严格对齐'
+        ]
+      },
+      {
+        id: 'L7',
+        rank: 7,
+        code: 'L7',
+        name: '系统状态栏 / 灵动岛与非阻塞提示',
+        short: '最顶层系统信息 + 穿透 Toast',
+        colorDark: 0xf43f5e,
+        colorLight: 0xe11d48,
+        accentHex: '#f43f5e',
+        carrier: 'System Status Bar + Non-Blocking Toast (pointer-events: none)',
+        summary: '常驻最顶层的状态栏、灵动岛与非阻塞操作反馈条，撤销胶囊居中于下半屏净空区。',
+        items: [
+          '顶部状态栏时间、信号、电量与灵动岛',
+          '导航栏下方（safeTop + 56pt）轻量非阻塞反馈 Toast',
+          '延迟删除撤销胶囊居中放置，不遮挡底部操作控件'
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // 2. State
+    // =========================================================================
+    const state = {
+      theme: 'dark',        // 'dark' | 'light'
+      explode: 0.84,
+      targetExplode: 0.84,
+      selectedId: 'L3',
+      solo: false,
+      hiddenIds: new Set(),
+      cardAnim: true,
+      animPhase: 0
+    };
+
+    // Phone plate dimensions on horizontal XZ plane
+    // Width (X) = 3.0, Length/Height (Z) = 6.2 (matches 393 x 852 ratio ~ 1 : 2.16)
+    // Screen TOP is -Z (-3.1), Screen BOTTOM is +Z (+3.1)
+    const PW = 2.95;
+    const PL = 6.38;
+    const PR = 0.42;
+    const LAYER_GAP_MAX = 1.28;
+
+    // =========================================================================
+    // 3. Three.js Orthographic Isometric Setup
+    // =========================================================================
+    const host = document.getElementById('three-host');
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(host.clientWidth, host.clientHeight);
+    host.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+
+    const frustumSize = 14.2;
+    const aspect = host.clientWidth / Math.max(1, host.clientHeight);
+    const camera = new THREE.OrthographicCamera(
+      (-frustumSize * aspect) / 2,
+      (frustumSize * aspect) / 2,
+      frustumSize / 2,
+      -frustumSize / 2,
+      -40,
+      80
+    );
+
+    // Classic Isometric 3/4 view (front-right-above)
+    const centerY = ((LAYERS.length - 1) * LAYER_GAP_MAX * state.explode) / 2;
+    camera.position.set(13.5, centerY + 9.2, 13.5);
+    camera.zoom = 1.02;
+    camera.updateProjectionMatrix();
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.target.set(0.55, centerY, 0);
+    controls.minZoom = 0.55;
+    controls.maxZoom = 3.2;
+
+    // Clean architectural lighting
+    scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    dirLight.position.set(10, 22, 12);
+    scene.add(dirLight);
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
+    fillLight.position.set(-12, 8, -10);
+    scene.add(fillLight);
+
+    const rootGroup = new THREE.Group();
+    scene.add(rootGroup);
+
+    // =========================================================================
+    // 4. Crisp 3D Vector Geometry Builders (Horizontal XZ Plane!)
+    // =========================================================================
+    function roundedShape(w, h, r) {
+      const s = new THREE.Shape();
+      const hw = w / 2, hh = h / 2;
+      const rr = Math.min(r, hw, hh);
+      s.moveTo(-hw + rr, -hh);
+      s.lineTo(hw - rr, -hh);
+      s.quadraticCurveTo(hw, -hh, hw, -hh + rr);
+      s.lineTo(hw, hh - rr);
+      s.quadraticCurveTo(hw, hh, hw - rr, hh);
+      s.lineTo(-hw + rr, hh);
+      s.quadraticCurveTo(-hw, hh, -hw, hh - rr);
+      s.lineTo(-hw, -hh + rr);
+      s.quadraticCurveTo(-hw, -hh, -hw + rr, -hh);
+      return s;
+    }
+
+    // Create a flat XZ plate (centered at x, z) with crisp fill + outline
+    function makeRectPlate(w, l, r, {
+      fill = 0x1e293b,
+      fillOpacity = 0.28,
+      stroke = 0x60a5fa,
+      strokeOpacity = 0.9,
+      thickness = 0
+    } = {}) {
+      const g = new THREE.Group();
+      const shape = roundedShape(w, l, r);
+
+      let meshGeo;
+      if (thickness > 0) {
+        meshGeo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false, curveSegments: 14 });
+        meshGeo.rotateX(Math.PI / 2);
+      } else {
+        meshGeo = new THREE.ShapeGeometry(shape, 16);
+        meshGeo.rotateX(-Math.PI / 2);
+      }
+
+      const mat = new THREE.MeshStandardMaterial({
+        color: fill,
+        transparent: fillOpacity < 1,
+        opacity: fillOpacity,
+        roughness: 0.55,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+        depthWrite: fillOpacity >= 0.95
+      });
+      const mesh = new THREE.Mesh(meshGeo, mat);
+      g.add(mesh);
+
+      if (stroke !== null) {
+        const pts2d = shape.getPoints(32);
+        const pts3d = pts2d.map((p) => new THREE.Vector3(p.x, 0.004, -p.y));
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(pts3d);
+        const lineMat = new THREE.LineBasicMaterial({ color: stroke, transparent: true, opacity: strokeOpacity });
+        const outline = new THREE.LineLoop(lineGeo, lineMat);
+        g.add(outline);
+        g.userData.outline = outline;
+      }
+
+      g.userData.fillMesh = mesh;
+      return g;
+    }
+
+    // Dashed line helper on XZ plane
+    function makeDashedLine(a, b, color, opacity = 0.45, dash = 0.09, gap = 0.07) {
+      const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+      const mat = new THREE.LineDashedMaterial({ color, dashSize: dash, gapSize: gap, transparent: true, opacity });
+      const line = new THREE.Line(geo, mat);
+      line.computeLineDistances();
+      return line;
+    }
+
+    // Screen coordinate mapper: u in [0..1] left->right, v in [0..1] top->bottom
+    function sx(u) { return (u - 0.5) * PW; }
+    function sz(v) { return (v - 0.5) * PL; }
+
+    // =========================================================================
+    // 5. Build Each Architectural Layer with Pure Crisp 3D Vector Primitives
+    // =========================================================================
+    const layerGroups = new Map();
+    const pickables = [];
+    const dynamicRefs = {
+      cards: []               // L3 cards: { cardHolder, textGroup, shell, baseZ, idx, stride }
+    };
+
+    function buildLayerMeshes() {
+      // Clear previous
+      while (rootGroup.children.length) rootGroup.remove(rootGroup.children[0]);
+      layerGroups.clear();
+      pickables.length = 0;
+      dynamicRefs.cards = [];
+
+      const isLight = state.theme === 'light';
+
+      // Corner vertical dashed alignment pillars
+      const cornerCoords = [
+        [-PW / 2 + 0.08, -PL / 2 + 0.08],
+        [PW / 2 - 0.08, -PL / 2 + 0.08],
+        [-PW / 2 + 0.08, PL / 2 - 0.08],
+        [PW / 2 - 0.08, PL / 2 - 0.08]
+      ];
+      const cornerPillars = [];
+      cornerCoords.forEach(([cx, cz]) => {
+        const line = makeDashedLine(
+          new THREE.Vector3(cx, 0, cz),
+          new THREE.Vector3(cx, (LAYERS.length - 1) * LAYER_GAP_MAX, cz),
+          isLight ? 0x94a3b8 : 0x475569,
+          isLight ? 0.55 : 0.48,
+          0.11,
+          0.09
+        );
+        rootGroup.add(line);
+        cornerPillars.push({ line, cx, cz });
+      });
+      rootGroup.userData.cornerPillars = cornerPillars;
+
+      LAYERS.forEach((layer) => {
+        const grp = new THREE.Group();
+        grp.userData.layerId = layer.id;
+        const mainColor = isLight ? layer.colorLight : layer.colorDark;
+
+        // Invisible hit plane for easy raycasting
+        const hitGeo = new THREE.PlaneGeometry(PW, PL);
+        hitGeo.rotateX(-Math.PI / 2);
+        const hitMesh = new THREE.Mesh(hitGeo, new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }));
+        hitMesh.userData.layerId = layer.id;
+        grp.add(hitMesh);
+        pickables.push(hitMesh);
+
+        // ---------------- L0: Phone Hardware Chassis + iOS Desktop ----------------
+        if (layer.id === 'L0') {
+          const chassis = makeRectPlate(PW + 0.14, PL + 0.14, PR + 0.05, {
+            fill: isLight ? 0x111827 : 0x141820,
+            fillOpacity: 1.0,
+            stroke: isLight ? 0x334155 : 0x475569,
+            strokeOpacity: 0.9,
+            thickness: 0.24
+          });
+          grp.add(chassis);
+
+          // Desktop app icon grid wireframes (4 x 4)
+          for (let r = 0; r < 4; r++) {
+            for (let c = 0; c < 4; c++) {
+              const isOpenLess = (r === 2 && c === 3);
+              const icon = makeRectPlate(0.46, 0.46, 0.11, {
+                fill: isOpenLess ? 0x2563eb : 0x1e293b,
+                fillOpacity: isOpenLess ? 0.95 : 0.72,
+                stroke: isOpenLess ? 0x93c5fd : 0x475569,
+                strokeOpacity: isOpenLess ? 1.0 : 0.55
+              });
+              icon.position.set(sx(0.18 + c * 0.213), 0.008, sz(0.18 + r * 0.145));
+              grp.add(icon);
+            }
+          }
+          // iOS Home Dock wireframe
+          const sysDock = makeRectPlate(PW - 0.34, 0.68, 0.24, {
+            fill: 0x334155,
+            fillOpacity: 0.42,
+            stroke: 0x64748b,
+            strokeOpacity: 0.6
+          });
+          sysDock.position.set(0, 0.008, sz(0.89));
+          grp.add(sysDock);
+        }
+
+        // ---------------- L1: Window Root Persistent Shared Canvas ----------------
+        else if (layer.id === 'L1') {
+          const base = makeRectPlate(PW, PL, PR, {
+            fill: isLight ? 0xe8edf5 : 0x161d29,
+            fillOpacity: isLight ? 0.82 : 0.72,
+            stroke: mainColor,
+            strokeOpacity: 0.92
+          });
+          grp.add(base);
+
+          // Top Sky Atmosphere band (0..32%)
+          const sky = makeRectPlate(PW - 0.08, PL * 0.3, PR * 0.8, {
+            fill: 0x38bdf8,
+            fillOpacity: isLight ? 0.16 : 0.14,
+            stroke: 0x38bdf8,
+            strokeOpacity: 0.35
+          });
+          sky.position.set(0, 0.008, sz(0.165));
+          grp.add(sky);
+
+          // Safe-area dashed lines (Top 54pt = 6.3%, Bottom 34pt = 4%)
+          grp.add(makeDashedLine(
+            new THREE.Vector3(-PW / 2 + 0.12, 0.01, sz(0.08)),
+            new THREE.Vector3(PW / 2 - 0.12, 0.01, sz(0.08)),
+            0x38bdf8,
+            0.7
+          ));
+          grp.add(makeDashedLine(
+            new THREE.Vector3(-PW / 2 + 0.12, 0.01, sz(0.94)),
+            new THREE.Vector3(PW / 2 - 0.12, 0.01, sz(0.94)),
+            0x38bdf8,
+            0.7
+          ));
+        }
+
+        // ---------------- L2: Page Layout Structure & Scroll Viewport ----------------
+        else if (layer.id === 'L2') {
+          const frame = makeRectPlate(PW, PL, PR, {
+            fill: isLight ? 0xdbeafe : 0x111927,
+            fillOpacity: isLight ? 0.22 : 0.38,
+            stroke: mainColor,
+            strokeOpacity: 0.85
+          });
+          grp.add(frame);
+
+          // Top Large Title slot
+          const titleSlot = makeRectPlate(1.15, 0.28, 0.07, {
+            fill: mainColor, fillOpacity: 0.2, stroke: mainColor, strokeOpacity: 0.65
+          });
+          titleSlot.position.set(sx(0.28), 0.008, sz(0.13));
+          grp.add(titleSlot);
+
+          // Main Scroll Content Region boundary
+          const scrollZone = makeRectPlate(PW - 0.28, PL * 0.63, 0.18, {
+            fill: mainColor, fillOpacity: 0.06, stroke: mainColor, strokeOpacity: 0.45
+          });
+          scrollZone.position.set(0, 0.008, sz(0.49));
+          grp.add(scrollZone);
+
+          // 2-Column Stats layout slot (总输入次数 / 节省时间)
+          const cols = 2;
+          const colW = (PW - 0.56 - (cols - 1) * 0.1) / cols;
+          for (let i = 0; i < cols; i++) {
+            const box = makeRectPlate(colW, 0.44, 0.1, {
+              fill: mainColor,
+              fillOpacity: 0.15,
+              stroke: mainColor,
+              strokeOpacity: 0.72
+            });
+            const cx = -(PW - 0.56) / 2 + colW / 2 + i * (colW + 0.1);
+            box.position.set(cx, 0.014, sz(0.24));
+            grp.add(box);
+          }
+
+          // Bottom 104pt Dock Clearance Reserve Zone
+          const clearance = makeRectPlate(PW - 0.28, 0.78, 0.2, {
+            fill: 0x06b6d4, fillOpacity: 0.1, stroke: 0x06b6d4, strokeOpacity: 0.5
+          });
+          clearance.position.set(0, 0.008, sz(0.885));
+          grp.add(clearance);
+        }
+
+        // ---------------- L3: Rigid Card Containers + Locked Inner Text ----------------
+        else if (layer.id === 'L3') {
+          const outer = makeRectPlate(PW, PL, PR, {
+            fill: mainColor,
+            fillOpacity: isLight ? 0.08 : 0.12,
+            stroke: mainColor,
+            strokeOpacity: 0.85
+          });
+          grp.add(outer);
+
+          // 4 List Cards (Card 0 = deleting/peeling card, Cards 1..3 = sliding up rigidly!)
+          const cardW = PW - 0.36;
+          const cardL = 0.84;
+          const cardGap = 0.14;
+          const startZ = sz(0.32);
+
+          for (let i = 0; i < 4; i++) {
+            const baseZ = startZ + i * (cardL + cardGap);
+            const isHeroCard = (i === 0);
+
+            // Card container group
+            const cardHolder = new THREE.Group();
+            cardHolder.position.set(0, 0.02, baseZ);
+
+            // Card rigid shell
+            const shell = makeRectPlate(cardW, cardL, 0.18, {
+              fill: isHeroCard
+                ? 0x3b82f6
+                : (isLight ? 0x2563eb : 0x1d4ed8),
+              fillOpacity: isHeroCard ? 0.42 : 0.24,
+              stroke: isHeroCard
+                ? 0x93c5fd
+                : (isLight ? 0x1d4ed8 : 0x60a5fa),
+              strokeOpacity: 0.98,
+              thickness: isHeroCard ? 0.045 : 0.024
+            });
+            cardHolder.add(shell);
+
+            // Inner Text Bars Group: child of cardHolder -> rigidly locked
+            const textGroup = new THREE.Group();
+            textGroup.position.set(0, 0.022, 0);
+
+            // Icon tile on left inside card
+            const ico = makeRectPlate(0.34, 0.34, 0.08, {
+              fill: 0x93c5fd, fillOpacity: 0.48, stroke: 0xe0f2fe, strokeOpacity: 0.9
+            });
+            ico.position.set(-cardW / 2 + 0.3, 0, -0.02);
+            textGroup.add(ico);
+
+            // Title bar (locked inside card)
+            const titleBar = makeRectPlate(1.05, 0.13, 0.05, {
+              fill: isLight ? 0x0f172a : 0xe2e8f0,
+              fillOpacity: 0.88,
+              stroke: null
+            });
+            titleBar.position.set(-cardW / 2 + 1.12, 0, -0.16);
+            textGroup.add(titleBar);
+
+            // Subtitle / body line bar (locked inside card)
+            const bodyBar = makeRectPlate(1.52, 0.09, 0.04, {
+              fill: isLight ? 0x334155 : 0x93c5fd,
+              fillOpacity: 0.72,
+              stroke: null
+            });
+            bodyBar.position.set(-cardW / 2 + 1.35, 0, 0.06);
+            textGroup.add(bodyBar);
+
+            // Action pill on right inside card
+            const pill = makeRectPlate(0.42, 0.22, 0.11, {
+              fill: 0x60a5fa, fillOpacity: 0.36, stroke: 0xbfdbfe, strokeOpacity: 0.85
+            });
+            pill.position.set(cardW / 2 - 0.32, 0, 0.18);
+            textGroup.add(pill);
+
+            // Parented INSIDE cardHolder -> 100% rigid coordinate lock
+            cardHolder.add(textGroup);
+
+            grp.add(cardHolder);
+            dynamicRefs.cards.push({ cardHolder, textGroup, shell, baseZ, idx: i, stride: cardL + cardGap });
+          }
+        }
+
+        // ---------------- L4: Hollow Native Nav Bar + iOS 26 Liquid Glass TabBar ----------------
+        else if (layer.id === 'L4') {
+          // Hollow outer screen hairline frame
+          const pts = roundedShape(PW, PL, PR).getPoints(36).map((p) => new THREE.Vector3(p.x, 0, -p.y));
+          const frameLine = new THREE.LineLoop(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({ color: mainColor, transparent: true, opacity: 0.65 })
+          );
+          grp.add(frameLine);
+
+          // Top Search Bar (Settings inline expanded) + Right X circle
+          const searchBar = makeRectPlate(1.78, 0.34, 0.17, {
+            fill: mainColor,
+            fillOpacity: 0.22,
+            stroke: 0x22d3ee,
+            strokeOpacity: 0.98,
+            thickness: 0.03
+          });
+          searchBar.position.set(-0.12, 0.01, sz(0.12));
+          grp.add(searchBar);
+
+          const closeCircle = makeRectPlate(0.34, 0.34, 0.17, {
+            fill: mainColor,
+            fillOpacity: 0.28,
+            stroke: 0x22d3ee,
+            strokeOpacity: 0.98,
+            thickness: 0.03
+          });
+          closeCircle.position.set(sx(0.86), 0.01, sz(0.12));
+          grp.add(closeCircle);
+
+          // Bottom Left 4-item Native iOS 26 TabBar Capsule
+          const tabBar = makeRectPlate(2.04, 0.46, 0.23, {
+            fill: 0x06b6d4,
+            fillOpacity: 0.28,
+            stroke: 0x67e8f9,
+            strokeOpacity: 1.0,
+            thickness: 0.04
+          });
+          tabBar.position.set(-0.28, 0.01, sz(0.89));
+          grp.add(tabBar);
+
+          // 4 Tab slots inside capsule
+          for (let t = 0; t < 4; t++) {
+            const slot = makeRectPlate(0.42, 0.34, 0.17, {
+              fill: t === 0 ? 0x3b82f6 : 0xffffff,
+              fillOpacity: t === 0 ? 0.45 : 0.12,
+              stroke: t === 0 ? 0x93c5fd : 0x67e8f9,
+              strokeOpacity: 0.65
+            });
+            slot.position.set(-0.28 - 0.72 + t * 0.48, 0.035, sz(0.89));
+            grp.add(slot);
+          }
+
+          // Bottom Right 56x56 Standalone '+' FAB anchor circle
+          const fab = makeRectPlate(0.46, 0.46, 0.23, {
+            fill: 0x06b6d4,
+            fillOpacity: 0.38,
+            stroke: 0xa5f3fc,
+            strokeOpacity: 1.0,
+            thickness: 0.04
+          });
+          fab.position.set(1.06, 0.01, sz(0.89));
+          grp.add(fab);
+        }
+
+        // ---------------- L5: Full-Viewport Scrim & Blur Layer ----------------
+        else if (layer.id === 'L5') {
+          // Seamless full-viewport scrim covering 0..100% including top safe area
+          const fullScrim = makeRectPlate(PW, PL, PR, {
+            fill: 0x312e81,
+            fillOpacity: isLight ? 0.14 : 0.26,
+            stroke: 0x818cf8,
+            strokeOpacity: 0.85
+          });
+          grp.add(fullScrim);
+        }
+
+        // ---------------- L6: Floating Menus, Center-Lifted Preview & DialogAPI ----------------
+        else if (layer.id === 'L6') {
+          // Hollow outer outline
+          const pts = roundedShape(PW, PL, PR).getPoints(36).map((p) => new THREE.Vector3(p.x, 0, -p.y));
+          grp.add(new THREE.LineLoop(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({ color: mainColor, transparent: true, opacity: 0.45 })
+          ));
+
+          // 1) Top-right Native UIMenu
+          const topMenu = makeRectPlate(1.26, 0.92, 0.2, {
+            fill: 0xa855f7,
+            fillOpacity: 0.34,
+            stroke: 0xd8b4fe,
+            strokeOpacity: 1.0,
+            thickness: 0.04
+          });
+          topMenu.position.set(0.68, 0.01, sz(0.18));
+          grp.add(topMenu);
+
+          // 2) Center-Lifted Style Preview Card (exact viewport center)
+          const centerLift = makeRectPlate(2.1, 0.72, 0.22, {
+            fill: 0xc084fc,
+            fillOpacity: 0.38,
+            stroke: 0xf3e8ff,
+            strokeOpacity: 1.0,
+            thickness: 0.055
+          });
+          centerLift.position.set(0, 0.02, sz(0.50));
+          grp.add(centerLift);
+
+          // 3) Bottom-Right '+' Liquid Glass Flyout Menu above FAB
+          const fabMenu = makeRectPlate(1.32, 1.38, 0.24, {
+            fill: 0xa855f7,
+            fillOpacity: 0.34,
+            stroke: 0xd8b4fe,
+            strokeOpacity: 1.0,
+            thickness: 0.045
+          });
+          fabMenu.position.set(0.66, 0.01, sz(0.73));
+          grp.add(fabMenu);
+
+          // Menu row dividers inside FAB menu
+          for (let m = 0; m < 4; m++) {
+            const rowBar = makeRectPlate(0.96, 0.11, 0.05, {
+              fill: 0xf3e8ff, fillOpacity: 0.7, stroke: null
+            });
+            rowBar.position.set(0.64, 0.045, sz(0.655 + m * 0.05));
+            grp.add(rowBar);
+          }
+        }
+
+        // ---------------- L7: Top System Chrome (Dynamic Island) & Non-Blocking Toast ----------------
+        else if (layer.id === 'L7') {
+          const pts = roundedShape(PW, PL, PR).getPoints(36).map((p) => new THREE.Vector3(p.x, 0, -p.y));
+          grp.add(new THREE.LineLoop(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineBasicMaterial({ color: mainColor, transparent: true, opacity: 0.5 })
+          ));
+
+          // Dynamic Island pill
+          const island = makeRectPlate(0.84, 0.22, 0.11, {
+            fill: isLight ? 0x0f172a : 0x020617,
+            fillOpacity: 0.96,
+            stroke: mainColor,
+            strokeOpacity: 0.9,
+            thickness: 0.03
+          });
+          island.position.set(0, 0.01, sz(0.045));
+          grp.add(island);
+
+          // Non-blocking Top Toast below Nav Bar (safeTop + 56pt)
+          const toast = makeRectPlate(1.56, 0.3, 0.15, {
+            fill: mainColor,
+            fillOpacity: 0.34,
+            stroke: 0xfda4af,
+            strokeOpacity: 1.0,
+            thickness: 0.03
+          });
+          toast.position.set(0, 0.01, sz(0.165));
+          grp.add(toast);
+
+          // Home indicator bar
+          const homeBar = makeRectPlate(1.0, 0.06, 0.03, {
+            fill: isLight ? 0x0f172a : 0xf8fafc,
+            fillOpacity: 0.8,
+            stroke: null
+          });
+          homeBar.position.set(0, 0.01, sz(0.975));
+          grp.add(homeBar);
+        }
+
+        rootGroup.add(grp);
+        layerGroups.set(layer.id, grp);
+      });
+
+      applyLayerVisibility();
+    }
+
+    // =========================================================================
+    // 6. UI Sync: Layer List, Inspector, Isometric Right-Side Callouts
+    // =========================================================================
+    const layerNavEl = document.getElementById('layer-nav');
+    const detailHostEl = document.getElementById('detail-host');
+    const leaderSvg = document.getElementById('leader-svg');
+    const calloutLayer = document.getElementById('callout-layer');
+    const statusDot = document.getElementById('status-dot');
+    const statusText = document.getElementById('status-text');
+
+    const calloutEls = new Map();
+
+    function buildRightSidebar() {
+      layerNavEl.innerHTML = '';
+      [...LAYERS].reverse().forEach((layer) => {
+        const isSel = state.selectedId === layer.id;
+        const isHidden = state.hiddenIds.has(layer.id);
+
+        const el = document.createElement('div');
+        el.className = `ln-item${isSel ? ' active' : ''}`;
+        el.style.opacity = isHidden ? '0.42' : '1';
+        el.innerHTML = `
+          <span class="ln-swatch" style="background:${layer.accentHex}"></span>
+          <span class="ln-code">${layer.code}</span>
+          <span class="ln-name">${layer.name}</span>
+          <button type="button" class="eye" title="${isHidden ? '显示' : '隐藏'}">${isHidden ? '○' : '◉'}</button>
+        `;
+        el.addEventListener('click', (e) => {
+          if (e.target.closest('.eye')) return;
+          selectLayer(layer.id);
+        });
+        el.querySelector('.eye').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.hiddenIds.has(layer.id)) state.hiddenIds.delete(layer.id);
+          else state.hiddenIds.add(layer.id);
+          buildRightSidebar();
+          applyLayerVisibility();
+        });
+        layerNavEl.appendChild(el);
+      });
+    }
+
+    function renderDetail() {
+      const layer = LAYERS.find((l) => l.id === state.selectedId) || LAYERS[3];
+      statusDot.className = 'dot';
+      statusText.textContent = 'OpenLess iOS 新 UI 8 层空间骨架：正交等轴分层，L3 卡片内文字作为子节点刚性锁定在容器内';
+
+      detailHostEl.innerHTML = `
+        <div class="detail-box">
+          <div class="sec-title" style="color:${layer.accentHex}">${layer.code} · 架构说明</div>
+          <h3>${layer.name}</h3>
+          <div class="chip-mono">${layer.carrier}</div>
+          <p>${layer.summary}</p>
+          <ul>${layer.items.map((it) => `<li>${it}</li>`).join('')}</ul>
+        </div>
+      `;
+    }
+
+    function buildCallouts() {
+      calloutLayer.innerHTML = '';
+      calloutEls.clear();
+
+      LAYERS.forEach((layer) => {
+        const el = document.createElement('div');
+        el.className = 'iso-label';
+        el.addEventListener('click', () => selectLayer(layer.id));
+        calloutLayer.appendChild(el);
+        calloutEls.set(layer.id, el);
+      });
+
+      // Component callout badge for L3 Card Lock (Raycast-style dark tag)
+      const cardBadge = document.createElement('div');
+      cardBadge.className = 'comp-badge';
+      cardBadge.id = 'card-lock-badge';
+      calloutLayer.appendChild(cardBadge);
+    }
+
+    function selectLayer(id) {
+      state.selectedId = id;
+      buildRightSidebar();
+      renderDetail();
+      applyLayerVisibility();
+    }
+
+    function applyLayerVisibility() {
+      LAYERS.forEach((layer) => {
+        const grp = layerGroups.get(layer.id);
+        if (!grp) return;
+        const hidden = state.hiddenIds.has(layer.id);
+        const isSel = state.selectedId === layer.id;
+        grp.visible = !hidden && (!state.solo || isSel);
+      });
+    }
+
+    // =========================================================================
+    // 7. Camera Presets & Interactive Controls
+    // =========================================================================
+    let camAnim = null;
+
+    function snapCamera(preset) {
+      const midY = ((LAYERS.length - 1) * LAYER_GAP_MAX * state.targetExplode) / 2;
+      const l3Y = 3 * LAYER_GAP_MAX * state.targetExplode;
+      const presets = {
+        iso:  { pos: new THREE.Vector3(13.5, midY + 9.2, 13.5), target: new THREE.Vector3(0.55, midY, 0), zoom: 1.02 },
+        side: { pos: new THREE.Vector3(16.0, midY + 0.8, 0.01), target: new THREE.Vector3(0.4, midY, 0), zoom: 1.05 },
+        card: { pos: new THREE.Vector3(8.5, l3Y + 5.8, 8.5), target: new THREE.Vector3(0.0, l3Y, 0.2), zoom: 1.75 }
+      };
+      const p = presets[preset] || presets.iso;
+      camAnim = {
+        p0: camera.position.clone(),
+        p1: p.pos,
+        t0: controls.target.clone(),
+        t1: p.target,
+        z0: camera.zoom,
+        z1: p.zoom,
+        t: 0
+      };
+    }
+
+    document.querySelectorAll('#theme-seg button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.theme = btn.dataset.theme;
+        document.body.dataset.theme = state.theme;
+        document.querySelectorAll('#theme-seg button').forEach((b) => {
+          b.className = b.dataset.theme === state.theme ? 'active' : '';
+        });
+        buildLayerMeshes();
+      });
+    });
+
+    document.querySelectorAll('[data-cam]').forEach((btn) => {
+      btn.addEventListener('click', () => snapCamera(btn.dataset.cam));
+    });
+
+    document.getElementById('btn-reset-cam').addEventListener('click', () => snapCamera('iso'));
+
+    const explodeRange = document.getElementById('explode-range');
+    const explodePct = document.getElementById('explode-pct');
+    const btnCollapse = document.getElementById('btn-collapse');
+
+    explodeRange.addEventListener('input', () => {
+      state.targetExplode = Number(explodeRange.value) / 100;
+      explodePct.textContent = `${explodeRange.value}%`;
+      btnCollapse.textContent = state.targetExplode > 0.08 ? '合拢' : '展开';
+    });
+
+    btnCollapse.addEventListener('click', () => {
+      const next = state.targetExplode > 0.08 ? 0 : 0.84;
+      state.targetExplode = next;
+      explodeRange.value = String(Math.round(next * 100));
+      explodePct.textContent = `${Math.round(next * 100)}%`;
+      btnCollapse.textContent = next > 0.08 ? '合拢' : '展开';
+    });
+
+    document.getElementById('btn-solo').addEventListener('click', (e) => {
+      state.solo = !state.solo;
+      e.currentTarget.classList.toggle('active', state.solo);
+      applyLayerVisibility();
+    });
+
+    document.getElementById('btn-card-anim').addEventListener('click', (e) => {
+      state.cardAnim = !state.cardAnim;
+      e.currentTarget.classList.toggle('active', state.cardAnim);
+    });
+
+    // Click in 3D to select layer
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downPos = null;
+
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      downPos = { x: e.clientX, y: e.clientY };
+    });
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      if (!downPos) return;
+      const d = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+      downPos = null;
+      if (d > 6) return;
+      const r = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+      pointer.y = -((e.clientY - r.top) / r.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(pickables.filter((m) => m.parent.visible), false);
+      if (hits.length > 0) selectLayer(hits[0].object.userData.layerId);
+    });
+
+    // Responsive Ortho Camera Resize
+    const ro = new ResizeObserver(() => {
+      const w = host.clientWidth;
+      const h = Math.max(1, host.clientHeight);
+      const a = w / h;
+      camera.left = (-frustumSize * a) / 2;
+      camera.right = (frustumSize * a) / 2;
+      camera.top = frustumSize / 2;
+      camera.bottom = -frustumSize / 2;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+    ro.observe(host);
+
+    // =========================================================================
+    // 8. Animation Loop + SVG Isometric Leader Lines (Zero-Overlap Right Column)
+    // =========================================================================
+    buildLayerMeshes();
+    buildCallouts();
+    buildRightSidebar();
+    renderDetail();
+
+    const clock = new THREE.Clock();
+    const projVec = new THREE.Vector3();
+
+    function projectToScreen(x, y, z, w, h) {
+      projVec.set(x, y, z).project(camera);
+      return {
+        x: (projVec.x * 0.5 + 0.5) * w,
+        y: (-projVec.y * 0.5 + 0.5) * h
+      };
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, clock.getDelta());
+
+      // Smooth explode spacing along Y
+      state.explode += (state.targetExplode - state.explode) * Math.min(1, dt * 8.5);
+      const gap = 0.05 + state.explode * LAYER_GAP_MAX;
+      const topY = (LAYERS.length - 1) * gap;
+
+      LAYERS.forEach((layer) => {
+        const grp = layerGroups.get(layer.id);
+        if (!grp) return;
+        const baseY = layer.rank * gap;
+        const lift = (state.selectedId === layer.id && state.explode > 0.15) ? 0.08 : 0;
+        grp.position.y = baseY + lift;
+      });
+
+      // Update vertical corner dashed alignment pillars
+      const pillars = rootGroup.userData.cornerPillars || [];
+      pillars.forEach(({ line, cx, cz }) => {
+        const posAttr = line.geometry.attributes.position;
+        posAttr.setXYZ(1, cx, topY, cz);
+        posAttr.needsUpdate = true;
+        line.computeLineDistances();
+        line.visible = state.explode > 0.05;
+      });
+
+      // L3 Card Delete & Rigid Text Lock Animation
+      if (state.cardAnim) {
+        state.animPhase = (state.animPhase + dt * 0.34) % 1.0;
+      } else {
+        state.animPhase = 0;
+      }
+      const p = state.animPhase;
+      const peel = Math.min(1, Math.max(0, p / 0.42));
+      const shiftRaw = Math.min(1, Math.max(0, (p - 0.32) / 0.44));
+      const easeShift = 1 - Math.pow(1 - shiftRaw, 3);
+
+      dynamicRefs.cards.forEach((c) => {
+        if (c.idx === 0) {
+          // Top card peels upward-right with locked inner text
+          c.cardHolder.position.z = c.baseZ - peel * 0.35;
+          c.cardHolder.position.x = peel * 0.55;
+          c.cardHolder.position.y = 0.02 + peel * 0.48;
+          c.cardHolder.rotation.z = -peel * 0.14;
+          c.cardHolder.visible = peel < 0.96;
+        } else {
+          // Cards 1..3 shift upward smoothly toward -Z as rigid units
+          const targetZ = c.baseZ - easeShift * c.stride;
+          c.cardHolder.position.z = targetZ;
+          c.cardHolder.position.x = 0;
+          c.cardHolder.position.y = 0.02;
+          c.cardHolder.rotation.z = 0;
+        }
+      });
+
+      // Smooth camera preset lerp
+      if (camAnim) {
+        camAnim.t = Math.min(1, camAnim.t + dt * 2.5);
+        const e = 1 - Math.pow(1 - camAnim.t, 3);
+        camera.position.lerpVectors(camAnim.p0, camAnim.p1, e);
+        controls.target.lerpVectors(camAnim.t0, camAnim.t1, e);
+        camera.zoom = camAnim.z0 + (camAnim.z1 - camAnim.z0) * e;
+        camera.updateProjectionMatrix();
+        if (camAnim.t >= 1) camAnim = null;
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+
+      // Draw crisp right-side horizontal leader lines & callout labels
+      const w = host.clientWidth;
+      const h = host.clientHeight;
+      let svgMarkup = '';
+      const isLight = state.theme === 'light';
+      const showCallouts = state.explode > 0.12;
+
+      LAYERS.forEach((layer) => {
+        const grp = layerGroups.get(layer.id);
+        const el = calloutEls.get(layer.id);
+        if (!grp || !el || !grp.visible || !showCallouts) {
+          if (el) el.style.display = 'none';
+          return;
+        }
+        el.style.display = 'flex';
+        const isSel = state.selectedId === layer.id;
+
+        // Anchor at the right corner of each isometric plate (+PW/2, y, 0)
+        const anchor = projectToScreen(PW / 2, grp.position.y, 0.2, w, h);
+        const tickX = Math.min(w - 210, anchor.x + 36);
+        const lineColor = isSel ? '#3b82f6' : (isLight ? '#94a3b8' : 'rgba(255,255,255,0.34)');
+
+        svgMarkup += `<circle cx="${anchor.x.toFixed(1)}" cy="${anchor.y.toFixed(1)}" r="2.6" fill="${lineColor}" />`;
+        svgMarkup += `<line x1="${anchor.x.toFixed(1)}" y1="${anchor.y.toFixed(1)}" x2="${tickX.toFixed(1)}" y2="${anchor.y.toFixed(1)}" stroke="${lineColor}" stroke-width="${isSel ? 1.6 : 1}" />`;
+
+        el.className = `iso-label${isSel ? ' selected' : ''}`;
+        el.style.left = `${tickX + 6}px`;
+        el.style.top = `${anchor.y}px`;
+        el.innerHTML = `
+          <div class="iso-label-code" style="color:${layer.accentHex}">
+            <span>${layer.code}</span>
+          </div>
+          <div class="iso-label-name">${layer.name}</div>
+        `;
+      });
+
+      // Vertical pointer badge for L3 Card Lock
+      const badgeEl = document.getElementById('card-lock-badge');
+      const l3Grp = layerGroups.get('L3');
+      if (badgeEl && l3Grp && l3Grp.visible && showCallouts) {
+        const cardAnchor = projectToScreen(-PW / 2 + 0.35, l3Grp.position.y + 0.08, sz(0.45), w, h);
+        const bx = Math.max(96, cardAnchor.x - 52);
+        const by = Math.max(54, cardAnchor.y - 46);
+        const stemColor = '#3b82f6';
+        svgMarkup += `<line x1="${cardAnchor.x.toFixed(1)}" y1="${cardAnchor.y.toFixed(1)}" x2="${bx.toFixed(1)}" y2="${by.toFixed(1)}" stroke="${stemColor}" stroke-width="1.3" />`;
+        svgMarkup += `<circle cx="${cardAnchor.x.toFixed(1)}" cy="${cardAnchor.y.toFixed(1)}" r="3" fill="${stemColor}" />`;
+        badgeEl.style.display = 'block';
+        badgeEl.className = 'comp-badge';
+        badgeEl.textContent = 'L3 CARD LOCK · 文字刚性固定在容器内';
+        badgeEl.style.left = `${bx}px`;
+        badgeEl.style.top = `${by}px`;
+      } else if (badgeEl) {
+        badgeEl.style.display = 'none';
+      }
+
+      leaderSvg.innerHTML = svgMarkup;
+    }
+
+    animate();
+  </script>
+</body>
+</html>

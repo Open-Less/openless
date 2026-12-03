@@ -1,4 +1,3 @@
-// Retry only a download, never an installation and never a fresh version check.
 export async function downloadWithGithubFallback<T>(
   initial: T,
   download: (update: T) => Promise<void>,

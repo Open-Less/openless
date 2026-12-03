@@ -1,5 +1,4 @@
-//! Native Asset Store access is synchronous and shared by the app and IME processes.
-//! It bypasses the WebView credential write queue so rotated tokens are durable before use.
+//! Synchronous native Asset Store access shared by the app and IME processes.
 use openless_core::{
     siwc::{error, SiwcError, SiwcService, SiwcVault},
     SecretValue,
@@ -56,7 +55,6 @@ mod native {
         count: u32,
         results: *mut ResultRow,
     }
-    // AssetStoreKit API 11/12 declarations; no dependency on ArkTS or an active WebView.
     #[link(name = "asset_ndk.z")]
     extern "C" {
         fn OH_Asset_Add(attrs: *const Attr, count: u32) -> i32;
@@ -169,7 +167,6 @@ mod native {
         }
         fn compare_head(&self, expected: Option<&str>, next: &str) -> Result<bool, SiwcError> {
             let alias = alias("head")?;
-            // The revision is a non-secret manifest. The DB condition and head update are one operation.
             let code = if let Some(previous) = expected {
                 let query = [blob(ALIAS, &alias), blob(VERSION, previous)];
                 let attrs = [blob(SECRET, next), blob(VERSION, next)];

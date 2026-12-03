@@ -1,8 +1,8 @@
 use openless_core::{
-    credentials::is_retired_macos_asr_provider, BackendConfig, BackendDependencies, ChannelKind,
-    ChannelSummary, CredentialMetadata, InMemoryCredentialStore, LocalAsrActivationRequest,
-    LocalAsrRuntime, LocalAsrTarget, ModelRuntimeAdapter, ModelStore, ModelStoreConfig,
-    OpenLessBackend, ProviderSlot,
+    credentials::{is_retired_asr_provider, is_retired_macos_asr_provider},
+    BackendConfig, BackendDependencies, ChannelKind, ChannelSummary, CredentialMetadata,
+    InMemoryCredentialStore, LocalAsrActivationRequest, LocalAsrRuntime, LocalAsrTarget,
+    ModelRuntimeAdapter, ModelStore, ModelStoreConfig, OpenLessBackend, ProviderSlot,
 };
 use std::{
     path::{Path, PathBuf},
@@ -38,6 +38,65 @@ fn channel(id: &str, provider: &str, enabled: bool, order: u32) -> ChannelSummar
         order,
         last_test: None,
     }
+}
+
+#[test]
+fn generic_retirement_uses_the_supplied_types_and_preserves_readonly_revisions() {
+    let retired = ["fixture-retired"];
+    assert!(is_retired_asr_provider("fixture-retired", &retired));
+    assert!(!is_retired_asr_provider("local-whisper", &retired));
+    assert!(!is_retired_asr_provider("fixture-retired", &[]));
+    let mut old = channel("renamed", "fixture-retired", true, 0);
+    old.last_test = Some(openless_core::credentials::ChannelTestSummary {
+        ok: true,
+        latency_ms: Some(42),
+        at: 1,
+        error: None,
+    });
+    let mut metadata = CredentialMetadata::from_parts(
+        vec![old, channel("cloud", "volcengine", true, 1)],
+        vec![],
+        "renamed",
+        "llm",
+        "omni",
+        7,
+    );
+    let view = metadata.clone().retired_asr_view(&retired);
+    assert_eq!(view.revision(), 7);
+    assert_eq!(view.active_provider(ProviderSlot::Asr), "cloud");
+    assert_eq!(metadata.active_provider(ProviderSlot::Asr), "renamed");
+    assert!(metadata.retire_asr_providers(&retired));
+    assert_eq!(metadata.revision(), 8);
+    assert_eq!(
+        metadata.list_channels(ChannelKind::Asr),
+        view.list_channels(ChannelKind::Asr)
+    );
+    let channels = metadata.list_channels(ChannelKind::Asr);
+    let old = channels
+        .iter()
+        .find(|channel| channel.id == "renamed")
+        .unwrap();
+    assert_eq!(old.name, "Custom renamed");
+    assert!(!old.enabled);
+    assert!(old.last_test.is_none());
+    assert_eq!(metadata.active_provider(ProviderSlot::Llm), "llm");
+    assert_eq!(metadata.active_provider(ProviderSlot::Omni), "omni");
+    assert!(!metadata.retire_asr_providers(&retired));
+    assert_eq!(metadata.revision(), 8);
+
+    let mut legacy_active = CredentialMetadata::from_parts(
+        vec![channel("cloud", "volcengine", false, 0)],
+        vec![],
+        "fixture-retired",
+        "",
+        "",
+        2,
+    );
+    assert!(!legacy_active.retire_asr_providers(&[]));
+    assert!(legacy_active.retire_asr_providers(&retired));
+    assert_eq!(legacy_active.active_provider(ProviderSlot::Asr), "");
+    assert!(!legacy_active.list_channels(ChannelKind::Asr)[0].enabled);
+    assert!(!legacy_active.retire_asr_providers(&retired));
 }
 
 #[test]
@@ -144,7 +203,7 @@ fn cleanup_removes_only_known_legacy_paths_and_is_repeatable() {
     for path in old.iter().chain(preserved.iter()) {
         write(path);
     }
-    store.retire_macos_local_models(&root).unwrap();
+    store.retire_generic_local_models(&root).unwrap();
     store.retire_macos_local_models(&root).unwrap();
     assert!(old.iter().all(|path| !path.exists()));
     assert!(preserved.iter().all(|path| path.exists()));
@@ -164,7 +223,8 @@ fn cleanup_never_follows_model_or_parent_symlinks() {
     symlink(&outside, root.join("qwen3-asr")).unwrap();
     symlink(&outside, root.join("whisper-small")).unwrap();
     let store = ModelStore::new(ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
-    store.retire_macos_local_models(&root).unwrap();
+    store.retire_generic_local_models(&root).unwrap();
+    store.retire_generic_local_models(&root).unwrap();
     assert!(outside.join("keep").is_file());
     assert!(outside.join("qwen3-asr-0.6b/weights").is_file());
     assert!(std::fs::symlink_metadata(root.join("whisper-small")).is_err());
@@ -180,7 +240,8 @@ fn cleanup_never_follows_a_symlinked_models_root() {
     let root = temp.0.join("models");
     symlink(&outside, &root).unwrap();
     let store = ModelStore::new(ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
-    store.retire_macos_local_models(&root).unwrap();
+    store.retire_generic_local_models(&root).unwrap();
+    store.retire_generic_local_models(&root).unwrap();
     assert!(outside.join("whisper-small/weights").is_file());
     assert!(std::fs::symlink_metadata(root)
         .unwrap()
