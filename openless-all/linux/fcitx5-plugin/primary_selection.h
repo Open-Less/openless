@@ -40,12 +40,15 @@
 
 namespace openless_selection {
 
+/// 读一次 PRIMARY 的结果。
 enum class PrimarySelectionStatus {
-    /// Probe unavailable (no Wayland, no `ext-data-control`, or unsupported).
+    /// 探针机制不可用：没有 Wayland 环境、合成器没有 ext-data-control、没有 seat，
+    /// 或合成器不支持 primary selection。此时无法判断，调用方走旧行为。
     Unsupported,
     /// 合成器明确说当前没有 PRIMARY 选区（offer 为 NULL）。
     NoSelection,
-    /// PRIMARY selection exists without a readable text MIME type.
+    /// 有 PRIMARY 选区，但没有可读的 text mime（图片、文件、密码管理器…）。
+    /// 这是"当前选区不是文本"的确凿证据。
     NoText,
     /// 有 text mime，但数据没能在超时内读完（来源应用卡住等）。
     ReadFailed,
@@ -56,23 +59,49 @@ enum class PrimarySelectionStatus {
 struct PrimarySelectionSnapshot {
     PrimarySelectionStatus status = PrimarySelectionStatus::Unsupported;
     std::string text;
+    /// 诊断用：mime 列表或失败原因。只进日志，不参与判断。
     std::string detail;
 };
 
+/// 便于在没有探针结果时构造「缓存命中」的快照（缓存来自 fcitx5 clipboard addon）。
+inline PrimarySelectionSnapshot cachedSnapshot(std::string text) {
+    PrimarySelectionSnapshot snapshot;
+    snapshot.status = PrimarySelectionStatus::Text;
+    snapshot.text = std::move(text);
+    snapshot.detail = "clipboard-addon-primary";
+    return snapshot;
+}
+
+/// 一次选区文本捕获的最终来源判定。
 struct SelectionSource {
+    /// 交给 Core 的选区文本；空表示"没有可用的文本选区"。
     std::string text;
+    /// 命中的规则名，仅用于日志/诊断。
     const char *rule = "none";
 };
 
-/// Resolves the selection text from the compositor probe and surrounding text.
+/// 纯函数：给定一次探针结果和应用自己报的选中文本，决定这次捕获用哪个文本。
+///
+/// 规则（③ 的核心：不再无条件优先应用的 surrounding text）：
+/// 1. 探针读到非空文本 → 用探针的文本。surrounding 只在日志里作为"两者是否一致"
+///    的对照，不参与取值：它是客户端自己报的**本地缓存**，而探针是此刻的合成器真值。
+/// 2. 探针明确说"有选区但没有 text mime" → 判失效，返回空。**既不回退 fcitx5 缓存，
+///    也不回退 surrounding**：那正是"旧选区被当成当前选区"的来源。
+/// 3. 其余情况（探针不可用/无选区/读失败，或探针读到空文本）→ 用应用报的非空选中
+///    文本（仍是当前真值，很多应用不导出 PRIMARY，例如 XIM、部分工具包）。
+/// 4. 都没有 → 空（没有选区）。
 SelectionSource chooseSelectionSource(const PrimarySelectionSnapshot &primary,
                                       const std::string &surroundingSelectedText);
 
-/// Reads the current compositor PRIMARY selection within `kPrimarySelectionReadTimeoutMs`.
+/// 读一次合成器上的当前 PRIMARY 选区。总耗时受
+/// `kPrimarySelectionReadTimeoutMs` 约束（读取数据的等待上限）。
 PrimarySelectionSnapshot readPrimarySelection();
 
+/// 等待来源应用把选区数据写进管道的时间上限。参考 fcitx5 clipboard 模块用的 1s：
+/// 这里更短，因为本函数跑在 DBus 方法里（会短暂占用 fcitx5 主循环），
+/// 而超时的后果只是"这次拿不到选区"，不会损坏任何状态。
 inline constexpr int kPrimarySelectionReadTimeoutMs = 150;
 
-}
+} // namespace openless_selection
 
-#endif
+#endif // OPENLESS_PRIMARY_SELECTION_H

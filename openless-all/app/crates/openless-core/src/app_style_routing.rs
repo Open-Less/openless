@@ -535,6 +535,20 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn offline_linux_categories_select_styles_and_preserve_manual_overrides() {
+        let store = AppStyleStore::in_memory();
+        let app = InputApp { id: "linux:code".into(), name: "code".into() };
+        store.set(AppStyleAssignment::Category { category: "coding".into(), style_pack_id: Some("code-style".into()) }).unwrap();
+        assert_eq!(store.candidates(&app), ["code-style"]);
+        store.observe(&app).unwrap();
+        store.set(AppStyleAssignment::App { app_id: app.id.clone(), style_pack_id: Some("explicit-style".into()) }).unwrap();
+        assert_eq!(store.candidates(&app), ["explicit-style", "code-style"]);
+        store.set(AppStyleAssignment::Membership { member_id: "catalog:vscode".into(), category: None }).unwrap();
+        assert_eq!(store.candidates(&app), ["explicit-style"]);
+    }
+
     #[test]
     fn shared_packs_keep_one_assignment_per_target() {
         let dir =

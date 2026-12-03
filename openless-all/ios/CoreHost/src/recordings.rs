@@ -1,3 +1,6 @@
+//! App-private, bounded WAV archives implementing Core's recording lifecycle.
+//! Native PCM arrives on the capture delivery worker, never on the audio tap.
+//! Core retains failed ASR and discards successful/cancelled ordinary recordings.
 use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -22,23 +25,25 @@ pub(super) fn storage_error() -> BackendError {
         "recording file is unavailable",
     )
 }
-pub(super) fn header(bytes: u32) -> Vec<u8> {
-    let mut data = Vec::with_capacity(44);
-    data.extend(b"RIFF");
-    data.extend((36 + bytes).to_le_bytes());
-    data.extend(b"WAVEfmt ");
-    data.extend(16u32.to_le_bytes());
-    data.extend(1u16.to_le_bytes());
-    data.extend(1u16.to_le_bytes());
-    data.extend(16_000u32.to_le_bytes());
-    data.extend(32_000u32.to_le_bytes());
-    data.extend(2u16.to_le_bytes());
-    data.extend(16u16.to_le_bytes());
-    data.extend(b"data");
-    data.extend(bytes.to_le_bytes());
+pub(super) fn header(bytes: u32) -> [u8; 44] {
+    let mut data = [0u8; 44];
+    data[0..4].copy_from_slice(b"RIFF");
+    data[4..8].copy_from_slice(&(36 + bytes).to_le_bytes());
+    data[8..16].copy_from_slice(b"WAVEfmt ");
+    data[16..20].copy_from_slice(&16u32.to_le_bytes());
+    data[20..22].copy_from_slice(&1u16.to_le_bytes());
+    data[22..24].copy_from_slice(&1u16.to_le_bytes());
+    data[24..28].copy_from_slice(&16_000u32.to_le_bytes());
+    data[28..32].copy_from_slice(&32_000u32.to_le_bytes());
+    data[32..34].copy_from_slice(&2u16.to_le_bytes());
+    data[34..36].copy_from_slice(&16u16.to_le_bytes());
+    data[36..40].copy_from_slice(b"data");
+    data[40..44].copy_from_slice(&bytes.to_le_bytes());
     data
 }
 
+/// Reject aliases in every ancestor, not just the final filename. All callers
+/// supply the main App's private recordings directory, never an App Group root.
 pub(super) fn prepare_directory(directory: &Path) -> Result<(), BackendError> {
     if !directory.is_absolute() {
         return Err(storage_error());
@@ -87,6 +92,9 @@ pub(super) fn regular_metadata(path: &Path) -> Result<std::fs::Metadata, Backend
     Ok(metadata)
 }
 
+/// Check the opened inode too, so replacing a checked leaf with an alias cannot
+/// cause us to read/write the alias target. Directory mutation is serialized by
+/// the Host idle gate; the directory itself is private to this App process.
 pub(super) fn open_regular(path: &Path, write: bool) -> Result<File, BackendError> {
     let before = regular_metadata(path)?;
     let file = OpenOptions::new()
@@ -102,6 +110,8 @@ pub(super) fn open_regular(path: &Path, write: bool) -> Result<File, BackendErro
     Ok(file)
 }
 
+/// Only our exact PCM format is accepted. Recovery may repair stale length
+/// words after a chunk write, but never interprets arbitrary RIFF chunks/codecs.
 pub(super) fn open_wav(path: &Path, repair: bool) -> Result<(File, u32), BackendError> {
     let mut file = open_regular(path, repair)?;
     let len = file.metadata().map_err(|_| storage_error())?.len();
@@ -140,6 +150,8 @@ pub(super) fn open_wav(path: &Path, repair: bool) -> Result<(File, u32), Backend
 impl WavArchive {
     pub(super) fn create(directory: &Path, id: SessionId) -> Result<Arc<Self>, BackendError> {
         prepare_directory(directory)?;
+        // This is not proof that Core persisted its draft. An unlinked capture
+        // is quarantined, never treated as deleted history on the next launch.
         super::recording_maintenance::begin_capture(directory, &id.to_string())?;
         let path = directory.join(format!("{id}.wav"));
         let mut options = OpenOptions::new();
@@ -182,12 +194,9 @@ impl WavArchive {
             let Some(file) = state.file.as_mut() else {
                 return false;
             };
-            let result = file
-                .seek(SeekFrom::End(0))
-                .and_then(|_| file.write_all(pcm))
-                .and_then(|_| file.seek(SeekFrom::Start(0)))
-                .and_then(|_| file.write_all(&header(count)));
-            if result.is_ok() {
+            // Write sequentially without per-chunk seek(0)+header rewrite; `finish()` writes the
+            // finalized 44-byte header once, and `open_wav(..., true)` repairs lengths on crash recovery.
+            if file.write_all(pcm).is_ok() {
                 state.bytes = count;
                 true
             } else {
@@ -200,17 +209,23 @@ impl WavArchive {
                 state.bytes = 0;
                 let _ = std::fs::remove_file(&self.path);
             }
+            // An I/O failure can leave previously valid PCM on disk. Stop
+            // appending but preserve it for bounded startup validation/repair.
         }
     }
     pub(super) fn finish(&self) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if let Some(file) = state.file.take() {
+        if let Some(mut file) = state.file.take() {
             if state.bytes == 0 {
                 let _ = std::fs::remove_file(&self.path);
             } else {
-                let _ = file.sync_all();
+                // Write finalized RIFF/data lengths once; a failed flush never destroys recoverable PCM.
+                let _ = file
+                    .seek(SeekFrom::Start(0))
+                    .and_then(|_| file.write_all(&header(state.bytes)))
+                    .and_then(|_| file.sync_all());
             }
         }
     }
@@ -268,7 +283,7 @@ impl RecordingArchive for WavArchive {
                 .file_stem()
                 .and_then(|id| id.to_str())
                 .ok_or_else(storage_error)?;
-            remove(directory, id)
+            remove_with_options(directory, id, true)
         })
     }
 }
@@ -283,6 +298,13 @@ pub(super) fn asset_path(directory: &Path, id: &str) -> Result<PathBuf, BackendE
     Ok(path)
 }
 pub(super) fn remove(directory: &Path, id: &str) -> Result<(), BackendError> {
+    remove_with_options(directory, id, false)
+}
+fn remove_with_options(
+    directory: &Path,
+    id: &str,
+    allow_unfinalized: bool,
+) -> Result<(), BackendError> {
     prepare_directory(directory)?;
     let Ok(uuid) = canonical_id(id) else {
         return Ok(());
@@ -292,7 +314,17 @@ pub(super) fn remove(directory: &Path, id: &str) -> Result<(), BackendError> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(storage_error()),
         Ok(_) => {
-            open_wav(&path, false)?;
+            if allow_unfinalized {
+                let mut file = open_regular(&path, false)?;
+                let mut found = [0; 44];
+                file.read_exact(&mut found).map_err(|_| storage_error())?;
+                let expected = header(0);
+                if found[..4] != expected[..4] || found[8..40] != expected[8..40] {
+                    return Err(storage_error());
+                }
+            } else {
+                open_wav(&path, false)?;
+            }
         }
     }
     std::fs::remove_file(path)

@@ -17,7 +17,7 @@ interface WindowChromeProps {
 
 export function WindowChrome({ os = 'mac', mobile, children, height = 800 }: WindowChromeProps) {
   const shellRadius =
-    os === 'mac' ? 0 : os === 'win' || os === 'android' || os === 'harmony' ? 0 : 14;
+    os === 'mac' ? 0 : os === 'win' || os === 'linux' || os === 'android' || os === 'harmony' ? 0 : 14;
   const consoleRadius = os === 'mac' ? 20 : os === 'win' ? WIN_CONSOLE_RADIUS : 0;
   const hasMacDragStrip = os === 'mac' && !mobile;
   const titlebarHeight = hasMacDragStrip ? MAC_TITLEBAR_HEIGHT : 0;

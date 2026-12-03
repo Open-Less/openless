@@ -1,4 +1,9 @@
-//! Core state machine for multi-turn voice edit sessions.
+//! Core state machine for issue #900's voice edit session.
+//!
+//! The host owns recording, focus and provider adapters. This module owns the
+//! user-visible draft contract: an initial dictated segment is kept separate
+//! from the field context, every edit turn is applied deterministically to the
+//! preview, and only an explicit commit can produce replacement text.
 
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +50,8 @@ pub enum VoiceEditPhase {
     Applying,
     Preview,
     Committing,
+    /// A native mutation may have landed; the captured target must not be reused.
+    OutcomeUnknown,
     Completed,
     Cancelled,
 }
@@ -52,7 +59,9 @@ pub enum VoiceEditPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VoiceEditTarget {
+    /// Replace only the original selected range.
     Selection { start: u32, end: u32 },
+    /// Replace the complete field when the session began at a caret.
     FullField,
 }
 
@@ -135,6 +144,8 @@ pub struct VoiceEditSession {
 }
 
 impl VoiceEditSession {
+    /// Start context capture before the initial recording. No draft is usable
+    /// and no insertion can happen until [`Self::finish_dictation`] succeeds.
     pub fn start(
         field_text: impl Into<String>,
         selection: Option<TextSelection>,
@@ -178,6 +189,7 @@ impl VoiceEditSession {
         }
     }
 
+    /// Finish the no-insert initial recording and construct the first preview.
     pub fn finish_dictation(
         &mut self,
         dictated_segment: impl Into<String>,
@@ -210,6 +222,10 @@ impl VoiceEditSession {
         Ok(())
     }
 
+    /// Mark the model/application part of an instruction turn as in flight.
+    /// The host calls this after the no-insert instruction recording has ended
+    /// and before it awaits the provider, so the UI can distinguish recording
+    /// from an edit plan being applied.
     pub fn begin_applying(&mut self) -> Result<(), VoiceEditError> {
         if self.phase != VoiceEditPhase::Editing {
             return Err(VoiceEditError::InvalidPhase { phase: self.phase });
@@ -218,6 +234,9 @@ impl VoiceEditSession {
         Ok(())
     }
 
+    /// Return an interrupted recording or provider turn to the ready draft.
+    /// This keeps a transient instruction failure retryable without discarding
+    /// the session or inserting anything into the target field.
     pub fn recover_instruction(&mut self) -> Result<(), VoiceEditError> {
         if !matches!(
             self.phase,
@@ -228,6 +247,9 @@ impl VoiceEditSession {
         self.restore_ready_phase()
     }
 
+    /// Apply one already-polished instruction and its validated EditPlan.
+    /// Keeping the model call outside this type makes the transition testable
+    /// without mocking an internal provider.
     pub fn apply_instruction(
         &mut self,
         instruction_raw: impl Into<String>,
@@ -276,6 +298,7 @@ impl VoiceEditSession {
         Ok(())
     }
 
+    /// Reserve the commit before the host writes the returned text externally.
     pub fn begin_commit(&mut self) -> Result<VoiceEditCommit, VoiceEditError> {
         if !matches!(
             self.phase,
@@ -299,9 +322,17 @@ impl VoiceEditSession {
         })
     }
 
+    /// Finish only after the host has successfully written to the target field.
     pub fn complete_commit(&mut self) -> Result<(), VoiceEditError> {
         self.require_phase(VoiceEditPhase::Committing)?;
         self.phase = VoiceEditPhase::Completed;
+        Ok(())
+    }
+
+    /// Keep the preview retryable when the host could not write to the target.
+    pub fn mark_commit_outcome_unknown(&mut self) -> Result<(), VoiceEditError> {
+        self.require_phase(VoiceEditPhase::Committing)?;
+        self.phase = VoiceEditPhase::OutcomeUnknown;
         Ok(())
     }
 
@@ -313,7 +344,7 @@ impl VoiceEditSession {
     pub fn cancel(&mut self) -> Result<(), VoiceEditError> {
         if matches!(
             self.phase,
-            VoiceEditPhase::Committing | VoiceEditPhase::Completed | VoiceEditPhase::Cancelled
+            VoiceEditPhase::Committing | VoiceEditPhase::OutcomeUnknown | VoiceEditPhase::Completed | VoiceEditPhase::Cancelled
         ) {
             return Err(VoiceEditError::InvalidPhase { phase: self.phase });
         }

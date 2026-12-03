@@ -105,6 +105,7 @@ static NSUInteger liveSessions;
         rime_get_api()->free_context(&context);
     }
     if (result.preedit.length == 0 && _pendingPhrases) {
+        // Commit is already copied above. Redeploy cannot swallow committed text.
         [self applyPendingVocabulary:nil];
     }
     return result;
@@ -121,6 +122,8 @@ static NSUInteger liveSessions;
 - (OLRimeSnapshot *)commitRawInput {
     NSParameterAssert(NSThread.isMainThread);
     const char *input = rime_get_api()->get_input(_session);
+    // Copy before clear: Rime owns this buffer. Do not commit the formatted
+    // preedit, which may insert spaces or convert a typed v to an umlauted u.
     NSString *rawInput = input ? [NSString stringWithUTF8String:input] : @"";
     rime_get_api()->clear_composition(_session);
     OLRimeSnapshot *result = [self snapshot:YES];
@@ -136,6 +139,8 @@ static NSUInteger liveSessions;
 }
 
 + (NSString *)pinyinForPhrase:(NSString *)phrase {
+    // This schema is Mandarin full pinyin, not a general language parser.
+    // Mixed Latin, digits, punctuation and unsupported Unicode are omitted.
     if (phrase.length == 0 || phrase.length > 64) return nil;
     for (NSUInteger i = 0; i < phrase.length; ++i) {
         unichar c = [phrase characterAtIndex:i];
@@ -143,6 +148,8 @@ static NSUInteger liveSessions;
     }
     NSMutableString *pinyin = [phrase mutableCopy];
     if (!CFStringTransform((__bridge CFMutableStringRef)pinyin, NULL, kCFStringTransformMandarinLatin, false)) return nil;
+    // Preserve the umlauted u before stripping tones; the dictionary uses v.
+    // Decompose tone-marked u first, then remove only the tone marks.
     NSString *decomposed = [pinyin decomposedStringWithCanonicalMapping];
     decomposed = [decomposed stringByReplacingOccurrencesOfString:@"u\u0308" withString:@"v"
         options:NSLiteralSearch range:NSMakeRange(0, decomposed.length)];
@@ -190,6 +197,7 @@ static NSUInteger liveSessions;
         return OLRimeVocabularyUpdateFailed;
     }
     if ([_vocabularyRevision isEqualToString:revision] && [_appliedPhrases isEqualToArray:phrases]) {
+        // A later snapshot may revoke an earlier deferred update.
         _pendingPhrases = nil; _pendingRevision = nil;
         _vocabularyImportError = nil;
         if (error) *error = nil;
@@ -197,12 +205,15 @@ static NSUInteger liveSessions;
     }
     _pendingPhrases = [[NSArray alloc] initWithArray:phrases copyItems:YES];
     _pendingRevision = [revision copy];
+    // Accept the newest valid projection even while another session is alive;
+    // only deployment is writer-gated. Revocation cannot resurrect older pending data.
     _vocabularyImportError = nil;
     if (error) *error = nil;
     if ([self hasComposition] || liveSessions != 1) return OLRimeVocabularyUpdateDeferred;
     return [self applyPendingVocabulary:error] ? OLRimeVocabularyUpdateApplied : OLRimeVocabularyUpdateFailed;
 }
 - (void)removeGeneratedFilesExcept:(NSSet<NSString *> *)keep {
+    // Only our isolated namespace, never personal *.userdb or packaged inputs.
     NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *directory in @[_userPath, [_userPath stringByAppendingPathComponent:@"build"]]) {
         for (NSString *name in [fm contentsOfDirectoryAtPath:directory error:nil]) {
@@ -213,8 +224,29 @@ static NSUInteger liveSessions;
         }
     }
 }
+static NSString *olVocabularySchemaName(NSString *revision, NSArray<NSString *> *phrases) {
+    uint64_t hash = 14695981039346656037ULL;
+    auto mixString = [&](NSString *str) {
+        NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
+        const uint8_t *bytes = static_cast<const uint8_t *>(data.bytes);
+        for (NSUInteger i = 0; i < data.length; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ULL;
+        }
+        hash ^= 0xFF;
+        hash *= 1099511628211ULL;
+    };
+    mixString(revision ?: @"");
+    for (NSString *phrase in phrases) {
+        mixString(phrase);
+    }
+    return [NSString stringWithFormat:@"ol_vocabulary_%016llx", hash];
+}
+
 - (BOOL)applyPendingVocabulary:(NSError **)error {
     if (!_pendingPhrases || [self hasComposition]) return YES;
+    // Admission can precede deferred deployment. Re-check the single-writer
+    // invariant at the actual write and keep the latest pending snapshot.
     if (liveSessions != 1) {
         _vocabularyImportError = [OLRimeSession vocabularyError:@"确认词典等待唯一写入会话"];
         if (error) *error = _vocabularyImportError;
@@ -223,7 +255,9 @@ static NSUInteger liveSessions;
     NSArray<NSString *> *phrases = _pendingPhrases;
     NSString *revision = _pendingRevision;
     _pendingPhrases = nil; _pendingRevision = nil;
-    NSString *name = [@"ol_vocabulary_" stringByAppendingString:[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""]];
+    // Deterministic hash avoids Rime's process-local cache when vocabulary changes while
+    // reusing already-compiled build artifacts on cold start so launch never stalls on deploy_schema.
+    NSString *name = olVocabularySchemaName(revision, phrases);
     NSMutableString *dictionary = [[NSString stringWithFormat:@"---\nname: %@\nversion: '1'\nsort: original\nuse_preset_vocabulary: false\n...\n", name] mutableCopy];
     NSMutableSet<NSString *> *seen = [NSMutableSet new];
     for (NSString *phrase in phrases) {
@@ -237,29 +271,43 @@ static NSUInteger liveSessions;
     NSMutableSet<NSString *> *keep = [NSMutableSet new];
     NSString *schemaID = @"pinyin_simp";
     if (seen.count) {
-        NSString *base = [NSString stringWithContentsOfFile:[_sharedPath stringByAppendingPathComponent:@"pinyin_simp.schema.yaml"] encoding:NSUTF8StringEncoding error:error];
-        if (!base || ![base containsString:@"translators: [punct_translator, script_translator]"]) success = NO;
-        NSString *schema = [base stringByReplacingOccurrencesOfString:@"schema_id: pinyin_simp" withString:[@"schema_id: " stringByAppendingString:name]];
-        schema = [schema stringByReplacingOccurrencesOfString:@"translators: [punct_translator, script_translator]" withString:@"translators: [punct_translator, script_translator, script_translator@base_pinyin]"];
-        schema = [schema stringByReplacingOccurrencesOfString:@"\ntranslator:\n" withString:@"\nbase_pinyin:\n"];
-        schema = [schema stringByAppendingFormat:@"\ntranslator:\n  dictionary: %@\n  enable_user_dict: false\n  enable_sentence: false\n  initial_quality: 100\n", name];
+        NSFileManager *fm = NSFileManager.defaultManager;
         NSString *dictPath = [_userPath stringByAppendingPathComponent:[name stringByAppendingString:@".dict.yaml"]];
         NSString *schemaPath = [_userPath stringByAppendingPathComponent:[name stringByAppendingString:@".schema.yaml"]];
-        if (success) success = [dictionary writeToFile:dictPath atomically:YES encoding:NSUTF8StringEncoding error:error]
-            && [schema writeToFile:schemaPath atomically:YES encoding:NSUTF8StringEncoding error:error];
-        if (success) {
-            try { success = rime_get_api()->deploy_schema(schemaPath.UTF8String); }
-            catch (const std::exception &) { success = NO; }
+        NSString *build = [_userPath stringByAppendingPathComponent:@"build"];
+        NSString *compiledTable = [build stringByAppendingPathComponent:[name stringByAppendingString:@".table.bin"]];
+        NSString *compiledSchema = [build stringByAppendingPathComponent:[name stringByAppendingString:@".schema.yaml"]];
+        BOOL alreadyCompiled = [fm fileExistsAtPath:dictPath]
+            && [fm fileExistsAtPath:schemaPath]
+            && [fm fileExistsAtPath:compiledTable]
+            && [fm fileExistsAtPath:compiledSchema];
+        if (!alreadyCompiled) {
+            NSString *base = [NSString stringWithContentsOfFile:[_sharedPath stringByAppendingPathComponent:@"pinyin_simp.schema.yaml"] encoding:NSUTF8StringEncoding error:error];
+            if (!base || ![base containsString:@"translators: [punct_translator, script_translator]"]) success = NO;
+            NSString *schema = [base stringByReplacingOccurrencesOfString:@"schema_id: pinyin_simp" withString:[@"schema_id: " stringByAppendingString:name]];
+            schema = [schema stringByReplacingOccurrencesOfString:@"translators: [punct_translator, script_translator]" withString:@"translators: [punct_translator, script_translator, script_translator@base_pinyin]"];
+            // Rime deploy_schema compiles only translator/dictionary. Make our
+            // isolated dictionary primary; preserve the existing script translator and
+            // pinyin_simp personal learning under a named namespace.
+            schema = [schema stringByReplacingOccurrencesOfString:@"\ntranslator:\n" withString:@"\nbase_pinyin:\n"];
+            schema = [schema stringByAppendingFormat:@"\ntranslator:\n  dictionary: %@\n  enable_user_dict: false\n  enable_sentence: false\n  initial_quality: 100\n", name];
+            if (success) success = [dictionary writeToFile:dictPath atomically:YES encoding:NSUTF8StringEncoding error:error]
+                && [schema writeToFile:schemaPath atomically:YES encoding:NSUTF8StringEncoding error:error];
+            if (success) {
+                try { success = rime_get_api()->deploy_schema(schemaPath.UTF8String); }
+                catch (const std::exception &) { success = NO; }
+            }
         }
         if (success) {
             schemaID = name;
             [keep addObject:dictPath]; [keep addObject:schemaPath];
-            NSString *build = [_userPath stringByAppendingPathComponent:@"build"];
-            for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:build error:nil]) {
+            for (NSString *file in [fm contentsOfDirectoryAtPath:build error:nil]) {
                 if ([file hasPrefix:name]) [keep addObject:[build stringByAppendingPathComponent:file]];
             }
         }
     }
+    // No composition is active; destroying this session flushes Rime's own
+    // learning normally. We never replace or directly open personal userdb.
     RimeSessionId previous = _session;
     RimeSessionId replacement = rime_get_api()->create_session();
     if (!replacement || !rime_get_api()->select_schema(replacement, schemaID.UTF8String)) {

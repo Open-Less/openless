@@ -366,4 +366,47 @@ struct AccountSettingsTests {
     #expect(decoded)
     #expect(fixture.commands == ["status"])
   }
+
+  @Test func cancelCurrentOperationReleasesHungPrepareEnableImmediately() async throws {
+    var continuation: CheckedContinuation<Data, any Error>?
+    let model = AccountSettings(
+      request: { _ in try await withCheckedThrowingContinuation { continuation = $0 } },
+      operationTimeoutSeconds: 10
+    )
+    let task = Task { await model.prepareEnable() }
+    while continuation == nil { await Task.yield() }
+    #expect(model.operation == .preparingEnable)
+    #expect(model.isCurrentOperationCancellable)
+    model.cancelCurrentOperation()
+    let result = await task.value
+    #expect(result == nil)
+    #expect(model.operation == nil)
+    #expect(model.notice == "操作已取消。")
+    #expect(model.error == nil)
+    continuation?.resume(throwing: CancellationError())
+  }
+
+  @Test func boundedTimeoutFailsHungPrepareEnableAndLoadCleanly() async throws {
+    var loadCont: CheckedContinuation<Data, any Error>?
+    let loadModel = AccountSettings(
+      request: { _ in try await withCheckedThrowingContinuation { loadCont = $0 } },
+      operationTimeoutSeconds: 0.05
+    )
+    await loadModel.load()
+    #expect(loadModel.operation == nil)
+    #expect(loadModel.status == nil)
+    #expect(loadModel.error != nil)
+    loadCont?.resume(throwing: CancellationError())
+
+    var prepCont: CheckedContinuation<Data, any Error>?
+    let prepModel = AccountSettings(
+      request: { _ in try await withCheckedThrowingContinuation { prepCont = $0 } },
+      operationTimeoutSeconds: 0.05
+    )
+    let prepResult = await prepModel.prepareEnable()
+    #expect(prepResult == nil)
+    #expect(prepModel.operation == nil)
+    #expect(prepModel.error == AccountSyncErrorCatalog.message(for: "transport_failed"))
+    prepCont?.resume(throwing: CancellationError())
+  }
 }

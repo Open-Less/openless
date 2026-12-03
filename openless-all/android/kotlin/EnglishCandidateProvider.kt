@@ -3,15 +3,12 @@ package com.openless.app
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.Executors
 
 /** English word suggestions backed by Rime's melt_eng schema plus local user words. */
 internal class EnglishCandidateProvider(context: Context) {
     private val appContext = context.applicationContext
     private val userFrequency = EnglishUserFrequency(context)
-    private val executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "openless-english-candidate").apply { isDaemon = true }
-    }
+    private val executor = LatestCandidateQuery()
     private val main = Handler(Looper.getMainLooper())
 
     private var session = ""
@@ -24,10 +21,11 @@ internal class EnglishCandidateProvider(context: Context) {
     fun queryTopN(prefix: String, limit: Int = 3, callback: (List<String>) -> Unit) {
         val normalized = prefix.trim().lowercase()
         if (normalized.isEmpty()) {
+            cancelPendingQuery()
             callback(emptyList())
             return
         }
-        executor.execute {
+        executor.lookup {
             val result = runCatching {
                 ensureLoaded()
                 val fromRime = queryRime(normalized)
@@ -74,7 +72,10 @@ internal class EnglishCandidateProvider(context: Context) {
         }
     }
 
+    fun cancelPendingQuery() = executor.cancelPending()
+
     fun shutdown() {
+        cancelPendingQuery()
         executor.execute {
             if (session.isNotEmpty()) {
                 runCatching { RimeTaskQueue.run { OpenLessRime.request("destroy", session) } }

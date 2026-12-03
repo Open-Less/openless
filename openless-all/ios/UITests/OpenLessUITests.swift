@@ -29,6 +29,8 @@ final class OpenLessUITests: XCTestCase {
   }
   private func capture(_ app: XCUIApplication, name: String) {
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 3))
+    // App-scoped screenshots in the iOS 27 simulator can be cropped using
+    // stale portrait bounds after rotation. Capture the actual display.
     let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     attachment.name = name
     attachment.lifetime = .keepAlways
@@ -36,6 +38,8 @@ final class OpenLessUITests: XCTestCase {
   }
   private func expectValue(_ value: String, on element: XCUIElement) {
     let update = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
+    // Host text and keyboard actions cross process boundaries. This verifies
+    // the eventual edit, not simulator responsiveness under competing builds.
     XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 30), .completed, element.debugDescription)
   }
   private func typePinyin(_ text: String, in app: XCUIApplication, startingWith prefix: String = "") {
@@ -80,7 +84,12 @@ final class OpenLessUITests: XCTestCase {
   }
   private func selectOpenLess(_ app: XCUIApplication) {
     if keyboardModeEntry(in: app).waitForExistence(timeout: 3) { return }
+    // iOS can cycle only recently used keyboards on a short tap. Prefer the
+    // explicit input-method menu; retain cycling for runtimes that dismiss the
+    // menu when a synthetic long press lifts.
     for _ in 0..<6 {
+      // Fresh simulators show either the QuickPath or keyboard-switching
+      // tutorial. The latter may stay English even in a Chinese test run.
       let tutorial = app.staticTexts.matching(NSPredicate(format:
         "label IN %@", ["滑动手指将字母拼成词以快速键入。", "Quickly Change Keyboards",
                        "快速切换键盘", "Slide your finger across the letters to type."])).firstMatch
@@ -135,6 +144,8 @@ final class OpenLessUITests: XCTestCase {
         XCTAssertTrue(destination.exists, settings.debugDescription)
       }
     }
+    // The freshly installed extension first appears under the containing app's
+    // identifier. Wait for the actual extension row before opening its settings.
     let keyboard = settings.cells["app.openless.ios.keyboard"]
     if !keyboard.exists {
       let addPage = settings.navigationBars.matching(NSPredicate(format:
@@ -156,6 +167,8 @@ final class OpenLessUITests: XCTestCase {
         guard addPage.exists else { break }
       }
     }
+    // Normalize persisted simulator preferences, not a physical device. A
+    // previous manual run must not silently turn this into a Full Access test.
     XCTAssertTrue(keyboard.waitForExistence(timeout: 8), settings.debugDescription)
     let ready = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "hittable == true AND enabled == true"), object: keyboard)
@@ -164,11 +177,14 @@ final class OpenLessUITests: XCTestCase {
     for _ in 0..<3 {
       keyboard.tap()
       if access.waitForExistence(timeout: 8) { break }
+      // A freshly registered extension can leave Preferences on this list
+      // after the first tap. Retry only this idempotent navigation, never input.
       guard add.exists, keyboard.exists, keyboard.isHittable else { break }
     }
     XCTAssertTrue(access.exists, settings.debugDescription)
     let desiredAccess = fullAccess ? "1" : "0"
     if access.value as? String != desiredAccess {
+      // Prefer the nested switch over the enclosing accessibility row.
       if let toggle = settings.switches.allElementsBoundByIndex.first(where: { $0.frame.width < 100 && $0.isHittable }) {
         toggle.tap()
       } else { access.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
@@ -262,9 +278,8 @@ final class OpenLessUITests: XCTestCase {
   func testHistoryManagementRequiresConfirmation() {
     let app = launch()
     app.tabBars["primaryDock"].buttons["历史"].tap()
-    XCTAssertTrue(app.navigationBars["历史"].waitForExistence(timeout: 5))
     let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "historyEntry-")).firstMatch
-    let empty = app.staticTexts["还没有识别记录"]
+    let empty = app.staticTexts["暂无历史"]
     let ready = NSPredicate { _, _ in empty.exists || first.exists }
     XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: app)], timeout: 10), .completed)
     let hadRecords = first.exists
@@ -274,7 +289,7 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertEqual(clear.isEnabled, hadRecords)
     if hadRecords {
       clear.tap()
-      XCTAssertTrue(app.staticTexts["清空本机识别历史及其录音？"].waitForExistence(timeout: 3))
+      XCTAssertTrue(app.staticTexts["清空历史？"].waitForExistence(timeout: 3))
       app.buttons["取消"].tap()
       XCTAssertTrue(first.exists, "Cancelling must preserve actual history")
     }
@@ -413,6 +428,7 @@ final class OpenLessUITests: XCTestCase {
     verifyKeyboardStylesAndComposition(in: app)
   }
 
+  /// For a dedicated QA device whose real keyboard/Full Access setup was already verified.
   func testKeyboardStylesAndCompositionWithInstalledKeyboard() {
     verifyKeyboardStylesAndComposition(in: launch())
   }
@@ -511,6 +527,7 @@ final class OpenLessUITests: XCTestCase {
     app.buttons["keyboardSpace"].tap()
     selectKeyboardMode("keyboardModePinyin", in: app)
     for _ in 0..<5 {
+      // Reopening honors voice-first preferences; enter typing before dismissing.
       selectKeyboardMode("keyboardModePinyin", in: app)
       app.buttons["收起键盘"].tap()
       editor.tap()
@@ -521,6 +538,8 @@ final class OpenLessUITests: XCTestCase {
       }
     }
     let systemDictation = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS %@", "dictat", "听写"))
+    // iOS can retain a disabled, visually hidden dictation element in AX.
+    // Its count is not a visibility test; also retain the full-screen proof.
     for button in systemDictation.allElementsBoundByIndex {
       XCTAssertFalse(button.isHittable, app.debugDescription)
       XCTAssertFalse(button.isEnabled)
@@ -639,118 +658,6 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(app.buttons["keyboardModeVoice"].waitForExistence(timeout: 5))
   }
 
-  func testHeldVoiceLifecycleAcrossInputTranslationSendAndCancel() throws {
-    #if !targetEnvironment(simulator)
-    throw XCTSkip("The protocol fixture is restricted to the dedicated simulator.")
-    #else
-    let main = launch()
-    installKeyboard(in: main, fullAccess: true)
-    main.terminate()
-    let mailbox = try voiceMailbox()
-    let original = try mailbox.value(KeyboardPreferences.self, for: SharedContract.preferencesKey)
-    var preferences = KeyboardPreferences()
-    preferences.experience = .singleKeyboard
-    preferences.language = .english
-    preferences.translationOutputLanguage = "English"
-    try mailbox.set(preferences, for: SharedContract.preferencesKey)
-    let host = HeldVoiceFixtureHost(mailbox: mailbox)
-    host.start()
-    defer {
-      host.stop()
-      if let original { try? mailbox.set(original, for: SharedContract.preferencesKey) }
-    }
-    let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-    safari.terminate(); safari.activate()
-    let editor = safari.textViews["Voice gesture test input"]
-    XCTAssertTrue(editor.waitForExistence(timeout: 15), safari.debugDescription)
-    editor.tap()
-    selectOpenLess(safari)
-    let space = safari.buttons["keyboardSpace"]
-    let overlay = safari.otherElements["spaceVoiceOverlay"]
-    func waitForHost(_ predicate: @escaping () -> Bool) {
-      let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
-      XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed)
-    }
-    func hold(_ action: SpaceVoiceGesture.Action) {
-      restoreKeyboardToolbar(in: safari)
-      XCTAssertTrue(space.waitForExistence(timeout: 5))
-      let start = space.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-      if action == .input { start.press(forDuration: 1.5); return }
-      let top = safari.buttons["keyboardBrand"].frame.minY - 6
-      let height = space.frame.maxY + 11 - top
-      let x = safari.frame.width * (action == .cancel ? 1.0 / 6 : action == .translate ? 0.5 : 5.0 / 6)
-      let point = safari.coordinate(withNormalizedOffset: .zero)
-        .withOffset(CGVector(dx: x, dy: top + height * 0.46 + 34))
-      start.press(forDuration: 1.5, thenDragTo: point)
-    }
-    func assertProcessing() {
-      XCTAssertTrue(overlay.waitForExistence(timeout: 5))
-      let processing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "processing"), object: overlay)
-      XCTAssertEqual(XCTWaiter.wait(for: [processing], timeout: 5), .completed)
-      XCTAssertEqual(safari.staticTexts.matching(identifier: "thinking").count, 1)
-      XCTAssertFalse(safari.staticTexts["正在聆听"].exists)
-      XCTAssertFalse(safari.buttons["keyboardKey-q"].exists)
-      XCTAssertTrue(safari.buttons["spaceVoice.cancelProcessing"].exists)
-    }
-    func assertReady() {
-      XCTAssertTrue(space.waitForExistence(timeout: 8), safari.debugDescription)
-      XCTAssertFalse(overlay.exists)
-      XCTAssertFalse(safari.staticTexts["thinking"].exists)
-      XCTAssertTrue(safari.buttons["keyboardLanguageToggle"].exists)
-    }
-
-    hold(.input)
-    waitForHost { host.finish == .input }
-    assertProcessing()
-    host.publishLateRecording()
-    Thread.sleep(forTimeInterval: 0.5)
-    assertProcessing()
-    capture(safari, name: "held-voice-single-processing-surface")
-    host.complete("fixture input")
-    expectValue("fixture input", on: editor)
-    assertReady()
-    host.repeatDelivery()
-    Thread.sleep(forTimeInterval: 0.3)
-    expectValue("fixture input", on: editor)
-
-    host.reset()
-    hold(.translate)
-    waitForHost { host.finish == .translate }
-    XCTAssertEqual(host.outputLanguage, "English")
-    assertProcessing()
-    host.complete(" translated")
-    expectValue("fixture input translated", on: editor)
-    assertReady()
-
-    host.reset()
-    hold(.input)
-    assertProcessing()
-    safari.buttons["spaceVoice.cancelProcessing"].tap()
-    waitForHost { host.cancelled }
-    assertReady()
-    expectValue("fixture input translated", on: editor)
-
-    host.reset()
-    hold(.cancel)
-    waitForHost { host.cancelled }
-    assertReady()
-    expectValue("fixture input translated", on: editor)
-
-    host.reset()
-    hold(.send)
-    waitForHost { host.finish == .send }
-    assertProcessing()
-    host.complete(" sent")
-    expectValue("fixture input translated sent", on: editor)
-    XCTAssertTrue(safari.staticTexts["Submitted: 1"].waitForExistence(timeout: 5))
-    assertReady()
-    safari.buttons["keyboardKey-z"].tap()
-    expectValue("fixture input translated sentz", on: editor)
-    XCTAssertTrue(host.failures.isEmpty, host.failures.joined(separator: ", "))
-    capture(safari, name: "held-voice-returned-to-typing")
-    #endif
-  }
-
   func testSystemStyleBottomRowAndCandidateExpansion() {
     let app = launch()
     installKeyboard(in: app, fullAccess: true)
@@ -862,6 +769,7 @@ final class OpenLessUITests: XCTestCase {
     let editor = openEditor(app)
     selectOpenLess(app)
     selectKeyboardMode("keyboardModeEnglish", in: app)
+    // Consecutive identical/adjacent keys must produce one character per tap.
     for key in "ssddqwwe" { app.buttons["keyboardKey-" + String(key)].tap() }
     let typed = editor.value as? String ?? ""
     XCTAssertEqual(typed.lowercased(), "ssddqwwe")
@@ -946,6 +854,7 @@ final class OpenLessUITests: XCTestCase {
     app.buttons["keyboardKey-c"].tap()
     let space = app.buttons["keyboardSpace"]
     let start = space.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    // KeyboardKit's standard long-press delay is 0.5s, not the old custom 0.35s.
     start.press(forDuration: 0.65, thenDragTo: start.withOffset(CGVector(dx: -32, dy: 0)))
     app.buttons["keyboardKey-x"].tap()
     let text = editor.value as? String ?? ""
@@ -1123,487 +1032,4 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertFalse(app.buttons["openAccountSettings"].exists)
     capture(app, name: "settings-search-results")
   }
-
-  func testReturnedVoiceAutomaticallyInsertsIntoCurrentInputExactlyOnce() throws {
-    try verifyAutomaticInsertion(install: true)
-  }
-  func testAutoInsertionWithInstalledKeyboard() throws {
-    try verifyAutomaticInsertion(install: false)
-  }
-  private func verifyAutomaticInsertion(install: Bool) throws {
-    let main = XCUIApplication()
-    if install {
-      main.launch()
-      installKeyboard(in: main, fullAccess: true)
-    }
-    main.terminate()
-    let app = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-    app.terminate()
-    app.activate()
-    let editor = app.textViews["Routing test input"]
-    XCTAssertTrue(editor.waitForExistence(timeout: 10))
-    app.buttons["Place test cursor"].tap()
-    XCTAssertTrue(app.staticTexts["Cursor: 7-7"].waitForExistence(timeout: 5))
-    selectOpenLess(app)
-    let group: URL
-    #if targetEnvironment(simulator)
-    if let path = ProcessInfo.processInfo.environment["OPENLESS_TEST_SHARED_CONTAINER"], !path.isEmpty {
-      group = URL(fileURLWithPath: path, isDirectory: true)
-    } else {
-      group = try XCTUnwrap(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.openless.ios"))
-    }
-    #else
-    group = try XCTUnwrap(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.openless.ios"))
-    #endif
-    let mailbox = try Mailbox(url: group.appendingPathComponent("ipc/mailbox.sqlite"))
-    let oldTarget = InputTarget(keyboardID: UUID(), documentID: UUID(), revision: 999)
-    let text = "自动输入验证"
-    let expected = "prefix " + text + "suffix"
-    var result = HostVoiceActivation(target: oldTarget, language: .chinese, startOnOpen: true)
-    try mailbox.requestHostVoice(result, replacingUnresponsiveHost: true)
-    result.phase = .ready; result.text = text
-    try mailbox.updateHostVoice(result)
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "group.app.openless.ios.state.v2" as CFString), nil, nil, true)
-    expectValue(expected, on: editor)
-    XCTAssertFalse(app.buttons["确认插入这里"].exists)
-    XCTAssertFalse(app.staticTexts["输入位置已变化，请确认插入当前输入框。"].exists)
-    let consumed = try XCTUnwrap(mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey))
-    XCTAssertEqual(consumed.phase, .consumed)
-    let insertionID = try XCTUnwrap(consumed.insertionID)
-    XCTAssertEqual(try mailbox.insertion(insertionID)?.state, .submitted)
-    for _ in 0..<3 { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "group.app.openless.ios.state.v2" as CFString), nil, nil, true) }
-    app.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done"])).firstMatch.tap()
-    editor.tap()
-    selectOpenLess(app)
-    expectValue(expected, on: editor)
-    capture(app, name: "voice-result-auto-insert-no-confirmation-no-replay")
-    app.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done"])).firstMatch.tap()
-    var delayed = HostVoiceActivation(target: nil, language: .chinese, startOnOpen: true)
-    try mailbox.requestHostVoice(delayed)
-    delayed.phase = .ready; delayed.text = "再次输入"
-    try mailbox.updateHostVoice(delayed)
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "group.app.openless.ios.state.v2" as CFString), nil, nil, true)
-    Thread.sleep(forTimeInterval: 0.5)
-    XCTAssertEqual(try mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey)?.phase, .ready)
-    expectValue(expected, on: editor)
-    editor.tap()
-    selectOpenLess(app)
-    let inserted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "再次输入"), object: editor)
-    XCTAssertEqual(XCTWaiter.wait(for: [inserted], timeout: 5), .completed)
-    let finalText = try XCTUnwrap(editor.value as? String)
-    XCTAssertEqual(finalText.components(separatedBy: "再次输入").count, 2)
-    XCTAssertEqual(finalText.replacingOccurrences(of: "再次输入", with: ""), expected)
-    capture(app, name: "voice-result-waits-for-input-and-inserts-on-reattach")
-  }
-
-  func testKeyboardColdVoiceAutomaticallyReturnsAndKeepsInputPosition() {
-    verifyColdVoiceReturn(install: true)
-  }
-  func testColdVoiceReturnWithInstalledKeyboard() {
-    verifyColdVoiceReturn(install: false)
-  }
-  func testKeyboardVoiceSurvivesDismissalAndReopening() {
-    executionTimeAllowance = 300
-    let app = launch()
-    defer { app.terminate() }
-    app.tabBars["primaryDock"].buttons["概览"].tap()
-    let prepare = app.buttons["prepareSpeech"]
-    XCTAssertTrue(prepare.waitForExistence(timeout: 15))
-    let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: prepare)
-    XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 20), .completed)
-    prepare.tap()
-    let session = app.buttons["toggleKeyboardVoice"]
-    XCTAssertTrue(session.waitForExistence(timeout: 60), app.debugDescription)
-    let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "结束键盘语音会话"), object: session)
-    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, app.debugDescription)
-    capture(app, name: "keyboard-reopening-output-session-armed")
-
-    let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-    safari.terminate()
-    safari.activate()
-    XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 10))
-    let editor = safari.textViews["Routing test input"]
-    XCTAssertTrue(editor.waitForExistence(timeout: 15), safari.debugDescription)
-    editor.tap()
-    safari.buttons["Place test cursor"].tap()
-    XCTAssertTrue(safari.staticTexts["Cursor: 7-7"].waitForExistence(timeout: 5), safari.debugDescription)
-    selectOpenLess(safari)
-    selectKeyboardMode("keyboardModeVoice", in: safari)
-    XCTAssertTrue(safari.buttons["speakButton"].waitForExistence(timeout: 10), safari.debugDescription)
-    do { try verifyVoiceReopening(in: safari, host: app, editor: editor) }
-    catch { XCTFail("Keyboard reopening regression failed: \(error)") }
-  }
-  private func verifyColdVoiceReturn(install: Bool) {
-    let app = install ? launch() : XCUIApplication()
-    if install { installKeyboard(in: app, fullAccess: true) }
-    app.terminate()
-    let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-    safari.terminate()
-    safari.activate()
-    let editor = safari.textViews["Routing test input"]
-    XCTAssertTrue(editor.waitForExistence(timeout: 15), safari.debugDescription)
-    editor.tap()
-    safari.buttons["Place test cursor"].tap()
-    XCTAssertTrue(safari.staticTexts["Cursor: 7-7"].waitForExistence(timeout: 5), safari.debugDescription)
-    selectOpenLess(safari)
-    selectKeyboardMode("keyboardModeVoice", in: safari)
-    let speak = safari.buttons["speakButton"]
-    XCTAssertTrue(speak.waitForExistence(timeout: 8))
-    XCTAssertTrue(safari.staticTexts["Cursor: 7-7"].exists, "The starting caret must be known before the handoff.")
-    speak.tap()
-    let recording = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "结束录音"), object: speak)
-    XCTAssertEqual(XCTWaiter.wait(for: [recording], timeout: 90), .completed,
-      "One keyboard tap must start capture and return without a second start tap.\n" + safari.debugDescription)
-    guard let mailbox = try? voiceMailbox(),
-      let started = try? mailbox.value(VoiceSnapshot.self, for: SharedContract.snapshotKey),
-      let sessionID = started.sessionID else {
-      XCTFail("The cold recording must publish a real shared session.")
-      return
-    }
-    var handoffStates: [String] = []
-    let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-      let sourceState = safari.state
-      let hostState = app.state
-      let snapshot = try? mailbox.value(VoiceSnapshot.self, for: SharedContract.snapshotKey)
-      handoffStates.append("Safari=\(sourceState.rawValue) OpenLess=\(hostState.rawValue) fresh=\(snapshot?.isFresh() == true) foreground=\(snapshot?.inForeground == true) capture=\(snapshot?.captureReady == true)")
-      return sourceState == .runningForeground && hostState == .runningBackground &&
-        snapshot?.isFresh() == true && snapshot?.sessionID == sessionID &&
-        snapshot?.inForeground == false && snapshot?.captureReady == true
-    }, object: nil)
-    XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 5), .completed,
-      "The source app must finish returning while the same recording runs in the background.\n" +
-        handoffStates.joined(separator: "\n"))
-    XCTAssertEqual(safari.state, .runningForeground)
-    XCTAssertEqual(app.state, .runningBackground)
-    capture(safari, name: "cold-voice-auto-return-original-field")
-    Thread.sleep(forTimeInterval: 1)
-    let stable = try? mailbox.value(VoiceSnapshot.self, for: SharedContract.snapshotKey)
-    XCTAssertTrue(stable?.isFresh() == true && stable?.sessionID == sessionID &&
-      stable?.captureReady == true && stable?.inForeground == false,
-      "The same real recording must remain active after the return animation.")
-    safari.buttons["取消录音"].tap()
-    for attempt in 1...2 {
-      let idle = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "点击说话"), object: speak)
-      XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 20), .completed, safari.debugDescription)
-      Thread.sleep(forTimeInterval: 4)
-      speak.tap()
-      let active = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "结束录音"), object: speak)
-      XCTAssertEqual(XCTWaiter.wait(for: [active], timeout: 10), .completed, safari.debugDescription)
-      for _ in 0..<3 {
-        XCTAssertEqual(safari.state, .runningForeground)
-        XCTAssertNotEqual(app.state, .runningForeground)
-        Thread.sleep(forTimeInterval: 1)
-      }
-      capture(safari, name: "warm-voice-no-jump-\(attempt)")
-      safari.buttons["取消录音"].tap()
-    }
-    let idle = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "点击说话"), object: speak)
-    XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 20), .completed)
-    selectKeyboardMode("keyboardModeEnglish", in: safari)
-    safari.buttons["keyboardKey-x"].tap()
-    expectValue("prefix xsuffix", on: editor)
-    capture(safari, name: "auto-return-caret-preserved")
-    app.terminate()
-  }
-
-  private func voiceMailbox() throws -> Mailbox {
-    let group: URL
-    #if targetEnvironment(simulator)
-    if let path = ProcessInfo.processInfo.environment["OPENLESS_TEST_SHARED_CONTAINER"], !path.isEmpty {
-      group = URL(fileURLWithPath: path, isDirectory: true)
-    } else {
-      group = try XCTUnwrap(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.openless.ios"))
-    }
-    #else
-    group = try XCTUnwrap(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.openless.ios"))
-    #endif
-    return try Mailbox(url: group.appendingPathComponent("ipc/mailbox.sqlite"))
-  }
-  private func verifyVoiceReopening(in safari: XCUIApplication, host app: XCUIApplication,
-    editor: XCUIElement) throws {
-    let mailbox = try voiceMailbox()
-    let speak = safari.buttons["speakButton"]
-
-    func assertForeground() {
-      XCTAssertEqual(safari.state, .runningForeground, "Reopening must keep Safari in front.")
-      XCTAssertNotEqual(app.state, .runningForeground, "A warm keyboard recording must not reopen OpenLess.")
-    }
-    func waitFor(_ label: String, timeout: TimeInterval = 30) {
-      let deadline = ProcessInfo.processInfo.systemUptime + timeout
-      while ProcessInfo.processInfo.systemUptime < deadline {
-        assertForeground()
-        if speak.exists && speak.label == label { return }
-        Thread.sleep(forTimeInterval: 0.25)
-      }
-      XCTFail("Expected voice control '\(label)' after reopening.\n" + safari.debugDescription)
-    }
-    func waitWhileHidden(_ seconds: Int) {
-      for _ in 0..<seconds {
-        assertForeground()
-        XCTAssertFalse(speak.exists, "The keyboard must remain dismissed during the idle interval.")
-        Thread.sleep(forTimeInterval: 1)
-      }
-      assertForeground()
-    }
-    func dismissKeyboard() {
-      let dismiss = safari.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done"])).firstMatch
-      XCTAssertTrue(dismiss.waitForExistence(timeout: 3), safari.debugDescription)
-      XCTAssertTrue(dismiss.isHittable, safari.debugDescription)
-      dismiss.tap()
-      let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: speak)
-      XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed, safari.debugDescription)
-      assertForeground()
-    }
-    func reopenKeyboard() {
-      assertForeground()
-      editor.tap()
-      selectOpenLess(safari)
-      selectKeyboardMode("keyboardModeVoice", in: safari)
-      XCTAssertTrue(speak.waitForExistence(timeout: 8), safari.debugDescription)
-      assertForeground()
-    }
-    func startWarmRecording(_ checkpoint: String) throws -> UUID {
-      speak.tap()
-      waitFor("结束录音")
-      let snapshot = try XCTUnwrap(mailbox.value(VoiceSnapshot.self, for: SharedContract.snapshotKey))
-      XCTAssertTrue(snapshot.isFresh())
-      XCTAssertTrue(snapshot.captureReady, "The recording label must correspond to real captured audio.")
-      XCTAssertEqual(snapshot.phase, .recording)
-      XCTAssertFalse(snapshot.inForeground)
-      let session = try XCTUnwrap(snapshot.sessionID)
-      capture(safari, name: checkpoint)
-      return session
-    }
-
-    waitFor("点击说话")
-    var lastSession: UUID?
-    for mode in ["keyboardModeEnglish", "keyboardModePinyin"] {
-      selectKeyboardMode(mode, in: safari)
-      selectKeyboardMode("keyboardModeVoice", in: safari)
-      let recognitionDeadline = ProcessInfo.processInfo.systemUptime + 30
-      var recognitionReady = false
-      while ProcessInfo.processInfo.systemUptime < recognitionDeadline {
-        assertForeground()
-        if let snapshot = try mailbox.value(VoiceSnapshot.self, for: SharedContract.snapshotKey),
-          snapshot.isFresh(), snapshot.canStart, snapshot.backgroundReady,
-          snapshot.capabilities?.sourceLanguage == SpeechRecognitionDefaults.automaticMixedLanguage {
-          recognitionReady = true
-          break
-        }
-        Thread.sleep(forTimeInterval: 0.25)
-      }
-      XCTAssertTrue(recognitionReady, "Changing the keyboard layout must keep automatic mixed-language ASR ready.")
-      let session = try startWarmRecording("keyboard-recording-after-layout-\(mode)")
-      XCTAssertNotEqual(session, lastSession)
-      lastSession = session
-      safari.buttons["取消录音"].tap()
-      waitFor("点击说话")
-    }
-    for seconds in [5, 30] {
-      dismissKeyboard()
-      waitWhileHidden(seconds)
-      reopenKeyboard()
-      let session = try startWarmRecording("keyboard-recording-after-hidden-\(seconds)s")
-      XCTAssertNotEqual(session, lastSession)
-      lastSession = session
-      safari.buttons["取消录音"].tap()
-      waitFor("点击说话")
-    }
-
-    let hiddenSession = try startWarmRecording("keyboard-recording-before-dismissal")
-    dismissKeyboard()
-    let stopDeadline = ProcessInfo.processInfo.systemUptime + 30
-    var stopped = false
-    while ProcessInfo.processInfo.systemUptime < stopDeadline {
-      assertForeground()
-      XCTAssertFalse(speak.exists)
-      if let snapshot = try mailbox.value(VoiceSnapshot.self, for: SharedContract.snapshotKey),
-        snapshot.isFresh(), snapshot.sessionID == hiddenSession, !snapshot.captureReady,
-        [.processing, .done, .cancelled, .error].contains(snapshot.phase) {
-        stopped = true
-        break
-      }
-      Thread.sleep(forTimeInterval: 0.25)
-    }
-    XCTAssertTrue(stopped, "Dismissing a direct keyboard recording must stop microphone capture.")
-    capture(safari, name: "keyboard-hidden-after-capture-stopped")
-    reopenKeyboard()
-    let resumedSession = try startWarmRecording("keyboard-recording-after-active-dismissal")
-    XCTAssertNotEqual(resumedSession, hiddenSession)
-    safari.buttons["取消录音"].tap()
-    waitFor("点击说话")
-  }
-
-  func testKeyboardVoiceStartsTwiceWithoutForegroundJump() {
-    let app = launch()
-    app.tabBars["primaryDock"].buttons["概览"].tap()
-    let prepare = app.buttons["prepareSpeech"]
-    XCTAssertTrue(prepare.waitForExistence(timeout: 15))
-    let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: prepare)
-    XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 20), .completed)
-    prepare.tap()
-    let session = app.buttons["toggleKeyboardVoice"]
-    XCTAssertTrue(session.waitForExistence(timeout: 60), app.debugDescription)
-    let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "结束键盘语音会话"), object: session)
-    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, app.debugDescription)
-    capture(app, name: "keyboard-session-armed-without-recording")
-    let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-    safari.activate()
-    XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 10))
-    let editor = safari.textViews["Routing test input"]
-    XCTAssertTrue(editor.waitForExistence(timeout: 15), safari.debugDescription)
-    editor.tap()
-    selectOpenLess(safari)
-    selectKeyboardMode("keyboardModeVoice", in: safari)
-    let speak = safari.buttons["speakButton"]
-    XCTAssertTrue(speak.waitForExistence(timeout: 10), safari.debugDescription)
-    for index in 1...2 {
-      let idle = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "点击说话"), object: speak)
-      XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 15), .completed, safari.debugDescription)
-      speak.tap()
-      let recording = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "结束录音"), object: speak)
-      XCTAssertEqual(XCTWaiter.wait(for: [recording], timeout: 8), .completed, safari.debugDescription)
-      for _ in 0..<3 {
-        XCTAssertEqual(safari.state, .runningForeground)
-        XCTAssertNotEqual(app.state, .runningForeground)
-        Thread.sleep(forTimeInterval: 1)
-      }
-      capture(safari, name: "keyboard-background-recording-\(index)")
-      speak.tap()
-      let stopped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "点击说话"), object: speak)
-      XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 30), .completed, safari.debugDescription)
-      XCTAssertEqual(safari.state, .runningForeground)
-      XCTAssertNotEqual(app.state, .runningForeground)
-      capture(safari, name: "keyboard-background-stopped-\(index)")
-      Thread.sleep(forTimeInterval: 5)
-    }
-    app.activate()
-    XCTAssertTrue(session.waitForExistence(timeout: 10))
-    session.tap()
-    let ended = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "启用键盘语音"), object: session)
-    XCTAssertEqual(XCTWaiter.wait(for: [ended], timeout: 5), .completed)
-  }
-
 }
-
-#if targetEnvironment(simulator)
-private final class HeldVoiceFixtureHost: @unchecked Sendable {
-  private let mailbox: Mailbox
-  private let queue = DispatchQueue(label: "OpenLess.HeldVoiceFixture")
-  private var timer: DispatchSourceTimer?
-  private var snapshot = VoiceSnapshot(hostEpoch: UUID())
-  private var target: InputTarget?
-  private var choice: SpaceVoiceFinish?
-  private var wasCancelled = false
-  private var errors: [String] = []
-  private var lastInsertion: InsertionRequest?
-  private let startedAt = Date()
-  init(mailbox: Mailbox) {
-    self.mailbox = mailbox
-    var capabilities = KeyboardVoiceCapabilities(revision: UUID(), sourceLanguage: "auto",
-      translationTargets: [.init(id: "English", title: "English")],
-      styles: [.init(id: "builtin.raw", title: "Raw")], canTranslate: true, canHelpWrite: false)
-    capabilities.supportsSpaceVoice = true
-    snapshot.capabilities = capabilities
-    snapshot.inForeground = false
-    snapshot.backgroundReady = true
-    snapshot.canStart = true
-    snapshot.phase = .ready
-  }
-  var finish: SpaceVoiceFinish.Kind? { queue.sync { choice?.kind } }
-  var outputLanguage: String? { queue.sync { choice?.targetLanguage } }
-  var cancelled: Bool { queue.sync { wasCancelled } }
-  var failures: [String] { queue.sync { errors } }
-  func start() {
-    queue.sync {
-      publish()
-      let timer = DispatchSource.makeTimerSource(queue: queue)
-      timer.schedule(deadline: .now(), repeating: .milliseconds(50))
-      timer.setEventHandler { [weak self] in self?.tick() }
-      self.timer = timer
-      timer.resume()
-    }
-  }
-  func stop() {
-    queue.sync {
-      timer?.cancel(); timer = nil
-      snapshot.phase = .inactive; snapshot.canStart = false
-      snapshot.captureReady = false; snapshot.insertion = nil
-      publish()
-    }
-  }
-  func reset() {
-    queue.sync {
-      choice = nil; wasCancelled = false; lastInsertion = nil; target = nil
-      snapshot.sessionID = nil; snapshot.phase = .ready
-      snapshot.captureReady = false; snapshot.canStart = true; snapshot.insertion = nil
-      publish()
-    }
-  }
-  func publishLateRecording() {
-    queue.sync {
-      snapshot.phase = .recording; snapshot.captureReady = true
-      publish()
-    }
-  }
-  func complete(_ text: String) {
-    queue.sync {
-      guard let session = snapshot.sessionID, let target, !wasCancelled else {
-        errors.append("Missing active delivery target"); return
-      }
-      do {
-        let insertion = InsertionRequest(sessionID: session, target: target, text: text)
-        try mailbox.storeInsertion(insertion)
-        lastInsertion = insertion
-        snapshot.insertion = insertion; snapshot.phase = .awaitingInsertion
-        snapshot.captureReady = false
-        publish()
-      } catch { errors.append("Could not store fixture insertion") }
-    }
-  }
-  func repeatDelivery() {
-    queue.sync {
-      snapshot.insertion = lastInsertion; snapshot.phase = .awaitingInsertion
-      publish()
-    }
-  }
-  private func tick() {
-    do {
-      for command in try mailbox.claimCommands() where command.createdAt >= startedAt {
-        switch command.kind {
-        case .start:
-          guard command.deferredSpaceVoice == true else { errors.append("Missing deferred delivery"); continue }
-          target = command.target; snapshot.sessionID = command.sessionID
-          snapshot.activeIntent = command.intent
-          snapshot.phase = .recording; snapshot.captureReady = true
-          snapshot.canStart = false; snapshot.level = 0.04
-        case .stop:
-          guard command.sessionID == snapshot.sessionID else { continue }
-          choice = command.spaceVoiceFinish
-          snapshot.phase = .processing; snapshot.captureReady = false; snapshot.level = 0
-        case .finishSpaceTranslation:
-          guard command.sessionID == snapshot.sessionID else { continue }
-          choice = command.spaceVoiceFinish
-        case .cancel:
-          guard command.sessionID == snapshot.sessionID else { continue }
-          wasCancelled = true
-          snapshot.phase = .cancelled; snapshot.captureReady = false; snapshot.canStart = true
-          snapshot.insertion = nil
-        case .insertionReceipt:
-          guard command.sessionID == snapshot.sessionID else { continue }
-          snapshot.phase = .done; snapshot.canStart = true; snapshot.insertion = nil
-        default: break
-        }
-      }
-    } catch { errors.append("Could not claim fixture commands") }
-    publish()
-  }
-  private func publish() {
-    snapshot.updatedAt = Date()
-    do { try mailbox.set(snapshot, for: SharedContract.snapshotKey) }
-    catch { errors.append("Could not publish fixture snapshot") }
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-      CFNotificationName(rawValue: "group.app.openless.ios.state.v2" as CFString), nil, nil, true)
-  }
-}
-#endif

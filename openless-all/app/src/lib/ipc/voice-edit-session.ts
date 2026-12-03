@@ -7,6 +7,7 @@ export type VoiceEditPhase =
   | 'applying'
   | 'preview'
   | 'committing'
+  | 'outcome_unknown'
   | 'completed'
   | 'cancelled';
 

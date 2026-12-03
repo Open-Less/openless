@@ -4,7 +4,14 @@ import { HeadingText } from '../../ui/layout/HeadingText';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { toUserFacingError } from '../../lib/userFacingError';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
-// Local ASR model management page (catalog, downloads, and engine status).
+// LocalAsr.tsx — local ASR model management page.
+//
+// Features:
+//  - Top: currently active model + mirror source switch
+//  - Model list: each row = real size / progress / [download|cancel|delete|set default]
+//  - Real size is fetched live from the selected model source via fetchLocalAsrRemoteInfo, never hardcoded
+//  - Listens to the `local-asr-download-progress` event to refresh progress in real time
+//  - Download button disabled when the engine is unavailable on Windows; see issue #256
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -79,7 +86,7 @@ import { Card } from '../../ui/layout/Card';
 import { Collapsible } from '../../ui/controls/Collapsible';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Pill } from '../../ui/controls/Pill';
-import { getRuntimeOS, isTauriHost } from '../../runtime/environment';
+import { getRuntimeOS, isLinuxHost, isTauriHost } from '../../runtime/environment';
 import { getPlatformCapabilities } from '../../runtime/platform';
 import {
   DownloadDialog,
@@ -102,10 +109,19 @@ import {
 import { useLocalModelTrial, type TrialProvider } from './useLocalModelTrial';
 import { useModelMetadata } from './useModelMetadata';
 
+// The Foundry Local Whisper backend is compiled only on Windows (foundry_local_sdk is Windows-only);
+// on other platforms the runtime is a stub that is always unavailable. The cards, status fetches, and
+// event subscriptions on this page must be OS-gated so macOS / Linux users never see Windows-only UI.
+//
+// The MLX build of Qwen3-ASR compiles only on Apple Silicon; C/CPU builds cover macOS / Linux.
+// The Qwen3 model management UI stays desktop-gated; the actual backend follows platform
+// capabilities and the chosen channel.
 const OS = getRuntimeOS();
 const IS_WINDOWS = OS === 'win';
 const IS_QWEN_PLATFORM = OS === 'mac';
-const IS_SHERPA_PLATFORM = IS_WINDOWS || OS === 'android';
+// sherpa-onnx models: Windows and arm64 Android (this page only shows where
+// the backend reports local ASR support). Foundry stays Windows-only.
+const IS_SHERPA_PLATFORM = IS_WINDOWS || OS === 'android' || isLinuxHost();
 
 function effectiveModelMirror(modelId: string, mirror: string): LocalAsrMirror {
   if (mirror === 'modelscope' && !modelId.startsWith('qwen3-asr-')) return 'huggingface';
@@ -117,7 +133,10 @@ function effectiveSherpaMirror(mirror: string): string {
 }
 
 interface LocalAsrProps {
-  /// When true, omits outer page chrome for embedding inside Settings.
+  /// `embedded=true` renders this as a child of the Advanced settings page (Settings → Advanced);
+  /// it then skips the outer page padding/height, PageHeader, and standalone warning Card — the
+  /// host AdvancedSection owns those (including unifying the warning into the page-top overlay popup).
+  /// `embedded=false` (default) keeps the original full-page style.
   embedded?: boolean;
 }
 
@@ -126,6 +145,9 @@ interface LocalAsrContentWrapperProps {
   children: ReactNode;
 }
 
+// Must stay a module-level component: if defined inside the LocalAsr render function, any setState
+// from the 3s refresh creates a new component type and React remounts the whole subtree, wiping
+// interaction state of Collapsible / SelectLite children.
 function LocalAsrContentWrapper({ embedded, children }: LocalAsrContentWrapperProps) {
   if (embedded) return <>{children}</>;
   return (
@@ -197,6 +219,8 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }));
   const stackLayout = useLayoutStack(1000);
   const { prefs, updatePrefs } = useHotkeySettings();
+  // The selected channel owns routing. Preferences only remember local model
+  // configuration and may still contain a legacy provider after switching away.
   const [activeAsrProvider, setResolvedAsrProvider] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -235,9 +259,12 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     };
   }, []);
   const [settings, setSettings] = useState<LocalAsrSettings | null>(null);
+  // Wait for the native capability query so Intel Macs never flash the MLX channel first.
   const [supportsQwen3Mlx, setSupportsQwen3Mlx] = useState(false);
   const [models, setModels] = useState<LocalAsrModelStatus[]>([]);
+  // Two-pane board: the right side shows the selected model (defaults to the first downloaded one).
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
+  // Download dialog toggle: opened from the sidebar "download new model" / board "download" actions.
   const [downloadDialogOpen, setDownloadDialogOpen] = useState(false);
   const [progress, setProgress] = useState<Record<string, LocalAsrDownloadProgress>>({});
   const [error, setError] = useState<string | null>(null);
@@ -289,6 +316,8 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   const sherpaRefreshTimer = useRef<number | null>(null);
   const sherpaDownloadRefreshTimer = useRef<number | null>(null);
   const foundrySelectionDirty = useRef(false);
+  // Row container shared by the three Foundry SelectLites: SelectLite's onChange has no
+  // e.currentTarget, so scroll preservation walks up from this container to find .ol-thinscroll.
   const foundryControlsRef = useRef<HTMLDivElement>(null);
   const selectedFoundryAliasRef = useRef<FoundryLocalAsrModelAlias>('whisper-small');
   const sherpaSelectionDirty = useRef(false);
@@ -309,6 +338,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     setDownloadDialogOpen(open);
   };
 
+  // Clearing the interval only stops the next tick; the generation guard also discards in-flight async results.
   const makeRefreshGuard = (): RefreshGuard => {
     const generation = refreshGenerationRef.current;
     return () => generation === refreshGenerationRef.current && !downloadDialogOpenRef.current;
@@ -323,6 +353,8 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   };
 
   const scheduleScrollGuardRestore = () => {
+    // issue #470: the immediate frames are covered by the rAF + nested rAF below (≈0-32ms), so the equivalent
+    // setTimeout(…,0) was removed; the 80ms / 200ms shots remain to catch async reflows after rAF (e.g. late images).
     window.setTimeout(restoreScrollGuard, 80);
     window.setTimeout(restoreScrollGuard, 200);
     window.requestAnimationFrame(() => {
@@ -542,8 +574,12 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Pause the 3s poll while the download dialog is open: the dialog is a static catalog picker and poll
+  // setStates reshuffle board content behind the translucent mask, which is visibly jumping. Polling
+  // restarts automatically when the dialog closes (the effect keyed on downloadDialogOpen rebuilds the interval).
   useEffect(() => {
     if (downloadDialogOpen) return;
+    // Skip ticks while the window is hidden; catch up immediately once it becomes visible again.
     const pollTimer = window.setInterval(() => {
       if (document.hidden) return;
       void refresh();
@@ -560,6 +596,9 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [downloadDialogOpen]);
 
+  // Engine status is now emitted by the backend (load/release/keepLoadedSecs changes), so the frontend never polls.
+  // Still fetch the initial value on mount, then listen to `local-asr:engine-changed` for updates.
+  // Tauri only (the browser dev mock has no events).
   useEffect(() => {
     if (!isTauriHost()) return;
     void refreshEngineStatus();
@@ -580,6 +619,8 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Opening Services is local-only. Fetch remote metadata only for the model
+  // selected in the download dialog; concurrent renders share the same request.
   useEffect(() => {
     if (!downloadDialogOpen || !selectedModelId || !settings) return;
     const entry = allSidebarEntries.find((e) => e.id === selectedModelId);
@@ -595,6 +636,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [downloadDialogOpen, selectedModelId, settings?.mirror]);
 
+  // Subscribe to download progress events — Tauri only (the browser dev mock has no events).
   useEffect(() => {
     if (!isTauriHost()) return;
     let unlisten: undefined | (() => void);
@@ -603,6 +645,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       const off = await listenModelProgress('local-asr-download-progress', (payload) => {
         if (cancelled) return;
         if (payload.phase === 'cancelled') {
+          // On cancel, drop the entry; whether the bar still shows is decided by hasPartial
           setProgress((prev) => {
             const next = { ...prev };
             delete next[payload.modelId];
@@ -670,7 +713,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (!isTauriHost() || !IS_SHERPA_PLATFORM) return;
+    if (!(isTauriHost() || isLinuxHost()) || !IS_SHERPA_PLATFORM) return;
     let unlisten: undefined | (() => void);
     let cancelled = false;
     (async () => {
@@ -700,7 +743,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (!isTauriHost() || !IS_SHERPA_PLATFORM) return;
+    if (!(isTauriHost() || isLinuxHost()) || !IS_SHERPA_PLATFORM) return;
     let unlisten: undefined | (() => void);
     let cancelled = false;
     (async () => {
@@ -1179,6 +1222,9 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
 
   const handleDownload = async (modelId: string) => {
     setBusyModelId(modelId);
+    // On re-download, seed with a locally known value before the first backend event arrives so the bar
+    // doesn't jump from 0% to the real position. Priority: last progress entry (usually gone after cancel)
+    // → downloadedBytes in models (optimistically written on cancel).
     const model = models.find((m) => m.id === modelId);
     const initialDownloaded = progress[modelId]?.bytesDownloaded ?? model?.downloadedBytes ?? 0;
     setProgress((prev) => ({
@@ -1221,6 +1267,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   };
 
   const handleCancel = async (modelId: string) => {
+    // bytesDownloaded in the Progress event is backend in_flight + already_done — the real byte count
     const lastBytes = progress[modelId]?.bytesDownloaded ?? 0;
     try {
       await cancelLocalAsrDownload(modelId);
@@ -1229,6 +1276,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         delete next[modelId];
         return next;
       });
+      // Optimistic update: flip hasPartial immediately instead of waiting for the listener's 200ms refresh
       if (lastBytes > 0) {
         setModels((prev) =>
           prev.map((m) => (m.id === modelId ? { ...m, downloadedBytes: lastBytes } : m)),
@@ -1269,6 +1317,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     }
   };
 
+  // Clean up the staging directory of an interrupted download; installed models are unaffected (guaranteed by the backend).
   const handleCleanupIncomplete = async (modelId: string, displayName: string) => {
     await askDelete(
       displayName,
@@ -1306,6 +1355,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
 
   const handlePreload = async () => {
     try {
+      // After loading, the backend emits `local-asr:engine-changed`; the frontend updates without polling.
       await preloadLocalAsr();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1332,6 +1382,10 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   };
 
   const engineAvailable = settings?.engineAvailable ?? false;
+  // Reliable "downloading" test: busyModelId is cleared right after the download starts (the Rust command
+  // returns synchronously; the download runs on a backend thread), so the progress entry's phase is the
+  // trustworthy signal. Used for: 1) dialog busy — a mask click must not close the dialog; 2) disabling
+  // the "+ download new model" button while a download is in flight.
   const anyDownloadInFlight =
     Object.values(progress).some((p) => p.phase === 'started' || p.phase === 'progress') ||
     Object.values(sherpaDownloadProgress).some(
@@ -1489,8 +1543,14 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         ? t('localAsr.foundryRetryPrepare')
         : t('localAsr.sherpaPrepare');
 
+  // Unified model entries for the two-pane board (Qwen3 / sherpa-onnx / foundry normalized).
+  // allSidebarEntries = full catalog (used by the download dialog; lists not-downloaded/downloading/downloaded
+  // so the dialog can pick every fetchable model).
+  // sidebarEntries = only downloaded / downloading models (board; not-downloaded ones come from the
+  // "download new model" dialog).
   const allSidebarEntries = useMemo<SidebarModelEntry[]>(() => {
     const entries: SidebarModelEntry[] = [];
+    // macOS: Qwen3 / Whisper engines
     for (const m of models) {
       if (m.runtime !== 'generic' || !isLocalAsrModelSupportedOnOs(m, OS)) continue;
       const isWhisper = m.family === 'whisper';
@@ -1500,6 +1560,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       entries.push({
         id: m.id,
         name: m.id.replace(/^qwen3-asr-/, 'Qwen3-ASR ').replace(/^whisper-/, 'Whisper '),
+        // Catalog metadata comes from the Core descriptor snapshot; display no longer depends on live HuggingFace.
         displayName: m.displayName || undefined,
         languages: m.languages?.length ? m.languages : undefined,
         sizeBytes: m.sizeBytes ?? undefined,
@@ -1536,6 +1597,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
           progress[m.id]?.phase === 'failed' ? progress[m.id]?.error || t('localAsr.failed') : null,
       });
     }
+    // Windows：sherpa-onnx + foundry
     for (const c of IS_SHERPA_PLATFORM ? sherpaCatalog : []) {
       const isDownloading =
         Boolean(sherpaDownloadProgress[c.alias]) &&
@@ -1561,7 +1623,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         isActive:
           sherpaStatus?.activeModel === c.alias && activeAsrProvider === 'sherpa-onnx-local',
         engine: 'sherpa',
-        runtimeLabel: OS === 'android' ? 'Android · sherpa-onnx' : 'Windows · sherpa-onnx',
+        runtimeLabel: `${OS === 'android' ? 'Android' : isLinuxHost() ? 'Linux' : 'Windows'} · sherpa-onnx`,
         downloadError:
           sherpaDownloadProgress[c.alias]?.phase === 'failed'
             ? sherpaDownloadProgress[c.alias]?.error || t('localAsr.failed')
@@ -1569,6 +1631,8 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       });
     }
     for (const c of IS_WINDOWS ? foundryCatalog : []) {
+      // Foundry downloads happen inside prepare (runtime/model/load phases) while cached is still false;
+      // the prepare progress is what marks "downloading" and keeps the entry alive.
       const isDownloading =
         foundryProgress?.modelAlias === c.alias &&
         (foundryProgress.phase === 'runtime' ||
@@ -1607,11 +1671,15 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     t,
   ]);
 
+  // The board shows only downloaded / downloading models (downloading ones must show live progress).
   const sidebarEntries = useMemo<SidebarModelEntry[]>(
     () => allSidebarEntries.filter((e) => e.isDownloaded || e.isDownloading),
     [allSidebarEntries],
   );
 
+  // When the dialog opens and the board selection is missing from the full catalog (fresh installs with
+  // nothing selected), write the dialog's default highlight back into selectedModelId — dialog highlight
+  // and board state stay one value, so switching / starting a download never diverges.
   useEffect(() => {
     if (!downloadDialogOpen) return;
     const valid = allSidebarEntries.some((e) => e.id === selectedModelId);
@@ -1624,16 +1692,25 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
 
   const selectedEntry = sidebarEntries.find((e) => e.id === selectedModelId) ?? null;
 
+  // Sidebar selection default: after first render with no selection, pick the first downloaded model.
   useLayoutEffect(() => {
+    // While the download dialog is open, highlighting a not-downloaded model inside it is valid (selecting
+    // prepares a download); the board's fallback must not steal the dialog highlight. Fallback resumes after close.
     if (downloadDialogOpen) return;
+    // When the selection was deleted (or never made), fall back to the first downloaded model so the
+    // sidebar keeps a highlight and the detail panel doesn't sit in an empty state.
     const stillExists =
       selectedModelId !== null && sidebarEntries.some((e) => e.id === selectedModelId);
     if (stillExists) return;
     const firstDownloaded = sidebarEntries.find((e) => e.isDownloaded);
     const nextSelectedId = firstDownloaded?.id ?? sidebarEntries[0]?.id ?? null;
+    // Empty catalogs and metadata refreshes can leave the same selection.
+    // Do not schedule a layout-phase update when nothing has changed.
     if (nextSelectedId !== selectedModelId) setSelectedModelId(nextSelectedId);
   }, [sidebarEntries, selectedModelId, downloadDialogOpen]);
 
+  // Dispatch engine actions from the sidebar/board. There is no separate setActive — activation means
+  // picking the local provider in ASR dictation; "load and test" sets the model as the one in use.
   const dispatchEntryAction = (
     entry: SidebarModelEntry,
     action: 'download' | 'delete' | 'reveal',
@@ -1650,6 +1727,8 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       const alias = entry.id as SherpaOnnxModelAlias;
       if (action === 'download') {
         setSelectedSherpaAlias(alias);
+        // Pass the alias explicitly: the setTimeout closure can't see new state (the handler reads this
+        // render's selectedSherpaAlias); omitting it would operate on the previous model.
         window.setTimeout(() => void handleDownloadSherpa(alias), 0);
       } else if (action === 'delete') {
         setSelectedSherpaAlias(alias);
@@ -1669,6 +1748,10 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     }
   };
 
+  // Download dialog "start download": dispatch the dialog's current selection to the matching engine's
+  // download entry. The dialog lists the full catalog (allSidebarEntries), so the selection may not be in
+  // the board's filtered list; when the dialog defaulted to its first item, selectedModelId may still be
+  // null — fall back to the first not-downloaded entry.
   const startDownloadFromDialog = () => {
     const dialogEntry =
       allSidebarEntries.find((e) => e.id === selectedModelId) ??
@@ -1704,6 +1787,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   };
   useEffect(() => {
     if (downloadDialogOpen || !catalogReloadRequestedRef.current) return;
+    // Run after the dialog poller's cleanup advances the refresh generation.
     catalogReloadRequestedRef.current = false;
     void reloadModels();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1726,6 +1810,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
       )}
 
       {!embedded && (
+        /* Performance/quality expectation warning — in embedded mode AdvancedSection renders it itself to avoid duplication. */
         <Card
           style={{
             marginBottom: 16,
@@ -1774,6 +1859,8 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                   selectedId={selectedModelId}
                   onSelect={(id) => {
                     setSelectedModelId(id);
+                    // Verify disk state the moment a model is selected (files may have been deleted
+                    // externally) and reflect it in list and details immediately, without waiting for the 3s poll.
                     void refresh();
                   }}
                 />
@@ -2157,6 +2244,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
           error={error}
           onRetryCatalog={() => {
             clearModelMetadata();
+            // Keep the dialog refresh-generation guard: close first, then query.
             catalogReloadRequestedRef.current = true;
             setDownloadDialog(false);
           }}
@@ -2178,6 +2266,9 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
           }}
           onStart={startDownloadFromDialog}
           onClose={() => setDownloadDialog(false)}
+          // The settings-section mirror picker below is macOS-only; everywhere
+          // else this is the only way to leave HuggingFace, which is often
+          // unreachable (mainland China). Sherpa models have no ModelScope copy.
           mirror={{
             label: t('localAsr.mirrorLabel'),
             value: IS_QWEN_PLATFORM
@@ -2935,3 +3026,8 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   );
 }
 
+// Presentational sub-components (FoundryPrepareProgressBlock, DownloadProgressBlock,
+// ModelRow, TestResultBlock) live in ./components — imported at the top of this file.
+
+// Pure UI helpers (alias/language-hint guards, platform detection, size
+// formatting) live in ./helpers — imported at the top of this file.

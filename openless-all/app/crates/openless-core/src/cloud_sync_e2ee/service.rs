@@ -37,7 +37,8 @@ use super::{
     protocol_error, SyncResult,
 };
 
-/// Protected repository adapter for export and exclusive restore transactions.
+/// The repository adapter performs the protected, exclusive restore transaction
+/// and verifies actual read-back before returning. It never runs UI callbacks.
 pub(crate) trait SyncServiceData: Send + Sync {
     fn export(&self, scope: SyncScope) -> BoxFuture<'_, SyncResult<ExportedDocuments>>;
     fn restore(
@@ -57,7 +58,10 @@ pub(crate) trait SyncServiceData: Send + Sync {
     fn local_modified_at(&self) -> Option<String> {
         None
     }
-    /// Live read/write of the user's custom sync server origin.
+    /// Live read of the user's self-hosted server preference. A Settings-page
+    /// save must take effect on the next connection attempt, never only after
+    /// a full process restart — this is the one thing `SyncServiceConfig.origin`
+    /// (a fixed snapshot from backend construction) cannot provide by itself.
     fn custom_server_origin(&self) -> Option<String>;
     fn set_custom_server_origin(&self, origin: Option<String>) -> SyncResult<()>;
     fn legacy_baseline_matches(
@@ -76,6 +80,10 @@ pub(crate) struct SyncServiceConfig {
     pub github_client_id: String,
 }
 
+/// How the current `Connection` authenticated. Re-validated on every use so a
+/// credential change (GitHub sign-out, or the custom token being edited) is
+/// detected the same way `current_account` already detects a GitHub account
+/// switch — never trust a cached `Connection` past a credential mismatch.
 enum ConnectionCredential {
     Github(SecretValue),
     CustomToken(SecretValue),
@@ -210,7 +218,9 @@ impl EncryptedSyncService {
         }))
     }
 
-    /// Returns the live remote sync server origin.
+    /// Live remote origin for every connection attempt. The local encrypted
+    /// store intentionally keeps the stable built-in origin as its AAD/key
+    /// identity; remote collection buckets include this origin separately.
     fn remote_origin(&self) -> String {
         self.0
             .data
@@ -377,6 +387,7 @@ impl EncryptedSyncService {
                 KeyState::Locked
             };
             s.consent_version = runtime.settings.consent_version.clone();
+            s.key_remembered = runtime.settings.remember_key;
             s.last_successful_sync_at = runtime.settings.last_success.clone();
             s.last_synced_local_generation = runtime.settings.last_generation.clone();
             if let Some(failure) = failure {
@@ -429,6 +440,8 @@ impl EncryptedSyncService {
     }
 
     async fn initialize(&self, runtime: &mut Runtime) -> SyncResult<()> {
+        // Recovery precedes all ordinary mutations and backend-ready reporting.
+        // It also handles a dropped IPC future without requiring a process restart.
         self.0.data.recover().await?;
         self.recover_configuration().await?;
         if runtime.initialized {
@@ -546,6 +559,7 @@ impl EncryptedSyncService {
                                 matches.push(origin);
                             }
                         }
+                        // A higher unscoped observation could belong to another server.
                         if matches.len() == 1 && seen.is_none_or(|seen| seen <= baseline.revision) {
                             trusted = matches.pop();
                         }
@@ -592,6 +606,7 @@ impl EncryptedSyncService {
             runtime.settings.service_origin = Some(origin);
             runtime.settings.version = 2;
         } else {
+            // Preferences are not provenance: keep legacy evidence but require a reviewed unlock.
             runtime.settings = ClientSettings {
                 prompted: old.prompted,
                 key_preference_epoch: old
@@ -627,6 +642,7 @@ impl EncryptedSyncService {
         else {
             return Ok(());
         };
+        // Attempt both restorations even when one store is temporarily unavailable.
         let token = self.write_custom_token(before.token.as_deref()).await;
         let origin = self.0.data.set_custom_server_origin(before.origin);
         token.and(origin)?;
@@ -686,6 +702,7 @@ impl EncryptedSyncService {
                     .await?
                     .map(|token| token.expose_secret().to_owned()),
             };
+            // This device-only encrypted journal recovers a dropped IPC future before reconnect.
             self.0
                 .local
                 .write("device", "server-configuration-pending", before)
@@ -762,6 +779,8 @@ impl EncryptedSyncService {
                 (ConnectionCredential::Github(existing), None) => {
                     self.0.marketplace.read_access_token().await.ok().as_ref() == Some(existing)
                 }
+                // Switching between GitHub and custom-token mode (token just
+                // added, or just cleared) always forces a fresh connect.
                 _ => false,
             };
             let expires = connection.expires_at > Instant::now() + Duration::from_secs(30);
@@ -1079,16 +1098,19 @@ impl EncryptedSyncService {
         self.0.local.set_lockout(false).await
     }
 
-    async fn try_remembered(&self, runtime: &mut Runtime) -> SyncResult<()> {
+    async fn try_remembered(
+        &self,
+        runtime: &mut Runtime,
+    ) -> SyncResult<Option<(SnapshotUpload, ValidatedSyncDocuments)>> {
         if runtime.key.is_some()
             || !runtime.settings.remember_key
             || self.0.local.locked_out().await?
         {
-            return Ok(());
+            return Ok(None);
         }
         let metadata = self.metadata(runtime)?.value();
         if metadata.state != VaultState::Active {
-            return Ok(());
+            return Ok(None);
         }
         let vault = metadata
             .vault_id
@@ -1103,7 +1125,7 @@ impl EncryptedSyncService {
         if runtime.settings.vault_id.as_deref() != Some(vault)
             || runtime.settings.key_id.as_deref() != Some(key_id)
         {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(key) = self
             .0
@@ -1113,12 +1135,14 @@ impl EncryptedSyncService {
         {
             let snapshot = self.download(runtime).await?;
             let key = Arc::new(key);
-            self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
+            // Merely retrieving/deriving a key cannot set keyState=unlocked.
+            let decrypted = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
             self.current_account(runtime).await?;
-            runtime.snapshot = Some(snapshot);
+            runtime.snapshot = Some(snapshot.clone());
             runtime.key = Some(key);
+            return Ok(Some((snapshot, decrypted)));
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) async fn refresh_backup_metadata(&self) -> SyncResult<EncryptedSyncStatus> {
@@ -1126,9 +1150,9 @@ impl EncryptedSyncService {
         self.begin();
         let result = async {
             self.initialize(&mut runtime).await?;
-            if runtime.settings.consent_version.as_deref().is_none_or(|version| {
-                version.is_empty() || version == CONSENT_VERSION
-            }) {
+            if runtime.settings.consent_version.is_none()
+                || runtime.settings.consent_version.as_deref() == Some(CONSENT_VERSION)
+            {
                 return Err(error("consent_required"));
             }
             let owner = runtime
@@ -1438,6 +1462,8 @@ impl EncryptedSyncService {
         };
         let owner = self.storage_owner(runtime)?;
         self.check_cancelled()?;
+        // Once we start persisting a replayable proposal, finish its submit/receipt path.
+        // Cancellation here could otherwise leave an unsent operation for the next sync to replay.
         self.0
             .local
             .write(
@@ -1452,6 +1478,7 @@ impl EncryptedSyncService {
             .await?;
         self.update(|s| s.pending_operation_id = Some(pending.operation_id.clone()));
         self.verify_account(runtime).await?;
+        // Once submitted, preserve the exact operation until a validated receipt.
         let receipt = connection
             .transport
             .submit(&connection.session, &operation)
@@ -1462,6 +1489,8 @@ impl EncryptedSyncService {
                     .await?;
                 runtime.snapshot = Some(snapshot);
                 if receipt.replayed {
+                    // A replay proves that operation committed, not that its
+                    // revision is still the server's current head.
                     self.update(|s| s.has_cloud_snapshot = None);
                 }
                 Ok(())
@@ -1537,6 +1566,8 @@ impl EncryptedSyncService {
                 return Err(result);
             }
             OperationStatus::NotFound => {
+                // Deletion can look up old receipts, but may retry only the exact deletion
+                // the user confirmed. In particular, it cannot trigger an upload replay.
                 if !matches!(policy, ReconcilePolicy::Sync) && !confirmed_delete {
                     return Err(error("outcome_unknown"));
                 }
@@ -1548,6 +1579,8 @@ impl EncryptedSyncService {
                 {
                     Ok(receipt) => receipt.receipt,
                     Err(e) if definite_rejection(&e) => {
+                        // This is an older unknown operation: rejection of a
+                        // retry cannot prove that the original never committed.
                         let _ = self.refresh_metadata(runtime).await;
                         return Err(error("outcome_unknown"));
                     }
@@ -1565,6 +1598,7 @@ impl EncryptedSyncService {
         pending: &Pending,
         receipt: &OperationReceipt,
     ) -> SyncResult<()> {
+        // A cancellation cannot invalidate a receipt for an operation already sent.
         self.verify_account(runtime).await?;
         let owner = self.storage_owner(runtime)?;
         if receipt.operation_id.as_str() != pending.operation_id
@@ -1591,6 +1625,8 @@ impl EncryptedSyncService {
             if runtime.settings.vault_id.as_deref() != Some(pending.vault_id.as_str())
                 || runtime.settings.key_id.as_ref() != pending.key_id.as_ref()
             {
+                // Receipt reconciliation can complete a password rotation while
+                // memory still holds the old key from the failed upload turn.
                 runtime.key = None;
                 runtime.snapshot = None;
                 runtime.preview = None;
@@ -1655,7 +1691,10 @@ impl EncryptedSyncService {
             )
             .await?;
         self.save_settings(runtime).await?;
+        // Deleting the pending record is last; a crash at any earlier step replays safely.
         self.0.local.remove(&owner, "pending").await?;
+        // This is an unreferenced encrypted scratch copy after pending removal.
+        // Its cleanup failure cannot undo a confirmed commit or restore old keys.
         let _ = self
             .0
             .local
@@ -1677,6 +1716,8 @@ impl EncryptedSyncService {
 
     pub(crate) fn cancel(&self, task_id: &str) -> SyncResult<EncryptedSyncStatus> {
         {
+            // The identity check and flag update share begin/finish's status
+            // lock. A delayed cancel can never poison the next task's flag.
             let status = self.0.status.lock().unwrap_or_else(|e| e.into_inner());
             if status.task_id.as_deref() != Some(task_id) {
                 return Err(error("stale_task"));
@@ -1702,6 +1743,8 @@ impl EncryptedSyncService {
                 .key_preference_epoch
                 .checked_add(1)
                 .ok_or_else(|| error("recovery_required"))?;
+            // Persist the refusal to auto-unlock before asking the OS to delete
+            // a key; a denied deletion must not unlock again on restart.
             self.save_settings(&runtime).await?;
             self.forget_unlock_material(&runtime).await
         }
@@ -1805,9 +1848,15 @@ impl EncryptedSyncService {
             local.documents.observed_revision(),
         )?;
         let baseline = self.baseline_documents(runtime)?;
-        let merged =
-            documents::diff_sync_documents(baseline.as_ref(), &local_sync, &remote)
-                .map_err(document_error)?;
+        let merged = documents::diff_sync_documents(baseline.as_ref(), &local_sync, &remote)
+            .map_err(document_error)?;
+        // Only style names are displayable metadata. Do not forward document
+        // values (credentials, prompts, history or icon contents) to the review UI.
+        let style_label = |docs: &ValidatedSyncDocuments, id: &str| -> Option<String> {
+            let doc = docs.documents().documents.iter().find(|doc|
+                doc.kind == DocumentKind::StylePacks && doc.id == id)?;
+            style_review_label(doc.kind, &doc.value)
+        };
         let conflicts = merged
             .conflicts()
             .iter()
@@ -1815,6 +1864,8 @@ impl EncryptedSyncService {
                 id: conflict.conflict_id.clone(),
                 kind: wire_name(&conflict.kind),
                 reason: wire_name(&conflict.reason),
+                local_label: style_label(&local.documents, &conflict.document_id),
+                cloud_label: style_label(&remote, &conflict.document_id),
             })
             .collect();
         let mut counts = BTreeMap::new();
@@ -2044,6 +2095,7 @@ impl EncryptedSyncService {
             self.current_account(&runtime).await?;
             self.retire_reviewed_pending(&mut runtime, reviewed_operation.as_deref())
                 .await?;
+            // After journal prepare, cancellation must finish commit/rollback.
             let applied = self.0.data.restore(desired, context).await?;
             let applied_sync = strip_history_set(applied.documents.documents().clone());
             let baseline = Baseline {
@@ -2097,6 +2149,8 @@ impl EncryptedSyncService {
                 }),
             );
             self.check_cancelled()?;
+            // A local conflict choice can differ from the current cloud head.
+            // Use the same CAS/merge path to upload it, never claim it synced early.
             self.run_once(&mut runtime).await
         }
         .await;
@@ -2136,10 +2190,16 @@ impl EncryptedSyncService {
             self.save_settings(runtime).await?;
             return Err(error("cloud_deleted"));
         }
-        self.try_remembered(runtime).await?;
+        let prefetched = self.try_remembered(runtime).await?;
         let key = self.unlocked(runtime)?;
-        let snapshot = self.download(runtime).await?;
-        let remote = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
+        let (snapshot, remote) = match prefetched {
+            Some(pair) => pair,
+            None => {
+                let snapshot = self.download(runtime).await?;
+                let remote = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
+                (snapshot, remote)
+            }
+        };
         let remote = strip_history_documents(
             remote.documents().clone(),
             remote.observed_revision(),
@@ -2246,6 +2306,8 @@ impl EncryptedSyncService {
             if !runtime.baseline.as_ref().is_some_and(|baseline| {
                 baseline.revision == metadata.revision && baseline.vault_id == previous.vault_id
             }) {
+                // Another device advanced the head after run_once merged it.
+                // Never encrypt the older local image against the newer CAS token.
                 return Err(error("revision_conflict"));
             }
             let scope = self.active_scope(&runtime)?;
@@ -2286,6 +2348,8 @@ impl EncryptedSyncService {
             self.current_account(&runtime).await?;
             let old_key = runtime.key.clone();
             let old_settings = runtime.settings.clone();
+            // Both scoped key entries survive an unknown result; delete the old
+            // remembered key only after the password-change receipt is verified.
             self.remember(&mut runtime, &snapshot, key, remember_key)
                 .await?;
             runtime.snapshot = Some(previous.clone());
@@ -2422,6 +2486,9 @@ impl EncryptedSyncService {
         runtime.settings.enabled = false;
         runtime.settings.remember_key = false;
         let connection = runtime.connection.take();
+        // A custom-token session must never delete the marketplace's GitHub
+        // credential: that identity is unrelated to this sync server and may
+        // still be in active use by the unrelated plugin-marketplace feature.
         let was_custom_token = matches!(
             connection.as_ref().map(|c| &c.credential),
             Some(ConnectionCredential::CustomToken(_))
@@ -2441,6 +2508,11 @@ impl EncryptedSyncService {
             } else if let Err(failure) = configured_token {
                 Err(failure)
             } else {
+                // OAuth logout is independent of encrypted journal/key cleanup. Always
+                // attempt it; denied sync-key deletion cannot keep GitHub authorized.
+                // Tombstone the Marketplace session only for an OAuth-backed sync
+                // session. A custom-token sign-out must leave the unrelated GitHub
+                // Marketplace session usable.
                 self.0.marketplace.invalidate_authentication();
                 self.0
                     .marketplace
@@ -2470,6 +2542,8 @@ impl EncryptedSyncService {
         }) = connection
         {
             drop(credential);
+            // Local sign-out remains possible offline; the discarded session
+            // also has a short server-enforced expiry.
             let _ = tokio::time::timeout(Duration::from_secs(5), transport.revoke_session(session))
                 .await;
         }
@@ -2492,7 +2566,13 @@ impl EncryptedSyncService {
         result.map(|()| self.status())
     }
 
-    /// Authenticates a self-hosted sync session using a saved custom token.
+    /// Single-shot equivalent of the GitHub device-flow sign-in for a
+    /// self-hosted server: there is no polling loop because the token
+    /// exchange is one HTTP round trip, not an out-of-band user approval.
+    /// Requires a custom token to already be saved (see `CloudSyncSection`'s
+    /// save action) — this never falls back to a GitHub identity, so clicking
+    /// it without a saved token fails clearly instead of silently doing the
+    /// wrong thing.
     pub(crate) async fn sign_in_with_custom_token(&self) -> SyncResult<EncryptedSyncStatus> {
         let mut runtime = self.0.runtime.try_lock().map_err(|_| error("busy"))?;
         self.begin();
@@ -2539,6 +2619,8 @@ impl EncryptedSyncService {
         if let (Some(vault), Some(key)) = (&runtime.settings.vault_id, &runtime.settings.key_id) {
             self.0.local.forget(&owner, vault, key).await?;
         }
+        // An interrupted password rotation can have two remembered keys. Lock
+        // and sign-out clear both while retaining the encrypted replay record.
         if let Some(pending) = self.0.local.read::<Pending>(&owner, "pending").await? {
             for key in [pending.key_id.as_ref(), pending.old_key_id.as_ref()]
                 .into_iter()
@@ -2585,7 +2667,10 @@ impl EncryptedSyncService {
                 Ok(EncryptedSyncSignInResult::Expired)
             }
             OAuthPollResult::Error { message }
-                if message.contains("拒绝") || message.contains("取消") =>
+                if message.contains("拒绝")
+                    || message.contains("取消")
+                    || message.to_ascii_lowercase().contains("denied")
+                    || message.to_ascii_lowercase().contains("cancel") =>
             {
                 Ok(EncryptedSyncSignInResult::Denied)
             }
@@ -2614,6 +2699,8 @@ impl EncryptedSyncService {
         let service = self.clone();
         spawner.spawn(Box::pin(async move {
             let mut changes = service.0.data.changes();
+            // One startup trigger. Only a bounded local-busy retry may schedule
+            // another attempt without a user change; no network polling timer.
             service.auto_sync(true).await;
             loop {
                 let mut forced = tokio::select! {
@@ -2643,6 +2730,10 @@ impl EncryptedSyncService {
     }
 
     async fn auto_sync(&self, startup: bool) {
+        // A LocalOnly writer can overlap the debounce/capture boundary without
+        // emitting another dirty generation when it finishes. Retain this
+        // trigger briefly instead of losing it after SourceChanged. This budget
+        // applies only to local contention, never transport/CAS/unknown results.
         let mut delays = [250, 750, 1_500, 3_000].into_iter();
         let mut retry_sequence = None;
         loop {
@@ -2677,6 +2768,8 @@ impl EncryptedSyncService {
             });
             self.finish(&mut runtime, &result);
             let completed_sequence = self.0.sequence.load(Ordering::Acquire);
+            // Pause/lock/manual work must be able to acquire the runtime during
+            // the delay. Every retry revalidates the current service state.
             drop(runtime);
             #[cfg(test)]
             self.0.runtime_release_count.fetch_add(1, Ordering::Release);
@@ -2686,6 +2779,8 @@ impl EncryptedSyncService {
             let Some(delay) = delays.next() else {
                 return;
             };
+            // A later manual operation owns its own outcome. In particular an
+            // old local retry must never reconcile that operation's unknown PUT.
             retry_sequence = Some(completed_sequence);
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
@@ -2727,6 +2822,8 @@ impl EncryptedSyncService {
             .read(&self.storage_owner(runtime)?, "pending")
             .await?;
         if let Some(pending) = &pending {
+            // Once a newer head is observed, the original If-Match can no
+            // longer commit. Until then, only exact replay is safe.
             if self.metadata(runtime)?.value().revision <= pending.base_revision {
                 return Err(error("outcome_unknown"));
             }
@@ -2761,6 +2858,9 @@ impl EncryptedSyncService {
                         .await?;
                 }
             }
+            // Explicit restore/create/delete supersedes the old CAS only after
+            // review. Preserve the uncertain operation as protected evidence;
+            // never mislabel it failed or committed without its receipt.
             self.0
                 .local
                 .write(
@@ -2891,6 +2991,8 @@ fn build_keep_local_upload(
     local_device_id: &str,
 ) -> SyncResult<ValidatedSyncDocuments> {
     let mut set = local_sync.documents().clone();
+    // Preserve other platforms'/devices' own hotkeys and device profiles when this device
+    // wins a conflict so macOS/Windows/Linux/mobile keybindings never overwrite one another.
     for doc in &remote_sync.documents().documents {
         if doc.kind == DocumentKind::DeviceProfile
             && doc.id != local_device_id
@@ -2921,10 +3023,35 @@ fn recommended_restore_mode(
 }
 
 fn same_documents(left: &DocumentSet, right: &DocumentSet) -> bool {
+    // Device/time metadata describes an export, not a user edit.
     left.documents == right.documents && left.tombstones == right.tombstones
 }
 
+fn style_review_label(kind: DocumentKind, value: &serde_json::Value) -> Option<String> {
+    if kind != DocumentKind::StylePacks { return None; }
+    let name = value.pointer("/pack/name")?.as_str()?;
+    let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod conflict_labels_tests {
+    use super::*;
+    #[test]
+    fn review_only_exposes_bounded_style_names_not_document_contents() {
+        let value = serde_json::json!({ "pack": { "name": "My Style", "prompt": "PRIVATE PROMPT" }, "apiKey": "PRIVATE KEY", "icon": "PRIVATE ICON" });
+        assert_eq!(style_review_label(DocumentKind::StylePacks, &value).as_deref(), Some("My Style"));
+        assert!(style_review_label(DocumentKind::Channels, &value).is_none());
+        assert!(style_review_label(DocumentKind::History, &value).is_none());
+        let long = serde_json::json!({"pack": {"name": format!("\\n{}", "中".repeat(200))}});
+        assert_eq!(style_review_label(DocumentKind::StylePacks, &long).unwrap().chars().count(), 100);
+    }
+}
+
 fn definite_rejection(error: &crate::cloud_sync_e2ee_protocol::Error) -> bool {
+    // Only for the first submit of a freshly generated operation ID. A retry of
+    // an older unknown request cannot use a CAS rejection as proof of failure.
     matches!(
         error,
         crate::cloud_sync_e2ee_protocol::Error::Api {

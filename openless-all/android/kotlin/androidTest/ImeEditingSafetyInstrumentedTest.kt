@@ -46,6 +46,21 @@ class ImeEditingSafetyInstrumentedTest {
         assertEquals("a", text)
     }
 
+    @Test fun repeatedBackspaceKeepsExactlyOneEditorMutationPerKey() = onMain {
+        val prefix = "keep"
+        val suffix = "x😀".repeat(49) + "文"
+        val edit = EditText(context).apply { setText(prefix + suffix + "selected"); setSelection(prefix.length + suffix.length, length()) }
+        val ime = service(edit, base(edit))
+        ime.deleteBackward() // One press deletes the whole selection, then 99 code points.
+        var expected = suffix
+        assertEquals(prefix + expected, edit.text.toString())
+        repeat(99) {
+            expected = expected.substring(0, expected.offsetByCodePoints(expected.length, -1))
+            ime.deleteBackward()
+            assertEquals(prefix + expected, edit.text.toString())
+        }
+    }
+
     @Test fun backspacePreservesSelectionReplacementSemantics() {
         var text = ""
         onMain {

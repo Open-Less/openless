@@ -145,6 +145,7 @@ pub struct DictationInsertionContext {
     pub save_streamed_text_to_clipboard: bool,
     /// Show the live transcript as an underlined composition in the target (Windows TSF).
     pub composition_input: bool,
+    pub insert_at_current_cursor: bool,
     pub restore_clipboard_after_paste: bool,
     pub paste_shortcut: PasteShortcut,
     pub windows_insertion_mode: WindowsInsertionMode,
@@ -445,7 +446,9 @@ impl DictationContext {
                 save_streamed_text_to_clipboard: preferences.streaming_insert_save_clipboard,
                 composition_input: cfg!(target_os = "windows")
                     && preferences.windows_composition_input
-                    && preferences.windows_insertion_mode == WindowsInsertionMode::Tsf,
+                    && preferences.windows_insertion_mode == WindowsInsertionMode::Tsf
+                    && !preferences.insert_at_current_cursor,
+                insert_at_current_cursor: preferences.insert_at_current_cursor,
                 restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
                 paste_shortcut: preferences.paste_shortcut,
                 windows_insertion_mode: preferences.windows_insertion_mode,

@@ -24,7 +24,11 @@ pub use crate::types::{HistorySource, PolishMode};
 /// Compatibility value for "keep local ASR loaded": never auto-unload; unload only on explicit action or process exit.
 pub const LOCAL_ASR_KEEP_LOADED_FOREVER_SECS: u32 = 86_400;
 
-/// Speech recognition and text-processing pipeline mode.
+/// Recognition pipeline mode (issue #902): `traditional` = two-stage ASR +
+/// LLM polish; `multimodal` = one multimodal model turns audio + prompt
+/// into final text in a single step; `deepseek` uses the dedicated suite. All configs use isolated
+/// credential namespaces; the runtime reads only the active mode and
+/// switching never deletes the other config.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum PipelineMode {
@@ -75,7 +79,14 @@ pub enum OutputLanguagePreference {
     Ko,
 }
 
-/// Key combination used for simulated paste on Windows and Linux.
+/// Shortcut actually pressed by simulated paste. macOS uses AX direct
+/// write / Cmd+V, so this enum only applies to the Windows / Linux
+/// simulate_paste path. See issue #360: kitty and similar Linux terminals
+/// only accept Ctrl+Shift+V — a hardcoded Ctrl+V is swallowed and the
+/// dictated text survives only in the clipboard. Default `CtrlV` keeps
+/// historical behavior; when the user picks `CtrlShiftV`
+/// (kitty/alacritty/wezterm/gnome-terminal/foot/...) or `ShiftInsert`
+/// (xterm/urxvt) in Settings, simulate_paste sends that combo.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum PasteShortcut {
@@ -105,20 +116,36 @@ pub enum WindowsSendInputNewlineMode {
     CrLf,
 }
 
-/// Newline strategy during macOS character-by-character insertion.
+/// How newlines are sent during macOS character-by-character insertion.
+/// Only applies to the streaming insertion path.
+///
+/// Default `Auto`: chosen by the front app frozen at session start.
+/// Terminal/TUI apps get U+000A; everything else and unknown apps fall
+/// back to Shift+Return.
+///
+/// `Return` stays available because style packs in the marketplace send
+/// multiple chat messages via newline, which requires a real Return.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum MacosNewlineMode {
+    /// Auto-select from the front app captured at session start.
     #[default]
     Auto,
     /// Shift+Return: soft newline in chat boxes, doesn't send.
     ShiftReturn,
     /// U+000A: equivalent to Ctrl+J soft newline in Terminal/TUI.
     LineFeed,
+    /// Return: sends in chat boxes — for style packs that split one passage
+    /// into multiple messages.
     Return,
 }
 
-/// Auto-update release channel.
+/// Auto-update channel. Picks which manifest the background AutoUpdateGate
+/// fetches. `Stable` = `/updates/stable/latest-{target}-{arch}.json` on the CDN
+/// (`latest-android-{arch}.json` for the Android client). `Beta` = the
+/// `/updates/beta/` counterpart with a `-beta` filename suffix. The Settings
+/// manual "check stable / check beta" buttons pass the channel explicitly and
+/// ignore this pref.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
@@ -158,7 +185,21 @@ pub struct FrontApp {
     pub bundle_id: Option<String>,
 }
 
-/// Splits a front-app display label into app name and optional macOS bundle ID.
+/// Splits the `capture_frontmost_app()` display string into
+/// `FrontApp { name, bundle_id }`.
+///
+/// macOS composes `"Claude (com.anthropic.claudefordesktop)"`; Windows has
+/// an executable name, not a bundle id. History entries have separate
+/// `app_name` / `app_bundle_id` fields, so splitting lets the detail page
+/// show a readable app name instead of gluing the whole bundle id into the
+/// body text.
+///
+/// Only macOS labels are `"name (bundle.id)"`; on Windows parentheses are
+/// part of the label. Callers must pass `is_macos` per platform (production
+/// goes through `split_front_app_opt`). Non-macOS labels and labels whose
+/// bracket structure doesn't parse stay whole as the app name — better a
+/// verbose display than misreading ordinary parentheses in a window title
+/// as a bundle id.
 pub fn split_front_app_label(label: &str, is_macos: bool) -> FrontApp {
     let trimmed = label.trim();
     if trimmed.is_empty() {
@@ -172,6 +213,9 @@ pub fn split_front_app_label(label: &str, is_macos: bool) -> FrontApp {
             if trimmed.ends_with(')') {
                 let name = trimmed[..open].trim();
                 let bundle = trimmed[open + 2..trimmed.len() - 1].trim();
+                // A bundle id is always a dotted reverse domain. Bracketed
+                // content without a dot (window titles like "Notepad
+                // (unsaved)") is not a bundle id and must not be split.
                 if !name.is_empty() && bundle.contains('.') && !bundle.contains(' ') {
                     return FrontApp {
                         name: Some(name.to_string()),
@@ -187,6 +231,10 @@ pub fn split_front_app_label(label: &str, is_macos: bool) -> FrontApp {
     }
 }
 
+/// `Option` convenience wrapper for `split_front_app_label`; keeps the
+/// platform switch in one place: only macOS display strings are
+/// `"name (bundle.id)"`; other platforms (Windows, Linux)
+/// keep the whole string as the name and leave the bundle id empty.
 pub fn split_front_app_opt(label: Option<&str>) -> FrontApp {
     label
         .map(|l| split_front_app_label(l, cfg!(target_os = "macos")))
@@ -196,7 +244,12 @@ pub fn split_front_app_opt(label: Option<&str>) -> FrontApp {
         })
 }
 
-/// Per-day summary for Overview activity stats (YYYY-MM-DD local date).
+/// Per-day summary for the Overview activity stats (date = local date YYYY-MM-DD).
+///
+/// The yearly heatmap uses only `count`; `chars` / `duration_ms` feed the
+/// "last 7 / 30 days" character and duration metrics. Those used to be
+/// computed on the fly from `list_history()`, which the 200-entry history
+/// cap truncates (heavy users push last week out within days).
 pub use crate::activity::ActivityDay;
 
 pub use crate::types::{DictationSession, HistoryReference, HistoryReferenceKind};
@@ -205,36 +258,75 @@ pub use crate::types::DictionaryEntry;
 
 pub use crate::types::{CorrectionRule, RuleSource};
 
-/// Ephemeral vocabulary suggestion awaiting user confirmation.
+/// A vocabulary suggestion waiting for user confirmation.
+///
+/// Lives only in memory, never persisted: suggestions are ephemeral — when
+/// the card disappears it's as if nothing happened, and correcting the same
+/// word again raises a new suggestion. This is also why there is no reject
+/// list: an invisible list would only make users wonder later why the app
+/// stopped learning that word.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingCorrection {
     pub id: String,
+    /// Host presentation correlation only; absent for manually queued suggestions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_id: Option<u64>,
+    /// Absolute deadline shared by native and web confirmation surfaces.
     pub expires_at_ms: i64,
+    /// The (wrong) pre-correction spelling. Only shown on the card so the
+    /// user sees what changed; never persisted.
     pub pattern: String,
+    /// The word the user finally wants — the one accepted into the
+    /// vocabulary on "OK".
     pub replacement: String,
 }
 
+/// Max entries listed on one card. Multiple corrections in one dictation
+/// merge onto a single card; beyond this the oldest is dropped — a card
+/// taller than the screen is pointless.
 pub const MAX_PENDING_CORRECTIONS: usize = 5;
 
+/// Marker used to distinguish vocabulary entries accepted from the manual-edit
+/// suggestion flow from entries explicitly created in Settings.
 pub const LEARNED_VOCAB_NOTE: &str = "从手改中自动收集";
 
-/// Payload for the insert-failure fallback card.
+/// Content of the insert-failure fallback card.
+///
+/// When text fails to land in the target app (focus lost mid-insert,
+/// Secure Input, insertion failure), surface the **full** passage with a
+/// copy entry point. Previously the only fallback was silently writing the
+/// clipboard, which depended on a default-off toggle and was invisible to
+/// the user.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InsertFallbackCardPayload {
+    /// Full text. Focus lost mid-insert leaves only part on screen; this
+    /// carries the whole passage.
     pub text: String,
+    /// Why the insert failed. **Log-only, never rendered** — the card has no
+    /// title line. See `INSERT_FALLBACK_REASON_*`.
     pub reason: String,
+    /// Generation of this card display. The size-measurement IPC must echo
+    /// it back so a stale card's late report can't rescale the new card.
     pub presentation_id: u64,
 }
 
+/// Character-by-character insertion broke mid-stream (Secure Input opened,
+/// synthetic keystrokes rejected).
 pub const INSERT_FALLBACK_REASON_PARTIAL_STREAM: &str = "partialStream";
+/// Insertion could not complete (Secure Input, accessibility permission
+/// revoked, paste rejected, etc.).
 pub const INSERT_FALLBACK_REASON_INSERT_FAILED: &str = "insertFailed";
 
+/// Card auto-dismissal time.
+///
+/// On expiry it's as if nothing happened — nothing is recorded. Asking
+/// again the next time the user corrects the same word is the trade-off for
+/// having no reject list.
 pub const VOCAB_SUGGESTION_TTL_MS: u64 = 10_000;
 
+/// Windows suggestion-card placement; other platforms retain their native presentation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum VocabularySuggestionPosition {
@@ -243,6 +335,7 @@ pub enum VocabularySuggestionPosition {
     BottomRight,
 }
 
+/// Local-only tuning. Consent and sensitive-field protections remain separate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VocabularyLearningSettings {
@@ -334,10 +427,13 @@ pub struct UserPreferences {
     #[serde(default = "default_true")]
     pub launch_at_login: bool,
     pub show_capsule: bool,
+    /// Recording capsule appearance. Preference events sync it to all windows; recording state carries the current style.
     #[serde(default)]
     pub capsule_style: CapsuleStyle,
+    /// Select the recording display, or mirror recording on every attached display.
     #[serde(default)]
     pub capsule_display_mode: CapsuleDisplayMode,
+    /// Authoritative mode established by a V2 client; absent on untouched legacy settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capsule_display_mode_v2: Option<CapsuleDisplayMode>,
     /// None means never chosen on this device; Some(1) is an explicit reset to the default.
@@ -347,10 +443,14 @@ pub struct UserPreferences {
     pub capsule_transcript_enabled: bool,
     #[serde(default = "default_capsule_transcript_font_size")]
     pub capsule_transcript_font_size: u8,
+    /// Temporarily mute system output during recording; restore the original mute state on stop/cancel/error.
     #[serde(default)]
     pub mute_during_recording: bool,
+    /// Apply the session-frozen speech enhancement chain to microphone input.
+    /// Disabled by default until an audio-quality baseline supports changing it.
     #[serde(default)]
     pub audio_enhancement_enabled: bool,
+    /// Optional local playback-reference cancellation; independent of enhancement.
     #[serde(default)]
     pub echo_cancellation_enabled: bool,
     #[serde(default)]
@@ -358,16 +458,31 @@ pub struct UserPreferences {
     /// Reconnect the current ASR after recording ends and submit the whole PCM. Default off.
     #[serde(default)]
     pub stable_transcription_enabled: bool,
+    /// Keep a native microphone stream warm and retain a bounded in-memory pre-roll.
+    /// This is opt-in because the OS microphone indicator remains active while enabled.
     #[serde(default)]
     pub low_latency_dictation_enabled: bool,
+    /// Play an instantly synthesized cue when the recording hotkey enters the
+    /// recording state ("recording started"). Default on; can be disabled in
+    /// the "Recording & Input" settings. The cue is synthesized by the capsule
+    /// window via the Web Audio API and does not depend on show_capsule — it
+    /// still plays while the capsule is hidden.
     #[serde(default = "default_true")]
     pub audio_cue_on_record: bool,
+    /// Toggle-mode "auto-stop after speech" (issue #860): once speech is
+    /// detected, continuous silence for `silence_auto_stop_seconds` stops and
+    /// commits; if no speech is ever detected, auto-cancel after 10 seconds.
+    /// Default off to keep the existing "press twice" behavior; push-to-talk
+    /// is unaffected.
     #[serde(default)]
     pub silence_auto_stop_enabled: bool,
+    /// Continuous-silence threshold after speech, in seconds. Options 1 / 1.5 / 2 / 3 / 4 / 5, default 3.
     #[serde(default = "default_silence_auto_stop_seconds")]
     pub silence_auto_stop_seconds: f32,
+    /// Recording input device name. Empty string = system default microphone.
     #[serde(default)]
     pub microphone_device_name: String,
+    /// Opt-in local voice command listener. Standby audio is never sent to a cloud provider.
     #[serde(default)]
     pub voice_activation_enabled: bool,
     #[serde(default)]
@@ -384,63 +499,134 @@ pub struct UserPreferences {
     pub voice_activation_timeout_enabled: bool,
     #[serde(default = "default_voice_activation_timeout_seconds")]
     pub voice_activation_timeout_seconds: u32,
-    pub active_asr_provider: String,
-    pub active_llm_provider: String,
+    pub active_asr_provider: String, // "volcengine" | "apple-speech" | ...
+    pub active_llm_provider: String, // "ark" | "openai" | ...
+    /// Recognition pipeline mode (experimental, issue #902). With
+    /// `multimodal`, voice pipelines switch to the separately isolated
+    /// multimodal model config (`omni.*` credential namespace) instead of
+    /// the ASR/LLM pair.
     #[serde(default = "default_pipeline_mode")]
     pub pipeline_mode: PipelineMode,
+    /// Master switch for the experimental "multimodal pipeline" (Advanced settings). When off, behavior matches the old version.
     #[serde(default = "default_multimodal_pipeline_enabled")]
     pub multimodal_pipeline_enabled: bool,
+    /// Currently active provider id of the multimodal (Omni) model. Mirrors
+    /// the credential vault's `omni.active` to initialize the settings
+    /// dropdown; CredentialsVault stays authoritative at runtime.
     #[serde(default = "default_active_omni_provider")]
     pub active_omni_provider: String,
+    /// LLM thinking-mode switch. Defaults to false to keep the existing
+    /// "thinking off" behavior; Gemini uses native thinkingConfig, the
+    /// OpenAI-compatible path sends provider/channel-level official fields
+    /// only, and the official OpenAI channel skips fields unsupported by
+    /// plain chat models. See issue #402.
     #[serde(default)]
     pub llm_thinking_enabled: bool,
+    /// Whether to use the system proxy (issue #869). Default true follows the
+    /// system proxy, matching historical behavior; when off, all reqwest
+    /// requests connect directly (lower latency for China-hosted services),
+    /// while GitHub login, updates, and other overseas services may become
+    /// unreachable. Realtime voice streams (WebSocket) and Less Computer
+    /// subprocesses ignore this switch.
     #[serde(default = "default_true")]
     pub use_system_proxy: bool,
+    /// Whether to skip original input-box/window target checks on finish and
+    /// insert wherever the cursor currently sits (desktop macOS / Windows).
+    #[serde(default)]
+    pub insert_at_current_cursor: bool,
+    /// Whether to restore the user's original clipboard after a successful
+    /// Windows/Linux paste. Default true matches historical behavior; when
+    /// off, the dictated text stays on the clipboard so users can recover it
+    /// with Ctrl+V when simulate_paste silently failed. macOS uses AX direct
+    /// write and ignores this switch. See issue #111.
     pub restore_clipboard_after_paste: bool,
+    /// Simulated paste key for Windows / Linux. macOS uses AX direct write
+    /// and is unaffected. See issue #360: kitty and similar Linux terminals
+    /// reject Ctrl+V and need Ctrl+Shift+V. Default CtrlV preserves history
+    /// for existing users.
     #[serde(default)]
     pub paste_shortcut: PasteShortcut,
+    /// Windows: whether TSF failure may fall back to batched Unicode
+    /// SendInput / clipboard. The clipboard copy happens only after Unicode
+    /// SendInput fails, avoiding text loss. Default on for usability; turn
+    /// off to verify text is truly inserted by TSF.
     #[serde(default = "default_true")]
     pub allow_non_tsf_insertion_fallback: bool,
+    /// Windows dictation insertion strategy: TSF / SendInput / clipboard paste.
     #[serde(default)]
     pub windows_insertion_mode: WindowsInsertionMode,
+    /// Newline simulation for the Windows SendInput path.
     #[serde(default, rename = "windowsSendInputNewlineMode")]
     pub windows_sendinput_newline_mode: WindowsSendInputNewlineMode,
+    /// Newline simulation for macOS character-by-character insertion.
     #[serde(default)]
     pub macos_newline_mode: MacosNewlineMode,
+    /// Legacy wire compatibility: `true` is equivalent to `windows_insertion_mode = SendInput`.
     #[serde(
         default,
         rename = "windowsSendInputInsertionOnly",
         alias = "windowsSendinputInsertionOnly"
     )]
     pub windows_sendinput_insertion_only: bool,
+    /// Legacy wire compatibility only. The Windows speech TIP does not appear
+    /// in the keyboard list and stays enabled regardless of this preference.
     #[serde(default = "default_true", rename = "windowsShowOpenlessInKeyboardList")]
     pub windows_show_openless_in_keyboard_list: bool,
+    /// User's working languages (multi-select, native names). Injected as
+    /// context at the head of the LLM polish/translate system prompt so the
+    /// model knows which languages the user works in. See issue #4.
     #[serde(default = "default_working_languages")]
     pub working_languages: Vec<String>,
+    /// Translation output target language (single-select, native name).
+    /// Empty = translation mode off (Shift combos are inert). The frontend
+    /// picks from the built-in language list; the backend just splices the
+    /// native name into the prompt. See issue #4.
     #[serde(default)]
     pub translation_target_language: String,
+    /// Chinese output script preference (not exposed as a UI switch):
+    /// - Simplified: prefer simplified for Chinese output
+    /// - Traditional: prefer traditional for Chinese output
+    /// - Auto: no extra constraint
+    ///
+    /// Driven by the frontend "UI language" choice (simplified/traditional).
+    /// See issue #259.
     #[serde(default)]
     pub chinese_script_preference: ChineseScriptPreference,
+    /// Final output language preference (not exposed as a UI switch). Driven
+    /// by the frontend "UI language" choice: zh-CN/zh-TW/en/ja/ko, anything
+    /// else is Auto.
     #[serde(default)]
     pub output_language_preference: OutputLanguagePreference,
+    /// Global hotkey for selection voice QA. `None` = feature off; with
+    /// `Some(...)` the coordinator registers the combo (modifier + primary
+    /// key) via the global-hotkey crate. Defaults to Cmd+Shift+; (macOS) /
+    /// Ctrl+Shift+; (Windows). See issue #118.
     #[serde(default = "default_qa_hotkey")]
     pub qa_hotkey: Option<ShortcutBinding>,
+    /// Additional key held with the user-selected recording shortcut. Empty disables Ask.
     #[serde(default = "default_qa_companion_key")]
     pub qa_companion_key: String,
     #[serde(default = "default_true")]
     pub dictation_references_enabled: bool,
+    /// Kept in the device profile for compatibility with older Ask builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qa_shortcut_behavior: Option<QaShortcutBehavior>,
+    /// Standalone quick-note hotkey. None = not configured; when enabled, press once to start and again to stop.
     #[serde(default)]
     pub quick_note_hotkey: Option<ShortcutBinding>,
+    /// Global hotkey for selection polish. Defaults to right Alt on Windows; off on other platforms.
     #[serde(default = "default_selection_polish_hotkey")]
     pub selection_polish_hotkey: Option<ShortcutBinding>,
+    /// Style pack used exclusively for written selection polish; migrates to the default built-in light-polish pack when unset.
     #[serde(default = "default_active_style_pack_id")]
     pub selection_polish_style_pack_id: String,
+    /// Selection polish replaces directly, or confirms in an editable preview first.
     #[serde(default)]
     pub selection_polish_output_mode: SelectionPolishOutputMode,
+    /// Selection voice editing (issue #987 desktop MVP). Default off.
     #[serde(default)]
     pub selection_voice_enabled: bool,
+    /// Standalone Voice Edit Session (issue #900). Default off.
     #[serde(default)]
     pub voice_edit_enabled: bool,
     #[serde(default)]
@@ -449,12 +635,20 @@ pub struct UserPreferences {
     pub selection_voice_manual_intent: SelectionVoiceManualIntent,
     #[serde(default = "default_selection_voice_edit_keywords")]
     pub selection_voice_edit_keywords: Vec<String>,
+    /// Preferred output format for selection voice EditPlan (issue #1076). Default XML.
     #[serde(default)]
     pub selection_voice_edit_plan_format: crate::edit_plan::EditPlanFormat,
+    /// Custom system prompt for selection voice EditPlan; empty = style pack / built-in default.
     #[serde(default)]
     pub selection_voice_edit_system_prompt: String,
+    /// Whether to write each QA session into history.json. Default false:
+    /// QA stays ephemeral by default. See issue #118.
     #[serde(default)]
     pub qa_save_history: bool,
+    /// Custom recording combo. When `hotkey.trigger == Custom`, the
+    /// coordinator registers this combo via the `global-hotkey` crate
+    /// (Toggle + Hold modes supported). `None` with trigger == Custom means
+    /// the user picked custom but hasn't recorded a key yet.
     #[serde(default)]
     pub custom_combo_hotkey: Option<ComboBinding>,
     #[serde(default = "default_translation_hotkey")]
@@ -463,147 +657,331 @@ pub struct UserPreferences {
     pub skip_auto_style_hotkey: ShortcutBinding,
     #[serde(default)]
     pub skip_auto_style_picker_enabled: bool,
+    /// "Switch style" global hotkey. `None` = disabled (no global key
+    /// registered); `Some(...)` = registered. Defaults to `Some(default key)`
+    /// — zero behavior change for existing users, only newly clearable
+    /// (issue #576).
     #[serde(default = "default_switch_style_hotkey")]
     pub switch_style_hotkey: Option<ShortcutBinding>,
+    /// "Open App" global hotkey. `None` = disabled; `Some(...)` = registered. Defaults to `Some(default key)`.
     #[serde(default = "default_open_app_hotkey")]
     pub open_app_hotkey: Option<ShortcutBinding>,
+    /// Direct style-pack hotkeys: each entry binds a global combo to a
+    /// specific style-pack id (issue #759). Binding by id rather than "Nth
+    /// in the enabled list" means enabling/disabling other packs never
+    /// shifts an existing binding. Defaults to an empty list (no Alt+1~9
+    /// preset: on macOS Option+digits type special characters and global
+    /// registration would swallow normal typing). Triggering a binding for
+    /// a disabled pack auto-enables and activates it.
     #[serde(default)]
     pub style_pack_hotkeys: Vec<StylePackHotkey>,
+    /// Device-local opt-in for unfinished features. Hidden and unavailable by default.
     #[serde(default)]
     pub testing_features_enabled: bool,
+    /// Less Computer: whether enabled. Default off; users must enable it in Advanced settings.
     #[serde(default)]
     pub coding_agent_enabled: bool,
+    /// Agent backend: `claude-code-cli` (default) or `opencode-cli`.
     #[serde(default = "default_coding_agent_provider")]
     pub coding_agent_provider: String,
+    /// Agent model (`None` = runtime picks the cheap default sonnet).
     #[serde(default)]
     pub coding_agent_model: Option<String>,
+    /// Permission mode: plan/default/acceptEdits/bypassPermissions. Default acceptEdits (auto-approve with guardrails).
     #[serde(default = "default_coding_agent_permission_mode")]
     pub coding_agent_permission_mode: String,
+    /// Agent working directory (`None` = temp directory).
     #[serde(default)]
     pub coding_agent_workdir: Option<String>,
+    /// Agent executable path/command (`None` or blank = backend default
+    /// `claude` / `opencode`). Lets users set a custom path under
+    /// "Advanced → Less Computer" (e.g. an opencode binary not on PATH).
     #[serde(default)]
     pub coding_agent_exe: Option<String>,
+    /// Less Computer voice trigger key. macOS only; supports single
+    /// modifiers (left/right Control, left/right Option, Fn) and ordinary
+    /// combos. `None` = disabled.
     #[serde(default = "default_coding_agent_voice_hotkey")]
     pub coding_agent_voice_hotkey: Option<ShortcutBinding>,
+    /// Hotkey 1: voice Agent panel key. Default Cmd/Ctrl+Shift+Enter. `None` = disabled.
     #[serde(default = "default_coding_agent_panel_hotkey")]
     pub coding_agent_panel_hotkey: Option<ShortcutBinding>,
+    /// Hotkey 2: quick-use key (select -> Claude -> insert back). Default `None` (user-configured).
     #[serde(default)]
     pub coding_agent_quick_hotkey: Option<ShortcutBinding>,
+    /// LAN remote-input service switch. The desktop starts an HTTPS+WS server; a phone browser pushes PCM to the computer.
     #[serde(default)]
     pub remote_input_enabled: bool,
+    /// LAN remote-input service port.
     #[serde(default = "default_remote_input_port")]
     pub remote_input_port: u16,
+    /// Current remote-input PIN. The real runtime PIN is maintained via separate in-process/disk paths; this field stays for wire compatibility.
     #[serde(default)]
     pub remote_input_pin: String,
+    /// Remote-input default button mode.
     #[serde(default = "default_remote_input_mode")]
     pub remote_input_default_mode: String,
+    /// Currently active local Qwen3-ASR model id ("qwen3-asr-0.6b" /
+    /// "qwen3-asr-1.7b"). Only meaningful when active_asr_provider is
+    /// local-qwen3 / local-qwen3-mlx / local-qwen3-c.
     #[serde(default = "default_local_asr_model")]
     pub local_asr_active_model: String,
+    /// Currently active macOS local Whisper model id. Stored separately from
+    /// the Qwen preference so testing Whisper in Settings doesn't clobber
+    /// the Qwen model choice.
     #[serde(default = "default_local_whisper_model")]
     pub local_whisper_active_model: String,
+    /// Local model download source ("huggingface" / "hf-mirror" / "modelscope").
     #[serde(default = "default_local_asr_mirror")]
     pub local_asr_mirror: String,
+    /// How long the local ASR engine stays in memory (seconds). 0 = release
+    /// right after the session; larger values = stay N seconds after last
+    /// use; 86400 = never auto-release. Default 300 (5 min): balances
+    /// no-reload across consecutive dictations against freeing 1.2GB+ RAM
+    /// when idle.
     #[serde(default = "default_local_asr_keep_loaded_secs")]
     pub local_asr_keep_loaded_secs: u32,
+    /// Custom parent directory for local models. Empty = the default
+    /// `models/` under app data. When set, the actual model root is
+    /// `<local_asr_models_base_dir>/OpenLess/models/`, letting users isolate
+    /// OpenLess model files in any ordinary disk directory.
     #[serde(default)]
     pub local_asr_models_base_dir: String,
+    /// Currently active Windows Foundry Local Whisper model alias.
     #[serde(default = "default_foundry_local_asr_model")]
     pub foundry_local_asr_model: String,
+    /// Windows Foundry Local native runtime download source: "auto" / "nuget" / "ort-nightly".
     #[serde(default = "default_foundry_local_runtime_source")]
     pub foundry_local_runtime_source: String,
+    /// Windows Foundry Local Whisper language hint. Empty string = auto-detect.
     #[serde(default)]
     pub foundry_local_asr_language_hint: String,
+    /// How long the Windows Foundry Local Whisper model stays loaded in the runtime.
     #[serde(default = "default_local_asr_keep_loaded_secs")]
     pub foundry_local_asr_keep_loaded_secs: u32,
+    /// Currently active Windows sherpa-onnx local ASR model alias.
     #[serde(default = "default_sherpa_onnx_model")]
     pub sherpa_onnx_model: String,
+    /// Windows sherpa-onnx language hint (lowercase BCP-47 / ISO 639-1). Empty = auto.
     #[serde(default)]
     pub sherpa_onnx_language_hint: String,
+    /// How long the Windows sherpa-onnx model stays loaded in the runtime
+    /// (seconds); same semantics as foundry/qwen3.
     #[serde(default = "default_local_asr_keep_loaded_secs")]
     pub sherpa_onnx_keep_loaded_secs: u32,
+    /// When a cloud ASR provider fails, transcribe the recorded audio with the
+    /// selected sherpa-onnx model instead (weak or no network). Off by default;
+    /// only takes effect where local ASR is supported and a model is installed.
     #[serde(default)]
     pub local_asr_fallback_enabled: bool,
+    /// Auto-update channel. stable = background auto-update checks the
+    /// stable manifest; beta = the beta manifest. Manual check buttons pass
+    /// the channel explicitly, decoupled from this pref.
     #[serde(default)]
     pub update_channel: UpdateChannel,
+    /// Whether the user explicitly chose the update channel. Older versions
+    /// wrote Stable into the config by default, so `update_channel` alone
+    /// can't distinguish default from a deliberate switch; a historical Beta
+    /// always came from user opt-in.
     #[serde(default)]
     pub update_channel_explicit: bool,
+    /// History retention in days. 0 = no time-based cleanup (only the
+    /// 200-entry cap). Default 7 days. Cleanup runs when a new entry is
+    /// written, avoiding background polling.
     #[serde(default = "default_history_retention_days")]
     pub history_retention_days: u32,
+    /// Context window (minutes) for conversation-aware polish: the last N
+    /// minutes of transcripts + polished text feed the LLM as multi-turn
+    /// context so pronouns / incomplete sentences resolve correctly.
+    /// 0 = off (each polish is a standalone single turn, as historically).
+    /// Default 5 minutes.
     #[serde(default = "default_polish_context_window_minutes")]
     pub polish_context_window_minutes: u32,
+    /// Skip LLM polish for dictations whose transcript has at most N
+    /// non-whitespace characters (issue #1032). Short fragments are inserted
+    /// as the raw ASR text, avoiding a polish round-trip that costs far more
+    /// than the transcription itself. 0 = off (default). Translation sessions
+    /// always polish regardless of this value.
     #[serde(default = "default_polish_skip_max_chars")]
     pub polish_skip_max_chars: u32,
+    /// Enables the bounded post-ASR polish strategy hook. Disabled by default.
     #[serde(default)]
     pub polish_strategy_enabled: bool,
+    /// Rhai source for the bounded post-ASR polish strategy.
     #[serde(default)]
     pub polish_strategy_script: String,
+    /// Start silently (no main window). Common for login-launch users who
+    /// want the tray rather than a popped-up window. When on, every launch
+    /// path skips the window (manual clicks included); users reach the main
+    /// window via the tray menu. Default false, matching history.
     #[serde(default = "default_true")]
     pub start_minimized: bool,
+    /// UI theme: follow OS, force light, or force dark. Frontend applies via data-ol-theme.
     #[serde(default)]
     pub theme_mode: ThemeMode,
-    /// Streams LLM polish tokens directly into the focused input field as they arrive.
+    /// Streaming insert: polish SSE output is typed character-by-character
+    /// into the current focus as it arrives, sharply lowering perceived
+    /// latency (typing starts at the polish LLM's first token).
+    ///
+    /// Platform primitives:
+    /// - macOS: CGEvent Unicode FFI; CJK / Japanese IMEs intercept, so the
+    ///   session temporarily switches to ABC
+    /// - Windows: SendInput Unicode (bypasses TSF); no IME switch needed
+    /// - Linux: direct write via the fcitx5 plugin commitString, or
+    ///   clipboard fallback.
+    ///
+    /// Limits:
+    /// - No clipboard path; silently refuses secure input fields
+    ///   (password boxes / 1Password)
+    /// - Only OpenAI-compatible providers implemented (v1); Gemini / Codex
+    ///   providers use the original one-shot insertion path
+    ///
+    /// Default true (since 1.3.2-3) — low perceived latency, all fallback
+    /// cases wired, so it works out of the box. CJK IME / Codex / Gemini
+    /// providers fall back to the one-shot path transparently. See the
+    /// "Limits" section above.
     #[serde(default = "default_true")]
     pub streaming_insert: bool,
+    /// One-shot migration marker for issue #440. Old versions wrote the
+    /// default `streamingInsert:false` into preferences.json, so after
+    /// upgrade the bool alone can't distinguish "old default" from "user
+    /// turned it off". Old files without this marker migrate to true; after
+    /// migration a user's off choice is saved with the marker and stays false.
     #[serde(default)]
     pub streaming_insert_default_migrated: bool,
+    /// Whether to write the final polished text back to the clipboard after a
+    /// successful streaming insert. The one-shot path naturally uses the
+    /// clipboard, so Cmd+V can re-paste; the streaming path synthesizes
+    /// keystrokes without touching the clipboard, removing that safety net.
+    /// When on, a successful streaming finish writes the final text to the
+    /// system clipboard, matching one-shot behavior. Default true (closer to
+    /// user habits).
     #[serde(default = "default_true")]
     pub streaming_insert_save_clipboard: bool,
+    /// Windows TSF only: show the live ASR transcript in the target document as an
+    /// underlined composition while recording, then replace it with the final text.
+    /// Off by default; with it off, the target only receives the final text.
     #[serde(default)]
     pub windows_composition_input: bool,
+    /// macOS AX live transcript replacement in the captured editor; opt-in.
     #[serde(default)]
     pub macos_composition_input: bool,
+    /// Whether to send original text near the cursor from the document the
+    /// user is writing as LLM polish context.
+    ///
+    /// **Default true.** When on, every dictation
+    /// reads the front app's body and sends part of it to the LLM vendor —
+    /// data the user never handed over voluntarily, so only they may opt in.
+    /// When off, `host_document` issues zero AX calls and prompts are
+    /// byte-identical to before this feature existed.
+    ///
+    /// macOS, Windows and Android support it today; Linux degrades gracefully to no context.
+    /// Password boxes / Secure Input / password managers / terminals are
+    /// hard-blocked regardless of this switch.
     #[serde(default = "default_true")]
     pub cursor_context_enabled: bool,
+    /// Observe corrections locally after insertion; independent of LLM context.
     #[serde(default = "default_true")]
     pub vocabulary_learning_enabled: bool,
+    /// Local consent for observing formatting edits as abstract expression evidence.
     #[serde(default = "default_true")]
     pub expression_learning_enabled: bool,
     #[serde(default)]
     pub vocabulary_learning_settings: VocabularyLearningSettings,
+    /// Whether the Overview shows the "yearly activity" heatmap card.
+    /// Default true; turning it off only hides the card — activity keeps
+    /// being recorded (persistence/activity.rs), so the full year's data is
+    /// still there when re-enabled.
     #[serde(default = "default_true")]
     pub show_overview_activity_heatmap: bool,
+    /// Readable layout: force same-row controls to wrap on small screens or large fonts, avoiding horizontal overflow and squashed text. Default false.
     #[serde(default)]
     pub stacked_row_layout: bool,
+    /// Conservative layout: force the content area to a single full-width column except for the home page, top/bottom bars, and capsule window. Default false.
     #[serde(default)]
     pub conservative_layout: bool,
+    /// Check for updates automatically on main-window launch plus every 60
+    /// minutes in the background. Default true. On Android this also
+    /// downloads and, after verification, opens the system installer; on
+    /// desktop it only checks + asks the user to confirm install. When off,
+    /// only the Settings manual "check for updates" button works.
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
+    /// History entry cap. `None` = the built-in 200-entry hard cap;
+    /// `Some(n)` = a user-defined cap from Settings (5..=200).
     #[serde(default)]
     pub history_max_entries: Option<u32>,
+    /// Whether to keep each session's raw microphone audio (wav) under
+    /// `recordings/` for diagnosing ASR misrecognition / mic sensitivity.
+    /// Default false. When on it consumes disk and follows the same cleanup
+    /// policy as `history_retention_days`.
     #[serde(default = "default_true")]
     pub record_audio_for_debug: bool,
+    /// 调试录音里保留「处理后」的音频（降噪/增益/AGC 之后）。占用现有档案名
+    /// `<session>.wav`，quick note 播放与本地 ASR 回退都用它。
     #[serde(default = "default_true")]
     pub debug_archive_processed: bool,
+    /// 调试录音里额外保留「处理前」的原始音频，写成同目录的
+    /// `<session>.raw.wav`，用于和 `debug_archive_processed` 的那份做 A/B 对照。
+    /// 只选它、不选处理后时，主档案直接存原始 PCM（功能不受影响）。
     #[serde(default)]
     pub debug_archive_raw: bool,
+    /// AEC 的扬声器参考源（回环/监听设备名）。空字符串 = 自动选默认扬声器的
+    /// 监听源；`"off"` = 不采集参考（AEC 退化为无参考）。
     #[serde(default)]
     pub aec_reference_device_name: String,
+    /// How many recent wav files `recordings/` keeps (newest first by mtime).
+    /// `None` = follow `HISTORY_CAP` (200); `Some(n)` clamps to 1..=200.
+    /// Trimmed before each new session. Lets users tune combinations like
+    /// "200 text entries but only the 5 newest wavs" — rich text history
+    /// without disk-hogging audio.
     #[serde(default)]
     pub audio_recording_max_entries: Option<u32>,
+    /// Directory for quick-note exported recordings. Empty string = show a save dialog on every export.
     #[serde(default)]
     pub quick_note_export_directory: String,
+    /// Style Pack Marketplace HTTP base URL. Empty = the local-dev default
+    /// http://127.0.0.1:8090; users enter a production URL in Settings
+    /// (e.g. https://api.openless-marketplace.com).
     #[serde(default)]
     pub marketplace_base_url: String,
+    /// Display cache of the GitHub login. Not for authentication; the OAuth token lives only in CredentialsVault.
     #[serde(default)]
     pub marketplace_dev_login: String,
+    /// Android: text insertion strategy for cross-app dictation results.
     #[serde(default = "default_android_insert_strategy")]
     pub android_insert_strategy: AndroidInsertStrategy,
+    /// Android: when to show the floating overlay control.
     #[serde(default = "default_android_overlay_trigger")]
     pub android_overlay_trigger: AndroidOverlayTrigger,
+    /// Android: how the floating overlay enters the armed interaction state.
     #[serde(default = "default_android_overlay_activation_mode")]
     pub android_overlay_activation_mode: AndroidOverlayActivationMode,
+    /// Android: action performed by left swiping while the overlay is armed.
     #[serde(default = "default_android_overlay_left_swipe_action")]
     pub android_overlay_left_swipe_action: AndroidOverlayLeftSwipeAction,
+    /// Android: vertical swipe direction that cancels recording.
     #[serde(default = "default_android_overlay_cancel_swipe_direction")]
     pub android_overlay_cancel_swipe_direction: AndroidOverlayCancelSwipeDirection,
+    /// Android: action assigned to each overlay swipe direction.
     #[serde(default = "default_android_overlay_gesture_actions")]
     pub android_overlay_gesture_actions: AndroidOverlayGestureActions,
+    /// Android: floating overlay control diameter in dp.
     #[serde(default = "default_android_overlay_size_dp")]
     pub android_overlay_size_dp: u32,
-    /// Major-version generation marker tracking whether the splash animation has played.
+    /// Major-version generation marker of the splash PV (e.g. "2"). Empty =
+    /// never played. At startup Rust compares this with the current app
+    /// major version: on mismatch it writes back and plays the splash once,
+    /// then stays silent within the same generation (2.x patch/minor
+    /// upgrades, restarts). Consumed by `take_splash_playback`;
+    /// `update_settings` always keeps the current value so whole-file client
+    /// saves can't wipe it.
     #[serde(default)]
     pub splash_seen_version: String,
-    /// Custom self-hosted encrypted-sync server origin (`None` uses the default).
+    /// Self-hosted encrypted-sync server origin (e.g. "https://sync.example.com/"),
+    /// overriding `DEFAULT_SYNC_SERVICE_ORIGIN`. `None` means use the default.
+    /// Validated against the same rules as the protocol's own `parse_origin`
+    /// (https-only, no userinfo/query/fragment, root path) before being saved.
     #[serde(default)]
     pub sync_custom_server_origin: Option<String>,
 }
@@ -761,6 +1139,8 @@ struct UserPreferencesWire {
     llm_thinking_enabled: bool,
     #[serde(default = "default_true")]
     use_system_proxy: bool,
+    #[serde(default)]
+    insert_at_current_cursor: bool,
     restore_clipboard_after_paste: bool,
     #[serde(default)]
     paste_shortcut: PasteShortcut,
@@ -859,6 +1239,7 @@ struct UserPreferencesWire {
     remote_input_default_mode: String,
     #[serde(default = "default_local_asr_model")]
     local_asr_active_model: String,
+    /// `None` preserves "the field was absent in the old config" for local ASR model preference migration.
     #[serde(default)]
     local_whisper_active_model: Option<String>,
     #[serde(default = "default_local_asr_mirror")]
@@ -970,10 +1351,20 @@ fn deserialize_selection_polish_hotkey<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
+    // A nested Option normally collapses an explicit JSON `null` and a missing
+    // field into the same value. Keep the outer Option as a presence marker so
+    // users can actually disable this shortcut and legacy files can migrate.
     Option::<ShortcutBinding>::deserialize(deserializer).map(Some)
 }
 
-/// Migrates the legacy `localAsrActiveModel` field into separate Qwen and Whisper model preferences.
+/// Migrates the legacy shared `localAsrActiveModel` into the separate Qwen /
+/// Whisper preferences.
+///
+/// The old field was shared by both providers, so a straight string copy is
+/// wrong: a Qwen legacy value leaves Whisper at its default; a legacy value
+/// mistakenly stored as a Whisper id migrates to Whisper and Qwen resets to
+/// its default. When the new field exists explicitly it wins, but only
+/// Whisper model ids are accepted.
 fn migrate_local_asr_models(
     legacy_model: String,
     whisper_model: Option<String>,
@@ -1040,6 +1431,7 @@ impl Default for UserPreferencesWire {
             active_omni_provider: prefs.active_omni_provider,
             llm_thinking_enabled: prefs.llm_thinking_enabled,
             use_system_proxy: prefs.use_system_proxy,
+            insert_at_current_cursor: prefs.insert_at_current_cursor,
             restore_clipboard_after_paste: prefs.restore_clipboard_after_paste,
             paste_shortcut: prefs.paste_shortcut,
             allow_non_tsf_insertion_fallback: prefs.allow_non_tsf_insertion_fallback,
@@ -1072,6 +1464,7 @@ impl Default for UserPreferencesWire {
             translation_hotkey: None,
             skip_auto_style_hotkey: None,
             skip_auto_style_picker_enabled: prefs.skip_auto_style_picker_enabled,
+            // Carry the default key (Some) so a missing field still means enabled; None exclusively means "user disabled".
             switch_style_hotkey: prefs.switch_style_hotkey,
             open_app_hotkey: prefs.open_app_hotkey,
             style_pack_hotkeys: prefs.style_pack_hotkeys,
@@ -1090,6 +1483,7 @@ impl Default for UserPreferencesWire {
             remote_input_pin: prefs.remote_input_pin,
             remote_input_default_mode: prefs.remote_input_default_mode,
             local_asr_active_model: prefs.local_asr_active_model,
+            // New fields must stay None: deserializing old configs needs to distinguish "field missing" from an explicit value.
             local_whisper_active_model: None,
             local_asr_mirror: prefs.local_asr_mirror,
             local_asr_keep_loaded_secs: prefs.local_asr_keep_loaded_secs,
@@ -1103,6 +1497,7 @@ impl Default for UserPreferencesWire {
             sherpa_onnx_keep_loaded_secs: prefs.sherpa_onnx_keep_loaded_secs,
             local_asr_fallback_enabled: prefs.local_asr_fallback_enabled,
             update_channel: prefs.update_channel,
+            // None preserves the fact that the old config lacked the marker; deserialization treats only historical Beta as explicit.
             update_channel_explicit: None,
             history_retention_days: prefs.history_retention_days,
             polish_context_window_minutes: prefs.polish_context_window_minutes,
@@ -1162,6 +1557,16 @@ impl<'de> Deserialize<'de> for UserPreferences {
             .selection_polish_hotkey
             .unwrap_or_else(default_selection_polish_hotkey);
         if selection_polish_hotkey_was_missing {
+            // The 1.3.15 selection-polish default key (Windows = right Alt)
+            // must not steal or collide with an existing user binding:
+            // - Users who never customized the recording key (still the
+            //   historical Right Control default): keep the new feature off
+            //   so the right Alt global key doesn't disturb existing habits;
+            // - Overlap with the recording key (strings may differ but the
+            //   physical key matches, e.g. legacy rightAlt derives
+            //   RightOption while the default is RightAlt): disable as well,
+            //   otherwise every settings save is rejected by hotkey-conflict
+            //   validation and all changes are lost (#904).
             let legacy_default_user = cfg!(target_os = "windows")
                 && is_right_control_modifier_shortcut(&dictation_hotkey);
             let default_taken_by_dictation =
@@ -1213,6 +1618,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
 
         let skip_auto_style_hotkey = wire.skip_auto_style_hotkey.clone().unwrap_or_else(|| {
             let proposed = default_skip_auto_style_hotkey();
+            // A newly introduced default must never steal an existing user's key.
             let occupied = [
                 Some(&dictation_hotkey), wire.translation_hotkey.as_ref(), wire.qa_hotkey.as_ref(),
                 wire.switch_style_hotkey.as_ref(), wire.open_app_hotkey.as_ref(),
@@ -1222,6 +1628,9 @@ impl<'de> Deserialize<'de> for UserPreferences {
             ].into_iter().flatten().any(|other| crate::shortcut_types::bindings_overlap(&proposed, other));
             if occupied { ShortcutBinding::unassigned() } else { proposed }
         });
+        // Older previews assigned bare Alt on Windows. Until a paired,
+        // menu-safe native implementation is verified, migrate modifier taps
+        // to unassigned; custom global combinations remain available.
         #[cfg(target_os = "windows")]
         let skip_auto_style_hotkey =
             if crate::shortcut_types::legacy_modifier_trigger(&skip_auto_style_hotkey).is_some() {
@@ -1282,6 +1691,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             active_omni_provider: wire.active_omni_provider,
             llm_thinking_enabled: wire.llm_thinking_enabled,
             use_system_proxy: wire.use_system_proxy,
+            insert_at_current_cursor: wire.insert_at_current_cursor,
             restore_clipboard_after_paste: wire.restore_clipboard_after_paste,
             paste_shortcut: wire.paste_shortcut,
             allow_non_tsf_insertion_fallback: wire.allow_non_tsf_insertion_fallback,
@@ -1304,7 +1714,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
                 wire.qa_hotkey
             } else {
                 None
-            },
+            }, // retired desktop follow-up shortcut
             qa_companion_key: wire.qa_companion_key,
             dictation_references_enabled: wire.dictation_references_enabled,
             qa_shortcut_behavior: wire.qa_shortcut_behavior,
@@ -1340,6 +1750,11 @@ impl<'de> Deserialize<'de> for UserPreferences {
                 .unwrap_or_else(default_translation_hotkey),
             skip_auto_style_hotkey,
             skip_auto_style_picker_enabled: wire.skip_auto_style_picker_enabled,
+            // Pass the Option through: None = user disabled — no
+            // unwrap_or_else collapse back to the default key (the root
+            // cause of #576 "can't disable"). A missing field falls to the
+            // wire's serde struct-default Some(default key), so old and new
+            // users stay enabled.
             switch_style_hotkey: wire.switch_style_hotkey,
             open_app_hotkey: wire.open_app_hotkey,
             style_pack_hotkeys: wire.style_pack_hotkeys,
@@ -1408,7 +1823,24 @@ impl<'de> Deserialize<'de> for UserPreferences {
 }
 
 impl UserPreferences {
-    /// Rescues valid preference fields individually when full JSON deserialization fails.
+    /// Field-by-field rescue of a preferences.json that fails strict
+    /// deserialization.
+    ///
+    /// `UserPreferencesWire`'s container-level `#[serde(default)]` already
+    /// tolerates missing fields (old files read by a newer version). What
+    /// actually fails the whole parse — and silently falls back to defaults,
+    /// wiping every user setting at once — is a field that exists with an
+    /// invalid value, e.g. after a refactor renames an enum variant or
+    /// changes a field type. This is the root cause of "settings unreadable
+    /// after reinstall" reports.
+    ///
+    /// Strategy: parse the JSON as an object, normalize known aliases, then
+    /// try each key in isolation. Since Wire defaults every field, a
+    /// single-key object `{k: v}` fails only when `v` is invalid for field
+    /// `k` — so bad fields can be dropped precisely while all valid settings
+    /// (hotkeys, model choices, styles, ...) survive, followed by one normal
+    /// deserialization. Only input that isn't a JSON object falls back to
+    /// defaults entirely.
     pub fn salvage_from_json_bytes(bytes: &[u8]) -> Self {
         let Ok(serde_json::Value::Object(mut map)) =
             serde_json::from_slice::<serde_json::Value>(bytes)
@@ -1520,6 +1952,7 @@ fn default_qa_hotkey() -> Option<ShortcutBinding> {
     }
 }
 
+/// Initial action of the recording shortcut plus the Ask companion key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum QaShortcutBehavior {
@@ -1536,6 +1969,7 @@ fn default_qa_companion_key() -> String {
 fn default_selection_polish_hotkey() -> Option<ShortcutBinding> {
     #[cfg(target_os = "windows")]
     {
+        // Right Alt on Windows; other platforms default to off to avoid clashing with the historical dictation default key.
         Some(ShortcutBinding {
             primary: "RightAlt".into(),
             modifiers: Vec::new(),
@@ -1548,6 +1982,8 @@ fn default_selection_polish_hotkey() -> Option<ShortcutBinding> {
 }
 
 fn default_selection_voice_edit_keywords() -> Vec<String> {
+    // Pre-#987 defaults were edit imperatives; interrogative routing treats these
+    // as extra question cues — empty default avoids misrouting e.g. "change this".
     Vec::new()
 }
 
@@ -1695,6 +2131,7 @@ impl Default for UserPreferences {
             active_omni_provider: "custom".into(),
             llm_thinking_enabled: false,
             use_system_proxy: true,
+            insert_at_current_cursor: false,
             restore_clipboard_after_paste: true,
             paste_shortcut: PasteShortcut::default(),
             allow_non_tsf_insertion_fallback: true,
@@ -1809,6 +2246,7 @@ pub struct ShortcutBinding {
     pub modifiers: Vec<String>,
 }
 
+/// Direct style-pack hotkey: pressing `binding` activates the style pack with id `pack_id` (issue #759).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StylePackHotkey {
@@ -1817,6 +2255,8 @@ pub struct StylePackHotkey {
 }
 
 impl ShortcutBinding {
+    /// Explicitly unbound, distinct from an absent legacy preference field.
+    /// Keep the existing wire shape so old preferences and host adapters round-trip.
     pub fn unassigned() -> Self {
         Self {
             primary: String::new(),
@@ -1858,7 +2298,13 @@ impl ShortcutBinding {
     }
 }
 
-/// Global hotkey binding for selection voice Q&A.
+/// Global hotkey binding for selection voice QA. Native-name strings:
+/// - `primary`: the primary key (e.g. `";"`, `"."`, `"A"`, `"F1"`).
+/// - `modifiers`: modifier set, elements from
+///   `{"cmd","ctrl","alt","shift","super"}`. Lowercase names serialize
+///   plainly; frontend / backend parsing lowercases uniformly.
+///
+/// Default `Cmd+Shift+;` (macOS) / `Ctrl+Shift+;` (Windows).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QaHotkeyBinding {
@@ -1886,8 +2332,11 @@ impl Default for QaHotkeyBinding {
 }
 
 impl QaHotkeyBinding {
+    /// Renders a readable label for the frontend.
+    /// Order matches human reading habits: `Cmd+Shift+;`, `Ctrl+Alt+Shift+.`.
     pub fn display_label(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
+        // Fixed output order: Ctrl/Cmd -> Alt/Option -> Shift -> Super
         let modifier_order = ["cmd", "ctrl", "alt", "shift", "super"];
         for tag in modifier_order {
             if self.modifiers.iter().any(|m| m.eq_ignore_ascii_case(tag)) {
@@ -1900,7 +2349,14 @@ impl QaHotkeyBinding {
     }
 }
 
-/// Custom key-combination binding for the recording hotkey.
+/// Custom combo binding for the recording hotkey. Same shape as
+/// `QaHotkeyBinding`:
+/// - `primary`: the primary key (e.g. `"D"`, `"Space"`, `"F1"`).
+/// - `modifiers`: modifier set, elements from `{"cmd","ctrl","alt","shift","super"}`.
+///
+/// When `HotkeyBinding.trigger == Custom`, the coordinator registers this
+/// combo via the `global-hotkey` crate instead of the modifier-only
+/// CGEventTap / WH_KEYBOARD_LL.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ComboBinding {
@@ -1909,6 +2365,7 @@ pub struct ComboBinding {
 }
 
 impl ComboBinding {
+    /// Renders a readable label for the frontend; reuses QaHotkeyBinding's formatting.
     pub fn display_label(&self) -> String {
         let qa = QaHotkeyBinding {
             primary: self.primary.clone(),
@@ -1956,6 +2413,7 @@ fn display_primary(primary: &str) -> String {
     if trimmed.is_empty() {
         return "?".to_string();
     }
+    // Single letter keys display uppercased ("a" -> "A"); everything else as-is (e.g. ";", "F1").
     if trimmed.chars().count() == 1 {
         let ch = trimmed.chars().next().unwrap();
         if ch.is_ascii_alphabetic() {
@@ -1977,7 +2435,7 @@ pub enum HotkeyTrigger {
     LeftShift,
     RightShift,
     Fn,
-    RightAlt,
+    RightAlt, // Windows synonym for RightOption
     MediaPlayPause,
     Custom,
 }
@@ -2007,7 +2465,10 @@ pub enum HotkeyMode {
     Toggle,
     Hold,
     DoubleClick,
-    /// Short press toggles recording; long press stops on release.
+    /// Auto-detect: recording starts on press; on release the hold duration
+    /// decides the semantics — a short press (< AUTO_HOLD_THRESHOLD) acts as
+    /// Toggle (latched, recording continues until the next press), a long
+    /// press as Hold (release stops).
     Auto,
 }
 
@@ -2017,6 +2478,7 @@ pub enum HotkeyAdapterKind {
     MacEventTap,
     WindowsLowLevel,
     Fcitx5,
+    /// Mobile platforms do not expose desktop global hotkey adapters.
     Unavailable,
 }
 
@@ -2228,6 +2690,10 @@ impl HotkeyCapability {
         {
             Self {
                 adapter: HotkeyAdapterKind::WindowsLowLevel,
+                // Windows has no Command key: leftCommand/rightCommand map to
+                // the Win key, and a lone Win press opens the Start menu, so
+                // it can't serve as a recording hotkey. Hence no Command
+                // option among Windows' single-key presets (issue #784).
                 available_triggers: vec![
                     HotkeyTrigger::RightControl,
                     HotkeyTrigger::RightAlt,
@@ -2344,6 +2810,7 @@ impl PlatformCapabilities {
                 supports_overlay: true,
                 supports_desktop_hotkey: false,
                 supports_tray: false,
+                // The app links sherpa-onnx on arm64 only; other ABIs stay cloud-only.
                 supports_local_asr: cfg!(target_arch = "aarch64"),
                 supports_local_qwen3_mlx: false,
                 supports_in_app_dictation: true,
@@ -2379,6 +2846,8 @@ impl PlatformCapabilities {
                 supports_overlay: true,
                 supports_desktop_hotkey: true,
                 supports_tray: true,
+                // The Tauri native local engine is available on Windows; Linux keeps the
+                // retired generic provider metadata but has no inference runtime.
                 supports_local_asr: cfg!(target_os = "windows"),
                 supports_local_qwen3_mlx: false,
                 supports_in_app_dictation: false,
@@ -2427,6 +2896,17 @@ impl Default for HotkeyStatus {
 
 impl Default for HotkeyBinding {
     fn default() -> Self {
+        // keys must stay None; never prefill a concrete code.
+        //
+        // HotkeyBinding's `#[serde(default)]` is a **struct-level default** —
+        // deserialization fills the whole struct from Default before JSON
+        // fields override. If keys were prefilled with Some([...]), old prefs
+        // like `{"trigger":"rightControl","mode":"toggle"}` (no keys field)
+        // would deserialize as `{trigger=RightControl, keys=Some([defaults])}`,
+        // i.e. trigger and keys disagree — and effective_codes() trusts keys
+        // directly, so the effective hotkey wouldn't match the trigger the
+        // user chose. With keys=None, effective_codes() takes the
+        // legacy_trigger_code(trigger) path and stays in sync with trigger.
         #[cfg(target_os = "windows")]
         {
             Self {
@@ -2468,7 +2948,9 @@ pub enum CapsuleState {
     Error,
 }
 
-/// Display placement mode for the recording capsule.
+/// Which attached displays show the recording capsule. Old preferences default
+/// to the cursor display, so upgrading never changes existing placement or opts users
+/// into extra windows/renderers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum CapsuleDisplayMode {
@@ -2492,13 +2974,19 @@ impl CapsuleDisplayMode {
     }
 }
 
+/// Recording capsule appearance; serialized values feed preference storage and each Host's window events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum CapsuleStyle {
+    /// Optional spectral light-effect stage.
     Siri,
+    /// OpenLess default: white pill, blue waveform and compact processing label.
+    /// Legacy style preferences migrate before native bounds are computed.
     #[default]
     #[serde(alias = "typeless")]
     Classic,
+    /// Legacy wire variant retained for old native geometry contracts only.
+    /// It is no longer accepted as a distinct preference or exposed in the UI.
     #[serde(skip_deserializing)]
     Typeless,
 }
@@ -2510,6 +2998,9 @@ pub struct CapsulePayload {
     pub reference_count: u32,
     #[serde(default)]
     pub reference_notice: Option<String>,
+    /// Session generation that owns this capsule frame. Keeping this on the
+    /// payload lets a Recording -> Recording transition reset the transcript
+    /// without depending on the order of backend:event and capsule:state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub state: CapsuleState,
@@ -2517,6 +3008,10 @@ pub struct CapsulePayload {
     pub elapsed_ms: u64,
     pub message: Option<String>,
     pub inserted_chars: Option<u32>,
+    /// Whether the session is in translation mode (user pressed Shift). The
+    /// frontend renders a "translating" tag at the top of the capsule so the
+    /// user immediately knows this output goes through the translation
+    /// pipeline. See issue #4.
     pub translation: bool,
     #[serde(default)]
     pub skip_auto_style: bool,
@@ -2524,28 +3019,52 @@ pub struct CapsulePayload {
     pub style_pack_id: Option<String>,
     #[serde(default)]
     pub style_pack_name: Option<String>,
+    /// Whether this is a Less Computer (voice agent controlling the
+    /// computer) session. The frontend switches the processing label from
+    /// "thinking" to "using" — the agent is operating the computer, not
+    /// merely thinking.
     #[serde(default)]
     pub operating: bool,
-    /// True after the capsule appears before the first microphone PCM callback arrives.
+    /// Warming state: the capsule is "optimistically" shown (it pops up and
+    /// plays its entrance animation on hotkey press) but the mic hasn't
+    /// captured its first PCM frame yet. While true the frontend renders a
+    /// standby glow (soft breathing, not wired to real levels) hinting the
+    /// user to hold off speaking; the first `level_handler` firing (real PCM
+    /// flowing) flips it false and the bar "lights up" into the recording
+    /// state. Only meaningful for the Recording state.
     #[serde(default)]
     pub warming: bool,
+    /// User's chosen capsule style (siri / classic). Sent with every state
+    /// event, so a Settings switch takes effect on the next recording
+    /// without an extra request from the capsule webview.
     #[serde(default)]
     pub capsule_style: CapsuleStyle,
+    /// Lightweight feedback flag for selection polish. Shares the same
+    /// non-focus-stealing capsule window as voice/QA sessions, but the
+    /// frontend switches to a one-line status hint so existing voice glow
+    /// and copy stay untouched.
     #[serde(default)]
     pub selection_polish: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub qa: bool,
 }
 
+/// Snapshot of credentials read from vault — only what the UI needs to know
+/// (whether keys are set; never the values themselves).
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialsStatus {
     pub active_asr_provider: String,
     pub active_llm_provider: String,
+    /// Current recognition pipeline mode ("traditional" | "multimodal" | "deepseek"); the
+    /// frontend uses it to pick which config cards to render and which set
+    /// the Overview treats as "configured".
     pub pipeline_mode: PipelineMode,
     pub asr_configured: bool,
     pub llm_configured: bool,
+    /// Whether the multimodal (omni) model is configured. Only meaningful when `pipeline_mode == multimodal`.
     pub omni_configured: bool,
+    // Legacy frontend fields (being migrated incrementally)
     pub volcengine_configured: bool,
     pub ark_configured: bool,
 }
@@ -2560,11 +3079,16 @@ pub struct TodayMetrics {
     pub total_duration_ms: u64,
 }
 
+/// One chat message in the selection-QA popover. Follow-up questions
+/// accumulate into a Vec<QaChatMessage> sent whole to the LLM to keep
+/// context. See issue #118 v2.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QaChatMessage {
+    /// "user" | "assistant" — maps directly to the OpenAI message role field.
     pub role: String,
     pub content: String,
+    /// For safe frontend display of the selection text only; the LLM channel reads only `role` / `content`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_text: Option<String>,
 }
@@ -2590,6 +3114,11 @@ mod split_front_app_label_tests {
         assert_eq!(split.bundle_id.as_deref(), Some("com.microsoft.VSCode"));
     }
 
+    /// Windows titles are window titles; their parentheses are body text, not
+    /// bundle ids. With the platform switch off the whole string stays
+    /// intact — even when the bracketed part looks like a reverse domain,
+    /// file path, or version. Splitting would truncate the title and record
+    /// a wrong bundle id.
     #[test]
     fn window_titles_are_never_split_outside_macos() {
         for title in [
@@ -2676,17 +3205,21 @@ mod translation_effective_tests {
 
     #[test]
     fn unset_target_language_is_not_translation() {
+        // Pressing Shift without a chosen target language: the capsule used
+        // to show "translating" while the backend ran plain polish.
         assert!(!translation_effective(true, "", &langs(&["简体中文"])));
         assert!(!translation_effective(true, "   ", &langs(&["简体中文"])));
     }
 
     #[test]
     fn target_equal_to_the_only_working_language_is_a_no_op() {
+        // Only working language is Chinese and the target is Chinese — the source is necessarily the target, so translation is a no-op.
         assert!(!translation_effective(
             true,
             "简体中文",
             &langs(&["简体中文"])
         ));
+        // Surrounding whitespace must not slip past this check.
         assert!(!translation_effective(
             true,
             " 简体中文 ",
@@ -2696,6 +3229,7 @@ mod translation_effective_tests {
 
     #[test]
     fn simplified_to_traditional_still_translates() {
+        // Simplified/traditional are separate entries in the language list; simplified -> traditional is a real conversion and must not be blocked as "the same Chinese".
         assert!(translation_effective(
             true,
             "繁体中文",
@@ -2705,6 +3239,9 @@ mod translation_effective_tests {
 
     #[test]
     fn multiple_working_languages_are_never_blocked() {
+        // Bilingual users targeting English is normal usage (speak Chinese,
+        // output English); the source language can't be known up front, so
+        // the target appearing among working languages must not block it.
         assert!(translation_effective(
             true,
             "English",
@@ -2846,17 +3383,24 @@ mod tests {
 
     #[test]
     fn salvage_preserves_valid_fields_when_one_value_is_invalid() {
+        // Simulates an old file after "a refactor renamed an enum variant":
+        // defaultMode holds a value that no longer exists, while
+        // dictationHotkey / activeAsrProvider stay valid. Salvage must keep
+        // the valid fields and reset only the invalid one — not discard
+        // everything.
         let json = br#"{
             "defaultMode": "totally-removed-mode",
             "dictationHotkey": { "primary": "LeftOption", "modifiers": [] },
             "activeAsrProvider": "bailian-qwen3-realtime"
         }"#;
 
+        // Strict parsing must fail (otherwise this test is meaningless).
         assert!(serde_json::from_slice::<UserPreferences>(json).is_err());
 
         let salvaged = UserPreferences::salvage_from_json_bytes(json);
         assert_eq!(salvaged.dictation_hotkey.primary, "LeftOption");
         assert_eq!(salvaged.active_asr_provider, "bailian-qwen3-realtime");
+        // The invalid field falls back to its default instead of failing the whole parse.
         assert_eq!(
             salvaged.default_mode,
             UserPreferences::default().default_mode
@@ -2923,6 +3467,10 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn legacy_right_alt_dictation_upgrade_disables_selection_polish_instead_of_colliding() {
+        // #904: when an old config with the recording key customized to right
+        // Alt upgrades, the injected selection-polish default (right Alt)
+        // collides persistently and blocks all later settings saves. The
+        // migration must disable the new feature instead.
         let prefs: UserPreferences = serde_json::from_str(
             r#"{
                 "hotkey": { "trigger": "rightAlt", "mode": "hold", "keys": null },
@@ -2937,6 +3485,11 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn legacy_right_alt_trigger_upgrade_disables_selection_polish_by_overlap() {
+        // #904 variant: the old file has no dictationHotkey, only legacy
+        // hotkey.trigger=rightAlt, whose derived recording key primary is
+        // "RightOption" — unequal as a string to the injected "RightAlt" but
+        // the same physical key (bindings_overlap=true). The migration must
+        // judge by overlap, not by == string comparison.
         let prefs: UserPreferences = serde_json::from_str(
             r#"{
                 "hotkey": { "trigger": "rightAlt", "mode": "hold", "keys": null }
@@ -3092,6 +3645,7 @@ mod tests {
 
     #[test]
     fn missing_audio_cue_on_record_pref_defaults_to_enabled() {
+        // Old preferences.json lacks this field -> should default to enabled (cue on record press).
         let prefs: UserPreferences = serde_json::from_str("{}").unwrap();
 
         assert!(prefs.audio_cue_on_record);
@@ -3126,6 +3680,10 @@ mod tests {
 
     #[test]
     fn audio_cue_on_record_pref_round_trips_explicit_false() {
+        // After the user turns it off in Settings, set_settings -> save ->
+        // get_settings must preserve false, or the toggle snaps back to true
+        // on refresh (classic symptom of the field being dropped in the Wire
+        // round trip).
         let disabled = UserPreferences {
             audio_cue_on_record: false,
             ..Default::default()
@@ -3172,6 +3730,7 @@ mod tests {
 
     #[test]
     fn action_hotkeys_default_to_enabled() {
+        // issue #576: still enabled by default (Some default key), zero behavior change for existing users.
         let prefs = UserPreferences::default();
         assert!(prefs.switch_style_hotkey.is_some());
         assert!(prefs.open_app_hotkey.is_some());
@@ -3179,6 +3738,7 @@ mod tests {
 
     #[test]
     fn missing_action_hotkeys_default_to_enabled() {
+        // Old users / missing field: the wire struct-default lands on Some(default key), which must not count as disabled.
         let prefs: UserPreferences = serde_json::from_str("{}").unwrap();
         assert!(prefs.switch_style_hotkey.is_some());
         assert!(prefs.open_app_hotkey.is_some());
@@ -3186,6 +3746,9 @@ mod tests {
 
     #[test]
     fn disabled_action_hotkeys_round_trip_as_null() {
+        // issue #576: after the user clears it (None=disabled), save -> read
+        // back must stay None, not collapse to the default key via
+        // unwrap_or_else like the old logic.
         let disabled = UserPreferences {
             switch_style_hotkey: None,
             open_app_hotkey: None,
@@ -3203,9 +3766,11 @@ mod tests {
 
     #[test]
     fn style_pack_hotkeys_default_empty_and_round_trip() {
+        // issue #759: old preferences.json lacks the field -> empty list, no error.
         let prefs: UserPreferences = serde_json::from_str("{}").unwrap();
         assert!(prefs.style_pack_hotkeys.is_empty());
 
+        // Configured bindings survive save -> read back unchanged (camelCase field names).
         let configured = UserPreferences {
             style_pack_hotkeys: vec![StylePackHotkey {
                 pack_id: "imported.demo".into(),
@@ -3227,6 +3792,7 @@ mod tests {
 
     #[test]
     fn explicit_action_hotkey_binding_round_trips() {
+        // Old preferences.json with a real binding -> read back keeps Some (enabled).
         let prefs: UserPreferences = serde_json::from_str(
             r#"{"switchStyleHotkey":{"primary":"S","modifiers":["cmd","shift"]}}"#,
         )
@@ -3351,6 +3917,9 @@ mod tests {
         assert_eq!(twice.light.matches("# 用户自定义附加要求").count(), 1);
     }
 
+    /// issue #360: the default must be CtrlV, matching historical behavior;
+    /// old config files without a pasteShortcut field must also deserialize
+    /// to CtrlV, otherwise existing users' paste behavior changes silently.
     #[test]
     fn paste_shortcut_defaults_to_ctrl_v() {
         let prefs = UserPreferences::default();
@@ -3395,6 +3964,7 @@ mod tests {
 
     #[test]
     fn polish_skip_max_chars_defaults_off_and_round_trips() {
+        // Issue #1032: the short-input polish skip is opt-in, so existing users keep polishing.
         assert_eq!(UserPreferences::default().polish_skip_max_chars, 0);
         let from_empty: UserPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(from_empty.polish_skip_max_chars, 0);
@@ -3406,6 +3976,10 @@ mod tests {
         assert_eq!(saved["polishSkipMaxChars"], 8);
     }
 
+    /// issue #440: old versions wrote the default `streamingInsert:false`
+    /// into preferences.json. Old files without the migration marker move to
+    /// true uniformly; once the marker is present, a user's manually chosen
+    /// false must be preserved.
     #[test]
     fn streaming_insert_defaults_to_enabled_for_missing_or_legacy_unmigrated_pref() {
         let prefs = UserPreferences::default();
@@ -3590,6 +4164,7 @@ mod tests {
         assert!(binding.effective_codes().is_empty());
     }
 
+    /// PR #826: the new model/latency fields must be backward compatible — old history.json has none of these keys.
     #[test]
     fn dictation_session_deserializes_legacy_json_without_model_fields() {
         let legacy = r#"{
@@ -3615,6 +4190,7 @@ mod tests {
         assert_eq!(session.polish_ms, None);
     }
 
+    /// New fields must serialize as camelCase (the frontend types.ts mirror reads camelCase).
     #[test]
     fn dictation_session_serializes_model_fields_as_camel_case() {
         let session = DictationSession {
@@ -3723,6 +4299,8 @@ mod capsule_transcript_preferences_tests {
             assert_eq!(fresh.skip_auto_style_hotkey.primary, "LeftOption");
         }
 
+        // Old config missing newly-default-on fields receives the new defaults,
+        // while explicit user opt-outs are always preserved.
         let partial: UserPreferences = serde_json::from_str(
             r#"{
                 "startMinimized": false,

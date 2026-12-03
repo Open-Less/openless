@@ -28,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
+/** Service-local capture identity; no JNI or permission granting lives in this adapter. */
 internal class ImeProducerCaptureBinding(private val bridge: OpenLessProducerCaptureBridge?) {
     companion object {
         private val generations = java.util.concurrent.atomic.AtomicLong(0)
@@ -59,6 +60,8 @@ internal class ImeProducerCaptureBinding(private val bridge: OpenLessProducerCap
         try {
             target.updateOwner(checkNotNull(owner), active, this.attached, this.sensitive)
         } catch (_: Throwable) {
+            // A broken host seam cannot make an unregistered editor eligible or
+            // crash the system IME lifecycle; the next explicit bind may retry.
             revoke()
         }
     }
@@ -84,10 +87,21 @@ internal class ImeProducerCaptureBinding(private val bridge: OpenLessProducerCap
     }
 }
 
+/** Stable system IME surface; the native host optionally supplies scoped voice transport. */
 class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlayStateListener {
     internal enum class InputMode { VOICE, STROKE, CLIPBOARD, ENGLISH }
     private enum class ShiftState { OFF, SHIFT_ONCE, CAPS_LOCK }
+    // Mirrors iOS's own ABC/123/#+= three-layer model exactly (see
+    // buildKeyboardView()) instead of the old two-state symbolMode boolean,
+    // which only ever had room for one merged symbol page.
     private enum class EnglishLayer { LETTERS, NUMBERS, SYMBOLS }
+    // The English QWERTY panel's letter-input semantics — ENGLISH commits
+    // each letter immediately (see commitEnglishChar()), PINYIN instead
+    // routes letters into RimePinyinController's own encoding buffer and
+    // only ever commits a chosen candidate. Long-press space toggles this
+    // (see buildKeyboardView()'s spaceButton); the panel/View tree itself
+    // is never rebuilt into a second layout for PINYIN — see
+    // docs/pinyin-lite/phase-0-audit.md section 7.
     internal enum class LatinInputMode {
         ENGLISH,
         PINYIN;
@@ -140,6 +154,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             put("raw", rawModeArmed)
             put("quickNote", quickNoteArmed)
             put("cloud", cloudNoteArmed)
+            // Core builds the prompt envelope; only the session's "start" carries the snapshot.
             if (action == "start" && cursorContext != null) {
                 cursorContext.packageName?.let { put("frontApp", it) }
                 put("cursorBefore", cursorContext.before)
@@ -148,6 +163,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         val json = request.toString()
         val reply = if (nativeProducerBridge != null) {
+            // queued is admission only; actual session identity still comes from imeSessionListener.
             if (action != "cancel") updateProducerTarget(currentInputEditorInfo)
             producerBinding.command(action, json) { OpenLessNative.nativeImeCommand(it) }
         } else OpenLessNative.nativeImeCommand(json)
@@ -159,6 +175,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         false
     }
 
+    /** Snapshot of the text around the caret for this recording; must run when recording starts, never at stop. Logs metadata only. */
     private fun captureCursorContext(): AndroidCursorContext? {
         if (!OpenLessAndroidPreferences.cursorContextEnabled(this)) return null
         val started = android.os.SystemClock.elapsedRealtime()
@@ -216,6 +233,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     return
                 }
                 if (imeSessionId == identity && imeFrameGate.isBound(owner, identity)) {
+                    // Replayed acknowledgements cannot reapply cloud mode or
+                    // resubmit stop after finalization has already begun.
                     updateStatus(currentMessage)
                     return
                 }
@@ -227,6 +246,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 }
                 imeSessionId = identity
                 if (!ImeVoiceFramePolicy.canApplyQueuedStartActions(buffered?.state)) {
+                    // The backend already stopped/failed before this ack. Stop is
+                    // not idempotent: never send another stop just to obtain text.
                     pendingImeStop = false
                     pendingCloudArm = false
                     imeStopRequested = false
@@ -278,17 +299,34 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private var sessionEpoch = 0L
+    // Guards the delayed "settle back to Tap to speak" callback — see
+    // scheduleRevertToIdle().
     private var statusRevertToken = 0L
     internal var recording = false
     private var processing = false
+    // Armed by the mic button's swipe-up gesture while recording is still
+    // in progress (see onCreateInputView()'s voice-panel branch) — recording
+    // itself keeps going, this only changes what happens once it eventually
+    // stops (skip the LLM polish step). Reset whenever a fresh recording
+    // starts or is cancelled, so it never leaks into a later utterance.
     private var rawModeArmed = false
         set(value) {
             if (value) pendingCloudArm = false
             if (value && cloudNoteArmed) { cloudNoteArmed = false; if (cloudNoteArmed) return }
             field = value
             voiceButton?.rawModeActive = value
+            // The RAW gesture changes the mode while the recording prompt is
+            // already visible. Refresh the text color immediately in both
+            // directions so yellow cannot leak into the next normal session.
             status?.setTextColor(recordingAccentColor())
         }
+    // Armed by the mic button's swipe-left gesture while recording is still
+    // in progress, or set directly by its idle-swipe-left start — mirrors
+    // rawModeArmed exactly (see that field's own doc comment), except the
+    // eventual stop calls nativeStopDictationAsQuickNote() instead of the
+    // normal/raw stop: the dictation ends, gets archived as a standalone
+    // note, and is never inserted into the input field (see
+    // quickNoteDictation()).
     private var quickNoteArmed = false
         set(value) {
             if (value) pendingCloudArm = false
@@ -297,6 +335,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             voiceButton?.quickNoteActive = value
             status?.setTextColor(recordingAccentColor())
         }
+    // The Core session owns retention; this field only displays the accepted destination.
     private var cloudNoteArmed = false
         set(value) {
             if (!value) {
@@ -322,9 +361,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             voiceButton?.cloudNoteActive = value || cloudNoteSubmitting
             status?.setTextColor(recordingAccentColor())
         }
+    // Set by a swipe up on the mic while a Cloud notes recording is in
+    // progress, which also ends that recording: the recognized text then
+    // opens in the draft bar for editing (see openCloudNoteDraft()) instead
+    // of going straight to the webhook, as it does after a plain tap.
+    // Only ever true alongside cloudNoteArmed, whose setter clears it.
     private var cloudNoteReviewArmed = false
+    // The webhook POST that follows a Cloud notes dictation (see
+    // submitCloudNoteText()). cloudNoteArmed is already back to false by
+    // then — the Core session it mirrors has completed — so this is what
+    // keeps the red accent up until the submit itself finishes. Display
+    // only: unlike `processing`, it never blocks a new mic tap.
     private var cloudNoteSubmitting = false
 
+    /** Accent of whichever gesture mode is armed — orange for Raw, green for Quick notes, red for Cloud notes (including its submit step) — or null for an ordinary dictation. Single source of truth for the status line, the hint row and the link indicator, so they can never disagree on which mode currently owns the color. */
     private fun armedAccentColor(): Int? = when {
         rawModeArmed -> LINK_COLOR_RECORDING_RAW
         quickNoteArmed -> LINK_COLOR_QUICK_NOTE
@@ -332,33 +382,73 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         else -> null
     }
 
+    /** True from the start of a recording through the "thinking" step that follows it — the span an armed mode keeps its accent for. */
     private fun dictationInProgress(): Boolean = voiceUiState().editorLocked
 
+    /** Status text color while a recording or thinking prompt is showing — the armed mode's accent, normal otherwise. */
     private fun recordingAccentColor(): Int =
         if (dictationInProgress()) armedAccentColor() ?: statusNormalColor else statusNormalColor
     internal var inputMode = InputMode.VOICE
     private var englishLayer = EnglishLayer.LETTERS
+    // Persisted across sessions the same way inputMode is (see
+    // restoreLatinInputMode()/saveLatinInputMode()) — long-pressing space
+    // toggles it (see buildKeyboardView()'s spaceButton). The space key's
+    // own small hint label always names the mode long-press would switch
+    // TO, not the current one — i.e. it reads "拼音" while latinInputMode
+    // is ENGLISH, and "英文" while it's PINYIN.
     private var latinInputMode = LatinInputMode.ENGLISH
     private val rimePinyinController by lazy { RimePinyinController(this) }
     private var pinyinComposingActive = false
-    /** InputConnection owning the active pinyin composing span (null when none). */
+    /**
+     * The connection that owns the live pinyin composing span (null when none).
+     * A composing span belongs to exactly one text target: clearing it through
+     * whatever `currentInputConnection` happens to be after a target flip
+     * (draft -> host field, or field A -> field B) writes an empty composing
+     * span into the *new* editor and wipes its selection/composing (PR1508 P1).
+     */
     private var pinyinComposingConnection: android.view.inputmethod.InputConnection? = null
     private var quickChipPayload: String? = null
     private var quickChipLabel: String? = null
     private var quickChipExpiresAtMs: Long = 0L
     private var quickChipIsUndoDelete: Boolean = false
+    // The word currently being typed on the English keyboard — appended to
+    // per letter, trimmed per backspace, cleared at every word boundary
+    // (space/return/punctuation/candidate tap/mode or panel switch). Never
+    // touches currentInputConnection itself: every letter is still
+    // committed immediately, same as before this feature: this buffer only
+    // tracks what to re-query/replace for candidates.
     private val englishComposingWord = StringBuilder()
     private var englishCandidateQueryEpoch = 0L
+    // Lazy, not eager: the base dictionary/trie only gets built the first
+    // time the English keyboard is actually opened (see
+    // EnglishCandidateProvider.ensureLoaded()), so switching to English
+    // never pays for it until that mode is first used, and other modes
+    // never pay for it at all. Held as the raw Lazy (not just its .value)
+    // so onDestroy() below can skip shutdown() when it was never touched.
     private val englishCandidateProviderLazy = lazy { EnglishCandidateProvider(this) }
     private val englishCandidateProvider get() = englishCandidateProviderLazy.value
     internal var traditionalOutput = false
+    // Clipboard panel state: whether ← → ↑ ↓ extend the selection (like
+    // holding Shift on a physical keyboard) instead of just moving the
+    // cursor, whether the history browser sub-panel is showing instead of
+    // the direction-pad grid, and which category tab is selected there.
     private var clipboardSelectionMode = false
+    // The fixed end and the moving end of the in-progress selection, set the
+    // first time an arrow key is pressed after the "选择" (Select) key turns
+    // on; cleared
+    // whenever selection mode turns off so the next selection starts fresh
+    // from wherever the cursor happens to be then.
     private var clipboardSelectionAnchor = -1
     private var clipboardSelectionActive = -1
     private var clipboardHistoryMode = false
     private var clipboardHistoryCategory = OpenLessClipboardHistory.Category.ALL
     private var shiftState = ShiftState.OFF
+    // SHIFT_ONCE that updateAutoShift() turned on for a sentence start, as
+    // opposed to the user's own Shift tap — only this kind is turned back off
+    // when the caret leaves the sentence start.
     private var autoShift = false
+    // The space selectEnglishCandidate() appended, still right before the
+    // caret: sentence punctuation typed next takes its place ("word, ").
     private data class EnglishEditAnchor(val connection: android.view.inputmethod.InputConnection, val offset: Int)
     private var englishAutoSpace: EnglishEditAnchor? = null
     private var lastEnglishSpace: EnglishEditAnchor? = null
@@ -369,18 +459,41 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var status: TextView? = null
     private var voiceRawHint: TextView? = null
     private var statusNormalColor = Color.GRAY
+    // Last height_dp:raise_dp baked into the cached input view — compared in
+    // onStartInputView so leaving keyboard settings and refocusing rebuilds
+    // when the footprint prefs changed.
     private var appliedKeyboardFootprintKey: String? = null
     private var surfaceHost: ImeSurfaceHost? = null
     private var keyboardSurface: View? = null
     private var draftBar: ImeDraftBar? = null
     private var voiceButton: ImeVoiceButton? = null
     private var voicePanel: ImeVoicePanel? = null
+    // Silence-detection for the main voice panel: if the mic capture never
+    // reports a meaningful level for a while after recording starts, the
+    // audio link is probably broken upstream (muted mic, dead capture
+    // session, etc.) even though the UI otherwise looks like it's recording.
     private var voiceLinkWarning: TextView? = null
+    // Small always-on status dot next to the Logo (every panel's header
+    // rebuilds this via buildBrandView()) — a glance-able "is the backend
+    // voice link actually alive right now" signal, for the symptom where
+    // tapping the mic silently did nothing (no waveform movement) because
+    // the link had quietly dropped, then recovered on its own moments
+    // later. Reassigned on every panel rebuild, same pattern as
+    // voiceButton/status below.
     private var backendLinkIndicator: View? = null
     private var keyboardHeader: ImeKeyboardHeader? = null
+    // Which recognizer the next dictation uses, as nativeAsrRoute() reports
+    // it ("cloud", "local", "localRaw", "unavailable"). The idle dot shows
+    // local in dark green and pure-local raw output (no usable polish
+    // channel, or no network to reach it) in light white. Refreshed off the
+    // main thread by refreshAsrRoute().
     private var asrRoute = "cloud"
     private var networkAvailable = true
     private val asrRouteRefreshing = java.util.concurrent.atomic.AtomicBoolean(false)
+    // Updated only by the heartbeat check (see startBackendHeartbeat()),
+    // not by the normal recording/processing/done states — those already
+    // take priority in updateBackendLinkIndicator(). False means the most
+    // recent heartbeat found isBackendReady() false.
     private var backendLinkHealthy = true
     private val backendHeartbeatHandler = Handler(Looper.getMainLooper())
     private val backendHeartbeatRunnable = object : Runnable {
@@ -391,14 +504,21 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
     private var recordingStartedAtMs = 0L
     private var maxObservedLevelThisSession = 0f
+    // The exact text this dictation session committed, so the undo/redo
+    // toggle can remove/restore precisely that span rather than guessing.
     private var lastDictationText: String? = null
     private var lastDictationEpoch: Long = -1
     private var dictationTextUndone = false
     private var undoRedoButton: TextView? = null
     private var editResultButton: TextView? = null
+    // The row holding undoRedoButton/editResultButton, toggled as a whole so
+    // it stays visible any time there's a result to act on (not just while
+    // state == "done"), directly above the @/backspace footer row.
     private var dictationResultRow: LinearLayout? = null
     private var englishUi = false
     private val simplifiedToTraditional by lazy { Transliterator.getInstance("Hans-Hant") }
+    // Packaged as an asset (not a drawable resource) so it survives the
+    // gen/android scaffolding copy step the same way the Rime assets do.
     private val brandLogoBitmap: android.graphics.Bitmap? by lazy {
         try {
             assets.open("openless_wordmark.png").use { android.graphics.BitmapFactory.decodeStream(it) }
@@ -407,12 +527,30 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             null
         }
     }
+    // Owns everything specific to the stroke panel — encode entry, the
+    // 字候选/联想候选 pipeline, and the number/symbol sub-panel — split out of
+    // this class into its own file; see StrokeInputController's own doc
+    // comment for the shared-vs-owned boundary.
     private val strokeController by lazy { StrokeInputController(this) }
 
+    // Single source of truth for the encode row's blue text, reused as-is
+    // (not a new similar blue) for the selected/first candidate. A property,
+    // not a val, since it must track the live system theme, not whatever it
+    // resolved to when the service was first created.
     internal val strokeEncodeAccentColor: Int
         get() = tone(Color.rgb(120, 190, 255), Color.rgb(20, 110, 220))
 
-    /** Resolves whether the keyboard uses the dark palette from app preferences or OS fallback. */
+    /**
+     * True when the keyboard should render its dark palette — follows the
+     * OpenLess app's OWN Settings > Appearance choice (mirrored into
+     * `openless_ime_ui`'s "theme_mode" by OpenLessApplication's WebView
+     * poll), not the raw OS dark-mode setting. Falls back to the OS setting
+     * only if the app's WebView has never resolved a theme yet (fresh
+     * install before Settings was opened once) — the app's own default
+     * preference is itself "system", so this fallback agrees with it.
+     * Re-read on every call, never cached, so a change is picked up on the
+     * next panel rebuild.
+     */
     private val isDarkTheme: Boolean
         get() {
             val mirrored = getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("theme_mode", null)
@@ -423,6 +561,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
         }
 
+    /** Picks `dark` or `light` for the current system theme — the one place every themed color in this file goes through. */
     internal fun tone(dark: Int, light: Int): Int = if (isDarkTheme) dark else light
     internal fun ui(zh: String, en: String) = if (englishUi) en else zh
 
@@ -442,11 +581,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal fun buildKeyboardHeader(): View = buildVoiceHeader()
     internal fun isEnglishKeyboardUi(): Boolean = englishUi
 
+
     internal fun outputScript(text: String): String {
         if (!traditionalOutput) return text
         return runCatching { simplifiedToTraditional.transliterate(text) }.getOrDefault(text)
     }
 
+        // The 5th stroke has no plain-text glyph in the encode preview — it's
+    // drawn as the same shape as the "5" key's own icon (an ImageSpan), so
+    // the preview and the key read as the same stroke instead of the bare
+    // "乙" character.
     internal fun displayStrokeCode(code: String): CharSequence {
         val builder = android.text.SpannableStringBuilder()
         code.forEach { stroke ->
@@ -477,6 +621,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return builder
     }
 
+    /** Same diagonal-then-horizontal shape as the "5" key's own icon, sized and colored to sit inline in strokePreview's text. */
     private fun strokeFifthGlyphDrawable(): android.graphics.drawable.Drawable {
         val sizePx = (14f * resources.displayMetrics.scaledDensity).toInt().coerceAtLeast(dp(12))
         val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -488,6 +633,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         return object : android.graphics.drawable.Drawable() {
             override fun draw(canvas: Canvas) {
+                // The path's ink only ever spanned y=[34.67, 68] of its
+                // original 100-unit design space (a bare third of the box).
+                // Rescaled + repositioned here so the ink fills the box with
+                // a small, even margin top and bottom — matching how a
+                // plain character glyph (e.g. the "丨" stroke's own) sits
+                // within its line — instead of either that ~33%-tall island
+                // or (an earlier attempt) flush against the bottom edge with
+                // all the blank space pushed to the top.
                 val inkTop = 34.67f
                 val inkBottom = 68f
                 val marginFraction = 0.12f
@@ -556,10 +709,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             .apply()
     }
 
-    /** Toggles between English and Pinyin input modes, clearing any partial composition. */
+    /**
+     * Long-press-space entry point (see buildKeyboardView()'s spaceButton).
+     * Per the lite-pinyin plan's 2026-09-25 revision: switching modes never
+     * saves a half-typed pinyin encoding (matches englishComposingWord's own
+     * "clear, don't carry over" behavior at every other boundary), and never
+     * commits anything on its own — only a candidate tap or the English
+     * path's own commitEnglishChar() ever calls commitText().
+     */
     private fun toggleLatinInputMode() {
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         latinInputMode = latinInputMode.toggled()
@@ -571,7 +731,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         refreshInputView()
     }
 
-    /** Populates or hides the shared candidate bar for the active Latin input mode. */
+    /**
+     * Populates/hides the shared candidate bar for whichever of
+     * English/Pinyin mode is current — used both on a cold panel build and
+     * right after toggleLatinInputMode() switches modes. Pinyin's own bar
+     * visibility isn't gated by englishSuggestionsEnabled() (a separate,
+     * English-word-completion-specific preference); its candidates are core
+     * to the mode, not an optional suggestion feature.
+     */
     private fun refreshLatinCandidateBar() {
         if (latinInputMode == LatinInputMode.PINYIN) {
             rimePinyinController.refresh { renderPinyinCandidates(it) }
@@ -614,6 +781,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         OpenLessOverlayBridge.imeListener = this
         OpenLessOverlayBridge.imeSessionListener = ::onImeSessionEvent
         startRuntimeService()
+        // Pre-warm the Rime stroke and pinyin engines off the UI thread.
         strokeController.preloadAsync()
         rimePinyinController.preload()
         clipboardManager.addPrimaryClipChangedListener(clipboardHistoryListener)
@@ -638,19 +806,32 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         strokeController.shutdown()
         if (englishCandidateProviderLazy.isInitialized()) englishCandidateProviderLazy.value.shutdown()
         rimePinyinController.shutdown()
+        // Marks this as a clean end-of-session for
+        // OpenLessApplication.recordUncleanShutdownIfAny() — an abrupt
+        // process kill (native crash, OOM) never reaches this line, which
+        // is exactly the "unclean" case that helper is trying to detect.
         getSharedPreferences("openless_runtime", MODE_PRIVATE).edit().putBoolean("session_alive", false).apply()
         super.onDestroy()
     }
 
+    // Panel content height comes from keyboard settings (stretch); optional
+    // raise adds empty space below so the whole keyboard sits higher without
+    // stretching keys. Keep Android's fullscreen-extract heuristic off.
     override fun onEvaluateFullscreenMode(): Boolean = false
 
+    /** Key-panel height in px (prefs `keyboard_height_dp`, default 300). */
     internal fun keyboardPanelHeightPx(): Int = panelHeightPx(this)
 
     internal fun keyboardPanelHeightDp(): Int = panelHeightDp(this)
 
+    /** Empty space below the key panel that lifts keys (prefs `keyboard_raise_dp`). */
     internal fun keyboardRaiseHeightPx(): Int = raiseHeightPx(this)
 
-    /** Wraps the key panel with an expandable bottom raise spacer. */
+    /**
+     * Appends a bottom spacer so the key panel sits higher on screen.
+     * Always wraps (raise may be 0) so later pref changes can grow the
+     * spacer without rebuilding the whole IME view tree.
+     */
     private fun applyKeyboardRaise(content: View): View {
         val panelPx = keyboardPanelHeightPx()
         val raisePx = keyboardRaiseHeightPx()
@@ -723,6 +904,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return rebuildSurfaceContent()
     }
 
+    /** View components render state; this adapter alone owns native operations. */
     private fun buildVoiceInputView(): View {
         val palette = ImePalette.resolve(isDarkTheme)
         return ImeVoicePanel(
@@ -842,10 +1024,26 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         replaceSurfaceContent()
     }
 
-    /** Rebuilds the input view and slides content below the anchored header from [slideDirection]. */
+    /**
+     * Same as refreshInputView(), but slides the freshly built panel's
+     * content in from the side matching [slideDirection] (+1 = from the
+     * right, -1 = from the left) — used for swipe-triggered mode switches
+     * and toggle-segment taps so the transition reads as a continuation of
+     * the gesture, not an instant swap. Only the content BELOW the header
+     * slides; the header itself (every panel builder addView()'s it first,
+     * so it's always childAt(0) — Logo, mode toggle, backend-link
+     * indicator) stays anchored in place across the transition instead of
+     * sliding off and back with the rest, which previously read as the
+     * Logo "jumping" on every switch. The starting offset uses the screen
+     * width rather than each child's own (not yet measured at this point)
+     * width.
+     */
     private fun refreshInputView(slideDirection: Int) {
         val keyboard = replaceSurfaceContent()
         val offset = resources.displayMetrics.widthPixels.toFloat() * slideDirection
+        // RaisedKeyboardHost wraps [panel, raiseSpacer] — slide the panel's
+        // own children (skip header at 0), not the raise spacer. The draft
+        // bar sits above that host and stays put as well.
         val container = when (keyboard) {
             is RaisedKeyboardHost -> keyboard.getChildAt(0) as? ViewGroup
             is ViewGroup -> keyboard
@@ -864,6 +1062,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun buildDivider(): View = View(this).apply { setBackgroundColor(tone(Color.rgb(68, 68, 68), Color.rgb(215, 215, 218))) }
 
+    // Tapping a toggle segment now slides the panel the same way a
+    // left/right swipe does (same refreshInputView(slideDirection)
+    // mechanics) — direction follows the segments' own left-to-right
+    // InputMode.entries order (see ModeToggle.onDraw()), so tapping a
+    // segment to the right slides in from the right, matching what a
+    // swipe in that direction would already do. Tapping the
+    // already-selected segment has no direction to slide from.
     internal fun buildModeToggle(): View = ImeModeBar(
         this, ImePalette.resolve(isDarkTheme),
         listOf(ui("语音", "Voice"), ui("笔画", "Stroke"), ui("编辑", "Edit"), ui("键盘", "Keys")),
@@ -884,7 +1089,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         saveInputMode(selected)
         englishLayer = EnglishLayer.LETTERS
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
@@ -901,7 +1106,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (slideDirection != null) refreshInputView(slideDirection) else refreshInputView()
     }
 
-    /** Steps input mode along InputMode.entries by [direction], clamped at ends. */
+    /**
+     * A deliberate header swipe steps through the same mode order
+     * order as the toggle switch, clamped at both ends (no wraparound) —
+     * swiping left keeps landing on Voice, right keeps landing on English.
+     * The new panel slides in from the side matching the ordinal direction
+     * (not necessarily the raw finger direction — see SwipeModeContainer).
+     */
     internal fun swipeInputMode(direction: Int) {
         val modes = InputMode.entries
         val next = modes[(inputMode.ordinal + direction).coerceIn(0, modes.lastIndex)]
@@ -910,7 +1121,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private var typingPanel: ImeTypingPanel? = null
 
+    /** Native presentation is independent of the IME's input/learning backends. */
     private fun buildKeyboardView(): View {
+        // Survives a presentation-only rebuild while processing, but this view
+        // still cannot cancel a different request started by a newer view.
         var viewVoiceOwner = typingVoiceOwner
         return ImeTypingPanel(
             this,
@@ -942,6 +1156,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         typingVoiceOwner = null
                         if (recording || processing) cancelDictation()
                     } else if (recording) {
+                        // Release stops capture, but ownership remains while the
+                        // result is processing so the visible Cancel still works.
                         toggleDictation()
                     }
                 }
@@ -1012,6 +1228,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** Bottom-row toggle: always jumps straight to/from Letters, regardless of which of Numbers/Symbols was showing (matches iOS's own "ABC" key). */
     private fun handleEnglishBottomModeToggle() {
         englishLayer = if (englishLayer == EnglishLayer.LETTERS) EnglishLayer.NUMBERS else EnglishLayer.LETTERS
         shiftState = ShiftState.OFF
@@ -1021,12 +1238,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         refreshInputView()
     }
 
+    /** Row-3 toggle: only ever switches between Numbers and Symbols, never touches Letters (matches iOS's own "#+="/"123" key). */
     private fun handleEnglishRow3ModeToggle() {
         englishLayer = if (englishLayer == EnglishLayer.NUMBERS) EnglishLayer.SYMBOLS else EnglishLayer.NUMBERS
         refreshInputView()
     }
 
     private fun cycleEnglishShift() {
+        // Cycles lowercase -> capitalize-next -> caps-lock -> lowercase. A
+        // capital turned on for a sentence start goes straight back off: the
+        // user tapping Shift there wants lowercase, not caps lock.
         shiftState = when {
             autoShift && shiftState == ShiftState.SHIFT_ONCE -> ShiftState.OFF
             shiftState == ShiftState.OFF -> ShiftState.SHIFT_ONCE
@@ -1037,7 +1258,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         applyShiftState()
     }
 
-    /** Toggles one-shot auto-shift on at sentence starts and off when leaving them. */
+    /**
+     * Turns a one-shot capital on at a sentence start (see
+     * EnglishAutoText.isSentenceStart) and back off once the caret leaves
+     * it — but only a capital it turned on itself; the user's own Shift or
+     * caps lock is never overridden. Pass refresh = false when the caller
+     * rebuilds the input view anyway.
+     */
     private fun updateAutoShift(refresh: Boolean = true) {
         if (shiftState == ShiftState.CAPS_LOCK || (shiftState == ShiftState.SHIFT_ONCE && !autoShift)) return
         val applies = inputMode == InputMode.ENGLISH &&
@@ -1081,6 +1308,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** Space on the English/pinyin keyboard; in English mode a second quick tap after a word turns "word " into "word. ". */
     private fun commitEnglishSpace() {
         val connection = currentInputConnection ?: return
         val now = android.os.SystemClock.uptimeMillis()
@@ -1103,6 +1331,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** Backspace on the English keyboard: same field edit as everywhere else, plus keeping englishComposingWord (and therefore the candidate bar) in sync. In Pinyin mode, deletes from the (never-committed) encoding instead — falls back to the normal field edit only once the encoding is already empty (plan 3.3: "编码为空时 Backspace 恢复现有普通删除"). */
     private fun englishDeleteBackward() {
         if (latinInputMode == LatinInputMode.PINYIN) {
             rimePinyinController.backspace({ renderPinyinCandidates(it) }, {
@@ -1121,6 +1350,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private class LatinCandidate(val label: String, val longPress: (() -> Unit)?, val action: () -> Unit)
 
+    /** Provider callbacks become target-bound actions; presentation owns view reuse. */
     private fun populateLatinCandidateRow(
         candidates: List<LatinCandidate>,
         leadingLabel: String? = null,
@@ -1153,7 +1383,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    /** Clears the pinyin composing span only if its owning connection is still current. */
+    /**
+     * Clears the composing span, but only on the connection that owns it and
+     * only while that connection is still the current target. When the target
+     * has already flipped we drop the bookkeeping instead of writing an empty
+     * span into the new connection: that is what used to delete the host
+     * field's selected text when a pinyin draft was closed (PR1508 P1).
+     */
     private fun clearPinyinComposingInEditor() {
         if (!pinyinComposingActive) return
         val owner = pinyinComposingConnection
@@ -1163,6 +1399,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         owner.finishComposingText()
     }
 
+    /** Forgets the composition without touching any editor (e.g. after commitText already resolved it). */
     private fun dropPinyinComposingState() {
         pinyinComposingActive = false
         pinyinComposingConnection = null
@@ -1297,7 +1534,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         )
     }
 
-    /** Sends cursor movement keys, extending selection via setSelection when selection mode is on. */
+    /**
+     * Sends a cursor-movement key. Left/right while clipboardSelectionMode
+     * is on extend the selection directly via InputConnection.setSelection()
+     * instead of a synthetic Shift+Arrow KeyEvent — many host apps (e.g.
+     * WeCom) use a custom edit widget that never wires KeyEvent-driven
+     * selection extension up to Android's built-in ArrowKeyMovementMethod,
+     * so the Shift+Arrow approach silently did nothing there. setSelection()
+     * talks to the same InputConnection API the rest of this IME already
+     * relies on for text manipulation, so it works regardless of how the
+     * host widget itself handles key events.
+     */
     private fun sendClipboardCursorKey(code: Int) {
         val connection = currentInputConnection ?: return
         val isLeft = code == android.view.KeyEvent.KEYCODE_DPAD_LEFT
@@ -1316,6 +1563,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 clipboardSelectionAnchor = range.anchor
                 clipboardSelectionActive = range.active
             } else {
+                // Unknown/partial/changed editor data must not select from a guessed zero.
                 clipboardSelectionAnchor = -1
                 clipboardSelectionActive = -1
             }
@@ -1473,11 +1721,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    // Two short ticks instead of one — used for the mic button's swipe
+    // gestures (cancel-recording, arm raw mode) so they read as distinctly
+    // different from a plain key press's single tick. The gap between them
+    // reuses the same user-configurable repeat interval as key-repeat
+    // haptics, since that's already tuned to feel like separate pulses
+    // rather than one long buzz.
     private fun performDoubleKeyHaptic() {
         performKeyHaptic()
         android.os.Handler(Looper.getMainLooper()).postDelayed({ performKeyHaptic() }, keyRepeatIntervalMs())
     }
 
+    /** Shift updates presentation in place; it never replaces the IME window. */
     private fun applyShiftState() {
         if (inputMode == InputMode.ENGLISH) renderTypingKeyboard()
     }
@@ -1486,6 +1741,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (char.isEmpty()) return
         if (latinInputMode == LatinInputMode.PINYIN && !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) {
             if (char.length == 1 && char[0].isLetter()) {
+                // Feed letter to Rime composition; preserve uppercase when Shift/CapsLock is on
+                // so mixed English tokens (e.g. AI, DNA) work natively in rime_ice.
                 rimePinyinController.appendLetter(char[0]) { renderPinyinCandidates(it) }
                 consumeShiftOnce()
                 return
@@ -1510,11 +1767,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             englishComposingWord.append(char.lowercase())
             updateEnglishCandidates()
         } else {
+            // Digits/punctuation end whatever word was being tracked, same
+            // as space/return already do — "it's" typed via the symbols
+            // page still finalizes cleanly, just with no candidate query
+            // benefit for that particular boundary.
             finalizeEnglishComposingWord()
         }
         consumeShiftOnce()
     }
 
+    /** A one-shot capital (the user's or updateAutoShift()'s) is spent by the character just typed. */
     private fun consumeShiftOnce() {
         if (shiftState != ShiftState.SHIFT_ONCE) return
         shiftState = ShiftState.OFF
@@ -1522,6 +1784,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         applyShiftState()
     }
 
+    /** Ends the current word: records it for user-frequency learning (if long enough to be a real word) and clears the tracking buffer. */
     private fun finalizeEnglishComposingWord() {
         if (englishComposingWord.isNotEmpty()) {
             val word = englishComposingWord.toString()
@@ -1536,17 +1799,24 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun englishSuggestionsEnabled(): Boolean =
         getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("english_suggestions_enabled", true)
 
-    /** Queries EnglishCandidateProvider for the current prefix, discarding stale epochs. */
+    private fun invalidateEnglishCandidates() {
+        englishCandidateQueryEpoch++
+        if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
+    }
+
+    /**
+     * Re-queries EnglishCandidateProvider for the current englishComposingWord
+     * prefix (or clears the bar if suggestions are off / nothing is being
+     * typed) — called after every letter, backspace, and word boundary.
+     * englishCandidateQueryEpoch discards a stale async result that comes
+     * back after a faster subsequent keystroke already moved the prefix on.
+     */
     private fun updateEnglishCandidates() {
         val epoch = ++englishCandidateQueryEpoch
-        if (typingPanel == null) return
-        if (!personalizedLearningAllowed() || !englishSuggestionsEnabled()) {
-            renderEnglishCandidates(emptyList())
-            return
-        }
         val prefix = englishComposingWord.toString()
-        if (prefix.isEmpty()) {
-            renderEnglishCandidates(emptyList())
+        if (typingPanel == null || prefix.isEmpty() || !personalizedLearningAllowed() || !englishSuggestionsEnabled()) {
+            if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
+            if (typingPanel != null) renderEnglishCandidates(emptyList())
             return
         }
         englishCandidateProvider.queryTopN(prefix, ENGLISH_CANDIDATE_QUERY_LIMIT) { results ->
@@ -1560,7 +1830,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         )
     }
 
-    /** Replaces the verified typed prefix before the cursor with [word] plus a space. */
+    /**
+     * Tapping a candidate replaces the just-typed prefix with the full word
+     * plus a trailing space. Verifies the actual field content matches
+     * englishComposingWord (trying progressively shorter suffixes, same
+     * defensive technique as invalidateDictationResultIfTextChanged())
+     * before deleting, rather than trusting the buffer's length blindly —
+     * without this, any drift between the two left the old prefix letters
+     * sitting in front of the inserted word instead of being replaced by it.
+     */
     private fun selectEnglishCandidate(word: String) {
         if (!personalizedLearningAllowed()) return
         val connection = currentInputConnection ?: return
@@ -1584,6 +1862,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         performKeyHaptic()
     }
 
+    /**
+     * Long-press on an English candidate — only does anything for a word
+     * the user's own typing taught this keyboard (see
+     * EnglishCandidateProvider.isCustomWord()); the bundled base dictionary
+     * isn't user-removable, so a long-press on one of those is a no-op
+     * (silent, not an error toast — a base-dictionary word appearing in the
+     * candidate row is completely ordinary, not something to explain away).
+     */
     private fun forgetEnglishCandidate(word: String) {
         if (!englishCandidateProvider.isCustomWord(word)) return
         englishCandidateProvider.forgetCustomWord(word)
@@ -1592,6 +1878,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         updateEnglishCandidates()
     }
 
+    /**
+     * Renders RimePinyinController's own candidate callback into the same
+     * candidateItemView()/englishCandidateRow the English candidates use
+     * (plan 5.3's Option B — see docs/pinyin-lite/phase-0-audit.md section
+     * 4) — a non-clickable encoding label ("guo") is prepended when there's
+     * a non-empty encoding, per phase-0 audit section 5, adding no new row
+     * or container so the fixed 300dp panel height is never touched.
+     */
     private fun smartPinyinPunctuation(char: String): String {
         if (char.length != 1) return char
         val ch = char[0]
@@ -1637,18 +1931,27 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** Candidate tap is the ONLY way a pinyin candidate reaches the field — see toggleLatinInputMode()'s doc comment on why Space deliberately never does this. */
     private fun selectPinyinCandidate(char: String) {
         if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) return
         rimePinyinController.selectCandidate(char) { renderPinyinCandidates(it) }
     }
 
-    /** Deletes the active OS selection via empty commitText, or deletes backward at the cursor. */
+    /**
+     * Backspace, everywhere it's wired up in this service. deleteSurroundingText()
+     * alone only ever removes characters relative to the cursor position — it does
+     * not reliably consume an active selection (behavior varies by target app), so
+     * when there's a real OS-level selection this commits an empty string instead,
+     * which every InputConnection implementation replaces the selection with.
+     */
     internal fun deleteBackward() {
         val connection = currentInputConnection ?: return
         val selected = connection.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
             connection.commitText("", 1)
         } else if (!connection.deleteSurroundingTextInCodePoints(1, 0)) {
+            // Editors without the codepoint API can interpret DEL themselves;
+            // deleting one UTF-16 unit could leave half of an emoji behind.
             connection.sendKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DEL))
             connection.sendKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DEL))
         }
@@ -1695,11 +1998,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         restoreLatinInputMode()
         strokeController.resetForNewInputSession()
         englishLayer = EnglishLayer.LETTERS
+        // An automatic capital belonged to the old field's sentence start;
+        // onStartInputView() works out the new field's.
         if (autoShift) shiftState = ShiftState.OFF
         autoShift = false
         clearEnglishAutoText()
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
@@ -1715,6 +2020,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         if (ImeLearningPolicy.isPassword(attribute?.inputType ?: 0) ||
             ImeEditorFieldPolicy.prefersNumeric(attribute?.inputType ?: 0)) {
+            // Field adaptation is temporary; do not overwrite the user's last page.
             inputMode = InputMode.ENGLISH
             latinInputMode = LatinInputMode.ENGLISH
             if (ImeEditorFieldPolicy.prefersNumeric(attribute?.inputType ?: 0)) englishLayer = EnglishLayer.NUMBERS
@@ -1725,6 +2031,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         updateProducerTarget(attribute, newTarget = true)
         recording = false
         processing = false
+        // A dictation result belongs to the editor it was typed into; carrying
+        // it over to whatever field the user taps next risks an undo/edit
+        // silently mangling unrelated text.
         lastDictationText = null
         dictationTextUndone = false
         if (isSensitiveField(attribute)) {
@@ -1741,17 +2050,26 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         refreshInteractionPolicy()
         microphoneGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         renderVoiceUi()
+        // InputMethodService caches onCreateInputView()'s result across hide/
+        // show. Keyboard settings write height/raise prefs while that cached
+        // view is still the old footprint — rebuild when they diverge so the
+        // next focus actually shows what the settings preview promised.
+        // A channel may have been turned off in settings since the last show.
         if (isBackendReady()) refreshAsrRoute()
         val key = keyboardFootprintKey()
         val rebuild = appliedKeyboardFootprintKey != key
         updateAutoShift(refresh = false)
         if (rebuild) {
+            // Only onCreateInputView may acknowledge a newly built footprint.
+            // Updating this before refresh would incorrectly select the fast path.
             refreshInputView()
         } else if (inputMode == InputMode.ENGLISH && englishLayer == EnglishLayer.LETTERS) {
             applyShiftState()
             refreshLatinCandidateBar()
             renderClipboardQuickChip()
         } else if (inputMode == InputMode.ENGLISH) {
+            // A cached alphabet page may now serve a numeric field with the
+            // same privacy footprint (for example password -> phone number).
             renderTypingKeyboard()
             refreshLatinCandidateBar()
             renderClipboardQuickChip()
@@ -1775,6 +2093,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clipboardPanel?.cancelInteractions()
         strokeController.cancelInteractions()
         if (nativeProducerBridge != null) {
+            // A hidden native producer cannot retain a microphone owner. Legacy
+            // Tauri keeps its previous hide/processing semantics unchanged.
             cancelImeSession()
             revokeProducerTarget()
         }
@@ -1806,7 +2126,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         closeDraft()
         cancelImeSession()
         revokeProducerTarget()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         englishComposingWord.clear()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
@@ -1823,7 +2143,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         super.onFinishInput()
     }
 
-    /** Hides undo/redo/edit controls once none of the dictated text remains before the cursor. */
+    /**
+     * Hides undo/redo/edit once none of the dictated span is still immediately
+     * before the cursor — the host cleared the field, or backspace removed the
+     * utterance. A shorter matching prefix keeps the controls (one backspace
+     * must not hide them). The undo action itself still refuses to delete
+     * unless the full utterance is exactly before the cursor.
+     */
     private fun invalidateDictationResultIfTextChanged() {
         val text = lastDictationText ?: return
         if (dictationTextUndone) return
@@ -1844,14 +2170,23 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if (draftEdit == null) invalidateEnglishAutoTextSelection(newSelStart, newSelEnd)
+        // Selecting another span must not discard the user's pending undo/redo.
         if (newSelStart < 0 || newSelStart != newSelEnd) return
         invalidateDictationResultIfTextChanged()
         if (newSelStart == 0) clearCandidatesIfFieldEmptied()
         updateAutoShift()
     }
 
-    /** Drops stale candidates and stroke composition if the host field became empty. */
+    /**
+     * The host cleared the whole field without restarting input — a chat
+     * app's send button does exactly this. Associations (and an English word
+     * being typed) refer to text that is gone, so they must not linger in the
+     * candidate row; the stroke panel also drops a half-typed code and its
+     * code row. A pinyin encoding still being composed is left alone.
+     */
     private fun clearCandidatesIfFieldEmptied() {
+        // Typing goes to the draft box while it is open; the host field being
+        // empty says nothing about what the candidate row refers to.
         if (draftEdit != null) return
         val connection = currentInputConnection ?: return
         val before = connection.getTextBeforeCursor(1, 0) ?: return
@@ -1911,6 +2246,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 return
             }
             if (draftSubmitting) {
+                // A new recording can write into the open draft while the
+                // previous Cloud Notes request is still in flight. Its
+                // completion must not disable or close this newer draft.
                 draftSubmitting = false
                 showDraftMessage(ui("新的听写已开始", "New dictation started"), isError = false)
             }
@@ -1919,11 +2257,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             rawModeArmed = false
             quickNoteArmed = false
             cloudNoteArmed = false
+            // The actual start of a new recording attempt — reset the
+            // silence watch and fire the start haptic here, not in
+            // onCapsuleStateChanged's "recording" branch: that branch only
+            // acted when `recording` was still false at the time, but this
+            // line already flips it true before the native "recording"
+            // callback ever arrives, so both were structurally unreachable
+            // on every normal tap-to-start (silently never firing).
             recordingStartedAtMs = android.os.SystemClock.elapsedRealtime()
             latestVoiceLevel = 0f
             maxObservedLevelThisSession = 0f
             voiceLinkWarning?.visibility = View.GONE
             performKeyHaptic()
+            // A new utterance makes the previous result's undo/redo/edit
+            // controls stale the moment recording starts, not just once the
+            // new result replaces them — leaving them up mid-recording risked
+            // an undo tap acting on the wrong utterance.
             lastDictationText = null
             setState("speaking", "再次点击结束 · 下划取消")
             imeRequestId = 0L
@@ -1968,6 +2317,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         stopImeSession()
     }
 
+    // Also requires a registered Activity Context (see
+    // OpenLessNative.nativeHasRegisteredActivityContext()'s doc comment),
+    // not just a running backend: the Rust backend can stay healthy long
+    // after its last Activity is destroyed, but every dictation/waveform
+    // status notification silently fails without one — recording would
+    // otherwise start with zero visible feedback (no waveform, no red
+    // warning, nothing), looking exactly like the mic tap did nothing.
     private fun isBackendReady(): Boolean = try {
         OpenLessNative.requireBackendContract()
         OpenLessNative.nativeHasRegisteredActivityContext()
@@ -1975,12 +2331,25 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         false
     }
 
-    /** Periodic heartbeat checking backend readiness and triggering warmup if needed. */
+    /**
+     * Runs every BACKEND_HEARTBEAT_INTERVAL_MS for the service's whole
+     * lifetime (started in onCreate(), stopped in onDestroy()) — not just
+     * while actively recording — so backendLinkIndicator can catch the link
+     * having quietly dropped *before* the user taps the mic and gets no
+     * waveform, instead of only reacting after a failed tap (see "mictap").
+     * On a bad reading it also proactively calls ensureBackendReady() the
+     * same way a failed mic tap already does, so the self-recovery this
+     * symptom relies on gets a head start instead of waiting for the next
+     * tap.
+     */
     private fun runBackendHeartbeatCheck() {
         val ready = isBackendReady()
         backendLinkHealthy = ready
         lastHeartbeatElapsedRealtime = android.os.SystemClock.elapsedRealtime()
         lastHeartbeatReady = ready
+        // Always repaint the currently mounted indicator. Previously this was
+        // skipped while recording/processing, and a recovery could remain
+        // visually stale until the user switched panels and rebuilt the View.
         updateBackendLinkIndicator()
         if (!ready) {
             OpenLessProcessRestartStats(this, "heartbeat").recordStart()
@@ -1990,13 +2359,26 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    /** Updates the header status dot color from voice state, ASR route, and heartbeat health. */
+    /**
+     * Ready/recording/processing take priority (mirrors the overlay's own
+     * state machine) — the heartbeat's own reading (backendLinkHealthy)
+     * only shows through while otherwise idle, as a distinct color rather
+     * than silently agreeing with "ready". Not gated on an actual
+     * connectivity check (that would need a new ACCESS_NETWORK_STATE
+     * permission the manifest doesn't declare yet): isBackendReady()
+     * false is already the same signal "mictap" reacts to, and is directly
+     * what the user described as the link being "disconnected".
+     */
     private fun updateBackendLinkIndicator() {
         val uiState = voiceUiState()
         val displayCapture = uiState.phase == ImeVoicePhase.RECORDING || uiState.phase == ImeVoicePhase.STARTING
         val displayProcessing = uiState.phase == ImeVoicePhase.PROCESSING || uiState.phase == ImeVoicePhase.SUBMITTING
         val armedAccent = if (hasForeignVoiceActivity()) null else armedAccentColor()
         val color = when {
+            // Matches VoiceButton's own waveform/dots color for each armed
+            // gesture exactly (armedModeColor()) — the breathing dot and
+            // the mic animation should never disagree about which mode a
+            // dictation is currently armed for, recording or thinking.
             (displayCapture || displayProcessing) && armedAccent != null -> armedAccent
             displayCapture -> LINK_COLOR_RECORDING
             displayProcessing -> LINK_COLOR_PROCESSING
@@ -2010,7 +2392,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         keyboardHeader?.renderLink(color, ready)
     }
 
-    /** Queries native ASR route off-thread and updates the status indicator. */
+    /**
+     * Asks the backend whether the next dictation runs locally and repaints
+     * the dot. The call reads the credential store, so it runs on its own
+     * thread; overlapping requests (heartbeat plus a keyboard show) collapse
+     * into one.
+     */
     private fun refreshAsrRoute() {
         if (!asrRouteRefreshing.compareAndSet(false, true)) return
         Thread {
@@ -2027,6 +2414,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }.apply { name = "openless-asr-route" }.start()
     }
 
+    /** Whether the active network reaches the internet — polish needs it; local recognition doesn't. */
     private fun hasValidatedNetwork(): Boolean = runCatching {
         val connectivity = getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching true
         val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return@runCatching false
@@ -2034,11 +2422,27 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }.getOrDefault(true)
 
+    // Guards scheduleBackendReadyRecheck() so a second mic tap while a
+    // recheck loop is already running doesn't stack a duplicate one.
     private var awaitingBackendReadyRecheck = false
 
+    // elapsedRealtime() at the moment "not ready" was first detected, so the
+    // eventual recovery (or timeout) log can report how long it actually took.
     private var backendRecheckStartedAtMs = 0L
 
-    /** Polls isBackendReady() at ~1s intervals up to ~60s until recovery. */
+    /**
+     * Polls isBackendReady() roughly once a second after showing the
+     * "service not ready" warning, since nothing else pushes a "the
+     * backend just finished warming up" event into this service — without
+     * this, the warning stayed stuck until some unrelated action (another
+     * mic tap, switching panels) happened to rebuild/reset it, even though
+     * the backend may have become ready seconds earlier in the background.
+     * Capped at ~60s of retries rather than polling forever if the backend
+     * genuinely never recovers. Raised from an earlier 20s cap after a real
+     * device recovery was observed taking ~31s (a double cold-start: the
+     * warmup Activity got destroyed once mid-warmup, then succeeded on a
+     * second attempt), which exceeded that cap and left the warning stuck.
+     */
     private fun scheduleBackendReadyRecheck(attempt: Int = 0) {
         if (attempt == 0) {
             if (awaitingBackendReadyRecheck) return
@@ -2063,6 +2467,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }, 1000L)
     }
 
+    /**
+     * `message ?: fallback` only substitutes for a literal null — a native
+     * capsule-state event carrying a blank-but-non-null message (empty
+     * string, or whitespace) would slip through that check unchanged and
+     * land the status line on invisible/blank text, with nothing left to
+     * ever correct it (see onCapsuleStateChanged()'s "idle" case, which
+     * this guards against overwriting setState()'s own delayed "done" ->
+     * "idle" revert with a blank message that then never gets fixed, since
+     * state has already moved off "done" by the time that revert's own
+     * guard checks it).
+     */
     private fun String?.orDefault(fallback: String): String = this?.takeIf { it.isNotBlank() } ?: fallback
 
     override fun onCapsuleStateChanged(state: String, message: String?, level: Float) {
@@ -2089,6 +2504,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                             externalProcessing = false
                             externalVoiceSessionId = null
                         }
+                        // Only real terminal frames retire a known foreign id.
+                        // Idle is a presentation cue and may be temporary.
                         if (state != "idle") frame.sessionId?.let(imeFrameGate::retire)
                     }
                 }
@@ -2139,6 +2556,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 recording = false
                 processing = false
                 imeCaptureEnded = true
+                // A global stop does not emit this client's completed/text
+                // callback. Never fabricate receipt or write an unknown result.
                 setState("error", ui("听写已由其他入口结束，本输入法未收到文字；请检查历史或重试", "Dictation ended elsewhere; this keyboard received no text. Check history or retry"))
             }
             ImeVoiceFrameAction.CANCELLED -> {
@@ -2153,6 +2572,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 recording = false
                 imeCaptureEnded = true
                 if (imeStopRequested) {
+                    // A terminal cue is not the scoped result. Keep the owner
+                    // until its completed/error callback prevents early restart.
                     processing = true
                     setState("thinking", message.orDefault("正在确认听写结果"))
                 } else {
@@ -2228,7 +2649,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         updateBackendLinkIndicator()
     }
 
-    /** Returns the gesture discoverability hint when idle or the armed-mode confirmation. */
+    /**
+     * Swipe-up-for-Raw / swipe-left-for-Quick-notes / swipe-right-for-
+     * Cloud-notes discoverability hint while idle; once a recording is
+     * actually armed into one of those three modes (live through both
+     * recording and the following "thinking" step — 整理 for Raw and Cloud
+     * notes, plus Cloud notes' own submit; saving for Quick notes), the
+     * row repurposes itself to confirm whichever one is armed instead.
+     * Recording-or-thinking with none armed (an ordinary dictation) never
+     * reaches this text at all — see rawModeHintVisible(), which hides the
+     * row entirely for that case.
+     */
     private fun rawModeHintText(): String {
         return when {
             dictationInProgress() && rawModeArmed -> ui("原样转写", "Raw Mode")
@@ -2240,15 +2671,25 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** Same orange/green/red as the status line's own Raw/Quick-notes/Cloud-notes coloring and every other indicator for each mode (VoiceButton's armed pill/waveform/dots) — muted gray otherwise. */
     private fun rawModeHintColor(): Int {
         val armedAccent = if (dictationInProgress()) armedAccentColor() else null
         return armedAccent ?: Color.argb((0.8f * 255).toInt(), 0xB0, 0xB0, 0xB0)
     }
 
+    /**
+     * Hidden while actively recording or thinking in an ordinary dictation
+     * (none of Raw/Quick-notes/Cloud-notes armed) — at that point it's neither teaching
+     * a still-relevant gesture (idle) nor confirming an active one, just a
+     * stray label under the mic. Visible the rest of the time: idle
+     * (teaches all three gestures) and recording/thinking once one of them
+     * is actually armed (confirms it).
+     */
     private fun rawModeHintVisible(): Boolean {
         return !(dictationInProgress() && armedAccentColor() == null)
     }
 
+    /** The request owns its destination; delayed network callbacks cannot affect a later recording. */
     private fun submitCloudNoteText(
         text: String,
         destination: Pair<String, String>?,
@@ -2312,7 +2753,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }.start()
     }
 
-    /** Saves a failed cloud-note transcript to clipboard history and notifies the user. */
+    /**
+     * Keeps a transcript the webhook did not accept. Core already removed the
+     * recording and history, so the completion text is the only remaining copy.
+     * A newer recording may own the status line; the clipboard entry still has
+     * to be written, and a toast reports it without touching that session.
+     */
     private fun reportCloudNoteFailure(
         requestId: Long,
         text: String,
@@ -2335,16 +2781,28 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return message
     }
 
+    /** What Confirm does with the text in the draft bar. */
     private enum class DraftPurpose {
+        /** Post it to the Cloud notes webhook. */
         CLOUD_NOTE,
+        /** Write it back into the host field, over the text it was opened with. */
         DICTATION_EDIT,
     }
 
-    /** Single EditText instance reparented across panel rebuilds while the draft bar is open. */
+    /**
+     * Draft box of the draft bar; non-null exactly while the bar is up. The
+     * same instance is re-parented into every rebuilt input view (a mode
+     * switch rebuilds the whole panel), so the text, caret, selection and
+     * scroll position survive without being copied around.
+     */
     private var draftEdit: android.widget.EditText? = null
     private var draftConnection: android.view.inputmethod.InputConnection? = null
     private var draftPurpose = DraftPurpose.CLOUD_NOTE
     private var draftCloudDestination: Pair<String, String>? = null
+    // DICTATION_EDIT: the host-field text being replaced, whether it is the
+    // whole last dictation result or the host field's selection, and where it
+    // started in the host field when the draft opened (null if the host
+    // doesn't report absolute offsets).
     private var draftOriginalText: String? = null
     private var draftReplacesWholeResult = false
     private var draftOriginalHostStart: Int? = null
@@ -2353,9 +2811,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var draftSubmitting = false
     private var draftMessage: String? = null
     private var draftMessageIsError = false
+    // Bumped whenever a draft opens or closes; a submit result only applies to the draft that sent it.
     private var draftToken = 0L
 
-    /** Routes input edits to the draft box while open, otherwise to the host field. */
+    /**
+     * Every key, candidate, backspace and dictation commit in this service
+     * writes through currentInputConnection. While a draft is up that is the
+     * draft box, never the host app's field — and never a fallback to the
+     * host connection, even if the draft's own one is unavailable.
+     */
     override fun getCurrentInputConnection(): android.view.inputmethod.InputConnection? {
         val edit = draftEdit ?: return super.getCurrentInputConnection()
         draftConnection?.let { return it }
@@ -2363,12 +2827,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return DraftConnection(base, edit).also { draftConnection = it }
     }
 
+    /** The host app's field, also while a draft has taken over currentInputConnection. */
     private fun hostInputConnection(): android.view.inputmethod.InputConnection? = super.getCurrentInputConnection()
 
+    /** Composition and dictation-result state belongs to one text target; drop it when the target flips between the host field and the draft. */
     private fun resetEditingStateForTargetChange() {
         clearEnglishAutoText()
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
@@ -2380,6 +2846,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         dictationTextUndone = false
     }
 
+    /** Puts the draft bar up with [text] in the box, caret at the end. */
     private fun openDraft(purpose: DraftPurpose, text: String) {
         resetEditingStateForTargetChange()
         draftToken++
@@ -2404,7 +2871,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             textSize = 16f
             isVerticalScrollBarEnabled = true
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            // This window never takes input focus; the keys below are the only keyboard.
             showSoftInputOnFocus = false
+            // No floating selection/insertion toolbar from the IME window.
+            // A tap still places the caret, and the clipboard panel still
+            // selects, copies and pastes through the draft connection.
             isLongClickable = false
             setOnLongClickListener { true }
             val noActionMode = object : android.view.ActionMode.Callback {
@@ -2421,6 +2892,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         refreshInputView()
     }
 
+    /** A Cloud notes dictation ended by a swipe up lands here instead of being sent: the text goes into the draft box and waits for Confirm. */
     private fun openCloudNoteDraft(text: String, destination: Pair<String, String>?) {
         recording = false
         processing = false
@@ -2430,6 +2902,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         val existing = draftEdit
         if (existing != null) {
+            // Dictated while a draft is still open: the text joins that draft at the caret.
             val editable = existing.text
             val start = existing.selectionStart.coerceAtLeast(0)
             val end = existing.selectionEnd.coerceAtLeast(0)
@@ -2447,6 +2920,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** Confirm button: hands the edited draft to whatever it was opened for, once. */
     private fun confirmDraft() {
         val edit = draftEdit ?: return
         if (draftSubmitting) return
@@ -2467,6 +2941,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** The bar stays up until the request finishes, so a failed submit keeps the text. */
     private fun submitCloudNoteDraft(text: String) {
         draftSubmitting = true
         showDraftMessage(displayStatus("正在提交云笔记"), isError = false)
@@ -2481,6 +2956,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     showDraftMessage(displayStatus(message), isError = false)
                 } else {
                     closeDraft()
+                    // The status line only exists on the voice panel.
                     if (inputMode != InputMode.VOICE) OpenLessNativeNotice.makeText(this, displayStatus(message), Toast.LENGTH_SHORT).show()
                 }
             } else {
@@ -2492,13 +2968,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** Absolute offset of the host field's caret (selection start), or null if the host doesn't report one. */
     private fun hostCaretOffset(host: android.view.inputmethod.InputConnection): Int? {
         val extracted = host.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return null
         if (extracted.selectionStart < 0 || extracted.selectionEnd < 0) return null
         return extracted.startOffset + minOf(extracted.selectionStart, extracted.selectionEnd)
     }
 
-    /** Replaces [original] with [text] in the host field using [ImeDraftReplacement]. */
+    /**
+     * Swaps [original] for [text] in the host field, wherever the host's
+     * caret is by now; see [ImeDraftReplacement] for how the original is
+     * found. False — with the host field untouched — if it is no longer there.
+     */
     private fun replaceInHost(
         host: android.view.inputmethod.InputConnection,
         original: String,
@@ -2512,6 +2993,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val plan = ImeDraftReplacement.plan(original, before, selected, after, hostCaretOffset(host), hintStart)
             ?: return false
         host.beginBatchEdit()
+        // commitText() replaces the selection it is given.
         val replaced = when (plan) {
             ImeDraftReplacement.ReplaceSelection -> host.commitText(text, 1)
             is ImeDraftReplacement.SelectRange -> host.setSelection(plan.start, plan.end) && host.commitText(text, 1)
@@ -2522,6 +3004,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return replaced
     }
 
+    /** Replaces the original text in the host field with the edited draft; if the original is gone from the host field, nothing is touched. */
     private fun applyDictationEditDraft(text: String) {
         val original = draftOriginalText
         val host = hostInputConnection()
@@ -2535,6 +3018,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return
         }
         closeDraft()
+        // A sub-span correction leaves the surrounding text's exact new
+        // length untracked, so the coarse "undo the whole utterance" no
+        // longer has a clean span to act on; a whole-result replacement is
+        // still one contiguous span, so undo/redo keeps working against it.
         lastDictationText = if (replacesWhole) text else null
         lastDictationEpoch = sessionEpoch
         dictationTextUndone = false
@@ -2542,6 +3029,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         updateDictationResultControls()
     }
 
+    /** Cancel button / Back: drops the draft; nothing is sent and the host field stays as it was. */
     private fun discardDraft() {
         if (draftEdit == null || draftSubmitting) return
         val purpose = draftPurpose
@@ -2554,14 +3042,19 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return
         }
         lastDictationText = restoreText
+        // Cancelling draft dictation advances the epoch, not the host text target.
         lastDictationEpoch = sessionEpoch
         dictationTextUndone = restoreUndone
         setState("idle", "点击开始说话")
         updateDictationResultControls()
     }
 
+    /** Takes the bar down and hands the keys back to the host field. Never submits or writes anything. */
     private fun closeDraft() {
         if (draftEdit == null) return
+        // A pinyin composition belongs to the draft's connection: clear it while
+        // that connection is still the current target, before the target flips
+        // back to the host field (clearing afterwards would hit the host).
         clearPinyinComposingInEditor()
         draftToken++
         draftEdit = null
@@ -2638,9 +3131,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         setState("done", "已上屏")
     }
 
+    /** Shows/hides and relabels the undo↔redo toggle and edit button for the last dictation result. */
     private fun updateDictationResultControls() {
+        // No longer gated on state == "done": that flips to "recording"/
+        // "thinking" for the *next* utterance almost immediately, which made
+        // these controls disappear right after appearing. They should stay
+        // up as long as there's a previous result sitting in the buffer to
+        // undo/redo/edit, regardless of what the mic is doing right now.
         val visible = inputMode == InputMode.VOICE && lastDictationText != null
+        // This row is a FrameLayout overlay above the footer (see
+        // buildDictationResultOverlay()), not part of the panel's own
+        // LinearLayout flow, so GONE here never shifts the mic or footer.
         dictationResultRow?.visibility = if (visible) View.VISIBLE else View.GONE
+        // A dictation made into an open draft can still be undone there, but
+        // not edited in a second draft on top of the first.
         editResultButton?.visibility = if (draftEdit == null) View.VISIBLE else View.INVISIBLE
         undoRedoButton?.text = if (dictationTextUndone) "↻" else "✕"
         undoRedoButton?.contentDescription = if (dictationTextUndone) {
@@ -2667,12 +3171,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return true
     }
 
+    /** Toggles between removing this dictation's committed text and restoring it. */
     private fun toggleUndoRedoDictation() {
         val text = lastDictationText ?: return
         if (sessionEpoch != lastDictationEpoch) return
         val connection = currentInputConnection ?: return
         if (!requireCollapsedDictationCursor(connection, ui("请先取消选区，再撤销/重做", "Clear the selection before undo/redo"))) return
         if (!dictationTextUndone) {
+            // deleteSurroundingText is length-based. If the utterance is no
+            // longer exactly before the cursor (backspaced away, or the caret
+            // sits inside it), deleting would erase neighboring text.
             val beforeCursor = connection.getTextBeforeCursor(text.length, 0)
             if (beforeCursor == null) {
                 setState("error", ui("无法读取原文，未撤销", "Cannot read original text; undo cancelled"))
@@ -2683,6 +3191,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 updateDictationResultControls()
                 return
             }
+            // Flip the flag before deleting: onUpdateSelection() may run
+            // synchronously inside deleteSurroundingText() and would
+            // otherwise see dictationTextUndone still false, mistake this
+            // for the user manually erasing the text some other way, and
+            // wipe lastDictationText — breaking redo.
             dictationTextUndone = true
             if (!connection.deleteSurroundingText(text.length, 0)) {
                 dictationTextUndone = false
@@ -2698,7 +3211,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    /** Opens the draft bar for editing the host selection or last dictation result. */
+    /**
+     * ✎ on the voice panel, and the long-press on the clipboard panel's
+     * History key: puts the text to fix into the draft bar, where every
+     * input mode can edit it; Confirm writes it back over the original.
+     * The text is whatever is selected in the host field, or — unless
+     * [requireSelection] — the whole last dictation result.
+     */
     private fun openDictationEditDraft(requireSelection: Boolean) {
         if (draftEdit != null || recording || processing) return
         val connection = currentInputConnection ?: return
@@ -2712,6 +3231,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
             else -> lastDictationText?.takeIf { resultIntact } ?: return
         }
+        // Cancel puts the undo/redo/edit controls back exactly as they were.
         val restoreText = lastDictationText?.takeIf { sessionEpoch == lastDictationEpoch }
         val restoreUndone = restoreText != null && dictationTextUndone
         val caret = hostCaretOffset(connection)
@@ -2732,12 +3252,35 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun setState(nextState: String, message: String, revertDelayMs: Long = DONE_TO_IDLE_DELAY_MS) {
         state = nextState
         if (nextState != "done") ++statusRevertToken
+        // The submit only ever shows as "thinking"; any other state means
+        // it finished, failed, or a new dictation took over.
         if (nextState != "thinking") cloudNoteSubmitting = false
         updateStatus(message)
+        // A completed commit/edit (see the various setState("done", "已
+        // 上屏") call sites) used to just sit there until the next recording
+        // started; the status line and the Raw hint below it should instead
+        // settle back to the same ready state as a fresh session shortly
+        // after, so it's visibly clear another dictation can start right
+        // away — see scheduleRevertToIdle(). revertDelayMs only ever
+        // differs from the default for quickNoteDictation()'s own shorter
+        // "笔记已记录" confirmation (QUICK_NOTE_CONFIRMATION_DELAY_MS).
         if (nextState == "done" || nextState == "cancelled") scheduleRevertToIdle(revertDelayMs)
     }
 
-    /** Schedules a delayed revert of transient confirmation status back to idle. */
+    /**
+     * Shows "点击开始说话"/"Tap to speak" again DONE_TO_IDLE_DELAY_MS after
+     * whatever transient confirmation is currently up (已上屏/已完成 via
+     * setState()'s "done" branch, or 已撤销/已上屏 from
+     * toggleUndoRedoDictation()'s direct updateStatus() calls, which don't
+     * go through setState() at all since undo/redo doesn't change `state`).
+     * A monotonic token, not a state-string comparison, guards the delayed
+     * callback: every call here bumps it, so only the most recently
+     * scheduled revert actually fires — tapping undo right after a commit
+     * (before the commit's own revert would have fired) correctly restarts
+     * the 2-second countdown from the undo instead of the two racing and
+     * the earlier one winning. sessionEpoch is still checked too, for a
+     * genuinely new input session in the meantime.
+     */
     private fun scheduleRevertToIdle(delayMs: Long = DONE_TO_IDLE_DELAY_MS) {
         val epoch = sessionEpoch
         val token = ++statusRevertToken
@@ -2766,6 +3309,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             "没有识别到文字" -> "No speech recognized"
             "识别失败" -> "Recognition failed. Please try again."
             else -> if (message.any { it in '\u4e00'..'\u9fff' }) {
+                // Provider details remain in logs; the IME always uses its UI language.
                 when {
                     message.contains("失败") || state == "error" -> "Dictation failed. Please try again."
                     state == "thinking" -> "Thinking"
@@ -2788,11 +3332,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /**
+     * Exposed so the nested SwipeModeContainer can dismiss the keyboard on a
+     * downward swipe — requestHideSelf() itself is protected (inherited from
+     * InputMethodService), which a same-file nested class that isn't a
+     * subclass can't call directly through an instance reference.
+     */
     private fun hideKeyboardPanel() {
         requestHideSelf(0)
     }
 
-    /** Relaunches the app and restarts this process to clear a wedged capture session. */
+    /**
+     * Relaunches the whole app and kills this process, for the voice panel's
+     * "mic isn't producing audio" warning — a wedged capture/backend session
+     * is more reliably cleared by a real process restart than by retrying
+     * in place.
+     */
     private fun restartApp() {
         runCatching {
             packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
@@ -2816,6 +3371,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun openSettings() {
         requestHideSelf(0)
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            // Always go through OpenLessBackendWarmupActivity so there is ever only
+            // one tracked Tauri host: it reuses the existing instance if one is
+            // running, or starts fresh otherwise. Starting the bare MainActivity
+            // here would spin up an untracked second host and re-run Tauri/Rust
+            // setup from scratch, which is what produced the black window /
+            // native crash seen when settings was opened before any warmup host
+            // was tracked as running.
             OpenLessBackendWarmupActivity.openSettings(this)
         }, 180L)
     }
@@ -2826,7 +3388,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         OpenLessRuntimeService.setImeRequested(this, false)
     }
 
-    /** Outer IME wrapper stacking the key panel over a dynamic bottom raise spacer. */
+    /**
+     * Outer IME host for stretch+raise: key panel on top + empty lift strip
+     * below. Owns exact total height because setInputView replaces LayoutParams.
+     * Re-reads prefs on every measure so a settings change applies on the
+     * next layout even before a full view rebuild.
+     */
     private class RaisedKeyboardHost(
         context: android.content.Context,
     ) : LinearLayout(context) {
@@ -2855,7 +3422,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    /** InputConnection for the draft EditText translating key events directly into text edits. */
+    /**
+     * The draft box's own InputConnection, with key events turned into text
+     * edits. The IME window never has window focus, and the framework drops
+     * key events dispatched to an unfocused window — so Return, Backspace and
+     * the cursor keys sent through sendKeyEvent() would silently do nothing.
+     */
     private class DraftConnection(
         target: android.view.inputmethod.InputConnection,
         private val edit: android.widget.EditText,
@@ -2888,6 +3460,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return true
         }
 
+        // A multi-line draft has no editor action; the action key is a line break.
         override fun performEditorAction(actionCode: Int): Boolean = commitText("\n", 1)
     }
 
@@ -2925,20 +3498,52 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         private const val SILENCE_LEVEL_THRESHOLD = 0.02f
         private const val SILENCE_CHECK_DELAY_MS = 3000L
         private const val BACKEND_HEARTBEAT_INTERVAL_MS = 6000L
+        // How long a transient confirmation (已上屏/已完成/已撤销) stays up
+        // before settling back to "点击开始说话" — see scheduleRevertToIdle().
         private const val DONE_TO_IDLE_DELAY_MS = 2000L
+        // quickNoteDictation()'s own "笔记已记录" confirmation — shorter
+        // than DONE_TO_IDLE_DELAY_MS per product request, since there's no
+        // undo/redo/edit row to give the user time to read (quick note
+        // never inserts anything).
         private const val QUICK_NOTE_CONFIRMATION_DELAY_MS = 1000L
+        // Not a hard "show exactly N" cap — the candidate bar is a
+        // HorizontalScrollView (see buildEnglishCandidateBar()), so this
+        // just bounds how many the provider bothers ranking/returning per
+        // keystroke; comfortably more than can fit on screen at once so
+        // scrolling actually reveals more real options.
         private const val ENGLISH_CANDIDATE_QUERY_LIMIT = 10
         private const val DOUBLE_SPACE_WINDOW_MS = 500L
+        // Same hue family as OpenLessOverlayService's OverlayVisualState
+        // (recording/processing), plus a light-green "ready" and an amber
+        // "link issue" that overlay doesn't have.
         private val LINK_COLOR_READY = Color.rgb(134, 239, 172)
+        // Ready, and the next dictation runs on the local model (asrRoute).
         private val LINK_COLOR_READY_LOCAL = Color.rgb(21, 128, 61)
+        // Ready, local model and raw output: no usable polish channel or no network.
         private val LINK_COLOR_READY_LOCAL_RAW = Color.rgb(241, 245, 249)
         private val LINK_COLOR_RECORDING = Color.rgb(244, 63, 94)
+        // Recording with rawModeArmed set (mic swipe-up: skip LLM polish on
+        // stop) — distinct orange so glancing at the dot tells the two
+        // recording states apart without reading any text.
         private val LINK_COLOR_RECORDING_RAW = Color.rgb(249, 115, 22)
+        // Recording with quickNoteArmed set (mic swipe-left: end the
+        // dictation and archive it as a standalone note instead of
+        // inserting) — green, the same treatment LINK_COLOR_RECORDING_RAW
+        // gets for its own swipe-up gesture.
         private val LINK_COLOR_QUICK_NOTE = Color.rgb(34, 197, 94)
+        // Recording with cloudNoteArmed set (mic swipe-right: end the dictation
+        // and POST the verbatim transcript to the configured webhook
+        // instead of inserting anything) — red, the third accent alongside
+        // LINK_COLOR_RECORDING_RAW's orange and LINK_COLOR_QUICK_NOTE's
+        // green.
         private val LINK_COLOR_CLOUD_NOTE = Color.rgb(239, 68, 68)
+        // How far on either side of the host caret an edited text's original is looked for.
         private const val HOST_SEARCH_REACH = 4000
         private val LINK_COLOR_PROCESSING = Color.rgb(56, 189, 248)
         private val LINK_COLOR_ISSUE = Color.rgb(250, 204, 21)
+        // Ready is the state the indicator sits in almost all the time, so
+        // its pulse is slower/gentler ("breathing") than the other, more
+        // urgent states — which keep the original brisker cadence.
         private const val BACKEND_LINK_PULSE_DURATION_MS = 900L
         private const val BACKEND_LINK_READY_PULSE_DURATION_MS = 1800L
 
@@ -2947,6 +3552,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         @Volatile
         private var lastHeartbeatReady: Boolean? = null
 
+        /** Runtime/heartbeat state shown in native keyboard settings for diagnosis. */
         fun backendDebugSnapshot(): String {
             val service = activeInstance?.get()
                 ?: return "ime=none heartbeat=none"
@@ -2960,7 +3566,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 "backend=${heartbeat} ageMs=$ageMs indicator=${service.backendLinkIndicator != null}"
         }
 
-        /** Excludes [view] from Android system edge gestures on API 29+. */
+        /**
+         * Opts a view out of Android's system gesture navigation (back/home
+         * edge swipes) so our own in-keyboard swipe gestures aren't preempted
+         * by the OS, which otherwise reads as the IME window flickering
+         * closed and reopening under the user's finger.
+         */
         fun excludeFromSystemGestures(view: View) {
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
             view.addOnLayoutChangeListener { v, left, top, right, bottom, _, _, _, _ ->
@@ -2973,12 +3584,33 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         @Volatile
         private var activeInstance: java.lang.ref.WeakReference<OpenLessImeService>? = null
 
+        /**
+         * Whether the input panel is actually on screen right now — checked by
+         * OpenLessBackendWarmupActivity.launchWarmup() right before it steals
+         * the foreground, so it knows afterward whether restoring the panel is
+         * even meaningful (see requestInputPanelAfterWarmup()'s doc comment).
+         */
         fun isInputPanelCurrentlyShown(): Boolean {
             val service = activeInstance?.get() ?: return false
             return service.isInputViewShown
         }
 
-        /** Re-opens the IME after warmup only if an input-wanting field is still focused. */
+        /**
+         * Re-open the IME after the one-time backend Activity gives focus
+         * back — but only when there is still a real, keyboard-wanting field
+         * focused at fire time. Without this check, a warmup silently
+         * triggered by an unrelated onStartInput() (e.g. Camera/Dialer
+         * momentarily focusing their own non-text-entry views) or by the
+         * periodic backend heartbeat could force the panel open over
+         * whatever app the user has since switched to — up to ~500ms after
+         * the original trigger (120ms launch delay + 180ms self-background +
+         * this call's own delay), plenty of time to have left the field, the
+         * app, or even backgrounded to the home screen entirely. Callers are
+         * additionally expected to only invoke this at all when the panel
+         * was visible right before the warmup Activity took focus (see
+         * isInputPanelCurrentlyShown()) — this is the second, independent
+         * check against the state at the moment of firing.
+         */
         fun requestInputPanelAfterWarmup(delayMs: Long = 260L) {
             val service = activeInstance?.get() ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({

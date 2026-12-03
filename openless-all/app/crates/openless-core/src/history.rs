@@ -1,10 +1,10 @@
 //! Newest-first dictation history with retention and count caps.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::{Clock, SystemClock};
@@ -228,6 +228,9 @@ pub fn remove_history_materials(data_dir: &Path, session_id: &str) {
 pub struct HistoryStore {
     path: PathBuf,
     lock: Mutex<()>,
+    recording_io: Mutex<HashMap<crate::SessionId, Weak<Mutex<()>>>>,
+    #[cfg(test)]
+    write_pause: Mutex<Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     learning_revision: AtomicU64,
     /// Clock used for retention pruning and recent-window checks.
     clock: Mutex<Arc<dyn Clock>>,
@@ -242,6 +245,9 @@ impl HistoryStore {
         Self {
             path,
             lock: Mutex::new(()),
+            recording_io: Mutex::default(),
+            #[cfg(test)]
+            write_pause: Mutex::default(),
             learning_revision: AtomicU64::new(0),
             clock: Mutex::new(Arc::new(SystemClock)),
         }
@@ -254,6 +260,23 @@ impl HistoryStore {
 
     fn now_utc(&self) -> chrono::DateTime<chrono::Utc> {
         self.clock.lock().expect("history clock lock").now_utc()
+    }
+
+    /// Serializes a session's draft/checkpoint with terminal reconciliation. Never wait
+    /// for this mutex while holding the backend state lock. Nothing is retained per
+    /// completed recording: expired weak entries are swept on the next acquisition.
+    pub(crate) fn recording_io(&self, id: crate::SessionId) -> Arc<Mutex<()>> {
+        let mut gates = self
+            .recording_io
+            .lock()
+            .expect("recording IO registry poisoned");
+        gates.retain(|_, weak| weak.strong_count() != 0);
+        if let Some(gate) = gates.get(&id).and_then(Weak::upgrade) {
+            return gate;
+        }
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(id, Arc::downgrade(&gate));
+        gate
     }
 
     pub fn list(&self) -> Result<Vec<DictationSession>, BackendError> {
@@ -341,6 +364,38 @@ impl HistoryStore {
                 self.write_locked(&sessions)?;
                 self.cleanup_pruned_materials(&before_ids, &sessions);
                 Ok(())
+            },
+        )
+    }
+
+    /// A long-ASR final updates only the recoverable fields, never a terminal row.
+    pub(crate) fn save_recording_checkpoint(
+        &self,
+        entry: DictationSession,
+        days: u32,
+        cap: Option<u32>,
+    ) -> Result<bool, BackendError> {
+        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+            &self.path,
+            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            || {
+                let _guard = self.lock_store()?;
+                let mut rows = self.read_locked()?;
+                if let Some(row) = rows.iter_mut().find(|row| row.id == entry.id) {
+                    if row.error_code.as_deref() != Some("recording") {
+                        return Ok(false);
+                    }
+                    row.raw_transcript = entry.raw_transcript;
+                    row.duration_ms = entry.duration_ms;
+                    self.write_locked(&rows)?;
+                } else {
+                    let before = rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+                    rows.insert(0, entry);
+                    retain_with_policy(&mut rows, days, cap, self.now_utc());
+                    self.write_locked(&rows)?;
+                    self.cleanup_pruned_materials(&before, &rows);
+                }
+                Ok(true)
             },
         )
     }
@@ -522,7 +577,26 @@ impl HistoryStore {
         crate::persistence::read_lossless_rows(&self.path, &[])
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_next_recording_write(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (entered, wait) = tokio::sync::oneshot::channel();
+        let (release, pause) = std::sync::mpsc::channel();
+        *self.write_pause.lock().unwrap() = Some((entered, pause));
+        (wait, release)
+    }
+
     fn write_locked(&self, sessions: &[DictationSession]) -> Result<(), BackendError> {
+        #[cfg(test)]
+        if let Some((entered, pause)) = self.write_pause.lock().unwrap().take() {
+            let _ = entered.send(());
+            // A failed assertion / dropped test must not strand the worker.
+            let _ = pause.recv_timeout(std::time::Duration::from_secs(8));
+        }
         let json = serde_json::to_vec_pretty(sessions)
             .map_err(|_| persistence_error("encode history entries"))?;
         self.learning_revision.fetch_add(1, Ordering::AcqRel);

@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { type ProviderDescriptor } from '../../api/providers';
 import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../lib/experimentalAsr';
 import { type OS } from '../../runtime/environment';
+import { supportsSherpaRuntime } from '../../runtime/platform';
 import { ASR_LABELS, LLM_LABELS } from './labels';
 
 export type ChannelKind = 'llm' | 'asr';
@@ -18,6 +19,8 @@ export interface PresetOption {
   supportedRequestFormats?: ProviderDescriptor['supportedRequestFormats'];
 }
 
+/** Provider list in the "add channel" dropdown. Local engines and Codex OAuth are here too —
+ *  they are not fixed preset cards but user-added like cloud vendors, only without key / endpoint fields when editing. */
 export function presetsFor(
   kind: ChannelKind,
   os: OS,
@@ -42,17 +45,23 @@ export function presetsFor(
   const visible = available.filter((p) => {
     if (isExperimentalAsrProvider(p.id)) return false;
     if (os === 'mac' && isRetiredMacAsrProvider(p.id)) return false;
+    // Keep desktop-only engines off Android.
     if (p.id === 'local-qwen3-mlx') return os === 'mac' && supportsQwen3Mlx;
     if (p.id === 'local-whisper' || p.id === 'apple-speech') return os === 'mac';
     if (p.id === 'local-qwen3-c') return os === 'mac';
     if (p.id === 'local-qwen3') return false;
     if (p.id === 'foundry-local-whisper') return os === 'win';
+    // Linux and Android availability depends on the installed build/ABI.
     if (p.id === 'sherpa-onnx-local') {
-      return os === 'win' || (os === 'android' && supportsLocalAsr);
+      return supportsSherpaRuntime(os, supportsLocalAsr);
     }
+    // The two old Bailian ids are historical aliases; the unified entry is `bailian`, so new cards must not pick them.
     if (p.id === 'bailian-qwen3-realtime' || p.id === 'bailian-fun-asr-flash') return false;
     return true;
   });
+  // New channels keep hiding the historical aliases; when editing an existing channel, put the current
+  // value back so the Select's value doesn't render empty for a missing option. Only known presets from
+  // the registry are accepted; arbitrary strings are not allowed through.
   if (currentProviderId && !visible.some((preset) => preset.id === currentProviderId)) {
     const current = available.find((preset) => preset.id === currentProviderId);
     if (current) visible.push(current);
@@ -60,10 +69,12 @@ export function presetsFor(
   return visible;
 }
 
+/** Only a fresh draft that never saw user interaction may be recycled as blank. */
 export function shouldRecycleDraft(draftId: string | null, touched: boolean): boolean {
   return draftId != null && !touched;
 }
 
+/** OrcaRouter channels use the unified brand name without spaces; only fill an empty name, never override user naming. */
 export function defaultChannelNameForProvider(providerType: string, currentName: string): string {
   if (currentName.trim() || providerType !== 'orcarouter') return currentName;
   return 'OrcaRouter';
@@ -93,7 +104,11 @@ export function failedOpMessage(error: unknown, fallback: string): string {
   return trimmed || fallback;
 }
 
-/** Map backend error strings to short actionable status labels. */
+/**
+ * Compress backend error strings into short labels that fit the button and are actionable:
+ * 401 means a wrong key, 429 means rate-limited and retry later, timeout means network —
+ * the user must see what to fix.
+ */
 export function shortErrorLabel(
   raw: string | null,
   t: ReturnType<typeof useTranslation>['t'],
@@ -102,6 +117,7 @@ export function shortErrorLabel(
   if (message.startsWith('providerHttpStatus:')) {
     return message.split(':')[1] || t('settings.channels.errGeneric');
   }
+  // A bare status code is accepted too (history may have stored only "401") — the code itself is the best short label.
   if (/^[1-5]\d{2}$/.test(message)) return message;
   if (message === 'providerRequestTimeout' || message.includes('timeout')) {
     return t('settings.channels.errTimeout');
@@ -117,6 +133,8 @@ export function shortErrorLabel(
   return t('settings.channels.errGeneric');
 }
 
+/** Layout hit testing must include scrolling between the row and its offset parent,
+ * but exclude the row's transient FLIP transform. */
 export function channelRowViewportTop(element: HTMLElement): number {
   const parent = element.offsetParent as HTMLElement | null;
   if (!parent) return element.getBoundingClientRect().top;
@@ -128,8 +146,10 @@ export function channelRowViewportTop(element: HTMLElement): number {
   return top;
 }
 
+/** A test result older than a day is stale news; the faded look signals it may no longer hold. */
 export const STALE_TEST_SECONDS = 24 * 60 * 60;
 
+/** Keep the row in place until its actual knob animation has settled. */
 export function waitForSwitchSlide(control: HTMLElement): Promise<void> {
   return new Promise((resolve) => {
     let frame = 0;
@@ -140,6 +160,7 @@ export function waitForSwitchSlide(control: HTMLElement): Promise<void> {
       window.cancelAnimationFrame(frame);
       resolve();
     };
+    // A hidden window may stop painting; persistence must still settle.
     const deadline = window.setTimeout(finish, 2000);
     const waitForAnimations = () => {
       if (settled) return;
@@ -152,6 +173,7 @@ export function waitForSwitchSlide(control: HTMLElement): Promise<void> {
         return;
       }
       void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+        // A quick reversal can replace the transition. Recheck after its events dispatch.
         if (!settled) frame = window.requestAnimationFrame(waitForAnimations);
       });
     };

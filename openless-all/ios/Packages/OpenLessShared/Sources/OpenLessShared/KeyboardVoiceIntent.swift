@@ -1,5 +1,6 @@
 import Foundation
 
+/// Public request metadata only. Never contains a prompt, selection, provider key or diagnostics.
 public struct KeyboardVoiceIntent: Codable, Equatable, Sendable {
   public enum Kind: String, Codable, Sendable { case dictation, translation, helpWrite }
   public let kind: Kind
@@ -8,6 +9,8 @@ public struct KeyboardVoiceIntent: Codable, Equatable, Sendable {
   public init(kind: Kind = .dictation, targetLanguage: String? = nil, stylePackID: String? = nil) {
     self.kind = kind
     self.targetLanguage = targetLanguage
+    // Current keyboard producers mean Raw, not the App's globally selected style.
+    // Synthesized decoding still preserves a legacy missing optional field.
     self.stylePackID = kind == .dictation ? (stylePackID ?? "builtin.raw") : stylePackID
   }
 }
@@ -18,6 +21,8 @@ public struct KeyboardVoiceOption: Codable, Equatable, Sendable {
   public init(id: String, title: String) { self.id = id; self.title = title }
 }
 
+/// An admission capability, not proof that a microphone/background service is ready.
+/// The host must reject starts against a changed revision, never reinterpret their intent.
 public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
   public var version = 1
   public var supportsSpaceVoice: Bool?
@@ -25,6 +30,8 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
   public let sourceLanguage: String
   public let translationTargets: [KeyboardVoiceOption]
   public let styles: [KeyboardVoiceOption]
+  /// Display-only enabled packs, including ones that still need model setup.
+  /// Only `styles` grants admission; legacy snapshots have no separate catalog.
   public let styleCatalog: [KeyboardVoiceOption]?
   public let canTranslate: Bool
   public let canHelpWrite: Bool
@@ -39,6 +46,7 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
     self.canTranslate = canTranslate
     self.canHelpWrite = canHelpWrite
   }
+  /// Transport bounds, not a product limit on configured languages. Oversize snapshots fail closed.
   public var isValid: Bool {
     version == 1 && !sourceLanguage.isEmpty && sourceLanguage.utf8.count <= 64
       && translationTargets.count <= 256 && styles.count <= 256
@@ -64,6 +72,7 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
   }
 }
 
+/// Immutable keyboard-side capture; the host must freeze the matching Core configuration at admission.
 public struct KeyboardVoiceStart: Equatable, Sendable {
   public let intent: KeyboardVoiceIntent
   public let capabilityRevision: UUID?
@@ -75,16 +84,10 @@ public struct KeyboardVoiceStart: Equatable, Sendable {
     self.sourceLanguage = capabilities?.sourceLanguage
     self.language = language
   }
-  public func attachMetadata(to command: inout VoiceCommand) -> Bool {
-    guard command.kind == .start || command.kind == .confirmGeneratedPreview,
-      let capabilityRevision, let sourceLanguage, !sourceLanguage.isEmpty else { return false }
-    command.intent = intent
-    command.capabilityRevision = capabilityRevision
-    command.sourceLanguage = sourceLanguage
-    return true
-  }
 }
 
+/// Selection is entered via the language affordance or a speech-press takeover.
+/// Release without a hit cancels; a release emits one frozen target, never a speech stop.
 public struct TranslationSelectionGesture: Sendable {
   public private(set) var isSelecting = false
   public private(set) var selectedID: String?

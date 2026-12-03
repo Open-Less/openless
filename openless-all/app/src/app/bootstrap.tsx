@@ -7,9 +7,9 @@ import { initInteractionMode } from '../lib/interactionMode';
 import { afterPaint, markStartup } from '../lib/startupMetrics';
 import { initThemeMode } from '../lib/themeMode';
 import { installTruncationTooltips } from '../lib/truncationTooltip';
-import { initTypography } from '../lib/typography';
+import { initTypography, initLinuxTypography } from '../lib/typography';
 import { getPreviewProfile } from '../preview/profiles';
-import { getRuntimeEnvironment } from '../runtime/environment';
+import { getRuntimeEnvironment, isLinuxHost } from '../runtime/environment';
 import { App } from './App';
 import { preloadMainWindow, resolveWindowKind } from './windowRoutes';
 import '../styles/tokens.css';
@@ -40,7 +40,9 @@ export function bootstrap() {
   initThemeMode();
   initInteractionMode();
   installImeEnterGuard();
-  initTypography();
+  const typographyReady = isLinuxHost(environment)
+    ? initLinuxTypography(kind === 'main')
+    : initTypography();
   installTruncationTooltips();
   if (kind === 'main') applyFontScale(readFontScale());
   markStartup('frontend');
@@ -61,7 +63,8 @@ export function bootstrap() {
       </StrictMode>,
     );
 
-  void i18nReady
+  // The selected language chunk must be ready before any React screen is shown.
+  void Promise.all([i18nReady, typographyReady])
     .then(() => {
       render();
       afterPaint('react');

@@ -1,4 +1,8 @@
 //! Shared dictation pipeline orchestration.
+//!
+//! The pipeline owns provider/recorder ordering, terminal progress events and
+//! cancellation guards. Native hosts only implement the narrow ports from
+//! [`crate::ports`]; they never duplicate session or fallback decisions.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,6 +22,7 @@ use crate::ports::{
 };
 use crate::types::{PolishDelta, SessionId, TranscriptDelta};
 
+// Keep one MiB for PCM callbacks that arrive while the host handles the stop request.
 const MAX_BUFFERED_TRANSCRIPTION_PCM_BYTES: usize = 128 * 1024 * 1024;
 const BUFFERED_TRANSCRIPTION_STOP_HEADROOM_BYTES: usize = 1024 * 1024;
 const BUFFERED_TRANSCRIPTION_STOP_THRESHOLD_BYTES: usize =
@@ -47,7 +52,9 @@ pub struct PipelineDictationEngine {
     pending_captures: Arc<Mutex<HashMap<u64, Box<dyn PendingAudioCapture>>>>,
 }
 
-/// Shared state for capture-first ASR preparation before `start()` completes.
+/// Reuses the existing PCM buffer while capture starts ahead of provider
+/// preparation. Preparation still completes before start() reports success,
+/// including stable mode; concurrent finish/attach shares the same result.
 struct CaptureFirstPreparation {
     engine: Arc<dyn TranscriptionEngine>,
     session_id: SessionId,
@@ -95,6 +102,7 @@ struct PipelineSession {
 
 type RecordingStop = Shared<BoxFuture<'static, Result<(), BackendError>>>;
 
+// Early stop, finalization and cancellation must join the same native close.
 struct PipelineRecording {
     recording: Option<Box<dyn ActiveRecording>>,
     archive: Option<Arc<dyn RecordingArchive>>,
@@ -193,13 +201,19 @@ impl PipelineDictationEngine {
         }
     }
 
-    /// Configure a spawner for non-blocking local model loading after capture starts.
+    /// Once capture is running, local model loading or waiting for its native
+    /// executor must not hold the public session in Starting: Stop must release
+    /// the microphone before inference is ready.
+    /// Cloud routes and stable (record-first) mode keep their existing behavior.
     pub fn with_local_startup_spawner(mut self, spawner: Arc<dyn crate::TaskSpawner>) -> Self {
         self.local_startup_spawner = Some(spawner);
         self
     }
 
-    /// Configure a spawner for background local/cloud streaming ASR startup after capture starts.
+    /// Once microphone capture is live, move both local and cloud streaming ASR
+    /// preparation/connection to a background task so the session enters
+    /// `Recording` immediately while `BufferedTranscriptionSession` buffers
+    /// incoming PCM losslessly.
     pub fn with_async_startup_spawner(mut self, spawner: Arc<dyn crate::TaskSpawner>) -> Self {
         self.async_startup_spawner = Some(Arc::clone(&spawner));
         self.local_startup_spawner = Some(spawner);
@@ -432,6 +446,9 @@ impl DictationEngine for PipelineDictationEngine {
                     "dictation cancelled while the recorder was starting",
                 ));
             }
+            // No provider preparation, configuration I/O or network work may
+            // delay opening/promoting the microphone. The existing bounded
+            // transcription buffer retains the captured prefix during prepare/attach.
             if let Err(error) = progress.publish(session_id, EngineProgress::CaptureReady) {
                 let recording = session
                     .resources
@@ -447,6 +464,7 @@ impl DictationEngine for PipelineDictationEngine {
                 return Err(error);
             }
             if let Some(stopping) = stopping {
+                // finish() retains the archive and reports any native stop failure.
                 let _ = stopping.await;
             }
             if let Some(spawner) = async_startup_spawner {
@@ -462,6 +480,9 @@ impl DictationEngine for PipelineDictationEngine {
                             } else if !session.cancelled.load(Ordering::Acquire)
                                 && !session.finishing.load(Ordering::Acquire)
                             {
+                                // Keep capture alive so stop -> finish can retry from the WAV
+                                // archive or persist a recoverable failed history entry instead
+                                // of locking the hotkey in DictationPhase::Failed.
                                 log::warn!(
                                     "[dictation] async ASR startup failed; retaining capture for stop/recovery: {error}"
                                 );
@@ -510,6 +531,7 @@ impl DictationEngine for PipelineDictationEngine {
                     }));
                 } else if !stable {
                     if let Err(error) = buffered.attach().await {
+                        // Keep capturing for the local replay; the buffer retains the cloud error.
                         if has_local_fallback && !session.cancelled.load(Ordering::Acquire) {
                             log::warn!(
                                 "[dictation] cloud ASR startup failed; keeping local fallback: {error}"
@@ -927,6 +949,9 @@ impl PipelineDictationEngine {
 
             let archive = recording.archive();
             if let Err(error) = recording.stop().await {
+                // 录音设备中途掉线（蓝牙麦欠载/节点被挂起时报 "Device disconnected"）
+                // 不应丢掉已经流进 ASR 的内容：这里降级为警告继续转写，
+                // 由后续「未收到有效音频」守卫决定是否真的没有可识别内容。
                 log::warn!(
                     "[dictation] recorder stop failed; transcribing the captured audio anyway: {error}"
                 );
@@ -985,6 +1010,8 @@ impl PipelineDictationEngine {
             )?;
             let asr_started = std::time::Instant::now();
             let mut asr_call_label = transcription.asr_call_label();
+            // With a local fallback configured, the local model stands by on
+            // the same recording in case the cloud is slow or fails.
             let standby = context
                 .asr_fallback
                 .is_some()
@@ -1022,7 +1049,12 @@ impl PipelineDictationEngine {
                     EngineProgress::Notification(notification),
                 )?;
             }
+            // Set when the cloud ASR failed or was too slow and the local
+            // fallback produced the transcript: the network is most likely down
+            // or weak, so polish is skipped.
             let mut local_fallback_used = false;
+            // Set when the local standby simply answered first: the cloud may be
+            // healthy, so polish still runs.
             let mut local_won_race = false;
             let mut transcript = match race {
                 AsrRace::Local((transcript, label, metadata)) => {
@@ -1078,6 +1110,8 @@ impl PipelineDictationEngine {
                             "transcription provider preparation is unavailable",
                         )
                     })?;
+                    // The recording is replayed for a cloud retry (retryable
+                    // errors only).
                     let recover_long = long_recording
                         && !matches!(
                             first_error.code,
@@ -1096,6 +1130,10 @@ impl PipelineDictationEngine {
                         None
                     };
                     let _ = cancel_transcription_once(&session, Arc::clone(&transcription)).await;
+                    // Local first, on any cloud error — an expired key or
+                    // exhausted quota is as much a reason to go local as a dead
+                    // network, and on a weak or absent network the cloud retry
+                    // would only add its backoff and timeouts before failing.
                     let local = match standby {
                         Some(standby) if !cancelled => {
                             log::warn!(
@@ -1225,6 +1263,7 @@ impl PipelineDictationEngine {
             }
             let asr_elapsed_ms = asr_started.elapsed().as_millis() as u64;
             let asr_ms = Some(asr_elapsed_ms);
+            // 「听写很慢」时要能一句话看出慢在 ASR 还是慢在润色。
             log::info!(
                 "[asr] session_id={} provider={} label={:?} elapsed_ms={} chars={}",
                 session_id,
@@ -1265,6 +1304,8 @@ impl PipelineDictationEngine {
                 (transcript.text != original_asr_text).then_some(original_asr_text);
             if long_recording {
                 transcript.duration_ms = captured_duration_ms;
+                // Validate the saved whole recording before claiming recoverability.
+                // The archive starts with capture, not with the five-minute transition.
                 let saved = match archive.as_ref() {
                     Some(archive) => {
                         if let Some(write_err) = archive.write_error() {
@@ -1321,16 +1362,46 @@ impl PipelineDictationEngine {
                     discard_ephemeral_archive(archive.as_ref(), &mut has_audio_recording).await;
                 }
             }
-            publish_progress(
-                &session,
-                session_id,
-                &progress,
-                EngineProgress::TranscriptDelta(TranscriptDelta {
-                    text: transcript.text.clone(),
-                    offset: 0,
-                    is_final: true,
-                }),
-            )?;
+            let final_delta = EngineProgress::TranscriptDelta(TranscriptDelta {
+                text: transcript.text.clone(),
+                offset: 0,
+                is_final: true,
+            });
+            let published = if long_recording {
+                // A long final includes a durable checkpoint. Do not park a Tokio
+                // worker (including single-thread hosts) on the history file lock.
+                let session = Arc::clone(&session);
+                let progress = Arc::clone(&progress);
+                tokio::task::spawn_blocking(move || {
+                    publish_progress(&session, session_id, &progress, final_delta)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        BackendErrorCode::Internal,
+                        "recording checkpoint task interrupted",
+                    ))
+                })
+            } else {
+                publish_progress(&session, session_id, &progress, final_delta)
+            };
+            if let Err(error) = published {
+                // A failed durable checkpoint must not start polishing or strand the
+                // session. Keep the recognized text and verified audio for recovery.
+                remove_session(&sessions, session_id, &session);
+                let mut failure = EngineFailure::new(error, EngineFailureStage::Transcribing);
+                failure.raw_text = Some(transcript.text);
+                failure.duration_ms = Some(transcript.duration_ms);
+                failure.has_audio_recording = has_audio_recording;
+                failure.asr_ms = asr_ms;
+                failure.asr_call_label = asr_call_label;
+                return Err(failure);
+            }
+            // Issue #1225: evaluate the optional policy only after correction and
+            // final transcript publication, so the script sees what the user will
+            // actually receive and cannot affect raw ASR diagnostics.
+            // Missing provider metadata must fall back to the winning invocation,
+            // never the cloud route that lost to the local standby.
             let strategy_asr = if local_fallback_used || local_won_race {
                 context.asr_fallback.as_ref().unwrap_or(&context.asr)
             } else {
@@ -1374,6 +1445,9 @@ impl PipelineDictationEngine {
                 _ => None,
             };
             let strategy_skips = strategy_skips_polish(&context, strategy_decision.as_ref());
+            // Stage B boundary: acquire the backend's strict FIFO delivery turn
+            // and refresh session context (e.g., newly persisted `prior_turns`)
+            // before polishing or returning text for insertion.
             if let Some(before_polish) = before_polish {
                 match before_polish(session_id).await {
                     Ok(Some(refreshed)) => {
@@ -1406,8 +1480,11 @@ impl PipelineDictationEngine {
             let materials = crate::dictation_references::PreparedMaterials::new(
                 &transcript.text, progress.dictation_references(session_id), transcript.duration_ms,
             );
+            // Issue #1032: short transcripts skip polish (user-configured threshold),
+            // except when copied text materials were captured for model optimization.
             let skips_polish_for_short_text =
                 !materials.has_text_materials() && context.skips_polish_for_short_text(&transcript.text);
+            // Optional polish may be skipped after fallback; an explicit translation is still required.
             let translation_active = context.polish.translation_active;
             let uses_polisher = !strategy_skips
                 && context.uses_llm_polisher()
@@ -1424,6 +1501,8 @@ impl PipelineDictationEngine {
                 context.polish.mode,
                 context.polish.style_pack_id,
             );
+            // Local recognition makes polish optional: when it fails because
+            // the network never answered, the raw transcript is the result.
             let local_asr_used = local_fallback_used
                 || local_won_race
                 || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type);
@@ -1444,6 +1523,9 @@ impl PipelineDictationEngine {
                     )
                     .into());
                 }
+                // Incomplete markers must never reach an editor or capsule.
+                // Recording previews remain live; publish the validated final
+                // polish result once all markers can be restored atomically.
                 let polish_partials: Arc<dyn TextStreamSink> = if materials.is_empty() {
                     Arc::new(PolishProgressForwarder { session_id, progress: Arc::clone(&progress) })
                 } else { Arc::new(DiscardTextStream) };
@@ -1484,6 +1566,8 @@ impl PipelineDictationEngine {
                 };
                 let result = match output {
                     Ok(text) => (text, false, true),
+                    // Offline after local recognition: the raw transcript is the
+                    // expected output. A rejected key or quota is still reported.
                     Err(error) if can_fallback_to_raw(policy, &error) => (
                         crate::ports::PolishOutput::text(materials.raw_fallback_text()),
                         !(local_asr_used && error.retryable && !translation_active),
@@ -1540,6 +1624,9 @@ impl PipelineDictationEngine {
                     cancelled_error("dictation was cancelled after polishing finished").into(),
                 );
             }
+            // Untouched Raw is ASR passthrough: it never entered Polishing,
+            // so emitting a polish event violates the real backend validator.
+            // Its final text still travels in EngineResult for one-shot input.
             if uses_polisher {
                 publish_progress(
                     &session,
@@ -1719,7 +1806,9 @@ type AsrAttempt = (
 
 /// The outcome of racing the cloud ASR against the local standby.
 enum AsrRace {
-    /// Cloud answered first, retaining any pending `standby` attempt.
+    /// The cloud answered first (or the local model had nothing usable).
+    /// `standby` is the local transcription still pending, if any, for the
+    /// caller to use after a cloud error or to abandon.
     Cloud {
         result: Result<crate::ports::TranscriptOutput, BackendError>,
         standby: Option<LocalStandby>,
@@ -1728,7 +1817,9 @@ enum AsrRace {
     Local(AsrAttempt),
 }
 
-/// Race cloud ASR against local standby after recording stops; cloud wins ties.
+/// Runs the cloud ASR and the local standby side by side once recording has
+/// stopped; whichever returns a transcript first is used. The cloud wins a tie,
+/// and a failed local run leaves the cloud to finish on its own.
 async fn race_cloud_with_local_standby(
     mut cloud: BoxFuture<'static, Result<crate::ports::TranscriptOutput, BackendError>>,
     mut standby: LocalStandby,
@@ -1749,10 +1840,15 @@ async fn race_cloud_with_local_standby(
     }
 }
 
-/// Local fallback task running alongside cloud ASR on the frozen recording.
+/// The session's local fallback model transcribing the frozen recording,
+/// outside the pipeline's registered resources so that it can run alongside
+/// the cloud call. Yields None when there is no usable result — the caller then
+/// carries on with the cloud's outcome, so a missing or broken local model never
+/// replaces the error the user's provider actually gave.
 struct LocalStandby {
     run: BoxFuture<'static, Option<AsrAttempt>>,
-    /// Active local session handle so an abandoned standby can release its model.
+    /// The started local session until it finishes, so that an abandoned
+    /// standby can still release its model.
     started: Arc<Mutex<Option<Arc<dyn TranscriptionSession>>>>,
 }
 
@@ -1790,6 +1886,9 @@ impl LocalStandby {
                         return None;
                     }
                 };
+                // Long recordings (> 5 min) run through the local fallback in
+                // 60-second ranged slices so RAM stays bounded and long audio
+                // never stalls or truncates on a single batch/streaming window.
                 let mut combined_text = String::new();
                 let mut last_label = None;
                 let mut last_metadata = crate::ports::TranscriptMetadata::default();
@@ -1823,6 +1922,7 @@ impl LocalStandby {
                         }
                     };
                     offset += pcm.len() as u64;
+                    // Partials stay private: the cloud may still win.
                     let transcription = match prepared.start(Arc::new(DiscardedTextStream)).await {
                         Ok(transcription) => transcription,
                         Err(error) => {
@@ -2038,6 +2138,8 @@ async fn polish_recording_chunks(
 ) -> Result<crate::ports::PolishOutput, BackendError> {
     let mut context = (*context).clone();
     context.polish.llm_thinking_enabled = false;
+    // Keep the selected style and every input character; reduce reasoning work,
+    // not the amount of user content sent to the model.
     if let Some(overrides) = &mut context.polish.polish_request_overrides {
         overrides.reasoning_effort = None;
     }
@@ -2056,6 +2158,7 @@ async fn polish_recording_chunks(
             if cancelled.load(Ordering::Acquire) {
                 return Err(cancelled_error("long recording polishing was cancelled"));
             }
+            // Unverified or abandoned attempts must never reach native input.
             let output = polisher
                 .polish(
                     session_id,
@@ -2150,6 +2253,10 @@ async fn retry_transcription_segment(
                 .resources
                 .lock()
                 .expect("pipeline resource lock poisoned");
+            // Cancellation may have removed the pipeline while the provider
+            // was creating this retry. Publish the new resource and reset its
+            // once-only flags under the same lock used by cancel(), so that
+            // cancel either owns this retry or the late-start path cleans it.
             if session.cancelled.load(Ordering::Acquire) {
                 false
             } else {
@@ -2165,6 +2272,8 @@ async fn retry_transcription_segment(
             }
         };
         if !registered {
+            // The global once flag belongs to the previous attempt. This
+            // unregistered resource must be cancelled directly, never fed.
             let _ = transcription.cancel().await;
             return Err((
                 cancelled_error("dictation was cancelled while retry ASR was starting"),
@@ -2179,6 +2288,7 @@ async fn retry_transcription_segment(
             ));
         }
         if !publish_partials && session.context().asr.provider_type == "volcengine" {
+            // Use the existing archived-audio replay pacing for this realtime endpoint.
             for (index, chunk) in pcm
                 .chunks(crate::asr::volcengine::TARGET_AUDIO_CHUNK_BYTES)
                 .enumerate()
@@ -2659,6 +2769,8 @@ fn attach_buffered_transcription(
                     Ok(chunk) if !chunk.is_empty() => {
                         downstream.consume_pcm_chunk(&chunk);
                         offset += chunk.len() as u64;
+                        // Bound the provider queue as well as the archive read buffer.
+                        // Send workers retain authority over individual websocket frame timing.
                         let rate = downstream.asr_call_label().and_then(|label| {
                             match label.provider.as_str() {
                                 "iflytek" => Some(1u64),
@@ -2844,6 +2956,9 @@ impl AudioConsumer for BufferedTranscriptionSession {
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
+            // ponytail: one stop request only; if the host cannot honor it, PCM
+            // may exceed 128 MiB until the caller stops. Never truncate the tail;
+            // add a hard cap only with a product-level overflow policy.
             if let Err(error) = self
                 .inner
                 .progress
@@ -2874,6 +2989,9 @@ impl TranscriptionSession for BufferedTranscriptionSession {
     }
 
     fn finish(&self) -> BoxFuture<'static, Result<crate::ports::TranscriptOutput, BackendError>> {
+        // Inspect after the caller stops capture. Cancellation remains independent
+        // of audio validity, quiet non-zero samples do not trip a speech threshold,
+        // and < 100 ms captures are rejected before reaching ASR.
         let terminal = matches!(
             &*self
                 .inner
@@ -3007,6 +3125,8 @@ struct TranscriptProgressForwarder {
 
 impl TextStreamSink for TranscriptProgressForwarder {
     fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError> {
+        // 流式转写每来一块就一条；它属于逐事件仪表，走 debug，
+        // 否则一次长听写就能把 info 层刷满。
         log::debug!(
             "[transcript] partial emitted session={} offset={} chars={}",
             self.session_id,
@@ -4645,6 +4765,7 @@ mod tests {
             .start(id, Arc::new(context), progress.clone())
             .await
             .unwrap();
+        // finish must expose the original provider failure, not a fabricated empty result.
         let error = engine.finish(id, progress).await.unwrap_err();
         assert_eq!(error.error.code, BackendErrorCode::Provider);
     }
@@ -4876,6 +4997,7 @@ mod tests {
 
     #[tokio::test]
     async fn short_transcript_under_threshold_skips_polish() {
+        // Issue #1032: "raw text" has 7 non-whitespace characters, within a limit of 8.
         let fixture = fixture_engine(
             false,
             Ok(crate::ports::PolishOutput::text("polished text")),
@@ -4909,6 +5031,7 @@ mod tests {
             None,
         );
         let mut context = DictationContext::default();
+        // "raw text" has 7 non-whitespace characters, above a limit of 6.
         context.polish.polish_skip_max_chars = 6;
         let session_id = SessionId::new();
         fixture
@@ -5174,11 +5297,15 @@ mod tests {
         Arc::new(context)
     }
 
+    /// Answers each start from the queue of the provider the session was
+    /// started with, and records that provider — so a test can tell the cloud
+    /// call, its retries and the local fallback apart.
     struct RoutedTranscriber {
         outputs: Mutex<
             std::collections::HashMap<String, VecDeque<Result<TranscriptOutput, BackendError>>>,
         >,
         started: Arc<Mutex<Vec<String>>>,
+        /// How long each provider's finish takes; providers not listed answer at once.
         delays: std::collections::HashMap<String, std::time::Duration>,
     }
 
@@ -5245,6 +5372,7 @@ mod tests {
     const CLOUD: &str = "volcengine";
     const LOCAL: &str = "sherpa-onnx-local";
 
+    /// A raw-mode session on CLOUD whose fallback (when set) is LOCAL.
     fn fallback_test_engine(
         cloud: Vec<Result<TranscriptOutput, BackendError>>,
         local: Vec<Result<TranscriptOutput, BackendError>>,
@@ -5261,6 +5389,8 @@ mod tests {
         (engine, progress, started)
     }
 
+    /// The engine, its progress sink, the providers started in order and the
+    /// polisher's call count.
     type FallbackTestEngine = (
         PipelineDictationEngine,
         Arc<RecordingProgress>,
@@ -5268,6 +5398,8 @@ mod tests {
         Arc<AtomicUsize>,
     );
 
+    /// fallback_test_engine() with the polisher's result chosen, also
+    /// returning how many times it was called.
     fn fallback_polish_test_engine(
         cloud: Vec<Result<TranscriptOutput, BackendError>>,
         local: Vec<Result<TranscriptOutput, BackendError>>,
@@ -5276,6 +5408,8 @@ mod tests {
         racing_test_engine(&[], cloud, local, polish)
     }
 
+    /// fallback_polish_test_engine() with each listed provider taking the
+    /// given time to finish.
     fn racing_test_engine(
         delays: &[(&str, u64)],
         cloud: Vec<Result<TranscriptOutput, BackendError>>,
@@ -5322,6 +5456,7 @@ mod tests {
         )
     }
 
+    /// A polishing session (not raw mode) on CLOUD with the LOCAL fallback.
     fn polishing_fallback_context() -> Arc<DictationContext> {
         let mut context = DictationContext {
             asr: crate::dictation_context::ProviderInvocation::new(CLOUD, CLOUD),
@@ -5454,6 +5589,7 @@ mod tests {
         assert_eq!(result.raw_text, "本地识别");
         assert_eq!(result.polished_text, "本地识别");
         assert!(!result.polish_failed);
+        // The cloud was unreachable a moment ago: no polish request at all.
         assert_eq!(polish_calls.load(Ordering::SeqCst), 0);
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }
@@ -5570,6 +5706,7 @@ mod tests {
         let result = engine.finish(session_id, progress).await.unwrap();
 
         assert_eq!(result.raw_text, "本地识别");
+        // No cloud retry (and no backoff) before the local model runs.
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }
 
@@ -5613,6 +5750,7 @@ mod tests {
 
         let failure = engine.finish(session_id, progress).await.unwrap_err();
 
+        // The cloud's own error, not the local model's.
         assert_eq!(failure.error.code, BackendErrorCode::Provider);
         assert_eq!(failure.error.message, "offline");
         assert_eq!(
@@ -5658,6 +5796,7 @@ mod tests {
         let result = engine.finish(session_id, progress).await.unwrap();
 
         assert_eq!(result.raw_text, "本地识别");
+        // Only slower, not unreachable: the transcript is still polished.
         assert_eq!(result.polished_text, "润色后");
         assert_eq!(polish_calls.load(Ordering::SeqCst), 1);
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
@@ -6071,6 +6210,7 @@ mod tests {
             ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
                 let archive = self.0.clone();
                 Box::pin(async move {
+                    // Live ASR always receives enhanced PCM, even with raw-only debug retention.
                     consumer.consume_pcm_chunk(&vec![2; archive.len]);
                     Ok(Box::new(WaveformRecording(archive)) as Box<dyn ActiveRecording>)
                 })

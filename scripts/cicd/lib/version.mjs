@@ -15,7 +15,7 @@ export function versionPaths(repoRoot = REPO_ROOT) {
     tauriConf: join(appRoot, 'src-tauri', 'tauri.conf.json'),
     cargoToml: join(appRoot, 'src-tauri', 'Cargo.toml'),
     cargoLock: join(appRoot, 'src-tauri', 'Cargo.lock'),
-    packageRevision: join(repoRoot, 'openless-all', 'linux', 'egui', 'package-revision'),
+    packageRevision: join(repoRoot, 'openless-all', 'linux', 'host', 'package-revision'),
     iosVersionXcconfig: join(repoRoot, 'openless-all', 'ios', 'Config', 'Version.xcconfig'),
   };
 }

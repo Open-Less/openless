@@ -131,6 +131,7 @@ export {
   getHotkeyStatus,
   getHotkeyCapability,
   getWindowsImeStatus,
+  getImeBackendStatus,
   validateComboHotkey,
   setComboHotkey,
   validateShortcutBinding,
@@ -144,6 +145,7 @@ export {
   setStylePackHotkeys,
   setShortcutRecordingActive,
 } from './hotkeys';
+export type { ImeBackendStatus } from './hotkeys';
 
 export type { NetworkCheckResult } from './devices';
 export {

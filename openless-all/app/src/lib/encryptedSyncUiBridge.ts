@@ -1,4 +1,7 @@
-import { invokeOrMock, isTauriNow } from './ipc/shared';
+// The main native window owns the device-local UI mirror. Every write shares
+// this queue and a native revision, including the initial consent preparation.
+import { invokeOrMock } from './ipc/shared';
+import { isNativeHostNow } from './hostEventBus';
 import {
   getLocalePreference,
   setLocalePreference,
@@ -34,7 +37,11 @@ export async function flushEncryptedSyncUiPreferences(): Promise<void> {
 }
 
 export function installEncryptedSyncUiBridge(): Promise<void> {
-  if (!isTauriNow() || new URLSearchParams(location.search).has('window')) return Promise.resolve();
+  // 只有「次级窗口」（胶囊 / QA / 选区浮层）才不装：它们不该写同步偏好。
+  // 我们的宿主用 `?bridge=http&window=main` 标记主窗口，这里必须识别成主窗口。
+  const kind = new URLSearchParams(location.search).get('window');
+  const secondary = kind !== null && kind !== 'main';
+  if (!isNativeHostNow() || secondary) return Promise.resolve();
   return (installation ??= install());
 }
 
@@ -104,6 +111,9 @@ async function install(): Promise<void> {
       if (explicit) throw new Error('cloud_sync_ui_restore_pending');
       return;
     }
+    // A restore or rollback may have happened without its notification reaching
+    // this WebView. Rebase from native, but never replay the old user's intent
+    // over that revision. A subsequent edit uses the refreshed revision.
     if (current.revision !== known.revision) {
       known = current;
       invalidate(epoch);
@@ -132,6 +142,8 @@ async function install(): Promise<void> {
       );
       await reconcile(epoch);
     } catch (error) {
+      // Refresh even after CAS failure or an uncertain reply. Keeping the old
+      // revision would make future edits fail until the WebView restarts.
       await reconcile(epoch);
       throw error;
     }
@@ -152,36 +164,37 @@ async function install(): Promise<void> {
     for (const key of keys) choices.set(key, { epoch, value: values[key] });
     if (ready) void enqueue(() => persist(false, epoch)).catch(() => {});
   };
+  // Capture edits while the initial native mirror is still loading.
   window.addEventListener('openless:ui-preferences-changed', changed);
   window.addEventListener('storage', (event) => {
     if (event.key === 'ol-font-scale' || event.key?.includes('locale')) changed(event);
   });
   const hydrationEpoch = choiceEpoch;
-  const { listen } = await import('@tauri-apps/api/event');
-  await listen<Restored>('cloud-sync-e2ee:restored', ({ payload }) => {
-    if (
-      !/^(0|[1-9]\d{0,19})$/.test(payload.sequence) ||
-      BigInt(payload.sequence) <= restoredSequence
-    )
-      return;
+  const { listenHostEvent } = await import('./hostEventBus');
+  listenHostEvent('cloud-sync-e2ee:restored', (payload) => {
+    // 宿主事件是 unknown：先做形状校验再当 Restored 用。
+    const restored = payload as Restored | null;
+    if (!restored || typeof restored !== 'object') return;
+    const sequence = String(restored.sequence ?? '');
+    if (!/^(0|[1-9]\d{0,19})$/.test(sequence)) return;
+    if (BigInt(sequence) <= restoredSequence) return;
     const eventChoiceEpoch = choiceEpoch;
     const notificationEpoch = ++restorationEpoch;
+    // Pause old writes immediately, but retain their choices until native has
+    // verified this event's scope. A late event from another vault must not
+    // discard the current user's pending changes.
     void enqueue(async () => {
       try {
-        if (BigInt(payload.sequence) <= restoredSequence) return;
+        if (BigInt(sequence) <= restoredSequence) return;
         const before = await readStatus();
-        if (!belongs(before, payload)) return;
+        if (!belongs(before, restored)) return;
         const current = await readUi();
         const after = await readStatus();
-        if (
-          !belongs(after, payload) ||
-          !sameScope(before, after) ||
-          BigInt(payload.sequence) <= restoredSequence
-        )
-          return;
+        if (!belongs(after, restored) || !sameScope(before, after)) return;
+        if (BigInt(sequence) <= restoredSequence) return;
         invalidate(eventChoiceEpoch);
         known = current;
-        restoredSequence = BigInt(payload.sequence);
+        restoredSequence = BigInt(sequence);
         if (current.preferences) await apply(current.preferences, eventChoiceEpoch);
       } finally {
         settledRestorationEpoch = notificationEpoch;

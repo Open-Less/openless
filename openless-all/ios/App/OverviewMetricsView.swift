@@ -1,98 +1,249 @@
-import Charts
 import SwiftUI
 
 struct OverviewMetricsView: View {
-  @ObservedObject var library: ProductLibrary
-  @Environment(\.dynamicTypeSize) private var typeSize
-  @State private var period = 7
-  @State private var metric = Metric.count
-  private enum Metric: String, CaseIterable {
-    case count = "记录", characters = "字数", duration = "时长"
-    func value(_ point: ActivityPoint) -> UInt64 {
-      switch self { case .count: point.count; case .characters: point.chars; case .duration: point.durationMs }
+  let history: [CoreHistoryEntry]
+  let activity: [CoreActivityDay]
+  let onOpenHistory: () -> Void
+
+  enum Period: Int, CaseIterable, Identifiable {
+    case week = 7
+    case month = 30
+    var id: Int { rawValue }
+    var title: String { self == .week ? "近 7 天" : "近 30 天" }
+  }
+
+  enum Metric: String, CaseIterable, Identifiable {
+    case count, chars, duration
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .count: "记录"
+      case .chars: "字数"
+      case .duration: "时长"
+      }
     }
   }
-  private var today: TodayMetrics { TodayMetrics(history: library.history) }
-  private var points: [ActivityPoint] { HistoryFormatting.series(library.activity, period: period) }
-  private var total: UInt64 { HistoryFormatting.sum(points.map { metric.value($0) }) }
+
+  @State private var period: Period = .week
+  @State private var metric: Metric = .count
+  @Environment(\.locale) private var locale
+
+  private var points: [ActivityPoint] {
+    HistoryFormatting.series(activity, period: period.rawValue)
+  }
+
+  private var heatmap: AnnualHeatmapSummary {
+    HistoryFormatting.heatmap(activity, weekCount: 18, locale: locale)
+  }
+
+  private var totalCharacters: UInt64 {
+    HistoryFormatting.sum(history.map { $0.characterCount ?? UInt64($0.finalText.unicodeScalars.count) })
+  }
+
+  private var totalCount: Int {
+    history.count
+  }
+
+  private var savedMinutes: Int {
+    // Estimate: speaking saves ~2.5x typing time vs ~35 chars/min typing baseline
+    let chars = Double(totalCharacters)
+    return max(0, Int((chars / 55.0).rounded()))
+  }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Text("概览").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader).accessibilityIdentifier("overviewHeading")
-        Spacer()
-        Button { Task { await library.refresh() } } label: {
-          Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-        }.accessibilityLabel("刷新概览").accessibilityIdentifier("refreshOverview").disabled(library.loading)
-      }
-      if library.error != nil {
-        Label("统计暂时无法载入。", systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.secondary)
-      }
-      metricsCard
-      VStack(alignment: .leading, spacing: 16) {
-        Picker("统计周期", selection: $period) {
-          Text("近 7 天").tag(7); Text("近 30 天").tag(30)
-        }.pickerStyle(.segmented).accessibilityIdentifier("overviewPeriod")
-        HStack(alignment: .firstTextBaseline) {
-          Text(library.hasLoaded ? (metric == .duration ? HistoryFormatting.duration(total) : total.formatted()) : "—")
-            .font(.title2.weight(.semibold)).monospacedDigit().contentTransition(.opacity)
-            .accessibilityIdentifier("overviewPeriodTotal")
-          Spacer()
-          Picker("统计指标", selection: $metric) {
-            ForEach(Metric.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
-          }.pickerStyle(.menu)
-        }
-        Chart(points) { point in
-          BarMark(x: .value("日期", point.date, unit: .day),
-                  y: .value(metric.rawValue, metric == .duration ? Double(point.durationMs) / 60_000 : Double(metric.value(point))))
-            .foregroundStyle(AppDesign.accent).cornerRadius(3)
-            .accessibilityLabel(point.date.formatted(date: .abbreviated, time: .omitted))
-            .accessibilityValue(metric == .duration ? HistoryFormatting.duration(point.durationMs) : metric.value(point).formatted())
-        }.chartXAxis { AxisMarks(values: .stride(by: .day, count: period == 7 ? 2 : 7)) { _ in AxisValueLabel(format: .dateTime.month().day()) } }
-          .chartYAxis { AxisMarks(position: .leading) }
-          .frame(height: 112).accessibilityIdentifier("overviewActivityChart")
-          .overlay {
-            if library.hasLoaded && total == 0 {
-              Text("开始录音后，这里会显示趋势").font(.footnote).foregroundStyle(.secondary)
-            }
-          }
-        Text("最近的使用趋势\(metric == .duration ? "图表单位：分钟。" : "")")
-          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }.productCard()
+    VStack(spacing: AppDesign.Space.item) {
+      summaryStatsCard
+      trendChartCard
+      heatmapCard
     }
   }
-  private var metricsCard: some View {
-    let tiles: [AnyView] = [
-      AnyView(tile("今日字数", value: today.characters.formatted(), detail: "今天写下的文字", id: "overviewTodayCharacters")),
-      AnyView(tile("今日时长", value: HistoryFormatting.duration(today.durationMs), detail: "\(today.count) 段记录", id: "overviewTodayDuration")),
-      AnyView(tile("平均段落", value: HistoryFormatting.duration(today.averageDurationMs), detail: "今日每段平均时长", id: "overviewAverage")),
-      AnyView(tile("累计记录", value: library.history.count.formatted(), detail: "当前保留的历史", id: "overviewRecords")),
-    ]
-    return Group {
-      if typeSize.isAccessibilitySize {
-        VStack(spacing: 0) {
-          ForEach(0..<4, id: \.self) { index in
-            if index > 0 { Divider() }
-            tiles[index]
+
+  private var summaryStatsCard: some View {
+    Button {
+      AppHaptics.selection()
+      onOpenHistory()
+    } label: {
+      VStack(spacing: 12) {
+        HStack {
+          Text("输入统计")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(AppDesign.ink)
+          Spacer()
+          HStack(spacing: 4) {
+            Text("历史记录")
+              .font(.caption.weight(.medium))
+            Image(systemName: "chevron.right")
+              .font(.caption2.weight(.semibold))
           }
+          .foregroundStyle(AppDesign.inkSecondary)
         }
-      } else {
-        VStack(spacing: 0) {
-          HStack(spacing: 0) { tiles[0]; Divider(); tiles[1] }
-          Divider()
-          HStack(spacing: 0) { tiles[2]; Divider(); tiles[3] }
+
+        HStack(spacing: 0) {
+          statColumn(label: "输入总字数", value: formattedCount(totalCharacters), unit: "字")
+          divider
+          statColumn(label: "累计记录", value: "\(totalCount)", unit: "条")
+          divider
+          statColumn(label: "节省时间", value: "\(savedMinutes)", unit: "分钟")
         }
       }
-    }.fixedSize(horizontal: false, vertical: true)
-      .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: AppDesign.Radius.card, style: .continuous).strokeBorder(AppDesign.outline, lineWidth: 0.5))
+      .flatCard()
+    }
+    .buttonStyle(.plain)
   }
-  private func tile(_ title: String, value: String, detail: String, id: String) -> some View {
-    VStack(alignment: .leading, spacing: 9) {
-      Text(LocalizedStringKey(title)).font(.caption).foregroundStyle(.secondary)
-      Text(library.hasLoaded ? value : "—").font(.title3.weight(.semibold)).monospacedDigit()
-        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id)
-      Text(detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }.frame(maxWidth: .infinity, alignment: .leading).padding(AppDesign.Space.card)
+
+  private var divider: some View {
+    Rectangle()
+      .fill(AppDesign.separator.opacity(0.4))
+      .frame(width: 0.5, height: 34)
+  }
+
+  private func statColumn(label: String, value: String, unit: String) -> some View {
+    VStack(spacing: 4) {
+      HStack(alignment: .firstTextBaseline, spacing: 2) {
+        Text(value)
+          .font(.title3.weight(.bold).monospacedDigit())
+          .foregroundStyle(AppDesign.ink)
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
+        Text(unit)
+          .font(.caption2)
+          .foregroundStyle(AppDesign.inkSecondary)
+      }
+      Text(label)
+        .font(.caption)
+        .foregroundStyle(AppDesign.inkSecondary)
+        .lineLimit(1)
+    }
+    .frame(maxWidth: .infinity)
+  }
+
+  private var trendChartCard: some View {
+    let values = points.map { value(for: $0) }
+    let maxVal = max(1, values.max() ?? 1)
+    let sumVal = values.reduce(0, +)
+    let avgVal = points.isEmpty ? 0 : Double(sumVal) / Double(points.count)
+
+    return VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("活动趋势")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(AppDesign.ink)
+          Text("日均 \(formattedAverage(avgVal))")
+            .font(.caption)
+            .foregroundStyle(AppDesign.inkSecondary)
+        }
+        Spacer()
+        HStack(spacing: 4) {
+          ForEach(Period.allCases) { item in
+            let selected = period == item
+            Button {
+              AppHaptics.selection()
+              withAnimation(AppDesign.Motion.quickSpring) { period = item }
+            } label: {
+              Text(item.title)
+                .font(.caption.weight(selected ? .semibold : .medium))
+                .foregroundStyle(selected ? .white : AppDesign.inkSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(selected ? AppDesign.accent : AppDesign.surfaceSecondary))
+            }
+            .buttonStyle(.plain)
+          }
+        }
+      }
+
+      HStack(alignment: .bottom, spacing: period == .week ? 10 : 3) {
+        ForEach(points) { point in
+          let v = value(for: point)
+          let ratio = CGFloat(v) / CGFloat(maxVal)
+          VStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: period == .week ? 6 : 3, style: .continuous)
+              .fill(v > 0 ? AppDesign.accent : AppDesign.surfaceSecondary)
+              .frame(height: max(6, ratio * 84))
+              .frame(maxWidth: .infinity)
+            if period == .week {
+              Text(shortDayLabel(point.date))
+                .font(.caption2)
+                .foregroundStyle(AppDesign.inkTertiary)
+                .lineLimit(1)
+            }
+          }
+        }
+      }
+      .frame(height: period == .week ? 104 : 88, alignment: .bottom)
+
+      SlidingSegmentPicker(options: Metric.allCases, selection: $metric) { $0.title }
+    }
+    .flatCard()
+  }
+
+  private var heatmapCard: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("\(heatmap.year) 活动热力")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(AppDesign.ink)
+        Spacer()
+        Text("活跃 \(heatmap.activeDays) 天 · 峰值 \(heatmap.peakDayCount)")
+          .font(.caption)
+          .foregroundStyle(AppDesign.inkSecondary)
+      }
+
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(alignment: .top, spacing: 4) {
+          ForEach(heatmap.weeks) { week in
+            VStack(spacing: 4) {
+              ForEach(week.days) { day in
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                  .fill(heatmapColor(level: day.level))
+                  .frame(width: 12, height: 12)
+              }
+            }
+          }
+        }
+        .padding(.vertical, 2)
+      }
+    }
+    .flatCard()
+  }
+
+  private func value(for point: ActivityPoint) -> UInt64 {
+    switch metric {
+    case .count: point.count
+    case .chars: point.chars
+    case .duration: point.durationMs / 1000
+    }
+  }
+
+  private func formattedAverage(_ avg: Double) -> String {
+    switch metric {
+    case .count: String(format: "%.1f 条", avg)
+    case .chars: String(format: "%.0f 字", avg)
+    case .duration: String(format: "%.0f 秒", avg)
+    }
+  }
+
+  private func formattedCount(_ count: UInt64) -> String {
+    let formatter = NumberFormatter()
+    formatter.numberStyle = .decimal
+    return formatter.string(from: NSNumber(value: count)) ?? "\(count)"
+  }
+
+  private func shortDayLabel(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = locale
+    formatter.dateFormat = "E"
+    return formatter.string(from: date)
+  }
+
+  private func heatmapColor(level: Int) -> Color {
+    switch level {
+    case 0: AppDesign.surfaceSecondary
+    case 1: AppDesign.accent.opacity(0.28)
+    case 2: AppDesign.accent.opacity(0.52)
+    case 3: AppDesign.accent.opacity(0.76)
+    default: AppDesign.accent
+    }
   }
 }

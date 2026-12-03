@@ -1,0 +1,140 @@
+name: iOS Dev IPA
+
+on:
+  push:
+    branches: [design/mobile-ios-ui-baseline]
+    paths:
+      - openless-all/ios/**
+      - .github/workflows/ios-dev-ipa.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-dev-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-test:
+    name: iOS Tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: clippy
+      - name: Verify shared sources untouched
+        run: git diff --exit-code HEAD -- openless-all/app
+      - name: Prepare isolated mobile Core
+        run: python3 openless-all/ios/scripts/prepare-core.py
+      - name: Resolve Xcode cache identity
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Cache iOS host Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: ios-host
+          key: ${{ steps.xcode.outputs.version }}
+          workspaces: 'openless-all/ios/CoreHost -> target'
+          save-if: false
+      - name: Test OpenLessShared SwiftPM contracts
+        timeout-minutes: 5
+        run: swift test --package-path openless-all/ios/Packages/OpenLessShared
+      - name: Test mobile Core and iOS Host
+        timeout-minutes: 12
+        run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --workspace --lib --locked
+      - name: Clippy mobile Core
+        timeout-minutes: 5
+        run: cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-core --all-targets --locked -- -D warnings -A clippy::collapsible_if
+      - name: Test predictions and native audio
+        timeout-minutes: 5
+        working-directory: openless-all/ios
+        run: |
+          python3 scripts/build-predictions.py
+          bash scripts/test-predictions.sh
+          bash scripts/test-audio.sh
+      - name: Verify shared sources remained untouched
+        run: git diff --exit-code -- openless-all/app
+
+  ios-device-build:
+    name: iOS Unsigned Device IPA
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    defaults:
+      run:
+        working-directory: openless-all/ios
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          targets: aarch64-apple-ios
+      - name: Prepare native build tools and dependencies
+        timeout-minutes: 12
+        run: |
+          xcodebuild -version
+          command -v cmake >/dev/null || brew install cmake
+          bash scripts/bootstrap.sh
+      - name: Resolve Xcode cache identity
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Cache iOS device Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: ios-device
+          key: ios16-${{ steps.xcode.outputs.version }}
+          workspaces: 'openless-all/ios/CoreHost -> ../.build/core-ios16'
+          save-if: false
+      - name: Prepare verified local speech dependencies
+        timeout-minutes: 10
+        run: bash scripts/bootstrap-local-speech.sh
+      - name: Build Rime and offline predictions
+        timeout-minutes: 12
+        run: |
+          bash scripts/build-rime.sh host
+          bash scripts/test-rime.sh
+          bash scripts/build-rime.sh device
+          python3 scripts/build-predictions.py
+      - name: Build mobile Core and refresh attribution
+        timeout-minutes: 10
+        run: |
+          bash scripts/build-core.sh device
+          python3 scripts/collect-rust-licenses.py
+      - name: Build, validate and package unsigned IPA
+        timeout-minutes: 15
+        env:
+          OPENLESS_DERIVED_DATA: ${{ runner.temp }}/ios-device
+          IPA_OUT_DIR: ${{ runner.temp }}/openless-ios-ipa
+        run: |
+          set -euo pipefail
+          mkdir -p "$IPA_OUT_DIR"
+          python3 scripts/validate-project.py
+          bash scripts/build.sh device Release unsigned
+          SHORT_SHA="$(git rev-parse --short=8 HEAD)"
+          IPA_PATH="$IPA_OUT_DIR/OpenLess-iOS-Dev-${SHORT_SHA}-unsigned.ipa"
+          python3 scripts/package-ipa.py \
+            "$OPENLESS_DERIVED_DATA/Build/Products/Release-iphoneos/OpenLess.app" \
+            "$IPA_PATH"
+          shasum -a 256 "$IPA_PATH" > "$IPA_OUT_DIR/SHA256SUMS.txt"
+          ls -lh "$IPA_PATH"
+          cat "$IPA_OUT_DIR/SHA256SUMS.txt"
+      - name: Verify shared sources untouched
+        run: git diff --exit-code -- ../app
+      - name: Upload unsigned iOS Dev IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: openless-ios-dev-ipa-${{ github.sha }}
+          path: ${{ runner.temp }}/openless-ios-ipa/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Clean owned build scratch directories
+        if: always()
+        run: |
+          rm -rf "${{ runner.temp }}/ios-device" "${{ runner.temp }}/openless-ios-ipa"

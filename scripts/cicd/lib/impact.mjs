@@ -12,7 +12,7 @@ const PLATFORM_ROOT_PACKAGES = {
   macos: ['openless', 'openless-native-capsule'],
   windows: ['openless', 'openless-native-capsule'],
   android: ['openless'],
-  linux: ['openless-linux-egui'],
+  linux: ['openless-linux-host', 'openless-linux-web'],
   harmony: ['openless-harmony-host'],
   ios: ['openless-core', 'openless-ios-host'],
 };
@@ -308,13 +308,9 @@ export function classifyFileImpact(rawFile, graph) {
   if (file.startsWith('openless-all/ios/')) {
     return new Set(['ios']);
   }
-  if (
-    file.startsWith('openless-all/linux/fcitx5-plugin/') ||
-    file.startsWith('openless-all/linux/scripts/') ||
-    file.startsWith('openless-all/linux/egui/')
-  ) {
-    if (file === 'openless-all/linux/egui/package-revision') {
-      return new Set(['linux', 'harmony']);
+  if (file.startsWith('openless-all/linux/')) {
+    if (file === 'openless-all/linux/host/package-revision') {
+      return new Set(['linux', 'harmony', 'android']);
     }
     return new Set(['linux']);
   }
@@ -336,7 +332,7 @@ export function classifyFileImpact(rawFile, graph) {
 
   const reached = new Set();
   if (isFrontendSurface(file)) {
-    for (const area of ['frontend', 'macos', 'windows', 'harmony', 'android']) {
+    for (const area of ['frontend', 'macos', 'windows', 'harmony', 'android', 'linux']) {
       reached.add(area);
     }
   }

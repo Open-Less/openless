@@ -39,6 +39,7 @@ const expectedByPlatform: Record<OS, readonly string[]> = {
   win: ['foundry-local-whisper', 'sherpa-onnx-local'],
   android: ['sherpa-onnx-local'],
   harmony: [],
+  linux: ['sherpa-onnx-local'],
 };
 
 const descriptors: ProviderDescriptor[] = [
@@ -94,11 +95,10 @@ if (intelMacIds.has('local-qwen3-mlx') || intelMacIds.has('local-qwen3-c')) {
   throw new Error('legacy models must not be offered on either Intel or Apple Silicon macOS');
 }
 
-const unsupportedAndroidIds = new Set(
-  asrPresets('android', true, undefined, false).map((preset) => preset.id),
-);
-if (unsupportedAndroidIds.has('sherpa-onnx-local')) {
-  throw new Error('sherpa-onnx must stay hidden on Android ABIs without the native runtime');
+for (const os of ['android', 'linux'] as const) {
+  if (asrPresets(os, true, undefined, false).some((preset) => preset.id === 'sherpa-onnx-local')) {
+    throw new Error(`sherpa-onnx must stay hidden on ${os} builds without the native runtime`);
+  }
 }
 
 const legacyQwenEditIds = new Set(

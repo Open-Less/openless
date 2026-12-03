@@ -6,17 +6,21 @@ struct KeyboardPresentationTests {
   @Test func experiencePreservesLegacyChoicesAndRestoresOnReopen() throws {
     var preferences = try JSONDecoder().decode(KeyboardPreferences.self,
       from: Data("{\"appearance\":\"typingFirst\",\"spaceHold\":\"cursor\"}".utf8))
-    #expect(preferences.experience == .voiceFocused)
+    #expect(preferences.experience == .singleKeyboard)
     #expect(!preferences.opensVoicePage)
     #expect(!preferences.usesSpaceRecording)
     preferences.experience = .singleKeyboard
+    preferences.spaceHold = .recording
     preferences.translationOutputLanguage = "English"
     let reopened = try JSONDecoder().decode(KeyboardPreferences.self, from: JSONEncoder().encode(preferences))
     #expect(reopened.experience == .singleKeyboard)
     #expect(reopened.translationOutputLanguage == "English")
     #expect(reopened.usesSpaceRecording && !reopened.opensVoicePage)
     preferences.experience = .voiceFocused
+    #expect(preferences.usesSpaceRecording && !preferences.opensVoicePage)
+    preferences.spaceHold = .cursor
     #expect(preferences.spaceHold == .cursor)
+    #expect(!preferences.usesSpaceRecording && !preferences.opensVoicePage)
     #expect(preferences.appearance == .typingFirst)
     #expect(preferences.translationOutputLanguage == "English")
     #expect(KeyboardSizing.bodyHeight(scale: 1, experience: .singleKeyboard) == 208)
