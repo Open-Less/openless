@@ -4,6 +4,25 @@
 
 ## 本项目的计算图
 
+```mermaid
+flowchart LR
+    A[新源码提交与 Beta 标签] --> B[固定版本、宿主源码和工具链]
+    B --> C[共享前端]
+    B --> D[GTK 前端]
+    C --> E[两种 macOS 架构、Windows、四个 Android ABI]
+    D --> F[Ubuntu DEB 与 Fedora RPM]
+    B --> G[iOS App 与键盘、HarmonyOS HAP]
+    E --> H[平台验收、汇总摘要、签名绑定源码 SHA]
+    F --> H
+    G --> H
+    H --> I[GitHub 草稿附件与摘要核对]
+    H --> J[OSS 不可变版本文件]
+    I --> K[公开 GitHub Beta]
+    J --> K
+    K --> L[写入 14 份滚动清单]
+    L --> M[外部匿名客户端完整读回]
+```
+
 | 观测到的工作 | 已实现的改动和验证方式 |
 | --- | --- |
 | 新提交使相同的前端失效 | 在专用工作目录只检出编译、预构建检查和许可证生成所需的输入。键包含文件路径、Git 对象、模式、Node/npm、宿主镜像、相关环境和输出类型。三个真实提交实测为首次 31 秒，修改 Windows 入口后 3 秒，修改网页后 19 秒。第二次逐文件核对输出相同，第三次核对修改确实出现在发出的 HTML。[失效边界实验](https://github.com/Open-Less/openless/actions/runs/47145502722) |

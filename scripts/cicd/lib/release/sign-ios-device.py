@@ -54,10 +54,12 @@ def sign_device(app, destination, validator):
                 grant = profile['Entitlements']
                 team, = profile['TeamIdentifier']
                 teams.add(team)
-                app_id = f"{team}.{info['CFBundleIdentifier']}"
+                app_id = grant['application-identifier']
+                prefix, _, identifier = app_id.partition('.')
                 group = info['OLAppGroupIdentifier']
                 if (profile['ExpirationDate'].replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)
-                        or grant.get('get-task-allow', False) or grant['application-identifier'] != app_id
+                        or grant.get('get-task-allow', False) or identifier != info['CFBundleIdentifier']
+                        or prefix not in profile['ApplicationIdentifierPrefix']
                         or grant.get('com.apple.developer.team-identifier') != team
                         or group not in grant.get('com.apple.security.application-groups', [])):
                     raise ValueError(f'Invalid distribution profile for {bundle.name}')
