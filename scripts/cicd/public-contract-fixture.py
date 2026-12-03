@@ -54,8 +54,7 @@ with tempfile.TemporaryDirectory() as temporary:
     beta.seal(stage, sha)
     print('Tauri encrypted private key signs inventory with minisign, and the embedded updater key verifies it', flush=True)
     gh = work / 'assets'
-    shutil.copytree(stage, gh)
-    (gh / beta.PROOF).unlink()
+    gh.mkdir()
     def metadata():
         return [{'name': p.name, 'size': p.stat().st_size, 'digest': 'sha256:' + beta.mirror.file_digest(p),
                  'browser_download_url': f'https://github.com/{beta.mirror.DEFAULT_REPO}/releases/download/{tag}/{p.name}'} for p in gh.iterdir()]
@@ -65,7 +64,9 @@ with tempfile.TemporaryDirectory() as temporary:
             argv = [*argv[:2], str(work), *argv[3:]]
         if argv[0] == 'gh':
             if argv[1:3] == ['release', 'upload']:
-                shutil.copy(stage / beta.PROOF, gh)
+                assert release['draft']
+                for file in argv[argv.index('--clobber') + 1:]:
+                    shutil.copy(file, gh)
                 return subprocess.CompletedProcess(argv, 0)
             if '--paginate' in argv: out = [[release]]
             elif '--method' in argv:
@@ -86,6 +87,10 @@ with tempfile.TemporaryDirectory() as temporary:
         return io.BytesIO((path / unquote(url.split('/')[-1])).read_bytes())
     os.environ.update(OSS_BUCKET='fixture', RCLONE_CONFIG_OSS_ACCESS_KEY_ID='fixture', RCLONE_CONFIG_OSS_SECRET_ACCESS_KEY='fixture')
     with patch.object(subprocess, 'run', side_effect=run), patch.object(beta.mirror, 'rclone_copy_dir', side_effect=copy), patch.object(beta, 'urlopen', side_effect=read):
+        with patch.object(beta.mirror, 'rclone_copy_dir', side_effect=OSError('interrupted upload')):
+            try: beta.activate(stage, sha)
+            except OSError: assert release['draft'] and not (store/'beta').exists()
+            else: raise AssertionError('Beta went public before both writers completed')
         beta.activate(stage, sha)
         beta.activate(stage, sha)
         beta.observe(sha, time.monotonic()+5)
