@@ -74,6 +74,8 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 
 固定机器上的 31.469 秒 Windows 样本，已经把全平台目标的 30 秒用完。这里还能改变编译边界、压缩策略和硬件。物理约束是通过一个带宽为 `R` bit/s 的共享出口传完 `B` 字节至少要 `8B/R` 秒；独立出口可以并行。要给每一次提交提供硬性的 30 秒上限，需要约束新内容的大小，并给 runner、签名服务和发布入口的响应时间设定可兑现的上界。现有数据能定位本项目在这些具体配置下的瓶颈，无法给所有可选架构推导同一个耗时下限。
 
+为区分日常调度和单次容量故障，还抽取了实验提交前最近 20 次已结束的 `beta` 分支 push CI，时间覆盖 12 月 1 日至 3 日。用工作流 `created_at` 到首次尝试中第一个实际取得 runner 的 job 的 `started_at`，最短 2 秒、中位数 3 秒、nearest-rank P95 为 511 秒、最大 625 秒。4/20 次单是进入执行阶段就超过 30 秒。该样本测的是常规 CI 的准入情况，尚未计入任一原生工具链或签名耗时。[最近一次](https://github.com/Open-Less/openless/actions/runs/47115462299) · [P95 样本](https://github.com/Open-Less/openless/actions/runs/46875555927) · [最早一次及最大值](https://github.com/Open-Less/openless/actions/runs/46624423329)
+
 ## 架构取舍
 
 - 增量构建的最小性取决于任务实际读取的输入，以及输入或依赖输出是否发生变化。这里用“修改无关 Windows 文件时网页逐字节相同”和“修改 HTML 后成品出现新内容”验证缓存边界，用 Cargo 的失效日志定位虚假的源码依赖。[Build Systems à la Carte](https://doi.org/10.1017/S0956796820000088) · [OpenLess 的正反例](https://github.com/Open-Less/openless/actions/runs/47145502722)
@@ -93,5 +95,7 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 `OPENLESS_WINDOWS_BETA_RUNNER`、`OPENLESS_MACOS_BETA_RUNNER`、`OPENLESS_IOS_BETA_RUNNER` 可分别选择已注册的专用发布 runner 标签。桌面 Mac 池用 ARM64 原生或交叉编译，iOS 池需要对应的 Xcode 和设备 SDK。`OPENLESS_BETA_TOOLCHAIN_ID` 标识自托管工具链镜像，更换镜像时更新。独占可信 runner 上只跨提交保留 Cargo 中间目录，安装包在当次 checkout 输出。未配置这些标签时使用仓库已有的托管 runner。本次测量没有部署专属硬件。
 
 托管 Windows 校验作业在独立中间目录下重建丢失的最终库，Cargo 重编单元为零，重新得到的文件摘要一致。Ubuntu 的远程编译配置已经从正常打包入口实际走通 DEB 和 RPM 安装验收。Android 则从 Actions 下载本次单次编译的 x86_64 签名 APK，在 API 35 设备镜像上安装，并用桌面图标相同的 MAIN/LAUNCHER intent 打开界面，读取已渲染的 WebView。[Windows 中间状态](https://github.com/Open-Less/openless/actions/runs/47150380271) · [Linux 包](https://github.com/Open-Less/openless/actions/runs/47150152076) · [Android 启动](https://github.com/Open-Less/openless/actions/runs/47152394418)
+
+iOS 的静态 Core 和 Rust 许可证按发布树中的 crate、嵌入资源、固定的移动宿主及补丁、Xcode、SDK、编译器和环境建键。父提交的设备库编译用时 8 分 57 秒。只改 Windows 的子提交在另一台 macOS worker 命中同一个键，恢复 30,819,166 字节，继续编译 Swift、打包和检查 IPA。部署目标检查和最终产品验收仍读取本次构建所得文件。[两台机器的 iOS 设备构建](https://github.com/Open-Less/openless/actions/runs/47157011265)
 
 独立客户端可在已暂存产品源码改动的工作区使用 `python3 scripts/cicd/lib/release/public-beta.py measure -m '<提交说明>' -- <提交投递和推送发布标签的命令>`。程序启动单调时钟后创建带随机观测标识的新 Git 提交，将 `OPENLESS_RELEASE_SHA` 和 `OPENLESS_RELEASE_TAG` 交给投递命令，随后核对公开标签 SHA、发行清单签名、两个入口的完整文件和原始滚动 URL。它也检查客户端使用的 GitHub Release 列表，以及 Linux 在 CDN 清单返回 404 后实际读取的 Atom feed，要求用户能发现同一版本。全部验证且耗时在 30 秒内返回 0，超过 30 秒返回 2，失败返回 1。对已经发布的版本使用 `observe <完整提交 SHA>` 只做公开读回。`python3 scripts/cicd/lib/cargo-timings.py <cargo-timing.html>` 可从 CI 原始文件复算编译链。

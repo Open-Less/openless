@@ -172,6 +172,9 @@ jobs:
             *) echo "::error::Invalid macos_arm_runner: $INPUT_MACOS_ARM_RUNNER"; exit 1 ;;
           esac
           source_sha="$(git rev-parse HEAD)"
+          # Use independent hosted capacity for the two desktop architectures
+          # when a complete Beta has no explicit Intel runner override.
+          if [ "$FULL_BETA" = true ]; then INTEL_RUNNER="${INTEL_RUNNER:-macos-15-intel}"; fi
           export INTEL_RUNNER="${INTEL_RUNNER:-$INPUT_MACOS_ARM_RUNNER}"
           # Older tagged build scripts can only produce native macOS packages.
           if ! grep -q OPENLESS_MACOS_CROSS_TARGET openless-all/macos/scripts/build-mac.sh; then INTEL_RUNNER=macos-15-intel; fi
