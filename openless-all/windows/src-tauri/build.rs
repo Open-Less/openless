@@ -11,7 +11,9 @@ fn main() {
     }
     println!("cargo::rustc-check-cfg=cfg(local_asr_sherpa)");
     println!("cargo:rustc-cfg=local_asr_sherpa");
-    tauri_build::build();
+    // Materialize embedded assets before rustc timestamps its input files.
+    let config = tauri_build::Attributes::new().codegen(tauri_build::CodegenContext::new());
+    tauri_build::try_build(config).expect("generate Windows Tauri context");
 }
 
 fn link_windows_common_controls_v6_manifest_dependency() {
