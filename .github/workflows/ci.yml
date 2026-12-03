@@ -87,20 +87,10 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-node-deps
+      - uses: ./.github/actions/build-frontend
         with:
-          install: 'true'
-
-      - name: Build frontend bundle
-        run: node scripts/cicd/cli.mjs frontend
-
-      - name: Upload prebuilt frontend dist
-        uses: actions/upload-artifact@v6
-        with:
-          name: ci-frontend-dist
-          path: openless-all/app/dist/
-          if-no-files-found: error
-          retention-days: 3
+          source-sha: ${{ github.sha }}
+          artifact-name: ci-frontend-dist
 
   frontend-contracts:
     name: Frontend & Contracts

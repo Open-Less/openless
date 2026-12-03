@@ -122,7 +122,7 @@ gh workflow run build.yml --ref beta -f platform=macos
 | [`.github/workflows/distribute.yml`](../../.github/workflows/distribute.yml) | 已发布 Release 按 SemVer 选版、minisign + `SHA256SUMS` 双重校验与阿里云 OSS 镜像同步（先传不可变版本包与 `/releases/latest/` 兼容别名，再原子更新 `/updates/<stable\|beta>/latest-*.json`）、更新 `Casks/openless.rb`、每 6 小时清理关闭 PR 缓存并将总缓存控制在 8 GiB 内 | `release` (`published`, `edited`)、定时 `schedule`、`repository_dispatch`、`workflow_dispatch` | 按任务最小授权；执行默认分支受信脚本，将外部标签资产视为纯数据做 SHA-256 + minisign 校验 |
 | [`.github/workflows/ios-dev-ipa.yml`](../../.github/workflows/ios-dev-ipa.yml) | iOS 开发自测和未签名 IPA | `workflow_dispatch`、指定开发分支的 iOS 变更 | `contents: read`，使用与 CI 相同的 iOS 原生依赖和 Rust 缓存 |
 
-CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前后提交。基线无法读取时运行完整矩阵。`platform=all` 始终运行完整矩阵。前端 bundle 上传后，各平台检查与前端契约检查并行，`CI Gate` 汇总所有结果。
+CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前后提交。基线无法读取时运行完整矩阵。`platform=all` 始终运行完整矩阵。CI、开发打包和发版可复用同一源码提交的前端 bundle。前端 bundle 上传后，各平台检查与前端契约检查并行，`CI Gate` 汇总所有结果。
 
 ## 5. 缓存分层、失效条件与安全隔离
 

@@ -122,7 +122,7 @@ for (const actionName of readdirSync(actionsDir)) {
   assert.ok(existsSync(actionPath), `Missing action.yml in ${actionName}`);
   const doc = yaml.load(readFileSync(actionPath, 'utf8'));
   for (const step of doc.runs?.steps ?? []) {
-    if (step.uses && !step.uses.startsWith('actions/')) {
+    if (step.uses && !step.uses.startsWith('actions/') && !step.uses.startsWith('./')) {
       assert.match(
         step.uses,
         /@[0-9a-f]{40}$/,

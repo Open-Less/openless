@@ -260,20 +260,10 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-node-deps
+      - uses: ./.github/actions/build-frontend
         with:
-          install: 'true'
-
-      - name: Compile frontend bundle once (tsc + vite)
-        run: node scripts/cicd/cli.mjs frontend
-
-      - name: Upload shared frontend dist
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-frontend-dist
-          path: openless-all/app/dist/
-          if-no-files-found: error
-          retention-days: 3
+          source-sha: ${{ needs.plan.outputs.source_sha }}
+          artifact-name: build-frontend-dist
 
   macos:
     name: Build macOS (${{ matrix.arch }})
