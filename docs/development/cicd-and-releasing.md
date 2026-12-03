@@ -153,7 +153,7 @@ Linux CI 在测试和 Clippy 后也会构建发布包。Linux CI 和标签打包
 
 验证分支 `ci/release-cache-reuse` 的 [Android CI](https://github.com/Open-Less/openless/actions/runs/47028718770) 在 14 分 01 秒通过前端契约、Rust 检查与模拟器验收。提交 `a16e2f82` 在 [CI](https://github.com/Open-Less/openless/actions/runs/47030450499) 首次生成前端 bundle 的任务用时 41 秒，[Build](https://github.com/Open-Less/openless/actions/runs/47030643049) 同提交命中缓存后用时 16 秒。两份制品解包后的文件逐字节一致。
 
-[macOS ARM64 发版配置冒烟构建](https://github.com/Open-Less/openless/actions/runs/47027649984)在 `xcode-27` runner 上用时 24 分 12 秒，打包、临时签名与校验用时 22 分 22 秒。
+[macOS ARM64 发版配置冒烟构建](https://github.com/Open-Less/openless/actions/runs/47027649984)在 `xcode-27` runner 上用时 24 分 12 秒，打包、临时签名与校验用时 22 分 22 秒。[iOS Dev IPA](https://github.com/Open-Less/openless/actions/runs/47028188158) 在 22 分 28 秒通过测试并产出未签名设备 IPA。这是 `beta` 的设备包工作流，昨晚用于模拟器测试的分支使用了额外任务。
 
 ## 6. 签名、安装验收与苹果端隔离属性处理
 
