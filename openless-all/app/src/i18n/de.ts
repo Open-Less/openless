@@ -1548,9 +1548,6 @@ export const de: typeof zhCN = {
       microphoneDialogTitle: 'Mikrofon',
       microphoneDialogDesc: 'Wähle ein Mikrofon, das deine Stimme aufnehmen kann.',
       microphoneMonitorError: 'Eingangspegel konnte nicht überwacht werden: {{message}}',
-      macosVoiceIsolationTitle:
-        'macOS-Stimmisolation ist aktiv und kann Sprache herausfiltern; zu Standard wechseln',
-      macosVoiceIsolationAction: 'Mikrofonmodus ändern',
       capsuleLabel: 'Aufnahmekapsel',
       capsuleDesc:
         'Zeigt während der Aufnahme eine halbtransparente Kapsel am unteren Bildschirmrand.',

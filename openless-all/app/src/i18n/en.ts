@@ -1516,9 +1516,6 @@ export const en: typeof zhCN = {
       microphoneDialogTitle: 'Microphone',
       microphoneDialogDesc: 'Choose a microphone that can pick up your voice.',
       microphoneMonitorError: 'Failed to monitor input level: {{message}}',
-      macosVoiceIsolationTitle:
-        'macOS Voice Isolation is active and may gate out speech; switch to Standard mode',
-      macosVoiceIsolationAction: 'Change Mic Mode',
       capsuleLabel: 'Recording capsule',
       capsuleDesc: 'Show a translucent capsule at the bottom of the screen while recording.',
       capsuleTranscriptLabel: 'Show live transcript',

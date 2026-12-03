@@ -1490,9 +1490,6 @@ export const ko: typeof zhCN = {
       microphoneDialogDesc:
         '목소리를 받을 수 있는 마이크를 선택하세요. 미터가 움직이지 않으면 다른 마이크를 시도하세요.',
       microphoneMonitorError: '입력 레벨 모니터링 실패: {{message}}',
-      macosVoiceIsolationTitle:
-        'macOS 음성 분리가 켜져 있어 음성이 차단될 수 있습니다. 표준 모드로 전환하세요',
-      macosVoiceIsolationAction: '마이크 모드 변경',
       capsuleLabel: '녹음 캡슐',
       capsuleDesc: '녹음 / 전사 중 화면 하단에 반투명 캡슐을 표시합니다.',
       capsuleTranscriptLabel: '실시간 원문 표시',

@@ -1498,9 +1498,6 @@ export const ja: typeof zhCN = {
       microphoneDialogDesc:
         '声を拾えるマイクを選択してください。メーターが動かない場合は別のマイクを試してください。',
       microphoneMonitorError: '入力レベルの監視に失敗：{{message}}',
-      macosVoiceIsolationTitle:
-        'macOS の「声を分離」が有効なため音声が遮断される場合があります。「標準」に切り替えてください',
-      macosVoiceIsolationAction: 'マイクモードを変更',
       capsuleLabel: '録音カプセル',
       capsuleDesc: '録音 / 転写中、画面下部に半透明のカプセルを表示。',
       capsuleTranscriptLabel: '文字起こしをリアルタイム表示',

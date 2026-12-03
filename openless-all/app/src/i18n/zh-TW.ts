@@ -1451,8 +1451,6 @@ export const zhTW: typeof zhCN = {
       microphoneDialogTitle: '麥克風',
       microphoneDialogDesc: '選擇能捕捉到您聲音的麥克風。如果指示條沒有移動，請嘗試其他麥克風。',
       microphoneMonitorError: '輸入電平監聽失敗：{{message}}',
-      macosVoiceIsolationTitle: '系統「語音隔離」已開啟，可能過濾人聲導致無聲；建議切為標準模式',
-      macosVoiceIsolationAction: '更改麥克風模式',
       capsuleLabel: '錄音膠囊',
       capsuleDesc: '錄音 / 轉寫時在螢幕底部顯示半透明膠囊。',
       capsuleTranscriptLabel: '顯示串流原文',

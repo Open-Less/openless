@@ -1445,8 +1445,6 @@ export const zhCN = {
       microphoneDialogTitle: '麦克风',
       microphoneDialogDesc: '选择能捕捉到您声音的麦克风。',
       microphoneMonitorError: '输入电平监听失败：{{message}}',
-      macosVoiceIsolationTitle: '系统「语音隔离」已开启，可能过滤人声导致无声；建议切为标准模式',
-      macosVoiceIsolationAction: '更改麦克风模式',
       capsuleLabel: '录音胶囊',
       capsuleDesc: '录音 / 转写时显示屏幕底部胶囊。',
       capsuleTranscriptLabel: '显示流式原文',

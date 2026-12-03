@@ -1542,9 +1542,6 @@ export const es: typeof zhCN = {
       microphoneDialogTitle: 'Micrófono',
       microphoneDialogDesc: 'Elige un micrófono que pueda captar tu voz.',
       microphoneMonitorError: 'No se pudo supervisar el nivel de entrada: {{message}}',
-      macosVoiceIsolationTitle:
-        'Aislamiento de voz de macOS está activo y puede filtrar la voz; cambia al modo Estándar',
-      macosVoiceIsolationAction: 'Cambiar modo de micrófono',
       capsuleLabel: 'Cápsula de grabación',
       capsuleDesc: 'Muestra una cápsula en la parte inferior de la pantalla mientras grabas.',
       capsuleTranscriptLabel: 'Mostrar transcripción en directo',
