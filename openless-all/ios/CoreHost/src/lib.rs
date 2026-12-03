@@ -760,19 +760,17 @@ fn create_with_marketplace(
     let developer_mode = config.developer_mode;
     let recordings_directory = config.data_dir.join("recordings");
     let canonical_data_dir = config.data_dir.clone();
-    let platform_profile =
-        openless_core::PlatformProfile::ios().with_capabilities(PlatformCapabilities {
+    let backend_config = BackendConfig {
+        cache_dir: config.data_dir.join("cache"),
+        data_dir: config.data_dir,
+        platform: PlatformCapabilities {
             platform: "ios".into(),
             supports_ime_input: true,
             supports_local_asr: true,
             supports_in_app_dictation: true,
             ..Default::default()
-        });
-    let backend_config = BackendConfig {
-        cache_dir: config.data_dir.join("cache"),
-        data_dir: config.data_dir,
+        },
         locale: "zh-CN".into(),
-        platform_profile: platform_profile.clone(),
         ..Default::default()
     };
 
@@ -786,7 +784,7 @@ fn create_with_marketplace(
         let write_gate =
             openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&canonical_data_dir)
                 .map_err(|failure| error(BackendErrorCode::Persistence, &failure.to_string()))?;
-        let repos = BackendRepositories::open_with_profile(&canonical_data_dir, &platform_profile)?;
+        let repos = BackendRepositories::open(&canonical_data_dir)?;
         Ok((write_gate, repos))
     })();
 

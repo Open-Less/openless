@@ -29,16 +29,17 @@ for (const wfName of workflowFiles) {
   const raw = readFileSync(wfPath, 'utf8');
   const doc = yaml.load(raw);
 
-  if (wfName === 'ios-dev-ipa.yml') {
-    assert.deepEqual(Object.keys(doc.on).sort(), ['push', 'workflow_dispatch']);
-    assert.deepEqual(doc.on.push.branches, ['design/mobile-ios-ui-baseline']);
-  }
-
   assert.equal(
     doc.permissions?.contents,
     'read',
     `${wfName} must default to top-level permissions.contents = read`,
   );
+
+  if (wfName === 'ios-dev-ipa.yml') {
+    assert.deepEqual(Object.keys(doc.on).sort(), ['push', 'workflow_dispatch']);
+    assert.deepEqual(doc.on.push.branches, ['design/mobile-ios-ui-baseline']);
+    continue;
+  }
 
   // Inside reusable workflows, github.event_name inherits the caller's trigger
   // (e.g. 'push' or 'workflow_dispatch'), never 'workflow_call'.

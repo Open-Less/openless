@@ -25,7 +25,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      - uses: dtolnay/rust-toolchain@1.99.0
         with:
           components: clippy
       - name: Verify shared sources untouched
@@ -36,7 +36,7 @@ jobs:
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
       - name: Cache iOS host Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: swatinem/rust-cache@v2
         with:
           shared-key: ios-host
           key: ${{ steps.xcode.outputs.version }}
@@ -73,7 +73,7 @@ jobs:
         working-directory: openless-all/ios
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      - uses: dtolnay/rust-toolchain@1.99.0
         with:
           targets: aarch64-apple-ios
       - name: Prepare native build tools and dependencies
@@ -86,7 +86,7 @@ jobs:
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
       - name: Cache iOS device Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: swatinem/rust-cache@v2
         with:
           shared-key: ios-device
           key: ios16-${{ steps.xcode.outputs.version }}
@@ -137,4 +137,4 @@ jobs:
       - name: Clean owned build scratch directories
         if: always()
         run: |
-          rm -rf "${RUNNER_TEMP:?}/ios-device" "${RUNNER_TEMP:?}/openless-ios-ipa"
+          rm -rf "${{ runner.temp }}/ios-device" "${{ runner.temp }}/openless-ios-ipa"
