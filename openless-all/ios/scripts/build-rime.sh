@@ -56,9 +56,16 @@ if [ "$PLATFORM" = all ]; then
 else
   build_one "$PLATFORM"
 fi
-if [ -x "$ROOT/.build/rime-host/install/bin/rime_deployer" ]; then
+if [ "${OPENLESS_RIME_TABLES_READY:-0}" = 1 ]; then
+  test -s "$ROOT/Resources/Rime/build/pinyin_simp.table.bin"
+elif [ -x "$ROOT/.build/rime-host/install/bin/rime_deployer" ]; then
   mkdir -p "$ROOT/Resources/Rime" "$ROOT/Resources/Licenses"
-  python3 "$ROOT/scripts/build-predictions.py"
+  if [ "${OPENLESS_PREDICTIONS_READY:-0}" = 1 ]; then
+    test -s "$ROOT/Resources/Prediction/lexicon.sqlite3"
+    test -s "$ROOT/Resources/Rime/pinyin_simp.dict.yaml"
+  else
+    python3 "$ROOT/scripts/build-predictions.py"
+  fi
   DYLD_LIBRARY_PATH="$ROOT/.build/rime-host/install/lib" "$ROOT/.build/rime-host/install/bin/rime_deployer" --build "$ROOT/Resources/Rime" "$ROOT/Resources/Rime" "$ROOT/Resources/Rime/build"
   # Deployment metadata is generated on the build machine, not user data to ship.
   rm -f "$ROOT/Resources/Rime/user.yaml"
