@@ -2,7 +2,24 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：6b1db41c（2026-12-01，临时分支 `fix/beta4-ux-latency`）
+## 最新开发包：fe54a20f（2026-12-03，临时分支 `feat/consolidated-beta-workspace`）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.4-Beta.1-fe54a20f-macOS-arm64.dmg`，38,068,145 字节（约 36.3 MiB）；SHA256 `9d68da3edab41453ec8ba633a02e7020b169d68d798391f6fdef4b92be69c41b`，下载源（`OpenLess_2.0.4-Beta.1_aarch64.dmg`）与交付文件哈希一致；`hdiutil verify` 通过（`VALID`）；包内为 `OpenLess.app`（`81M`，`Contents/MacOS/openless` `73M`，`Mach-O 64-bit executable arm64`，`com.openless.app`，`2.0.4-Beta.1`）。
+- 构建提交 `fe54a20fcea6919d1265a956ed543eda6a5ad993`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/47067961428)成功（`Build Shared Frontend Bundle` 51 秒，`Build macOS (aarch64)` 28 分 28 秒，冷缓存编译）。首次触发（[Run 47067545639](https://github.com/Open-Less/openless/actions/runs/47067545639)）因两处前端测试文件 TypeScript 报错失败，已在 `fe54a20f` 修复后重跑通过。本机未安装或启动；临时下载与挂载目录已清理。
+- 基于最新 `origin/beta`（`dfe9a026`，版本 `2.0.4-Beta.1`）整合，尚未合并回 `beta`。
+
+相对上一份桌面开发包 `6b1db41c` 与上一个正式版 `v2.0.4-tauri`（`6b7871a7`）：
+
+- **整合最新 `origin/beta`（含 PR #1520 平台与核心拆分及全部近期桌面改动）**：
+  - 完整合入 `openless-all/macos` / `openless-all/windows` / `openless-core` 平台拆分架构与 `2.0.4-Beta.1` 版本线（含 `v2.0.4-tauri` 后的 beta 进展）。
+- **整合本地非 iOS 工作区改动（`104c85d8`、`3e79d179`、`1c6c96a1`、`693a1b6d`、`fe54a20f`）**：
+  - 风格预设（style-packs）更新、注释整理与非 CI 绑定测试清理；
+  - 合入 `release-cache-daily-no-ios`（含 `ci/release-cache-reuse`）云端构建与发布缓存复用及每日预热配置；
+  - 移除项目内 AOCI 代码索引与相关配置（`aoci*.txt`、`.aoci/` 及 `impact.mjs` 中 AOCI 路径规则）；
+  - 修复 `experimentalAsr.test.ts` 与 `cloud-sync-e2ee.test.ts` 在浏览器 `tsconfig.json` 下的两处类型检查错误。
+- **验证范围**：本机仅执行非编译检查（`tsc --noEmit`、`build-impact-graph.test.mjs`、`build-release-pipeline.test.mjs`、`build-workflows-contract.test.mjs`、`build-version-sync.test.mjs`）；云端仅执行 macOS arm64 开发包构建（`mode=fast`，Run `47067961428`），未运行全平台 CI 或完整 Core 单测。实际安装与桌面端交互体感需本机安装本开发包试用确认。
+
+## 上一份开发包：6b1db41c（2026-12-01，临时分支 `fix/beta4-ux-latency`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.3-Beta.5-6b1db41c-macOS-arm64.dmg`，31,232,661 字节（约 29.8 MiB）；SHA256 `1f99894eb563c65fe2b987b03478cee63f27ab1826a3e672898ec1b299c57610`，下载源与交付文件哈希一致；`hdiutil verify` 通过（VALID）；包内为 `OpenLess.app`（`com.openless.app`，`2.0.3-Beta.5`，`Mach-O 64-bit executable arm64`）。
 - 构建提交 `6b1db41c90906b8ba6b17861f90e8f1b44ca0e2d`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/46592657303)成功（11 分 50 秒）。本机未安装或启动；临时下载与挂载目录已清理。
