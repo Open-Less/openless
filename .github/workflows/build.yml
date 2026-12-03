@@ -811,3 +811,4 @@ jobs:
     uses: ./.github/workflows/linux-packages.yml
     with:
       source_sha: ${{ needs.plan.outputs.source_sha }}
+      remote_objects: ${{ inputs.full_beta || vars.OPENLESS_LINUX_REMOTE_OBJECTS == 'true' }}
