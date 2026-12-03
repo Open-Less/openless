@@ -34,8 +34,11 @@ PARALLEL_TRANSFERS = 4
 
 
 def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
     with path.open('rb') as source:
-        return hashlib.file_digest(source, 'sha256').hexdigest()
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def release_sort_key(release: dict) -> tuple:

@@ -18,7 +18,7 @@ import {
   runCommand,
 } from '../context.mjs';
 import { signAndroidApks } from '../platforms/android.mjs';
-import { checkVersionConsistency, parseReleaseTag, readAllVersions } from '../version.mjs';
+import { checkVersionConsistency, parseReleaseTag } from '../version.mjs';
 import {
   ANDROID_ABI_TO_ARCH,
   SHA256SUMS_NAME,
@@ -215,7 +215,6 @@ export function publishReleaseAssets({
   updaterDir,
   aliasesDir = '',
   expectedPlatforms = '',
-  stageOnly = false,
   cdnBaseUrl = DEFAULT_CDN_BASE_URL,
   dryRun = false,
   env = process.env,
@@ -259,7 +258,9 @@ export function publishReleaseAssets({
 
   const candidate = env.REQUIRE_SIGNED_CANDIDATE === 'true';
   if (candidate) {
-    verifyCandidateSignatures(resolvedStage, stagedNames, { ...tagInfo, version: readAllVersions().packageJson }, env);
+    const sourceVersion = checkVersionConsistency({ releaseTag: tag });
+    if (!sourceVersion.ok) throw new Error(`Candidate version mismatch: ${sourceVersion.mismatches.join(', ')}`);
+    verifyCandidateSignatures(resolvedStage, stagedNames, { ...tagInfo, version: sourceVersion.version }, env);
   } else if (unsignedApks.length > 0 && env.TAURI_SIGNING_PRIVATE_KEY) {
     signAndroidApks(unsignedApks, { dryRun, env });
   }
@@ -307,16 +308,16 @@ export function publishReleaseAssets({
     return { stagedCount };
   }
 
-  const release = stageOnly ? null : readGithubRelease(tag, repository, env);
-  if (!stageOnly && !release) {
+  const release = readGithubRelease(tag, repository, env);
+  if (!release) {
     throw new Error(`Draft release ${tag} does not exist. Run "release prepare" first.`);
   }
-  if (release && !release.isDraft) {
+  if (!release.isDraft) {
     throw new Error(`Refusing to upload assets to already-published release ${tag}.`);
   }
 
   let previousIndex = null;
-  const remoteAssets = release?.assets ?? [];
+  const remoteAssets = release.assets ?? [];
   const existingIndexAsset = remoteAssets.find((a) => a.name === SIGNATURE_INDEX_NAME);
   if (existingIndexAsset) {
     const dl = runCommand(
@@ -378,11 +379,9 @@ export function publishReleaseAssets({
     .sort()
     .map((n) => join(resolvedStage, n));
 
-  if (!stageOnly) {
-    runCommand('gh', ['release', 'upload', tag, '--repo', repository, '--clobber', ...finalFiles], {
-      env, title: `Upload ${finalFiles.length} verified release assets to draft ${tag}`,
-    });
-  }
+  runCommand('gh', ['release', 'upload', tag, '--repo', repository, '--clobber', ...finalFiles], {
+    env, title: `Upload ${finalFiles.length} verified release assets to draft ${tag}`,
+  });
 
   return {
     stagedCount: finalFiles.length,

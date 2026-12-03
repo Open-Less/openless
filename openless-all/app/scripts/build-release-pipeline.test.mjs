@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
 import { REPO_ROOT, resolvePythonCommand } from '../../../scripts/cicd/lib/context.mjs';
+import { findReleaseCandidate } from '../../../scripts/cicd/lib/release/candidate.mjs';
 import {
   renderUpdatedCask,
   resolveCaskVersionFromDmgs,
@@ -29,6 +30,41 @@ try {
   const fakeSig = Buffer.from(
     'untrusted comment: sig\nRWQ=\ntrusted comment: version:2.0.3-Beta.6\tfile:OpenLess_2.0.3-Beta.6_arm64-v8a.apk\nAAAA\n',
   ).toString('base64');
+
+  // The marker alone is insufficient. Require the successful protected Build
+  // and exactly one live immutable artifact for every release target.
+  const sha = 'a'.repeat(40);
+  const repository = 'Open-Less/openless';
+  const run = {
+    path: '.github/workflows/build.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success',
+    head_sha: sha, head_branch: 'beta', repository: { id: 1, full_name: repository }, head_repository: { id: 1 },
+  };
+  const marker = { name: 'release-candidate-v1', expired: false, workflow_run: {
+    id: 42, head_sha: sha, head_branch: 'beta', repository_id: 1, head_repository_id: 1,
+  } };
+  const packages = [
+    'macos-aarch64', 'macos-x86_64', 'windows-x64', 'android-arm64-v8a', 'android-armeabi-v7a',
+    'android-x86', 'android-x86_64', 'harmony-arm64', 'linux-x86_64',
+  ].map((name, i) => ({ name: `openless-${name}`, id: i + 1, size_in_bytes: 100, digest: `sha256:${'1'.repeat(64)}` }));
+  function lookup({ markers = [marker], metadata = run, artifacts = packages, requestedRun = '' } = {}) {
+    return findReleaseCandidate({ sha, repository, requestedRun, api(path) {
+      if (path.endsWith('artifacts?name=release-candidate-v1&per_page=100')) return { artifacts: markers };
+      if (path.endsWith('/runs/42')) return metadata;
+      assert.ok(path.endsWith('/runs/42/artifacts?per_page=100'), path);
+      return { artifacts };
+    } });
+  }
+  assert.deepEqual(lookup({requestedRun: '42'}), { runId: 42, artifactIds: packages.map(p => p.id) });
+  for (const bad of [
+    { requestedRun: '43' }, { markers: [] }, { markers: [{ ...marker, expired: true }] },
+    ...[{ head_sha: 'b'.repeat(40) }, { head_branch: 'topic' }, { head_repository_id: 2 }]
+      .map(change => ({ markers: [{ ...marker, workflow_run: { ...marker.workflow_run, ...change } }] })),
+    ...[{ event: 'pull_request' }, { conclusion: 'failure' }, { status: 'in_progress' },
+      { head_repository: { id: 2 } }, { path: '.github/workflows/ci.yml' }].map(change => ({ metadata: { ...run, ...change } })),
+    { artifacts: packages.slice(1) }, { artifacts: [...packages, packages[0]] },
+    ...[{ expired: true }, { size_in_bytes: 0 }, { digest: '' }]
+      .map(change => ({ artifacts: [{ ...packages[0], ...change }, ...packages.slice(1)] })),
+  ]) assert.equal(lookup(bad), null);
 
   writeFileSync(join(stageDir, 'OpenLess_aarch64.app.tar.gz'), 'mac-arm-payload');
   writeFileSync(join(stageDir, 'OpenLess_aarch64.app.tar.gz.sig'), fakeSig);
@@ -57,10 +93,12 @@ try {
   const aliases = stageCompatibilityAliases({ sourceDir: stageDir, outputDir: aliasDir });
   assert.equal(aliases.length, 3);
 
+  const localDigests = new Map();
   const sigIndex = buildSignatureIndex({
     directory: stageDir,
     releaseTag: 'v2.0.3-Beta.6-tauri',
     removeDetachedSigs: true,
+    localDigests,
   });
   assert.equal(sigIndex.schema, 1);
   assert.deepEqual(Object.keys(sigIndex.artifacts), [
@@ -70,12 +108,15 @@ try {
   ]);
 
   const sums = writeSha256Sums(stageDir, {
+    localDigests,
     retainedRemoteHashes: {
       'OpenLess-Linux-egui-2.0.3-Beta.6-94-x86_64.deb': 'c'.repeat(64),
+      'OpenLess_aarch64.app.tar.gz': '0'.repeat(64),
     },
   });
   assert.equal(sums.count, 7, 'SHA256SUMS must cover every staged asset, retained Draft asset, and updater-signatures.json');
   const sumsContent = readFileSync(sums.outPath, 'utf8');
+  assert.ok(sumsContent.includes(`${sigIndex.artifacts['OpenLess_aarch64.app.tar.gz'].sha256}  OpenLess_aarch64.app.tar.gz\n`));
   assert.match(sumsContent, /OpenLess_harmony_arm64\.hap/);
   assert.match(sumsContent, /OpenLess_2\.0\.3-Beta\.6_aarch64\.dmg/);
   assert.match(sumsContent, /OpenLess-Linux-egui-2\.0\.3-Beta\.6-94-x86_64\.deb/);

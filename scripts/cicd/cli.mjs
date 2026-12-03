@@ -384,7 +384,6 @@ function handleRelease(positionals, flags) {
       updaterDir,
       aliasesDir: typeof flags['aliases-dir'] === 'string' ? flags['aliases-dir'] : '',
       expectedPlatforms: typeof flags.platforms === 'string' ? flags.platforms : '',
-      stageOnly: asBool(flags['stage-only']),
       dryRun,
     });
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);

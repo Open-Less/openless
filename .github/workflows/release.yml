@@ -132,7 +132,7 @@ jobs:
           TAG_SHA: ${{ steps.meta.outputs.tag_sha }}
           REQUESTED_RUN: ${{ inputs.reuse_run_id }}
         run: |
-          node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" --run "$REQUESTED_RUN" ||
+          node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" "--run=$REQUESTED_RUN" ||
             echo '::notice::Candidate lookup unavailable. Using the requested Build or building from source.'
 
   packages:
@@ -265,7 +265,11 @@ jobs:
 
       - name: Install minisign for candidate verification
         if: needs.preflight.outputs.candidate_run != ''
-        run: command -v minisign || sudo apt-get install -y --no-install-recommends minisign
+        run: |
+          if ! command -v minisign; then
+            sudo apt-get install -y --no-install-recommends minisign ||
+              (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign)
+          fi
 
       - name: Consolidate updater-signatures.json + SHA256SUMS & upload to Draft
         env:
