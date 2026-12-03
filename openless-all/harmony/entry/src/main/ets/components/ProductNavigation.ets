@@ -150,7 +150,7 @@ export struct ProductDock {
       .attributeModifier(this.materialModifier)
     }
     .width('100%')
-    .padding({ left: Space.md, right: Space.md, top: 0, bottom: Math.max(0, this.navBarBottomVp) })
+    .padding({ left: Space.md, right: Space.md, top: 0, bottom: 0 })
   }
 
   @Builder

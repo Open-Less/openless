@@ -1,5 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
-import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
+import { cardShadow, Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
 import { activateOnKey, Tag, TextButton } from '../Kit';
 import { symbolOf } from '../Icons';
 
@@ -318,6 +318,7 @@ export struct StyleSummaryCard {
     .padding(Space.md)
     .backgroundColor(Palette.card())
     .borderRadius(Radius.card)
+    .shadow(cardShadow())
     .border({ width: this.selected || this.badge === '使用中' ? 1.5 : 0.5, color: this.edgeColor() })
     .opacity(this.muted ? 0.55 : 1)
     .hoverEffect(HoverEffect.Highlight)

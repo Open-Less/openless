@@ -27,6 +27,13 @@ function vocabulary(Api = {}) {
   let page;
   const { VocabPage } = compile(head, {
     Api, SHEET_ADD: 'add', SHEET_DETAIL: 'detail', LEARNED_VOCAB_NOTE: '从手改中自动收集',
+    ConfirmDialog: (options) => options,
+    CustomDialogController: class {
+      constructor(options) { this.options = options; }
+      open() { this.visible = true; }
+      close() { this.visible = false; }
+    },
+    DialogAlignment: { Center: 0 },
     Palette: { danger: () => 'red' }, notify() {},
     Store: { put(key, value) { if (key === 'vocabSelecting') page.selecting = value; } },
   });
@@ -78,14 +85,12 @@ test('word tap edits immediately; selection toggles do not open the editor', () 
 test('batch deletion requires native confirmation; cancel and stale selections never persist', async () => {
   const calls = [];
   const page = vocabulary({ removeVocabulary: async (id) => calls.push(id) });
-  let dialog;
-  page.getUIContext = () => ({ showAlertDialog: (options) => { dialog = options; } });
   page.enterSelection(); page.toggleAll(); page.confirmBatchDelete();
-  assert.equal(calls.length, 0); dialog.primaryButton.action(); assert.equal(page.deleteConfirmOpen, false);
-  page.confirmBatchDelete(); dialog.cancel(); assert.equal(calls.length, 0);
-  page.confirmBatchDelete(); page.toggleSelection('one'); dialog.secondaryButton.action(); await tick();
+  assert.equal(calls.length, 0); page.confirmController.options.builder.onCancel(); assert.equal(page.deleteConfirmOpen, false);
+  page.confirmBatchDelete(); page.confirmController.options.cancel(); assert.equal(calls.length, 0);
+  page.confirmBatchDelete(); page.toggleSelection('one'); page.acceptConfirm(); await tick();
   assert.equal(calls.length, 0, 'changed selection invalidates the confirmation');
-  page.toggleAll(); page.confirmBatchDelete(); dialog.secondaryButton.action(); await tick();
+  page.toggleAll(); page.confirmBatchDelete(); page.acceptConfirm(); await tick();
   assert.deepEqual(calls, ['one', 'two']); assert.equal(page.entries.length, 0); assert.equal(page.selecting, false);
 });
 
@@ -103,6 +108,81 @@ test('partial batch failure only removes confirmed IDs and retains failed select
   assert.deepEqual(Array.from(page.entries, (entry) => entry.id), ['two']);
   assert.deepEqual(Array.from(page.selectedIds), ['two']); assert.equal(page.selecting, true); assert.equal(page.busy, false);
   assert.match(page.error, /已删除 1 项.*disk full/);
+});
+
+test('dictionary More has exactly two actions and clear snapshots all IDs, independent of filters', async () => {
+  const source = read('pages/LibraryPages.ets');
+  const menu = source.slice(source.indexOf('  vocabularyMenu()'), source.indexOf('  selectionFooter()'));
+  assert.deepEqual([...menu.matchAll(/MenuItem\(\{ content: '([^']+)'/g)].map((match) => match[1]), ['选择词条', '清空']);
+  const calls = [];
+  const page = vocabulary({ removeVocabulary: async (id) => calls.push(id) });
+  page.query = 'OpenLess';
+  page.confirmClear();
+  assert.equal(page.confirmKind, 'all');
+  assert.deepEqual(Array.from(page.confirmIds), ['one', 'two']);
+  assert.equal(page.confirmController.visible, true);
+  page.dismissConfirm();
+  assert.equal(calls.length, 0);
+  page.confirmClear();
+  // A word added after the prompt is not part of the user's confirmed snapshot.
+  page.entries.push({ id: 'new', phrase: '保留新词', enabled: true });
+  page.confirmController.options.builder.onConfirm();
+  await tick();
+  assert.deepEqual(calls, ['one', 'two']);
+  assert.deepEqual(Array.from(page.entries, (entry) => entry.id), ['new']);
+  assert.equal(page.confirmController.visible, false);
+  assert.equal(page.deleteConfirmOpen, false);
+});
+
+test('custom native confirmation shares geometry, safe default focus and back dismissal for all operations', () => {
+  const source = read('components/ConfirmDialog.ets');
+  assert.match(source, /@CustomDialog/);
+  assert.match(source, /controller\?: CustomDialogController/);
+  assert.match(source, /borderRadius\(26\)/);
+  assert.match(source, /defaultFocus\(true\)/);
+  assert.match(source, /backgroundColor\(Palette\.danger\(\)\)/);
+  assert.match(source, /Button\('取消'/);
+  const vocabularySource = read('pages/LibraryPages.ets').split('@Component\nexport struct CorrectionsPage')[0];
+  assert.doesNotMatch(vocabularySource, /showAlertDialog/);
+  assert.match(vocabularySource, /customStyle: true/);
+  const page = vocabulary();
+  page.confirmClear();
+  page.onOverlayBack();
+  assert.equal(page.deleteConfirmOpen, false);
+  assert.equal(page.confirmController.visible, false);
+});
+
+test('word forms wrap compact content, retain live validation and do not nest expanding detail scrolls', () => {
+  const source = read('pages/LibraryPages.ets').split('@Component\nexport struct CorrectionsPage')[0];
+  const sheet = source.slice(source.indexOf('  sheetHost()'));
+  assert.match(sheet, /height: SheetSize\.FIT_CONTENT/);
+  assert.doesNotMatch(sheet, /SheetSize\.MEDIUM|this\.detailBody\(false\)|Scroll\(\)|layoutWeight\(1\)\s*\.scrollBar/);
+  assert.match(sheet, /this\.formError\(\)\.length === 0/);
+  assert.match(sheet, /Text\(this\.formError\(\)\)/);
+  assert.match(sheet, /备注（可选）/);
+  assert.match(source, /Api\.addVocabulary\(phrase, this\.draftNote\.trim\(\)\)/);
+});
+
+test('home icons share one stroke system and no surplus text is rendered below statistics', () => {
+  const statistics = overview.slice(overview.indexOf('  statistics()'), overview.indexOf('  shortcutIcon('));
+  assert.doesNotMatch(statistics, /估算|每分钟|副标题/);
+  assert.match(overview, /\.width\(30\)\.height\(30\)/);
+  for (const name of ['voice', 'keyboard', 'typing', 'install']) {
+    const svg = readFileSync(new URL('../../harmony/entry/src/main/resources/base/media/home_shortcut_' + name + '.svg', import.meta.url), 'utf8');
+    assert.match(svg, /viewBox="0 0 24 24"/);
+    assert.match(svg, /stroke-width="1\.85"/);
+    assert.match(svg, /stroke-linecap="round" stroke-linejoin="round"/);
+  }
+});
+
+test('light surfaces share soft resource shadows while dark mode has no gray shadow haze', () => {
+  const colors = (mode) => Object.fromEntries(JSON.parse(readFileSync(new URL('../../harmony/entry/src/main/resources/' + mode + '/element/color.json', import.meta.url), 'utf8')).color.map(({ name, value }) => [name, value]));
+  assert.equal(colors('base').c_card_shadow, '#0C204480');
+  assert.equal(colors('dark').c_card_shadow, '#00000000');
+  assert.equal(colors('dark').c_float_shadow, '#00000000');
+  for (const path of ['components/Kit.ets', 'pages/OverviewPage.ets', 'components/library/LibraryPresentation.ets', 'components/history/HistoryPreviewCard.ets']) {
+    assert.match(read(path), /\.shadow\(cardShadow\(\)\)/, path);
+  }
 });
 
 test('system back exits selection one level, and busy deletion blocks navigation', () => {

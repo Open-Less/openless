@@ -1,5 +1,7 @@
 {
   "color": [
+    { "name": "c_card_shadow", "value": "#0C204480" },
+    { "name": "c_float_shadow", "value": "#1F000000" },
     { "name": "c_home_hero_0", "value": "#7AB8FF" },
     { "name": "c_home_hero_1", "value": "#86A8FF" },
     { "name": "c_home_hero_2", "value": "#6CC7E8" },

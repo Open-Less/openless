@@ -105,12 +105,12 @@ test('vocabulary edit save and inline error both use live validation excluding t
 test('vocabulary deletion requires native confirmation; cancel, stale selection, repeats and errors are safe', async () => {
   const source = read('pages/LibraryPages.ets');
   const calls = [];
-  let dialog;
   let finish;
   let fail = false;
   const { Vocabulary } = compile('export class Vocabulary { ' +
-    method(source, 'confirmRemoveSelected') + method(source, 'removeSelected') + ' }', {
-    Palette: { danger: () => 'danger' },
+    ['openConfirmation', 'dismissConfirm', 'acceptConfirm', 'confirmRemoveSelected', 'removeSelected']
+      .map((name) => method(source, name)).join('\n') + ' }', {
+    Store: { put() {} },
     notify: () => {},
     Api: { removeVocabulary: async (id) => {
       calls.push(id);
@@ -125,25 +125,25 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   vocab.closeSheet = () => calls.push('close');
   vocab.reload = async () => calls.push('reload');
   let dialogs = 0;
-  vocab.getUIContext = () => ({ showAlertDialog: (options) => { dialogs++; dialog = options; } });
+  vocab.confirmController = { open() { dialogs++; }, close() {} };
   vocab.confirmRemoveSelected();
   assert.equal(calls.length, 0, 'opening the dialog never persists a deletion');
   vocab.confirmRemoveSelected();
   assert.equal(dialogs, 1, 'only one confirmation is shown');
-  dialog.primaryButton.action();
+  vocab.dismissConfirm();
   assert.equal(vocab.deleteConfirmOpen, false);
   vocab.confirmRemoveSelected();
-  dialog.cancel();
+  vocab.dismissConfirm();
   assert.equal(calls.length, 0, 'outside/back dismissal does not delete');
   vocab.confirmRemoveSelected();
   vocab.selectedId = 'two';
-  dialog.secondaryButton.action();
+  vocab.acceptConfirm();
   assert.equal(calls.length, 0, 'confirmation cannot target a different selection');
   vocab.selectedId = 'one';
   vocab.confirmRemoveSelected();
-  dialog.secondaryButton.action();
+  vocab.acceptConfirm();
   assert.equal(vocab.busy, true);
-  dialog.secondaryButton.action();
+  vocab.acceptConfirm();
   assert.deepEqual(calls, ['one'], 'busy gate prevents duplicate IPC');
   finish();
   await new Promise((resolve) => setImmediate(resolve));
@@ -153,7 +153,7 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   fail = true;
   vocab.selectedId = 'two';
   vocab.confirmRemoveSelected();
-  dialog.secondaryButton.action();
+  vocab.acceptConfirm();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(vocab.selectedId, 'two', 'failure keeps the entry selected for retry');
   assert.equal(vocab.busy, false);

@@ -286,13 +286,15 @@ export class Layout {
   static readonly RAIL_WIDTH: number = 76;
 
   static dockBarHeight(navBarBottomVp: number = 0): number {
-    return Layout.DOCK_HEIGHT + Math.max(0, navBarBottomVp);
+    // The main window already excludes the system navigation safe area.
+    // navBarBottomVp is measured metadata, not another inset for the native TabBar.
+    return Layout.DOCK_HEIGHT;
   }
 
   /** Reserve the Dock plus a content gap, not another floating bottom offset. */
   static dockClearance(navBarBottomVp: number = 0, bp: string = Layout.SM): number {
     return Layout.isWide(bp) ? Space.lg + Math.max(0, navBarBottomVp)
-      : Layout.dockBarHeight(navBarBottomVp) + Space.md;
+      : Layout.DOCK_HEIGHT + Space.md;
   }
 
   /** Reading columns and multi-pane workspaces have separate width budgets. */
@@ -332,11 +334,16 @@ export class HomeDesign {
   static readonly shortcutHeight: number = 112;
 }
 
+/** Shared restrained elevation. Dark resources resolve to fully transparent. */
+export function cardShadow(): ShadowOptions {
+  return { radius: 14, color: $r('app.color.c_card_shadow'), offsetX: 0, offsetY: 4 };
+}
+
 /** Level 2 elevation: floating layers only (sheets, dialogs, floating keys). */
 export function floatShadow(): ShadowOptions {
   return {
     radius: 24,
-    color: '#1F000000',
+    color: $r('app.color.c_float_shadow'),
     offsetX: 0,
     offsetY: 8
   };

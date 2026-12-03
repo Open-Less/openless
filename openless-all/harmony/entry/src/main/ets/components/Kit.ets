@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { promptAction } from '@kit.ArkUI';
-import { Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
+import { cardShadow, Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 
 /**
@@ -89,6 +89,7 @@ export struct Surface {
     .backgroundColor(this.fill())
     .borderRadius(Radius.card)
     .border({ width: 0.5, color: Palette.line() })
+    .shadow(cardShadow())
   }
 }
 
@@ -110,6 +111,7 @@ export struct Group {
     .borderRadius(this.radius)
     .border({ width: 0.5, color: Palette.line() })
     .clip(true)
+    .shadow(cardShadow())
   }
 }
 

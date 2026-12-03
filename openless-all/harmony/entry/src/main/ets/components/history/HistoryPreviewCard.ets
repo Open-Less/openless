@@ -1,4 +1,4 @@
-import { Leading, Palette, Radius, Space, Type } from '../../common/Theme';
+import { cardShadow, Leading, Palette, Radius, Space, Type } from '../../common/Theme';
 import { activateOnKey } from '../Kit';
 
 /**
@@ -93,6 +93,7 @@ export struct HistoryPreviewCard {
     .alignItems(HorizontalAlign.Start)
     .backgroundColor(this.selected ? Palette.accentSoft() : Palette.card())
     .borderRadius(Radius.card)
+    .shadow(cardShadow())
     .border({ width: 0.5, color: this.selected ? Palette.accent() : Palette.line() })
     .hoverEffect(HoverEffect.Highlight)
     .focusable(true)

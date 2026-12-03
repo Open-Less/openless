@@ -56,16 +56,19 @@ test('the owning window supplies live navigation-bar insets in vp, with teardown
 
 test('compact Dock sits directly above the navigation inset without extra bottom padding', () => {
   const { Layout } = load(ets('common/Theme.ets'));
-  assert.equal(Layout.dockBarHeight(18), 74);
+  assert.equal(Layout.dockBarHeight(18), 56);
+  assert.equal(Layout.dockBarHeight(0), Layout.dockBarHeight(40), 'native safe area must not be applied twice');
   assert.equal(Layout.dockClearance(), 72);
   for (const bp of ['sm', 'md', 'lg', 'xl']) {
     const { Shell } = load('export class Shell { bp: string; ' + method(shell, 'usesRail') + ' }', { Layout });
     const instance = new Shell(); instance.bp = bp;
     assert.equal(instance.usesRail(), ['lg', 'xl'].includes(bp));
-    assert.equal(Layout.dockClearance(18, bp), ['lg', 'xl'].includes(bp) ? 42 : 90);
+    assert.equal(Layout.dockClearance(18, bp), ['lg', 'xl'].includes(bp) ? 42 : 72);
   }
   assert.equal(shell.match(/Tabs\(\{/g).length, 1);
-  assert.match(ets('components/ProductNavigation.ets'), /top: 0, bottom: Math\.max\(0, this\.navBarBottomVp\)/);
+  assert.match(ets('components/ProductNavigation.ets'), /top: 0, bottom: 0/);
+  assert.doesNotMatch(ets('entryability/EntryAbility.ets'), /setWindowLayoutFullScreen\(true\)/);
+  assert.doesNotMatch(shell, /expandSafeArea\(/, 'native bottom-safe-area ownership stays with the window');
   assert.match(shell, /barHeight\(this\.dockHidden\(\) \? 0 : Layout\.dockBarHeight\(this\.navBarBottomVp\)/);
 });
 

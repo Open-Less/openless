@@ -137,8 +137,8 @@ export class Api {
     return JSON.parse(await Api.value('list_vocab', '{}')) as DictionaryEntry[];
   }
 
-  static async addVocabulary(phrase: string): Promise<DictionaryEntry> {
-    return JSON.parse(await Api.value('add_vocab', '{"phrase":' + JSON.stringify(phrase) + '}')) as DictionaryEntry;
+  static async addVocabulary(phrase: string, note: string = ''): Promise<DictionaryEntry> {
+    return JSON.parse(await Api.value('add_vocab', JSON.stringify({ phrase: phrase, note: note }))) as DictionaryEntry;
   }
 
   static async removeVocabulary(id: string): Promise<void> {

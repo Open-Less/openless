@@ -59,6 +59,10 @@ export default class EntryAbility extends UIAbility {
       .catch(() => { console.warn('[OpenLess] clipboard permission request unavailable'); });
   }
 
+  /** Measurements are retained for explicitly positioned task controls only.
+   * Do not set fullscreen/expand bottom safe area: the system already avoids it,
+   * including the native TabBar, which must not apply this inset a second time.
+   */
   private writeNavigationInset(mainWindow: window.Window, heightPx: number): void {
     try {
       const heightVp: number = mainWindow.getUIContext().px2vp(heightPx);

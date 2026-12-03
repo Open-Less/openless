@@ -1,4 +1,4 @@
-import { HomeDesign, Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
+import { cardShadow, HomeDesign, Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
 import { ErrorNote } from '../components/Kit';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
@@ -141,7 +141,7 @@ export struct OverviewPage {
         }
         .id('home-hero-' + index.toString())
         .width('100%').height('100%').padding(0).borderRadius(HomeDesign.heroRadius)
-        .backgroundColor(Palette.card()).clip(true)
+        .backgroundColor(Palette.card()).clip(true).shadow(cardShadow())
         .accessibilityText(hero.title + '，打开' + Nav.label(hero.route))
         .onClick(() => Nav.go(hero.route))
       }, (hero: HomeHero) => hero.title)
@@ -223,10 +223,28 @@ export struct OverviewPage {
         this.statistic('节省时间', this.savedMinutes, '分钟')
       }
       .width('100%').padding({ left: 14, right: 14, top: 18, bottom: 18 })
-      .backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius)
-      Text('节省时间按每分钟 40 字估算').fontSize(Type.caption2).fontColor(Palette.text3())
-        .width('100%').textAlign(TextAlign.End)
+      .backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius).shadow(cardShadow())
     }.width('100%')
+  }
+
+  /** All four icons share the same 30vp canvas, 24vp stroke drawing and ink.
+   * SVG assets have identical viewBox/stroke settings, avoiding mixed symbol weights.
+   */
+  @Builder
+  shortcutIcon(symbol: string) {
+    Row() {
+      if (symbol === 'mic') {
+        Image($r('app.media.home_shortcut_voice')).width(24).height(24).fillColor(Palette.text1())
+      } else if (symbol === 'edit') {
+        Image($r('app.media.home_shortcut_typing')).width(24).height(24).fillColor(Palette.text1())
+      } else if (symbol === 'add') {
+        Image($r('app.media.home_shortcut_install')).width(24).height(24).fillColor(Palette.text1())
+      } else {
+        Image($r('app.media.home_shortcut_keyboard')).width(24).height(24).fillColor(Palette.text1())
+      }
+    }
+    .width(30).height(30).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+    .accessibilityLevel('no-hide-descendants')
   }
 
   @Builder
@@ -236,7 +254,7 @@ export struct OverviewPage {
         GridCol() {
           Button({ type: ButtonType.Normal }) {
             Column({ space: 18 }) {
-              SymbolGlyph(symbolOf(shortcut.symbol)).fontSize(HomeDesign.statValue).fontColor([Palette.text1()])
+              this.shortcutIcon(shortcut.symbol)
               Row({ space: Space.xxs }) {
                 Text(shortcut.title).fontSize(HomeDesign.shortcutLabel).fontColor(Palette.text1())
                   .layoutWeight(1).maxLines(1)
@@ -246,7 +264,7 @@ export struct OverviewPage {
           }
           .id('home-shortcut-' + shortcut.title)
           .width('100%').constraintSize({ minHeight: HomeDesign.shortcutHeight }).padding(0)
-          .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
+          .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card()).shadow(cardShadow())
           .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
         }
       }, (shortcut: HomeShortcut) => shortcut.title)

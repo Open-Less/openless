@@ -97,6 +97,10 @@ function compile(source, globals = {}) {
     command: 'update_setting_fields',
     args: { edits: { '/pipelineMode': 'multimodal', '/multimodalPipelineEnabled': true } },
   });
+  await Api.addVocabulary('OpenLess', '产品名');
+  assert.deepEqual(calls.at(-1), { command: 'add_vocab', args: { phrase: 'OpenLess', note: '产品名' } });
+  await Api.addVocabulary('词条');
+  assert.deepEqual(calls.at(-1), { command: 'add_vocab', args: { phrase: '词条', note: '' } });
 }
 
 // 2. AudioPlayback strips data URL prefix defensively before Base64 decoding.

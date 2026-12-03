@@ -32,6 +32,7 @@ import {
 } from '../components/Kit';
 import { Nav } from '../components/Nav';
 import { Store } from '../common/Store';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Api, PendingCorrection, VocabPreset } from '../data/Api';
 import { CorrectionRule, DictionaryEntry, MarketplacePack, SettingsSnapshot, StylePack } from '../data/Types';
 import { StyleEditing } from '../data/StyleEditing';
@@ -106,7 +107,22 @@ export struct VocabPage {
   @State private sheetMode: string = SHEET_ADD;
   @State private draft: string = '';
   @State private editDraft: string = '';
+  @State private draftNote: string = '';
   @State private editingPhrase: boolean = false;
+  @State private confirmTitle: string = '';
+  @State private confirmMessage: string = '';
+  @State private confirmLabel: string = '删除';
+  @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
+  private confirmIds: string[] = [];
+  private confirmKind: string = '';
+  private confirmController: CustomDialogController = new CustomDialogController({
+    builder: ConfirmDialog({ title: this.confirmTitle, message: this.confirmMessage, confirmLabel: this.confirmLabel,
+      onCancel: () => this.dismissConfirm(), onConfirm: () => this.acceptConfirm() }),
+    customStyle: true,
+    alignment: DialogAlignment.Center,
+    autoCancel: true,
+    cancel: () => this.dismissConfirm()
+  });
   @StorageLink('vocabSelecting') selecting: boolean = false;
   @State private selectedIds: string[] = [];
   private viewActive: boolean = false;
@@ -121,7 +137,13 @@ export struct VocabPage {
   aboutToDisappear(): void {
     this.viewActive = false;
     this.readGeneration++;
+    this.confirmController.close();
+    Store.put<boolean>('overlayOpen', false);
     Store.put<boolean>('vocabSelecting', false);
+  }
+
+  private onOverlayBack(): void {
+    if (this.deleteConfirmOpen) this.dismissConfirm();
   }
 
   private isWide(): boolean {
@@ -269,6 +291,7 @@ export struct VocabPage {
       await Api.updateVocabulary(id, next);
       this.editingPhrase = false;
       this.editDraft = '';
+      this.closeSheet();
       notify('已更新词条');
       await this.reload();
     } catch (error) {
@@ -287,8 +310,9 @@ export struct VocabPage {
     if (validation.length > 0) { notify(validation); return; }
     this.busy = true;
     try {
-      await Api.addVocabulary(phrase);
+      await Api.addVocabulary(phrase, this.draftNote.trim());
       this.draft = '';
+      this.draftNote = '';
       this.closeSheet();
       notify('已添加「' + phrase + '」');
       await this.reload();
@@ -316,28 +340,39 @@ export struct VocabPage {
 
   private deleteConfirmOpen: boolean = false;
 
+  private openConfirmation(kind: string, ids: string[], title: string, message: string): void {
+    if (this.busy || this.deleteConfirmOpen || ids.length === 0) return;
+    this.confirmKind = kind;
+    this.confirmIds = ids.slice();
+    this.confirmTitle = title;
+    this.confirmMessage = message;
+    this.confirmLabel = kind === 'all' ? '清空词典' : '删除';
+    this.deleteConfirmOpen = true;
+    Store.put<boolean>('overlayOpen', true);
+    this.confirmController.open();
+  }
+
+  private dismissConfirm(): void {
+    this.deleteConfirmOpen = false;
+    this.confirmIds = [];
+    this.confirmKind = '';
+    this.confirmController.close();
+    Store.put<boolean>('overlayOpen', false);
+  }
+
+  private acceptConfirm(): void {
+    if (!this.deleteConfirmOpen || this.busy) return;
+    const ids: string[] = this.confirmIds.slice();
+    const kind: string = this.confirmKind;
+    this.dismissConfirm();
+    if (kind === 'single' && ids.length === 1) this.removeSelected(ids[0]);
+    else this.removeBatch(ids, kind === 'all');
+  }
+
   private confirmRemoveSelected(): void {
     const id: string = this.selectedId;
-    if (id.length === 0 || this.busy || this.deleteConfirmOpen) return;
-    this.deleteConfirmOpen = true;
-    this.getUIContext().showAlertDialog({
-      title: '删除词条？',
-      message: '将删除「' + this.detailPhrase() + '」，此操作不可撤销。',
-      primaryButton: {
-        value: '取消',
-        defaultFocus: true,
-        action: () => { this.deleteConfirmOpen = false; }
-      },
-      secondaryButton: {
-        value: '删除',
-        fontColor: Palette.danger(),
-        action: () => {
-          this.deleteConfirmOpen = false;
-          this.removeSelected(id);
-        }
-      },
-      cancel: () => { this.deleteConfirmOpen = false; }
-    });
+    if (id.length === 0) return;
+    this.openConfirmation('single', [id], '删除词条？', '将删除「' + this.detailPhrase() + '」，此操作不可撤销。');
   }
 
   private async removeSelected(id: string): Promise<void> {
@@ -392,24 +427,19 @@ export struct VocabPage {
   }
 
   private confirmBatchDelete(): void {
-    if (this.busy || this.deleteConfirmOpen || this.selectedIds.length === 0) return;
     const ids: string[] = this.selectedIds.slice();
-    this.deleteConfirmOpen = true;
-    this.getUIContext().showAlertDialog({
-      title: '删除 ' + ids.length.toString() + ' 个词条？',
-      message: '所选词条将从本机词典中删除，此操作不可撤销。',
-      primaryButton: { value: '取消', defaultFocus: true, action: () => { this.deleteConfirmOpen = false; } },
-      secondaryButton: { value: '删除', fontColor: Palette.danger(), action: () => {
-        this.deleteConfirmOpen = false;
-        this.removeBatch(ids);
-      } },
-      cancel: () => { this.deleteConfirmOpen = false; }
-    });
+    this.openConfirmation('selected', ids, '删除 ' + ids.length.toString() + ' 个词条？',
+      '所选词条将从本机词典中删除，此操作不可撤销。');
   }
 
-  private async removeBatch(ids: string[]): Promise<void> {
-    if (this.busy || !this.selecting || ids.length === 0 ||
-      ids.some((id: string) => this.selectedIds.indexOf(id) < 0)) return;
+  private confirmClear(): void {
+    const ids: string[] = this.entries.map((entry: DictionaryEntry) => entry.id);
+    this.openConfirmation('all', ids, '清空词典？', '将删除全部 ' + ids.length.toString() + ' 个词条，此操作不可撤销。');
+  }
+
+  private async removeBatch(ids: string[], clearing: boolean = false): Promise<void> {
+    if (this.busy || ids.length === 0 || (!clearing && (!this.selecting ||
+      ids.some((id: string) => this.selectedIds.indexOf(id) < 0)))) return;
     this.busy = true;
     // A read started before deletion must not republish already-deleted rows.
     this.readGeneration++;
@@ -484,7 +514,7 @@ export struct VocabPage {
         this.orb('check', this.allSelected() ? '取消全选' : '全选', () => this.toggleAll())
         this.orb('close', '退出选择', () => this.exitSelection())
       } else {
-        this.orb('add', '添加词条', () => { this.draft = ''; this.openSheet(SHEET_ADD); })
+        this.orb('add', '添加词条', () => { this.draft = ''; this.draftNote = ''; this.openSheet(SHEET_ADD); })
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(symbolOf('more')).fontSize(Size.icon).fontColor([Palette.text1()])
         }
@@ -498,9 +528,7 @@ export struct VocabPage {
   vocabularyMenu() {
     Menu() {
       MenuItem({ content: '选择词条' }).onClick(() => this.enterSelection())
-      MenuItem({ content: '搜索词条' }).onClick(() => { this.searchOpen = !this.searchOpen; this.query = ''; })
-      MenuItem({ content: '预设词组' }).onClick(() => this.openSheet(SHEET_PRESETS))
-      MenuItem({ content: '纠错规则' }).onClick(() => Nav.go(Nav.CORRECTIONS))
+      MenuItem({ content: '清空' }).enabled(this.entries.length > 0).onClick(() => this.confirmClear())
     }
   }
 
@@ -807,9 +835,9 @@ export struct VocabPage {
       .bindSheet($$this.sheetOpen, this.sheetBody, {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 560 : '100%',
-        height: this.isWide() ? SheetSize.FIT_CONTENT : SheetSize.MEDIUM,
+        height: SheetSize.FIT_CONTENT,
         dragBar: false,
-        showClose: this.sheetMode !== SHEET_DETAIL,
+        showClose: false,
         radius: LengthMetrics.vp(Radius.sheet),
         onDisappear: () => {
           this.sheetOpen = false;
@@ -817,67 +845,63 @@ export struct VocabPage {
       })
   }
 
+  private formValue(): string {
+    return this.sheetMode === SHEET_DETAIL ? this.editDraft : this.draft;
+  }
+
+  private formError(): string {
+    return this.phraseError(this.formValue(), this.sheetMode === SHEET_DETAIL ? this.selectedId : '');
+  }
+
   @Builder
   sheetBody() {
-    Scroll() {
-      Column({ space: Space.md }) {
-        if (this.sheetMode === SHEET_DETAIL) {
-          SheetTitle({
-            title: '编辑词条',
-            actionLabel: '完成',
-            onAction: () => {
-              this.closeSheet();
-            }
-          })
-          .id('vocab-detail-done')
-          this.detailBody(false)
-        } else if (this.sheetMode === SHEET_PRESETS) {
-          SheetTitle({
-            title: '预设词组',
-            hint: '来自加密文档库，随云同步一起更新，共 ' + this.presets.length.toString() + ' 组'
-          })
-          if (this.presets.length === 0) {
-            EmptyHint({ symbol: 'list', title: '还没有预设词组', hint: '文档库里的词组整理好之后会自动出现在这里' })
-          } else {
-            Group() {
-              ForEach(this.presets, (preset: VocabPreset) => {
-                RowItem({
-                  title: preset.name !== undefined && preset.name !== null && preset.name.length > 0
-                    ? preset.name : '未命名词组',
-                  subtitle: (preset.phrases ?? []).join('、'),
-                  showDivider: false
-                })
-              }, (preset: VocabPreset, index: number) => 'preset-' + index.toString())
-            }
-          }
-        } else {
-          SheetTitle({ title: '添加词条', hint: '输入常用词或专有名词，转写时优先命中' })
-          InputField({
-            label: '词条',
-            placeholder: '例如：OpenLess',
-            value: this.draft,
-            onInput: (value: string) => {
-              this.draft = value;
-            }
-          })
-          PrimaryButton({
-            label: '添加',
-            usable: this.phraseError(this.draft).length === 0 && !this.busy,
-            onTap: () => {
-              this.add();
-            }
-          })
-          .id('vocab-add-save')
-          Text(this.draft.trim().length > 0 ? this.phraseError(this.draft) : '支持中、英文组合，最多 20 字符')
-            .fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
-        }
+    Column({ space: Space.sm }) {
+      Row({ space: Space.xs }) {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(symbolOf('close')).fontSize(Size.icon).fontColor([Palette.text1()])
+        }.width(44).height(44).backgroundColor(Palette.control()).accessibilityText('取消')
+          .enabled(!this.busy).onClick(() => this.closeSheet())
+        Text(this.sheetMode === SHEET_DETAIL ? '编辑词条' : '添加新词')
+          .fontSize(Type.cardTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
+          .layoutWeight(1).textAlign(TextAlign.Center)
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(symbolOf('check')).fontSize(Size.icon).fontColor([Palette.onAccent()])
+        }.width(44).height(44).backgroundColor(Palette.accent()).accessibilityText('保存词条')
+          .enabled(!this.busy && this.formError().length === 0)
+          .onClick(() => { if (this.sheetMode === SHEET_DETAIL) this.saveEditedPhrase(); else this.add(); })
+      }.width('100%')
+      Row({ space: Space.xs }) {
+        TextInput({ text: this.formValue(), placeholder: '支持中、英文组合，最多 20 字符' })
+          .layoutWeight(1).height(52).fontSize(Type.label).fontColor(Palette.text1())
+          .backgroundColor(Color.Transparent).padding({ left: Space.md, right: Space.xs })
+          .enabled(!this.busy)
+          .onChange((value: string) => { if (this.sheetMode === SHEET_DETAIL) this.editDraft = value; else this.draft = value; })
+        Text(this.formValue().length.toString() + '/20').fontSize(Type.caption2).fontColor(Palette.text3())
+          .margin({ right: Space.md })
+      }.width('100%').backgroundColor(Palette.control()).borderRadius(26)
+      if (this.formValue().trim().length > 0 && this.formError().length > 0) {
+        Text(this.formError()).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding({ left: Space.md, right: Space.md, top: Space.lg, bottom: Space.xl })
+      if (this.sheetMode === SHEET_DETAIL) {
+        if (this.detailNote().length > 0) {
+          Text('备注 · ' + this.detailNote()).fontSize(Type.caption).fontColor(Palette.text2()).width('100%').maxLines(2)
+        }
+        Row({ space: Space.sm }) {
+          TextButton({ label: this.detailEnabled() ? '停用词条' : '启用词条', tone: 'quiet', usable: !this.busy,
+            onTap: () => this.setEnabled(!this.detailEnabled()) })
+          Blank().layoutWeight(1)
+          TextButton({ label: '删除词条', tone: 'danger', usable: !this.busy,
+            onTap: () => this.confirmRemoveSelected() })
+        }.width('100%')
+      } else {
+        TextInput({ text: this.draftNote, placeholder: '备注（可选）' })
+          .width('100%').height(44).fontSize(Type.label).fontColor(Palette.text1())
+          .backgroundColor(Palette.control()).borderRadius(22).maxLength(100).enabled(!this.busy)
+          .onChange((value: string) => { this.draftNote = value; })
+      }
     }
-    .width('100%')
-    .scrollBar(BarState.Off)
+    .width('100%').padding({ left: Space.md, right: Space.md, top: Space.md, bottom: Space.md })
+    .alignItems(HorizontalAlign.Start)
   }
 }
 

@@ -1,6 +1,17 @@
 # HarmonyOS mobile alignment — independent review handoff
 
-## Current follow-up: portrait Overview / Vocabulary real-device feedback
+## Latest follow-up: seven portrait visual / interaction corrections
+
+- Fixed the duplicate bottom-safe-area path: the non-fullscreen main window already ends above the system gesture area, so native TabBar/Dock height is now 56vp with zero extra bottom padding. The measured `navBarBottomVp` remains available for explicitly positioned controls, but is not added to the Dock again.
+- Home's four shortcut illustrations now use a single 24×24 SVG stroke system (1.85 stroke, round caps/joins) in equal 30vp canvases with the same semantic ink. Removed the estimate sentence beneath the statistics; no extra subtitle is rendered between statistics and shortcuts.
+- Added shared `cardShadow()` with a restrained light resource tint, and applied it to Surface/Group, home cards, style summaries and history previews. Dark card/float shadow resources are transparent; existing hairline borders remain.
+- Replaced the vocabulary add/edit sheet's medium-height nested scroll layout with content-fitted compact fields, 44vp title actions, 52vp phrase input, counter, inline validation and note/actions only. New-word notes use the existing Core `add_vocab.note` contract; existing notes remain visible in edit mode.
+- More now contains exactly **选择词条 / 清空**. Clear snapshots all current IDs, regardless of source filter; entries created after confirmation are not swept into that destructive operation.
+- Added reusable native `@CustomDialog ConfirmDialog` with custom rounded card content, title/message, safe-default Cancel and red destructive confirmation. Single delete, selected delete and clear share this controller, cancellation and system-back policy; no `showAlertDialog` remains in vocabulary. Bulk deletion retains confirmed-only mutation / partial-failure retry semantics.
+- Regression: **95 Harmony tests passed**, IPC audit `--check` and `git diff --check` passed. Official full-source CLI lint: **0 errors / 97 warnings**. Staging ArkTS compilation passed against the installed `harmony/current` toolchain; repository SDK pins remain unchanged.
+- No Web/React implementation, no edits to IME `PasteButton` / `SecurityMode`, `PanelLayout.ets`, `KeyHoldGesture.ets` or `SymbolGesture.ets`. Device install/signature verification is separate from user visual acceptance.
+
+## Previous follow-up: portrait Overview / Vocabulary real-device feedback
 
 This pass starts from `a85b9753`; all uncommitted landscape-task changes were discarded before implementation. The landscape redesign is paused. The historical notes below describe earlier passes, not the current portrait screen contract.
 
