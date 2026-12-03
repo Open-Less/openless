@@ -49,6 +49,7 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 
 ## 架构取舍
 
+- 增量构建的最小性取决于任务实际读取的输入，以及输入或依赖输出是否发生变化。这里用“修改无关 Windows 文件时网页逐字节相同”和“修改 HTML 后成品出现新内容”验证缓存边界，用 Cargo 的失效日志定位虚假的源码依赖。[Build Systems à la Carte](https://doi.org/10.1017/S0956796820000088) · [OpenLess 的正反例](https://github.com/Open-Less/openless/actions/runs/47145502722)
 - Bazel 把命令、环境、工具链及传递输入纳入动作缓存，用 CAS 存储输出。Buck2 可以通过 REAPI 在平台池中执行独立动作，DICE 在子结果相等时停止向上重算。本次把这两个原则用于前端和桌面胶囊。在 OpenLess 上使用了 GitHub 缓存，没有测得部署 REAPI 集群的加速比。[Bazel](https://bazel.build/remote/caching) · [Buck2 远程执行](https://buck2.build/docs/users/remote_execution/) · [DICE](https://buck2.build/docs/insights_and_knowledge/modern_dice/)
 - 针对共享 Core，用三个独立 Ubuntu 24.04 虚拟机构建 `--release --features ask-attachments`。第一台编译父提交并写入 sccache，用时 228.609 秒。另两台并行编译同一个真实源码修改，远程对象缓存组 92.125 秒，对照 256.089 秒，提速 2.78 倍。两边都在新 rlib 中读到了修改后的内容。Rust 命中 314/316，包含 C/C++ 和汇编的可缓存请求命中 314/372。读回对象、过程宏、编译改变的 Core 及其他工作仍需付出时间。完整 Beta 的 Ubuntu 原生包已接入同一后端；`OPENLESS_LINUX_REMOTE_OBJECTS=true` 允许受保护分支的日常 Linux 任务提前积累对象。[跨机器对照](https://github.com/Open-Less/openless/actions/runs/47147345708) · [sccache 的 Rust 支持](https://github.com/mozilla/sccache/blob/main/docs/Rust.md) · [Cargo 编译缓存](https://doc.rust-lang.org/cargo/reference/build-cache.html)
 - ThinLTO 的跨模块导入使局部编辑可能产生远处的代码生成和链接工作。LLVM 的并行后端和链接缓存能优化这一段。Windows 增量实验比较两套实际配置，不能从组合实验单独分离 LTO、codegen 单元数和增量状态的贡献。[LLVM ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) · [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)
@@ -61,5 +62,7 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 完整 Beta 可由管理员在 `release.yml` 选择 `publish_beta=true`，或由受保护源码的 Beta 标签触发，仓库变量 `OPENLESS_AUTO_PUBLISH_BETA=true` 用于启用标签入口。该模式从本次标签构建所有目标，要求已有的 Linux 设备验收标签。iOS 使用发行 P12、可选 P12 口令、App 和键盘的分发描述文件，分别对应 `IOS_DISTRIBUTION_P12_BASE64`、`IOS_DISTRIBUTION_P12_PASSWORD`、`IOS_APP_PROFILE_BASE64` 和 `IOS_KEYBOARD_PROFILE_BASE64`。直装 IPA 要求两个描述文件允许同一设备。鸿蒙使用 release 凭据制作 HAP。发布者验签并比较 GitHub 草稿中每个附件的实际服务端摘要，写入 OSS 版本目录后公开 prerelease，再更新滚动清单。定时对账可以恢复已公开版本的镜像。
 
 配置专用 Windows Beta worker 时，`OPENLESS_WINDOWS_BETA_RUNNER` 选择已注册的 Windows x64 runner 标签，`OPENLESS_BETA_TOOLCHAIN_ID` 标识其 MSVC、SDK 及系统镜像。更换镜像时更新这个标识。独占可信 runner 上只跨提交保留 Cargo 中间目录，安装包在当次 checkout 输出。未指定该 runner 时仍可使用现有托管 Windows 构建。
+
+托管 Windows 校验作业在独立中间目录下重建丢失的最终库，Cargo 重编单元为零，重新得到的文件摘要一致。Ubuntu 的远程编译配置已经从正常打包入口实际走通 DEB 和 RPM 安装验收。Android 则从 Actions 下载本次单次编译的 x86_64 签名 APK，在 API 35 设备镜像上安装，并用桌面图标相同的 MAIN/LAUNCHER intent 打开界面，读取已渲染的 WebView。[Windows 中间状态](https://github.com/Open-Less/openless/actions/runs/47150380271) · [Linux 包](https://github.com/Open-Less/openless/actions/runs/47150152076) · [Android 启动](https://github.com/Open-Less/openless/actions/runs/47152394418)
 
 独立客户端可在已暂存产品源码改动的工作区使用 `python3 scripts/cicd/lib/release/public-beta.py measure -m '<提交说明>' -- <提交投递和推送发布标签的命令>`。程序启动单调时钟后创建带随机观测标识的新 Git 提交，将 `OPENLESS_RELEASE_SHA` 和 `OPENLESS_RELEASE_TAG` 交给投递命令，随后核对公开标签 SHA、发行清单签名、两个入口的完整文件和原始滚动 URL。全部验证且耗时在 30 秒内返回 0，超过 30 秒返回 2，失败返回 1。对已经发布的版本使用 `observe <完整提交 SHA>` 只做公开读回。`python3 scripts/cicd/lib/cargo-timings.py <cargo-timing.html>` 可从 CI 原始文件复算编译链。
