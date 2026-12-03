@@ -3109,13 +3109,18 @@ dependencies = [
 name = "openless-linux-web"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
  "futures-util",
  "libc",
  "log",
  "openless-core",
  "openless-linux-host",
+ "parking_lot",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "uuid",
 ]

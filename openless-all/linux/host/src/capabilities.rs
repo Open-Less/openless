@@ -59,9 +59,10 @@ impl LinuxCapabilitySnapshot {
                 // so the host can never replace its own package. Always false —
                 // the UI gates every update control on it.
                 supports_auto_update: false,
-                // Linux uses the separate Linux host; the Tauri Voice
-                // Edit coordinator and panel are not available in that host.
-                supports_voice_edit: false,
+                // The web/Qt host owns the coordinator. Runtime AT-SPI target
+                // availability is reported separately, not confused with
+                // whether this build contains the Voice Edit product surface.
+                supports_voice_edit: desktop,
             },
             permissions: PermissionSnapshot {
                 microphone: if desktop {
@@ -627,6 +628,7 @@ mod tests {
         let x11 = LinuxCapabilitySnapshot::from_environment(None, Some(":0"), true, true);
         assert_eq!(x11.session, LinuxDesktopSession::X11);
         assert!(x11.capabilities.supports_overlay);
+        assert!(x11.capabilities.supports_voice_edit);
         assert_eq!(x11.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
         // deb/rpm 是本平台唯一的发布格式：宿主永远不能替换自己。
         assert!(!x11.capabilities.supports_auto_update);
@@ -635,6 +637,7 @@ mod tests {
             LinuxCapabilitySnapshot::from_environment(Some("wayland-0"), Some(":0"), false, false);
         assert_eq!(wayland.session, LinuxDesktopSession::Wayland);
         assert!(!wayland.capabilities.supports_overlay);
+        assert!(wayland.capabilities.supports_voice_edit);
         assert!(!wayland.capabilities.supports_desktop_hotkey);
         assert!(!wayland.capabilities.supports_auto_update);
     }
@@ -643,6 +646,7 @@ mod tests {
     fn headless_session_does_not_claim_desktop_or_microphone_support() {
         let snapshot = LinuxCapabilitySnapshot::from_environment(None, None, false, false);
         assert_eq!(snapshot.session, LinuxDesktopSession::Headless);
+        assert!(!snapshot.capabilities.supports_voice_edit);
         assert_eq!(snapshot.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
         assert_eq!(
             snapshot.permissions.microphone,

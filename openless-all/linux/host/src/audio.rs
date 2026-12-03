@@ -121,6 +121,7 @@ impl AudioProcessingWorker {
                         }
                     };
                 while let Ok(frame) = receiver.recv() {
+                    if crate::session_lifecycle::capture_blocked() { break; }
                     // 「处理前」的额外档案永远拿原始帧。
                     if raw_writer.is_some() {
                         write_raw(&frame, &raw_writer);
@@ -308,6 +309,7 @@ impl LinuxPendingCapture {
             .or_else(|| recorder.preferred_device_name.clone());
         let system_echo = request.audio_processing.echo_cancellation_enabled;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::session_lifecycle::admit_capture(&stop)?;
         let runtime_error = Arc::new(std::sync::Mutex::new(None));
         let reference_slot = EchoSlot::default();
         let (frame_tx, frames) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
@@ -700,6 +702,7 @@ fn start_linux_recording(
     };
     let reference_queue = far_end.clone();
     let stop = Arc::new(AtomicBool::new(false));
+    crate::session_lifecycle::admit_capture(&stop)?;
     let runtime_error = Arc::new(std::sync::Mutex::new(None));
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let stop_for_thread = Arc::clone(&stop);

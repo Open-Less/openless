@@ -12,7 +12,9 @@ pub use openless_core::{
 
 extern crate self as openless_linux_egui;
 
+pub mod ask_target;
 mod audio;
+pub mod session_lifecycle;
 mod audio_cue;
 mod audio_mute;
 mod audio_player;

@@ -155,6 +155,40 @@ int main() {
         assert(plugin.cancelDictationTarget("material-path"));
         first.focusOut();
 
+        // Ask retains a checked invocation while its own composer has focus.
+        // Changing the currently focused IC must never redirect its delivery.
+        first.focusIn();
+        first.surroundingText().setText("aね🙂z", 3, 1);
+        assert(plugin.captureAskTarget("ask-selection"));
+        assert(plugin.askTargetSelection("ask-selection") == "ね🙂");
+        first.focusOut(); second.focusIn();
+        const auto secondBeforeAsk = second.committed.size();
+        assert(!plugin.commitAskTarget("ask-selection", "insert", false));
+        first.surroundingText().setCursor(4, 2);
+        assert(!plugin.commitAskTarget("ask-selection", "changed range", true));
+        first.surroundingText().setText("aね🙂z", 3, 1);
+        assert(plugin.commitAskTarget("ask-selection", "replacement", true));
+        assert(first.committed.back() == "replacement");
+        assert(plugin.askTargetStatus("ask-selection") == 0); // dispatch is not a client receipt
+        first.surroundingText().setText("areplacementz", 12, 12);
+        assert(plugin.askTargetStatus("ask-selection") == 1);
+        first.surroundingText().setText("unrelated user edit", 0, 0);
+        assert(plugin.askTargetStatus("ask-selection") == -1);
+        assert(!plugin.commitAskTarget("ask-selection", "duplicate", true));
+        assert(!plugin.captureAskTarget("ask-selection"));
+        assert(second.committed.size() == secondBeforeAsk);
+        second.focusOut(); first.focusIn();
+        first.surroundingText().setText("hello", 5, 5);
+        assert(plugin.captureAskTarget("ask-caret"));
+        assert(!plugin.commitAskTarget("ask-caret", "destructive", true));
+        first.focusOut();
+        assert(plugin.commitAskTarget("ask-caret", " insert", false));
+        assert(first.committed.back() == " insert");
+        assert(plugin.askTargetStatus("ask-caret") == 0);
+        first.surroundingText().setText("hello insert", 12, 12);
+        assert(plugin.askTargetStatus("ask-caret") == 1);
+        assert(!plugin.commitAskTarget("ask-caret", "late", false));
+
         // Password and Sensitive capability flags are both hard read/write
         // barriers. The application name is not a sufficient substitute:
         // browsers can host password fields under a generic executable name.

@@ -17,7 +17,9 @@ fn dispatch_edge(
     runtime: &tokio::runtime::Runtime,
     edge: DictationHotkeyEdge,
     translation_requested: bool,
+    ask: Option<&Arc<crate::ask::AskHost>>,
 ) {
+    if ask.is_some_and(|ask| ask.desktop.route_edge(edge,backend.get_preferences().hotkey.mode)) { return; }
     let backend = backend.clone();
     let mut task = Box::pin(async move {
         if let Err(error) = backend
@@ -55,6 +57,7 @@ pub fn spawn_headless(
     global: Arc<openless_linux_host::GlobalShortcuts>,
     x11_active: Arc<std::sync::atomic::AtomicBool>,
     capture: Arc<crate::shortcut_capture::Control>,
+    ask: Option<Arc<crate::ask::AskHost>>,
 ) {
     std::thread::Builder::new()
         .name("openless-hotkeys".into())
@@ -201,6 +204,7 @@ pub fn spawn_headless(
                                     at.saturating_duration_since(armed)
                                         < std::time::Duration::from_secs(1)
                                 }),
+                                ask.as_ref(),
                             );
                         }
                         LinuxHotkeyEvent::DictationReleased { press_id, at, .. } => dispatch_edge(
@@ -208,12 +212,14 @@ pub fn spawn_headless(
                             &runtime,
                             DictationHotkeyEdge::Released { press_id, at },
                             false,
+                            ask.as_ref(),
                         ),
                         LinuxHotkeyEvent::DictationCombined { press_id, at, .. } => dispatch_edge(
                             &backend,
                             &runtime,
                             DictationHotkeyEdge::Combined { press_id, at },
                             false,
+                            ask.as_ref(),
                         ),
                         LinuxHotkeyEvent::SelectionPolishPressed => {
                             if voice_edit.take_arm() && backend.get_preferences().voice_edit_enabled
@@ -263,13 +269,9 @@ pub fn spawn_headless(
                         }
                         LinuxHotkeyEvent::QaPressed => {
                             stop_monitor(&mic_monitor);
-                            // 问答热键：开/关一次语音提问，状态通过 qa:state 推给宿主。
-                            let backend = Arc::clone(&backend);
-                            runtime.spawn(async move {
-                                if let Err(error) = backend.services().qa.toggle_recording().await {
-                                    eprintln!("[linux-web] QA 切换失败：{error}");
-                                }
-                            });
+                            // Open/capture before Qt takes focus. Inside Ask,
+                            // the same key toggles the no-insert voice owner.
+                            if let Some(ask) = &ask { ask.hotkey(); }
                         }
                         LinuxHotkeyEvent::OpenAppPressed => {
                             let _ =

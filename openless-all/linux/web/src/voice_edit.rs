@@ -1,4 +1,5 @@
-//! Selection-only voice editing. Capture occurs on the fcitx5 hotkey, before showing Qt.
+//! Linux voice editing: selection tickets and verified full-field AT-SPI leases.
+//! Targets are captured before showing Qt; lifecycle revocation never writes back.
 use openless_core::domains::{SelectionRuntimeAdapter, VoiceEditPlanRequest};
 use openless_core::{
     BackendError, BackendErrorCode, DictationOutputTarget, DictationStartOptions, OpenLessBackend,
@@ -21,6 +22,7 @@ struct Active {
     ticket: SessionId,
     source: String,
     recording: Option<SessionId>,
+    committed: Option<String>,
     field: Option<std::sync::Arc<openless_linux_host::EditableField>>,
 }
 
@@ -87,6 +89,7 @@ impl VoiceEdit {
                 ticket,
                 source,
                 recording: None,
+                committed: None,
                 field: None,
             })
         })();
@@ -151,9 +154,23 @@ impl VoiceEdit {
             session,
             source,
             recording,
+            committed: None,
             field: Some(field),
         });
         Ok(state.as_ref().unwrap().session.snapshot())
+    }
+
+    pub async fn revoke(&self, backend: &OpenLessBackend) {
+        *self.armed.lock().unwrap() = None;
+        if let Some(mut active) = self.state.lock().await.take() {
+            if let Some(recording) = active.recording.take() {
+                let _ = backend.cancel_dictation(Some(recording)).await;
+            }
+            let _ = active.session.cancel();
+            if active.field.is_none() {
+                let _ = self.selection.cancel(active.ticket).await;
+            }
+        }
     }
 
     pub async fn snapshot(&self) -> Option<VoiceEditSnapshot> {
@@ -188,6 +205,7 @@ impl VoiceEdit {
                     Ok(result) => result,
                     Err(error) => {
                         let _ = backend.cancel_dictation(Some(recording)).await;
+                        let _ = active.session.cancel();
                         return Err(error);
                     }
                 };
@@ -232,9 +250,35 @@ impl VoiceEdit {
                     return Err(invalid(error));
                 }
             }
+            "revert_voice_edit" => {
+                if active.session.snapshot().phase != VoiceEditPhase::Completed {
+                    return Err(invalid("Only a completed full-field edit can be reverted"));
+                }
+                let field = active
+                    .field
+                    .clone()
+                    .ok_or_else(|| invalid("Undo requires an AT-SPI full-field target"))?;
+                let expected = active
+                    .committed
+                    .clone()
+                    .ok_or_else(|| invalid("No full-field replacement to undo"))?;
+                tokio::task::spawn_blocking(move || field.revert(&expected))
+                    .await
+                    .map_err(|_| {
+                        BackendError::new(
+                            BackendErrorCode::OutcomeUnknown,
+                            "Undo result is unknown; inspect the field",
+                        )
+                    })??;
+                // A successful undo consumes the target; repeated undo cannot
+                // write to a subsequently changed document.
+                active.field = None;
+                active.committed = None;
+            }
             "commit_voice_edit" | "commit_voice_edit_session" => {
                 let commit = active.session.begin_commit().map_err(invalid)?;
                 if commit.text != active.source {
+                    let committed = commit.text.clone();
                     let result = if let Some(field) = active.field.clone() {
                         let expected = active.source.clone();
                         tokio::task::spawn_blocking(move || field.replace(&expected, &commit.text))
@@ -258,6 +302,7 @@ impl VoiceEdit {
                         }
                         return Err(error);
                     }
+                    active.committed = Some(committed);
                 }
                 active.session.complete_commit().map_err(invalid)?;
                 if active.field.is_none() {
@@ -380,6 +425,46 @@ mod tests {
         failed_commit(&mut session, &invalid("selection changed"));
         assert!(!terminal(session.snapshot().phase));
         assert!(session.begin_commit().is_ok());
+    }
+
+    #[test]
+    fn revoked_session_drops_the_draft_and_rejects_old_gui_commands() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = OpenLessBackend::new(
+            openless_core::BackendConfig {
+                data_dir: directory.path().to_owned(),
+                ..Default::default()
+            },
+            openless_core::BackendDependencies::unsupported(),
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let edit = VoiceEdit::default();
+        let mut session = VoiceEditSession::start("source", None).unwrap();
+        session.finish_dictation("draft").unwrap();
+        let id = session.session_id().to_string();
+        runtime.block_on(async {
+            *edit.state.lock().await = Some(Active {
+                session,
+                ticket: SessionId::new(),
+                source: "source".into(),
+                recording: None,
+                committed: None,
+                field: None,
+            });
+            edit.arm();
+            assert!(edit
+                .action(&backend, "commit_voice_edit", "stale-id")
+                .await
+                .is_err());
+            edit.revoke(&backend).await;
+            assert!(edit.snapshot().await.is_none());
+            assert!(!edit.take_arm());
+            assert!(edit
+                .action(&backend, "commit_voice_edit", &id)
+                .await
+                .is_err());
+        });
     }
 
     #[test]

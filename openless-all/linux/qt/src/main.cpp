@@ -44,6 +44,7 @@
 #include <QCursor>
 #include <QScreen>
 #include <QTimer>
+#include <QUuid>
 #include <QUrl>
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
@@ -168,7 +169,7 @@ public:
     }
 };
 
-enum class Surface { Main, Capsule, Qa, VoiceEdit };
+enum class Surface { Main, Capsule, Qa, VoiceEdit, Ask };
 
 /// 顶层容器。主窗口关闭时只隐藏，不退出进程（托盘常驻）。
 class TopLevelWindow : public QWidget {
@@ -240,6 +241,7 @@ public:
     void setExpanded(bool expanded);
     void setInputRegions(const QJsonArray &rects);
     bool isVisible() const { return visible_; }
+    bool isActive() const { return topLevel()->isVisible() && topLevel()->isActiveWindow(); }
     Surface kind() const { return kind_; }
 
 private:
@@ -313,6 +315,15 @@ SurfaceWindow::SurfaceWindow(Surface kind, const QString &baseUrl, const QByteAr
             container_->setAttribute(Qt::WA_ShowWithoutActivating);
             compactSize_ = QSize(680, 520);
             break;
+        case Surface::Ask:
+            windowKind = "ask";
+            // Close through ask_window_hide so transient attachments/references
+            // are revoked as well as hiding the native surface.
+            container_->setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+            container_->setWindowTitle("OpenLess Ask");
+            compactSize_ = QSize(760, 560);
+            expandedSize_ = QSize(900, 720);
+            break;
         case Surface::Qa:
             windowKind = "qa";
             container_->setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
@@ -354,11 +365,14 @@ SurfaceWindow::SurfaceWindow(Surface kind, const QString &baseUrl, const QByteAr
     // 用来单独验证透明/定位（例如塞一个纯色测试页）。
     const char *overrideKey = kind == Surface::Main   ? "OPENLESS_QT_URL_MAIN"
                               : kind == Surface::Qa ? "OPENLESS_QT_URL_QA"
+                              : kind == Surface::Ask ? "OPENLESS_QT_URL_ASK"
                               : kind == Surface::VoiceEdit ? "OPENLESS_QT_URL_VOICE_EDIT"
                                                     : "OPENLESS_QT_URL_CAPSULE";
     url_ = qEnvironmentVariable(overrideKey);
     if (url_.isEmpty()) {
-        url_ = windowKind.isEmpty()
+        url_ = kind == Surface::Ask
+                   ? QString("%1/ask-window/index.html?bridge=http").arg(baseUrl)
+                   : windowKind.isEmpty()
                    ? QString("%1/index.html?bridge=http").arg(baseUrl)
                    : QString("%1/index.html?bridge=http&window=%2").arg(baseUrl, windowKind);
     }
@@ -543,7 +557,7 @@ void SurfaceWindow::setInputRegions(const QJsonArray &rects) {
 }
 
 void SurfaceWindow::setExpanded(bool expanded) {
-    if (kind_ != Surface::Qa || expanded_ == expanded) return;
+    if ((kind_ != Surface::Qa && kind_ != Surface::Ask) || expanded_ == expanded) return;
     expanded_ = expanded;
     topLevel()->resize(expanded ? expandedSize_ : compactSize_);
     view_->resize(expanded ? expandedSize_ : compactSize_);
@@ -641,6 +655,7 @@ int main(int argc, char **argv) {
     // ── 1. 拉起 Rust 后端（无头），从 stdout 里读端口 ────────────────────────
     QString baseUrl = qEnvironmentVariable("OPENLESS_HOST_URL");
     QByteArray sessionToken = qgetenv("OPENLESS_HOST_TOKEN");
+    QString nativeToken = qEnvironmentVariable("OPENLESS_QT_NATIVE_TOKEN");
     QProcess *backend = nullptr;
     if (baseUrl.isEmpty()) {
         backend = new QProcess(&app);
@@ -649,6 +664,8 @@ int main(int argc, char **argv) {
         // 与 Qt 的三个窗口重叠（日志里会出现两份 capsule）。
         QProcessEnvironment backendEnv = QProcessEnvironment::systemEnvironment();
         backendEnv.insert("OPENLESS_HEADLESS", "1");
+        nativeToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        backendEnv.insert("OPENLESS_QT_NATIVE_TOKEN", nativeToken);
         backendEnv.insert("OPENLESS_GUI_EXECUTABLE",
                           qEnvironmentVariable("OPENLESS_LAUNCHER", QCoreApplication::applicationFilePath()));
         backend->setProcessEnvironment(backendEnv);
@@ -757,7 +774,9 @@ int main(int argc, char **argv) {
     SurfaceWindow capsule(Surface::Capsule, baseUrl, sessionToken, &app);
     SurfaceWindow qa(Surface::Qa, baseUrl, sessionToken, &app);
     SurfaceWindow voiceEdit(Surface::VoiceEdit, baseUrl, sessionToken, &app);
+    SurfaceWindow ask(Surface::Ask, baseUrl, sessionToken, &app);
     voiceEdit.load();
+    ask.load();
     mainWindow.load();
     capsule.load();
     qa.load();
@@ -795,6 +814,30 @@ int main(int argc, char **argv) {
 
     // ── 4. 事件：dictation:state 控制胶囊，qa:state 控制问答面板 ────────────
     auto *manager = new QNetworkAccessManager(&app);
+    // Native-only focus proof. This secret is never injected into a renderer;
+    // DOM focus reports cannot authorize recording or background native writes.
+    auto focusSequence = std::make_shared<quint64>(0);
+    auto lastAskFocus = std::make_shared<bool>(false);
+    auto reportAskFocus = [manager, baseUrl, sessionToken, nativeToken, focusSequence, lastAskFocus, &ask]() {
+        if (nativeToken.isEmpty()) return; // external diagnostic hosts stay read-only
+        const bool focused = ask.isActive();
+        if (!focused && !*lastAskFocus) return; // no idle HTTP traffic while hidden
+        *lastAskFocus = focused;
+        QNetworkRequest request(QUrl(baseUrl + "/api/invoke"));
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        request.setRawHeader("X-OpenLess-Token", sessionToken);
+        const auto body = QJsonDocument(QJsonObject{
+            {"command", "ask_native_focus"}, {"args", QJsonObject{
+                {"sequence", static_cast<qint64>(++*focusSequence)},
+                {"focused", focused}, {"nativeToken", nativeToken}}}}).toJson(QJsonDocument::Compact);
+        auto *reply = manager->post(request, body);
+        QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    };
+    QObject::connect(&app, &QGuiApplication::focusWindowChanged, &app,
+                     [reportAskFocus](QWindow *) { reportAskFocus(); });
+    auto *focusHeartbeat = new QTimer(&app);
+    QObject::connect(focusHeartbeat, &QTimer::timeout, &app, reportAskFocus);
+    focusHeartbeat->start(500);
     auto *buffer = new QByteArray();
     auto *stopping = new bool(false);
     auto *capsuleHideTimer = new QTimer(&app);
@@ -802,7 +845,7 @@ int main(int argc, char **argv) {
     QObject::connect(capsuleHideTimer, &QTimer::timeout, [&capsule]() {
         capsule.setVisible(false);
     });
-    auto handleEventFrame = [&mainWindow, &capsule, &qa, &voiceEdit, capsuleHideTimer](const QByteArray &frame) {
+    auto handleEventFrame = [&mainWindow, &capsule, &qa, &voiceEdit, &ask, capsuleHideTimer](const QByteArray &frame) {
         for (const QByteArray &line : frame.split('\n')) {
             if (!line.startsWith("data: ")) continue;
             QJsonParseError error{};
@@ -837,6 +880,24 @@ int main(int argc, char **argv) {
                     QCoreApplication::instance()->setProperty("openlessRestart", true);
                     QCoreApplication::exit(0);
                 }
+            } else if (name == "ask:voice-state") {
+                if (inner.value("active").toBool()) {
+                    capsuleHideTimer->stop();
+                    capsule.setVisible(true);
+                } else {
+                    capsuleHideTimer->start(2500);
+                }
+            } else if (name == "ask:show") {
+                ask.setVisible(true);
+            } else if (name == "ask:hide") {
+                ask.setVisible(false);
+            } else if (name == "ask:expand") {
+                ask.setExpanded(true);
+            } else if (name == "system:session-state" && inner.value("blocked").toBool()) {
+                ask.setVisible(false);
+                voiceEdit.setVisible(false);
+                qa.setVisible(false);
+                capsule.setVisible(false);
             } else if (name == "voice-edit:show") {
                 voiceEdit.setVisible(true);
             } else if (name == "voice-edit:hide") {

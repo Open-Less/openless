@@ -12,6 +12,7 @@ mod events;
 mod local_asr;
 mod recording_events;
 mod voice_edit;
+mod ask;
 mod host;
 mod hotkeys;
 mod shortcut_capture;
@@ -42,6 +43,7 @@ struct Host {
     host_events: tokio::sync::broadcast::Sender<(String, String)>,
     /// core 处在「润色预览」模式时为 true；`get_selection_polish_preview` 用它做门禁。
     selection_preview_pending: std::sync::atomic::AtomicBool,
+    ask: Option<std::sync::Arc<ask::AskHost>>,
     voice_edit: std::sync::Arc<voice_edit::VoiceEdit>,
     text_access: std::sync::Arc<openless_linux_host::TextAccess>,
     global_shortcuts: std::sync::Arc<openless_linux_host::GlobalShortcuts>,
@@ -98,6 +100,9 @@ impl log::Log for StderrLogger {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--ask-pdf-worker") {
+        std::process::exit(ask::pdf_worker());
+    }
     if args.get(1).map(String::as_str) == Some("--ctl") {
         std::process::exit(ctl::run_cli(&args[2..]));
     }
@@ -115,6 +120,7 @@ fn main() {
     // Keep file creation/rotation after ownership, but before any backend startup.
     initialize_logging(&data_dir());
     let host = std::sync::Arc::new(init_host(cli_headless));
+    lifecycle::watch_login(host.clone());
     let lifecycle_runtime = host.runtime.clone().unwrap_or_else(|| std::sync::Arc::new(tokio::runtime::Runtime::new().expect("lifecycle runtime")));
     let signals = {
         let _entered = lifecycle_runtime.enter();
@@ -189,6 +195,7 @@ fn main() {
             host.global_shortcuts.clone(),
             host.x11_hotkeys_active.clone(),
             host.shortcut_recording_active.clone(),
+            if host.headless { None } else { host.ask.clone() },
         );
     }
     // 托盘由这里负责（StatusNotifierItem），而不是渲染宿主：菜单项、本地化
@@ -575,6 +582,7 @@ fn init_host(headless: bool) -> Host {
         headless,
         shutdown: Default::default(),
         backend: None,
+        ask: None,
         runtime: None,
         settings_runtime: None,
         capsule_transcript_visible: std::sync::Mutex::new(false),
@@ -687,6 +695,47 @@ fn init_host(headless: bool) -> Host {
                     }
                 });
             }
+            let ask = std::sync::Arc::new(ask::AskHost::new(runtime_parts.backend.clone(), data_dir(), host.text_access.clone(), runtime.handle().clone()));
+            let mut desktop_events = ask.desktop.subscribe();
+            let desktop_sink = host.host_events.clone();
+            runtime.spawn(async move {
+                loop {
+                    match desktop_events.recv().await {
+                        Ok(event) => { let _ = desktop_sink.send(event); },
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            let mut ask_events = ask.subscribe();
+            let sink = host.host_events.clone();
+            runtime.spawn(async move {
+                loop {
+                    match ask_events.recv().await {
+                        Ok(event) => { let _ = sink.send(("ask:event".into(), ask::public_event(&event).to_string())); }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            let ask_policy = ask.clone();
+            let backend_policy = runtime_parts.backend.clone();
+            let mut policy_events = backend_policy.subscribe();
+            runtime.spawn(async move {
+                let mut keep = backend_policy.get_preferences().qa_save_history;
+                loop {
+                    match policy_events.recv().await {
+                        Ok(event) if matches!(event.kind, openless_core::BackendEventKind::PreferencesChanged(_)) => {},
+                        Err(openless_core::EventRecvError::Lagged(_)) => {},
+                        Err(openless_core::EventRecvError::Closed) => break,
+                        _ => continue,
+                    }
+                    let next = backend_policy.get_preferences().qa_save_history;
+                    if keep && !next { ask_policy.revoke(); }
+                    keep = next;
+                }
+            });
+            host.ask = Some(ask);
             host.backend = Some(runtime_parts.backend);
             host.settings_runtime = Some(runtime_parts.settings_runtime);
             host.host_actions = Some(runtime_parts.host_actions);
@@ -1014,6 +1063,7 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
     use openless_core::{BackendError, BackendErrorCode};
     let invalid = |message: &str| BackendError::new(BackendErrorCode::InvalidState, message);
     if host.shutdown.is_requested() { return Err(invalid("Backend is shutting down")); }
+    if let Some(result) = ask::dispatch(host, command, args) { return result; }
     let backend = || host.backend.as_deref().ok_or_else(|| invalid("Backend unavailable"));
     let runtime = || host.runtime.as_ref().ok_or_else(|| invalid("Runtime unavailable"));
     match command {
@@ -1025,12 +1075,23 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
             }
             Ok(json!({"copied":!text.is_empty()}))
         }
-        "stop_dictation" => {
-            runtime()?.block_on(backend()?.stop_dictation())?;
-            Ok(json!({"stopped":true}))
+        "stop_dictation" | "cancel_dictation" if host.ask.as_ref().is_some_and(|ask| ask.desktop.capsule_action(args.get("sessionId").and_then(Value::as_str), command == "cancel_dictation")) => {
+            Ok(Value::Null)
+        }
+        "stop_dictation" | "cancel_dictation" => {
+            let session: Option<openless_core::SessionId> = args.get("sessionId").map(|id| serde_json::from_value(id.clone()))
+                .transpose().map_err(|_| BackendError::new(BackendErrorCode::InvalidArgument,"Invalid recording session ID"))?;
+            if command == "cancel_dictation" {
+                runtime()?.block_on(backend()?.cancel_dictation(session))?;
+                Ok(json!({"cancelled":true}))
+            } else {
+                if let Some(session) = session { runtime()?.block_on(backend()?.stop_dictation_session(session))?; }
+                else { runtime()?.block_on(backend()?.stop_dictation())?; }
+                Ok(json!({"stopped":true}))
+            }
         }
         "finalize_voice_edit_dictation" | "start_voice_edit_instruction" | "stop_voice_edit_instruction"
-        | "finalize_voice_edit_instruction" | "commit_voice_edit" | "commit_voice_edit_session" | "cancel_voice_edit_session" => {
+        | "finalize_voice_edit_instruction" | "commit_voice_edit" | "commit_voice_edit_session" | "cancel_voice_edit_session" | "revert_voice_edit" => {
             let runtime = runtime()?;
             let Some(id) = args.get("sessionId").and_then(Value::as_str) else {
                 if command == "cancel_voice_edit_session" && runtime.block_on(host.voice_edit.snapshot()).is_none() {
@@ -1039,7 +1100,13 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
                 return Err(BackendError::new(BackendErrorCode::InvalidArgument, "Missing voice edit session ID"));
             };
             if command == "start_voice_edit_instruction" { hotkeys::stop_monitor(&host.mic_monitor); }
-            runtime.block_on(host.voice_edit.action(backend()?, command, id)).map(json_value)
+            if openless_linux_host::session_lifecycle::capture_blocked() && command != "cancel_voice_edit_session" {
+                return Err(invalid("Login session is suspended"));
+            }
+            let result = runtime.block_on(host.voice_edit.action(backend()?, command, id));
+            let snapshot = runtime.block_on(host.voice_edit.snapshot());
+            let _ = host.host_events.send(("voice-edit:state".into(), json_value(snapshot).to_string()));
+            result.map(json_value)
         }
         "confirm_selection_polish_preview" | "revert_selection_voice_preview" => {
             let runtime = runtime()?;
@@ -1062,6 +1129,7 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
 
 fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> {
     if host.shutdown.is_requested() { return Err("Backend is shutting down; no new operation was accepted".into()); }
+    if let Some(result) = ask::dispatch(host, command, _args) { return result.map_err(|error| error.to_string()); }
     if let Some(result) = siwc_api::dispatch(host, command, _args) { return result; }
     if let Some(result) = local_asr::dispatch(host, command, _args) { return result; }
     let dir = data_dir();
@@ -2695,6 +2763,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         "voice_edit_window_open" => {
             let backend = backend.ok_or("Backend unavailable")?;
             let prefs = backend.get_preferences();
+            if openless_linux_host::session_lifecycle::capture_blocked() { return Err("Login session is suspended".into()); }
             if !prefs.voice_edit_enabled { return Err("Enable voice editing first".into()); }
             if host.text_access.status()["enabled"] == true {
                 let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
@@ -2718,6 +2787,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let backend = backend.ok_or("Backend unavailable")?;
             let runtime = host.runtime.as_ref().ok_or("Runtime unavailable")?;
             hotkeys::stop_monitor(&host.mic_monitor);
+            if openless_linux_host::session_lifecycle::capture_blocked() { return Err("Login session is suspended".into()); }
             let snapshot = runtime.block_on(host.voice_edit.start_full_field(backend, host.text_access.clone(), command == "start_voice_edit_session"))?;
             let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
             Ok(json_value(snapshot))
@@ -2843,13 +2913,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             Ok(json!({ "finished": finished }))
         }
         // ── QA / 胶囊窗口级命令 ──────────────────────────────────────
-        "ask_window_open" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            runtime.block_on(backend.services().qa.show()).map_err(|error| error.to_string())?;
-            set_qa_expanded(host, true);
-            Ok(Value::Null)
-        }
         "qa_get_snapshot" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
@@ -2919,6 +2982,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             }))
         }
         "get_capsule_snapshot" => {
+            if let Some(payload) = host.ask.as_ref().and_then(|ask| ask.desktop.capsule()) { return Ok(payload); }
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let replay = backend.replay_events_after(0);
             let dictation = backend.snapshot().dictation;
@@ -3346,9 +3410,19 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
             dispatch_control(host, command, &args)
         })();
         // 全量命令日志：前端只显示友好文案，排障必须能看到到底调了什么。
-        println!("[cmd] {}", message_command(&body));
+        if !matches!(message_command(&body).as_str(), "ask_native_focus" | "ask_sync_editor") {
+            println!("[cmd] {}", message_command(&body));
+        }
         let payload = match reply {
             Ok(value) => json!({ "ok": true, "value": value }),
+            Err(error) if message_command(&body).starts_with("ask_") => {
+                // Provider errors can contain prompts/URLs/credentials; share
+                // Tauri's redaction policy, including a stable symbolic reason.
+                let quiet = message_command(&body) == "ask_native_focus" && error.code == openless_core::BackendErrorCode::InvalidState;
+                let public = ask::public_error(error);
+                if !quiet { log::warn!("[ask] command rejected: {}", public["code"]); }
+                json!({"ok":false,"error":public["message"],"errorCode":public["code"],"reason":public["reason"],"retryable":false})
+            }
             Err(error) => {
                 log::warn!("{}", command_failure_log(&body, &error));
                 control_error(error)
@@ -3524,7 +3598,7 @@ mod http_resource_tests {
             runtime: None, settings_runtime: None, qa_expanded: Default::default(),
             cloud_sync_status_cache: Default::default(), capsule_transcript_visible: Default::default(),
             capsule_language_menu: Default::default(), shortcut_recording_active: Default::default(),
-            host_events, selection_preview_pending: Default::default(), voice_edit: Default::default(),
+            host_events, selection_preview_pending: Default::default(), ask: None, voice_edit: Default::default(),
             text_access: Default::default(), global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(), mic_monitor: Default::default(),
             host_actions: None, action_wake_rx: Default::default(),

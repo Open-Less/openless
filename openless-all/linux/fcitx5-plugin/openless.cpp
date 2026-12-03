@@ -540,6 +540,61 @@ public:
         return true;
     }
 
+    // Standalone Ask keeps an invocation-bound target while its own composer
+    // has focus. Unlike ordinary dictation, every write compares the complete
+    // original surrounding range and consumes the ticket before dispatch.
+    bool captureAskTarget(const std::string &ticket) {
+        if (!captureFocusedDictationTarget(ticket)) return false;
+        const auto &position = dictationInitial_.at(ticket);
+        MaterialPosition checked;
+        if (!replaceMaterialPosition(position, "", checked)) {
+            cancelDictationTarget(ticket);
+            return false;
+        }
+        return true;
+    }
+
+    std::string askTargetSelection(const std::string &ticket) {
+        const auto found = dictationInitial_.find(ticket);
+        if (found == dictationInitial_.end()) return {};
+        const auto &p = found->second;
+        const auto first = utf8::nextNChar(p.text.begin(), std::min(p.cursor, p.anchor));
+        const auto last = utf8::nextNChar(p.text.begin(), std::max(p.cursor, p.anchor));
+        return std::string(first, last);
+    }
+
+    bool commitAskTarget(const std::string &ticket, const std::string &text, bool replace) {
+        const auto target = dictationTargets_.find(ticket);
+        const auto before = dictationInitial_.find(ticket);
+        if (target == dictationTargets_.end() || before == dictationInitial_.end() || materialTargets_.count(ticket) ||
+            target->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
+            !sameMaterialPosition(before->second, materialPosition(target->second)) ||
+            text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
+            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
+        const bool selected = before->second.cursor != before->second.anchor;
+        // CommitString replaces a native selection. Never turn an Insert into
+        // an accidental destructive replacement of an incidental selection.
+        if (replace != selected) return false;
+        MaterialPosition expected;
+        if (!replaceMaterialPosition(before->second, text, expected)) return false;
+        auto *ic = target->second;
+        // Keep only a receipt, never another write permit. A true method reply
+        // acknowledges dispatch; the host must also observe the postimage.
+        materialTargets_[ticket] = {expected, before->second, 1};
+        ic->commitString(text);
+        return true;
+    }
+
+    int32_t askTargetStatus(const std::string &ticket) {
+        const auto target = dictationTargets_.find(ticket);
+        const auto receipt = materialTargets_.find(ticket);
+        if (target == dictationTargets_.end() || receipt == materialTargets_.end() ||
+            target->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) return -1;
+        const auto current = materialPosition(target->second);
+        if (sameMaterialPosition(current, receipt->second.expected)) return 1;
+        return sameMaterialPosition(current, receipt->second.before) ? 0 : -1;
+    }
+
     bool cancelDictationTarget(const std::string &ticket) {
         if (retiredDictationTickets_.insert(ticket).second) {
             retiredDictationOrder_.push_back(ticket);
@@ -1064,6 +1119,10 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");
+    FCITX_OBJECT_VTABLE_METHOD(captureAskTarget, "CaptureAskTarget", "s", "b");
+    FCITX_OBJECT_VTABLE_METHOD(askTargetSelection, "AskTargetSelection", "s", "s");
+    FCITX_OBJECT_VTABLE_METHOD(commitAskTarget, "CommitAskTarget", "ssb", "b");
+    FCITX_OBJECT_VTABLE_METHOD(askTargetStatus, "AskTargetStatus", "s", "i");
     FCITX_OBJECT_VTABLE_METHOD(pasteDictationTarget, "PasteDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(beginMaterialDelivery, "BeginMaterialDelivery", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(materialTargetStatus, "MaterialTargetStatus", "s", "i");

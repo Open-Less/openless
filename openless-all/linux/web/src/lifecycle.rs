@@ -75,6 +75,9 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
     // Revoke accessibility leases before awaiting any potentially slow backend
     // cleanup. Shutdown is cancellation, not stop/transcribe/insert.
     host.text_access.disable();
+    if let Some(ask) = &host.ask {
+        ask.revoke();
+    }
     let _ = host
         .host_events
         .send(("tray:command".into(), "\"quit\"".into()));
@@ -96,13 +99,98 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
     };
     match tokio::time::timeout(Duration::from_secs(10), cleanup).await {
         Ok(Ok(())) => {
-            log::info!("[linux-web] graceful shutdown completed (shutdown did not finalize recording)");
+            log::info!(
+                "[linux-web] graceful shutdown completed (shutdown did not finalize recording)"
+            );
             signals_ready
         }
         _ => {
             log::error!("[linux-web] shutdown cleanup failed or exceeded 10 seconds; exiting without committing or replaying audio");
             false
         }
+    }
+}
+
+/// Optional login1 integration. Failure before the first event means this
+/// installation has no usable login1; failure after binding fails closed.
+pub(super) fn watch_login(host: Arc<crate::Host>) {
+    use openless_linux_host::session_lifecycle as login;
+    // Do not publish recording readiness before the initial login1 snapshot.
+    // An absent bus releases this startup fence without failing the host.
+    login::fence_capture(true);
+    let (ready, initial) = std::sync::mpsc::sync_channel(1);
+    let started = std::thread::Builder::new()
+        .name("openless-login1".into())
+        .spawn(move || {
+            use openless_linux_host::session_lifecycle::{
+                self as login, SessionEvent, SessionState,
+            };
+            let mut state = SessionState::default();
+            let observed = AtomicBool::new(false);
+            let mut restore_access = !host.headless;
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut apply = |event| {
+                observed.store(true, Ordering::Release);
+                let was_blocked = state.blocked();
+                let blocked = state.apply(event);
+                login::fence_capture(blocked);
+                if blocked {
+                    restore_access |= host.text_access.status()["enabled"] == true;
+                    host.text_access.disable();
+                    if let Some(ask) = &host.ask {
+                        ask.revoke();
+                    }
+                    crate::hotkeys::stop_monitor(&host.mic_monitor);
+                    host.selection_preview_pending
+                        .store(false, Ordering::Release);
+                    if let (Some(backend), Some(runtime)) = (&host.backend, &host.runtime) {
+                        runtime.block_on(async {
+                            let _ = backend.cancel_active_voice_session(None).await;
+                            let _ = backend.services().selection.cancel(None).await;
+                            host.voice_edit.revoke(backend).await;
+                        });
+                    }
+                } else if was_blocked && !host.shutdown.is_requested() {
+                    if restore_access && !host.headless {
+                        if let Err(error) = host.text_access.enable() {
+                            log::info!("[login1] text target reprobe: {error}");
+                        }
+                    }
+                    restore_access = false;
+                    if let (Some(backend), Some(runtime)) = (&host.backend, &host.runtime) {
+                        let devices =
+                            runtime.block_on(backend.services().platform.microphone_devices());
+                        let count = devices.map(|devices| devices.len()).unwrap_or_default();
+                        let _ = host.host_events.send((
+                            "microphone:devices-changed".into(),
+                            serde_json::json!({"count":count}).to_string(),
+                        ));
+                    }
+                }
+                if !blocked {
+                    restore_access = false;
+                }
+                let _ = ready.try_send(());
+                let _ = host.host_events.send((
+                    "system:session-state".into(),
+                    serde_json::json!({"blocked":blocked}).to_string(),
+                ));
+            };
+            if let Err(error) = login::watch(&mut apply, stop) {
+                if observed.load(Ordering::Acquire) {
+                    apply(SessionEvent::Lost);
+                } else {
+                    login::fence_capture(false);
+                    let _ = ready.try_send(());
+                }
+                log::warn!("[login1] lifecycle observer unavailable: {error}");
+            }
+        });
+    if let Err(error) = started {
+        login::fence_capture(false);
+        log::warn!("[login1] could not start optional observer: {error}");
+    } else if initial.recv_timeout(Duration::from_secs(8)).is_err() {
+        log::warn!("[login1] initial probe delayed; capture remains fenced until it completes");
     }
 }
 
