@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -19,7 +20,7 @@ from urllib.request import urlopen
 spec = importlib.util.spec_from_file_location('mirror', Path(__file__).with_name('mirror-oss.py'))
 mirror = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mirror)
-PROOF = 'SHA256SUMS.minisig'
+PROOF = mirror.BETA_PROOF
 
 
 def git(*args):
@@ -60,15 +61,14 @@ def proof_comment(tag, sha):
     return f'OpenLess Beta {tag} source {sha}'
 
 
+def verify_public_tag(tag, sha):
+    if mirror.public_tag_commit(mirror.DEFAULT_REPO, tag) != sha:
+        raise ValueError('Public tag does not resolve to the measured source commit')
+
+
 def public_key(sha, path):
     config = json.loads(git('show', f'{sha}:openless-all/macos/src-tauri/tauri.conf.json'))
     path.write_bytes(base64.b64decode(config['plugins']['updater']['pubkey'], validate=True))
-
-
-def verify_proof(directory, key, tag, sha):
-    subprocess.run(['minisign', '-Vqm', directory / 'SHA256SUMS', '-p', key, '-x', directory / PROOF], check=True)
-    if (directory / PROOF).read_text().splitlines()[2] != 'trusted comment: ' + proof_comment(tag, sha):
-        raise ValueError('Release proof is for a different commit or tag')
 
 
 def updater_manifests(directory, tag, date, output, key, digests):
@@ -93,23 +93,24 @@ def seal(directory, sha):
         subprocess.run(['minisign', '-Sm', directory / 'SHA256SUMS', '-s', private, '-x', directory / PROOF,
                         '-t', proof_comment(tag, sha)], input=os.environ.pop('TAURI_SIGNING_PRIVATE_KEY_PASSWORD', '') + '\n',
                        text=True, check=True)
-        verify_proof(directory, public, tag, sha)
+        mirror.verify_beta_proof(directory, public, tag, sha)
 
 
 def activate(directory, sha):
     tag, required = source_release(sha)
+    verify_public_tag(tag, sha)
     bucket = os.environ['OSS_BUCKET']
     if not bucket or not os.environ['RCLONE_CONFIG_OSS_ACCESS_KEY_ID'] or not os.environ['RCLONE_CONFIG_OSS_SECRET_ACCESS_KEY']:
         raise ValueError('Missing OSS release credentials')
     repo = mirror.DEFAULT_REPO
-    endpoint = f'repos/{repo}/releases/tags/{tag}'
     def api(*args):
         return json.loads(subprocess.check_output(['gh', 'api', *args]))
-    release = api(endpoint)
+    pages = api('--paginate', '--slurp', f'repos/{repo}/releases?per_page=100')
+    releases = [r for page in pages for r in page]
+    release, = [r for r in releases if r['tag_name'] == tag]
     if release['tag_name'] != tag or not release['prerelease']:
         raise ValueError('Expected a Beta prerelease')
-    pages = api('--paginate', '--slurp', f'repos/{repo}/releases?per_page=100')
-    newest = mirror.select_releases([r for page in pages for r in page], 'beta').get('beta')
+    newest = mirror.select_releases(releases, 'beta').get('beta')
     if newest and newest['tag_name'] != tag and mirror.release_sort_key(newest) >= mirror.release_sort_key(release):
         raise ValueError(f'Newer Beta is already public: {newest["tag_name"]}')
     digests = inventory(directory, required)
@@ -117,7 +118,7 @@ def activate(directory, sha):
     with tempfile.TemporaryDirectory() as scratch:
         key = Path(scratch) / 'public'
         public_key(sha, key)
-        verify_proof(directory, key, tag, sha)
+        mirror.verify_beta_proof(directory, key, tag, sha)
         manifests = Path(scratch) / 'updates'
         updater_manifests(directory, tag, '', manifests, key, digests)
         if release['draft']:
@@ -165,10 +166,7 @@ def observe(sha, deadline, start=None):
             with urlopen(f'{download}/{PROOF}', timeout=10) as response:
                 return response.read(16384)
         (root / PROOF).write_bytes(wait_for(fetch_proof, deadline))
-        refs = dict(reversed(line.split('\t')) for line in git('ls-remote', f'https://github.com/{repo}.git',
-                    f'refs/tags/{tag}', f'refs/tags/{tag}^{{}}').splitlines())
-        if refs.get(f'refs/tags/{tag}^{{}}', refs.get(f'refs/tags/{tag}')) != sha:
-            raise ValueError('Public tag does not resolve to the measured source commit')
+        verify_public_tag(tag, sha)
         with urlopen(f'https://api.github.com/repos/{repo}/releases/tags/{tag}', timeout=20) as response:
             release = json.load(response)
         if release['draft'] or not release['prerelease'] or release['tag_name'] != tag:
@@ -178,7 +176,7 @@ def observe(sha, deadline, start=None):
         digests = mirror.download_assets(release, repo, stage)
         key = root / 'public'
         public_key(sha, key)
-        verify_proof(stage, key, tag, sha)
+        mirror.verify_beta_proof(stage, key, tag, sha)
         hashes = inventory(stage, required)
         if ({k: v for k, v in digests.items() if k not in ('SHA256SUMS', PROOF)} != hashes
                 or {a['name'] for a in release['assets']} != set(digests)):
@@ -214,6 +212,7 @@ def observe(sha, deadline, start=None):
         elapsed = time.monotonic() - start if start is not None else None
         print(json.dumps(dict(source=sha, tag=tag, verified_assets=len(digests), verified_manifests=len(tasks)-len(digests),
                               commit_to_verified_seconds=elapsed, within_30s=elapsed <= 30 if elapsed is not None else None)))
+        return elapsed
 
 
 if __name__ == '__main__':
@@ -242,9 +241,16 @@ if __name__ == '__main__':
         if not cmd:
             parser.error('Provide a command that creates and pushes a new source commit and release tag')
         start = time.monotonic()
-        subprocess.run(cmd, check=True)
-        after = git('rev-parse', 'HEAD')
-        subprocess.run(['git', 'merge-base', '--is-ancestor', before, after], check=True)
-        if before == after or not git('diff', '--name-only', before, after, '--', 'openless-all', 'scripts/cicd/ios-source.rev'):
-            raise ValueError('Measurement requires a new source commit')
-        observe(after, start + args.timeout, start)
+        try:
+            subprocess.run(cmd, check=True)
+            after = git('rev-parse', 'HEAD')
+            subprocess.run(['git', 'merge-base', '--is-ancestor', before, after], check=True)
+            edits = git('diff', '--name-only', before, after, '--', 'openless-all', 'scripts/cicd/ios-source.rev').splitlines()
+            if before == after or not any(not name.endswith('.md') for name in edits):
+                raise ValueError('Measurement requires a new product source commit')
+            elapsed = observe(after, start + args.timeout, start)
+        except Exception as error:
+            print(json.dumps(dict(verified=False, within_30s=False, elapsed_seconds=time.monotonic()-start,
+                                  reason=str(error))), file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0 if elapsed <= 30 else 2)
