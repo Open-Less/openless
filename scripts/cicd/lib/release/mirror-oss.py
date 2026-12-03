@@ -19,6 +19,7 @@ import urllib.parse
 DEFAULT_REPO = "Open-Less/openless"
 DEFAULT_CDN_BASE = "https://dl.aeoform.com"
 SIGNATURE_INDEX = "updater-signatures.json"
+BETA_CACHE_CONTROL = 'public, no-cache, max-age=0, must-revalidate'
 
 UPDATER_TARGETS = {
     "darwin-aarch64": r"^OpenLess_aarch64\.app\.tar\.gz$",
@@ -197,7 +198,7 @@ def download_assets(release: dict, repo: str, stage_dir: Path) -> dict[str, str]
         name = asset['name']
         if Path(name).name != name or '\\' in name or name in ('', '.', '..') or name in assets:
             raise ValueError(f'Invalid or duplicate asset name: {name}')
-        if not (re.search(r'\.(dmg|exe|msi|deb|rpm|apk|hap|ipa|sig|tar\.gz)$', name) or name in (SIGNATURE_INDEX, 'SHA256SUMS')):
+        if not (re.search(r'\.(dmg|exe|msi|deb|rpm|apk|hap|ipa|sig|tar\.gz)$', name) or name in (SIGNATURE_INDEX, 'SHA256SUMS', 'SHA256SUMS-linux', 'SHA256SUMS.minisig')):
             continue
         url = asset['browser_download_url']
         if not url.startswith(prefix) or urllib.parse.unquote(url[len(prefix):]) != name:
@@ -332,7 +333,8 @@ def main() -> None:
                             shutil.copy2(matched[0], alias_dir / alias_name)
                     if any(alias_dir.iterdir()):
                         rclone_copy_dir(alias_dir, f"oss:{bucket}/releases/latest", "public, max-age=300", 600)
-                rclone_copy_dir(channel_dir, f"oss:{bucket}/updates/{channel}", "public, max-age=60", 180)
+                cache_control = BETA_CACHE_CONTROL if channel == 'beta' else 'public, max-age=60'
+                rclone_copy_dir(channel_dir, f"oss:{bucket}/updates/{channel}", cache_control, 180)
                 print(f"[mirror] mirrored {channel}: {tag}", flush=True)
             except Exception as exc:
                 failures.append(channel)

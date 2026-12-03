@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Seal an all-platform Beta, or time a new source commit through public readback."""
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import urlopen
+
+spec = importlib.util.spec_from_file_location('mirror', Path(__file__).with_name('mirror-oss.py'))
+mirror = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mirror)
+PROOF = 'SHA256SUMS.minisig'
+
+
+def git(*args):
+    return subprocess.check_output(['git', *args], text=True).strip()
+
+
+def source_release(sha):
+    if not re.fullmatch(r'[0-9a-f]{40}', sha):
+        raise ValueError('Expected a full source commit SHA')
+    version = git('show', f'{sha}:VERSION')
+    if not re.fullmatch(r'\d+\.\d+\.\d+-Beta\.\d+', version):
+        raise ValueError(f'Expected a Beta source version, got {version}')
+    revision = git('show', f'{sha}:openless-all/linux/host/package-revision')
+    tag = f'v{version}-tauri'
+    required = {f'OpenLess_{version}_{arch}.dmg' for arch in ('aarch64', 'x64')}
+    required.update(f'OpenLess_{arch}.app.tar.gz' for arch in ('aarch64', 'x86_64'))
+    required.update(f'OpenLess_{version}_{abi}.apk' for abi in ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'))
+    required.update(f'OpenLess-Linux-{version}-{revision}-x86_64.{ext}' for ext in ('deb', 'rpm'))
+    required.update([f'OpenLess_{version}_x64-setup.exe', f'OpenLess_{version}_ios_arm64-{sha[:8]}-signed.ipa',
+                     'OpenLess_harmony_arm64.hap', mirror.SIGNATURE_INDEX])
+    return tag, required
+
+
+def inventory(directory, required):
+    hashes = {}
+    for line in (directory / 'SHA256SUMS').read_text().splitlines():
+        match = re.fullmatch(r'([a-f0-9]{64}) +\*?([a-zA-Z0-9][a-zA-Z0-9_.+-]*)', line)
+        if not match or match[2] in hashes or match[2] in ('SHA256SUMS', PROOF):
+            raise ValueError(f'Invalid release inventory entry: {line}')
+        hashes[match[2]] = match[1]
+    missing = required - hashes.keys()
+    if missing:
+        raise ValueError(f'Missing Beta deliverables: {sorted(missing)}')
+    return hashes
+
+
+def proof_comment(tag, sha):
+    return f'OpenLess Beta {tag} source {sha}'
+
+
+def public_key(sha, path):
+    config = json.loads(git('show', f'{sha}:openless-all/macos/src-tauri/tauri.conf.json'))
+    path.write_bytes(base64.b64decode(config['plugins']['updater']['pubkey'], validate=True))
+
+
+def verify_proof(directory, key, tag, sha):
+    subprocess.run(['minisign', '-Vqm', directory / 'SHA256SUMS', '-p', key, '-x', directory / PROOF], check=True)
+    if (directory / PROOF).read_text().splitlines()[2] != 'trusted comment: ' + proof_comment(tag, sha):
+        raise ValueError('Release proof is for a different commit or tag')
+
+
+def updater_manifests(directory, tag, date, output, key, digests):
+    def verify(payload, signature):
+        detached = key.parent / 'updater.minisig'
+        detached.write_bytes(base64.b64decode(signature, validate=True))
+        subprocess.run(['minisign', '-Vqm', payload, '-p', key, '-x', detached], check=True)
+    mirror.generate_manifests(directory, tag, 'beta', date, output, verify, mirror.DEFAULT_CDN_BASE, digests)
+
+
+def seal(directory, sha):
+    tag, required = source_release(sha)
+    hashes = inventory(directory, required)
+    files = {p.name for p in directory.iterdir() if p.is_file()} - {'SHA256SUMS', PROOF}
+    if files != hashes.keys():
+        raise ValueError('A full fresh Beta must contain every signed inventory entry in this build')
+    with tempfile.TemporaryDirectory() as scratch:
+        private = Path(scratch) / 'key'
+        private.write_bytes(base64.b64decode(os.environ.pop('TAURI_SIGNING_PRIVATE_KEY'), validate=True))
+        public = Path(scratch) / 'public'
+        public_key(sha, public)
+        subprocess.run(['minisign', '-Sm', directory / 'SHA256SUMS', '-s', private, '-x', directory / PROOF,
+                        '-t', proof_comment(tag, sha)], input=os.environ.pop('TAURI_SIGNING_PRIVATE_KEY_PASSWORD', '') + '\n',
+                       text=True, check=True)
+        verify_proof(directory, public, tag, sha)
+
+
+def activate(directory, sha):
+    tag, required = source_release(sha)
+    bucket = os.environ['OSS_BUCKET']
+    if not bucket or not os.environ['RCLONE_CONFIG_OSS_ACCESS_KEY_ID'] or not os.environ['RCLONE_CONFIG_OSS_SECRET_ACCESS_KEY']:
+        raise ValueError('Missing OSS release credentials')
+    repo = mirror.DEFAULT_REPO
+    endpoint = f'repos/{repo}/releases/tags/{tag}'
+    def api(*args):
+        return json.loads(subprocess.check_output(['gh', 'api', *args]))
+    release = api(endpoint)
+    if release['tag_name'] != tag or not release['prerelease']:
+        raise ValueError('Expected a Beta prerelease')
+    pages = api('--paginate', '--slurp', f'repos/{repo}/releases?per_page=100')
+    newest = mirror.select_releases([r for page in pages for r in page], 'beta').get('beta')
+    if newest and newest['tag_name'] != tag and mirror.release_sort_key(newest) >= mirror.release_sort_key(release):
+        raise ValueError(f'Newer Beta is already public: {newest["tag_name"]}')
+    digests = inventory(directory, required)
+    digests.update({name: mirror.file_digest(directory / name) for name in ('SHA256SUMS', PROOF)})
+    with tempfile.TemporaryDirectory() as scratch:
+        key = Path(scratch) / 'public'
+        public_key(sha, key)
+        verify_proof(directory, key, tag, sha)
+        manifests = Path(scratch) / 'updates'
+        updater_manifests(directory, tag, '', manifests, key, digests)
+        if release['draft']:
+            subprocess.run(['gh', 'release', 'upload', tag, str(directory / PROOF), '--repo', repo, '--clobber'], check=True)
+        assets = api(f'repos/{repo}/releases/{release["id"]}/assets?per_page=100')
+        if {a['name']: a['digest'] for a in assets} != {n: 'sha256:' + h for n, h in digests.items()}:
+            raise ValueError('GitHub release assets differ from the signed checksums')
+        mirror.rclone_copy_dir(directory, f'oss:{bucket}/releases/{tag}', 'public, max-age=31536000, immutable', 3600)
+        if release['draft']:
+            release = api(f'repos/{repo}/releases/{release["id"]}', '--method', 'PATCH',
+                          '-F', 'draft=false', '-F', 'prerelease=true', '-f', 'make_latest=false')
+        if release['draft'] or not release['published_at']:
+            raise ValueError('GitHub did not publish this Beta')
+        for path in manifests.glob('*.json'):
+            doc = json.loads(path.read_bytes())
+            doc['pub_date'] = release['published_at']
+            path.write_text(json.dumps(doc, indent=2) + '\n')
+        mirror.rclone_copy_dir(manifests, f'oss:{bucket}/updates/beta', mirror.BETA_CACHE_CONTROL, 180)
+
+
+def wait_for(get, deadline):
+    while True:
+        try:
+            value = get()
+            if value is not None:
+                return value
+        except HTTPError as error:
+            if error.code not in (404, 408, 429, 500, 502, 503, 504):
+                raise
+        except (URLError, TimeoutError):
+            pass
+        if time.monotonic() >= deadline:
+            raise TimeoutError('Timed out waiting for the public Beta')
+        time.sleep(2)
+
+
+def observe(sha, deadline, start=None):
+    tag, required = source_release(sha)
+    repo = mirror.DEFAULT_REPO
+    cdn = mirror.DEFAULT_CDN_BASE
+    download = f'https://github.com/{repo}/releases/download/{tag}'
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        def fetch_proof():
+            with urlopen(f'{download}/{PROOF}', timeout=10) as response:
+                return response.read(16384)
+        (root / PROOF).write_bytes(wait_for(fetch_proof, deadline))
+        refs = dict(reversed(line.split('\t')) for line in git('ls-remote', f'https://github.com/{repo}.git',
+                    f'refs/tags/{tag}', f'refs/tags/{tag}^{{}}').splitlines())
+        if refs.get(f'refs/tags/{tag}^{{}}', refs.get(f'refs/tags/{tag}')) != sha:
+            raise ValueError('Public tag does not resolve to the measured source commit')
+        with urlopen(f'https://api.github.com/repos/{repo}/releases/tags/{tag}', timeout=20) as response:
+            release = json.load(response)
+        if release['draft'] or not release['prerelease'] or release['tag_name'] != tag:
+            raise ValueError('Expected the public GitHub prerelease for this tag')
+        stage = root / 'github'
+        stage.mkdir()
+        digests = mirror.download_assets(release, repo, stage)
+        key = root / 'public'
+        public_key(sha, key)
+        verify_proof(stage, key, tag, sha)
+        hashes = inventory(stage, required)
+        if ({k: v for k, v in digests.items() if k not in ('SHA256SUMS', PROOF)} != hashes
+                or {a['name'] for a in release['assets']} != set(digests)):
+            raise ValueError('Public GitHub files differ from the signed inventory')
+
+        expected = root / 'manifests'
+        updater_manifests(stage, tag, release['published_at'], expected, key, digests)
+
+        def check_asset(item):
+            name, wanted = item
+            def get():
+                with urlopen(f'{cdn}/releases/{tag}/{quote(name)}', timeout=45) as response:
+                    checksum = hashlib.sha256()
+                    for block in iter(lambda: response.read(1024 * 1024), b''):
+                        checksum.update(block)
+                if checksum.hexdigest() != wanted:
+                    raise ValueError(f'Public CDN digest mismatch for {name}')
+                return True
+            wait_for(get, deadline)
+
+        def check_manifest(path):
+            wanted = json.loads(path.read_bytes())
+            def get():
+                with urlopen(f'{cdn}/updates/beta/{path.name}', timeout=10) as response:
+                    actual = json.load(response)
+                return True if actual == wanted else None
+            wait_for(get, deadline)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            tasks = [pool.submit(check_manifest, p) for p in expected.glob('*.json')]
+            tasks.extend(pool.submit(check_asset, item) for item in digests.items())
+            for task in tasks:
+                task.result()
+        elapsed = time.monotonic() - start if start is not None else None
+        print(json.dumps(dict(source=sha, tag=tag, verified_assets=len(digests), verified_manifests=len(tasks)-len(digests),
+                              commit_to_verified_seconds=elapsed, within_30s=elapsed <= 30 if elapsed is not None else None)))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='action', required=True)
+    for mode in ('seal', 'activate'):
+        signing = sub.add_parser(mode)
+        signing.add_argument('directory', type=Path)
+        signing.add_argument('sha')
+    check = sub.add_parser('observe')
+    check.add_argument('sha')
+    check.add_argument('--timeout', type=int, default=60)
+    measure = sub.add_parser('measure', help='Run the source commit and release command under the observer clock')
+    measure.add_argument('--timeout', type=int, default=7200)
+    measure.add_argument('command', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.action == 'seal':
+        seal(args.directory, args.sha)
+    elif args.action == 'activate':
+        activate(args.directory, args.sha)
+    elif args.action == 'observe':
+        observe(args.sha, time.monotonic() + args.timeout)
+    else:
+        before = git('rev-parse', 'HEAD')
+        cmd = args.command[1:] if args.command[:1] == ['--'] else args.command
+        if not cmd:
+            parser.error('Provide a command that creates and pushes a new source commit and release tag')
+        start = time.monotonic()
+        subprocess.run(cmd, check=True)
+        after = git('rev-parse', 'HEAD')
+        subprocess.run(['git', 'merge-base', '--is-ancestor', before, after], check=True)
+        if before == after or not git('diff', '--name-only', before, after, '--', 'openless-all', 'scripts/cicd/ios-source.rev'):
+            raise ValueError('Measurement requires a new source commit')
+        observe(after, start + args.timeout, start)

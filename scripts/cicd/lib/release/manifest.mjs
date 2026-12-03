@@ -282,6 +282,7 @@ export function writeSha256Sums(directory, { retainedRemoteHashes = null, localD
     for (const [name, digest] of pairs) {
       if (
         name !== SHA256SUMS_NAME &&
+        name !== 'SHA256SUMS.minisig' &&
         !name.endsWith('.sig') &&
         !name.startsWith('.') &&
         /^[0-9a-f]{64}$/i.test(String(digest))
@@ -295,6 +296,7 @@ export function writeSha256Sums(directory, { retainedRemoteHashes = null, localD
     .filter(
       (name) =>
         name !== SHA256SUMS_NAME &&
+        name !== 'SHA256SUMS.minisig' &&
         !name.endsWith('.sig') &&
         !name.startsWith('.'),
     )

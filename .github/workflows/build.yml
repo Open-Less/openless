@@ -86,6 +86,9 @@ on:
       source_ref:
         type: string
         default: ''
+      full_beta:
+        type: boolean
+        default: false
       macos_arm_runner:
         type: string
         default: ''
@@ -599,7 +602,7 @@ jobs:
           path: ${{ steps.apk.outputs.apk_dir }}/*
 
   ios:
-    name: Build iOS Unsigned IPA
+    name: Build iOS ${{ inputs.full_beta && 'Signed' || 'Unsigned' }} IPA
     needs: [plan]
     if: needs.plan.outputs.build_ios == 'true'
     runs-on: xcode-27
@@ -607,7 +610,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.plan.outputs.ios_sha }}
+          ref: ${{ inputs.full_beta && needs.plan.outputs.source_sha || needs.plan.outputs.ios_sha }}
           submodules: false
           persist-credentials: false
 
@@ -616,6 +619,18 @@ jobs:
           ref: ${{ needs.plan.outputs.source_sha }}
           path: release-tools
           persist-credentials: false
+
+      - uses: actions/checkout@v6
+        if: inputs.full_beta && needs.plan.outputs.source_sha != needs.plan.outputs.ios_sha
+        with:
+          ref: ${{ needs.plan.outputs.ios_sha }}
+          path: mobile-source
+          sparse-checkout: openless-all/ios
+          persist-credentials: false
+
+      - name: Use the pinned iOS host with the release commit's shared Core
+        if: inputs.full_beta && needs.plan.outputs.source_sha != needs.plan.outputs.ios_sha
+        run: rsync -a mobile-source/openless-all/ios/ openless-all/ios/
 
       - name: Resolve Xcode version
         id: xcode
@@ -635,21 +650,41 @@ jobs:
           profile: release
           workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
 
-      - name: Build, validate & package unsigned iOS IPA
+      - name: Build and validate iOS device product
         id: ios_pkg
         env:
           OPENLESS_IOS_SOURCE_DIR: ${{ github.workspace }}/openless-all/ios
           FULL_VERSION: ${{ needs.plan.outputs.version }}
+          FULL_BETA: ${{ inputs.full_beta }}
         run: |
           set -euo pipefail
           version=${FULL_VERSION%%[-+]*}
           revision=$(node --input-type=module -e 'import {readPackageRevision} from "./release-tools/scripts/cicd/lib/version.mjs"; console.log(readPackageRevision())')
           printf 'MARKETING_VERSION = %s\nCURRENT_PROJECT_VERSION = %s\n' "$version" "$revision" > openless-all/ios/Config/Version.xcconfig
-          node release-tools/scripts/cicd/cli.mjs ios \
-            --target device \
-            --mode release \
-            --signing unsigned \
-            --output-dir "$RUNNER_TEMP/ios-ipa-out"
+          args=(--output-dir "$RUNNER_TEMP/ios-ipa-out")
+          if [ "$FULL_BETA" = true ]; then args=(--no-ipa --output-dir "$RUNNER_TEMP/ios-device-product"); fi
+          node release-tools/scripts/cicd/cli.mjs ios --target device --mode release --signing unsigned "${args[@]}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Sign iOS app and keyboard and validate the exported IPA
+        if: inputs.full_beta
+        env:
+          SOURCE: ${{ needs.plan.outputs.source_sha }}
+          FULL_VERSION: ${{ needs.plan.outputs.version }}
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          IOS_KEYBOARD_PROFILE_BASE64: ${{ secrets.IOS_KEYBOARD_PROFILE_BASE64 }}
+        run: |
+          python3 release-tools/scripts/cicd/lib/release/sign-ios-device.py "$RUNNER_TEMP/ios-device-product/OpenLess.app" \
+            "$RUNNER_TEMP/ios-ipa-out/OpenLess_${FULL_VERSION}_ios_arm64-${SOURCE:0:8}-signed.ipa" openless-all/ios/scripts/validate-product.py
+
+      - name: Verify delivered IPA version and build
+        env:
+          version: ${{ steps.ios_pkg.outputs.version }}
+          revision: ${{ steps.ios_pkg.outputs.revision }}
+        run: |
           python3 - "$RUNNER_TEMP/ios-ipa-out" "$version" "$revision" <<'PY'
           import pathlib, plistlib, sys, zipfile
           ipa, = pathlib.Path(sys.argv[1]).glob('*.ipa')
@@ -658,7 +693,7 @@ jobs:
               assert (plist['CFBundleShortVersionString'], plist['CFBundleVersion']) == tuple(sys.argv[2:])
           PY
 
-      - name: Upload iOS unsigned IPA
+      - name: Upload iOS IPA
         uses: actions/upload-artifact@v6
         with:
           name: openless-ios-arm64
@@ -741,15 +776,30 @@ jobs:
             openless-all/app/target/harmony-cache/mobile-rime/data
           key: ${{ steps.harmony_rime_cache.outputs.cache-primary-key }}
 
-      - name: Upload HarmonyOS unsigned HAP
+      - name: Stage the verified release-signed HAP
+        if: inputs.full_beta
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          root=openless-all/app/target/harmony-packages
+          sdk="$HOME/.local/share/harmony/current"
+          test -s "$sdk/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar"
+          command -v java
+          bash openless-all/harmony/scripts/verify-harmony-hap.sh "$root/OpenLess_harmony_arm64-signed.hap" "$sdk" "${VERSION%%[-+]*}" "$(cat openless-all/linux/host/package-revision)"
+          mkdir -p "$RUNNER_TEMP/signed-hap"
+          cp "$root/OpenLess_harmony_arm64-signed.hap" "$RUNNER_TEMP/signed-hap/OpenLess_harmony_arm64.hap"
+          (cd "$RUNNER_TEMP/signed-hap" && sha256sum ./OpenLess_harmony_arm64.hap > SHA256SUMS)
+
+      - name: Upload HarmonyOS HAP
         uses: actions/upload-artifact@v6
         with:
           name: openless-harmony-arm64
           retention-days: 14
           if-no-files-found: error
           path: |
-            openless-all/app/target/harmony-packages/OpenLess_harmony_arm64.hap
-            openless-all/app/target/harmony-packages/SHA256SUMS
+            ${{ inputs.full_beta && format('{0}/signed-hap', runner.temp) || 'openless-all/app/target/harmony-packages' }}/OpenLess_harmony_arm64.hap
+            ${{ inputs.full_beta && format('{0}/signed-hap', runner.temp) || 'openless-all/app/target/harmony-packages' }}/SHA256SUMS
 
   linux:
     name: Build Linux Packages (.deb & .rpm)

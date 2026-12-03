@@ -51,7 +51,7 @@ export function readGithubRelease(tag, repository = resolveRepository(), env = p
   return JSON.parse(res.stdout);
 }
 
-export function buildReleaseNotesPrelude() {
+export function buildReleaseNotesPrelude(fullBeta = false) {
   return [
     '### macOS 用户首次安装提示',
     '',
@@ -67,7 +67,8 @@ export function buildReleaseNotesPrelude() {
     '',
     '- `vX.Y.Z-tauri` 为正式版（Stable），通过 `/updates/stable/` 更新源分发。',
     '- `vX.Y.Z-Beta.N-tauri` 为测试版（Beta pre-release），仅向开启 Beta 频道的客户端推送，不影响 Stable 用户。',
-    '- Android 真机推荐下载 `OpenLess_<version>_arm64-v8a.apk`；iOS 未签名包（`.ipa`）可通过自签工具或侧载工具安装。',
+    '- Android 真机推荐下载 `OpenLess_<version>_arm64-v8a.apk`。',
+    fullBeta ? '- iOS 的签名 IPA 供分发描述文件覆盖的设备侧载。' : '- iOS 未签名包（`.ipa`）可通过自签工具或侧载工具安装。',
     '',
   ].join('\n');
 }
@@ -97,7 +98,7 @@ export function prepareDraftRelease({
   const existing = readGithubRelease(tag, repository, env);
   if (!existing) {
     const notesPath = join(ensureScratchDir('openless-release-notes-'), 'prelude.md');
-    writeFileSync(notesPath, buildReleaseNotesPrelude(), 'utf8');
+    writeFileSync(notesPath, buildReleaseNotesPrelude(env.OPENLESS_FULL_BETA === 'true'), 'utf8');
     const createArgs = [
       'release',
       'create',
@@ -156,7 +157,7 @@ function isPublishableReleaseAsset(fileName) {
     fileName.startsWith('OpenLess_macos_') ||
     fileName.startsWith('OpenLess_windows_') ||
     fileName.startsWith('OpenLess_android_') ||
-    fileName.includes('-signed.') ||
+    (fileName.includes('-signed.') && !fileName.endsWith('-signed.ipa')) ||
     fileName.startsWith('OpenLess-android-debug-') ||
     fileName === 'openless.exe' ||
     fileName.endsWith('.pdb') ||
