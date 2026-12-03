@@ -5,6 +5,28 @@ on:
 permissions:
   contents: read
 jobs:
+  apk-certificate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Inspect the deployed SDK's signing certificate output format
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.openless.measure"><uses-sdk android:minSdkVersion="24"/><application/></manifest>' > AndroidManifest.xml
+          tools=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -type d | grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          platform=$(find "$ANDROID_HOME/platforms" -maxdepth 1 -type d | grep -E '/android-[0-9]+$' | sort -V | tail -1)
+          "$tools/aapt2" link --manifest AndroidManifest.xml -I "$platform/android.jar" -o unsigned.apk
+          keytool -genkeypair -noprompt -storetype PKCS12 -storepass fixture -keypass fixture -alias fixture -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Fixture' -keystore fixture.p12
+          "$tools/apksigner" sign --ks fixture.p12 --ks-pass pass:fixture --out signed.apk unsigned.apk
+          "$tools/apksigner" verify --print-certs --print-certs-pem signed.apk > cert.txt
+          cat cert.txt
+          keytool -exportcert -keystore fixture.p12 -storepass fixture -alias fixture -file expected.der
+          python3 - <<'PY'
+          import re, ssl
+          from pathlib import Path
+          certs = re.findall(r'-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----', Path('cert.txt').read_text())
+          assert {ssl.PEM_cert_to_DER_cert(cert) for cert in certs} == {Path('expected.der').read_bytes()}
+          PY
   contract:
     name: Verify release-key interoperability, activation and public observer
     runs-on: ubuntu-24.04
