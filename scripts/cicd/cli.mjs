@@ -156,6 +156,8 @@ async function handlePlatformBuild(platformArg, flags) {
       return buildLinux({
         mode,
         packageArtifacts: !asBool(flags['no-package']),
+        format: flags.format ?? 'all',
+        prebuiltLinuxDist: asBool(flags['prebuilt-linux-dist']),
         dryRun,
       });
     case 'android':
@@ -226,7 +228,7 @@ async function handleCheck(areaArg, flags) {
         dryRun,
       });
     case 'linux':
-      return checkLinux({ dryRun });
+      return checkLinux({ dryRun, packageArtifacts: !asBool(flags['no-package']) });
     case 'android':
       return checkAndroid({
         runEmulator: asBool(flags.emulator),

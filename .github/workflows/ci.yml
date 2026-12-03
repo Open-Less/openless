@@ -378,7 +378,7 @@ jobs:
           key: ${{ steps.harmony_rime_cache.outputs.cache-primary-key }}
 
   linux:
-    name: Linux Checks & Packages
+    name: Linux Checks
     needs: [plan]
     if: needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-24.04
@@ -393,21 +393,17 @@ jobs:
         with:
           profile: linux-host
 
-      - uses: ./.github/actions/setup-node-deps
-        with:
-          install: 'false'
-
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
-          cache-key: linux-host-packages
+          cache-key: linux-host-checks
           profile: check
           cache-on-failure: 'false'
           workspaces: openless-all/app -> target
 
-      - name: Test, build & verify Linux Qt/GTK + Fcitx5 packages
+      - name: Test and lint Linux host and web backend
         if: inputs.platform != 'linux-x11'
-        run: node scripts/cicd/cli.mjs check linux
+        run: node scripts/cicd/cli.mjs check linux --no-package
 
       - name: Verify shared core and Linux host boundaries
         if: inputs.platform != 'linux-x11'
@@ -415,7 +411,7 @@ jobs:
         run: |
           cargo test --locked -p openless-core -p openless-harmony-host
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --test remote_tls
+          cargo test --locked --manifest-path crates/openless-tauri-shared/Cargo.toml --target-dir target --test remote_tls
           pwsh -NoProfile -File scripts/check-core-deps.ps1
           pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host
           pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
@@ -432,27 +428,18 @@ jobs:
           xvfb-run -a --server-args='-screen 0 1280x1024x24 -noreset' \
             cargo test --locked -p openless-linux-host --lib references_x11_ -- --ignored --test-threads=1
 
-      - uses: actions/upload-artifact@v6
-        if: github.event_name != 'push' && inputs.platform != 'linux-x11'
-        with:
-          name: openless-linux-host-x86_64
-          path: |
-            openless-all/app/target/linux-host-packages/*.deb
-            openless-all/app/target/linux-host-packages/*.rpm
-            openless-all/app/target/linux-host-packages/SHA256SUMS*
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v6
-        if: github.event_name != 'push' && inputs.platform != 'linux-x11'
-        with:
-          name: openless-linux-host-direct-download
-          path: openless-all/app/target/linux-host-packages/direct-download/*
-          if-no-files-found: error
+  linux-packages:
+    needs: plan
+    if: needs.plan.outputs.linux == 'true' && inputs.platform != 'linux-x11'
+    uses: ./.github/workflows/linux-packages.yml
+    with:
+      source_sha: ${{ github.sha }}
+      ci: true
 
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [plan, frontend, frontend-contracts, macos, windows, capsule, android, harmony, linux]
+    needs: [plan, frontend, frontend-contracts, macos, windows, capsule, android, harmony, linux, linux-packages]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -467,6 +454,7 @@ jobs:
           ANDROID: ${{ needs.android.result }}
           HARMONY: ${{ needs.harmony.result }}
           LINUX: ${{ needs.linux.result }}
+          LINUX_PACKAGES: ${{ needs.linux-packages.result }}
         run: |
           set -euo pipefail
           [ "$PLAN" = "success" ] || { echo "::error::plan job failed ($PLAN)"; exit 1; }
@@ -479,7 +467,8 @@ jobs:
             "capsule:$CAPSULE" \
             "android:$ANDROID" \
             "harmony:$HARMONY" \
-            "linux:$LINUX"; do
+            "linux:$LINUX" \
+            "linux-packages:$LINUX_PACKAGES"; do
             name="${pair%%:*}"
             res="${pair##*:}"
             if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then

@@ -680,42 +680,6 @@ jobs:
     name: Build Linux Packages (.deb & .rpm)
     needs: [plan]
     if: needs.plan.outputs.build_linux == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          submodules: false
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-linux-deps
-        with:
-          profile: linux-host
-
-      - uses: ./.github/actions/setup-node-deps
-        with:
-          install: 'false'
-
-      - uses: ./.github/actions/setup-rust
-        with:
-          # CI also produces the release packages in this workspace.
-          cache-key: linux-host-packages
-          profile: check
-          cache-on-failure: 'false'
-          workspaces: openless-all/app -> target
-
-      - name: Build & verify Linux .deb and .rpm packages
-        run: node scripts/cicd/cli.mjs linux --mode release
-
-      - name: Upload Linux packages
-        uses: actions/upload-artifact@v6
-        with:
-          name: openless-linux-x86_64
-          retention-days: 14
-          if-no-files-found: error
-          path: |
-            openless-all/app/target/linux-host-packages/*.deb
-            openless-all/app/target/linux-host-packages/*.rpm
-            openless-all/app/target/linux-host-packages/SHA256SUMS*
-            openless-all/app/target/linux-host-packages/direct-download/*
+    uses: ./.github/workflows/linux-packages.yml
+    with:
+      source_sha: ${{ needs.plan.outputs.source_sha }}
