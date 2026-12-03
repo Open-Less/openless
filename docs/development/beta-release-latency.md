@@ -58,6 +58,7 @@ Windows 增量实验以四个真实 Git 提交顺序驱动相同的构建入口�
 
 | 相同类型的源代码修改 | 原发布配置，含 Windows 验收 | 提前生成资源、关闭 LTO、16 个 codegen 单元和 zlib，含相同验收 | 后一组 Cargo 主调用 | 后一组实际重编单元 |
 | --- | ---: | ---: | ---: | ---: |
+| 父提交，冷编译准备缓存 | 984.875 秒 | 1116.719 秒 | 899.0 秒 | 878 |
 | Windows 入口 | 534.828 秒 | **31.469 秒** | 6.4 秒 | 1 |
 | 共享 Core | 570.453 秒 | **403.531 秒** | 379.9 秒 | 4 |
 | 依赖特性 | 598.953 秒 | **438.656 秒** | 415.4 秒 | 27 |
@@ -83,6 +84,8 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 - 针对共享 Core，用三个独立 Ubuntu 24.04 虚拟机构建 `--release --features ask-attachments`。第一台编译父提交并写入 sccache，用时 228.609 秒。另两台并行编译同一个真实源码修改，远程对象缓存组 92.125 秒，对照 256.089 秒，提速 2.78 倍。两边都在新 rlib 中读到了修改后的内容。Rust 命中 314/316，包含 C/C++ 和汇编的可缓存请求命中 314/372。远程组中，修改过的 `openless-core` 自身编译用时 66.62 秒，其中 rustc 前端 23.19 秒、代码生成 43.43 秒。完整 Beta 的 Ubuntu 原生包已接入同一后端。`OPENLESS_LINUX_REMOTE_OBJECTS=true` 允许受保护分支的日常 Linux 任务提前积累对象。[跨机器对照](https://github.com/Open-Less/openless/actions/runs/47147345708) · [sccache 的 Rust 支持](https://github.com/mozilla/sccache/blob/main/docs/Rust.md) · [Cargo 编译缓存](https://doc.rust-lang.org/cargo/reference/build-cache.html)
 - ThinLTO 的跨模块导入使局部编辑可能产生远处的代码生成和链接工作。LLVM 的并行后端和链接缓存能优化这一段。Windows 第一轮同时改变 LTO 和 codegen 单元数，无法单独估计这两个参数各自的贡献。[LLVM ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) · [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)
 - Gradle 的依赖缓存、任务输出缓存和配置缓存有不同的输入。命中 Gradle 缓存仍可能缺少指定 lint 工具的传递依赖。签名密钥和每次真实包的验收独立于依赖缓存。[Gradle dependency caching](https://docs.gradle.org/current/userguide/dependency_caching.html) · [Gradle build cache](https://docs.gradle.org/current/userguide/build_cache.html)
+
+远程对象实验结束后，该隔离分支共占 373 个 Actions 缓存条目，合计 290,206,233 字节。命中读取平均 76 毫秒，有一次读取错误回退，构建成功。这些数据也计入与仓库 8 GiB 缓存预算的权衡。Windows 的 rustc crate 内查询状态保留在专用机器的磁盘上。[远程读写统计](https://github.com/Open-Less/openless/actions/runs/47147345708/job/144401901469)
 
 ## 公开发布与复测
 
