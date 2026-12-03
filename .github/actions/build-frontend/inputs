@@ -3,7 +3,11 @@
 /.npmrc
 /.github/actions/build-frontend/
 /.github/actions/setup-node-deps/
-/scripts/cicd/
+/scripts/cicd/lib/context.mjs
+/scripts/cicd/lib/version.mjs
+/scripts/cicd/lib/toolchain.mjs
+/scripts/cicd/lib/platforms/frontend.mjs
+/scripts/cicd/lib/platforms/linux.mjs
 /openless-all/app/*
 !/openless-all/app/Cargo.*
 !/openless-all/app/src-tauri/

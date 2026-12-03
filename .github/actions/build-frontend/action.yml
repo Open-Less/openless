@@ -50,7 +50,7 @@ runs:
     - name: Compile frontend bundle
       if: steps.dist.outputs.cache-hit != 'true' && inputs.flavor == 'shared'
       shell: bash
-      run: node scripts/cicd/cli.mjs frontend
+      run: node --input-type=module -e 'import { ensureFrontendDist } from "./scripts/cicd/lib/platforms/frontend.mjs"; ensureFrontendDist()'
 
     - name: Compile GTK frontend bundle
       if: steps.dist.outputs.cache-hit != 'true' && inputs.flavor == 'gtk'
