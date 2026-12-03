@@ -2,6 +2,8 @@
 
 依据 `docs/design/mobile-ui-wireframe.html` 的最终 P01（Hero / 三列统计 / 2×2 快捷卡片）、P02（词典顶栏与直接编辑）、P04（选择管理）及系统底部避让要求重写。用户本轮竖屏反馈优先于旧记录中固定 104dp 的底栏净空。
 
+后续真机精修见 [INTERACTION_POLISH.md](INTERACTION_POLISH.md)：Dock 现采用导航栏 inset + 10dp、Hero 已支持首尾循环并重绘居中指示点、词条弹层和清空确认已改为原型专用布局。以下保留本轮初始整改时点的记录。
+
 ## 实现
 
 - Dock 容器不再额外增加 8dp 底部偏移，使用 `WindowInsetsCompat.Type.navigationBars()` 的 bottom，避免与系统栏或 IME 重复计算。Dock 自身没有 inset 或底部 padding；根列表只保留实际 Dock 高度 + 16dp 间隔和导航栏 inset。

@@ -8,7 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 /** Small monochrome foreground glyphs over the separately tinted settings tiles. */
-enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH }
+enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH, COPY, TRASH }
 
 internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND }
@@ -68,6 +68,20 @@ internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: In
                 paint.style = Paint.Style.STROKE; canvas.drawCircle(12f, 12f, 9f, paint); paint.style = Paint.Style.FILL
                 canvas.drawCircle(12f, 7f, 1f, paint)
                 canvas.drawLine(12f, 11f, 12f, 17f, paint)
+            }
+            SettingsGlyph.COPY -> {
+                paint.style = Paint.Style.STROKE
+                canvas.drawRoundRect(8f, 7f, 21f, 22f, 2f, 2f, paint)
+                canvas.drawLine(4f, 17f, 4f, 3f, paint); canvas.drawLine(4f, 3f, 17f, 3f, paint)
+                paint.style = Paint.Style.FILL
+            }
+            SettingsGlyph.TRASH -> {
+                paint.style = Paint.Style.STROKE
+                canvas.drawLine(4f, 6f, 20f, 6f, paint)
+                canvas.drawRoundRect(6f, 6f, 18f, 22f, 2f, 2f, paint)
+                canvas.drawLine(9f, 2f, 15f, 2f, paint)
+                canvas.drawLine(10f, 10f, 10f, 18f, paint); canvas.drawLine(14f, 10f, 14f, 18f, paint)
+                paint.style = Paint.Style.FILL
             }
             SettingsGlyph.SEARCH -> {
                 paint.style = Paint.Style.STROKE; canvas.drawCircle(10f, 10f, 6f, paint); paint.style = Paint.Style.FILL

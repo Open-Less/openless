@@ -1219,8 +1219,8 @@ class NativeMainActivityTest {
         assertEquals(0, scroll.paddingBottom)
         dispatch(false)
         assertEquals(View.VISIBLE, dock(activity).visibility)
-        assertEquals(dock(activity).height + 24 + activity.dp(16), scroll.paddingBottom)
-        assertEquals(24, (dock(activity).layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin)
+        assertEquals(dock(activity).height + 24 + activity.dp(26), scroll.paddingBottom)
+        assertEquals(34, (dock(activity).layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin)
         assertEquals(0, dock(activity).paddingBottom)
     }
     @Test fun settingsSearchFiltersInPlaceAndSurvivesSecondaryPageAndRecreation() {
@@ -1396,6 +1396,25 @@ class NativeMainActivityTest {
         recreated.onBackPressedDispatcher.onBackPressed(); settle()
         assertEquals(View.VISIBLE, dock(recreated).visibility)
         assertTrue(all(root(recreated)).any { it.contentDescription == "Add phrase" })
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun vocabularyTopHasOnlyOneHeaderSpaceAndUsesTheCompactBottomEditor() {
+        val activity = start("vocabulary")
+        val scroll = all(root(activity)).filterIsInstance<ScrollView>().single()
+        val query = all(root(activity)).filterIsInstance<EditText>().single()
+        val queryPosition = IntArray(2); val scrollPosition = IntArray(2)
+        query.getLocationOnScreen(queryPosition); scroll.getLocationOnScreen(scrollPosition)
+        assertEquals(0, scroll.paddingTop)
+        assertTrue("query should not be pushed below duplicate headers", queryPosition[1] - scrollPosition[1] < activity.dp(90))
+        all(root(activity)).single { it.contentDescription == "Add phrase" }.performClick(); settle()
+        val editor = latestDialog()
+        assertEquals(NativeSheetDialog.Presentation.WORD_EDITOR, editor.presentation)
+        assertEquals(android.view.Gravity.BOTTOM, editor.window!!.attributes.gravity)
+        val form = all(editor.window!!.decorView).filterIsInstance<com.openless.app.mainui.components.NativeVocabularyEditorFields>().single()
+        assertSame(form.phrase.parent, form.counter.parent)
+        assertEquals("0/20", form.counter.text.toString())
+        assertTrue(form.note.text.isEmpty())
+        editor.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
         assertTrue(host.mutationArguments.isEmpty())
     }
     @Test fun singleVocabularyDeleteStillRequiresASecondConfirmationFromTheDirectEditor() {

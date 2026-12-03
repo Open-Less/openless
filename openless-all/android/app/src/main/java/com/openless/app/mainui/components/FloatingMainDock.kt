@@ -104,7 +104,8 @@ class FloatingMainDock(
     init {
         // Only MainActivity applies navigationBars insets. Never add another bottom offset here.
         setPadding(0, 0, 0, 0)
-        clipChildren = false
+        clipChildren = true
+        clipToPadding = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         groups = listOf(false, true).associateWith { group ->
             val plan = MainDockModel.plan(if (group) MainDestination.STYLE else MainDestination.OVERVIEW)
@@ -131,7 +132,10 @@ class FloatingMainDock(
         return Platter(row, entries.map { entry ->
             val icon = DockIcon(entry.destination, entry.section, theme.text).apply { setBounds(0, 0, context.dp(22), context.dp(22)) }
             val button = NativeDockItem(context, icon, iconOnly = entries.size == 1).apply {
-                background = ripple(Color.TRANSPARENT, context.dp(31f), null, theme.accent)
+                background = ripple(Color.TRANSPARENT, context.dp(24f), null, theme.accent)
+                stateListAnimator = null
+                elevation = 0f
+                translationZ = 0f
                 setOnClickListener {
                     if (!isEnabled || group != expanded || !isShown || transition != null) return@setOnClickListener
                     if (entries.size == 1) { showMenu(this); return@setOnClickListener }
@@ -228,6 +232,14 @@ class FloatingMainDock(
         syncLens(false)
         invalidate()
     }
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        val side = current().indexOfFirst { it.row === child }
+        if (side < 0) return super.drawChild(canvas, child, drawingTime)
+        val save = canvas.save()
+        clipPlatter(canvas, side, displayedSplit())
+        return try { super.drawChild(canvas, child, drawingTime) } finally { canvas.restoreToCount(save) }
+    }
+    internal fun feedbackBounds(side: Int): RectF = platter(side, displayedSplit()).apply { inset(context.dp(4f), context.dp(4f)) }
     override fun dispatchDraw(canvas: Canvas) {
         val next = transition
         val left = displayedSplit()
@@ -249,8 +261,8 @@ class FloatingMainDock(
     private fun platter(side: Int, left: Int): RectF = if (side == 0) RectF(0f, 0f, left.toFloat(), heightPx.toFloat())
         else RectF((left + gap).toFloat(), 0f, width.toFloat(), heightPx.toFloat())
     private fun clipPlatter(canvas: Canvas, side: Int, left: Int) {
-        val bounds = platter(side, left)
-        canvas.clipPath(Path().apply { addRoundRect(bounds, heightPx / 2f, heightPx / 2f, Path.Direction.CW) })
+        val bounds = platter(side, left).apply { inset(context.dp(4f), context.dp(4f)) }
+        canvas.clipPath(Path().apply { addRoundRect(bounds, bounds.height() / 2f, bounds.height() / 2f, Path.Direction.CW) })
     }
     private fun contentScale(source: RectF, target: RectF): Float = if (source.width() <= 0f) 0f
         else (target.width() / source.width()).coerceIn(0f, 1f)

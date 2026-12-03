@@ -31,7 +31,7 @@ class NativeOverviewViewTest {
         layout(view, 288)
         val pager = view.getChildAt(0) as HorizontalScrollView
         val heroes = pager.getChildAt(0) as ViewGroup
-        assertEquals(3, heroes.childCount)
+        assertEquals(5, heroes.childCount) // Three logical cards plus identical seam duplicates.
         assertTrue(heroes.width > pager.width)
         val values = all(view).filterIsInstance<TextView>().filter { it.fontFeatureSettings == "tnum" }
         assertEquals(3, values.size)

@@ -124,7 +124,9 @@ The [portrait UI follow-up](PORTRAIT_UI_ALIGNMENT.md) supersedes the earlier
 fixed-clearance and dashboard layout: three scrollable Hero cards, three ledger
 metrics and a 2x2 Android shortcut grid. Vocabulary has direct editing and a
 confirmed, cancel-safe batch-selection flow. The Dock uses navigationBars insets
-without an additional bottom offset.
+plus a 10dp breathing gap. The [interaction polish](INTERACTION_POLISH.md)
+adds capsule-clipped press feedback, looping Hero pages with centered geometric
+indicators, compact word editors and explicit whole-vocabulary clear confirmation.
 
 ## Build entry points: legacy unified CI vs standalone native
 

@@ -57,7 +57,7 @@ class NativeVocabularyViewTest {
     private fun all(v: View): List<View> = listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it)) } else emptyList()
     private fun view(a: Activity, h: Host, s: NativeVocabularyState, edit: (NativeVocabulary?) -> Unit = {}) = NativeVocabularyView(a, h,
         NativeMainCapabilities(setOf("get_native_vocabulary_page", "remove_vocab"), false, false, false), MainUiTheme.light(), s, edit, {})
-    private fun button(v: View, label: String) = all(v).filterIsInstance<Button>().single { it.text == label }
+    private fun button(v: View, label: String) = all(v).filterIsInstance<Button>().single { it.text == label || it.contentDescription == label }
     @Test fun directTapEditsAndSelectAllLoadsAllMatchingPagesBeforeEnablingDeletion() {
         val locale = Locale.getDefault(); Locale.setDefault(Locale.US)
         try { Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
@@ -110,6 +110,51 @@ class NativeVocabularyViewTest {
             assertEquals(2, host.calls.count { it.first == "remove_vocab" })
             assertTrue(state.selected.isEmpty()); assertEquals(59, host.records.size)
             view.close()
+        } } finally { Locale.setDefault(locale) }
+    }
+    @Test fun moreContainsOnlySelectAndClearAndClearCollectsTheWholeVocabularyBeforeConfirmation() {
+        val locale = Locale.getDefault(); Locale.setDefault(Locale.US)
+        try { Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
+            val host = Host(); val state = NativeVocabularyState().apply { query = "Term 0" }
+            val view = view(owner.get(), host, state); owner.get().setContentView(view); host.pump()
+            assertEquals(1, all(view).filterIsInstance<NativeVocabularyRow>().size)
+            fun clearMenu() {
+                view.showMore(view); host.pump()
+                val menu = ShadowDialog.getLatestDialog() as NativeSheetDialog
+                assertEquals(NativeSheetDialog.Presentation.MENU, menu.presentation)
+                assertEquals(listOf("Select phrases", "Clear vocabulary"), (0 until menu.listView.adapter.count).map { menu.listView.adapter.getItem(it).toString() })
+                menu.listView.performItemClick(menu.listView.getChildAt(1), 1, 1); host.pump()
+            }
+            clearMenu()
+            var confirm = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            assertEquals(NativeSheetDialog.Presentation.ACTION_SHEET, confirm.presentation)
+            assertTrue(all(confirm.window!!.decorView).filterIsInstance<android.widget.TextView>().any { it.text == "Clear all 61 phrases?" })
+            assertTrue(host.calls.none { it.first == "remove_vocab" })
+            confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); host.pump()
+            assertFalse(view.selecting); assertEquals(61, host.records.size)
+            clearMenu(); confirm = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            confirm.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); host.pump()
+            assertEquals(61, host.calls.count { it.first == "remove_vocab" }); assertTrue(host.records.isEmpty())
+            assertFalse(view.selecting); view.close()
+        } } finally { Locale.setDefault(locale) }
+    }
+    @Test fun managementBarHasTwoIconCirclesAndACenteredCountAndCopiesWithoutServerWrites() {
+        val locale = Locale.getDefault(); Locale.setDefault(Locale.US)
+        try { Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
+            val host = Host(); val state = NativeVocabularyState(); val view = view(owner.get(), host, state)
+            owner.get().setContentView(view); host.pump(); view.enterSelection(); host.pump()
+            all(view).filterIsInstance<NativeVocabularyRow>().first().performClick()
+            val bar = view.selectionBar
+            bar.measure(View.MeasureSpec.makeMeasureSpec(288, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            bar.layout(0, 0, 288, bar.measuredHeight)
+            assertEquals(3, bar.childCount); assertNull(bar.background); assertEquals(52, bar.height)
+            assertEquals(48, bar.getChildAt(0).width); assertEquals(48, bar.getChildAt(2).width)
+            val count = bar.getChildAt(1)
+            assertEquals(144f, (count.left + count.right) / 2f, 1f)
+            button(bar, "Copy selected").performClick()
+            val clipboard = owner.get().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            assertEquals("Term 0", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            assertTrue(host.calls.none { it.first == "remove_vocab" }); view.close()
         } } finally { Locale.setDefault(locale) }
     }
     @Test fun closingAnInFlightBatchCancelsQueuedDeletesWithoutReplayingOnReentry() {

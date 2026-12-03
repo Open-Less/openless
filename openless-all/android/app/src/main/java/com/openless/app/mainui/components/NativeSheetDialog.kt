@@ -16,89 +16,119 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 
-/** Platform window for input, focus and Back; all visible content belongs to the native design system. */
-class NativeSheetDialog private constructor(
-    context: Context, private val spec: Builder
-) : Dialog(context) {
+/** Window/focus/Back are native. Vocabulary uses dedicated lightweight editor/menu/action-sheet layouts. */
+class NativeSheetDialog private constructor(context: Context, private val spec: Builder) : Dialog(context) {
+    enum class Presentation { DEFAULT, WORD_EDITOR, ACTION_SHEET, MENU }
+    val presentation get() = spec.presentation
     private val theme = spec.theme
     private val buttons = mutableMapOf<Int, Button>()
     lateinit var listView: ListView
         private set
-
     init {
         requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        val card = MainUiViews.card(context, theme, 20).apply {
-            background = rounded(theme.surface, context.dp(28f))
+        val compact = presentation == Presentation.WORD_EDITOR
+        val menu = presentation == Presentation.MENU
+        val actionSheet = presentation == Presentation.ACTION_SHEET
+        val stack = MainUiViews.column(context)
+        val card = MainUiViews.card(context, theme, if (menu) 8 else if (compact || actionSheet) 16 else 20).apply {
+            background = rounded(theme.surface, context.dp(if (menu) 26f else 28f))
             clipToOutline = true
             isFocusableInTouchMode = true
         }
-        val frame = android.widget.FrameLayout(context).apply {
-            setPadding(context.dp(12), context.dp(8), context.dp(12), context.dp(12))
-            addView(ScrollView(context).apply { addView(card) })
-        }
+        stack.addView(card, LinearLayout.LayoutParams(-1, -2))
         fun copy(text: CharSequence, title: Boolean) {
-            card.addView(MainUiViews.text(context, text, if (title) 20f else 15f,
-                if (title) theme.text else theme.secondaryText, title).apply {
+            card.addView(MainUiViews.text(context, text, if (title) { if (actionSheet) 13f else 20f } else 15f,
+                if (title && !actionSheet) theme.text else theme.secondaryText, title && !actionSheet).apply {
                 gravity = Gravity.CENTER
                 if (title && android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
         }
-        spec.title?.let { copy(it, true) }; spec.message?.let { copy(it, false) }
+        fun action(role: Int, label: CharSequence, callback: ((DialogInterface, Int) -> Unit)?): Button =
+            MainUiViews.action(context, label, theme, !actionSheet && role == DialogInterface.BUTTON_POSITIVE) {
+                if (isShowing) { dismiss(); callback?.invoke(this, role) }
+            }.also { buttons[role] = it }
+        if (compact) {
+            val header = android.widget.FrameLayout(context)
+            val title = MainUiViews.text(context, spec.title ?: "", 17f, theme.text, true).apply {
+                gravity = Gravity.CENTER
+                if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+            }
+            header.addView(title, android.widget.FrameLayout.LayoutParams(-1, -1).apply {
+                marginStart = context.dp(58); marginEnd = context.dp(58)
+            })
+            for ((role, item) in spec.actions) {
+                val primary = role == DialogInterface.BUTTON_POSITIVE
+                header.addView(action(role, if (primary) "✓" else "×", item.second).apply {
+                    contentDescription = item.first
+                    textSize = 20f; setPadding(0, 0, 0, 0)
+                    minimumWidth = context.dp(48); minWidth = context.dp(48)
+                    stateListAnimator = null; elevation = 0f; translationZ = 0f
+                    background = if (primary) android.graphics.drawable.StateListDrawable().apply {
+                        addState(intArrayOf(-android.R.attr.state_enabled), rounded(theme.outline, context.dp(24f)))
+                        addState(intArrayOf(), ripple(theme.accent, context.dp(24f), null, theme.text))
+                    } else ripple(theme.canvas, context.dp(24f), theme.outline, theme.text)
+                }, android.widget.FrameLayout.LayoutParams(context.dp(48), context.dp(48),
+                    (if (primary) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL))
+            }
+            card.addView(header, LinearLayout.LayoutParams(-1, context.dp(48)).apply { bottomMargin = context.dp(12) })
+        } else if (!menu) spec.title?.let { copy(it, true) }
+        spec.message?.let { copy(it, false) }
         spec.options?.let { labels ->
             var selected = spec.selected
             listView = object : ListView(context) {
                 override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-                    if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN &&
-                        (canScrollVertically(1) || canScrollVertically(-1))) parent?.requestDisallowInterceptTouchEvent(true)
+                    if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && (canScrollVertically(1) || canScrollVertically(-1)))
+                        parent?.requestDisallowInterceptTouchEvent(true)
                     return super.dispatchTouchEvent(event)
                 }
             }.apply {
-                divider = ColorDrawable(theme.outline); dividerHeight = 1
-                background = rounded(theme.canvas, context.dp(16f)); clipToOutline = true
+                divider = if (menu) null else ColorDrawable(theme.outline); dividerHeight = if (menu) 0 else 1
+                background = rounded(if (menu) theme.surface else theme.canvas, context.dp(16f)); clipToOutline = true
                 adapter = object : BaseAdapter() {
                     override fun getCount() = labels.size
                     override fun getItem(position: Int) = labels[position]
                     override fun getItemId(position: Int) = position.toLong()
                     override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
                         MainUiViews.text(context, if (spec.single) "${if (position == selected) "✓" else "　"}  ${labels[position]}" else labels[position],
-                            17f, if (spec.single && selected == position) theme.accent else theme.text).apply {
-                            gravity = Gravity.CENTER_VERTICAL
-                            minimumHeight = context.dp(50)
+                            17f, if (menu && position in spec.destructiveOptions) theme.danger else if (spec.single && selected == position) theme.accent else theme.text).apply {
+                            gravity = Gravity.CENTER_VERTICAL; minimumHeight = context.dp(48)
                             setPadding(context.dp(14), context.dp(8), context.dp(14), context.dp(8))
-                            isSelected = spec.single && selected == position
-                            contentDescription = labels[position]
+                            isSelected = spec.single && selected == position; contentDescription = labels[position]
                         }
                 }
                 setOnItemClickListener { _, _, index, _ ->
                     if (spec.single) {
-                        selected = index
-                        (adapter as BaseAdapter).notifyDataSetChanged()
+                        selected = index; (adapter as BaseAdapter).notifyDataSetChanged()
                         spec.optionClick?.invoke(this@NativeSheetDialog, index)
-                    } else {
-                        dismiss()
-                        spec.optionClick?.invoke(this@NativeSheetDialog, index)
-                    }
+                    } else { dismiss(); spec.optionClick?.invoke(this@NativeSheetDialog, index) }
                 }
             }
-            // Give the option list its own bounded scroll space, not one row per language on screen.
             val maxHeight = (context.resources.displayMetrics.heightPixels / 3).coerceAtLeast(context.dp(96))
             card.addView(listView, LinearLayout.LayoutParams(-1, (context.dp(52) * labels.size).coerceIn(context.dp(48), maxHeight)))
         }
         spec.body?.let { card.addView(it, LinearLayout.LayoutParams(-1, -2)) }
-        for ((role, item) in spec.actions) {
-            val button = MainUiViews.action(context, item.first, theme, role == DialogInterface.BUTTON_POSITIVE) {
-                if (isShowing) { dismiss(); item.second?.invoke(this, role) }
+        if (!compact) for ((role, item) in spec.actions) {
+            val cancel = actionSheet && role == DialogInterface.BUTTON_NEGATIVE
+            val button = action(role, item.first, item.second)
+            if (actionSheet) {
+                button.stateListAnimator = null; button.elevation = 0f; button.translationZ = 0f
+                button.setTextColor(if (cancel) theme.accent else theme.danger)
+                button.background = ripple(if (cancel) theme.surface else Color.TRANSPARENT, context.dp(26f), null, theme.text)
             }
-            buttons[role] = button
-            card.addView(button, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
+            (if (cancel) stack else card).addView(button, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
+        }
+        val frame = android.widget.FrameLayout(context).apply {
+            if (!menu) setPadding(context.dp(if (compact) 8 else 12), context.dp(8), context.dp(if (compact) 8 else 12), context.dp(12))
+            addView(ScrollView(context).apply { isFillViewport = false; addView(stack) })
         }
         setContentView(frame)
         window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setDimAmount(0.42f)
-            setGravity(if (spec.options != null) Gravity.BOTTOM else Gravity.CENTER)
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            setDimAmount(if (menu) 0.12f else 0.42f)
+            setGravity(if (menu) Gravity.TOP or Gravity.END else if (compact || actionSheet || spec.options != null) Gravity.BOTTOM else Gravity.CENTER)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                if (compact) WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE else WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
             setWindowAnimations(0)
         }
         card.requestFocus()
@@ -106,22 +136,29 @@ class NativeSheetDialog private constructor(
     }
     override fun show() {
         super.show()
-        val w = context.resources.displayMetrics.widthPixels.coerceAtMost(context.dp(568))
+        val w = context.resources.displayMetrics.widthPixels.coerceAtMost(context.dp(if (presentation == Presentation.MENU) 224 else 568))
         window?.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+        if (presentation == Presentation.MENU) {
+            val location = IntArray(2)
+            val frame = android.graphics.Rect()
+            spec.menuAnchor?.let { it.getLocationOnScreen(location); it.getWindowVisibleDisplayFrame(frame) }
+            window?.attributes = window?.attributes?.apply {
+                x = context.dp(16)
+                y = (location[1] + (spec.menuAnchor?.height ?: context.dp(56)) - frame.top).coerceAtLeast(0) + context.dp(4)
+            }
+        }
         val content = window?.findViewById<View>(android.R.id.content) ?: return
         if (ValueAnimator.areAnimatorsEnabled()) {
-            content.animate().cancel()
-            content.alpha = 0f
-            content.translationY = context.dp(24f)
+            content.animate().cancel(); content.alpha = 0f
+            content.translationY = context.dp(if (presentation == Presentation.MENU) -6f else 16f)
             content.animate().alpha(1f).translationY(0f).setDuration(200L).start()
         }
     }
-    override fun dismiss() {
-        window?.findViewById<View>(android.R.id.content)?.animate()?.cancel()
-        super.dismiss()
-    }
+    override fun dismiss() { window?.findViewById<View>(android.R.id.content)?.animate()?.cancel(); super.dismiss() }
     fun getButton(role: Int): Button = checkNotNull(buttons[role]) { "No button for role $role" }
-
+    fun setActionLabel(role: Int, label: CharSequence) {
+        getButton(role).apply { contentDescription = label; if (presentation != Presentation.WORD_EDITOR) text = label }
+    }
     class Builder(private val context: Context, internal val theme: MainUiTheme = MainUiTheme.from(context)) {
         internal var title: CharSequence? = null
         internal var message: CharSequence? = null
@@ -131,21 +168,23 @@ class NativeSheetDialog private constructor(
         internal var single = false
         internal var optionClick: ((DialogInterface, Int) -> Unit)? = null
         internal val actions = linkedMapOf<Int, Pair<CharSequence, ((DialogInterface, Int) -> Unit)?>>()
+        internal var presentation = Presentation.DEFAULT
+        internal var menuAnchor: View? = null
+        internal var destructiveOptions = emptySet<Int>()
+        fun asWordEditor() = apply { presentation = Presentation.WORD_EDITOR }
+        fun asActionSheet() = apply { presentation = Presentation.ACTION_SHEET }
+        fun asMenu(anchor: View? = null, destructiveIndices: Set<Int> = emptySet()) = apply {
+            presentation = Presentation.MENU; menuAnchor = anchor; destructiveOptions = destructiveIndices
+        }
         fun setTitle(text: CharSequence) = apply { title = text }
         fun setMessage(text: CharSequence) = apply { message = text }
         fun setView(view: View) = apply { body = view }
-        fun setItems(labels: Array<out CharSequence>, click: (DialogInterface, Int) -> Unit) = apply {
-            options = labels; single = false; optionClick = click
-        }
+        fun setItems(labels: Array<out CharSequence>, click: (DialogInterface, Int) -> Unit) = apply { options = labels; single = false; optionClick = click }
         fun setSingleChoiceItems(labels: Array<out CharSequence>, checked: Int, click: (DialogInterface, Int) -> Unit) = apply {
             options = labels; single = true; selected = checked; optionClick = click
         }
-        fun setPositiveButton(label: CharSequence, click: ((DialogInterface, Int) -> Unit)?) = apply {
-            actions[DialogInterface.BUTTON_POSITIVE] = label to click
-        }
-        fun setNegativeButton(label: CharSequence, click: ((DialogInterface, Int) -> Unit)?) = apply {
-            actions[DialogInterface.BUTTON_NEGATIVE] = label to click
-        }
+        fun setPositiveButton(label: CharSequence, click: ((DialogInterface, Int) -> Unit)?) = apply { actions[DialogInterface.BUTTON_POSITIVE] = label to click }
+        fun setNegativeButton(label: CharSequence, click: ((DialogInterface, Int) -> Unit)?) = apply { actions[DialogInterface.BUTTON_NEGATIVE] = label to click }
         fun create() = NativeSheetDialog(context, this)
         fun show() = create().also { it.show() }
     }

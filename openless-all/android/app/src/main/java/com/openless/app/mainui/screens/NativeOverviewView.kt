@@ -6,15 +6,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.openless.app.mainui.components.*
 import java.text.NumberFormat
-import kotlin.math.roundToInt
 
 /** P01: three horizontally scrollable feature cards, three metrics, then a 2x2 Android shortcut grid. */
 class NativeOverviewView(context: Context, private val onHistory: () -> Unit,
@@ -28,27 +25,8 @@ class NativeOverviewView(context: Context, private val onHistory: () -> Unit,
         gravity = Gravity.CENTER; fontFeatureSettings = "tnum"
     } }
     val activityStatus = MainUiViews.column(context)
-    private val cards = MainUiViews.column(context).apply { orientation = HORIZONTAL }
-    private val dots = mutableListOf<android.widget.Button>()
-    private var step = context.dp(300)
-    private val pager = object : HorizontalScrollView(context) {
-        init { isHorizontalScrollBarEnabled = false; clipToPadding = false }
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            if (w > 0) {
-                step = (w - context.dp(12)).coerceAtLeast(context.dp(160))
-                for (index in 0 until cards.childCount) cards.getChildAt(index).layoutParams =
-                    (cards.getChildAt(index).layoutParams as LinearLayout.LayoutParams).apply { width = step - context.dp(12) }
-            }
-        }
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            val result = super.onTouchEvent(event)
-            if (event.actionMasked == MotionEvent.ACTION_UP) postDelayed({
-                if (isAttachedToWindow) choose((scrollX.toFloat() / step).roundToInt().coerceIn(0, 2))
-            }, 80)
-            return result
-        }
-    }
+    internal val heroPager: NativeLoopingHeroPager
+    internal val heroIndicators = NativeHeroIndicators(context, theme) { index -> heroPager.showPage(index) }
     init {
         orientation = VERTICAL
         val titles = listOf(t("开口即写，轻松输入", "Speak naturally, write easily"),
@@ -56,7 +34,8 @@ class NativeOverviewView(context: Context, private val onHistory: () -> Unit,
         val subtitles = listOf(t("在其他应用使用 OpenLess 键盘与悬浮球", "Use the OpenLess keyboard and floating overlay in other apps"),
             t("口语精简、正式书信与技术文档", "Concise speech, formal letters and technical writing"),
             t("添加常用人名与术语，保留你的表达", "Add names and terminology that matter to you"))
-        for (index in 0..2) cards.addView(MainUiViews.card(context, theme, 0).apply {
+        heroPager = NativeLoopingHeroPager(context, { heroIndicators.selectedPage = it }) { index ->
+            MainUiViews.card(context, theme, 0).apply {
             clipToOutline = true
             addView(NativeHeroArtwork(context, index, theme), LayoutParams(-1, context.dp(224)))
             addView(MainUiViews.column(context, 16).apply {
@@ -68,19 +47,10 @@ class NativeOverviewView(context: Context, private val onHistory: () -> Unit,
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
             isFocusable = true; isClickable = true
             setOnClickListener { onHero(index) }
-        }, LayoutParams(context.dp(288), -1).apply { if (index < 2) marginEnd = context.dp(12) })
-        pager.addView(cards, android.widget.FrameLayout.LayoutParams(-2, -2))
-        addView(pager, LayoutParams(-1, -2))
-        val indicators = LinearLayout(context).apply { gravity = Gravity.CENTER }
-        for (index in 0..2) indicators.addView(MainUiViews.action(context, "•", theme, false) { choose(index) }.apply {
-            contentDescription = titles[index]; setPadding(0, 0, 0, 0); background = null
-            textSize = 20f; isSelected = index == 0; dots += this
-        }, LayoutParams(context.dp(48), context.dp(48)))
-        addView(indicators, LayoutParams(-1, -2))
-        pager.setOnScrollChangeListener { _, x, _, _, _ ->
-            val active = (x.toFloat() / step).roundToInt().coerceIn(0, 2)
-            dots.forEachIndexed { i, dot -> dot.isSelected = i == active; dot.alpha = if (i == active) 1f else 0.35f }
+            }
         }
+        addView(heroPager, LayoutParams(-1, -2))
+        addView(heroIndicators, LayoutParams(-1, context.dp(28)))
         val stats = MainUiViews.card(context, theme, 14).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val labels = listOf(t("输入总字数", "Total characters"), t("累计记录", "Total sessions"), t("节省时间", "Time saved"))
         val units = listOf(t("字", "chars"), t("条", "sessions"), t("分钟 · 估算", "min · estimate"))
@@ -118,10 +88,6 @@ class NativeOverviewView(context: Context, private val onHistory: () -> Unit,
                 }
             }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
         }
-    }
-    private fun choose(index: Int) {
-        if (android.animation.ValueAnimator.areAnimatorsEnabled()) pager.smoothScrollTo(index * step, 0)
-        else pager.scrollTo(index * step, 0)
     }
     fun bindActivity(snapshot: NativeOverviewActivity) {
         values[0].text = numbers.format(snapshot.totalChars)

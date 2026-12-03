@@ -37,6 +37,8 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
     private var failed = false
     private var offset = 0
     private var total = 0
+    private var clearRequested = false
+    private var suppressInput = false
     private var sheet: NativeSheetDialog? = null
     var busy = false
         private set
@@ -54,19 +56,25 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
         t("添加常用人名与术语，便于识别。", "Add names and terms you want recognized."), theme)
     private val more = MainUiViews.action(activity, t("加载更多词条", "Load more phrases"), theme, false) { request() }
     private val retry = MainUiViews.action(activity, t("重新读取", "Retry"), theme, false) { reload() }
-    private val count = MainUiViews.text(activity, "", 14f, theme.text, true)
-    private val delete = MainUiViews.action(activity, t("删除所选", "Delete selected"), theme, false) { confirmDelete() }
+    private val count = MainUiViews.text(activity, "", 15f, theme.text, true).apply {
+        gravity = Gravity.CENTER; minimumHeight = activity.dp(48)
+        background = dockGlass(activity, theme)
+    }
+    private val copySelected = NativeGlyphButton(activity, SettingsGlyph.COPY, t("复制所选", "Copy selected"), theme) { copySelection() }
+    private val delete = NativeGlyphButton(activity, SettingsGlyph.TRASH, t("删除所选", "Delete selected"), theme, theme.danger) { confirmDelete() }
     val selectionBar = LinearLayout(activity).apply {
         orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(8))
-        background = dockGlass(activity, theme)
+        setPadding(0, activity.dp(2), 0, activity.dp(2))
+        minimumHeight = activity.dp(52)
+        addView(copySelected, LayoutParams(activity.dp(48), activity.dp(48)).apply { marginEnd = activity.dp(10) })
         addView(count, LayoutParams(0, -2, 1f))
-        addView(delete, LayoutParams(-2, -2))
+        addView(delete, LayoutParams(activity.dp(48), activity.dp(48)).apply { marginStart = activity.dp(10) })
     }
     init {
         orientation = VERTICAL
         addView(NativeSearchBar(activity, t("搜索词条与备注", "Search phrases and notes"), state.query, theme) { query ->
-            if (!closed && !busy) {
+            if (!closed && !busy && !suppressInput) {
+                clearRequested = false
                 state.query = query; state.selected.clear()
                 cancelRead(); loading = true; complete = false; failed = false
                 entries.clear(); rows.clear(); list.removeAllViews(); update()
@@ -74,7 +82,7 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
             }
         }.also { search = it }, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
         addView(NativeSegmentedControl(activity, listOf(t("全部", "All"), t("自动", "Learned"), t("手动", "Manual")), theme) { index ->
-            if (!closed && !busy) { state.source = index; state.selected.clear(); reload() }
+            if (!closed && !busy && !suppressInput) { clearRequested = false; state.source = index; state.selected.clear(); reload() }
         }.apply { select(state.source, animate = false); filters = this }, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(18) })
         addView(status, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(8) })
         addView(list, LayoutParams(-1, -2))
@@ -139,6 +147,14 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
                 if (complete) state.selected.retainAll(entries.keys)
                 update()
                 if (state.selecting && !complete) request() // Select-all covers the complete current filter.
+                if (complete && clearRequested) {
+                    clearRequested = false
+                    if (entries.isEmpty()) {
+                        exitSelection(); NativeToast.show(activity, t("词库已为空", "Vocabulary is already empty"), theme)
+                    } else {
+                        state.selected.addAll(entries.keys); update(); confirmDelete(clearAll = true)
+                    }
+                }
             }, { failed = true; update() })
         }
     }
@@ -166,17 +182,45 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
         retry.visibility = if (failed && !busy) VISIBLE else GONE
         selectionBar.visibility = if (state.selecting) VISIBLE else GONE
         count.text = t("已选 ${state.selected.size} 项", "${state.selected.size} selected")
+        copySelected.isEnabled = canSelectAll && state.selected.isNotEmpty()
         delete.isEnabled = canSelectAll && state.selected.isNotEmpty() && "remove_vocab" in caps.commands
         rows.forEach { (id, row) -> row.bindSelection(state.selecting, id in state.selected); row.isEnabled = !busy }
         changed()
     }
-    fun showMore() {
+    fun showMore(anchor: View? = null) {
         if (closed || busy || hasModal) return
-        val owner = NativeSheetDialog.Builder(activity, theme).setTitle(t("词典管理", "Vocabulary management"))
-            .setItems(arrayOf(t("选择词条", "Select phrases"))) { _, _ -> enterSelection() }.create()
+        val owner = NativeSheetDialog.Builder(activity, theme).asMenu(anchor, setOf(1))
+            .setItems(arrayOf(t("选择词条", "Select phrases"), t("清空", "Clear vocabulary"))) { _, index ->
+                if (index == 0) enterSelection() else prepareClear()
+            }.create()
         sheet = owner
         owner.setOnDismissListener { if (sheet === owner) sheet = null; if (!closed) changed() }
         owner.show(); changed()
+    }
+    private fun copySelection() {
+        if (!copySelected.isEnabled || closed || busy) return
+        val text = state.selected.mapNotNull { entries[it]?.phrase }.joinToString("\n")
+        if (text.toByteArray(Charsets.UTF_8).size > 512000) {
+            NativeToast.show(activity, t("所选文本过长，请减少选择", "Selection is too large; select fewer phrases"), theme); return
+        }
+        val copied = runCatching {
+            (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                .setPrimaryClip(android.content.ClipData.newPlainText("OpenLess", text))
+        }.isSuccess
+        NativeToast.show(activity, if (copied) t("已复制所选词条", "Selected phrases copied") else t("无法复制，请重试", "Could not copy; retry"), theme)
+    }
+    private fun prepareClear() {
+        if (closed || busy || "remove_vocab" !in caps.commands) {
+            if (!closed) NativeToast.show(activity, t("当前版本无法清空词库", "Clearing vocabulary is unavailable in this version"), theme)
+            return
+        }
+        suppressInput = true
+        state.query = ""; state.source = 0; state.selected.clear(); state.selecting = true
+        ((search as? android.view.ViewGroup)?.getChildAt(0) as? NativeTextField)?.setText("")
+        filters?.select(0, animate = false)
+        suppressInput = false
+        clearRequested = true
+        reload() // Always collect the complete unfiltered vocabulary, never only the visible search results.
     }
     fun enterSelection() {
         if (closed || busy) return
@@ -192,16 +236,25 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
     val allSelected get() = entries.isNotEmpty() && state.selected.containsAll(entries.keys)
     fun exitSelection(): Boolean {
         if (!state.selecting || busy || hasModal) return false
+        clearRequested = false
         state.selecting = false; state.selected.clear(); update(); return true
     }
-    private fun confirmDelete() {
+    private fun confirmDelete(clearAll: Boolean = false) {
         if (!delete.isEnabled || hasModal || busy) return
         val ids = state.selected.toList() // Fixed, confirmed identity set; never use row positions during deletion.
         val message = MainUiViews.text(activity, "", 14f, theme.secondaryText)
-        val owner = NativeSheetDialog.Builder(activity, theme).setTitle(t("删除所选 ${ids.size} 条词条？", "Delete ${ids.size} selected phrases?"))
-            .setView(message).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("删除", "Delete"), null).create()
+        val title = if (clearAll) t("清空全部 ${ids.size} 条词条？", "Clear all ${ids.size} phrases?") else t("删除所选 ${ids.size} 条词条？", "Delete ${ids.size} selected phrases?")
+        val owner = NativeSheetDialog.Builder(activity, theme).asActionSheet().setTitle(title)
+            .setMessage(if (clearAll) t("将删除整个词库，而不仅是当前筛选。此操作无法撤销。", "This deletes the whole vocabulary, not just filtered results. This cannot be undone.")
+                else t("删除后无法撤销。", "This cannot be undone."))
+            .setView(message).setNegativeButton(t("取消", "Cancel"), null)
+            .setPositiveButton(if (clearAll) t("清空", "Clear") else t("删除", "Delete"), null).create()
         sheet = owner
         owner.setOnDismissListener { if (sheet === owner) sheet = null; if (!closed) changed() }
+        if (clearAll) owner.setOnDismissListener {
+            if (sheet === owner) sheet = null
+            if (!closed && !busy) { state.selecting = false; state.selected.clear(); update() }
+        }
         owner.show(); changed()
         owner.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             if (busy || closed) return@setOnClickListener
@@ -232,7 +285,7 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
                         }
                         owner.setOnDismissListener {
                             if (sheet === owner) sheet = null
-                            if (!closed) { state.selected.clear(); reload() }
+                            if (!closed) { state.selected.clear(); if (clearAll) state.selecting = false; reload() }
                         }
                         changed()
                     }

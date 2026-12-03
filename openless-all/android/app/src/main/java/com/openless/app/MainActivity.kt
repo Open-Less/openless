@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             onDestination = { next -> navigate(next) },
             onStyleSection = { next -> navigate(MainDestination.STYLE, next) }, theme = theme)
         root.addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            marginStart = dp(16); marginEnd = dp(16); bottomMargin = 0
+            marginStart = dp(16); marginEnd = dp(16); bottomMargin = dp(MainUiSpace.DOCK_BOTTOM_GAP)
         })
         dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateClearance() }
         setContentView(root)
@@ -167,7 +167,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             val params = dock.layoutParams as FrameLayout.LayoutParams
             params.leftMargin = system.left + dp(16)
             params.rightMargin = system.right + dp(16)
-            params.bottomMargin = bottomInset
+            params.bottomMargin = bottomInset + dp(MainUiSpace.DOCK_BOTTOM_GAP)
             dock.layoutParams = params
             updateDock()
             insets
@@ -427,6 +427,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         body.addView(next.bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
             marginStart = dp(16); marginEnd = dp(16)
         })
+        next.bottomBar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) updateClearance()
+        }
         if (detailId != null || styleDetailId != null) next.setBottomClearance(sourceClearance)
         if (detailId != null) showHistoryDetailPage()
         else if (styleDetailId != null) showStyleDetailPage()
@@ -639,12 +642,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (!::dock.isInitialized) return
         screen?.bottomBar?.let { bar ->
             (bar.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
-                val bottom = if (keyboardVisible) 0 else bottomInset
+                val bottom = if (keyboardVisible) 0 else bottomInset + dp(MainUiSpace.DOCK_BOTTOM_GAP)
                 if (params.bottomMargin != bottom) { params.bottomMargin = bottom; bar.layoutParams = params }
             }
         }
-        val clearance = if (screen?.isSelectingVocabulary == true) (if (keyboardVisible) 0 else bottomInset) + dp(80)
-            else if (dock.visibility == View.VISIBLE) bottomInset + dock.height + dp(16)
+        val clearance = if (screen?.isSelectingVocabulary == true) (if (keyboardVisible) 0 else bottomInset) + maxOf(screen?.bottomBar?.height ?: 0, dp(52)) + dp(16 + MainUiSpace.DOCK_BOTTOM_GAP)
+            else if (dock.visibility == View.VISIBLE) bottomInset + dock.height + dp(MainUiSpace.DOCK_BOTTOM_GAP + 16)
             else if (keyboardVisible) 0 else bottomInset
         // Keep the source card/list geometry stable while a fullscreen detail covers it.
         if (detailId == null && styleDetailId == null) screen?.setBottomClearance(clearance)
