@@ -559,6 +559,7 @@ jobs:
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true' || steps.rime-cache.outputs.cache-hit != 'true'
         id: apk
         env:
+          OPENLESS_ANDROID_SINGLE_PASS: '1'
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
           ANDROID_KEYSTORE_BASE64: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
