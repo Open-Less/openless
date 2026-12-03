@@ -130,6 +130,9 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(entry.waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons.matching(identifier: "keyboardClipboardEntry")
       .matching(NSPredicate(format: "label CONTAINS %@", second)).firstMatch.exists)
+    let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: entry)
+    XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 3), .completed,
+      "Clipboard entry not hittable: frame=\(entry.frame) desc=\(entry.debugDescription)\n\(app.debugDescription)")
     entry.tap()
     expectValue(first, on: editor)
     capture(app, name: "keyboard-clipboard-pasted-to-host")

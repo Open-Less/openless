@@ -176,6 +176,11 @@ final class KeyboardViewController: UIInputViewController {
     if #available(iOS 16.4, *) {
       hosting.safeAreaRegions = []
     }
+    if #available(iOS 16.0, *) {
+      // Keep UIHostingController from fighting explicit Auto Layout height/bottom constraints
+      // across toolbar (52pt), clipboard search (88pt), and full-height clipboard transitions.
+      hosting.sizingOptions = []
+    }
     addChild(hosting)
     hosting.view.translatesAutoresizingMaskIntoConstraints = false
     hosting.view.backgroundColor = .clear
@@ -383,12 +388,18 @@ final class KeyboardViewController: UIInputViewController {
         + (mode == .clipboardSearch ? KeyboardClipboardSearchBar.candidateHeight : 0)
       hostingBottomExpanded?.isActive = false
       hostingBottomIdle?.isActive = true
+      if let giellaKeyboard {
+        inputView?.bringSubviewToFront(giellaKeyboard)
+      }
     case .candidatesExpanded, .clipboard:
       giellaKeyboard?.isHidden = true
       giellaKeyboard?.alpha = 1
       hostingHeightConstraint?.constant = totalHeight
       hostingBottomIdle?.isActive = false
       hostingBottomExpanded?.isActive = true
+      if let hostingView = hostingController?.view {
+        inputView?.bringSubviewToFront(hostingView)
+      }
     case .recording:
       // If hold-to-talk started on the bottom-right mic key inside GiellaKeyboardView,
       // keep it attached with alpha 0.01 instead of isHidden=true so touchesEnded still fires.
@@ -398,14 +409,19 @@ final class KeyboardViewController: UIInputViewController {
       } else {
         giellaKeyboard?.isHidden = true
         giellaKeyboard?.alpha = 1
+        if let hostingView = hostingController?.view {
+          inputView?.bringSubviewToFront(hostingView)
+        }
       }
       hostingHeightConstraint?.constant = totalHeight
       hostingBottomIdle?.isActive = false
       hostingBottomExpanded?.isActive = true
     }
     inputView?.setNeedsLayout()
+    hostingController?.view.setNeedsLayout()
     if inputView?.window != nil {
       inputView?.layoutIfNeeded()
+      hostingController?.view.layoutIfNeeded()
     }
   }
 

@@ -171,12 +171,19 @@ struct KeyboardClipboardPanel: View {
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 7)
-        .padding(.leading, 8)
+        .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
+        .background(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color.primary.opacity(0.05))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
       }
       .buttonStyle(.plain)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(verbatim: entry.text))
       .accessibilityHint(Text(verbatim: localizer.text("插入到输入框")))
+      .accessibilityAddTraits(.isButton)
       .accessibilityIdentifier("keyboardClipboardEntry")
 
       Menu {
@@ -430,7 +437,9 @@ private final class ClipboardResultsScrollView: UIScrollView {
       let dateText = entry.savedAt.formatted(dateFormat)
       let insertButton = UIButton(type: .system)
       var config = UIButton.Configuration.plain()
-      config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 4)
+      config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10)
+      config.background.backgroundColor = UIColor.secondarySystemFill.withAlphaComponent(0.45)
+      config.background.cornerRadius = 10
       config.titleAlignment = .leading
       config.titlePadding = 3
       var title = AttributedString(entry.text)

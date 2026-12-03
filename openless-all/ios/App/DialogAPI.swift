@@ -541,8 +541,6 @@ private struct OriginMenuOverlay: View {
   @State private var activeRequest: DialogAPI.OriginMenuRequest?
   @State private var morphProgress: CGFloat = 0
   @State private var backdropVisible = false
-  @State private var presentTask: Task<Void, Never>?
-  @State private var teardownTask: Task<Void, Never>?
   @State private var itemPulseTrigger = 0
 
   private let itemHeight: CGFloat = 44
@@ -551,7 +549,13 @@ private struct OriginMenuOverlay: View {
 
   var body: some View {
     ZStack(alignment: .topLeading) {
-      if let current = activeRequest {
+      // Keep the overlay container mounted even when closed so .task(id:) observes
+      // nil -> request transitions reliably from the parent .overlay.
+      Color.clear
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+
+      if let current = activeRequest ?? request {
         GeometryReader { geo in
           let containerGlobal = geo.frame(in: .global)
           ZStack(alignment: .topLeading) {
@@ -581,43 +585,26 @@ private struct OriginMenuOverlay: View {
       }
     }
     .allowsHitTesting(request != nil)
-    .onAppear {
-      if request != nil {
-        syncPresentation(request)
-      }
-    }
-    .onChange(of: request?.id) { _ in
-      syncPresentation(request)
+    .task(id: request?.id) {
+      await syncPresentation(request)
     }
   }
 
-  private func syncPresentation(_ next: DialogAPI.OriginMenuRequest?) {
-    presentTask?.cancel()
-    presentTask = nil
-    teardownTask?.cancel()
-    teardownTask = nil
-
+  private func syncPresentation(_ next: DialogAPI.OriginMenuRequest?) async {
     if let next {
-      let alreadyVisible = activeRequest != nil
+      let alreadyVisible = activeRequest != nil && morphProgress > 0.01
       activeRequest = next
       itemPulseTrigger &+= 1
       if !alreadyVisible {
         morphProgress = 0
         backdropVisible = false
-        let targetID = next.id
-        presentTask = Task { @MainActor in
-          await Task.yield()
-          guard !Task.isCancelled, activeRequest?.id == targetID else { return }
-          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
-            morphProgress = 1
-            backdropVisible = true
-          }
-        }
-      } else {
-        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
-          morphProgress = 1
-          backdropVisible = true
-        }
+        // Commit one frame at progress == 0 before starting the morph animation.
+        try? await Task.sleep(for: .milliseconds(16))
+        guard !Task.isCancelled, request?.id == next.id else { return }
+      }
+      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.menuOpen, reduceMotion: reduceMotion)) {
+        morphProgress = 1
+        backdropVisible = true
       }
     } else if activeRequest != nil {
       let activeID = activeRequest?.id
@@ -625,12 +612,10 @@ private struct OriginMenuOverlay: View {
         morphProgress = 0
         backdropVisible = false
       }
-      teardownTask = Task { @MainActor in
-        let delayMs = reduceMotion ? 160 : 280
-        try? await Task.sleep(for: .milliseconds(delayMs))
-        guard !Task.isCancelled, activeRequest?.id == activeID else { return }
-        activeRequest = nil
-      }
+      let delayMs = reduceMotion ? 160 : 280
+      try? await Task.sleep(for: .milliseconds(delayMs))
+      guard !Task.isCancelled, request == nil, activeRequest?.id == activeID else { return }
+      activeRequest = nil
     }
   }
 
