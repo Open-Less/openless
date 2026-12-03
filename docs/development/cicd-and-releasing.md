@@ -155,6 +155,8 @@ Linux CI 在测试和 Clippy 后也会构建发布包。Linux CI 和标签打包
 
 [macOS ARM64 发版配置冒烟构建](https://github.com/Open-Less/openless/actions/runs/47027649984)在 `xcode-27` runner 上用时 24 分 12 秒，打包、临时签名与校验用时 22 分 22 秒。[iOS Dev IPA](https://github.com/Open-Less/openless/actions/runs/47028188158) 在 22 分 28 秒通过测试并产出未签名设备 IPA。这是 `beta` 的设备包工作流，昨晚用于模拟器测试的分支使用了额外任务。
 
+Android x86_64 同一发布配置的两次缓存未命中验证中，[对齐前的构建](https://github.com/Open-Less/openless/actions/runs/47028719753)用时 30 分 19 秒，[对齐 NDK 链接目标后的构建](https://github.com/Open-Less/openless/actions/runs/47030167927)用时 18 分 16 秒。第二段 Rust 编译由 11 分 57 秒降到 4 分 02 秒。[Windows x64 发布配置预热验证](https://github.com/Open-Less/openless/actions/runs/47028187953)冷跑用时 34 分 37 秒。
+
 ## 6. 签名、安装验收与苹果端隔离属性处理
 
 - **macOS**：未配置付费 Developer ID 证书时统一采用 **ad-hoc 签名（`APPLE_SIGNING_IDENTITY="-"`）+ `xattr -cr` 清除隔离扩展属性**，构建与冒烟阶段强制校验 `Info.plist` 麦克风权限描述、录音 Entitlement、`codesign --verify --deep --strict` 及无残留 `com.apple.quarantine`；Release 说明自动附带首次安装执行 `xattr -cr /Applications/OpenLess.app` 的指引。若注入 `APPLE_CERTIFICATE` 与公证凭据，自动切换至临时独立 Keychain 签名公证并在任务结束时销毁 Keychain。
