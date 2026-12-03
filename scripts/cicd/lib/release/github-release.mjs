@@ -191,6 +191,11 @@ function verifyCandidateSignatures(directory, names, tagInfo, env) {
   ];
   const installers = [`OpenLess_${version}_aarch64.dmg`, `OpenLess_${version}_x64.dmg`, 'OpenLess_harmony_arm64.hap'];
   if (!tagInfo.isPrerelease) installers.push(`OpenLess_${version}_x64_en-US.msi`);
+  if (tagInfo.channel === 'beta') {
+    const prefix = `OpenLess_${version}_ios_arm64-`;
+    const ipas = names.filter(name => name.startsWith(prefix) && /^[0-9a-f]{8}-(?:unsigned|signed)\.ipa$/.test(name.slice(prefix.length)));
+    if (ipas.length !== 1) throw new Error(`Expected one versioned iOS device IPA for Beta ${version}`);
+  }
   for (const name of [...installers, ...payloads]) {
     if (!names.includes(name)) throw new Error(`Release candidate is missing ${name}`);
   }
@@ -335,7 +340,9 @@ export function publishReleaseAssets({
   if (!release) {
     throw new Error(`Draft release ${tag} does not exist. Run "release prepare" first.`);
   }
-  if (!release.isDraft) {
+  const resumePublicBeta = fullBeta && release.isPrerelease && release.tagName === tag &&
+    release.assets?.some(asset => asset.name === 'SHA256SUMS.minisig');
+  if (!release.isDraft && !resumePublicBeta) {
     throw new Error(`Refusing to upload assets to already-published release ${tag}.`);
   }
 

@@ -88,8 +88,9 @@ with tempfile.TemporaryDirectory() as temporary:
         if argv[0] == 'curl':
             shutil.copy(gh / unquote(argv[-1].split('/')[-1]), argv[argv.index('-o') + 1]); return subprocess.CompletedProcess(argv, 0)
         return real_run(argv, *a, **kw)
-    def copy(src, dest, policy, timeout):
-        if dest.endswith('/beta'): assert not release['draft'] and 'must-revalidate' in policy
+    def copy(src, dest, policy, timeout, *, immutable=False):
+        if dest.endswith('/beta'): assert not release['draft'] and 'must-revalidate' in policy and not immutable
+        else: assert immutable
         shutil.copytree(src, store / dest.split('/')[-1], dirs_exist_ok=True)
     visible = {'linux': tag}
     def read(url, **kw):
