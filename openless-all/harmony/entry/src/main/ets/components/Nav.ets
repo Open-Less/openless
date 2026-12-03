@@ -69,7 +69,7 @@ export class Nav {
       { id: 'settings-account', title: '账户与同步', symbol: 'person',
         summary: 'GitHub 登录、云备份与恢复', groups: ['account'] },
       { id: 'settings-desktop', title: '平板与 PC', symbol: 'mic',
-        summary: '2-in-1 快捷键与听写悬浮窗', groups: ['shortcuts', 'capsule'] },
+        summary: '主窗口听写与键盘导航快捷键', groups: ['shortcuts'] },
       { id: 'settings-advanced', title: '高级设置', symbol: 'settings',
         summary: '权限与数据、诊断日志、平台信息', groups: ['privacy', 'diagnostics'] }
     ];
@@ -133,7 +133,7 @@ export class Nav {
 
   /** A custom modal blocks every navigation entry, including deep links. */
   static blocked(): boolean {
-    return AppStorage.get<boolean>('overlayOpen') === true;
+    return AppStorage.get<boolean>('overlayOpen') === true || AppStorage.get<boolean>('vocabBatchBusy') === true;
   }
 
   /** Back asks the owner to dismiss; busy editors keep the modal flag intact. */
@@ -192,7 +192,12 @@ export class Nav {
 
   /** System back and the page back affordance agree on the owning destination. */
   static back(): boolean {
+    if (AppStorage.get<boolean>('vocabBatchBusy') === true) return true;
     if (Nav.dismissOverlay()) return true;
+    if (AppStorage.get<string>('route') === Nav.VOCAB && AppStorage.get<boolean>('vocabSelecting') === true) {
+      Store.put<boolean>('vocabSelecting', false);
+      return true;
+    }
     const detail: string = AppStorage.get<string>('detailId') ?? '';
     if (detail.length > 0) {
       Store.put<string>('detailId', '');

@@ -159,9 +159,6 @@ export interface UserPreferences {
   recordAudioForDebug?: boolean;
   historyRetentionDays?: number;
   launchAtLogin?: boolean;
-  showCapsule?: boolean;
-  capsuleTranscriptEnabled?: boolean;
-  capsuleTranscriptFontSize?: number;
   cloudSyncEnabled?: boolean;
   autoUpdateEnabled?: boolean;
   updateChannel?: string;

@@ -140,6 +140,12 @@ export class Palette {
     return $r('app.color.c_glass_edge');
   }
 
+  static hero(index: number): Resource {
+    if (index === 1) return $r('app.color.c_home_hero_1');
+    if (index === 2) return $r('app.color.c_home_hero_2');
+    return $r('app.color.c_home_hero_0');
+  }
+
   /** Activity heat map ramp, 0 = no dictation that day. */
   static heat(level: number): Resource {
     if (level <= 0) return $r('app.color.c_heat_0');
@@ -280,14 +286,13 @@ export class Layout {
   static readonly RAIL_WIDTH: number = 76;
 
   static dockBarHeight(navBarBottomVp: number = 0): number {
-    return Layout.DOCK_HEIGHT + Space.xs * 2 + Math.max(0, navBarBottomVp);
+    return Layout.DOCK_HEIGHT + Math.max(0, navBarBottomVp);
   }
 
-  /** Root scroll tails reserve at least 104vp plus the live system inset.
-   * Wide windows use a rail, retaining ordinary padding and the system inset. */
+  /** Reserve the Dock plus a content gap, not another floating bottom offset. */
   static dockClearance(navBarBottomVp: number = 0, bp: string = Layout.SM): number {
     return Layout.isWide(bp) ? Space.lg + Math.max(0, navBarBottomVp)
-      : 104 + Math.max(0, navBarBottomVp);
+      : Layout.dockBarHeight(navBarBottomVp) + Space.md;
   }
 
   /** Reading columns and multi-pane workspaces have separate width budgets. */
@@ -311,6 +316,20 @@ export class Layout {
   static columnGap(bp: string): number {
     return bp === Layout.SM ? 12 : 16;
   }
+}
+
+/** Portrait mobile wireframe geometry and type, in vp/fp. */
+export class HomeDesign {
+  static readonly heroStage: number = 224;
+  static readonly heroHeight: number = 352;
+  static readonly heroRadius: number = 26;
+  static readonly surfaceRadius: number = 22;
+  static readonly heroTitle: number = 18;
+  static readonly caption: number = 13;
+  static readonly statLabel: number = 12.5;
+  static readonly statValue: number = 24;
+  static readonly shortcutLabel: number = 16;
+  static readonly shortcutHeight: number = 112;
 }
 
 /** Level 2 elevation: floating layers only (sheets, dialogs, floating keys). */

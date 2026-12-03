@@ -1,5 +1,17 @@
 # HarmonyOS mobile alignment — independent review handoff
 
+## Current follow-up: portrait Overview / Vocabulary real-device feedback
+
+This pass starts from `a85b9753`; all uncommitted landscape-task changes were discarded before implementation. The landscape redesign is paused. The historical notes below describe earlier passes, not the current portrait screen contract.
+
+- Overview now follows `renderNav2HomeBody` in `docs/design/mobile-ui-wireframe.html`: three native horizontally swiped Hero cards (224vp illustration, 26vp corner, 18fp title / 13fp subtitle), one three-column statistics surface (24fp values / 12.5fp labels) and a 2×2 native shortcut grid. The incorrect recording surface and custom dashboard are no longer rendered on Overview. Hero art is an illustration, not an active recording/authorization state. Statistics come from Core activity/history; saved time is explicitly labelled as an estimate at 40 chars/minute.
+- Vocabulary now follows `renderNav2VocabBody`: 44vp top-right Add and More actions, source filters, 54vp phrase-first rows inside a 22vp surface, direct edit on row tap, and a native More menu for selection/search/presets/corrections. Selection supports per-row toggles, select/deselect all, exit/system-back, and a bottom count/delete bar replacing the compact Dock. Bulk deletion requires native confirmation and only removes IDs confirmed by Core; partial failure keeps remaining selections for retry. Single-edit live duplicate/length validation and destructive confirmation remain.
+- Dock bottom position now reserves only the actual `navBarBottomVp`; removed its extra top/bottom offsets. Scroll clearance is based on actual Dock height + content gap rather than a hard-coded 104vp bottom offset.
+- Removed main-App voice subwindow classes, page registration, preference publication, settings toggles and shortcut. Main-window keyboard dictation and native IME controls remain. `PasteButton`, `SecurityMode`, `PanelLayout.ets`, `KeyHoldGesture.ets`, `SymbolGesture.ets` are unchanged.
+- Validation: 90 Harmony tests pass, official CLI full-source lint reports 0 errors / 95 warnings, IPC audit `--check` and `git diff --check` pass. New `harmony-portrait-ui.test.mjs` covers carousel routes, real metrics / late snapshots, direct editing, multiselection, confirmation cancellation, stale selections, duplicate submission, partial deletion failure and system back.
+- Packaging continues to use `harmony/current` in the cache staging copy, with only staging's compile SDK adjusted to 26.0.1 to match the installed CLT. Repository compile/minimum/target SDK pins are unchanged. Local debug signing and device installation do not constitute final visual acceptance.
+
+
 ## Baseline and scope
 
 - Branch: `harmony-ime-alignment`.

@@ -37,7 +37,6 @@ vm.runInNewContext(
     UIAbility,
     Boot,
     Store,
-    FloatingCapsule: { shared: { attach() {}, detach() {} } },
     window: { AvoidAreaType: { TYPE_NAVIGATION_INDICATOR: 4 } },
     console,
     abilityAccessCtrl: {

@@ -31,6 +31,7 @@ import {
   notify
 } from '../components/Kit';
 import { Nav } from '../components/Nav';
+import { Store } from '../common/Store';
 import { Api, PendingCorrection, VocabPreset } from '../data/Api';
 import { CorrectionRule, DictionaryEntry, MarketplacePack, SettingsSnapshot, StylePack } from '../data/Types';
 import { StyleEditing } from '../data/StyleEditing';
@@ -65,12 +66,12 @@ const SHEET_MARKET: string = 'market';
  * Core classifies an entry by its note marker, exactly like
  * `CoreVocabularyEntry.classifiedSource` (`shared_types::LEARNED_VOCAB_NOTE`).
  */
-const VOCAB_SOURCES: string[] = ['所有', '自动添加', '手动添加'];
+const VOCAB_SOURCES: string[] = ['全部', '自动记忆', '手动添加'];
 
 /** iOS `sourceFilters`: All has no glyph; learned uses sparkles, manual uses a book. */
 const VOCAB_CHIPS: CapsuleChip[] = [
-  { label: '所有', symbol: '', tint: 'neutral' },
-  { label: '自动添加', symbol: 'sparkles', tint: 'teal' },
+  { label: '全部', symbol: '', tint: 'neutral' },
+  { label: '自动记忆', symbol: 'sparkles', tint: 'teal' },
   { label: '手动添加', symbol: 'vocab', tint: 'neutral' }
 ];
 const LEARNED_VOCAB_NOTE: string = '从手改中自动收集';
@@ -93,9 +94,8 @@ export struct VocabPage {
   @State private entries: DictionaryEntry[] = [];
   @State private presets: VocabPreset[] = [];
   @State private query: string = '';
-  /** iOS reveals the search field from the floating orb instead of pinning it. */
+  /** Optional search is opened from the native More menu. */
   @State private searchOpen: boolean = false;
-  private searchFocusPending: boolean = false;
   /** Index into `VOCAB_SOURCES` (iOS `VocabularySource.filters`). */
   @State private source: number = 0;
   @State private error: string = '';
@@ -107,9 +107,21 @@ export struct VocabPage {
   @State private draft: string = '';
   @State private editDraft: string = '';
   @State private editingPhrase: boolean = false;
+  @StorageLink('vocabSelecting') selecting: boolean = false;
+  @State private selectedIds: string[] = [];
+  private viewActive: boolean = false;
+  private readGeneration: number = 0;
 
   aboutToAppear(): void {
+    this.viewActive = true;
+    Store.put<boolean>('vocabSelecting', false);
     this.reload();
+  }
+
+  aboutToDisappear(): void {
+    this.viewActive = false;
+    this.readGeneration++;
+    Store.put<boolean>('vocabSelecting', false);
   }
 
   private isWide(): boolean {
@@ -118,19 +130,21 @@ export struct VocabPage {
   }
 
   private async reload(): Promise<void> {
+    if (!this.viewActive) return;
+    const generation: number = ++this.readGeneration;
     this.loading = true;
     try {
-      this.entries = await Api.vocabulary();
-      try {
-        this.presets = await Api.vocabularyPresets();
-      } catch (error) {
-        this.presets = [];
-      }
+      const entries: DictionaryEntry[] = await Api.vocabulary();
+      let presets: VocabPreset[] = [];
+      try { presets = await Api.vocabularyPresets(); } catch (error) { presets = []; }
+      if (!this.viewActive || generation !== this.readGeneration) return;
+      this.entries = entries;
+      this.presets = presets;
       this.error = '';
     } catch (error) {
-      this.error = (error as Error).message;
+      if (this.viewActive && generation === this.readGeneration) this.error = (error as Error).message;
     } finally {
-      this.loading = false;
+      if (this.viewActive && generation === this.readGeneration) this.loading = false;
     }
   }
 
@@ -213,9 +227,14 @@ export struct VocabPage {
   }
 
   private selectEntry(id: string): void {
+    if (this.busy) return;
+    if (this.selecting) {
+      this.toggleSelection(id);
+      return;
+    }
     this.selectedId = id;
-    this.editingPhrase = false;
-    this.editDraft = '';
+    this.editDraft = this.detailPhrase();
+    this.editingPhrase = true;
     if (!this.isWide()) this.openSheet(SHEET_DETAIL);
   }
 
@@ -341,137 +360,161 @@ export struct VocabPage {
     }
   }
 
+  private enterSelection(): void {
+    if (this.busy) return;
+    this.selectedIds = [];
+    this.query = '';
+    this.searchOpen = false;
+    Store.put<boolean>('vocabSelecting', true);
+  }
+
+  private exitSelection(): void {
+    if (this.busy) return;
+    this.selectedIds = [];
+    Store.put<boolean>('vocabSelecting', false);
+  }
+
+  private toggleSelection(id: string): void {
+    if (this.busy || !this.entries.some((entry: DictionaryEntry) => entry.id === id)) return;
+    this.selectedIds = this.selectedIds.indexOf(id) >= 0
+      ? this.selectedIds.filter((value: string) => value !== id) : this.selectedIds.concat([id]);
+  }
+
+  private allSelected(): boolean {
+    const entries: DictionaryEntry[] = this.filtered();
+    const selected: string[] = this.selectedIds;
+    return entries.length > 0 && entries.every((entry: DictionaryEntry) => selected.indexOf(entry.id) >= 0);
+  }
+
+  private toggleAll(): void {
+    if (this.busy) return;
+    this.selectedIds = this.allSelected() ? [] : this.filtered().map((entry: DictionaryEntry) => entry.id);
+  }
+
+  private confirmBatchDelete(): void {
+    if (this.busy || this.deleteConfirmOpen || this.selectedIds.length === 0) return;
+    const ids: string[] = this.selectedIds.slice();
+    this.deleteConfirmOpen = true;
+    this.getUIContext().showAlertDialog({
+      title: '删除 ' + ids.length.toString() + ' 个词条？',
+      message: '所选词条将从本机词典中删除，此操作不可撤销。',
+      primaryButton: { value: '取消', defaultFocus: true, action: () => { this.deleteConfirmOpen = false; } },
+      secondaryButton: { value: '删除', fontColor: Palette.danger(), action: () => {
+        this.deleteConfirmOpen = false;
+        this.removeBatch(ids);
+      } },
+      cancel: () => { this.deleteConfirmOpen = false; }
+    });
+  }
+
+  private async removeBatch(ids: string[]): Promise<void> {
+    if (this.busy || !this.selecting || ids.length === 0 ||
+      ids.some((id: string) => this.selectedIds.indexOf(id) < 0)) return;
+    this.busy = true;
+    // A read started before deletion must not republish already-deleted rows.
+    this.readGeneration++;
+    this.loading = false;
+    Store.put<boolean>('vocabBatchBusy', true);
+    const removed: string[] = [];
+    try {
+      for (let index: number = 0; index < ids.length; index++) {
+        await Api.removeVocabulary(ids[index]);
+        removed.push(ids[index]);
+      }
+      if (this.viewActive) notify('已删除 ' + removed.length.toString() + ' 个词条');
+    } catch (error) {
+      if (this.viewActive) {
+        this.error = '已删除 ' + removed.length.toString() + ' 项，其余未删除：' + (error as Error).message;
+        notify(this.error);
+      }
+    } finally {
+      if (this.viewActive) {
+        // Only remove IDs already confirmed by Core. Keep failed selections for retry.
+        this.entries = this.entries.filter((entry: DictionaryEntry) => removed.indexOf(entry.id) < 0);
+        this.selectedIds = this.selectedIds.filter((id: string) => removed.indexOf(id) < 0);
+        if (this.selectedIds.length === 0) Store.put<boolean>('vocabSelecting', false);
+        this.busy = false;
+      }
+      Store.put<boolean>('vocabBatchBusy', false);
+    }
+  }
+
   build() {
-    // iOS `VocabularyView` (frame-verified): the 34pt title is drawn INSIDE the
-    // scrolling body (`.toolbar(.hidden)`, `navigationTitle("")`), the source chips
-    // scroll horizontally, and two 52pt orbs float above the dock.
-    Stack({ alignContent: Alignment.Bottom }) {
-      Column() {
+    Column({ space: Space.sm }) {
+      this.vocabToolbar()
+      if (this.searchOpen && !this.selecting) {
+        SearchField({ placeholder: '搜索词条', value: this.query, onInput: (value: string) => { this.query = value; } })
+      }
+      CapsuleTrack({ chips: VOCAB_CHIPS, selected: this.source, onSelect: (index: number) => {
+        if (this.busy || index === this.source) return;
+        this.source = index;
+        this.selectedIds = [];
+      } })
+      if (this.error.length > 0) {
+        ErrorNote({ message: this.error, onRetry: () => this.reload() })
+      }
       Scroll() {
-        Column({ space: Space.lg }) {
-          Text('词典')
-            .fontSize(Type.pageTitle)
-            .lineHeight(Leading.pageTitle)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Palette.text1())
-            .width('100%')
-            .accessibilityLevel('yes')
-
-          CapsuleTrack({
-            chips: VOCAB_CHIPS,
-            selected: this.source,
-            onSelect: (index: number) => {
-              if (index === this.source) return;
-              this.source = index;
-            }
-          })
-
-          if (this.error.length > 0) {
-            ErrorNote({
-              message: '词典暂时无法更新，请重试。',
-              onRetry: () => {
-                this.reload();
-              }
-            })
-          }
-
-          if (this.isWide()) {
+        Column() {
+          if (this.isWide() && !this.selecting) {
             this.wideBody()
           } else {
             this.narrowBody()
           }
         }
         .width('100%')
-        .padding({ top: Space.lg, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) + 76 })
+        .padding({ bottom: this.selecting ? Space.md : Layout.dockClearance(this.navBarBottomVp, this.bp) })
       }
-      .layoutWeight(1)
-      .width('100%')
-      .align(Alignment.TopStart)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-
+      .width('100%').layoutWeight(1).align(Alignment.TopStart)
+      .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+      if (this.selecting) {
+        this.selectionFooter()
       }
-      .width('100%')
-      .height('100%')
-      this.bottomActions()
       this.sheetHost()
     }
-    .width('100%')
-    .height('100%')
-    .padding({ left: Layout.gutter(this.bp), right: Layout.gutter(this.bp) })
+    .width('100%').height('100%')
+    .padding({ left: Space.md, right: Space.md })
   }
 
-  /**
-   * iOS `dictionaryActions` (VocabularyView.swift:97-122): 52pt search orb that
-   * expands into a field of width `window - 64`, plus a 52pt add orb, 24pt side
-   * padding and 12pt vertical padding, all above the dock.
-   */
   @Builder
-  bottomActions() {
-    Row({ space: Space.sm }) {
-      if (this.searchOpen) {
-        Row({ space: Space.xs }) {
-          SymbolGlyph(symbolOf('search'))
-            .fontSize(Size.iconSmall)
-            .fontColor([Palette.text3()])
-          TextInput({ placeholder: '搜索词条', text: this.query })
-            .id('vocab-search-input')
-            .enableKeyboardOnFocus(true)
-            // Request only once after the conditional input is visible, not
-            // before mount or with a guessing timer (Huawei focus FAQ 483).
-            // https://developer.huawei.com/consumer/cn/doc/doccenter-dev-faq/faqs-arkui-483
-            .onVisibleAreaChange([1.0], (visible: boolean, ratio: number) => {
-              if (!visible || ratio < 1 || !this.searchOpen || !this.searchFocusPending) return;
-              this.searchFocusPending = false;
-              try { this.getUIContext().getFocusController().requestFocus('vocab-search-input'); }
-              catch (error) { console.warn('[OpenLess Vocabulary] search focus unavailable'); }
-            })
-            .fontSize(Type.body)
-            .fontColor(Palette.text1())
-            .placeholderColor(Palette.text3())
-            .backgroundColor(Color.Transparent)
-            .padding(0)
-            .layoutWeight(1)
-            .onChange((text: string) => {
-              this.query = text;
-            })
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph(symbolOf('close'))
-              .fontSize(Size.iconSmall)
-              .fontColor([Palette.text3()])
-          }
-          .width(32)
-          .height(32)
-          .backgroundColor(Color.Transparent)
-          .id('vocab-search-close')
-          .accessibilityText('关闭搜索')
-          .onClick(() => {
-            this.query = '';
-            this.searchFocusPending = false;
-            this.searchOpen = false;
-          })
-        }
-        .layoutWeight(1)
-        .height(52)
-        .padding({ left: Space.md, right: Space.md })
-        .backgroundColor(Palette.card())
-        .borderRadius(Radius.pill)
-        .shadow(floatShadow())
+  vocabToolbar() {
+    Row({ space: 10 }) {
+      Text(this.selecting ? '选择词条' : '词典').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
+        .fontColor(Palette.text1()).layoutWeight(1).maxLines(1)
+      if (this.selecting) {
+        this.orb('check', this.allSelected() ? '取消全选' : '全选', () => this.toggleAll())
+        this.orb('close', '退出选择', () => this.exitSelection())
       } else {
-        this.orb('search', '搜索词条', () => {
-          this.searchFocusPending = true;
-          this.searchOpen = true;
-        })
-        Blank()
+        this.orb('add', '添加词条', () => { this.draft = ''; this.openSheet(SHEET_ADD); })
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(symbolOf('more')).fontSize(Size.icon).fontColor([Palette.text1()])
+        }
+        .id('vocab-more').width(Size.touch).height(Size.touch).backgroundColor(Palette.card())
+        .accessibilityText('更多').bindMenu(this.vocabularyMenu)
       }
-      this.orb('add', '添加词条', () => {
-        this.draft = '';
-        this.openSheet(SHEET_ADD);
-      })
+    }.width('100%').padding({ top: Space.xs, bottom: Space.xxs }).enabled(!this.busy)
+  }
+
+  @Builder
+  vocabularyMenu() {
+    Menu() {
+      MenuItem({ content: '选择词条' }).onClick(() => this.enterSelection())
+      MenuItem({ content: '搜索词条' }).onClick(() => { this.searchOpen = !this.searchOpen; this.query = ''; })
+      MenuItem({ content: '预设词组' }).onClick(() => this.openSheet(SHEET_PRESETS))
+      MenuItem({ content: '纠错规则' }).onClick(() => Nav.go(Nav.CORRECTIONS))
     }
-    .width('100%')
-    .padding({ left: Space.xxs, right: Space.xxs, top: Space.sm, bottom: Space.sm })
-    .margin({ bottom: this.keyboardVisible ? 0 : Layout.dockClearance(this.navBarBottomVp, this.bp) })
+  }
+
+  @Builder
+  selectionFooter() {
+    Row({ space: Space.sm }) {
+      Text('已选 ' + this.selectedIds.length.toString() + ' 项').fontSize(Type.label)
+        .fontColor(Palette.text1()).layoutWeight(1)
+      TextButton({ label: this.busy ? '删除中…' : '删除所选', symbol: 'delete', tone: 'danger',
+        usable: !this.busy && this.selectedIds.length > 0, onTap: () => this.confirmBatchDelete() })
+    }
+    .width('100%').constraintSize({ minHeight: 48 }).padding({ left: Space.md, right: Space.xs })
+    .backgroundColor(Palette.card()).borderRadius(22)
+    .margin({ bottom: Math.max(0, this.navBarBottomVp) })
   }
 
   @Builder
@@ -482,8 +525,8 @@ export struct VocabPage {
         .fontColor([Palette.text1()])
     }
     .id('vocab-action-' + symbol)
-    .width(52)
-    .height(52)
+    .width(Size.touch)
+    .height(Size.touch)
     .backgroundColor(Palette.card())
     .shadow(floatShadow())
     .hoverEffect(HoverEffect.Highlight)
@@ -498,31 +541,51 @@ export struct VocabPage {
         EmptyHint({
           symbol: 'vocab',
           title: this.loading ? '正在读取词典…' : '还没有词条',
-          hint: '点右下角加号，添加常用人名或术语。'
+          hint: '点右上角加号，添加常用人名或术语。'
         })
       } else if (this.filtered().length === 0) {
         EmptyHint({ symbol: 'vocab', title: '没有匹配的词条', hint: '试试其他来源或搜索词。' })
       } else {
-        ForEach(this.filtered(), (entry: DictionaryEntry) => {
-          VocabularyRow({
-            phrase: entry.phrase,
-            isEnabled: entry.enabled === true,
-            selected: this.selectedId === entry.id,
-            onSelect: () => {
-              this.selectEntry(entry.id);
-            }
-          })
-        }, (entry: DictionaryEntry) => entry.id)
-        Text('点按词条可编辑、停用、删除或查看详情。')
-          .fontSize(Type.caption)
-          .lineHeight(Leading.caption)
-          .fontColor(Palette.text2())
-          .width('100%')
-          .padding({ top: Space.xs })
+        Group({ radius: 22 }) {
+          Column() {
+            ForEach(this.filtered(), (entry: DictionaryEntry, index: number) => {
+              this.wordRow(entry)
+              if (index < this.filtered().length - 1) {
+                Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 18, right: 18 })
+              }
+            }, (entry: DictionaryEntry) => entry.id)
+          }.width('100%')
+        }
       }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  wordRow(entry: DictionaryEntry) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        if (this.selecting) {
+          Text(this.selectedIds.indexOf(entry.id) >= 0 ? '✓' : '')
+            .fontSize(Type.caption).fontColor(Palette.onAccent()).textAlign(TextAlign.Center)
+            .width(24).height(24).borderRadius(12)
+            .backgroundColor(this.selectedIds.indexOf(entry.id) >= 0 ? Palette.accent() : Color.Transparent)
+            .border({ width: 1.75, color: Palette.lineStrong() })
+        }
+        Text(entry.phrase).fontSize(Type.body).fontColor(entry.enabled === true ? Palette.text1() : Palette.text2())
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (entry.enabled !== true) {
+          Text('已停用').fontSize(Type.caption).fontColor(Palette.text3())
+        }
+      }
+      .width('100%').constraintSize({ minHeight: 54 }).padding({ left: 18, right: 18 })
+    }
+    .width('100%').padding(0).borderRadius(0)
+    .backgroundColor(this.selecting && this.selectedIds.indexOf(entry.id) >= 0 ? Palette.accentSoft() : Color.Transparent)
+    .accessibilityText(entry.phrase + (this.selecting ? '，选择词条' : '，编辑词条'))
+    .accessibilitySelected(this.selecting && this.selectedIds.indexOf(entry.id) >= 0)
+    .onClick(() => this.selectEntry(entry.id))
   }
 
   @Builder
@@ -558,7 +621,7 @@ export struct VocabPage {
       EmptyHint({
         symbol: 'vocab',
         title: this.loading ? '正在读取词典…' : '还没有词条',
-        hint: '点右下角加号，添加常用人名或术语。'
+        hint: '点右上角加号，添加常用人名或术语。'
       })
     } else if (this.filtered().length === 0) {
       EmptyHint({ symbol: 'vocab', title: '没有匹配的词条', hint: '试试其他来源或搜索词。' })
@@ -760,7 +823,7 @@ export struct VocabPage {
       Column({ space: Space.md }) {
         if (this.sheetMode === SHEET_DETAIL) {
           SheetTitle({
-            title: '词条详情',
+            title: '编辑词条',
             actionLabel: '完成',
             onAction: () => {
               this.closeSheet();

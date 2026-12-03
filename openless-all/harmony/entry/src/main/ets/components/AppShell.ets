@@ -1,4 +1,3 @@
-import { FloatingCapsule } from '../common/FloatingCapsule';
 import { PcActions } from '../common/PcActions';
 import { PcShortcuts } from '../common/PcShortcuts';
 import { Layout, Palette } from '../common/Theme';
@@ -22,41 +21,17 @@ import { LocalAsrPage } from '../pages/ModelsPage';
  */
 @Component
 export struct AppShell {
-  @StorageLink('bp') @Watch('onBreakpointChange') bp: string = 'sm';
+  @StorageLink('bp') bp: string = 'sm';
   @StorageLink('route') route: string = 'overview';
-  @StorageLink('navBarBottomVp') @Watch('onNavigationInset') navBarBottomVp: number = 0;
-  @StorageLink('overlayOpen') @Watch('syncCapsule') overlayOpen: boolean = false;
-  @StorageLink('keyboardVisible') @Watch('syncCapsule') keyboardVisible: boolean = false;
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
+  @StorageLink('overlayOpen') overlayOpen: boolean = false;
+  @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
+  @StorageLink('vocabSelecting') vocabSelecting: boolean = false;
   @StorageLink('appForeground') @Watch('onForegroundChange') appForeground: boolean = true;
-  @StorageLink('showCapsule') @Watch('syncCapsule') showCapsule: boolean = false;
   private heldKeys: Set<number> = new Set<number>();
-
-  aboutToAppear(): void {
-    this.syncCapsule();
-  }
-
-  aboutToDisappear(): void {
-    FloatingCapsule.shared.setVisible(false);
-  }
 
   private onForegroundChange(): void {
     if (!this.appForeground) this.heldKeys.clear();
-    this.syncCapsule();
-  }
-
-  private onBreakpointChange(): void {
-    this.syncCapsule();
-    // A 2-in-1 can keep the capsule visible while the dock replaces the rail.
-    FloatingCapsule.shared.reposition();
-  }
-
-  private onNavigationInset(): void {
-    FloatingCapsule.shared.reposition();
-  }
-
-  private syncCapsule(): void {
-    FloatingCapsule.shared.setVisible(this.appForeground && this.showCapsule && !this.overlayOpen &&
-      !this.keyboardVisible && FloatingCapsule.supportedLayout(this.bp));
   }
 
   private usesRail(): boolean {
@@ -64,7 +39,8 @@ export struct AppShell {
   }
 
   private dockHidden(): boolean {
-    return this.usesRail() || this.overlayOpen || this.keyboardVisible || Nav.isSecondary(this.route);
+    return this.usesRail() || this.overlayOpen || this.keyboardVisible || Nav.isSecondary(this.route) ||
+      (this.route === Nav.VOCAB && this.vocabSelecting);
   }
 
   private bodyMax(): number {
@@ -159,12 +135,6 @@ export struct AppShell {
       Nav.openPrimary(Nav.PRIMARY[action]);
     } else if (action === 5) {
       PcActions.toggleDictation().catch((error: Error) => notify(error.message));
-    } else if (action === 6) {
-      if (FloatingCapsule.supportedLayout(this.bp)) {
-        PcActions.toggleCapsule().catch(() => notify('无法更改听写悬浮窗设置'));
-      } else {
-        notify('请在宽窗口或 2-in-1 设备上使用听写悬浮窗');
-      }
     }
   }
 

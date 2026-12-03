@@ -264,8 +264,7 @@ function compile(source, globals = {}) {
     Api,
     AppStorage: { get: () => '2.0.2' },
     Appearance: { apply() {} },
-    FloatingCapsule: { publishPreferences() {} },
-    PcShortcuts: { defaults: () => ({ dictation: 0, capsule: 0, tabs: 0 }) },
+    PcShortcuts: { defaults: () => ({ dictation: 0, tabs: 0 }) },
     Layout: { isWide: () => false },
     THEME_IDS: ['system', 'light', 'dark'],
     THEME_LABELS: ['跟随系统', '浅色', '深色'],
@@ -493,10 +492,10 @@ function compile(source, globals = {}) {
 //    InputMethodPanel ships no dead '待接入' tiles, and LibraryPages wires vocab edit/reset/dismiss.
 {
   const overview = read('pages/OverviewPage.ets');
-  assert.match(
-    overview,
-    /credentials\.pipelineMode === 'multimodal'[\s\S]{0,80}credentials\.omniConfigured === true/,
-  );
+  assert.doesNotMatch(overview, /Api\.startDictation|Api\.stopDictation|credentialStatus/,
+    'home is an informational carousel, not a recorder or fabricated readiness gate');
+  assert.match(overview, /Api\.activity\(\)/);
+  assert.match(overview, /Api\.history\(\)/);
   const models = read('pages/ModelsPage.ets');
   assert.doesNotMatch(models, /\/localAsrEnabled/);
   const ime = read('pages/InputMethodPanel.ets');

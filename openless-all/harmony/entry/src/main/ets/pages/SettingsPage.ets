@@ -11,8 +11,6 @@ import {
 import { common } from '@kit.AbilityKit';
 import { Appearance } from '../common/Appearance';
 import { Labels } from '../common/Labels';
-import { FloatingCapsule } from '../common/FloatingCapsule';
-import { PcActions } from '../common/PcActions';
 import { PcShortcuts, ShortcutPreferences } from '../common/PcShortcuts';
 import { Layout, Leading, Palette, Radius, Space, Type } from '../common/Theme';
 import {
@@ -45,8 +43,6 @@ const THEME_IDS: string[] = ['system', 'light', 'dark'];
 const THEME_LABELS: string[] = ['跟随系统', '浅色', '深色'];
 const UPDATE_CHANNELS: string[] = ['stable', 'beta'];
 const UPDATE_CHANNEL_LABELS: string[] = ['正式版', 'Beta'];
-const CAPSULE_FONT_SIZES: number[] = [12, 14, 16, 18, 20];
-const CAPSULE_FONT_LABELS: string[] = ['12', '14', '16', '18', '20'];
 /** Native names, as `translation_target_language` expects; empty = translation off. */
 const LANG_IDS: string[] = ['', '简体中文', 'English', '日本語', '한국어'];
 const LANG_LABELS: string[] = ['关闭翻译', '简体中文', 'English', '日本語', '한국어'];
@@ -88,11 +84,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
   },
   {
     id: 'shortcuts', title: '快捷键配置', symbol: 'square_grid_2x2',
-    keywords: '快捷键配置 听写 开始 停止 切换 悬浮窗 导航 标签页 ctrl meta keyboard shortcuts hotkey'
-  },
-  {
-    id: 'capsule', title: '悬浮窗配置', symbol: 'mic',
-    keywords: '悬浮窗配置 听写悬浮窗 转写文字 字号 capsule floating window transcript'
+    keywords: '快捷键配置 听写 开始 停止 切换 导航 标签页 ctrl meta keyboard shortcuts hotkey'
   },
   {
     id: 'appearance',
@@ -142,12 +134,7 @@ export struct SettingsPage {
   @StorageLink('micLevel') micLevel: number = 0;
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('pcShortcutSettings') shortcuts: ShortcutPreferences = PcShortcuts.defaults();
-  @StorageLink('showCapsule') showCapsule: boolean = false;
-  @StorageLink('capsuleTranscriptEnabled') capsuleTranscriptEnabled: boolean = true;
-  @StorageLink('capsuleTranscriptFontSize') capsuleTranscriptFontSize: number = 14;
-  @StorageLink('capsuleWindowStatus') capsuleWindowStatus: string = 'hidden';
   @State private shortcutsSaving: boolean = false;
-  @State private capsuleSaving: boolean = false;
 
   @State private prefs: UserPreferences = {};
   @State private dictation: DictationRouting = { pipelineMode: '', speech: '读取中…' };
@@ -243,7 +230,6 @@ export struct SettingsPage {
     try {
       const snapshot: SettingsSnapshot = await Api.settings();
       this.prefs = snapshot.preferences;
-      FloatingCapsule.publishPreferences(this.prefs);
       this.themeMode = this.readThemeMode(snapshot);
       const startup: StartupSnapshot = await Api.startupSnapshot();
       this.contract = startup.contractVersion ?? '';
@@ -439,7 +425,6 @@ export struct SettingsPage {
     if (this.shortcutsSaving || index < 0) return;
     const next: ShortcutPreferences = {
       dictation: action === 'dictation' ? index : this.shortcuts.dictation,
-      capsule: action === 'capsule' ? index : this.shortcuts.capsule,
       tabs: action === 'tabs' ? index : this.shortcuts.tabs
     };
     this.shortcutsSaving = true;
@@ -450,24 +435,6 @@ export struct SettingsPage {
       notify('无法保存快捷键');
     } finally {
       this.shortcutsSaving = false;
-    }
-  }
-
-  private async saveCapsule(pointer: string, jsonValue: string): Promise<void> {
-    if (this.capsuleSaving) return;
-    this.capsuleSaving = true;
-    try {
-      await PcActions.writeCapsule(pointer, jsonValue);
-    } catch (error) {
-      notify((error as Error).message || '无法保存悬浮窗设置');
-    } finally {
-      this.capsuleSaving = false;
-    }
-  }
-
-  private changeCapsuleFont(index: number): void {
-    if (index >= 0 && index < CAPSULE_FONT_SIZES.length) {
-      this.saveCapsule('/capsuleTranscriptFontSize', CAPSULE_FONT_SIZES[index].toString());
     }
   }
 
@@ -1143,9 +1110,6 @@ export struct SettingsPage {
     if (this.shows('shortcuts')) {
       this.shortcutsGroup()
     }
-    if (this.shows('capsule')) {
-      this.capsuleGroup()
-    }
     if (this.shows('appearance')) {
       this.appearanceGroup()
     }
@@ -1337,29 +1301,9 @@ export struct SettingsPage {
       SettingsChoiceRow({ title: '开始／停止听写', hint: 'Ctrl 或 Meta + 所选功能键',
         items: PcShortcuts.DICTATION_LABELS, selected: this.shortcuts.dictation,
         onSelect: (index: number) => this.saveShortcut('dictation', index) }).enabled(!this.shortcutsSaving)
-      SettingsChoiceRow({ title: '显示／隐藏听写悬浮窗', hint: 'Ctrl 或 Meta + 所选功能键',
-        items: PcShortcuts.CAPSULE_LABELS, selected: this.shortcuts.capsule,
-        onSelect: (index: number) => this.saveShortcut('capsule', index) }).enabled(!this.shortcutsSaving)
       SettingsChoiceRow({ title: '标签页导航 · 1–5', hint: '概览、历史、词典、风格、设置', items: PcShortcuts.TAB_LABELS,
         selected: this.shortcuts.tabs, showDivider: false,
         onSelect: (index: number) => this.saveShortcut('tabs', index) }).enabled(!this.shortcutsSaving)
-    }
-  }
-
-  @Builder
-  capsuleGroup() {
-    SettingsSection({ title: '悬浮窗配置', footer: '悬浮窗仅在支持子窗口的宽窗口或 2-in-1 主应用中显示，切到后台时隐藏。' }) {
-      SettingSwitch({ label: '显示听写悬浮窗', checked: this.showCapsule,
-        hint: this.capsuleWindowStatus === 'unavailable' ? '当前窗口无法创建悬浮窗，仍可在概览页听写。' : '',
-        onToggle: (enabled: boolean) => this.saveCapsule('/showCapsule', enabled ? 'true' : 'false') })
-        .enabled(!this.capsuleSaving)
-      SettingSwitch({ label: '显示转写文字', hint: '在悬浮窗内显示本次听写结果。', checked: this.capsuleTranscriptEnabled,
-        onToggle: (enabled: boolean) => this.saveCapsule('/capsuleTranscriptEnabled', enabled ? 'true' : 'false') })
-        .enabled(!this.capsuleSaving)
-      SettingsChoiceRow({ title: '转写字号 · ' + this.capsuleTranscriptFontSize.toString() + ' fp',
-        items: CAPSULE_FONT_LABELS, selected: CAPSULE_FONT_SIZES.indexOf(this.capsuleTranscriptFontSize),
-        showDivider: false, onSelect: (index: number) => this.changeCapsuleFont(index) })
-        .enabled(!this.capsuleSaving && this.capsuleTranscriptEnabled)
     }
   }
 

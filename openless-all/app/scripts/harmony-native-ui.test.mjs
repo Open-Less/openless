@@ -238,8 +238,8 @@ assert.match(
 assert.match(ets('pages/HistoryPage.ets'), /速记/, 'HistoryPage must expose the notes section');
 assert.match(
   ets('pages/OverviewPage.ets'),
-  /Dashboard/,
-  'the overview composes user-selectable cards',
+  /HOME_HEROES/,
+  'the overview composes the final mobile Hero cards',
 );
 assert.match(
   ets('common/Dashboard.ets'),
@@ -259,7 +259,7 @@ for (const file of ['pages/OverviewPage.ets', 'pages/HistoryPage.ets', 'pages/Se
 for (const [label, file, api] of [
   ['history playback', 'pages/HistoryPage.ets', /Api\.readRecording/],
   ['history re-polish', 'pages/HistoryPage.ets', /Api\.repolish/],
-  ['dictation', 'pages/OverviewPage.ets', /Api\.startDictation/],
+  ['dictation', 'common/PcActions.ets', /Api\.startDictation/],
   ['settings writes', 'pages/SettingsPage.ets', /Api\.writeBool/],
   ['cloud sync', 'pages/SettingsPage.ets', /Api\.cloudSyncUpload/],
   ['credentials', 'pages/CredentialsPage.ets', /Api\.setCredential/],
@@ -306,8 +306,8 @@ for (const file of [
 }
 assert.match(
   ets('pages/OverviewPage.ets'),
-  /AdaptiveColumns/,
-  'overview reuses the common reflow container',
+  /GridRow\(\{ columns: 2/,
+  'overview follows the mobile 2×2 shortcut grid',
 );
 assert.match(
   ets('components/AdaptiveLayout.ets'),

@@ -1,999 +1,255 @@
-import { LengthMetrics } from '@kit.ArkUI';
-import { common } from '@kit.AbilityKit';
-import { Dashboard, DashboardCard } from '../common/Dashboard';
-import { Fmt } from '../common/Format';
-import { Labels } from '../common/Labels';
-import { Store } from '../common/Store';
-import { Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
-import {
-  EmptyHint,
-  Group,
-  RowItem,
-  SectionTitle,
-  SettingSwitch,
-  SheetTitle,
-  Surface,
-  TextButton,
-  TonalButton,
-  notify
-} from '../components/Kit';
+import { HomeDesign, Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
+import { ErrorNote } from '../components/Kit';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
-import { AdaptiveColumns } from '../components/AdaptiveLayout';
-import { BrandBar } from '../components/overview/BrandBar';
-import { VoiceSessionCard } from '../components/overview/VoiceSessionCard';
-import { SpeechErrorCard } from '../components/overview/SpeechErrorCard';
-import { TranscriptCard } from '../components/overview/TranscriptCard';
-import { TodayMetricsCard } from '../components/overview/TodayMetricsCard';
-import { ActivityBucket, ActivityTrendCard } from '../components/overview/ActivityTrendCard';
 import { Api } from '../data/Api';
-import { ActivityDay, HistoryEntry, NativeReply, PlatformCapabilities, SettingsSnapshot, UserPreferences } from '../data/Types';
+import { ActivityDay, HistoryEntry } from '../data/Types';
 
-/** One day of the 12-week heat map. */
-interface DayCell {
-  date: string;
-  count: number;
+interface HomeHero {
+  title: string;
+  subtitle: string;
+  route: string;
 }
-
-interface WeekColumn {
-  key: string;
-  days: DayCell[];
+interface HomeShortcut {
+  title: string;
+  symbol: string;
+  route: string;
 }
+const HOME_HEROES: HomeHero[] = [
+  { title: '按住说话，松手即写', subtitle: '在任意应用唤起键盘，自动识别并整理为自然表达', route: 'settings-keyboard' },
+  { title: '按场景切换表达风格', subtitle: '口语精简、正式书信与技术文档一键切换', route: 'style' },
+  { title: '端到端加密云同步', subtitle: '个人词典与自定义风格在多设备间安全流转', route: 'settings-account' }
+];
+const HOME_SHORTCUTS: HomeShortcut[] = [
+  { title: '语音设置', symbol: 'mic', route: 'settings-models' },
+  { title: '键盘设置', symbol: 'keyboard', route: 'settings-keyboard' },
+  { title: '打字设置', symbol: 'edit', route: 'settings-keyboard' },
+  { title: '添加键盘', symbol: 'add', route: 'settings-keyboard' }
+];
 
-const HEAT_LEVELS: number[] = [0, 1, 2, 3, 4];
-const METRIC_COUNT: number = 0;
-const METRIC_CHARS: number = 1;
-const METRIC_DURATION: number = 2;
-/** iOS resets 「已复制」 after two seconds. */
-const COPY_RESET_MS: number = 2000;
-const RECENT_LIMIT: number = 3;
-
-function pad2(value: number): string {
-  return value < 10 ? '0' + value.toString() : value.toString();
-}
-
-/**
- * Overview page, a line-by-line port of iOS `HomeView.swift` (body 116-183) and
- * `OverviewMetricsView.swift`:
- *
- *   brand row      OpenLess mark 34 + wordmark + keyboard setup button
- *   voice card     status dot / state / timer-language, mic control, hint, cancel
- *   error card     only after a failed request (danger), optional system settings
- *   result card    transcript with copy / 已复制, selectable text
- *   概览            title3 heading + refresh, 2×2 metrics card, trend card
- *   footnote       keyboard-voice boundary note
- *   dashboard      Harmony-only user-selected cards, kept after the iOS content
- *
- * The page owns every API call and all recording/timer state; the `overview/`
- * components receive props and plain callbacks only. `dictPhase` / `dictLevel` /
- * `dictError` still come from `AppStorage` (published by `HarmonyApi`), and
- * `backendRevision` still triggers a reload when another page writes settings.
+/** Final mobile home: three horizontal Hero pages, three metrics, 2×2 shortcuts.
+ * Hero visuals are illustrations, never a fake recording or authorization UI.
+ * Core owns all data; no microphone, subwindow or local preference writer here.
  */
 @Component
 export struct OverviewPage {
   @StorageLink('bp') bp: string = 'md';
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
-  @StorageLink('phoneLayout') phoneLayout: boolean = true;
-  @StorageLink('dictPhase') @Watch('onPhase') phase: string = 'idle';
-  @StorageLink('dictLevel') level: number = 0;
-  @StorageLink('reduceMotion') reduceMotion: boolean = false;
-  @StorageLink('dictError') dictError: string = '';
   @StorageLink('backendRevision') @Watch('onRevision') revision: number = 0;
-
-  @State private busy: boolean = false;
-  @State private error: string = '';
-  @StorageLink('dictTranscript') @Watch('onTranscript') result: string = '';
-  @State private copied: boolean = false;
-  @State private micDenied: boolean = false;
-  @State private loading: boolean = false;
-  @State private metricsLoaded: boolean = false;
-  @State private dataError: string = '';
-  @State private activity: ActivityDay[] = [];
-  @State private recent: HistoryEntry[] = [];
+  @State private totalChars: number = 0;
   @State private totalRecords: number = 0;
-  @State private prefs: UserPreferences = {};
-  @State private online: boolean = true;
-  @State private capabilities: PlatformCapabilities = { platform: 'harmony' };
-  @State private configured: boolean = true;
-  @State private todayCount: number = 0;
-  @State private todayChars: number = 0;
-  @State private todayDuration: number = 0;
-  @State private weeks: WeekColumn[] = [];
-
-  /** Trend card: the selection is the view state, the series is derived from activity. */
-  @State private buckets: ActivityBucket[] = [];
-  @State private periodTotal: number = 0;
-  @State private periodMax: number = 0;
-  @State private periodDays: number = 7;
-  @State private periodMetric: number = METRIC_COUNT;
-
-  /** Harmony-only home composition, edited from the 自定义 sheet. */
-  @State private visible: string[] = [];
-  @State private customOpen: boolean = false;
-
-  /** Elapsed seconds while the recorder / engine is busy, shown as mm:ss. */
-  @State private elapsed: number = 0;
-  private timerId: number = -1;
-  private copyTimer: number = -1;
-  private busySince: number = 0;
-  private reloadPending: boolean = false;
+  @State private savedMinutes: number = 0;
+  @State private loading: boolean = true;
+  @State private error: string = '';
+  @State private heroIndex: number = 0;
+  private viewActive: boolean = false;
+  private readGeneration: number = 0;
 
   aboutToAppear(): void {
+    this.viewActive = true;
     Api.takeSplashPlayback();
-    this.loadCards();
     this.reload();
-    this.loadMicPermission();
-    if (this.phaseBusy()) {
-      this.startTimer();
-    }
   }
 
   aboutToDisappear(): void {
-    // Teardown must not mutate @State (ArkUI custom-component lifecycle contract).
-    if (this.timerId >= 0) {
-      clearInterval(this.timerId);
-      this.timerId = -1;
+    this.viewActive = false;
+    this.readGeneration++;
+  }
+
+  private onRevision(): void {
+    if (this.viewActive) this.reload();
+  }
+
+  private nonnegative(value: number | undefined): number {
+    return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : 0;
+  }
+
+  private updateMetrics(activity: ActivityDay[], history: HistoryEntry[]): void {
+    let chars: number = 0;
+    let durationMs: number = 0;
+    for (let index: number = 0; index < activity.length; index++) {
+      chars += this.nonnegative(activity[index].chars);
+      durationMs += this.nonnegative(activity[index].durationMs);
     }
-    if (this.copyTimer >= 0) {
-      clearTimeout(this.copyTimer);
-      this.copyTimer = -1;
-    }
+    this.totalChars = Math.floor(chars);
+    this.totalRecords = history.length;
+    // Explicit estimate, not a fabricated backend metric: 40 typed chars/minute.
+    this.savedMinutes = Math.max(0, Math.floor(chars / 40 - durationMs / 60000));
   }
-
-  // ── state derivations (iOS HomeView stateTitle / hint / statusColor) ───────
-
-  private phaseBusy(): boolean {
-    return this.phase === 'starting' || this.phase === 'recording' ||
-      this.phase === 'processing' || this.phase === 'cancelling';
-  }
-
-  private failureText(): string {
-    if (this.error.length > 0) return this.error;
-    return this.dictError;
-  }
-
-  private statusTitle(): string {
-    if (this.phase === 'starting') return '正在准备麦克风';
-    if (this.phase === 'recording') return '正在聆听';
-    if (this.phase === 'processing') return '正在转写与润色';
-    if (this.phase === 'cancelling') return '正在取消';
-    return this.configured ? '可以开始了' : '首次使用，先启用语音';
-  }
-
-  private statusTone(): Resource {
-    if (this.phase === 'recording') return Palette.danger();
-    if (this.phaseBusy()) return Palette.accent();
-    return this.configured ? Palette.accent() : Palette.text3();
-  }
-
-  private phaseHint(): string {
-    if (this.phase === 'starting') return '还没开始录音，现在仍可以取消。';
-    if (this.phase === 'recording') return '轻点结束。';
-    if (this.phase === 'processing') return '麦克风已释放，请稍候。';
-    if (this.phase === 'cancelling') return '正在丢弃这一段录音。';
-    if (!this.configured) return '去「模型与服务配置」添加语音渠道，录音才能变成文字。';
-    return '轻点开始，再点结束。';
-  }
-
-  private clockText(): string {
-    const minutes: number = Math.floor(this.elapsed / 60);
-    const seconds: number = this.elapsed % 60;
-    return pad2(minutes) + ':' + pad2(seconds);
-  }
-
-  private microphoneLabel(): string {
-    const name: string | undefined = this.prefs.microphoneDeviceName;
-    if (name === undefined || name.length === 0) return '系统默认';
-    return name;
-  }
-
-  private wide(): boolean {
-    return !this.phoneLayout && (this.bp === Layout.LG || this.bp === Layout.XL);
-  }
-
-  /** Cards the iOS design already owns; the Dashboard must not duplicate them. */
-  private fixedCard(id: string): boolean {
-    return id === Dashboard.TODAY || id === Dashboard.PERIOD;
-  }
-
-  /** Preserve user ordering and drop the two cards now rendered by the iOS sections. */
-  private dashboardIds(): string[] {
-    const ids: string[] = Dashboard.normalize(this.visible);
-    const selected: string[] = [];
-    for (let index = 0; index < ids.length; index++) {
-      if (!this.fixedCard(ids[index])) selected.push(ids[index]);
-    }
-    return selected;
-  }
-
-  private customCards(): DashboardCard[] {
-    const cards: DashboardCard[] = [];
-    for (let index = 0; index < Dashboard.CARDS.length; index++) {
-      if (!this.fixedCard(Dashboard.CARDS[index].id)) cards.push(Dashboard.CARDS[index]);
-    }
-    return cards;
-  }
-
-  private isVisible(id: string): boolean {
-    return this.visible.indexOf(id) >= 0;
-  }
-
-  // ── loading ────────────────────────────────────────────────────────────────
 
   private async reload(): Promise<void> {
-    if (this.loading) {
-      this.reloadPending = true;
-      return;
-    }
+    const generation: number = ++this.readGeneration;
     this.loading = true;
     try {
       const activity: ActivityDay[] = await Api.activity();
-      this.activity = activity;
-      this.computeToday(activity);
-      this.weeks = this.buildWeeks(activity);
-      this.rebuildPeriod(activity);
-      this.metricsLoaded = true;
-      const settings: SettingsSnapshot = await Api.settings();
-      this.prefs = settings.preferences;
       const history: HistoryEntry[] = await Api.history();
-      this.recent = history.slice(0, RECENT_LIMIT);
-      this.totalRecords = history.length;
-      const network = await Api.network();
-      this.online = network.online;
-      this.capabilities = await Api.platformCapabilities();
-      try {
-        const credentials = await Api.credentialStatus();
-        this.configured = credentials.pipelineMode === 'multimodal'
-          ? credentials.omniConfigured === true
-          : credentials.asrConfigured === true;
-      } catch (error) {
-        this.configured = false;
-      }
-      this.dataError = '';
+      if (!this.viewActive || generation !== this.readGeneration) return;
+      this.updateMetrics(activity, history);
+      this.error = '';
     } catch (error) {
-      this.dataError = (error as Error).message;
+      if (this.viewActive && generation === this.readGeneration) this.error = (error as Error).message;
     } finally {
-      this.loading = false;
-      // A finished recording/settings write must not be lost behind an older refresh.
-      if (this.reloadPending) {
-        this.reloadPending = false;
-        this.reload();
-      }
+      if (this.viewActive && generation === this.readGeneration) this.loading = false;
     }
   }
-
-  /** Another page changed the backend (settings, credentials); pick it up. */
-  private onRevision(): void {
-    this.reload();
-  }
-
-  private async loadCards(): Promise<void> {
-    try {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      this.visible = await Dashboard.load(context);
-    } catch (error) {
-      this.visible = Dashboard.defaults();
-    }
-  }
-
-  private async saveCards(): Promise<void> {
-    try {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      await Dashboard.save(context, this.visible);
-    } catch (error) {
-      console.warn('[OpenLess Overview] dashboard save skipped');
-    }
-  }
-
-  private setCardVisible(id: string, enabled: boolean): void {
-    const present: boolean = this.isVisible(id);
-    if (present === enabled) return;
-    if (!enabled && this.visible.length <= 1) {
-      notify('至少保留一张卡片');
-      return;
-    }
-    const next: string[] = [];
-    if (enabled) {
-      for (let index = 0; index < this.visible.length; index++) {
-        next.push(this.visible[index]);
-      }
-      next.push(id);
-    } else {
-      for (let index = 0; index < this.visible.length; index++) {
-        if (this.visible[index] !== id) next.push(this.visible[index]);
-      }
-    }
-    this.visible = Dashboard.normalize(next);
-    this.saveCards();
-  }
-
-  private restoreCards(): void {
-    this.visible = Dashboard.defaults();
-    this.saveCards();
-    notify('已恢复默认卡片');
-  }
-
-  /** Real permission check, used only to decide the 「前往系统设置」 affordance. */
-  private async loadMicPermission(): Promise<void> {
-    try {
-      const raw: string = await Api.raw('check_microphone_permission', '{}');
-      const reply: NativeReply = JSON.parse(raw) as NativeReply;
-      if (reply.ok && reply.value !== undefined && reply.value !== null) {
-        const status: string = JSON.stringify(reply.value).split('"').join('');
-        this.micDenied = status !== 'granted';
-      }
-    } catch (error) {
-      this.micDenied = false;
-    }
-  }
-
-  private async openMicSettings(): Promise<void> {
-    try {
-      await Api.openSystemMicrophoneSettings();
-    } catch (error) {
-      notify('无法打开系统设置');
-    }
-  }
-
-  // ── metrics ────────────────────────────────────────────────────────────────
-
-  private computeToday(activity: ActivityDay[]): void {
-    const today: string = Fmt.todayIso();
-    let count: number = 0;
-    let chars: number = 0;
-    let duration: number = 0;
-    for (let index = 0; index < activity.length; index++) {
-      const day: ActivityDay = activity[index];
-      if (day.date === today) {
-        count = day.count;
-        chars = day.chars ?? 0;
-        duration = day.durationMs ?? 0;
-      }
-    }
-    this.todayCount = count;
-    this.todayChars = chars;
-    this.todayDuration = duration;
-  }
-
-  private metricValue(day: ActivityDay, metric: number): number {
-    if (metric === METRIC_CHARS) return day.chars ?? 0;
-    if (metric === METRIC_DURATION) return day.durationMs ?? 0;
-    return day.count;
-  }
-
-  /** Continuous series of the last N days ending today; silent days are 0. */
-  private rebuildPeriod(activity: ActivityDay[]): void {
-    const byDate: Map<string, ActivityDay> = new Map<string, ActivityDay>();
-    for (let index = 0; index < activity.length; index++) {
-      byDate.set(activity[index].date, activity[index]);
-    }
-    const today: Date = new Date();
-    const buckets: ActivityBucket[] = [];
-    let total: number = 0;
-    let max: number = 0;
-    for (let offset = this.periodDays - 1; offset >= 0; offset--) {
-      const cell: Date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
-      const iso: string = this.isoOf(cell);
-      const day: ActivityDay | undefined = byDate.get(iso);
-      const value: number = day === undefined ? 0 : this.metricValue(day, this.periodMetric);
-      total += value;
-      if (value > max) max = value;
-      buckets.push({ date: iso, value: value });
-    }
-    this.buckets = buckets;
-    this.periodTotal = total;
-    this.periodMax = max;
-  }
-
-  private setPeriod(days: number): void {
-    if (this.periodDays === days) return;
-    this.periodDays = days;
-    this.rebuildPeriod(this.activity);
-  }
-
-  private setMetric(metric: number): void {
-    if (this.periodMetric === metric) return;
-    this.periodMetric = metric;
-    this.rebuildPeriod(this.activity);
-  }
-
-  private periodTotalValue(): string {
-    if (this.periodMetric === METRIC_DURATION) {
-      return this.periodTotal > 0 ? Fmt.duration(this.periodTotal) : '0:00';
-    }
-    return Fmt.count(this.periodTotal);
-  }
-
-  private isoOf(date: Date): string {
-    return date.getFullYear().toString() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
-  }
-
-  /** Twelve weeks, Sunday-first like the HarmonyOS calendar. */
-  private buildWeeks(activity: ActivityDay[]): WeekColumn[] {
-    const counts: Map<string, number> = new Map<string, number>();
-    for (let index = 0; index < activity.length; index++) {
-      counts.set(activity[index].date, activity[index].count);
-    }
-    const today: Date = new Date();
-    const columns: WeekColumn[] = [];
-    for (let week = 11; week >= 0; week--) {
-      const days: DayCell[] = [];
-      for (let day = 0; day < 7; day++) {
-        const cell: Date = new Date(today.getFullYear(), today.getMonth(),
-          today.getDate() - (week * 7) - (6 - day));
-        const iso: string = this.isoOf(cell);
-        days.push({ date: iso, count: counts.get(iso) ?? 0 });
-      }
-      columns.push({ key: 'w' + week.toString(), days: days });
-    }
-    return columns;
-  }
-
-  private heatLevel(count: number): number {
-    if (count <= 0) return 0;
-    if (count <= 2) return 1;
-    if (count <= 5) return 2;
-    if (count <= 9) return 3;
-    return 4;
-  }
-
-  // ── busy timer ─────────────────────────────────────────────────────────────
-
-  private onPhase(): void {
-    if (this.phaseBusy()) {
-      this.startTimer();
-    } else {
-      this.stopTimer();
-    }
-  }
-
-  private startTimer(): void {
-    if (this.timerId >= 0) return;
-    this.busySince = Date.now();
-    this.elapsed = 0;
-    this.timerId = setInterval(() => {
-      this.elapsed = Math.floor((Date.now() - this.busySince) / 1000);
-    }, 500);
-  }
-
-  private stopTimer(): void {
-    if (this.timerId >= 0) {
-      clearInterval(this.timerId);
-      this.timerId = -1;
-    }
-    this.elapsed = 0;
-  }
-
-  // ── dictation ──────────────────────────────────────────────────────────────
-
-  private onTranscript(): void {
-    this.copied = false;
-  }
-
-  private async toggleDictation(): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    this.error = '';
-    try {
-      if (this.phase === 'idle' || this.dictError.length > 0) {
-        this.result = '';
-        this.copied = false;
-        await Api.startDictation();
-      } else {
-        const voice = await Api.stopDictation();
-        this.result = voice.polishedText.length > 0 ? voice.polishedText : voice.rawText;
-        await this.reload();
-      }
-    } catch (error) {
-      this.error = (error as Error).message;
-      await this.loadMicPermission();
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  private async cancelDictation(): Promise<void> {
-    try {
-      await Api.cancelDictation();
-    } catch (error) {
-      this.error = (error as Error).message;
-    }
-  }
-
-  private async copyResult(): Promise<void> {
-    try {
-      await Api.copyText(this.result);
-      this.copied = true;
-      if (this.copyTimer >= 0) clearTimeout(this.copyTimer);
-      this.copyTimer = setTimeout(() => {
-        this.copied = false;
-        this.copyTimer = -1;
-      }, COPY_RESET_MS);
-      notify('已复制');
-    } catch (error) {
-      notify('复制失败');
-    }
-  }
-
-  // ── view: iOS HomeView body, then the Harmony-only dashboard ───────────────
 
   build() {
     Column() {
+      Row({ space: Space.xs }) {
+        Image($r('app.media.openless_icon')).width(32).height(32).objectFit(ImageFit.Contain)
+          .accessibilityLevel('no')
+        Text('OpenLess').fontSize(Type.section).fontWeight(FontWeight.Bold).fontColor(Palette.text1())
+      }
+      .width('100%').padding({ top: Space.xs, bottom: Space.sm })
       Scroll() {
-        Column() {
-          AdaptiveColumns({
-            bp: this.bp,
-            singleColumn: this.phoneLayout,
-            secondaryWidth: this.bp === Layout.XL ? 380 : 340,
-            primary: () => {
-              this.primaryContent();
-            },
-            secondary: () => {
-              this.secondaryContent();
-            }
-          })
-        }
-        .width('100%')
-        .padding({ top: Space.sm, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-
-      this.sheetHost()
-    }
-    .width('100%')
-    .height('100%')
-    .padding({ left: Layout.gutter(this.bp), right: Layout.gutter(this.bp) })
-  }
-
-  @Builder
-  primaryContent() {
-    Column({ space: Space.lg }) {
-      BrandBar({
-        onKeyboard: () => {
-          Nav.go(Nav.SETTINGS);
-        }
-      })
-      this.voiceCard()
-      if (this.failureText().length > 0) {
-        this.errorCard()
-      }
-      this.resultCard()
-      this.overviewSection()
-      this.keyboardFootnote()
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  secondaryContent() {
-    Column({ space: Space.lg }) {
-      this.dashboardHeader()
-      ForEach(this.dashboardIds(), (id: string) => {
-        this.cardFor(id)
-      }, (id: string) => 'dash-' + id)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  voiceCard() {
-    VoiceSessionCard({
-      phase: this.phase,
-      level: this.level,
-      busy: this.busy,
-      active: this.phaseBusy(),
-      title: this.statusTitle(),
-      tone: this.statusTone(),
-      clock: this.clockText(),
-      hint: this.phaseHint(),
-      configured: this.configured,
-      onToggle: () => {
-        this.toggleDictation();
-      },
-      onCancel: () => {
-        this.cancelDictation();
-      },
-      onSetup: () => {
-        Nav.go(Nav.CREDENTIALS);
-      }
-    })
-  }
-
-  @Builder
-  errorCard() {
-    SpeechErrorCard({
-      message: this.failureText(),
-      denied: this.micDenied,
-      onSettings: () => {
-        this.openMicSettings();
-      }
-    })
-  }
-
-  @Builder
-  resultCard() {
-    if (this.result.length > 0) {
-      TranscriptCard({
-        text: this.result,
-        copied: this.copied,
-        active: this.phaseBusy(),
-        onCopy: () => {
-          this.copyResult();
-        }
-      })
-    }
-  }
-
-  /** iOS OverviewMetricsView: heading + refresh, 2×2 card, trend card. */
-  @Builder
-  overviewSection() {
-    Column({ space: Space.sm }) {
-      Row() {
-        Text('概览')
-          .fontSize(Type.section)
-          .lineHeight(Leading.section)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Palette.text1())
-        Blank()
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('refresh'))
-            .fontSize(Type.navTitle)
-            .fontColor([Palette.text2()])
-        }
-        .width(Size.touch)
-        .height(Size.touch)
-        .backgroundColor(Color.Transparent)
-        .enabled(!this.loading)
-        .opacity(this.loading ? 0.4 : 1)
-        .hoverEffect(HoverEffect.Highlight)
-        .accessibilityText('刷新概览')
-        .onClick(() => {
-          this.reload();
-        })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      if (this.dataError.length > 0) {
-        Row({ space: Space.xxs }) {
-          SymbolGlyph(symbolOf('close'))
-            .fontSize(Type.caption)
-            .fontColor([Palette.text2()])
-          Text('统计暂时无法载入。')
-            .fontSize(Type.caption)
-            .lineHeight(Leading.caption)
-            .fontColor(Palette.text2())
-        }
-        .width('100%')
-      }
-
-      TodayMetricsCard({
-        loaded: this.metricsLoaded,
-        todayChars: this.todayChars,
-        todayDuration: this.todayDuration,
-        todayCount: this.todayCount,
-        totalRecords: this.totalRecords
-      })
-
-      ActivityTrendCard({
-        reduceMotion: this.reduceMotion,
-        buckets: this.buckets,
-        periodDays: this.periodDays,
-        periodMetric: this.periodMetric,
-        periodMax: this.periodMax,
-        total: this.periodTotalValue(),
-        loaded: this.metricsLoaded,
-        empty: this.metricsLoaded && this.periodTotal === 0,
-        onPeriod: (days: number) => {
-          this.setPeriod(days);
-        },
-        onMetric: (metric: number) => {
-          this.setMetric(metric);
-        }
-      })
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  /** iOS HomeView.swift:167-172, the closing footnote (plain text, no control). */
-  @Builder
-  keyboardFootnote() {
-    Text('启用键盘语音后，可在其他应用中录音')
-      .fontSize(Type.caption)
-      .lineHeight(Leading.caption)
-      .fontColor(Palette.text2())
-      .maxLines(1)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .width('100%')
-  }
-
-  /** Harmony-only: the dashboard stays reachable after the iOS content. */
-  @Builder
-  dashboardHeader() {
-    Row({ space: Space.sm }) {
-      Column({ space: Space.xxs }) {
-        Text('自定义卡片')
-          .fontSize(Type.label)
-          .lineHeight(Leading.label)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Palette.text1())
-        Text('按需显示，改动立刻生效')
-          .fontSize(Type.caption)
-          .lineHeight(Leading.caption)
-          .fontColor(Palette.text2())
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-
-      TextButton({
-        label: '自定义',
-        onTap: () => {
-          this.customOpen = true;
-        }
-      })
-    }
-    .width('100%')
-    .alignItems(VerticalAlign.Center)
-  }
-
-  /** Zero-size host: the sheet is page-level, its content reads the state above. */
-  @Builder
-  sheetHost() {
-    Column() {
-      Row()
-        .width(0)
-        .height(0)
-        .bindSheet($$this.customOpen, this.customSheet, {
-          // Wide windows use a centred dialog; bottom sheets above 600vp are
-          // re-typed by the system and ignore the height below.
-          // https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-universal-attributes-sheet-transition
-          preferType: this.wide() ? SheetType.CENTER : SheetType.BOTTOM,
-          width: this.wide() ? 520 : '100%',
-          height: this.wide() ? SheetSize.LARGE : SheetSize.MEDIUM,
-          dragBar: true,
-          radius: LengthMetrics.vp(Radius.sheet),
-          showClose: true,
-          onDisappear: () => {
-            this.customOpen = false;
+        Column({ space: Space.md }) {
+          this.heroCarousel()
+          if (this.error.length > 0) {
+            ErrorNote({ message: this.error, onRetry: () => this.reload() })
           }
-        })
-    }
-    .width('100%')
-  }
-
-  // ── Harmony-only user-selected information cards ───────────────────────────
-
-  @Builder
-  cardFor(id: string) {
-    if (id === Dashboard.HEATMAP) {
-      this.heatmapCard()
-    } else if (id === Dashboard.RECENT) {
-      this.recentCard()
-    } else if (id === Dashboard.CONFIG) {
-      this.configCard()
-    } else if (id === Dashboard.SHORTCUTS) {
-      this.shortcutsCard()
-    }
-  }
-
-  @Builder
-  heatmapCard() {
-    Surface({ inset: Space.md }) {
-      Column({ space: Space.sm }) {
-        SectionTitle({ title: '活动热力图', hint: '近 12 周，一格一天' })
-        Row() {
-          ForEach(this.weeks, (week: WeekColumn) => {
-            Column({ space: 3 }) {
-              ForEach(week.days, (day: DayCell) => {
-                Column()
-                  .width(11)
-                  .height(11)
-                  .backgroundColor(Palette.heat(this.heatLevel(day.count)))
-                  .borderRadius(3)
-              }, (day: DayCell) => day.date)
-            }
-          }, (week: WeekColumn) => week.key)
+          this.statistics()
+          Text('设置').fontSize(Type.label).fontColor(Palette.text2()).width('100%')
+            .padding({ left: Space.xxs })
+          this.shortcuts()
         }
         .width('100%')
-        .justifyContent(FlexAlign.SpaceBetween)
-
-        Row({ space: Space.xxs }) {
-          Text('少')
-            .fontSize(Type.caption)
-            .lineHeight(Leading.caption)
-            .fontColor(Palette.text3())
-          ForEach(HEAT_LEVELS, (level: number) => {
-            Column()
-              .width(9)
-              .height(9)
-              .backgroundColor(Palette.heat(level))
-              .borderRadius(2)
-          }, (level: number) => 'legend-' + level.toString())
-          Text('多')
-            .fontSize(Type.caption)
-            .lineHeight(Leading.caption)
-            .fontColor(Palette.text3())
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.End)
+        .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       }
-      .width('100%')
+      .width('100%').layoutWeight(1).align(Alignment.Top)
+      .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
     }
-  }
-
-  @Builder
-  recentCard() {
-    Group() {
-      Column() {
-        Row() {
-          SectionTitle({
-            title: '最近记录',
-            action: '全部历史',
-            onAction: () => Nav.go(Nav.HISTORY)
-          })
-        }
-        .width('100%')
-        .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.xxs })
-
-        if (this.recent.length === 0) {
-          EmptyHint({ symbol: 'history', title: '还没有听写记录', hint: '说第一句话就会出现在这里' })
-        } else {
-          ForEach(this.recent, (entry: HistoryEntry, index: number) => {
-            RowItem({
-              title: Fmt.preview(entry.finalText, 40),
-              subtitle: Fmt.relative(entry.createdAt),
-              showChevron: true,
-              showDivider: index < this.recent.length - 1,
-              onTap: () => {
-                Nav.go(Nav.HISTORY);
-                Store.put<string>('detailId', entry.id);
-              }
-            })
-          }, (entry: HistoryEntry) => 'recent-' + entry.id)
-        }
-      }
-      .width('100%')
-    }
-  }
-
-  @Builder
-  configCard() {
-    Group() {
-      Column() {
-        Row() {
-          SectionTitle({ title: '当前配置', hint: '点一行去设置里改' })
-        }
-        .width('100%')
-        .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.xxs })
-
-        RowItem({
-          title: '转写引擎',
-          value: Labels.provider(this.prefs.activeAsrProvider),
-          showChevron: true,
-          showDivider: true,
-          onTap: () => Nav.go(Nav.SETTINGS)
-        })
-        RowItem({
-          title: '润色模型',
-          value: Labels.provider(this.prefs.activeLlmProvider),
-          showChevron: true,
-          showDivider: true,
-          onTap: () => Nav.go(Nav.SETTINGS)
-        })
-        RowItem({
-          title: '麦克风',
-          value: this.microphoneLabel(),
-          showChevron: true,
-          showDivider: true,
-          onTap: () => Nav.go(Nav.SETTINGS)
-        })
-        RowItem({
-          title: '网络',
-          value: this.online ? '已连接' : '未连接',
-          showChevron: true,
-          showDivider: true,
-          onTap: () => Nav.go(Nav.SETTINGS)
-        })
-        RowItem({
-          title: '离线听写',
-          value: this.capabilities.supportsLocalAsr === true ? '可用' : '需联网转写',
-          showChevron: true,
-          showDivider: false,
-          onTap: () => Nav.go(Nav.LOCALASR)
-        })
-      }
-      .width('100%')
-    }
-  }
-
-  @Builder
-  shortcutsCard() {
-    Surface({ inset: Space.md }) {
-      Column({ space: Space.sm }) {
-        SectionTitle({ title: '快捷入口', hint: '常用工具一步可达' })
-        Flex({ wrap: FlexWrap.Wrap }) {
-          this.shortcutButton('翻译', 'translation', Nav.TRANSLATION)
-          this.shortcutButton('词典', 'vocab', Nav.VOCAB)
-          this.shortcutButton('纠错规则', 'corrections', Nav.CORRECTIONS)
-          this.shortcutButton('选取助手', 'person', Nav.SELECTION)
-        }
-        .width('100%')
-      }
-      .width('100%')
-    }
-  }
-
-  @Builder
-  shortcutButton(label: string, symbol: string, route: string) {
-    Row() {
-      TonalButton({
-        label: label,
-        symbol: symbol,
-        onTap: () => Nav.go(route)
-      })
-    }
-    .margin({ right: Space.xs, bottom: Space.xs })
-  }
-
-  // ── 自定义主页 sheet ───────────────────────────────────────────────────────
-
-  @Builder
-  customSheet() {
-    Column({ space: Space.sm }) {
-      SheetTitle({
-        title: '自定义主页',
-        hint: '关掉的卡片不会显示在主页上，改动会立刻生效；今日数据与使用趋势固定显示'
-      })
-      Scroll() {
-        Column() {
-          Column() {
-            Group() {
-              ForEach(this.customCards(), (card: DashboardCard, index: number) => {
-                SettingSwitch({
-                  label: card.title,
-                  hint: card.hint,
-                  checked: this.isVisible(card.id),
-                  showDivider: index < this.customCards().length - 1,
-                  onToggle: (value: boolean) => {
-                    this.setCardVisible(card.id, value);
-                  }
-                })
-              }, (card: DashboardCard) => 'card-' + card.id)
-            }
-          }
-          .width('100%')
-        }
-        .width('100%')
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-
-      Row() {
-        TextButton({
-          label: '恢复默认',
-          symbol: 'refresh',
-          onTap: () => {
-            this.restoreCards();
-          }
-        })
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.Center)
-      .padding({ top: Space.xs, bottom: Space.sm })
-    }
-    .width('100%')
-    .height('100%')
-    .alignItems(HorizontalAlign.Start)
+    .width('100%').height('100%')
     .padding({ left: Space.md, right: Space.md })
+  }
+
+  @Builder
+  heroCarousel() {
+    Swiper() {
+      ForEach(HOME_HEROES, (hero: HomeHero, index: number) => {
+        Button({ type: ButtonType.Normal }) {
+          Column() {
+            this.heroIllustration(index)
+            Column({ space: Space.xxs }) {
+              Text(hero.title).fontSize(HomeDesign.heroTitle).fontWeight(FontWeight.Bold)
+                .fontColor(Palette.text1()).width('100%').maxLines(2)
+              Text(hero.subtitle).fontSize(HomeDesign.caption).fontColor(Palette.text2())
+                .width('100%').maxLines(3).lineHeight(Leading.caption)
+            }
+            .width('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
+            .padding({ left: 18, right: 18, top: 15, bottom: 24 })
+          }.width('100%').height('100%')
+        }
+        .id('home-hero-' + index.toString())
+        .width('100%').height('100%').padding(0).borderRadius(HomeDesign.heroRadius)
+        .backgroundColor(Palette.card()).clip(true)
+        .accessibilityText(hero.title + '，打开' + Nav.label(hero.route))
+        .onClick(() => Nav.go(hero.route))
+      }, (hero: HomeHero) => hero.title)
+    }
+    .id('home-hero-carousel')
+    .width('100%').height(HomeDesign.heroHeight)
+    .autoPlay(false).loop(false)
+    .indicator(Indicator.dot().itemWidth(6).itemHeight(6).selectedItemWidth(7).selectedItemHeight(7)
+      .color(Palette.text3()).selectedColor(Palette.text1()).bottom(8))
+    .onChange((index: number) => { this.heroIndex = index; })
+    .accessibilityText('功能介绍，共三张，可横向滑动')
+  }
+
+  @Builder
+  heroIllustration(index: number) {
+    Column() {
+      Column({ space: Space.sm }) {
+        Row({ space: Space.xs }) {
+          Image($r('app.media.openless_icon')).width(24).height(24).objectFit(ImageFit.Contain)
+          Text('OpenLess').fontSize(HomeDesign.caption).fontWeight(FontWeight.Bold).fontColor(Palette.text1())
+        }.width('100%')
+        if (index === 0) {
+          Row({ space: Space.xs }) {
+            SymbolGlyph(symbolOf('mic')).fontSize(Size.iconLarge).fontColor([Palette.accent()])
+            Text('把想法，自然说出来').fontSize(Type.label).fontColor(Palette.text1()).layoutWeight(1)
+          }.width('100%').padding(Space.sm).backgroundColor(Palette.cardAlt()).borderRadius(16)
+          ForEach(['Q W E R T Y', 'A S D F G H', 'Z X C V B N'], (row: string) => {
+            Text(row).fontSize(HomeDesign.caption).fontColor(Palette.text2()).width('100%')
+              .height(24).textAlign(TextAlign.Center).backgroundColor(Palette.cardAlt()).borderRadius(6)
+          }, (row: string) => row)
+        } else if (index === 1) {
+          ForEach(['原文', '自然润色', '商务沟通'], (label: string) => {
+            Row() {
+              Text(label).fontSize(Type.label).fontColor(Palette.text1()).layoutWeight(1)
+              if (label === '自然润色') {
+                SymbolGlyph(symbolOf('check')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
+              }
+            }.width('100%').padding(Space.xs).backgroundColor(Palette.cardAlt()).borderRadius(12)
+          }, (label: string) => label)
+        } else {
+          SymbolGlyph(symbolOf('person')).fontSize(Type.metric).fontColor([Palette.accent()])
+          Text('你的词典与表达风格').fontSize(Type.label).fontColor(Palette.text1())
+          Text('安全连接，多端随行').fontSize(HomeDesign.caption).fontColor(Palette.text2())
+        }
+      }
+      .width('82%').constraintSize({ maxWidth: 244 }).padding(Space.sm)
+      .backgroundColor(Palette.card()).borderRadius(22).alignItems(HorizontalAlign.Center)
+    }
+    .width('100%').height(HomeDesign.heroStage).justifyContent(FlexAlign.Center)
+    .linearGradient({ angle: 180, colors: [[Palette.hero(index), 0], [Palette.card(), 1]] })
+    .accessibilityLevel('no-hide-descendants')
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  statistic(label: string, value: number, unit: string) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 6 }) {
+        Text(label).fontSize(HomeDesign.statLabel).fontColor(Palette.text2()).maxLines(1)
+        Row({ space: 3 }) {
+          Text(this.loading ? '—' : value.toLocaleString()).fontSize(HomeDesign.statValue)
+            .fontWeight(FontWeight.Bold).fontColor(Palette.text1()).maxLines(1)
+            .minFontSize(16).maxFontSize(HomeDesign.statValue).heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST)
+          Text(unit).fontSize(HomeDesign.statLabel).fontColor(Palette.text2())
+        }.justifyContent(FlexAlign.Center)
+      }.width('100%')
+    }
+    .layoutWeight(1).padding(0).backgroundColor(Color.Transparent)
+    .accessibilityText(label + ' ' + value.toString() + unit + '，查看历史')
+    .onClick(() => Nav.go(Nav.HISTORY))
+  }
+
+  @Builder
+  statistics() {
+    Column({ space: Space.xs }) {
+      Row({ space: Space.xs }) {
+        this.statistic('输入总字数', this.totalChars, '字')
+        this.statistic('累计记录', this.totalRecords, '条')
+        this.statistic('节省时间', this.savedMinutes, '分钟')
+      }
+      .width('100%').padding({ left: 14, right: 14, top: 18, bottom: 18 })
+      .backgroundColor(Palette.card()).borderRadius(HomeDesign.surfaceRadius)
+      Text('节省时间按每分钟 40 字估算').fontSize(Type.caption2).fontColor(Palette.text3())
+        .width('100%').textAlign(TextAlign.End)
+    }.width('100%')
+  }
+
+  @Builder
+  shortcuts() {
+    GridRow({ columns: 2, gutter: 12 }) {
+      ForEach(HOME_SHORTCUTS, (shortcut: HomeShortcut) => {
+        GridCol() {
+          Button({ type: ButtonType.Normal }) {
+            Column({ space: 18 }) {
+              SymbolGlyph(symbolOf(shortcut.symbol)).fontSize(HomeDesign.statValue).fontColor([Palette.text1()])
+              Row({ space: Space.xxs }) {
+                Text(shortcut.title).fontSize(HomeDesign.shortcutLabel).fontColor(Palette.text1())
+                  .layoutWeight(1).maxLines(1)
+                SymbolGlyph(symbolOf('chevron_right')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
+              }.width('100%')
+            }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
+          }
+          .id('home-shortcut-' + shortcut.title)
+          .width('100%').constraintSize({ minHeight: HomeDesign.shortcutHeight }).padding(0)
+          .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card())
+          .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
+        }
+      }, (shortcut: HomeShortcut) => shortcut.title)
+    }.width('100%')
   }
 }

@@ -32,7 +32,7 @@ const nav = ets('components/ProductNavigation.ets');
 const shell = ets('components/AppShell.ets');
 
 // 1. Home: `toolbar(.hidden)` + self-drawn brand row inside the scroll body.
-assert.match(overview, /BrandBar\(/, 'home draws its own brand row');
+assert.match(overview, /Image\(\$r\('app\.media\.openless_icon'\)\)/, 'home draws the official brand row');
 assert.doesNotMatch(overview, /PageScaffold\(/, 'home has no navigation bar');
 assert.match(overview, /Scroll\(\)/, 'home body scrolls');
 
@@ -50,7 +50,7 @@ for (const [label, source, title] of [
 // 3. Dictionary: 34vp large title drawn in the body, not by the scaffold.
 assert.match(
   library,
-  /Text\('词典'\)[\s\S]{0,160}fontSize\(Type\.pageTitle\)/,
+  /Text\(this\.selecting \? '选择词条' : '词典'\)\.fontSize\(Type\.pageTitle\)/,
   'dictionary draws its own large title',
 );
 assert.match(
@@ -87,9 +87,10 @@ assert.match(
   'the chip track scrolls horizontally',
 );
 assert.match(library, /CapsuleTrack\(\{/, 'dictionary uses the capsule track');
-assert.match(library, /bottomActions\(\)/, 'dictionary keeps the floating action area');
-assert.match(library, /\.width\(52\)/, 'orbs are 52vp like the video');
-assert.match(library, /searchOpen/, 'search expands from the orb');
+assert.match(library, /this\.orb\('add', '添加词条'/, 'dictionary adds words from the top toolbar');
+assert.match(library, /\.id\('vocab-more'\)\.width\(Size\.touch\)/, 'More has a 44vp circular target');
+assert.match(library, /bindMenu\(this\.vocabularyMenu\)/, 'More uses a native menu');
+assert.doesNotMatch(library, /bottomActions\(\)/);
 
 // 6. Style sections come from the dock; no page-level section segmented.
 assert.doesNotMatch(library, /STYLE_SEGMENTS/, 'style sections are not a page segmented');

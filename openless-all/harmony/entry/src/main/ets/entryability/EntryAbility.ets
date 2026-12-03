@@ -1,7 +1,6 @@
 import { UIAbility, Want, abilityAccessCtrl } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { Boot } from '../common/Boot';
-import { FloatingCapsule } from '../common/FloatingCapsule';
 import { Store } from '../common/Store';
 
 export default class EntryAbility extends UIAbility {
@@ -36,7 +35,6 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     this.stopNavigationWatch();
-    FloatingCapsule.shared.detach();
     Boot.mainWindow = undefined;
     if (this.pageLoaded) Store.put<boolean>('appForeground', false);
     this.pageLoaded = false;
@@ -117,7 +115,6 @@ export default class EntryAbility extends UIAbility {
       const mainWindow: window.Window = windowStage.getMainWindowSync();
       Boot.mainWindow = mainWindow;
       this.watchNavigation(mainWindow);
-      FloatingCapsule.shared.attach(windowStage, mainWindow);
     } catch (error) {
       Boot.mainWindow = undefined;
       console.error('[OpenLess Window] main window unavailable: ' + JSON.stringify(error));

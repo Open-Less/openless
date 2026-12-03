@@ -7,7 +7,7 @@
 - **严格类型**：禁止 `any` / `unknown`，禁止 `as any` / `as unknown` 绕过检查；显式声明 interface、回调参数、数组元素和返回值。优先 SDK 现成类型，不把 TS 编译器的转译成功当作 ArkTS 类型检查通过。
 - **布局父子关系**：`Blank()` 只能放在 `Row` / `Column` / `Flex` 线性容器中，不能直接放在 `Stack` 中（包括条件分支 / ForEach 间接包裹）。叠层占位用有明确尺寸的原生容器。
 - **剪贴板 / 密码安全**：保留系统 `PasteButton` 安全组件；只在其成功授权回调与现有访问门控通过后读取剪贴板。不得伪装点击、用普通按钮绕过授权或自动读取。保留 `SecurityMode` 订阅、初始查询、未知状态 fail-closed 及密码框语音 / 学习 / 剪贴板限制。
-- **手机与 2-in-1 同时验收**：使用实时底部导航栏 inset，不写死手势条高度；根页为 Dock 留净空，二级页、键盘与弹层正确隐藏 / 禁用 Dock。按窗口断点而非设备名切换布局；保留平板 / PC 原生 rail、旋转与缩放、键鼠焦点、快捷键、悬浮窗避让和状态保持。
+- **手机与 2-in-1 同时验收**：使用实时底部导航栏 inset，不写死手势条高度；根页为 Dock 留净空，二级页、键盘与弹层正确隐藏 / 禁用 Dock。按窗口断点而非设备名切换布局；保留平板 / PC 原生 rail、旋转与缩放、键鼠焦点、快捷键和状态保持。主 App 不提供听写悬浮子窗口，不得恢复其页面注册、设置开关或快捷键；原生输入法布局不因此改动。
 - 未经必要性论证与专项回归，不修改 `PanelLayout.ets` / `KeyHoldGesture.ets` / `SymbolGesture.ets`。
 - 破坏性操作必须原生二次确认；取消、返回、外部点击不落盘。确认固定目标 ID，防过期选中项与重复提交；编辑校验须实时禁用提交并显示原因，提交入口仍需再次校验。
 
@@ -16,7 +16,7 @@
 以下环境为本机已验证配置；换机器时调整路径，不提交个人签名材料：
 
 ```sh
-export DEVECO_CLI_CLT_PATH=/home/aeoform/.local/share/harmony/versions/26.0.0.851/command-line-tools
+export DEVECO_CLI_CLT_PATH=/home/aeoform/.local/share/harmony/current
 export DEVECOCLI=/home/aeoform/.nvm/versions/node/v26.13.1/bin/devecocli
 export SDK_ETS="$DEVECO_CLI_CLT_PATH/sdk/default/openharmony/ets"
 

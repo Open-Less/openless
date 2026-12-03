@@ -36,7 +36,7 @@ function harness(Api = {}) {
   }
   const { SettingsPage } = compile(controller, {
     Nav, Layout, Scroller, Api,
-    PcShortcuts: { defaults: () => ({ dictation: 0, capsule: 0, tabs: 0 }) },
+    PcShortcuts: { defaults: () => ({ dictation: 0, tabs: 0 }) },
     notify() {},
   });
   const page = new SettingsPage();
@@ -71,7 +71,7 @@ test('Settings L1 owns six explicit L2 routes, and each existing functional grou
   }
   assert.deepEqual(allGroups.sort(), [
     'models', 'keyboard', 'appearance', 'help', 'account',
-    'shortcuts', 'capsule', 'privacy', 'diagnostics',
+    'shortcuts', 'privacy', 'diagnostics',
   ].sort());
   assert.equal(new Set(allGroups).size, allGroups.length, 'no duplicated group across unrelated pages');
   assert.equal(Nav.known('settings-unknown'), false);
@@ -139,7 +139,7 @@ test('L2 back restores L1 search/scroll and tool setup returns to the exact sett
 
 test('phone/tablet/PC reflow does not reset category or root state; PC controls stay reachable at narrow widths', () => {
   const { page, state, go } = harness();
-  page.query = '悬浮窗';
+  page.query = '快捷键';
   page.rootScroller.offset = 90;
   go('settings-desktop');
   page.detailQuery = '快捷键';
@@ -148,7 +148,7 @@ test('phone/tablet/PC reflow does not reset category or root state; PC controls 
     assert.equal(page.isWide(), wide);
     assert.equal(state.get('route'), 'settings-desktop');
     assert.equal(page.detailQuery, '快捷键');
-    assert.equal(page.query, '悬浮窗');
+    assert.equal(page.query, '快捷键');
     assert.equal(page.rootScroller.offset, 90);
     assert.deepEqual(Array.from(page.visibleIds()), ['shortcuts']);
   }

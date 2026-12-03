@@ -4,7 +4,6 @@ import nativeHost from 'libopenless_harmony.so';
 import { Appearance } from '../common/Appearance';
 import { WindowWatcher } from '../common/Breakpoint';
 import { Boot } from '../common/Boot';
-import { FloatingCapsule } from '../common/FloatingCapsule';
 import { PcShortcuts } from '../common/PcShortcuts';
 import { Store } from '../common/Store';
 import { Palette, Radius, Space, Type, Leading } from '../common/Theme';
@@ -190,7 +189,6 @@ struct Index {
     try {
       const snapshot: SettingsSnapshot = await Api.settings();
       const prefs: UserPreferences = snapshot.preferences;
-      FloatingCapsule.publishPreferences(prefs);
       Appearance.apply(context, prefs.themeMode ?? 'system');
     } catch (error) {
       console.warn('[OpenLess Boot] appearance preference unavailable');

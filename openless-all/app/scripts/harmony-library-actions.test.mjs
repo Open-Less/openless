@@ -334,8 +334,8 @@ assert.doesNotMatch(
 );
 assert.match(
   library,
-  /Layout\.dockClearance\(this\.navBarBottomVp, this\.bp\) \+ 76/,
-  'vocabulary floating actions keep existing layout clearance',
+  /this\.selecting \? Space\.md : Layout\.dockClearance\(this\.navBarBottomVp, this\.bp\)/,
+  'vocabulary task mode replaces the Dock without a redundant floating-action gap',
 );
 console.log(
   'Harmony library actions: Core creation, lossless prompt-only edits, missing-target refusal, duplicate guard, OAuth kind/cancellation/slowDown, last-query ownership, install origins and like toggles passed',

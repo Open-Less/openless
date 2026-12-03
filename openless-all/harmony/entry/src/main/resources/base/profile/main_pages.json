@@ -1,7 +1,6 @@
 {
   "src": [
     "pages/Index",
-    "pages/FloatingCapsulePage",
     "pages/InputMethodPanel"
   ]
 }

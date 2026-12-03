@@ -198,7 +198,7 @@ adaptive.singleColumn = false;
 assert.equal(adaptive.wide(), true);
 adaptive.bp = 'sm';
 assert.equal(adaptive.wide(), false, 'a narrow landscape window stays single-column');
-for (const file of ['pages/OverviewPage.ets', 'pages/ModelsPage.ets']) {
+for (const file of ['pages/ModelsPage.ets']) {
   assert.match(read(file), /singleColumn:\s*this\.phoneLayout/);
 }
 const shell = read('components/AppShell.ets');
