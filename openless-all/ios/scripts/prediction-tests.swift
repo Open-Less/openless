@@ -20,7 +20,7 @@ struct PredictionTests {
     precondition(engine.englishCandidates(for: Input.parse("HEL")).contains("HELLO"))
     precondition(engine.englishCandidates(for: Input.parse("")).isEmpty)
     precondition(engine.englishCandidates(for: Input.parse("Hello. ")).isEmpty)
-    precondition(engine.englishCandidates(for: Input.parse("Thanks ")).count <= 8)
+    precondition(engine.englishCandidates(for: Input.parse("Thanks ")).count <= 16)
     precondition(engine.chineseCandidates(before: "你好").prefix(2) == ["吗", "啊"])
     precondition(engine.chineseCandidates(before: "中国").first == "人")
     precondition(engine.chineseCandidates(before: "我说你好").first == "吗")

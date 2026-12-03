@@ -542,7 +542,7 @@ fn rewrite_uses_core_selection_prompt_and_returns_preview_without_insertion() {
     deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
     deps.selection_polisher = Some(Arc::new(CapturingPolisher(captured.clone())));
     deps.host_actions = Arc::new(selection::SelectionPreviewActions);
-    let platform_profile = openless_core::PlatformProfile::ios().with_capabilities(Default::default());
+    let platform_profile = openless_core::PlatformProfile::ios();
     let repos = BackendRepositories::open_with_profile(directory.path(), &platform_profile).unwrap();
     let mut prefs = repos.preferences.get();
     prefs.selection_polish_output_mode =
@@ -589,14 +589,15 @@ fn rewrite_uses_core_selection_prompt_and_returns_preview_without_insertion() {
         closed: AtomicBool::new(false),
     });
     let owner = Host {
-        account_sync: account_sync::AccountSync::new(backend.services().marketplace.clone(), store),
+        account_sync: account_sync::AccountSync::new(backend.services().marketplace.clone(), store.clone()),
+        credentials: store,
         backend,
         broker,
         admission: Mutex::new(None),
         executor: runtime.handle().clone(),
         developer_mode: true,
         recordings_directory: PathBuf::new(),
-        control_busy: AtomicBool::new(false),
+        control_busy: Arc::new(AtomicBool::new(false)),
     };
     let result = runtime
         .block_on(owner.control(control::ControlAction::Rewrite {

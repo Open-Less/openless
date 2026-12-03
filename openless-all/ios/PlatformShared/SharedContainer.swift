@@ -25,17 +25,35 @@ enum SharedContainer {
   }
 
   static var identifier: String { location()?.identifier ?? configuredIdentifier }
-  static var commandsNotification: String { identifier + ".commands.v2" }
   static var stateNotification: String { identifier + ".state.v2" }
+  static var voiceCommandNotification: String { identifier + ".voice.command.v2" }
+  static var voiceStateNotification: String { identifier + ".voice.state.v2" }
+
   static func openMailbox() throws -> Mailbox {
     guard let location = location() else {
       logger.error("No authorized shared container for \(Bundle.main.bundleIdentifier ?? "unknown", privacy: .public)")
       throw ContractError.unavailable
     }
-    let store = try Mailbox(url: location.directory.appendingPathComponent("ipc/mailbox.sqlite"))
-    try FileManager.default.setAttributes(
-      [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-      ofItemAtPath: location.directory.appendingPathComponent("ipc").path)
+    let ipcDirectory = location.directory.appendingPathComponent("ipc", isDirectory: true)
+    try FileManager.default.createDirectory(at: ipcDirectory, withIntermediateDirectories: true)
+    let protection: [FileAttributeKey: Any] = [
+      .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+    ]
+    try? FileManager.default.setAttributes(protection, ofItemAtPath: ipcDirectory.path)
+    let dbURL = ipcDirectory.appendingPathComponent("mailbox.sqlite")
+    for suffix in ["", "-wal", "-shm"] {
+      let path = dbURL.path + suffix
+      if FileManager.default.fileExists(atPath: path) {
+        try? FileManager.default.setAttributes(protection, ofItemAtPath: path)
+      }
+    }
+    let store = try Mailbox(url: dbURL)
+    for suffix in ["", "-wal", "-shm"] {
+      let path = dbURL.path + suffix
+      if FileManager.default.fileExists(atPath: path) {
+        try? FileManager.default.setAttributes(protection, ofItemAtPath: path)
+      }
+    }
     return store
   }
   static func post(_ name: String) { notify_post(name) }

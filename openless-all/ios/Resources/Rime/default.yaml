@@ -2,7 +2,7 @@ config_version: '1'
 schema_list:
   - schema: pinyin_simp
 menu:
-  page_size: 9
+  page_size: 30
 ascii_composer:
   good_old_caps_lock: false
   switch_key:

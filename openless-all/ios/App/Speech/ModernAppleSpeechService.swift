@@ -14,6 +14,8 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
   private var sourceFormat: AVAudioFormat?
   private var speechFormat: AVAudioFormat?
   private var receivedBytes: UInt64 = 0
+  private var finishing = false
+  private var failureReported = false
   private(set) var sessionID: String?
 
   private static func module() async throws -> any SpeechModule {
@@ -71,6 +73,8 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
       }
       self.analyzer = analyzer
       receivedBytes = 0
+      finishing = false
+      failureReported = false
       transcript = TranscriptAccumulator()
       let (stream, input) = AsyncStream<AnalyzerInput>.makeStream(
         bufferingPolicy: .bufferingOldest(32))
@@ -85,7 +89,10 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
                 preview: preview)
             }
           } catch {
-            if self.sessionID == id && !Task.isCancelled { failed(error.localizedDescription) }
+            if self.sessionID == id && !Task.isCancelled && !self.finishing && !self.failureReported {
+              self.failureReported = true
+              failed(error.localizedDescription)
+            }
             throw error
           }
         }
@@ -99,14 +106,20 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
                 preview: preview)
             }
           } catch {
-            if self.sessionID == id && !Task.isCancelled { failed(error.localizedDescription) }
+            if self.sessionID == id && !Task.isCancelled && !self.finishing && !self.failureReported {
+              self.failureReported = true
+              failed(error.localizedDescription)
+            }
             throw error
           }
         }
       }
       analysisTask = Task {
         do { try await analyzer.start(inputSequence: stream) } catch {
-          if self.sessionID == id && !Task.isCancelled { failed(error.localizedDescription) }
+          if self.sessionID == id && !Task.isCancelled && !self.finishing && !self.failureReported {
+            self.failureReported = true
+            failed(error.localizedDescription)
+          }
           throw error
         }
       }
@@ -161,6 +174,7 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
   }
   func finish(id: String) async throws -> (text: String, duration: UInt64) {
     guard sessionID == id, let analyzer else { throw VoiceFailure.cancelled }
+    finishing = true
     if let converter, let input {
       for _ in 0..<8 {
         guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 2048)
@@ -196,6 +210,8 @@ final class ModernAppleSpeechService: AppleSpeechBackend {
   func cancel(id: String? = nil) async {
     if let id, id != sessionID { return }
     sessionID = nil
+    finishing = false
+    failureReported = false
     input?.finish()
     input = nil
     resultsTask?.cancel()

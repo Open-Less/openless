@@ -34,11 +34,6 @@ def main():
     names = subprocess.check_output(
         ["git", "ls-files", "-z", "--", str(CORE.relative_to(repository))],
         cwd=repository).decode().split("\0")
-    # A new Rust module is part of the working source before it is staged.
-    names += subprocess.check_output(
-        ["git", "ls-files", "-z", "--others", "--exclude-standard", "--",
-         *(f":(glob){CORE.relative_to(repository)}/{directory}/**/*.rs"
-           for directory in ("src", "tests"))], cwd=repository).decode().split("\0")
     sources = [repository / name for name in names if name]
     if not sources or not (CORE / "Cargo.toml").is_file():
         raise RuntimeError("The checked-in shared Core source is required")
