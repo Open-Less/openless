@@ -425,8 +425,8 @@ jobs:
         id: rust
         with:
           targets: x86_64-pc-windows-msvc
-          cache-key: tauri-windows-x64-${{ needs.plan.outputs.mode }}
-          profile: ${{ needs.plan.outputs.mode }}
+          cache-key: tauri-windows-x64-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
           persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' }}
           machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
@@ -444,6 +444,7 @@ jobs:
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
         shell: bash
         env:
+          OPENLESS_BETA_PACKAGE: ${{ inputs.full_beta && '1' || '0' }}
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}

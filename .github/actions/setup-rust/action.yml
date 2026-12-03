@@ -25,7 +25,7 @@ inputs:
     required: false
     default: 'openless-all/app/src-tauri -> target'
   profile:
-    description: Build profile hint ('check', 'fast', or 'release')
+    description: Build profile hint ('check', 'fast', 'beta', or 'release')
     required: false
     default: 'check'
   desktop-package:
@@ -83,6 +83,12 @@ runs:
             echo "CARGO_PROFILE_RELEASE_LTO=false"
             echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
           } >> "$GITHUB_ENV"
+        elif [ "$INPUT_PROFILE" = beta ]; then
+          {
+            echo 'CARGO_PROFILE_RELEASE_LTO=off'
+            echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16'
+            echo 'CARGO_PROFILE_RELEASE_INCREMENTAL=true'
+          } >> "$GITHUB_ENV"
         fi
 
         if [ "${RUNNER_OS:-}" = "macOS" ]; then
@@ -125,11 +131,6 @@ runs:
           const dir = path.join(process.env.RUNNER_TOOL_CACHE, "openless-beta", process.env.REPOSITORY_ID,
             process.env.MACHINE_IMAGE, "{workspace-path-hash}");
           console.log(`CARGO_BUILD_BUILD_DIR=${dir}`);' >> "$GITHUB_ENV"
-        {
-          echo 'CARGO_PROFILE_RELEASE_LTO=off'
-          echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16'
-          echo 'CARGO_PROFILE_RELEASE_INCREMENTAL=true'
-        } >> "$GITHUB_ENV"
 
     - name: Set desktop package compiler concurrency
       if: inputs.desktop-package == 'true'
