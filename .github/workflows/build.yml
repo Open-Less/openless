@@ -261,7 +261,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Mark protected release candidate configuration
-        if: inputs.platform == 'release-candidate'
+        if: inputs.platform == 'release-candidate' || (inputs.release_signing && inputs.platform == 'all' && inputs.harmony_channel == 'none' && inputs.smoke && inputs.mode == 'release' && inputs.android_abis == 'all')
         uses: actions/upload-artifact@v6
         with:
           name: release-candidate-v1

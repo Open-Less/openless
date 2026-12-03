@@ -24,6 +24,7 @@ import {
   SHA256SUMS_NAME,
   SIGNATURE_INDEX_NAME,
   buildSignatureIndex,
+  decodeMinisignCommentVersion,
   parseSha256Sums,
   stageCompatibilityAliases,
   writeSha256Sums,
@@ -191,16 +192,22 @@ function verifyCandidateSignatures(directory, names, tagInfo, env) {
   for (const name of [...installers, ...payloads]) {
     if (!names.includes(name)) throw new Error(`Release candidate is missing ${name}`);
   }
+  const signatures = new Set([...payloads, ...names.filter(name => name.endsWith('.sig')).map(name => name.slice(0, -4))]);
   const scratch = ensureScratchDir('openless-verify-candidate-');
   try {
     const publicKey = JSON.parse(readFileSync(join(MACOS_TAURI_ROOT, 'tauri.conf.json'), 'utf8')).plugins.updater.pubkey;
     const key = join(scratch, 'updater.pub');
     const signature = join(scratch, 'payload.minisig');
     writeFileSync(key, Buffer.from(publicKey, 'base64'));
-    for (const name of payloads) {
+    for (const name of signatures) {
       const payload = join(directory, name);
-      writeFileSync(signature, Buffer.from(readFileSync(`${payload}.sig`, 'utf8'), 'base64'));
+      const encoded = readFileSync(`${payload}.sig`, 'utf8').trim();
+      writeFileSync(signature, Buffer.from(encoded, 'base64'));
       runCommand('minisign', ['-Vm', payload, '-p', key, '-x', signature, '-q'], { env });
+      const fields = decodeMinisignCommentVersion(encoded);
+      if (name.endsWith('.apk') ? fields.file !== name : fields.version !== version) {
+        throw new Error(`Signed release metadata does not match ${name} (${version})`);
+      }
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

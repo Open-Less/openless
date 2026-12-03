@@ -343,7 +343,7 @@ function handleRelease(positionals, flags) {
   const sub = positionals[0];
   const dryRun = asBool(flags['dry-run']);
   if (sub === 'find-candidate') {
-    const candidate = findReleaseCandidate({ sha: positionals[1], requestedRun: flags.run || '' });
+    const candidate = findReleaseCandidate({ sha: positionals[1], tag: flags.tag, requestedRun: flags.run || '' });
     if (candidate) {
       writeGithubOutput({ run_id: candidate.runId, artifact_ids: candidate.artifactIds.join(',') });
       console.log(`Using verified release candidate from Build run ${candidate.runId}`);

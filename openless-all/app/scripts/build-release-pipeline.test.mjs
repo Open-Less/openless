@@ -46,8 +46,9 @@ try {
     'macos-aarch64', 'macos-x86_64', 'windows-x64', 'android-arm64-v8a', 'android-armeabi-v7a',
     'android-x86', 'android-x86_64', 'harmony-arm64', 'linux-x86_64',
   ].map((name, i) => ({ name: `openless-${name}`, id: i + 1, size_in_bytes: 100, digest: `sha256:${'1'.repeat(64)}` }));
+  const candidateTag = 'v2.0.3-Beta.6-tauri';
   function lookup({ markers = [marker], metadata = run, artifacts = packages, requestedRun = '' } = {}) {
-    return findReleaseCandidate({ sha, repository, requestedRun, api(path) {
+    return findReleaseCandidate({ sha, tag: candidateTag, repository, requestedRun, api(path) {
       if (path.endsWith('artifacts?name=release-candidate-v1&per_page=100')) return { artifacts: markers };
       if (path.endsWith('/runs/42')) return metadata;
       assert.ok(path.endsWith('/runs/42/artifacts?per_page=100'), path);
@@ -55,8 +56,13 @@ try {
     } });
   }
   assert.deepEqual(lookup({requestedRun: '42'}), { runId: 42, artifactIds: packages.map(p => p.id) });
+  const taggedMarker = { ...marker, workflow_run: { ...marker.workflow_run, head_branch: candidateTag } };
+  const taggedRun = { ...run, event: 'push', path: '.github/workflows/release.yml', head_branch: candidateTag };
+  assert.deepEqual(lookup({ markers: [taggedMarker], metadata: taggedRun }), lookup());
   for (const bad of [
     { requestedRun: '43' }, { markers: [] }, { markers: [{ ...marker, expired: true }] },
+    { markers: [taggedMarker], metadata: { ...taggedRun, event: 'workflow_dispatch' } },
+    { markers: [taggedMarker], metadata: { ...taggedRun, path: run.path } },
     ...[{ head_sha: 'b'.repeat(40) }, { head_branch: 'topic' }, { head_repository_id: 2 }]
       .map(change => ({ markers: [{ ...marker, workflow_run: { ...marker.workflow_run, ...change } }] })),
     ...[{ event: 'pull_request' }, { conclusion: 'failure' }, { status: 'in_progress' },

@@ -108,9 +108,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_SHA: ${{ steps.meta.outputs.tag_sha }}
+          TARGET_TAG: ${{ steps.meta.outputs.tag }}
           REQUESTED_RUN: ${{ inputs.reuse_run_id }}
         run: |
-          node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" "--run=$REQUESTED_RUN" ||
+          node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" --tag "$TARGET_TAG" "--run=$REQUESTED_RUN" ||
             echo '::notice::Candidate lookup unavailable. Using the requested Build or building from source.'
 
       - name: Check credentials for builds requiring signing
