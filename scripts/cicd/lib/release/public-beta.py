@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from xml.etree import ElementTree
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
@@ -166,6 +167,31 @@ def wait_for(get, deadline):
         time.sleep(2)
 
 
+def linux_discovers(tag):
+    repo_url = f'https://github.com/{mirror.DEFAULT_REPO}'
+    try:
+        with urlopen(f'{mirror.DEFAULT_CDN_BASE}/updates/beta/latest-linux-x86_64-beta.json', timeout=15) as response:
+            version = json.load(response).get('version')
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        # Match the Linux host's public Atom fallback and first usable entry.
+        with urlopen(f'{repo_url}/releases.atom', timeout=15) as response:
+            feed = ElementTree.parse(response)
+        for entry in feed.findall('{*}entry'):
+            published = entry.findtext('{*}id', '').rsplit('/', 1)[-1]
+            link = entry.find('{*}link[@rel="alternate"]')
+            if re.fullmatch(r'v\d[^/]*-tauri', published) and link is not None:
+                return time.monotonic() if published == tag and link.get('href') == f'{repo_url}/releases/tag/{tag}' else None
+        return None
+    if not isinstance(version, str) or version.split('+', 1)[0] != mirror.tag_version(tag):
+        return None
+    # Existing clients construct this URL for a 200 Linux manifest. Verify
+    # its actual redirect destination before reporting a usable download page.
+    with urlopen(f'{repo_url}/releases/tag/v{quote(version)}', timeout=15) as page:
+        return time.monotonic() if page.geturl() == f'{repo_url}/releases/tag/{tag}' else None
+
+
 def observe(sha, deadline, start=None):
     tag, required = source_release(sha)
     repo = mirror.DEFAULT_REPO
@@ -214,7 +240,15 @@ def observe(sha, deadline, start=None):
                     actual = json.load(response)
                 return time.monotonic() if actual == wanted else None
             return wait_for(get, deadline)
+
+        def listed_beta():
+            with urlopen(f'https://api.github.com/repos/{repo}/releases?per_page=30', timeout=15) as response:
+                latest = mirror.select_releases(json.load(response), 'beta').get('beta')
+            return time.monotonic() if latest and latest['tag_name'] == tag else None
+
         with ThreadPoolExecutor(max_workers=8) as pool:
+            listed = pool.submit(wait_for, listed_beta, deadline)
+            linux = pool.submit(wait_for, lambda: linux_discovers(tag), deadline)
             github = pool.submit(mirror.download_assets, release, repo, stage)
             cdn_assets = [pool.submit(check_asset, item) for item in published.items()]
             digests = github.result()
@@ -227,9 +261,11 @@ def observe(sha, deadline, start=None):
             for task in cdn_assets:
                 task.result()
             manifests_seen = max(task.result() for task in manifests)
+            discovery_seen = max(listed.result(), linux.result())
         elapsed = time.monotonic() - start if start is not None else None
         print(json.dumps(dict(source=sha, tag=tag, verified_assets=len(digests), verified_manifests=len(manifests),
                               github_observed_seconds=release_seen-start if start is not None else None,
+                              discovery_observed_seconds=discovery_seen-start if start is not None else None,
                               manifests_observed_seconds=manifests_seen-start if start is not None else None,
                               commit_to_verified_seconds=elapsed, within_30s=elapsed <= 30 if elapsed is not None else None)))
         return elapsed
