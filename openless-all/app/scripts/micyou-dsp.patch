@@ -458,8 +458,12 @@
      }
  
      #[cfg(feature = "noise-suppression")]
-@@ -1568,28 +1582,27 @@
-     fn apply_speex(&mut self, data: &mut Vec<f32>, channels: usize, intensity: f32) {
+@@ -1565,31 +1579,30 @@
+     }
+ 
+     #[cfg(feature = "dsp")]
+-    fn apply_speex(&mut self, data: &mut Vec<f32>, channels: usize, intensity: f32) {
++    fn apply_speex(&mut self, data: &mut [f32], channels: usize, intensity: f32) {
          let input_len = data.len();
  
 -        // Stereo: separate channels, process each independently, re-interleave

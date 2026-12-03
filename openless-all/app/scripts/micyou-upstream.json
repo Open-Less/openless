@@ -1,11 +1,11 @@
 {
   "repository": "MicYou-Dev/MicYou",
   "revision": "692ecbb9cee1ac45da590cadb59b645f23c1ea65",
-  "patchSha256": "45766d05f88b4289dc690ed987ef60634f5f5c31afae7ba86a2a8e10a7f4fbed",
+  "patchSha256": "bcfc649206b2dda9e6737f0368f13d5ec214e5b288848032cdaeb957c6f57c8b",
   "files": {
     "crates/micyou-dsp/src/lib.rs": {
       "upstreamSha256": "5595c3078f9e66072711384c9d1376ec27503bafba27d26939f11e608dd37992",
-      "localSha256": "4cc872ae1061ca087d3134f21e07147eb910375b80eaeaead52d4a1638a574ce"
+      "localSha256": "e3ea10b97a6210cd743f5ea3ca5272b1ee083d200e18ebe9d6e84bd65fd751f1"
     },
     "crates/micyou-infer/src/lib.rs": {
       "upstreamSha256": "a2d412f007ee15148e9a3684db8f59559e1057f62109f6ed5a1ca5fe951f5883",

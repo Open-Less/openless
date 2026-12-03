@@ -145,7 +145,8 @@ CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前�
 | [macOS ARM64 开发包](https://github.com/Open-Less/openless/actions/runs/46932903737) / [另一次构建](https://github.com/Open-Less/openless/actions/runs/46875622245) | 7 分 33 秒 / 28 分 17 秒 | 共享前端约 49 秒；较慢一次约 5 分钟在等待 macOS runner，打包任务 22 分 04 秒 |
 | [Windows x64 开发包](https://github.com/Open-Less/openless/actions/runs/46875583944) | 29 分 36 秒 | 编译与打包 26 分 23 秒，Rust 缓存未命中 |
 | [CI 成功样本](https://github.com/Open-Less/openless/actions/runs/46874035338) / [正式分支失败样本](https://github.com/Open-Less/openless/actions/runs/46907775333) | 17 分 42 秒 / 41 分 54 秒 | 成功样本受 Linux 的 17 分钟任务限制；正式分支样本的 macOS runner 排队和取消拉长了总时间 |
-| [稳定版 2.0.4 Release](https://github.com/Open-Less/openless/actions/runs/46907821972) / [分发](https://github.com/Open-Less/openless/actions/runs/46927315633) | 触发到草稿制品 1 小时 37 分 41 秒；发布后的分发 3 分 08 秒 | 前两次 ARM64 任务在获取 runner 前取消，首轮 Intel 任务 49 分 16 秒，Windows 及最慢 Android ABI 约 29 分钟；最后的草稿制品汇总 59 秒 |
+| [稳定版 2.0.4 Release](https://github.com/Open-Less/openless/actions/runs/46907821972) / [分发](https://github.com/Open-Less/openless/actions/runs/46927315633) | 触发到草稿制品 1 小时 37 分 41 秒；发布后的分发 3 分 08 秒 | 前两次 ARM64 任务在获取 runner 前取消。首轮 Intel 任务 49 分 16 秒，其中 Rust 46 分 14 秒；Windows Rust 编译 25 分 44 秒，Android ARM64 的 Tauri 插件初始化与 Gradle 原生构建分别编译 10 分 04 秒、11 分 49 秒。草稿制品汇总 59 秒 |
+| [2.0.4-Beta.1 Release](https://github.com/Open-Less/openless/actions/runs/46857962268) | 38 分 16 秒 | 首次成功的发布样本，最后完成的是 ARM64 打包任务，约 9 分钟后取得 runner |
 | [iOS Dev IPA](https://github.com/Open-Less/openless/actions/runs/47001611810) | 工作流 43 分 31 秒，IPA 任务 18 分 50 秒 | 该分支开启的模拟器依赖准备 18 分 15 秒，冒烟及单测 24 分 13 秒 |
 
 ## 6. 签名、安装验收与苹果端隔离属性处理
