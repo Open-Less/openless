@@ -14,6 +14,19 @@ use std::sync::{
     Arc,
 };
 
+// Do not let a failed Fcitx capture redirect output into another IME's
+// retained context. A readable AT-SPI proof is independent; a second IME is not.
+fn second_ime<T>(fcitx_ready: bool, capture: impl FnOnce() -> Option<T>) -> Option<T> {
+    if fcitx_ready { None } else { capture() }
+}
+#[cfg(test)]
+mod arbitration_tests {
+    #[test]
+    fn two_input_managers_never_compete_for_one_commit() {
+        assert_eq!(super::second_ime::<()>(true,||panic!("must not capture another IME")),None);
+        assert_eq!(super::second_ime(false,||Some("ibus")),Some("ibus"));
+    }
+}
 pub struct LinuxTextInserter {
     fcitx: Fcitx5TextInserter,
     accessibility: Arc<TextAccess>,
@@ -37,7 +50,8 @@ impl TextInserter for LinuxTextInserter {
         crate::dictation_references::references(session)
     }
     fn capture_target_for_session(&self, session: SessionId) -> Option<CapturedTextTarget> {
-        if crate::fcitx5_available() {
+        let fcitx_ready = crate::fcitx5_available();
+        if fcitx_ready {
             if let Some(target) = self.fcitx.capture_target_for_session(session) {
                 return Some(target);
             }
@@ -51,7 +65,7 @@ impl TextInserter for LinuxTextInserter {
         }
         // IBus is usable only when our explicitly registered engine owns a
         // verified input context. A running daemon alone is not a write grant.
-        if let Some(target) = crate::ibus::capture() { return Some(target); }
+        if let Some(target) = second_ime(fcitx_ready,crate::ibus::capture) { return Some(target); }
         // Authorized Portal keyboard input is last, and still needs a live
         // readable AT-SPI field proof; a session grant alone is never focus.
         if let Some(target) = crate::remote_desktop::capture(&self.accessibility) { return Some(target); }
