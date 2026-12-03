@@ -7,6 +7,7 @@ import {
   type LinuxTextAccessStatus,
 } from '../../api/permissions';
 import { Icon } from '../../components/Icon';
+import { LinuxPortalInputSection } from './LinuxPortalInputSection';
 import { Button } from '../../ui/controls/Button';
 import { Pill } from '../../ui/controls/Pill';
 import { SettingRow } from '../../ui/controls/SettingRow';
@@ -34,6 +35,7 @@ export function LinuxTextAccessSection() {
   const enabled = Boolean(status?.enabled);
 
   return (
+    <>
     <SettingRow
       label={zh ? '辅助功能文本目标' : 'Accessibility text targets'}
       desc={
@@ -63,5 +65,7 @@ export function LinuxTextAccessSection() {
         </Button>
       </div>
     </SettingRow>
+    <LinuxPortalInputSection />
+    </>
   );
 }
