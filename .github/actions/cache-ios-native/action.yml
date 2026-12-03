@@ -24,7 +24,6 @@ runs:
         openless-all/ios/.vendor/prediction-sources
         openless-all/ios/Frameworks/device/libOpenLessRime.a
         openless-all/ios/Resources/Rime/build
-        openless-all/ios/Resources/Licenses
         END_PATHS
         PATHS
 

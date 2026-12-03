@@ -294,6 +294,7 @@ jobs:
           cache-read-only: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta') }}
 
       - uses: ./.github/actions/cache-android-rime
+        id: rime-cache
         with:
           abi: x86_64
 
@@ -301,6 +302,15 @@ jobs:
         env:
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
         run: node scripts/cicd/cli.mjs check android --prebuilt-dist openless-all/app/dist
+
+      - name: Save staged Android Rime JNI and dictionaries (main/beta)
+        if: >-
+          steps.rime-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.rime-cache.outputs.path }}
+          key: ${{ steps.rime-cache.outputs.key }}
 
       - name: Enable KVM & free runner disk before Android emulator tests
         if: needs.plan.outputs.android_emulator == 'true'
@@ -469,8 +479,9 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
-          cache-key: linux-host
+          cache-key: linux-host-packages
           profile: check
+          cache-on-failure: 'false'
           workspaces: openless-all/app -> target
 
       - name: Test, build & verify Linux Qt/GTK + Fcitx5 packages

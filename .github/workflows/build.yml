@@ -530,6 +530,15 @@ jobs:
             --output-dir "$RUNNER_TEMP/android-out-$GRADLE_ABI" \
             --prebuilt-dist openless-all/app/dist
 
+      - name: Save staged Android Rime JNI and dictionaries (main/beta)
+        if: >-
+          steps.rime-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.rime-cache.outputs.path }}
+          key: ${{ steps.rime-cache.outputs.key }}
+
       - name: Upload Android APK artifact (${{ matrix.gradle_abi }})
         if: needs.plan.outputs.cache_only != 'true'
         uses: actions/upload-artifact@v6
@@ -696,8 +705,10 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: linux-host
-          profile: release
+          # CI also produces the release packages in this workspace.
+          cache-key: linux-host-packages
+          profile: check
+          cache-on-failure: 'false'
           workspaces: openless-all/app -> target
 
       - name: Build & verify Linux .deb and .rpm packages

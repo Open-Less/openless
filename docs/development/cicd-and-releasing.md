@@ -138,6 +138,8 @@ CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前�
 
 8 GiB 缓存清理优先保留 `main` / `beta` 每个缓存类别的新一代。Android 验收仍使用固定构建号的模拟器和 API 35 系统镜像，每次由 runner 安装，腾出约 1.85 GiB 缓存配额。
 
+Linux CI 在测试和 Clippy 后也会构建发布包。Linux CI 和标签打包共享同一个 Cargo 缓存，成功打包后保存。发布包仍由 `linux --mode release` 构建。
+
 ### 2026-12-02 至 12-03 云端耗时基线
 
 | 路径 | 实测 | 主要耗时 |

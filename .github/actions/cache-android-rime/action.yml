@@ -7,7 +7,13 @@ inputs:
 outputs:
   cache-hit:
     description: Whether an exact JNI and dictionary cache was restored
-    value: ${{ steps.read.outputs.cache-hit || steps.write.outputs.cache-hit }}
+    value: ${{ steps.restore.outputs.cache-hit }}
+  path:
+    description: Directory containing portable outputs for the requested ABI
+    value: ${{ steps.cache.outputs.path }}
+  key:
+    description: Cache key for the requested ABI and native inputs
+    value: ${{ steps.cache.outputs.key }}
 runs:
   using: composite
   steps:
@@ -28,15 +34,7 @@ runs:
         echo "key=$family-v1-ubuntu24.04-$RUNNER_ARCH-ndk$ndk_revision-$ABI-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
 
     - uses: actions/cache/restore@v5
-      id: read
-      if: github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta')
-      with:
-        path: ${{ steps.cache.outputs.path }}
-        key: ${{ steps.cache.outputs.key }}
-
-    - uses: actions/cache@v5
-      id: write
-      if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+      id: restore
       with:
         path: ${{ steps.cache.outputs.path }}
         key: ${{ steps.cache.outputs.key }}
