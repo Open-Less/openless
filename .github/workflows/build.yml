@@ -230,8 +230,8 @@ jobs:
               ;;
           esac
           ios_sha="$source_sha"
+          if [ "$p" = all ] && [ "$release_signing" = true ] && grep -q -- '-Beta\.' VERSION; then ios=true; fi
           if [ -f scripts/cicd/ios-source.rev ]; then
-            if [ "$p" = all ] && [ "$release_signing" = true ] && grep -q -- '-Beta\.' VERSION; then ios=true; fi
             if [ ! -f openless-all/ios/scripts/build.sh ]; then ios_sha=$(cat scripts/cicd/ios-source.rev); fi
           fi
           [[ "$ios_sha" =~ ^[0-9a-f]{40}$ ]]

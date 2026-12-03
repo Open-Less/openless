@@ -342,6 +342,12 @@ jobs:
           RCLONE_CONFIG_OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT || 'oss-cn-zhangjiakou.aliyuncs.com' }}
         run: python3 scripts/cicd/lib/release/public-beta.py activate "$RUNNER_TEMP/release-staged" "$SOURCE"
 
+      - name: Verify public Beta downloads and rolling update URLs without credentials
+        if: needs.preflight.outputs.full_beta == 'true'
+        env:
+          SOURCE: ${{ needs.preflight.outputs.tag_sha }}
+        run: python3 scripts/cicd/lib/release/public-beta.py observe "$SOURCE" --timeout 240
+
       - name: Upload CDN updater manifests & compatibility aliases
         uses: actions/upload-artifact@v6
         with:

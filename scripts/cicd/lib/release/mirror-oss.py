@@ -20,6 +20,7 @@ DEFAULT_REPO = "Open-Less/openless"
 DEFAULT_CDN_BASE = "https://dl.aeoform.com"
 SIGNATURE_INDEX = "updater-signatures.json"
 BETA_CACHE_CONTROL = 'public, no-cache, max-age=0, must-revalidate'
+BETA_PROOF = 'SHA256SUMS.minisig'
 
 UPDATER_TARGETS = {
     "darwin-aarch64": r"^OpenLess_aarch64\.app\.tar\.gz$",
@@ -32,6 +33,23 @@ UPDATER_TARGETS = {
 }
 
 PARALLEL_TRANSFERS = 4
+
+
+def public_tag_commit(repo: str, tag: str) -> str:
+    ref = f'refs/tags/{tag}'
+    text = subprocess.check_output(['git', 'ls-remote', f'https://github.com/{repo}.git', ref, ref + '^{}'], text=True)
+    refs = dict(reversed(line.split('\t')) for line in text.splitlines())
+    sha = refs.get(ref + '^{}', refs.get(ref, ''))
+    if not re.fullmatch('[a-f0-9]{40}', sha):
+        raise ValueError(f'Missing public tag {tag}')
+    return sha
+
+
+def verify_beta_proof(directory: Path, key: Path, tag: str, sha: str) -> None:
+    proof = directory / BETA_PROOF
+    subprocess.run(['minisign', '-Vqm', directory / 'SHA256SUMS', '-p', key, '-x', proof], check=True)
+    if proof.read_text().splitlines()[2] != f'trusted comment: OpenLess Beta {tag} source {sha}':
+        raise ValueError('Release proof is for a different commit or tag')
 
 
 def file_digest(path: Path) -> str:
@@ -289,6 +307,7 @@ def main() -> None:
 
                 sums_path = stage_dir / "SHA256SUMS"
                 if sums_path.exists():
+                    listed = set()
                     for line in sums_path.read_text(encoding="utf-8").splitlines():
                         line = line.strip()
                         if not line:
@@ -299,8 +318,16 @@ def main() -> None:
                         expected_hex, fname = parts[0].lower(), parts[1].lstrip("*")
                         if fname.startswith('./'):
                             fname = fname[2:]
+                        if fname in listed:
+                            raise ValueError(f"Duplicate checksum entry for {fname}")
+                        listed.add(fname)
                         if fname in digests and digests[fname] != expected_hex:
                             raise ValueError(f"SHA256SUMS mismatch for {fname} in {tag}")
+
+                if BETA_PROOF in digests:
+                    if channel != 'beta' or not sums_path.exists() or listed != set(digests) - {'SHA256SUMS', BETA_PROOF}:
+                        raise ValueError(f'Incomplete signed Beta inventory for {tag}')
+                    verify_beta_proof(stage_dir, pub_path, tag, public_tag_commit(repo, tag))
 
                 channel_dir = work_root / "channels" / channel
                 generate_manifests(
