@@ -286,8 +286,9 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           targets: ${{ matrix.rust_target }}
-          cache-key: tauri-macos-${{ matrix.arch }}
+          cache-key: tauri-macos-${{ matrix.arch }}-${{ inputs.mode || 'fast' }}
           profile: ${{ inputs.mode || 'fast' }}
+          desktop-package: 'true'
           workspaces: |
             openless-all/macos/src-tauri -> target
             openless-all/macos/native-capsule -> target
@@ -310,6 +311,16 @@ jobs:
           args=("macos-$TARGET_ARCH" --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
+
+      - name: Upload macOS Cargo timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-cargo-timings-macos-${{ matrix.arch }}
+          path: openless-all/macos/src-tauri/target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 5
 
       - name: Upload macOS package artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@v6
@@ -353,8 +364,9 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           targets: x86_64-pc-windows-msvc
-          cache-key: tauri-windows-x64
+          cache-key: tauri-windows-x64-${{ inputs.mode || 'fast' }}
           profile: ${{ inputs.mode || 'fast' }}
+          desktop-package: 'true'
           workspaces: |
             openless-all/windows/src-tauri -> target
             openless-all/windows/native-capsule -> target
@@ -374,6 +386,16 @@ jobs:
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
+
+      - name: Upload Windows Cargo timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-cargo-timings-windows-x64
+          path: openless-all/windows/src-tauri/target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 5
 
       - name: Upload Windows package & diagnostic symbol artifacts
         uses: actions/upload-artifact@v6
