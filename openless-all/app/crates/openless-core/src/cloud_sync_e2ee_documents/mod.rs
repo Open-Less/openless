@@ -29,8 +29,12 @@ pub use restore::{
     JournalProtector, JournalStore, RecoveryOutcome, RestorePlan, RestoreReceipt, SealedJournal,
 };
 pub use types::*;
-pub(crate) use validate::validate_scope;
+pub(crate) use validate::{identifier, validate_scope};
 pub use validate::{validate_credential_set, validate_icon, validate_sync_documents};
+
+pub(crate) fn is_optional_portable_preference(id: &str) -> bool {
+    id == "translationShiftTapCount"
+}
 
 pub fn parse_redacted_sync_documents(
     bytes: &[u8],

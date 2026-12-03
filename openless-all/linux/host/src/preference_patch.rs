@@ -1,16 +1,28 @@
 //! Apply field edits through the shared Core patch implementation.
-pub use openless_core::preference_patch::patch_preferences;
-use openless_core::preference_patch::update_fields;
-use openless_core::{BackendError, SettingsUpdateOutcome};
+use openless_core::preference_patch::update_fields_with_profile;
+use openless_core::{BackendError, SettingsUpdateOutcome, UserPreferences};
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+/// Stateless Linux edits use the same rules as the host without probing the
+/// desktop. Host transactions below retain the backend's exact live profile.
+pub fn patch_preferences(
+    current: &UserPreferences,
+    edits: &BTreeMap<String, Value>,
+) -> Result<UserPreferences, BackendError> {
+    openless_core::preference_patch::patch_preferences_with_profile(
+        current,
+        edits,
+        &crate::default_linux_platform_profile(),
+    )
+}
 
 impl crate::LinuxHost {
     pub fn update_preference_fields(
         &self,
         edits: &BTreeMap<String, Value>,
     ) -> Result<SettingsUpdateOutcome, BackendError> {
-        update_fields(
+        update_fields_with_profile(
             edits,
             || {
                 (
@@ -19,6 +31,7 @@ impl crate::LinuxHost {
                 )
             },
             |draft, revision| self.update_settings_strict(draft, revision),
+            self.backend().platform_profile(),
         )
     }
 }
@@ -27,13 +40,13 @@ impl crate::LinuxHost {
 mod tests {
     use super::*;
     use openless_core::preference_patch::revision_conflict;
-    use openless_core::{BackendErrorCode, UserPreferences};
+    use openless_core::BackendErrorCode;
 
     #[test]
     fn patches_preserve_other_fields_and_reject_unknown_or_invalid_values() {
         let current = UserPreferences {
             active_style_pack_id: "external-style".into(),
-            ..Default::default()
+            ..UserPreferences::default_for_profile(&crate::default_linux_platform_profile())
         };
         let next = patch_preferences(
             &current,
@@ -73,6 +86,7 @@ mod tests {
             openless_core::OpenLessBackend::new(
                 openless_core::BackendConfig {
                     data_dir: dir.clone(),
+                    platform_profile: crate::default_linux_platform_profile(),
                     ..Default::default()
                 },
                 openless_core::BackendDependencies::unsupported(),
@@ -125,7 +139,7 @@ mod tests {
             }
             let patch = BTreeMap::from([(format!("/{key}"), value.clone())]);
             let mut attempts = 0;
-            update_fields(
+            update_fields_with_profile(
                 &patch,
                 || {
                     (
@@ -143,6 +157,7 @@ mod tests {
                     }
                     host.update_settings_strict(draft, revision)
                 },
+                backend.platform_profile(),
             )
             .unwrap();
             assert_eq!(
@@ -158,6 +173,7 @@ mod tests {
         let reopened = openless_core::OpenLessBackend::new(
             openless_core::BackendConfig {
                 data_dir: dir.clone(),
+                platform_profile: crate::default_linux_platform_profile(),
                 ..Default::default()
             },
             openless_core::BackendDependencies::unsupported(),

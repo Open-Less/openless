@@ -21,9 +21,10 @@ const MAX_PENDING_RELEASED: usize = 64;
 pub(crate) fn modifier_arbitration_required(
     trigger: Option<HotkeyTrigger>,
     mode: HotkeyMode,
+    profile: &crate::HotkeyPlatformProfile,
 ) -> bool {
     trigger.is_some()
-        && !(cfg!(target_os = "macos")
+        && !(profile.fn_auto_toggle_uses_native_release_arbitration
             && trigger == Some(HotkeyTrigger::Fn)
             && matches!(mode, HotkeyMode::Auto | HotkeyMode::Toggle))
 }
@@ -387,23 +388,30 @@ mod tests {
     }
     #[test]
     fn mac_fn_tap_arrives_pre_arbitrated_but_hold_and_other_modifiers_do_not() {
-        let fn_tap_needs_grace = !cfg!(target_os = "macos");
-        assert_eq!(
-            modifier_arbitration_required(Some(HotkeyTrigger::Fn), HotkeyMode::Auto),
-            fn_tap_needs_grace
-        );
-        assert_eq!(
-            modifier_arbitration_required(Some(HotkeyTrigger::Fn), HotkeyMode::Toggle),
-            fn_tap_needs_grace
-        );
-        assert!(modifier_arbitration_required(
-            Some(HotkeyTrigger::Fn),
-            HotkeyMode::Hold
-        ));
-        assert!(modifier_arbitration_required(
-            Some(HotkeyTrigger::LeftOption),
-            HotkeyMode::Auto
-        ));
+        for (profile, grace) in [
+            (crate::PlatformProfile::macos(false), false),
+            (crate::PlatformProfile::windows(), true),
+            (crate::PlatformProfile::linux(), true),
+        ] {
+            let hotkeys = &profile.hotkeys;
+            assert_eq!(hotkeys.fn_tap_needs_grace, grace);
+            for mode in [HotkeyMode::Auto, HotkeyMode::Toggle] {
+                assert_eq!(
+                    modifier_arbitration_required(Some(HotkeyTrigger::Fn), mode, hotkeys),
+                    grace
+                );
+            }
+            assert!(modifier_arbitration_required(
+                Some(HotkeyTrigger::Fn),
+                HotkeyMode::Hold,
+                hotkeys
+            ));
+            assert!(modifier_arbitration_required(
+                Some(HotkeyTrigger::LeftOption),
+                HotkeyMode::Auto,
+                hotkeys
+            ));
+        }
     }
 
     #[test]

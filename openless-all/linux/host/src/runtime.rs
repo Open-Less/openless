@@ -39,8 +39,10 @@ impl LinuxNativeRuntime {
             // registration against a missing DBus service would make app startup
             // fatal, which defeats the degraded-mode contract.
             if hotkeys.is_some() {
-                let target =
-                    openless_core::HotkeyRuntimeTarget::from(&backend.backend.get_preferences());
+                let target = openless_core::HotkeyRuntimeTarget::from_preferences(
+                    &backend.backend.get_preferences(),
+                    backend.backend.platform_profile(),
+                );
                 backend
                     .settings_runtime
                     .commit(
@@ -245,6 +247,7 @@ mod tests {
             OpenLessBackend::new(
                 BackendConfig {
                     data_dir: data_dir.to_path_buf(),
+                    platform_profile: crate::default_linux_platform_profile(),
                     ..BackendConfig::default()
                 },
                 BackendDependencies {

@@ -1,4 +1,3 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_variables))]
 #![allow(clippy::too_many_arguments)]
 //! Channel-level text protocol clients and polish prompts.
 
@@ -1809,13 +1808,19 @@ fn codex_responses_url(base_url: &str) -> String {
 }
 
 fn default_codex_auth_path() -> PathBuf {
+    codex_auth_path_with_home(None)
+}
+
+pub(crate) fn codex_auth_path_with_home(home_dir: Option<&Path>) -> PathBuf {
     if let Ok(path) = std::env::var("OPENLESS_CODEX_AUTH_PATH") {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
     }
-    default_codex_home_dir()
+    home_dir
+        .map(Path::to_path_buf)
+        .or_else(default_codex_home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".codex")
         .join("auth.json")
@@ -4998,6 +5003,29 @@ mod tests {
 
         assert!(matches!(err, LLMError::CodexAuth(_)));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn codex_auth_path_prefers_override_then_injected_home() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _env = EnvSnapshot::capture(&["OPENLESS_CODEX_AUTH_PATH", "HOME"]);
+        let root = std::env::temp_dir().join("openless-codex-injected-home");
+        let injected = root.join("injected");
+        let fallback = root.join("fallback");
+        let override_path = root.join("override.json");
+        std::env::set_var("HOME", &fallback);
+        std::env::set_var("OPENLESS_CODEX_AUTH_PATH", &override_path);
+        assert_eq!(codex_auth_path_with_home(Some(&injected)), override_path);
+        std::env::set_var("OPENLESS_CODEX_AUTH_PATH", "  ");
+        assert_eq!(
+            codex_auth_path_with_home(Some(&injected)),
+            injected.join(".codex/auth.json")
+        );
+        std::env::remove_var("OPENLESS_CODEX_AUTH_PATH");
+        assert_eq!(
+            codex_auth_path_with_home(None),
+            fallback.join(".codex/auth.json")
+        );
     }
 
     #[test]

@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use crate::cloud_sync_e2ee_documents::registry::{preference_field, PreferenceClass};
+use crate::cloud_sync_e2ee_documents::registry::{
+    excluded_extension_key, preference_field, PreferenceClass,
+};
 use crate::cloud_sync_e2ee_documents::{
     ConflictChoice, DocumentError, DocumentKind, DocumentResult, ExportedDocuments, RestoreBackend,
     RestoreContext, RestoreLease, SecretJson, SyncScope, ValidatedSyncDocuments,
@@ -268,8 +270,15 @@ impl CoreSyncStore {
             )?;
             let promote = state.retained_documents.iter().any(|doc| {
                 doc.kind == DocumentKind::Preferences
-                    && preference_field(&doc.id)
+                    && (preference_field(&doc.id)
                         .is_some_and(|field| field.class == PreferenceClass::Portable)
+                        || self
+                            .inner
+                            .repositories
+                            .preferences
+                            .platform_profile()
+                            .preference_extension(&doc.id)
+                            .is_some_and(|spec| spec.permits_sync()))
             });
             (self.capture_readonly(&scope).await?, promote)
         };
@@ -297,6 +306,36 @@ impl CoreSyncStore {
             .await
     }
 
+    fn normalize_receiver_documents(
+        &self,
+        mut desired: ValidatedSyncDocuments,
+    ) -> DocumentResult<ValidatedSyncDocuments> {
+        // V1 accepted the obsolete screenshot shortcut in encrypted device profiles.
+        // Retire it on this receiver before journalling and verifying the native image.
+        if let Some(preferences) = desired
+            .set
+            .documents
+            .iter_mut()
+            .find(|doc| doc.kind == DocumentKind::DeviceProfile && doc.id == self.inner.device.id)
+            .and_then(|doc| doc.value.get_mut("preferences"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            preferences.remove("dictationReferenceKey");
+        }
+        desired
+            .set
+            .documents
+            .retain(|doc| self.permits_sync_document(doc.kind, &doc.id));
+        desired
+            .set
+            .tombstones
+            .retain(|mark| self.permits_sync_document(mark.kind, &mark.id));
+        crate::cloud_sync_e2ee_documents::validate_sync_documents(
+            desired.set.clone(),
+            desired.revision,
+        )
+    }
+
     async fn restore_scope_with_android_revision(
         &self,
         desired: ValidatedSyncDocuments,
@@ -305,6 +344,7 @@ impl CoreSyncStore {
     ) -> DocumentResult<ExportedDocuments> {
         self.validate_local_scope(&context.scope)?;
         let scope = context.scope.clone();
+        let desired = self.normalize_receiver_documents(desired)?;
         let desired = native::canonicalize_native_documents(desired)?;
         let plan = crate::cloud_sync_e2ee_documents::prepare_sync_restore(desired, context)?
             .with_android_revision(android_revision);
@@ -326,6 +366,22 @@ impl CoreSyncStore {
             store.capture_locked(&scope, &permit).await
         })
         .await
+    }
+
+    fn permits_sync_document(&self, kind: DocumentKind, id: &str) -> bool {
+        match kind {
+            DocumentKind::Preferences => match preference_field(id) {
+                Some(field) => field.class == PreferenceClass::Portable,
+                None => {
+                    !excluded_extension_key(id)
+                        && self.inner.repositories.preferences.platform_profile()
+                            .preference_extension(id)
+                            .is_none_or(crate::PreferenceExtensionSpec::permits_sync)
+                }
+            },
+            DocumentKind::UiPreferences => !excluded_extension_key(id),
+            _ => true,
+        }
     }
 
     pub async fn record_baseline(
@@ -586,6 +642,7 @@ struct NativeLease {
     scope: SyncScope,
     scope_id: String,
     permit: ExclusivePermit,
+    recovery_mode: bool,
     android: Option<Box<dyn crate::local_migration_bundle::AndroidMigrationLease>>,
 }
 impl Drop for NativeLease {
@@ -619,6 +676,7 @@ impl RestoreBackend for CoreSyncStore {
                 scope,
                 scope_id,
                 permit,
+                recovery_mode: expected_generation.is_none(),
                 android: None,
             }) as Box<dyn RestoreLease>)
         })
@@ -626,6 +684,13 @@ impl RestoreBackend for CoreSyncStore {
 }
 
 impl RestoreLease for NativeLease {
+    fn normalize_recovery_documents(
+        &self,
+        documents: ValidatedSyncDocuments,
+    ) -> DocumentResult<ValidatedSyncDocuments> {
+        self.store.normalize_receiver_documents(documents)
+    }
+
     fn finish_local_state(&mut self) -> DocumentResult<()> {
         if let Some(android) = &mut self.android {
             android
@@ -718,7 +783,7 @@ impl RestoreLease for NativeLease {
         Box::pin(async move {
             self.store.runtime_effects()?;
             self.store
-                .replace_native(&self.scope, &documents, &self.permit)
+                .replace_native(&self.scope, &documents, &self.permit, self.recovery_mode)
                 .await?;
             if let (Some(android), Some(value)) = (&mut self.android, android_settings(&documents))
             {

@@ -1,22 +1,53 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_ROOT, IOS_ROOT, LINUX_ROOT, REPO_ROOT } from './context.mjs';
+import { REPO_ROOT } from './context.mjs';
 
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
+const TAURI_HOST_SPECS = [
+  { id: 'app', relDir: ['openless-all', 'app', 'src-tauri'], crateName: 'openless' },
+  { id: 'macos', relDir: ['openless-all', 'macos', 'src-tauri'], crateName: 'openless-macos' },
+  { id: 'windows', relDir: ['openless-all', 'windows', 'src-tauri'], crateName: 'openless-windows' },
+];
+
 export function versionPaths(repoRoot = REPO_ROOT) {
-  const appRoot = join(repoRoot, 'openless-all', 'app');
+  const allRoot = join(repoRoot, 'openless-all');
+  const appRoot = join(allRoot, 'app');
+  const hosts = Object.fromEntries(
+    TAURI_HOST_SPECS.map((spec) => {
+      const dir = join(repoRoot, ...spec.relDir);
+      return [
+        spec.id,
+        {
+          id: spec.id,
+          crateName: spec.crateName,
+          labelPrefix: spec.relDir.join('/'),
+          tauriConf: join(dir, 'tauri.conf.json'),
+          cargoToml: join(dir, 'Cargo.toml'),
+          cargoLock: join(dir, 'Cargo.lock'),
+        },
+      ];
+    }),
+  );
+
   return {
     versionFile: join(repoRoot, 'VERSION'),
     packageJson: join(appRoot, 'package.json'),
     packageLock: join(appRoot, 'package-lock.json'),
-    tauriConf: join(appRoot, 'src-tauri', 'tauri.conf.json'),
-    cargoToml: join(appRoot, 'src-tauri', 'Cargo.toml'),
-    cargoLock: join(appRoot, 'src-tauri', 'Cargo.lock'),
-    packageRevision: join(repoRoot, 'openless-all', 'linux', 'host', 'package-revision'),
-    iosVersionXcconfig: join(repoRoot, 'openless-all', 'ios', 'Config', 'Version.xcconfig'),
+    tauriConf: hosts.app.tauriConf,
+    cargoToml: hosts.app.cargoToml,
+    cargoLock: hosts.app.cargoLock,
+    macosTauriConf: hosts.macos.tauriConf,
+    macosCargoToml: hosts.macos.cargoToml,
+    macosCargoLock: hosts.macos.cargoLock,
+    windowsTauriConf: hosts.windows.tauriConf,
+    windowsCargoToml: hosts.windows.cargoToml,
+    windowsCargoLock: hosts.windows.cargoLock,
+    hosts,
+    packageRevision: join(allRoot, 'linux', 'host', 'package-revision'),
+    iosVersionXcconfig: join(allRoot, 'ios', 'Config', 'Version.xcconfig'),
   };
 }
 
@@ -96,17 +127,37 @@ export function readPackageRevision(repoRoot = REPO_ROOT) {
   return rev;
 }
 
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function readHostVersions(host) {
+  const tauri = JSON.parse(readFileSync(host.tauriConf, 'utf8'));
+  const cargoToml = readFileSync(host.cargoToml, 'utf8').replace(/\r\n/g, '\n');
+  const cargoLock = readFileSync(host.cargoLock, 'utf8').replace(/\r\n/g, '\n');
+
+  const cargoPkgMatch = /\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(cargoToml);
+  const cargoLockPattern = new RegExp(
+    `\\[\\[package\\]\\]\\nname = "${escapeRegExp(host.crateName)}"\\nversion = "([^"]+)"`,
+  );
+  const cargoLockMatch = cargoLockPattern.exec(cargoLock);
+
+  return {
+    tauriConf: tauri.version,
+    cargoToml: cargoPkgMatch?.[1] ?? null,
+    cargoLock: cargoLockMatch?.[1] ?? null,
+  };
+}
+
 export function readAllVersions(repoRoot = REPO_ROOT) {
   const paths = versionPaths(repoRoot);
   const pkg = JSON.parse(readFileSync(paths.packageJson, 'utf8'));
   const lock = JSON.parse(readFileSync(paths.packageLock, 'utf8'));
-  const tauri = JSON.parse(readFileSync(paths.tauriConf, 'utf8'));
-  const cargoToml = readFileSync(paths.cargoToml, 'utf8').replace(/\r\n/g, '\n');
-  const cargoLock = readFileSync(paths.cargoLock, 'utf8').replace(/\r\n/g, '\n');
-
-  const cargoPkgMatch = /\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(cargoToml);
-  const cargoLockMatch =
-    /\[\[package\]\]\nname = "openless"\nversion = "([^"]+)"/.exec(cargoLock);
+  const hosts = {
+    app: readHostVersions(paths.hosts.app),
+    macos: readHostVersions(paths.hosts.macos),
+    windows: readHostVersions(paths.hosts.windows),
+  };
 
   const versionFileValue = existsSync(paths.versionFile)
     ? readFileSync(paths.versionFile, 'utf8').trim()
@@ -125,9 +176,16 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
     packageJson: pkg.version,
     packageLockRoot: lock.version,
     packageLockNested: lock.packages?.['']?.version ?? null,
-    tauriConf: tauri.version,
-    cargoToml: cargoPkgMatch?.[1] ?? null,
-    cargoLock: cargoLockMatch?.[1] ?? null,
+    tauriConf: hosts.app.tauriConf,
+    cargoToml: hosts.app.cargoToml,
+    cargoLock: hosts.app.cargoLock,
+    macosTauriConf: hosts.macos.tauriConf,
+    macosCargoToml: hosts.macos.cargoToml,
+    macosCargoLock: hosts.macos.cargoLock,
+    windowsTauriConf: hosts.windows.tauriConf,
+    windowsCargoToml: hosts.windows.cargoToml,
+    windowsCargoLock: hosts.windows.cargoLock,
+    hosts,
     packageRevision: readPackageRevision(repoRoot),
     iosMarketing,
     iosBuild,
@@ -139,6 +197,7 @@ export function checkVersionConsistency({
   expectedVersion,
   releaseTag,
 } = {}) {
+  const paths = versionPaths(repoRoot);
   const state = readAllVersions(repoRoot);
   const canonical = expectedVersion ?? state.versionFile;
   if (!canonical) {
@@ -157,10 +216,14 @@ export function checkVersionConsistency({
     'openless-all/app/package.json': state.packageJson,
     'openless-all/app/package-lock.json (root)': state.packageLockRoot,
     'openless-all/app/package-lock.json (packages[""])': state.packageLockNested,
-    'openless-all/app/src-tauri/tauri.conf.json': state.tauriConf,
-    'openless-all/app/src-tauri/Cargo.toml': state.cargoToml,
-    'openless-all/app/src-tauri/Cargo.lock (openless)': state.cargoLock,
   };
+  for (const spec of TAURI_HOST_SPECS) {
+    const host = paths.hosts[spec.id];
+    const hostState = state.hosts[spec.id];
+    targets[`${host.labelPrefix}/tauri.conf.json`] = hostState.tauriConf;
+    targets[`${host.labelPrefix}/Cargo.toml`] = hostState.cargoToml;
+    targets[`${host.labelPrefix}/Cargo.lock (${spec.crateName})`] = hostState.cargoLock;
+  }
 
   const mismatches = [];
   for (const [label, actual] of Object.entries(targets)) {
@@ -226,12 +289,14 @@ function replaceCargoTomlPackageVersion(rawText, newVersion) {
   return lines.join(eol);
 }
 
-function replaceCargoLockOpenlessVersion(rawText, newVersion) {
+function replaceCargoLockPackageVersion(rawText, crateName, newVersion) {
   const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
   const normalized = rawText.replace(/\r\n/g, '\n');
-  const pattern = /(\[\[package\]\]\nname = "openless"\nversion = )"([^"]+)"/;
+  const pattern = new RegExp(
+    `(\\[\\[package\\]\\]\\nname = "${escapeRegExp(crateName)}"\\nversion = )"([^"]+)"`,
+  );
   if (!pattern.test(normalized)) {
-    throw new Error('Failed to locate [[package]] name = "openless" in Cargo.lock');
+    throw new Error(`Failed to locate [[package]] name = "${crateName}" in Cargo.lock`);
   }
   return normalized.replace(pattern, `$1"${newVersion}"`).replace(/\n/g, eol);
 }
@@ -294,25 +359,34 @@ export function syncVersion({
     readFileSync(paths.packageLock, 'utf8'),
     parsed.version,
   );
-  const nextTauriConf = replaceJsonTopLevelVersion(
-    readFileSync(paths.tauriConf, 'utf8'),
-    parsed.version,
-  );
-  const nextCargoToml = replaceCargoTomlPackageVersion(
-    readFileSync(paths.cargoToml, 'utf8'),
-    parsed.version,
-  );
-  const nextCargoLock = replaceCargoLockOpenlessVersion(
-    readFileSync(paths.cargoLock, 'utf8'),
-    parsed.version,
-  );
+  const hostUpdates = TAURI_HOST_SPECS.map((spec) => {
+    const host = paths.hosts[spec.id];
+    return {
+      host,
+      nextTauriConf: replaceJsonTopLevelVersion(
+        readFileSync(host.tauriConf, 'utf8'),
+        parsed.version,
+      ),
+      nextCargoToml: replaceCargoTomlPackageVersion(
+        readFileSync(host.cargoToml, 'utf8'),
+        parsed.version,
+      ),
+      nextCargoLock: replaceCargoLockPackageVersion(
+        readFileSync(host.cargoLock, 'utf8'),
+        spec.crateName,
+        parsed.version,
+      ),
+    };
+  });
 
   writeFileSync(paths.versionFile, `${parsed.version}\n`, 'utf8');
   writeFileSync(paths.packageJson, nextPackageJson, 'utf8');
   writeFileSync(paths.packageLock, nextPackageLock, 'utf8');
-  writeFileSync(paths.tauriConf, nextTauriConf, 'utf8');
-  writeFileSync(paths.cargoToml, nextCargoToml, 'utf8');
-  writeFileSync(paths.cargoLock, nextCargoLock, 'utf8');
+  for (const update of hostUpdates) {
+    writeFileSync(update.host.tauriConf, update.nextTauriConf, 'utf8');
+    writeFileSync(update.host.cargoToml, update.nextCargoToml, 'utf8');
+    writeFileSync(update.host.cargoLock, update.nextCargoLock, 'utf8');
+  }
   if (nextRevisionText !== null) {
     writeFileSync(paths.packageRevision, nextRevisionText, 'utf8');
   }

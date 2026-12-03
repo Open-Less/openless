@@ -426,14 +426,7 @@ pub(crate) fn durable_replace(path: &Path, bytes: &[u8]) -> SyncResult<()> {
     })?;
     let temporary = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary).map_err(|err| {
+        let mut file = crate::fs_ops::create_private_file(&temporary).map_err(|err| {
             log::error!(
                 "[e2ee-local] durable_replace open tmp={} err={err}",
                 temporary.display()
@@ -471,23 +464,13 @@ pub(crate) fn durable_replace(path: &Path, bytes: &[u8]) -> SyncResult<()> {
 }
 
 fn sync_directory(path: &Path) -> SyncResult<()> {
-    #[cfg(unix)]
-    {
-        fs::File::open(path)
-            .and_then(|f| f.sync_all())
-            .map_err(|err| {
-                log::error!(
-                    "[e2ee-local] sync_directory path={} err={err}",
-                    path.display()
-                );
-                error("local_storage_unavailable")
-            })?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
+    crate::fs_ops::sync_directory(path).map_err(|err| {
+        log::error!(
+            "[e2ee-local] sync_directory path={} err={err}",
+            path.display()
+        );
+        error("local_storage_unavailable")
+    })
 }
 
 /// Publish a fully written identity without replacing an existing install's ID.
@@ -508,14 +491,7 @@ pub(crate) fn durable_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {
     })?;
     let temporary = parent.join(format!(".identity-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary).map_err(|err| {
+        let mut file = crate::fs_ops::create_private_file(&temporary).map_err(|err| {
             log::error!(
                 "[e2ee-local] durable_create open tmp={} err={err}",
                 temporary.display()
@@ -577,14 +553,7 @@ fn hard_link_unsupported(err: &std::io::Error) -> bool {
 }
 
 fn exclusive_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(path) {
+    match crate::fs_ops::create_private_file(path) {
         Ok(mut file) => file
             .write_all(bytes)
             .and_then(|()| file.sync_all())

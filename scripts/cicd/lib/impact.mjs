@@ -5,16 +5,24 @@ import { REPO_ROOT, runCommand } from './context.mjs';
 const WORKSPACE_MANIFESTS = [
   'openless-all/app/Cargo.toml',
   'openless-all/app/src-tauri/Cargo.toml',
+  'openless-all/app/crates/openless-tauri-shared/Cargo.toml',
+  'openless-all/app/vendor/cpal/Cargo.toml',
+  'openless-all/macos/src-tauri/Cargo.toml',
+  'openless-all/macos/native-capsule/Cargo.toml',
+  'openless-all/windows/src-tauri/Cargo.toml',
+  'openless-all/windows/native-capsule/Cargo.toml',
   'openless-all/ios/CoreHost/Cargo.toml',
 ];
 
-const PLATFORM_ROOT_PACKAGES = {
-  macos: ['openless', 'openless-native-capsule'],
-  windows: ['openless', 'openless-native-capsule'],
-  android: ['openless'],
-  linux: ['openless-linux-host', 'openless-linux-web'],
-  harmony: ['openless-harmony-host'],
-  ios: ['openless-core', 'openless-ios-host'],
+// Root crate directories per platform (using directory keys avoids collisions
+// when split crates share a package name such as openless-native-capsule).
+const PLATFORM_ROOT_DIRS = {
+  macos: ['openless-all/macos/src-tauri', 'openless-all/macos/native-capsule'],
+  windows: ['openless-all/windows/src-tauri', 'openless-all/windows/native-capsule'],
+  android: ['openless-all/app/src-tauri'],
+  linux: ['openless-all/linux/host', 'openless-all/linux/web'],
+  harmony: ['openless-all/harmony/rust'],
+  ios: ['openless-all/app/crates/openless-core', 'openless-all/ios/CoreHost'],
 };
 
 const PLATFORM_TARGET_OS = {
@@ -181,45 +189,47 @@ export function buildRustWorkspaceGraph(repoRoot = REPO_ROOT) {
   }
 
   const packagesByDir = new Map();
-  const packages = new Map();
   for (const manifestRel of manifestPaths) {
     const parsed = parseCargoPackageAndPathDeps(manifestRel, repoRoot);
     if (!parsed) continue;
-    packages.set(parsed.name, parsed);
-    packagesByDir.set(parsed.dir, parsed.name);
+    packagesByDir.set(parsed.dir, parsed);
   }
 
-  const edges = new Map();
-  for (const [name, pkg] of packages) {
+  const edgesByDir = new Map();
+  for (const [dir, pkg] of packagesByDir) {
     const resolved = [];
     for (const dep of pkg.pathDeps) {
-      const depPkgName = packagesByDir.get(dep.depDir);
-      if (depPkgName) {
-        resolved.push({ name: depPkgName, target: dep.target });
+      if (packagesByDir.has(dep.depDir)) {
+        resolved.push({ dir: dep.depDir, target: dep.target });
       }
     }
-    edges.set(name, resolved);
+    edgesByDir.set(dir, resolved);
   }
 
   const closures = new Map();
-  for (const [platform, roots] of Object.entries(PLATFORM_ROOT_PACKAGES)) {
+  const closureDirs = new Map();
+  for (const [platform, rootDirs] of Object.entries(PLATFORM_ROOT_DIRS)) {
     const targetOs = PLATFORM_TARGET_OS[platform];
-    const visited = new Set();
-    const queue = [...roots];
+    const visitedDirs = new Set();
+    const visitedNames = new Set();
+    const queue = [...rootDirs];
     while (queue.length > 0) {
-      const current = queue.pop();
-      if (visited.has(current) || !packages.has(current)) continue;
-      visited.add(current);
-      for (const edge of edges.get(current) ?? []) {
-        if (!packages.has(edge.name)) continue;
+      const currentDir = queue.pop();
+      const pkg = packagesByDir.get(currentDir);
+      if (visitedDirs.has(currentDir) || !pkg) continue;
+      visitedDirs.add(currentDir);
+      visitedNames.add(pkg.name);
+      for (const edge of edgesByDir.get(currentDir) ?? []) {
+        if (!packagesByDir.has(edge.dir)) continue;
         if (!evaluateCfg(edge.target, targetOs)) continue;
-        queue.push(edge.name);
+        queue.push(edge.dir);
       }
     }
-    closures.set(platform, visited);
+    closureDirs.set(platform, visitedDirs);
+    closures.set(platform, visitedNames);
   }
 
-  return { packages, edges, closures };
+  return { packagesByDir, edgesByDir, closures, closureDirs };
 }
 
 function isProseOrMeta(file) {
@@ -245,8 +255,6 @@ function isGlobalBuildOrWorkflow(file) {
     file.startsWith('scripts/') ||
     file === 'openless-all/app/Cargo.toml' ||
     file === 'openless-all/app/Cargo.lock' ||
-    file === 'openless-all/app/src-tauri/Cargo.toml' ||
-    file === 'openless-all/app/src-tauri/Cargo.lock' ||
     file.startsWith('openless-all/app/contract/')
   );
 }
@@ -276,14 +284,14 @@ function isAndroidInstrumentationSurface(file) {
 
 function findOwnerPackage(file, graph) {
   let best = null;
-  for (const [name, pkg] of graph.packages) {
+  for (const pkg of graph.packagesByDir.values()) {
     if (file === pkg.manifest || file.startsWith(`${pkg.dir}/`)) {
       if (!best || pkg.dir.length > best.dir.length) {
-        best = { name, dir: pkg.dir };
+        best = pkg;
       }
     }
   }
-  return best?.name ?? null;
+  return best;
 }
 
 const ALL_CORE_AREAS = [
@@ -315,10 +323,18 @@ export function classifyFileImpact(rawFile, graph) {
     return new Set(['linux']);
   }
   if (file.startsWith('openless-all/macos/')) {
-    return new Set(['frontend', 'macos']);
+    const out = new Set(['frontend', 'macos']);
+    if (file.startsWith('openless-all/macos/native-capsule/')) {
+      out.add('capsule');
+    }
+    return out;
   }
   if (file.startsWith('openless-all/windows/')) {
-    return new Set(['frontend', 'windows']);
+    const out = new Set(['frontend', 'windows']);
+    if (file.startsWith('openless-all/windows/native-capsule/')) {
+      out.add('capsule');
+    }
+    return out;
   }
   if (file.startsWith('openless-all/harmony/')) {
     return new Set(['frontend', 'harmony']);
@@ -328,6 +344,9 @@ export function classifyFileImpact(rawFile, graph) {
   }
   if (file.startsWith('openless-all/android/') && !isFrontendSurface(file)) {
     return new Set(['frontend', 'android', 'android_emulator']);
+  }
+  if (file.startsWith('openless-all/app/vendor/tauri-runtime-wry/')) {
+    return new Set(['frontend', 'macos', 'windows', 'android']);
   }
 
   const reached = new Set();
@@ -343,9 +362,9 @@ export function classifyFileImpact(rawFile, graph) {
 
   const owner = findOwnerPackage(file, graph);
   if (owner) {
-    if (CAPSULE_PACKAGES.has(owner)) reached.add('capsule');
-    for (const [platform, pkgSet] of graph.closures) {
-      if (pkgSet.has(owner)) {
+    if (CAPSULE_PACKAGES.has(owner.name)) reached.add('capsule');
+    for (const [platform, dirSet] of graph.closureDirs) {
+      if (dirSet.has(owner.dir)) {
         reached.add(platform);
         if (['macos', 'windows', 'android', 'harmony'].includes(platform)) {
           reached.add('frontend');
@@ -422,7 +441,7 @@ export function computeImpact({
       android_emulator: selected.has('android'),
       ios: selected.has('ios'),
       harmony: selected.has('harmony'),
-      linux: selected.has('linux'),
+      linux: selected.has('linux') || selected.has('linux-x11'),
       capsule: selected.has('capsule'),
       iced_windows: selected.has('iced-windows') || selected.has('iced_windows'),
     };

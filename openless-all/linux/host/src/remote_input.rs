@@ -798,6 +798,7 @@ mod tests {
         let backend = openless_core::OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
+                platform_profile: crate::default_linux_platform_profile(),
                 ..Default::default()
             },
             dependencies,

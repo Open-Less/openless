@@ -1,4 +1,3 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_variables))]
 //! Volcengine SAUC bigmodel streaming ASR client.
 
 use std::sync::Arc;

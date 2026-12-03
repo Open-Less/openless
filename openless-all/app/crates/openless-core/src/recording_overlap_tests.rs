@@ -722,13 +722,8 @@ async fn rapid_three_submissions_keep_pcm_and_join_final_input_before_the_next()
         {
             let preferences = crate::shared_types::UserPreferences::default();
             assert_eq!(context.insertion.streaming, preferences.streaming_insert);
-            assert_eq!(
-                context.insertion.composition_input,
-                cfg!(target_os = "windows")
-                    && preferences.windows_composition_input
-                    && preferences.windows_insertion_mode
-                        == crate::shared_types::WindowsInsertionMode::Tsf
-            );
+            assert!(context.insertion.allow_streaming);
+            assert!(!context.insertion.composition_input);
             let session = Arc::new(Insertion {
                 calls: self.calls.clone(),
                 entered: self.entered.clone(),

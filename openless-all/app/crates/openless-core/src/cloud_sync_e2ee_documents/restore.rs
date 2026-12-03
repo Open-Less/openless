@@ -14,7 +14,9 @@ use crate::cloud_sync_e2ee_protocol::{
 
 use super::export::export_snapshot;
 use super::types::*;
-use super::validate::{uuid_v4, validate_scope, validate_sync_documents};
+use super::validate::{
+    excluded_preference_document, uuid_v4, validate_scope, validate_sync_documents,
+};
 
 pub struct RestorePlan {
     desired: ValidatedSyncDocuments,
@@ -273,6 +275,7 @@ fn materialize_receiver_fields(
         if deleted {
             let native_required = old.kind == DocumentKind::Preferences
                 && super::registry::preference_field(&old.id).is_some()
+                && !super::is_optional_portable_preference(&old.id)
                 || old.kind == DocumentKind::UiPreferences
                     && matches!(old.id.as_str(), "locale" | "fontScale")
                 || old.kind == DocumentKind::VocabularyPresets
@@ -404,6 +407,20 @@ fn preserve_applicable_asr_selection(
     Ok(())
 }
 
+fn normalize_recovery_image(
+    lease: &dyn RestoreLease,
+    mut set: DocumentSet,
+    observed_revision: Revision,
+) -> DocumentResult<ValidatedSyncDocuments> {
+    // Older writers accepted these deletion markers. Ignore them only when reopening
+    // an authenticated local journal, before applying today's document validation.
+    set.tombstones
+        .retain(|mark| !excluded_preference_document(mark.kind, &mark.id));
+    validate_sync_documents(set, observed_revision)
+        .and_then(|documents| lease.normalize_recovery_documents(documents))
+        .map_err(|_| DocumentError::RecoveryRequired)
+}
+
 pub async fn recover_sync_restore(
     scope: SyncScope,
     backend: &dyn RestoreBackend,
@@ -432,10 +449,16 @@ pub async fn recover_sync_restore(
     {
         return Err(DocumentError::RecoveryRequired);
     }
-    let before = validate_sync_documents(journal.before.clone(), journal.observed_revision)
-        .map_err(|_| DocumentError::RecoveryRequired)?;
-    let after = validate_sync_documents(journal.after.clone(), journal.observed_revision)
-        .map_err(|_| DocumentError::RecoveryRequired)?;
+    let before = normalize_recovery_image(
+        lease.as_ref(),
+        journal.before.clone(),
+        journal.observed_revision,
+    )?;
+    let after = normalize_recovery_image(
+        lease.as_ref(),
+        journal.after.clone(),
+        journal.observed_revision,
+    )?;
     if let Some(mut receipt) = lease.completed_restore(&journal.operation_id)? {
         lease.prepare_target(if receipt.committed { &after } else { &before }, None)?;
         lease.finish_local_state()?;

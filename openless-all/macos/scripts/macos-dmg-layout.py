@@ -16,14 +16,14 @@ from ds_store import DSStore
 from mac_alias import Alias
 
 HDIUTIL = "/usr/bin/hdiutil"
-APP_ROOT = Path(__file__).resolve().parents[2] / "app"
+APP_ROOT = Path(__file__).resolve().parents[1]
 BACKGROUND_COLOR_KEYS = ("backgroundColorRed", "backgroundColorGreen", "backgroundColorBlue")
 
 def settings():
     tauri = APP_ROOT / "src-tauri"
     app = json.loads((tauri / "tauri.conf.json").read_text())
-    dmg = json.loads((tauri / "tauri.macos.conf.json").read_text())["bundle"]["macOS"]["dmg"]
-    style = json.loads((APP_ROOT.parent / "macos/dmg/layout.json").read_text())
+    dmg = app["bundle"]["macOS"]["dmg"]
+    style = json.loads((APP_ROOT / "dmg/layout.json").read_text())
     return app, dmg, style
 
 def conversion_source(args):

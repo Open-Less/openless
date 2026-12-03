@@ -371,7 +371,7 @@ fn shared_backend_from_stores(
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from),
         resource_dir: None,
-        platform: crate::build_identity::platform_capabilities(),
+        platform_profile: crate::build_identity::platform_profile(),
         locale,
     };
     if let Some(error) = startup_error {

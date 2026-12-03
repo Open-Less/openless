@@ -10,9 +10,10 @@ This directory contains the cross-platform OpenLess source tree. Start with the 
 | --- | --- |
 | `app/crates/openless-core` | Framework-independent shared Rust core (dictation engine, ASR/LLM/Multimodal/DeepSeek-suite pipelines, style packs, dictionary, cloud sync, backend contract `2.0.0`). |
 | `app/crates/micyou-dsp`, `app/crates/micyou-infer` | Audio DSP preprocessing and inference crates. |
-| `app/crates/openless-capsule`, `app/native-capsule` | Native recording capsule state and platform UI support. |
+| `app/crates/openless-capsule`, `macos/native-capsule`, `windows/native-capsule` | Shared recording capsule state and standalone desktop helpers. |
 | `app/src` | Shared React + TypeScript frontend for Tauri desktop/Android and HarmonyOS ArkWeb. |
-| `app/src-tauri` | macOS, Windows, and Android Tauri host, native adapters, and vendored crates (`src-tauri/vendor/`). |
+| `macos/src-tauri`, `windows/src-tauri` | Standalone macOS and Windows Tauri hosts and native adapters. |
+| `app/src-tauri` | Android Tauri shell and native adapters. |
 | `app/ask-window` | Standalone Ask Anything desktop window assets and bridge. |
 | `linux/egui` | Native Linux host and `egui`/`eframe` UI (no Tauri or WebKitGTK dependency). |
 | `android` | Android host packaging, manifest merges, and native glue. |
@@ -24,7 +25,7 @@ This directory contains the cross-platform OpenLess source tree. Start with the 
 | `linux/fcitx5-plugin` | Fcitx5 addon used by the Linux host for text insertion. |
 | `ios/` | Native Swift iPhone app, Chinese/English keyboard extension, recording widget, and `CoreHost` Rust bridge. |
 
-> **No Git submodules required:** Patched crates under `app/src-tauri/vendor/` (`cpal`, `tauri-runtime-wry`) are vendored directly in the repository, so a fresh clone is ready to build.
+> **No Git submodules required:** Patched crates under `app/vendor/` (`cpal`, `tauri-runtime-wry`) are vendored directly in the repository, so a fresh clone is ready to build.
 
 ## Unified One-Command Build (`./build`)
 
@@ -49,12 +50,28 @@ See [`docs/development/cicd-and-releasing.md`](../docs/development/cicd-and-rele
 - **Rust**: 1.99+ (`rust-version = "1.99"` across workspace crates)
 - **Platform Tauri prerequisites**: Xcode Command Line Tools on macOS; Visual Studio Build Tools + Windows SDK (or MinGW) on Windows.
 
-Start the desktop Tauri development build from `openless-all/app`:
+Install the shared frontend dependencies from the repository root:
 
 ```bash
-cd openless-all/app
-npm ci
-npm run tauri dev
+npm --prefix openless-all/app ci
+```
+
+Start the matching desktop host from its platform directory. Build the separate `native-capsule` helper before running the host in debug mode.
+
+**macOS** (from the repository root):
+
+```bash
+cd openless-all/macos
+TAURI_ENV_DEBUG=true bash scripts/bundle-native-capsule.sh
+../app/node_modules/.bin/tauri dev
+```
+
+**Windows** (from the repository root in PowerShell):
+
+```powershell
+cd openless-all/windows
+cargo build --locked --manifest-path native-capsule/Cargo.toml
+..\app\node_modules\.bin\tauri.cmd dev
 ```
 
 After launch, dictate a short sentence into an empty input field to confirm both transcription and cursor insertion work before making changes.

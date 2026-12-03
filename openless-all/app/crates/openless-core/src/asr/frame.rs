@@ -1,5 +1,9 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_variables))]
-//! Uncompressed binary frame codec for Volcengine streaming ASR (4-byte header + optional seq + BE size + payload).
+//! Binary frame codec for Volcengine large-model streaming ASR.
+//!
+//! Frame layout: 4-byte header + optional sequence + 4-byte big-endian
+//! payload size + payload. Explicitly uses no compression to avoid a runtime
+//! gzip dependency; the official protocol lets the client choose no
+//! compression, and the server follows whatever the client declares.
 
 const HEADER_BYTE_0: u8 = 0x11; // header_size = 1 * 4 = 4 bytes, version = 1
 const COMPRESSION_NONE: u8 = 0b0000;
@@ -42,7 +46,10 @@ pub enum Serialization {
     Json = 0b0001,
 }
 
-/// Build a binary frame, emitting `sequence` for `PositiveSequence` or `NegativeSequence`.
+/// Build a single binary frame.
+///
+/// `sequence` is only emitted into the wire when `flags` is
+/// `PositiveSequence` or `NegativeSequence` — matches the Swift behavior.
 pub fn build(
     message_type: MessageType,
     flags: Flags,
@@ -59,6 +66,7 @@ pub fn build(
     let needs_seq = matches!(flags, Flags::PositiveSequence | Flags::NegativeSequence);
     if needs_seq {
         if let Some(seq) = sequence {
+            // i32 → big-endian bytes (preserves sign as two's-complement bit pattern).
             frame.extend_from_slice(&seq.to_be_bytes());
         }
     }
@@ -86,7 +94,10 @@ impl ParsedFrame {
     }
 }
 
-/// Parse a server binary frame, returning `None` if invalid or truncated.
+/// Parse a binary frame received from the server.
+///
+/// Returns `None` if the buffer is truncated, mis-framed, or uses an
+/// unsupported compression mode.
 pub fn parse(data: &[u8]) -> Option<ParsedFrame> {
     if data.len() < 8 {
         return None;
@@ -224,6 +235,7 @@ mod tests {
 
     #[test]
     fn round_trip_error_message() {
+        // Manually craft an ErrorMessage frame: header + code(BE u32) + size(BE u32) + body.
         let body = b"boom";
         let mut frame = vec![
             HEADER_BYTE_0,

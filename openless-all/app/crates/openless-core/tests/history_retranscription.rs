@@ -1,12 +1,10 @@
+use openless_core::history_retranscription::retranscribe_recording_with_path;
 use openless_core::testing::{FixtureTextPolisher, FixtureTranscriptionEngine};
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendErrorCode, DictationSession,
     InMemoryCredentialStore, OpenLessBackend,
 };
 use std::sync::Arc;
-
-#[path = "../../../src-tauri/src/commands/history_retranscription.rs"]
-mod command;
 
 #[tokio::test]
 async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserves_errors() {
@@ -62,6 +60,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
         backend.append_history(entry.clone(), 0, None).unwrap();
         let pcm = vec![1, 1, 1, 2, 1, 3];
         let mut wav = openless_core::audio::encode_dictation_wav(&pcm).unwrap();
+        // A legal metadata chunk must not be passed to ASR as sound.
         wav.splice(36..36, *b"JUNK\x02\0\0\0xx");
         let size = (wav.len() - 8) as u32;
         wav[4..8].copy_from_slice(&size.to_le_bytes());
@@ -73,7 +72,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
             std::fs::write(&path, &wav).unwrap();
         }
         let result =
-            command::retranscribe_recording_with_path(&backend, id.clone(), |_| Ok(path.clone()))
+            retranscribe_recording_with_path(&backend, id.clone(), |_| Ok(path.clone()))
                 .await;
         match outcome {
             "success" => {
@@ -118,6 +117,8 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
         }
     }
 
+    // Pure digital zeros (no input signal entered the pipeline) short-circuit
+    // before ASR and report `historyRetranscribeCaptureFiltered`.
     let zero_dir = root.join("all_zeros");
     let zero_transcription = Arc::new(FixtureTranscriptionEngine::successful("should not run", 100));
     let zero_polisher = Arc::new(FixtureTextPolisher::successful("must not polish"));
@@ -148,7 +149,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     let zero_wav = openless_core::audio::encode_dictation_wav(&zero_pcm).unwrap();
     let zero_path = zero_dir.join("zeros.wav");
     std::fs::write(&zero_path, &zero_wav).unwrap();
-    let zero_result = command::retranscribe_recording_with_path(
+    let zero_result = retranscribe_recording_with_path(
         &zero_backend,
         zero_id,
         |_| Ok(zero_path.clone()),
@@ -161,6 +162,9 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     assert!(zero_transcription.pcm().is_empty());
     assert_eq!(zero_backend.list_history().unwrap(), [zero_entry]);
 
+    // Heavily gated non-zero captures (e.g. macOS Voice Isolation crushing speech
+    // to small fragments surrounded by zeros) still reach ASR and, if empty,
+    // surface `historyRetranscribeCaptureFiltered` instead of blaming user silence.
     let gated_dir = root.join("gated");
     let gated_transcription = Arc::new(FixtureTranscriptionEngine::successful("", 100));
     let mut gated_deps = BackendDependencies::unsupported();
@@ -191,7 +195,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     let gated_wav = openless_core::audio::encode_dictation_wav(&gated_pcm).unwrap();
     let gated_path = gated_dir.join("gated.wav");
     std::fs::write(&gated_path, &gated_wav).unwrap();
-    let gated_result = command::retranscribe_recording_with_path(
+    let gated_result = retranscribe_recording_with_path(
         &gated_backend,
         gated_id,
         |_| Ok(gated_path.clone()),
@@ -203,6 +207,8 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     );
     assert_eq!(gated_transcription.pcm(), gated_pcm);
 
+    // Long attenuated speech bursts (>=250ms, >=5% non-zero, low peak) receive
+    // bounded adaptive gain on ASR retry while preserving the WAV file on disk.
     let boosted_dir = root.join("boosted");
     let boosted_transcription = Arc::new(FixtureTranscriptionEngine::successful("restored speech", 100));
     let mut boosted_deps = BackendDependencies::unsupported();
@@ -235,7 +241,7 @@ async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserve
     let boosted_wav = openless_core::audio::encode_dictation_wav(&boosted_pcm).unwrap();
     let boosted_path = boosted_dir.join("boosted.wav");
     std::fs::write(&boosted_path, &boosted_wav).unwrap();
-    let boosted_result = command::retranscribe_recording_with_path(
+    let boosted_result = retranscribe_recording_with_path(
         &boosted_backend,
         boosted_id,
         |_| Ok(boosted_path.clone()),

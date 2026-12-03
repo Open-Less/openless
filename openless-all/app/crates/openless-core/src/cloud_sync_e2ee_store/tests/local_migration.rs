@@ -31,6 +31,16 @@ impl AndroidState {
     fn value(&self) -> Value {
         self.0.lock().unwrap().value.clone()
     }
+
+    fn ordinary_write(&self, value: Value) -> DocumentResult<()> {
+        let mut data = self.0.lock().unwrap();
+        if data.leased || data.recovering {
+            return Err(DocumentError::RuntimeBusy);
+        }
+        data.value = value;
+        data.revision = uuid::Uuid::new_v4().to_string();
+        Ok(())
+    }
 }
 impl AndroidMigrationState for AndroidState {
     fn capture(&self) -> DocumentResult<AndroidMigrationSnapshot> {
@@ -815,4 +825,90 @@ async fn failed_android_fence_release_keeps_journal_and_recovery_does_not_replay
         .registered_recovery_scopes()
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_android_writer_invalidates_bundle_preview_without_leasing_or_writing_core() {
+    let (source, _) = fixture("dark");
+    let (target, state) = fixture("light");
+    let artifact = source.store.export_local_bundle(BundleExportOptions::default()).await.unwrap();
+    let preview = target.store.preview_local_bundle(&artifact.bytes, None, RestoreMode::Replace).await.unwrap();
+    let generation = target.store.generation().unwrap();
+    let path = target._temp.0.join("preferences.json");
+    let before = std::fs::read(&path).ok();
+    state.ordinary_write(portable("system")).unwrap();
+    assert_eq!(target.store.import_local_bundle(&artifact.bytes, None, RestoreMode::Replace,
+        &choices(&preview, ConflictSide::Remote), Some(preview.observed_generation),
+        preview.observed_android_revision).await.unwrap_err(), BundleError::StalePreview);
+    assert_eq!(state.value(), portable("system"));
+    assert_eq!(target.store.generation().unwrap(), generation);
+    assert_eq!(std::fs::read(&path).ok(), before);
+    assert!(!state.0.lock().unwrap().leased);
+    assert!(!state.0.lock().unwrap().recovering);
+    assert!(target.store.journal().load(target.store.local_bundle_scope()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn interrupted_android_replace_fences_writers_until_prepared_or_committed_restart_recovery() {
+    for committed in [false, true] {
+        let (target, state) = fixture("light");
+        let (captured, _) = target.store.capture_local_bundle().await.unwrap();
+        let before = captured.documents.documents().clone();
+        let mut after = before.clone();
+        set_doc(&mut after, DocumentKind::UiPreferences, "androidPortableSettings", portable("dark"));
+        let scope = target.store.local_bundle_scope();
+        let operation = uuid::Uuid::new_v4().to_string();
+        let mut lease = target.store.acquire(scope.clone(), Some(captured.generation)).await.unwrap();
+        let desired = validate_sync_documents(after.clone(), captured.documents.observed_revision()).unwrap();
+        lease.prepare_target(&desired, None).unwrap();
+        assert_eq!(state.ordinary_write(portable("system")).unwrap_err(), DocumentError::RuntimeBusy);
+        let local_before = lease.capture_rollback_state().await.unwrap();
+        let journal = json!({"schemaVersion":1,"scope":scope,"operationId":operation,
+            "observedRevision":captured.documents.observed_revision(),
+            "phase":if committed {"committed"} else {"prepared"},
+            "before":before,"after":after,"localBefore":local_before});
+        lease.mark_recovery_pending(&operation).unwrap();
+        let ciphertext = target.extensions.protector.seal(&scope, &operation, &serde_json::to_vec(&journal).unwrap()).unwrap();
+        target.store.journal().save(scope.clone(), SealedJournal {operation_id:operation.clone(), ciphertext}).await.unwrap();
+        lease.mark_journal_ready(&operation).unwrap();
+        lease.replace(desired).await.unwrap();
+        assert_eq!(state.value(), portable("dark"));
+        drop(lease); // NativeLease::drop leaves the Host restart fence armed.
+        assert!(!state.0.lock().unwrap().leased);
+        assert!(state.0.lock().unwrap().recovering);
+        let target = target.reopened();
+        assert_eq!(AndroidMigrationState::capture(&state).err().unwrap(), DocumentError::RuntimeBusy);
+        assert_eq!(state.ordinary_write(portable("system")).unwrap_err(), DocumentError::RuntimeBusy);
+        assert!(target.repo.preferences.update(|prefs| prefs.show_capsule = false).is_err());
+        target.store.recover_registered().await.unwrap();
+        assert_eq!(state.value(), portable(if committed {"dark"} else {"light"}));
+        assert!(!state.0.lock().unwrap().leased);
+        assert!(!state.0.lock().unwrap().recovering);
+        assert!(!target.store.is_recovering());
+        assert!(target.store.journal().load(scope).await.unwrap().is_none());
+        state.ordinary_write(portable("system")).unwrap();
+        assert_eq!(state.value(), portable("system"));
+    }
+}
+
+#[tokio::test]
+async fn clean_android_bundle_completion_releases_the_lease_and_allows_the_next_writer() {
+    let (source, _) = fixture("dark");
+    let (target, state) = fixture("light");
+    let artifact = source.store.export_local_bundle(BundleExportOptions::default()).await.unwrap();
+    let preview = target.store.preview_local_bundle(&artifact.bytes, None, RestoreMode::Replace).await.unwrap();
+    target.store.import_local_bundle(&artifact.bytes, None, RestoreMode::Replace,
+        &choices(&preview, ConflictSide::Remote), Some(preview.observed_generation),
+        preview.observed_android_revision).await.unwrap();
+    assert_eq!(state.value(), portable("dark"));
+    assert!(!state.0.lock().unwrap().leased);
+    assert!(!state.0.lock().unwrap().recovering);
+    assert!(!target.store.is_recovering());
+    assert!(target.store.journal().load(target.store.local_bundle_scope()).await.unwrap().is_none());
+    assert!(AndroidMigrationState::capture(&state).is_ok());
+    state.ordinary_write(portable("system")).unwrap();
+    let target = target.reopened();
+    target.store.recover_registered().await.unwrap();
+    assert_eq!(state.value(), portable("system"));
+    target.repo.preferences.update(|prefs| prefs.show_capsule = false).unwrap();
 }

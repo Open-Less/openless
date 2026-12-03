@@ -33,7 +33,10 @@ pub(crate) fn app_handle_slot() -> AppHandleSlot {
     Arc::new(Mutex::new(None))
 }
 
-/// Late-bound weak reference to `OpenLessBackend` shared with early-constructed adapters.
+/// Late-bound Core backend shared with adapters that are constructed before
+/// `OpenLessBackend::new` returns. The weak reference keeps Core ownership
+/// explicit without making an adapter query Tauri managed state through
+/// `AppHandle` or creating a backend/adapter reference cycle.
 pub(crate) type BackendSlot = Arc<Mutex<Option<std::sync::Weak<openless_core::OpenLessBackend>>>>;
 
 pub(crate) fn backend_slot() -> BackendSlot {
@@ -49,6 +52,8 @@ fn publish_archive_recording_fault(
     let error = BackendError::new(BackendErrorCode::Persistence, message);
     let _ = progress.publish(openless_core::RecordingEvent::Fatal(error.clone()));
     let backend = backend.lock().clone();
+    // Never join the audio worker from its own level callback. Core owns the
+    // asynchronous stop, ASR cancellation, history and admission cleanup.
     tauri::async_runtime::spawn(async move {
         if let Some(backend) = backend.and_then(|weak| weak.upgrade()) {
             if let Err(error) = backend.report_recording_fault(session_id, error).await {
@@ -60,6 +65,9 @@ fn publish_archive_recording_fault(
     });
 }
 
+/// Native audio callbacks and resource destructors do not inherit Tokio's
+/// thread-local context. Always enqueue on Tauri's shared executor instead of
+/// asking the callback thread for a runtime and silently losing its cleanup.
 struct TauriTaskSpawner;
 
 impl openless_core::TaskSpawner for TauriTaskSpawner {
@@ -110,6 +118,9 @@ pub(crate) fn backend_dependencies(
     hotkey_status: Arc<Mutex<openless_core::HotkeyStatus>>,
     qa_host_context: Arc<crate::qa_adapter::TauriQaHostContext>,
 ) -> openless_core::BackendDependencies {
+    // The Tauri host owns the Tokio executor used by shared core providers.
+    // Keep this spawner explicit so core never falls back to constructing a
+    // runtime during cancellation or background cleanup.
     let task_spawner: Arc<dyn openless_core::TaskSpawner> = Arc::new(TauriTaskSpawner);
     let model_store = crate::persistence::models_root()
         .ok()
@@ -118,6 +129,7 @@ pub(crate) fn backend_dependencies(
         .map(Arc::new);
     #[cfg(target_os = "macos")]
     {
+        // File-only, idempotent retirement. Do this before Core migrates old roots.
         if let Some(store) = model_store.as_ref() {
             let mut roots = vec![store.models_root_dir()];
             if let Ok(root) = crate::persistence::default_models_root() {
@@ -240,6 +252,8 @@ pub(crate) fn backend_dependencies(
     ));
     #[cfg(not(local_asr_sherpa))]
     let _ = native_asr_dependencies;
+    // Foundry is Windows-only; Sherpa runs wherever sherpa-onnx is linked
+    // (Windows and arm64 Android — see build.rs).
     #[cfg(target_os = "windows")]
     for provider_type in [
         crate::asr::local::foundry::PROVIDER_ID,
@@ -277,6 +291,7 @@ pub(crate) fn backend_dependencies(
     }
     let polisher: Arc<dyn TextPolisher> = polisher;
     let auxiliary_transcription: Arc<dyn TranscriptionEngine> = transcription.clone();
+    // Explicitly supported provider probes share the dictation router.
     let provider_native_transcription: Arc<dyn TranscriptionEngine> = transcription.clone();
     let auxiliary_polisher: Arc<dyn TextPolisher> =
         Arc::new(openless_core::SharedAuxiliaryTextPolisher::new(
@@ -342,6 +357,7 @@ pub(crate) fn backend_dependencies(
         )
         .with_native_transcription(provider_native_transcription),
     );
+    // Retired desktop agent features use Core's unavailable process adapter.
     dependencies.qa_runtime = Some(Arc::new(crate::qa_adapter::TauriQaRuntimeAdapter::new(
         Arc::clone(&app),
         Arc::clone(&backend),
@@ -357,7 +373,9 @@ pub(crate) fn backend_dependencies(
         );
     }
     dependencies.services.platform =
-        Arc::new(TauriPlatformApi::new(Arc::clone(&app), hotkey_status));
+        Arc::new(TauriPlatformApi::new(
+            Arc::clone(&app), hotkey_status, Arc::clone(&backend),
+        ));
     dependencies.services.host_context = Arc::new(TauriHostContextAdapter::default());
     dependencies.services.edit_observation = Arc::new(TauriEditObservationAdapter {
         app: Arc::clone(&app),
@@ -1083,6 +1101,10 @@ impl TauriLocalAsrRuntimeAdapter {
         let sherpa = Arc::clone(&self.native.sherpa);
         Box::pin(async move {
             if target.runtime != openless_core::LocalAsrRuntime::Generic {
+                // On Windows prepare already finished loading; the unified preload phase only
+                // verifies the receipt. preload can also be called standalone, so the really
+                // loaded alias must be checked — never fake success, and never overturn a
+                // successful prepare with Unsupported like the old implementation did.
                 #[cfg(local_asr_sherpa)]
                 {
                     let ready = match target.runtime {
@@ -1090,6 +1112,7 @@ impl TauriLocalAsrRuntimeAdapter {
                         openless_core::LocalAsrRuntime::Foundry => {
                             foundry.is_loaded_for(target.model_id())
                         }
+                        // Foundry is Windows-only; nothing is ever loaded for it elsewhere.
                         #[cfg(not(target_os = "windows"))]
                         openless_core::LocalAsrRuntime::Foundry => {
                             let _ = &foundry;
@@ -1191,6 +1214,9 @@ impl SelectionPlatformBridge for NativeSelectionPlatformBridge {
                 "selectionPolishNoSelection",
             )
         })?;
+        // A head/tail stand-in must never become the source of a paste. The
+        // final validation also compares against the full live selection, but
+        // refusing here avoids sending the omitted middle's absence to the model.
         if selection.omits_middle {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
@@ -1298,8 +1324,13 @@ impl TauriSelectionRuntime {
             });
         }
         let bridge = Arc::clone(&self.bridge);
+        // Reserve before returning the future: pending/unpolled capture is
+        // already cancellable, and can never publish over a later generation.
         let mut reservation = {
             let mut targets = self.targets.lock();
+            // Core revokes A before making cancellation/B visible. Check under
+            // the same lock that serializes A/B reservation, before touching B.
+            // An unlocked "still active" check before this section is not enough.
             if authorization.as_ref().is_some_and(|authority| !authority.allows(session_id)) {
                 return Box::pin(async {
                     Err(BackendError::new(BackendErrorCode::Cancelled, "selection capture revoked"))
@@ -1496,6 +1527,8 @@ impl openless_core::SelectionRuntimeAdapter for TauriSelectionRuntime {
     }
 
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+        // Invalidate immediately, even when the caller has not polled cancel's
+        // completion future or the native capture/protection worker is queued.
         if let Some(slot) = self.targets.lock().remove(&session_id) {
             slot.cancelled.store(true, Ordering::Release);
         }
@@ -1695,11 +1728,16 @@ impl openless_core::RemoteInputRuntimeAdapter for TauriRemoteInputRuntimeAdapter
 struct TauriPlatformApi {
     app: AppHandleSlot,
     hotkey_status: Arc<Mutex<openless_core::HotkeyStatus>>,
+    backend: BackendSlot,
 }
 
 impl TauriPlatformApi {
-    fn new(app: AppHandleSlot, hotkey_status: Arc<Mutex<openless_core::HotkeyStatus>>) -> Self {
-        Self { app, hotkey_status }
+    fn new(
+        app: AppHandleSlot,
+        hotkey_status: Arc<Mutex<openless_core::HotkeyStatus>>,
+        backend: BackendSlot,
+    ) -> Self {
+        Self { app, hotkey_status, backend }
     }
 
     fn app_handle(&self) -> Result<AppHandle, BackendError> {
@@ -1735,7 +1773,11 @@ impl openless_core::PlatformApi for TauriPlatformApi {
     fn capabilities(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::PlatformCapabilities, BackendError>> {
-        Box::pin(async { Ok(crate::build_identity::platform_capabilities()) })
+        let capabilities = self.backend.lock().as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|backend| backend.platform_capabilities().clone())
+            .unwrap_or_else(crate::build_identity::platform_capabilities);
+        Box::pin(async move { Ok(capabilities) })
     }
 
     fn microphone_devices(
@@ -1779,6 +1821,9 @@ impl openless_core::PlatformApi for TauriPlatformApi {
     fn accessibility_permission(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::PermissionSnapshot, BackendError>> {
+        // Windows microphone checks open a temporary native input stream. The UI queries
+        // both permissions concurrently, so querying the microphone here would open a
+        // second stream solely to discard its result in check_accessibility_permission.
         Box::pin(async {
             Ok(openless_core::PermissionSnapshot {
                 microphone: openless_core::PermissionState::Unknown,
@@ -1940,6 +1985,7 @@ impl VoiceActivationEmitter {
             }
             let text = state.text.clone();
             let matched = state.recognizer.observe(&text, self.command);
+            // [DEBUG-VOICE-1003] P4 / H2,H3: no transcript content or phrases.
             crate::recorder::voice_diagnostic(
                 "P4",
                 &["H2", "H3"],
@@ -1977,6 +2023,7 @@ impl VoiceActivationEmitter {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
         {
+            // [DEBUG-VOICE-1003] P6 / H3: dispatch guard facts, without identifiers.
             crate::recorder::voice_diagnostic(
                 "P6",
                 &["H3"],
@@ -2032,6 +2079,7 @@ impl VoiceActivationEmitter {
                 .as_ref()
                 .and_then(std::sync::Weak::upgrade)
             {
+                // [DEBUG-VOICE-1003] P6 / H3: dispatch guard facts, without identifiers.
                 crate::recorder::voice_diagnostic(
                     "P6",
                     &["H3"],
@@ -2565,6 +2613,9 @@ impl TranscriptionEngine for TauriNativeTranscriptionEngine {
         context: Arc<DictationContext>,
         partials: Arc<dyn TextStreamSink>,
     ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
+        // The two Windows runtimes count generations independently; switching to Sherpa must not
+        // permanently invalidate Foundry's release. Settings-page prepare/release also shares
+        // these generations: an old session must not unload a newly enabled model.
         #[cfg(local_asr_sherpa)]
         let current_generation = Arc::clone(
             if context.asr.provider_type == openless_core::LocalAsrRuntime::Foundry.provider_id() {
@@ -2619,6 +2670,8 @@ impl TranscriptionEngine for TauriNativeTranscriptionEngine {
                         });
                     (
                         TauriNativeTranscriptionSessionKind::Foundry {
+                            // Foundry is never registered off Windows (see backend_dependencies);
+                            // the non-Windows constructor only keeps this branch compiling there.
                             #[cfg(target_os = "windows")]
                             provider: Arc::new(crate::asr::local::FoundryLocalWhisperAsr::new(
                                 Arc::clone(&foundry),
@@ -2743,6 +2796,8 @@ impl TranscriptionEngine for TauriNativeTranscriptionEngine {
                 keep_loaded_secs,
                 released: Arc::new(AtomicBool::new(false)),
             });
+            // A dropped native start future is cleaned by NativeStartReleaseGuard. Once the
+            // session exists, its finish/cancel path owns the same generation and release.
             start_release_guard.disarm();
             Ok(session as Arc<dyn TranscriptionSession>)
         })
@@ -2780,6 +2835,9 @@ impl TranscriptionSession for TauriNativeTranscriptionSession {
         Box::pin(async move {
             #[cfg(local_asr_sherpa)]
             let mut recovery = None;
+            // Don't arrange the release before each branch's `?`: all results flow through this
+            // one point. cancel and finish may run concurrently; `released` guarantees resource
+            // teardown is arranged only once, and an old generation can't clear a new session.
             let result = async {
             let output = match kind {
                 #[cfg(local_asr_sherpa)]
@@ -2867,6 +2925,9 @@ fn foundry_transcription_notices(
     released: Arc<AtomicBool>,
 ) -> crate::asr::local::foundry_runtime::FoundryFallbackNoticeCallback {
     Arc::new(move |notice| {
+        // Feed directly into the same Core event stream: a first CPU download can take very
+        // long, so the notice can't wait for finish to return. The callback holds only a Weak
+        // Backend; finish/failure/cancel share the `released` teardown.
         if released.load(Ordering::Acquire) {
             return;
         }
@@ -2943,6 +3004,7 @@ fn schedule_foundry_release(
     generation: u64,
     current_generation: Arc<AtomicU64>,
 ) {
+    // Foundry only runs on Windows; elsewhere there is never a loaded Foundry model to release.
     #[cfg(not(target_os = "windows"))]
     let _ = (
         runtime,
@@ -3879,6 +3941,11 @@ impl ActiveRecording for TauriActiveRecording {
     }
 }
 
+/// Archiving and system output muting keep 1.x best-effort semantics: an unwritable directory,
+/// no default speaker, or a failed macOS volume script does not mean the input microphone is
+/// unusable. Warn on each failure and disable only the failed auxiliary item, letting the later
+/// `Recorder::start` report the real capture error; a successful mute guard stays owned by the
+/// recording resources.
 fn prepare_recording_options<M>(
     archive_path: Result<Option<PathBuf>, impl std::fmt::Display>,
     mute_enabled: bool,
@@ -4026,6 +4093,8 @@ impl AudioRecorder for TauriAudioRecorder {
                 openless_core::DictationOutputTarget::QuickNote
                     | openless_core::DictationOutputTarget::Undecided
             );
+            // Undecided Android captures use the permanent quick-note spool
+            // until the terminal tap/gesture classifies the session.
             let archive_path = context
                 .recording
                 .archive_enabled
@@ -4108,6 +4177,9 @@ impl AudioRecorder for TauriAudioRecorder {
                 let (recorder, runtime_errors, archive_active) = match start_result {
                     Ok(started) => started,
                     Err(error) => {
+                        // Recorder::start may create the WAV before the native
+                        // stream fails. No archive handle is returned on this
+                        // path, so remove that partial file here.
                         if let Some(path) = &archive_path {
                             let _ = std::fs::remove_file(path);
                         }
@@ -4213,11 +4285,68 @@ type MacLiveCapture = Arc<
     >,
 >;
 
+/// Native options belong to the target captured at the recording edge, even
+/// when Core defers preparing insertion until the recording stops.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FrozenNativeInsertionParams {
+    macos_newline_mode: openless_core::shared_types::MacosNewlineMode,
+    windows_insertion_mode: openless_core::shared_types::WindowsInsertionMode,
+    windows_sendinput_newline_mode: openless_core::shared_types::WindowsSendInputNewlineMode,
+    windows_composition_input: bool,
+    insert_at_current_cursor: bool,
+    allow_non_tsf_fallback: bool,
+    android_insert_strategy: openless_core::shared_types::AndroidInsertStrategy,
+    restore_clipboard_after_paste: bool,
+    paste_shortcut: openless_core::shared_types::PasteShortcut,
+}
+
+impl FrozenNativeInsertionParams {
+    fn retains_cleanup_on_terminal_error(&self) -> bool {
+        cfg!(target_os = "windows")
+    }
+
+    fn from_preferences(
+        preferences: &crate::types::UserPreferences,
+        front_app: Option<&str>,
+    ) -> Self {
+        Self {
+            macos_newline_mode: openless_core::streaming_insert::resolve_macos_newline_mode(
+                preferences.macos_newline_mode,
+                front_app,
+            ),
+            windows_insertion_mode: preferences.windows_insertion_mode,
+            windows_sendinput_newline_mode: preferences.windows_sendinput_newline_mode,
+            windows_composition_input: preferences.windows_composition_input,
+            insert_at_current_cursor: preferences.insert_at_current_cursor,
+            allow_non_tsf_fallback: preferences.allow_non_tsf_insertion_fallback,
+            android_insert_strategy: preferences.android_insert_strategy,
+            restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
+            paste_shortcut: preferences.paste_shortcut,
+        }
+    }
+
+    fn from_context(context: &DictationContext) -> Self {
+        Self {
+            macos_newline_mode: context.insertion.macos_newline_mode,
+            windows_insertion_mode: context.insertion.windows_insertion_mode,
+            windows_sendinput_newline_mode: context.insertion.windows_sendinput_newline_mode,
+            windows_composition_input: context.insertion.composition_input,
+            insert_at_current_cursor: context.insertion.insert_at_current_cursor,
+            allow_non_tsf_fallback: context.insertion.allow_non_tsf_fallback,
+            android_insert_strategy: context.insertion.android_insert_strategy,
+            restore_clipboard_after_paste: context.insertion.restore_clipboard_after_paste,
+            paste_shortcut: context.insertion.paste_shortcut,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct TauriTextInserter {
     app: AppHandleSlot,
     backend: BackendSlot,
     insertion_target: Option<crate::selection::SelectionInsertionTarget>,
+    frozen_params: Option<FrozenNativeInsertionParams>,
     #[cfg(target_os = "macos")]
     live_capture: Option<MacLiveCapture>,
     #[cfg(target_os = "windows")]
@@ -4356,6 +4485,7 @@ impl TauriTextInserter {
             app,
             backend,
             insertion_target: None,
+            frozen_params: None,
             #[cfg(target_os = "macos")]
             live_capture: None,
             #[cfg(target_os = "windows")]
@@ -4364,8 +4494,137 @@ impl TauriTextInserter {
             windows_ime: Arc::new(crate::windows_ime_session::WindowsImeSessionController::new()),
         }
     }
+
+    fn native_params(&self, context: &DictationContext) -> FrozenNativeInsertionParams {
+        self.frozen_params
+            .clone()
+            .unwrap_or_else(|| FrozenNativeInsertionParams::from_context(context))
+    }
 }
 
+#[cfg(test)]
+mod frozen_native_insertion_tests {
+    use super::*;
+    use openless_core::shared_types::{
+        AndroidInsertStrategy, MacosNewlineMode, PasteShortcut, WindowsInsertionMode,
+        WindowsSendInputNewlineMode,
+    };
+
+    #[test]
+    fn cleanup_retention_covers_all_native_insertion_modes() {
+        for mode in [
+            WindowsInsertionMode::Tsf,
+            WindowsInsertionMode::SendInput,
+            WindowsInsertionMode::Paste,
+        ] {
+            let mut context = DictationContext::default();
+            context.insertion.windows_insertion_mode = mode;
+            let params = FrozenNativeInsertionParams::from_context(&context);
+            let expected = cfg!(target_os = "windows");
+            assert_eq!(params.retains_cleanup_on_terminal_error(), expected, "{mode:?}");
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut inserter = TauriTextInserter::new(app_handle_slot(), backend_slot());
+                inserter.insertion_target = Some(Default::default());
+                let session = tauri::async_runtime::block_on(
+                    inserter.begin(SessionId::new(), Arc::new(context)),
+                ).unwrap();
+                assert_eq!(session.retains_cleanup_on_terminal_error(), expected, "{mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn session_policy_keeps_the_captured_windows_mode_after_preferences_change() {
+        for mode in [
+            WindowsInsertionMode::Tsf,
+            WindowsInsertionMode::SendInput,
+            WindowsInsertionMode::Paste,
+        ] {
+            for composition in [false, true] {
+                let captured = crate::types::UserPreferences {
+                    windows_insertion_mode: mode,
+                    windows_composition_input: composition,
+                    ..Default::default()
+                };
+                let mut inserter = TauriTextInserter::new(app_handle_slot(), backend_slot());
+                inserter.frozen_params = Some(FrozenNativeInsertionParams::from_preferences(
+                    &captured, None,
+                ));
+                let changed = crate::types::UserPreferences {
+                    windows_insertion_mode: if mode == WindowsInsertionMode::SendInput {
+                        WindowsInsertionMode::Tsf
+                    } else {
+                        WindowsInsertionMode::SendInput
+                    },
+                    windows_composition_input: !composition,
+                    ..captured
+                };
+                let policy = inserter.resolve_session_policy(&changed, Some("later focused app"));
+                assert_eq!(
+                    policy.allow_streaming,
+                    !cfg!(target_os = "windows") || mode == WindowsInsertionMode::SendInput,
+                );
+                assert_eq!(
+                    policy.composition_input,
+                    cfg!(target_os = "windows") && composition && mode == WindowsInsertionMode::Tsf,
+                );
+                inserter.frozen_params = None;
+                let uncaptured = inserter.resolve_session_policy(&changed, None);
+                assert_eq!(
+                    uncaptured.allow_streaming,
+                    !cfg!(target_os = "windows")
+                        || changed.windows_insertion_mode == WindowsInsertionMode::SendInput,
+                );
+                assert_eq!(
+                    uncaptured.composition_input,
+                    cfg!(target_os = "windows") && changed.windows_composition_input
+                        && changed.windows_insertion_mode == WindowsInsertionMode::Tsf,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_native_options_keep_the_capture_snapshot_and_original_terminal() {
+        let captured = crate::types::UserPreferences {
+            macos_newline_mode: MacosNewlineMode::Auto,
+            windows_insertion_mode: WindowsInsertionMode::Tsf,
+            windows_sendinput_newline_mode: WindowsSendInputNewlineMode::ShiftEnter,
+            windows_composition_input: true,
+            allow_non_tsf_insertion_fallback: false,
+            android_insert_strategy: AndroidInsertStrategy::Ime,
+            restore_clipboard_after_paste: false,
+            paste_shortcut: PasteShortcut::ShiftInsert,
+            ..Default::default()
+        };
+        let frozen = FrozenNativeInsertionParams::from_preferences(
+            &captured, Some("Terminal (com.apple.Terminal)"),
+        );
+        let mut inserter = TauriTextInserter::new(app_handle_slot(), backend_slot());
+        inserter.frozen_params = Some(frozen.clone());
+        let mut later = DictationContext::default();
+        later.insertion.macos_newline_mode = MacosNewlineMode::ShiftReturn;
+        later.insertion.windows_insertion_mode = WindowsInsertionMode::Paste;
+        later.insertion.windows_sendinput_newline_mode = WindowsSendInputNewlineMode::CrLf;
+        later.insertion.composition_input = false;
+        later.insertion.allow_non_tsf_fallback = true;
+        later.insertion.android_insert_strategy = AndroidInsertStrategy::Accessibility;
+        later.insertion.restore_clipboard_after_paste = true;
+        later.insertion.paste_shortcut = PasteShortcut::CtrlV;
+        let deferred = inserter.native_params(&later);
+        assert_eq!(deferred, frozen);
+        assert_eq!(deferred.macos_newline_mode, MacosNewlineMode::LineFeed);
+        inserter.frozen_params = None;
+        let uncaptured = inserter.native_params(&later);
+        assert_eq!(uncaptured, FrozenNativeInsertionParams::from_context(&later));
+        assert_ne!(uncaptured, frozen);
+    }
+}
+
+/// Switch ABC only for actual streaming input. A TIS failure is a platform capability
+/// downgrade and must not block a one-shot paste that doesn't need TIS; Core reads the
+/// supports_streaming receipt and keeps exclusive control of the reconciliation policy.
 #[cfg(any(target_os = "macos", test))]
 async fn prepare_streaming_input_source<T: Default, E: std::fmt::Display, F>(
     streaming: bool,
@@ -4388,6 +4647,8 @@ where
     }
 }
 
+/// Worker creation follows an already completed TIS switch. Roll back that
+/// switch on startup failure, retaining the original error if rollback fails.
 #[cfg(target_os = "macos")]
 async fn start_worker_restoring_on_error<P, W, F>(
     previous: P,
@@ -4415,6 +4676,8 @@ enum MacInsertionCompletion {
     Cancelled,
 }
 
+/// TIS restoration belongs to the terminal effect, never to an individual
+/// caller's future. Repeated finish/cancel callers join the same result.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 struct MacInsertionTerminal {
@@ -4481,6 +4744,9 @@ impl Drop for MacInsertionTerminalGuard {
     }
 }
 
+/// Preserve the existing written-text outcome on TIS restoration failure, but
+/// always restore after a failed delivery barrier as well. A barrier error must
+/// not cause a second insertion of text that may already have been posted.
 #[cfg(target_os = "macos")]
 async fn finish_mac_insertion_after_barrier<B, E, R>(
     barrier: B,
@@ -4506,16 +4772,29 @@ where
 }
 
 impl TauriTextInserter {
-    fn capture_bound_target(&self, session_id: Option<SessionId>) -> Option<CapturedTextTarget> {
+    fn capture_bound_target(
+        &self,
+        session_id: Option<SessionId>,
+        preferences: Option<&crate::types::UserPreferences>,
+    ) -> Option<CapturedTextTarget> {
         let insertion_target = crate::selection::capture_selection_insertion_target();
+        let front_app = crate::selection::front_app_for_target(&insertion_target);
+        let freeze = |prefs: &crate::types::UserPreferences| {
+            FrozenNativeInsertionParams::from_preferences(prefs, front_app.as_deref())
+        };
+        let frozen = preferences.map(freeze).or_else(|| {
+            self.backend.lock().as_ref().and_then(std::sync::Weak::upgrade)
+                .map(|backend| freeze(&backend.get_preferences()))
+        });
         if crate::selection::selection_insertion_target_is_captured(&insertion_target) {
             if let Some(id) = session_id { crate::dictation_references::bind_target(id); }
         }
         #[cfg(target_os = "windows")]
-        let ime_target = crate::windows_ime_target::capture_ime_submit_target();
+        let ime_target = insertion_target.ime_submit_target();
         Some(CapturedTextTarget {
             inserter: Arc::new(Self {
                 insertion_target: Some(insertion_target.clone()),
+                frozen_params: frozen,
                 #[cfg(target_os = "macos")]
                 live_capture: None,
                 #[cfg(target_os = "windows")]
@@ -4527,6 +4806,43 @@ impl TauriTextInserter {
     }
 }
 impl CoreTextInserter for TauriTextInserter {
+    fn resolve_session_policy(
+        &self,
+        preferences: &crate::types::UserPreferences,
+        _front_app: Option<&str>,
+    ) -> openless_core::InsertionSessionPolicy {
+        #[cfg(target_os = "windows")]
+        {
+            use openless_core::shared_types::WindowsInsertionMode;
+            let mode = self.frozen_params.as_ref().map_or(
+                preferences.windows_insertion_mode,
+                |params| params.windows_insertion_mode,
+            );
+            let composition = self.frozen_params.as_ref().map_or(
+                preferences.windows_composition_input,
+                |params| params.windows_composition_input,
+            );
+            let insert_at_current_cursor = self.frozen_params.as_ref().map_or(
+                preferences.insert_at_current_cursor,
+                |params| params.insert_at_current_cursor,
+            );
+            openless_core::InsertionSessionPolicy {
+                allow_streaming: mode == WindowsInsertionMode::SendInput,
+                composition_input: composition
+                    && mode == WindowsInsertionMode::Tsf
+                    && !insert_at_current_cursor,
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = preferences;
+            openless_core::InsertionSessionPolicy {
+                allow_streaming: true,
+                composition_input: false,
+            }
+        }
+    }
+
     fn dictation_references(&self, session_id: SessionId) -> Vec<openless_core::dictation_references::Reference> {
         crate::dictation_references::references(session_id)
     }
@@ -4537,10 +4853,17 @@ impl CoreTextInserter for TauriTextInserter {
         true
     }
     fn capture_target(&self) -> Option<CapturedTextTarget> {
-        self.capture_bound_target(None)
+        self.capture_bound_target(None, None)
     }
     fn capture_target_for_session(&self, session_id: SessionId) -> Option<CapturedTextTarget> {
-        self.capture_bound_target(Some(session_id))
+        self.capture_bound_target(Some(session_id), None)
+    }
+    fn capture_target_with_preferences(
+        &self,
+        session_id: SessionId,
+        preferences: &crate::types::UserPreferences,
+    ) -> Option<CapturedTextTarget> {
+        self.capture_bound_target(Some(session_id), Some(preferences))
     }
 
     fn begin(
@@ -4551,19 +4874,20 @@ impl CoreTextInserter for TauriTextInserter {
         let app = Arc::clone(&self.app);
         let backend = Arc::clone(&self.backend);
         let insertion_target = self.insertion_target.clone();
+        let frozen_params = self.native_params(&context);
         #[cfg(target_os = "macos")]
         let live_capture = self.live_capture.clone();
         #[cfg(target_os = "windows")]
-        let ime_target = if insertion_target.is_some() {
-            self.ime_target
-        } else {
-            crate::windows_ime_target::capture_ime_submit_target()
-        };
+        let ime_target = self.ime_target;
         #[cfg(target_os = "windows")]
         let windows_ime = Arc::clone(&self.windows_ime);
         Box::pin(async move {
+            // Keep the stable capture-time target while preparing native resources
+            // only when this session owns Core's ordered finalization.
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
+            #[cfg(target_os = "windows")]
+            let ime_target = ime_target.or_else(|| insertion_target.ime_submit_target());
             #[cfg(target_os = "windows")]
             if let Some(handle) = app.lock().as_ref() {
                 if let Some(state) = handle.try_state::<VocabPlacementState>() {
@@ -4588,7 +4912,7 @@ impl CoreTextInserter for TauriTextInserter {
                         context.polish.translation_active,
                         context.polish.chinese_script_preference
                             == openless_core::shared_types::ChineseScriptPreference::Traditional,
-                        false,
+                        !context.insertion.allow_streaming,
                     ),
                     || crate::unicode_keystroke::switch_to_ascii(&app_handle),
                 )
@@ -4604,8 +4928,8 @@ impl CoreTextInserter for TauriTextInserter {
                     || {
                         crate::macos_streaming_input::MacStreamingInput::spawn(
                             insertion_target.clone(),
-                            context.insertion.macos_newline_mode,
-                            context.insertion.insert_at_current_cursor,
+                            frozen_params.macos_newline_mode,
+                            frozen_params.insert_at_current_cursor,
                             Arc::clone(&cancel_requested),
                         )
                     },
@@ -4622,6 +4946,8 @@ impl CoreTextInserter for TauriTextInserter {
                 )
                 .await?;
                 previous_input_source = previous;
+                // Keep ABC asserted for every batch: reactivating the target
+                // can make macOS re-apply the document's CJK input source.
                 crate::unicode_keystroke::set_streaming_ascii_guard(Some(app_handle.clone()));
                 Some(worker)
             } else {
@@ -4646,11 +4972,14 @@ impl CoreTextInserter for TauriTextInserter {
                 backend,
                 context,
                 insertion_target,
+                frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
                 #[cfg(target_os = "windows")]
                 windows_ime,
                 #[cfg(target_os = "windows")]
-                composition: Arc::new(WindowsComposition::new(ime_target)),
+                ime_target,
+                #[cfg(target_os = "windows")]
+                composition: Arc::new(WindowsComposition::new()),
                 #[cfg(target_os = "macos")]
                 app: app_handle,
                 #[cfg(target_os = "macos")]
@@ -4670,10 +4999,13 @@ impl CoreTextInserter for TauriTextInserter {
             if session.context.insertion.composition_input && !crate::dictation_references::active(session_id) {
                 log::info!(
                     "[core-adapter] TSF composition enabled mode={:?} target={:?} stable_transcription={}",
-                    session.context.insertion.windows_insertion_mode,
-                    session.composition_target(),
+                    session.frozen_params.windows_insertion_mode,
+                    session.ime_target,
                     session.context.recording.transcribe_after_stop,
                 );
+                // Re-activate the captured control immediately before the posted native prime. The
+                // DLL also validates the captured focus handle at dispatch time, so a focus change
+                // during the IPC round-trip cannot prime a different document.
                 if let Err(error) = session.restore_insertion_target() {
                     log::warn!(
                         "[core-adapter] could not reactivate TSF composition target: {error}"
@@ -4686,7 +5018,7 @@ impl CoreTextInserter for TauriTextInserter {
             } else {
                 log::info!(
                     "[core-adapter] TSF composition disabled mode={:?} stable_transcription={}",
-                    session.context.insertion.windows_insertion_mode,
+                    session.frozen_params.windows_insertion_mode,
                     session.context.recording.transcribe_after_stop,
                 );
             }
@@ -4701,9 +5033,12 @@ struct TauriTextInsertionSession {
     backend: BackendSlot,
     context: Arc<DictationContext>,
     insertion_target: crate::selection::SelectionInsertionTarget,
+    frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
     #[cfg(target_os = "windows")]
     windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
+    #[cfg(target_os = "windows")]
+    ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
     #[cfg(target_os = "windows")]
     composition: Arc<WindowsComposition>,
     #[cfg(target_os = "macos")]
@@ -4722,6 +5057,9 @@ struct TauriTextInsertionSession {
     live_composition: Arc<Mutex<Option<crate::host_document::LiveComposition>>>,
 }
 
+/// Composition ownership is stable for one insertion session while submit tokens change per request.
+/// Seed the sequence from a fresh UUID so a restart cannot reliably reuse an owner that a host still
+/// associates with an abandoned native composition.
 #[cfg(target_os = "windows")]
 static NEXT_COMPOSITION_OWNER: AtomicU32 = AtomicU32::new(0);
 
@@ -4740,24 +5078,33 @@ fn next_composition_owner() -> u32 {
     start.wrapping_add(sequence).max(1)
 }
 
+/// Live composition state of one Windows TSF dictation.
 #[cfg(target_os = "windows")]
 #[derive(Default)]
 struct WindowsComposition {
+    /// Stable owner for the composition across per-request IPC tokens.
     owner: u32,
+    /// An update was sent, so the host may hold a composition or leftover DLL state. The
+    /// dictation must then end with a Finish, even if that update failed, so the next
+    /// dictation never inherits it.
     attempted: AtomicBool,
+    /// At least one update was accepted and completed by the native host.
     succeeded: AtomicBool,
+    /// The host refused or lost an update; the composition can no longer be trusted.
     broken: AtomicBool,
+    /// Another insertion owns the native composition. This session never acquired native
+    /// ownership and must not attempt cleanup or use non-TSF fallback beside it.
     conflicted: AtomicBool,
+    /// A plain TSF commit discovered native composition state that must be canceled before this
+    /// insertion can be released. Unlike `attempted`, this does not claim the current owner.
     cleanup_required: AtomicBool,
-    target: std::sync::Mutex<Option<crate::windows_ime_ipc::ImeSubmitTarget>>,
 }
 
 #[cfg(target_os = "windows")]
 impl WindowsComposition {
-    fn new(target: Option<crate::windows_ime_ipc::ImeSubmitTarget>) -> Self {
+    fn new() -> Self {
         Self {
             owner: next_composition_owner(),
-            target: std::sync::Mutex::new(target),
             ..Self::default()
         }
     }
@@ -4812,15 +5159,6 @@ impl TauriTextInsertionSession {
     }
 
     #[cfg(target_os = "windows")]
-    fn composition_target(&self) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
-        *self
-            .composition
-            .target
-            .lock()
-            .expect("composition target lock poisoned")
-    }
-
-    #[cfg(target_os = "windows")]
     async fn submit_composition_outcome(
         &self,
         op: crate::windows_ime_protocol::ImeSubmitOp,
@@ -4831,7 +5169,7 @@ impl TauriTextInsertionSession {
             session_id: self.session_id.to_string(),
             text,
             created_at: chrono::Utc::now().to_rfc3339(),
-            target: self.composition_target(),
+            target: self.ime_target,
             op,
             composition_owner: self.composition.owner,
             composition_process_id: composition_process_instance_id(),
@@ -4936,6 +5274,7 @@ impl TauriTextInsertionSession {
         Err(last_error)
     }
 
+    /// Shows `text` as the live composition, replacing the previous update.
     #[cfg(target_os = "windows")]
     async fn update_composition_text(&self, text: String) -> Result<(), BackendError> {
         if crate::dictation_references::active(self.session_id) {
@@ -4956,7 +5295,7 @@ impl TauriTextInsertionSession {
         if self.composition_conflicted() {
             return Err(Self::composition_conflict_error());
         }
-        if self.context.insertion.windows_insertion_mode
+        if self.frozen_params.windows_insertion_mode
             != openless_core::shared_types::WindowsInsertionMode::Tsf
         {
             return Err(BackendError::new(
@@ -4965,6 +5304,9 @@ impl TauriTextInsertionSession {
             ));
         }
 
+        // A restarted OpenLess process may need one native cancel before the new process can open
+        // its composition. Keep this retry iterative: recursive async self-awaits do not compile
+        // because they create an infinitely sized future.
         let mut recovered = false;
         loop {
             if self.finished.load(Ordering::Acquire) {
@@ -4974,6 +5316,9 @@ impl TauriTextInsertionSession {
                 ));
             }
             let had_succeeded = self.composition.succeeded.load(Ordering::Acquire);
+            // Record the attempt before sending it: an outcome-unknown update may have reached the
+            // host, so the final write has to close it. A definite rejection before dispatch is
+            // distinguishable below and can still use the normal non-TSF fallback.
             self.composition.attempted.store(true, Ordering::Release);
             match self
                 .submit_composition_outcome(
@@ -4990,6 +5335,8 @@ impl TauriTextInsertionSession {
                     return Ok(());
                 }
                 Ok(WindowsCompositionSubmitResult::Status(_)) => {
+                    // The native request was dispatched. StartComposition may have succeeded before
+                    // a later range/edit operation rejected the update, so retain the cleanup latch.
                     self.composition.broken.store(true, Ordering::Release);
                     return Err(BackendError::new(
                         BackendErrorCode::Platform,
@@ -5004,10 +5351,13 @@ impl TauriTextInsertionSession {
                             "the host still owns an abandoned TSF composition after recovery",
                         ));
                     }
+                    // Native recovery first cancels the prior process's context. Retry the same
+                    // update so the new composition is resolved from the current focused TSF context.
                     self.clear_composition(false).await?;
                     recovered = true;
                 }
                 Ok(WindowsCompositionSubmitResult::NotDispatched) => {
+                    // No native edit session started, so no composition cleanup is required.
                     self.composition.attempted.store(false, Ordering::Release);
                     self.composition.broken.store(true, Ordering::Release);
                     return Err(BackendError::new(
@@ -5016,6 +5366,8 @@ impl TauriTextInsertionSession {
                     ));
                 }
                 Ok(WindowsCompositionSubmitResult::DefiniteFailure(error)) => {
+                    // A message rejected before dispatch cannot have opened a native composition. If
+                    // no earlier update succeeded, normal non-TSF fallback remains safe.
                     if !had_succeeded {
                         self.composition.attempted.store(false, Ordering::Release);
                     }
@@ -5023,6 +5375,9 @@ impl TauriTextInsertionSession {
                     return Err(error);
                 }
                 Ok(WindowsCompositionSubmitResult::CompositionConflict(error)) => {
+                    // Another insertion owns native composition state. This insertion never
+                    // acquired ownership, so it must not retry cleanup with its owner or fall back
+                    // beside the other insertion's live composition.
                     self.composition.attempted.store(false, Ordering::Release);
                     self.composition.succeeded.store(false, Ordering::Release);
                     self.composition.conflicted.store(true, Ordering::Release);
@@ -5030,6 +5385,7 @@ impl TauriTextInsertionSession {
                     return Err(error);
                 }
                 Err(error) => {
+                    // An outcome-unknown request may already have reached the host.
                     self.composition.broken.store(true, Ordering::Release);
                     return Err(error);
                 }
@@ -5038,7 +5394,7 @@ impl TauriTextInsertionSession {
     }
 
     fn restore_insertion_target(&self) -> Result<(), BackendError> {
-        if self.context.insertion.insert_at_current_cursor {
+        if self.frozen_params.insert_at_current_cursor {
             if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
                 return Err(BackendError::new(
                     BackendErrorCode::Cancelled,
@@ -5063,6 +5419,8 @@ impl TauriTextInsertionSession {
         }
         #[cfg(target_os = "macos")]
         {
+            // A write future may have been created before a terminal caller
+            // sealed the session but only polled afterwards.
             if self.finished.load(Ordering::Acquire) {
                 return Err(BackendError::new(
                     BackendErrorCode::Cancelled,
@@ -5081,6 +5439,8 @@ impl TauriTextInsertionSession {
         self.restore_insertion_target()?;
         #[cfg(target_os = "windows")]
         {
+            // Defense in depth: composition owns the document until Finish. Typing
+            // Unicode keystrokes now would leave the raw transcript behind.
             if self.composition_in_use() {
                 return Err(BackendError::new(
                     BackendErrorCode::Unsupported,
@@ -5089,7 +5449,7 @@ impl TauriTextInsertionSession {
             }
             let chunk = text.clone();
             #[cfg(target_os = "windows")]
-            let newline_mode = self.context.insertion.windows_sendinput_newline_mode;
+            let newline_mode = self.frozen_params.windows_sendinput_newline_mode;
             let finished = Arc::clone(&self.finished);
             let written = tauri::async_runtime::spawn_blocking(move || {
                 if finished.load(Ordering::Acquire) {
@@ -5135,9 +5495,9 @@ impl TauriTextInsertionSession {
                 parts, || self.restore_insertion_target(),
             )? {
                 let target = self.insertion_target.clone();
-                let restore = self.context.insertion.restore_clipboard_after_paste;
-                let shortcut = self.context.insertion.paste_shortcut;
-                let insert_at_current_cursor = self.context.insertion.insert_at_current_cursor;
+                let restore = self.frozen_params.restore_clipboard_after_paste;
+                let shortcut = self.frozen_params.paste_shortcut;
+                let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
                 return tauri::async_runtime::spawn_blocking(move || {
                     if crate::selection::selection_insertion_target_is_cancelled(&target) {
                         return Err(BackendError::new(BackendErrorCode::Cancelled, "dictation was cancelled before material delivery"));
@@ -5174,10 +5534,14 @@ impl TauriTextInsertionSession {
                 return Err(Self::composition_conflict_error());
             }
             if self.composition_in_use() {
+                // An empty final result cancels the composition rather than deleting the text
+                // that was selected when dictation began.
                 if text.is_empty() {
                     self.clear_composition(false).await?;
                     return Ok(InsertOutcome::Inserted);
                 }
+                // A composition owns its original TSF context. Revalidating the foreground
+                // selection first would reject a valid finish after the user changed focus.
                 let status = self
                     .submit_composition(
                         crate::windows_ime_protocol::ImeSubmitOp::Finish,
@@ -5187,28 +5551,33 @@ impl TauriTextInsertionSession {
                 if status == crate::types::InsertStatus::Inserted {
                     return map_insert_status(status);
                 }
+                // Do not report a successful clipboard fallback while the raw composition is
+                // still visible. The caller retains the session and retries cleanup on cancel.
                 self.clear_composition(false).await?;
-                if self.context.insertion.allow_non_tsf_fallback {
+                if self.frozen_params.allow_non_tsf_fallback {
                     return self.paste_fallback_if_same_window(text).await;
                 }
                 return map_insert_status(status);
             }
             if self.composition.broken.load(Ordering::Acquire) {
+                // A composition update that was rejected before dispatch leaves no native range,
+                // but retrying a plain TSF commit could select an unrelated same-process thread.
+                // Reactivate the captured target and use the configured Windows fallback instead.
                 match self.restore_insertion_target() {
                     Ok(()) => {}
                     Err(error) => {
                         #[cfg(target_os = "windows")]
-                        if self.context.insertion.allow_non_tsf_fallback {
+                        if self.frozen_params.allow_non_tsf_fallback {
                             return self.paste_fallback_if_same_window(text).await;
                         }
                         return Err(error);
                     }
                 }
-                if self.context.insertion.allow_non_tsf_fallback {
-                    let context = self.context.clone();
+                if self.frozen_params.allow_non_tsf_fallback {
+                    let params = self.frozen_params.clone();
                     let target = self.insertion_target.clone();
                     let status = tauri::async_runtime::spawn_blocking(move || {
-                        windows_unicode_fallback(&context, &target, &text)
+                        windows_unicode_fallback(&params, &target, &text)
                     })
                     .await
                     .map_err(|error| {
@@ -5223,8 +5592,10 @@ impl TauriTextInsertionSession {
             }
         }
         if let Err(error) = self.restore_insertion_target() {
+            // When the original target is unavailable, only paste if the exact same top-level
+            // Windows window is still foreground; otherwise copy only without sending keystrokes.
             #[cfg(target_os = "windows")]
-            if self.context.insertion.allow_non_tsf_fallback {
+            if self.frozen_params.allow_non_tsf_fallback {
                 return self.paste_fallback_if_same_window(text).await;
             }
             #[cfg(target_os = "macos")]
@@ -5237,22 +5608,17 @@ impl TauriTextInsertionSession {
         }
         #[cfg(target_os = "windows")]
         {
-            let status = match self.context.insertion.windows_insertion_mode {
+            let status = match self.frozen_params.windows_insertion_mode {
                 openless_core::shared_types::WindowsInsertionMode::Tsf => {
-                    let mut target = crate::windows_ime_target::capture_ime_submit_target();
+                    let request = crate::windows_ime_ipc::ImeSubmitRequest::plain_commit(
+                        self.session_id.to_string(),
+                        text.clone(),
+                        self.ime_target,
+                        composition_process_instance_id(),
+                    );
                     let mut recovered = false;
                     let status = loop {
-                        let request = crate::windows_ime_ipc::ImeSubmitRequest {
-                            session_id: self.session_id.to_string(),
-                            text: text.clone(),
-                            created_at: chrono::Utc::now().to_rfc3339(),
-                            target,
-                            op: crate::windows_ime_protocol::ImeSubmitOp::Commit,
-                            composition_owner: 0,
-                            composition_process_id: composition_process_instance_id(),
-                            allow_same_process_fallback: false,
-                        };
-                        match self.windows_ime.submit(request).await {
+                        match self.windows_ime.submit(request.clone()).await {
                             Ok(status) => break status,
                             Err(error) if error.is_outcome_unknown() => {
                                 log::warn!("[core-adapter] TSF outcome is unknown: {error}");
@@ -5262,6 +5628,9 @@ impl TauriTextInsertionSession {
                                 ));
                             }
                             Err(error) if error.is_composition_conflict() => {
+                                // A same-process insertion owns the native composition. This
+                                // session never acquired ownership, so it must not send a
+                                // wrong-owner Cancel.
                                 self.composition.conflicted.store(true, Ordering::Release);
                                 return Err(BackendError::new(
                                     BackendErrorCode::Platform,
@@ -5279,17 +5648,18 @@ impl TauriTextInsertionSession {
                                         "the prior TSF composition could not be recovered",
                                     ));
                                 }
+                                // Cancel the prior process's context, reactivate the captured
+                                // target, and retry this same plain commit exactly once.
                                 self.composition
                                     .cleanup_required
                                     .store(true, Ordering::Release);
                                 self.clear_composition(true).await?;
                                 if let Err(error) = self.restore_insertion_target() {
-                                    if self.context.insertion.allow_non_tsf_fallback {
+                                    if self.frozen_params.allow_non_tsf_fallback {
                                         return self.paste_fallback_if_same_window(text).await;
                                     }
                                     return Err(error);
                                 }
-                                target = crate::windows_ime_target::capture_ime_submit_target();
                                 recovered = true;
                             }
                             Err(error) => {
@@ -5299,12 +5669,12 @@ impl TauriTextInsertionSession {
                         }
                     };
                     if status == crate::types::InsertStatus::Failed
-                        && self.context.insertion.allow_non_tsf_fallback
+                        && self.frozen_params.allow_non_tsf_fallback
                     {
-                        let context = self.context.clone();
+                        let params = self.frozen_params.clone();
                         let target = self.insertion_target.clone();
                         tauri::async_runtime::spawn_blocking(move || {
-                            windows_unicode_fallback(&context, &target, &text)
+                            windows_unicode_fallback(&params, &target, &text)
                         })
                         .await
                         .map_err(|error| {
@@ -5315,10 +5685,10 @@ impl TauriTextInsertionSession {
                     }
                 }
                 openless_core::shared_types::WindowsInsertionMode::SendInput => {
-                    let context = self.context.clone();
+                    let params = self.frozen_params.clone();
                     let target = self.insertion_target.clone();
                     tauri::async_runtime::spawn_blocking(move || {
-                        windows_unicode_fallback(&context, &target, &text)
+                        windows_unicode_fallback(&params, &target, &text)
                     })
                     .await
                     .map_err(|error| {
@@ -5328,10 +5698,10 @@ impl TauriTextInsertionSession {
                 openless_core::shared_types::WindowsInsertionMode::Paste => {
                     let backend = Arc::clone(&self.backend);
                     let observe = self.context.insertion.observe_edits;
-                    let restore = self.context.insertion.restore_clipboard_after_paste;
-                    let shortcut = self.context.insertion.paste_shortcut;
+                    let restore = self.frozen_params.restore_clipboard_after_paste;
+                    let shortcut = self.frozen_params.paste_shortcut;
                     let target = self.insertion_target.clone();
-                    let insert_at_current_cursor = self.context.insertion.insert_at_current_cursor;
+                    let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
                     tauri::async_runtime::spawn_blocking(move || {
                         crate::host_document::insert_with_delivery_check(
                             &text,
@@ -5350,13 +5720,7 @@ impl TauriTextInsertionSession {
                             || {
                                 let inserter = crate::insertion::TextInserter::new();
                                 inserter.insert_guarded(&text, restore, shortcut, None, || {
-                                    if insert_at_current_cursor {
-                                        !crate::selection::selection_insertion_target_is_cancelled(
-                                            &target,
-                                        )
-                                    } else {
-                                        crate::selection::windows_foreground_window_matches(&target)
-                                    }
+                                    windows_paste_target_allows(insert_at_current_cursor, &target)
                                 })
                             },
                         )
@@ -5374,14 +5738,16 @@ impl TauriTextInsertionSession {
             return map_insert_status(crate::android::android_insert_with_strategy(
                 &crate::insertion::TextInserter::new(),
                 &text,
-                self.context.insertion.android_insert_strategy,
+                self.frozen_params.android_insert_strategy,
             ));
         }
         #[cfg(not(any(target_os = "windows", target_os = "android")))]
         {
-            let restore = self.context.insertion.restore_clipboard_after_paste;
-            let shortcut = self.context.insertion.paste_shortcut;
+            let restore = self.frozen_params.restore_clipboard_after_paste;
+            let shortcut = self.frozen_params.paste_shortcut;
             tauri::async_runtime::spawn_blocking(move || {
+                // Stable ordinary paste treats successful dispatch as delivery on macOS.
+                // Keep the shared clipboard lease and restore protection for every app path.
                 let status = crate::insertion::TextInserter::new().insert(&text, restore, shortcut);
                 #[cfg(target_os = "macos")]
                 let status = if status == crate::types::InsertStatus::PasteSent {
@@ -5420,28 +5786,18 @@ impl TauriTextInsertionSession {
         text: String,
     ) -> Result<InsertOutcome, BackendError> {
         let target = self.insertion_target.clone();
-        let context = self.context.clone();
+        let params = self.frozen_params.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let allow_paste = if context.insertion.insert_at_current_cursor {
-                !crate::selection::selection_insertion_target_is_cancelled(&target)
-            } else {
-                crate::selection::windows_foreground_window_matches(&target)
-            };
+            let allow_paste = windows_paste_target_allows(params.insert_at_current_cursor, &target);
             if allow_paste {
                 log::info!(
                     "[core-adapter] Windows target guard passed (insert_at_current_cursor={}); falling back to guarded clipboard paste",
-                    context.insertion.insert_at_current_cursor
+                    params.insert_at_current_cursor
                 );
                 map_insert_status(windows_clipboard_paste_fallback_guarded(
-                    &context,
+                    &params,
                     &text,
-                    || {
-                        if context.insertion.insert_at_current_cursor {
-                            !crate::selection::selection_insertion_target_is_cancelled(&target)
-                        } else {
-                            crate::selection::windows_foreground_window_matches(&target)
-                        }
-                    },
+                    || windows_paste_target_allows(params.insert_at_current_cursor, &target),
                 ))
             } else {
                 log::info!(
@@ -5462,6 +5818,7 @@ impl TauriTextInsertionSession {
     async fn restore_platform_state(&self) -> Result<(), BackendError> {
         #[cfg(target_os = "macos")]
         {
+            // Drop the guard first or it would fight the restore below.
             crate::unicode_keystroke::set_streaming_ascii_guard::<tauri::Wry>(None);
             let previous_input_source = self.previous_input_source.lock().take();
             crate::unicode_keystroke::restore_input_source(&self.app, previous_input_source)
@@ -5480,6 +5837,8 @@ impl TauriTextInsertionSession {
     ) -> Result<MacInsertionCompletion, BackendError> {
         self.finished.store(true, Ordering::Release);
         if final_text.is_none() {
+            // Separate from the normal finished latch: normal finish must not
+            // cancel Write commands already accepted by the worker's queue.
             self.cancel_requested.store(true, Ordering::Release);
         }
         let terminal = Arc::clone(&self.terminal);
@@ -5514,6 +5873,8 @@ impl TauriTextInsertionSession {
     }
 }
 
+/// Core passes only the undelivered suffix here; an empty suffix is already delivered.
+/// Final delivery must not probe AX composition support or replace earlier streamed text.
 #[cfg(target_os = "macos")]
 async fn finish_mac_final_text<F>(
     text: Option<String>,
@@ -5565,6 +5926,10 @@ fn replace_unwritten_target<T>(
 }
 
 impl TextInsertionSession for TauriTextInsertionSession {
+    fn retains_cleanup_on_terminal_error(&self) -> bool {
+        self.frozen_params.retains_cleanup_on_terminal_error()
+    }
+
     fn supports_streaming(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -5574,6 +5939,10 @@ impl TextInsertionSession for TauriTextInsertionSession {
         {
             cfg!(target_os = "windows")
         }
+    }
+
+    fn supports_zero_typed_final_fallback(&self) -> bool {
+        cfg!(any(target_os = "windows", target_os = "macos"))
     }
 
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
@@ -5647,6 +6016,7 @@ impl TextInsertionSession for TauriTextInsertionSession {
                         "text insertion session is already closed",
                     ));
                 }
+                // An empty final text still has to clear a live composition.
                 let result = if final_text.is_empty()
                     && !session.composition_in_use()
                     && !session.composition_conflicted()
@@ -5656,11 +6026,16 @@ impl TextInsertionSession for TauriTextInsertionSession {
                     session.insert_final(final_text).await
                 };
                 if let Err(error) = session.restore_platform_state().await {
+                    // A failed input-source restore cannot undo text already inserted. Keep the
+                    // real delivery outcome — historically a false failure prompted retries that
+                    // duplicated text; log the restore error regardless of insertion success.
                     log::warn!(
                         "[core-adapter] restore input state after insertion failed: {error}"
                     );
                 }
                 if result.is_err() {
+                    // Keep the session cancellable so a failed or uncertain composition finish
+                    // can still clear native TSF state before the registry entry is removed.
                     session.finished.store(false, Ordering::Release);
                 }
                 result
@@ -5684,6 +6059,9 @@ impl TextInsertionSession for TauriTextInsertionSession {
                     #[cfg(target_os = "windows")]
                     {
                         if session.composition_in_use() || session.composition_cleanup_required() {
+                            // Cancelled dictation must not leave its transcript in the document.
+                            // A plain TSF commit can also discover an orphaned composition before
+                            // this session has sent any update; clear that recovery obligation here.
                             let allow_same_process_fallback =
                                 session.composition_cleanup_required();
                             session
@@ -5695,6 +6073,8 @@ impl TextInsertionSession for TauriTextInsertionSession {
                 }
                 .await;
                 if result.is_err() {
+                    // Keep a failed cancellation retryable so a transient native cleanup or
+                    // platform restore failure cannot strand the composition permanently.
                     session.finished.store(false, Ordering::Release);
                 }
                 result
@@ -5729,6 +6109,7 @@ mod mac_insertion_lifecycle_tests {
         let target = crate::selection::capture_selection_insertion_target();
         let host = TauriHostContextAdapter::for_target(target, slot);
         let document = host.capture_document_context().await.expect("controlled AX context unavailable");
+        // Boolean assertions never print a real editor's text on failure.
         assert!(document.before.ends_with("P6_BEFORE "));
         assert!(document.selection == "P6_SELECTED");
         assert!(document.after.strip_prefix(" P6_AFTER").is_some());
@@ -5972,21 +6353,33 @@ mod mac_insertion_lifecycle_tests {
 const WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD: usize = 120;
 
 #[cfg(target_os = "windows")]
+fn windows_paste_target_allows(
+    insert_at_current_cursor: bool,
+    target: &crate::selection::SelectionInsertionTarget,
+) -> bool {
+    if insert_at_current_cursor {
+        !crate::selection::selection_insertion_target_is_cancelled(target)
+    } else {
+        crate::selection::windows_foreground_window_matches(target)
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn windows_clipboard_paste_fallback_guarded(
-    context: &DictationContext,
+    params: &FrozenNativeInsertionParams,
     text: &str,
     still_current: impl FnMut() -> bool,
 ) -> crate::types::InsertStatus {
     let inserter = crate::insertion::TextInserter::new();
     let status = inserter.insert_via_clipboard_fallback_guarded(
         text,
-        context.insertion.restore_clipboard_after_paste,
-        context.insertion.paste_shortcut,
+        params.restore_clipboard_after_paste,
+        params.paste_shortcut,
         still_current,
     );
     log::info!(
         "[core-adapter] Windows clipboard paste fallback finished status={status:?} shortcut={:?}",
-        context.insertion.paste_shortcut
+        params.paste_shortcut
     );
     if matches!(
         status,
@@ -6000,25 +6393,22 @@ fn windows_clipboard_paste_fallback_guarded(
 
 #[cfg(target_os = "windows")]
 fn windows_unicode_fallback(
-    context: &DictationContext,
+    params: &FrozenNativeInsertionParams,
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
 ) -> crate::types::InsertStatus {
-    if context.insertion.windows_insertion_mode
-        == openless_core::shared_types::WindowsInsertionMode::Tsf
-        && context.insertion.allow_non_tsf_fallback
+    // When TSF fails on a long or multiline prompt, prefer an atomic clipboard paste over slow
+    // char-by-char SendInput (which can drop characters or turn newlines into premature Enter).
+    if params.windows_insertion_mode == openless_core::shared_types::WindowsInsertionMode::Tsf
+        && params.allow_non_tsf_fallback
         && (text.chars().count() >= WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD || text.contains('\n'))
     {
         log::info!(
             "[core-adapter] Windows TSF failed on long/multiline text ({} chars); using guarded clipboard paste fallback",
             text.chars().count()
         );
-        return windows_clipboard_paste_fallback_guarded(context, text, || {
-            if context.insertion.insert_at_current_cursor {
-                !crate::selection::selection_insertion_target_is_cancelled(target)
-            } else {
-                crate::selection::windows_foreground_window_matches(target)
-            }
+        return windows_clipboard_paste_fallback_guarded(params, text, || {
+            windows_paste_target_allows(params.insert_at_current_cursor, target)
         });
     }
 
@@ -6026,22 +6416,18 @@ fn windows_unicode_fallback(
     let status = inserter.insert_via_unicode_keystrokes(
         text,
         crate::unicode_keystroke::WindowsSendInputOptions {
-            newline_mode: context.insertion.windows_sendinput_newline_mode,
+            newline_mode: params.windows_sendinput_newline_mode,
         },
     );
     if matches!(
         status,
         crate::types::InsertStatus::Inserted | crate::types::InsertStatus::PasteSent
-    ) || !context.insertion.allow_non_tsf_fallback
+    ) || !params.allow_non_tsf_fallback
     {
         status
     } else {
-        windows_clipboard_paste_fallback_guarded(context, text, || {
-            if context.insertion.insert_at_current_cursor {
-                !crate::selection::selection_insertion_target_is_cancelled(target)
-            } else {
-                crate::selection::windows_foreground_window_matches(target)
-            }
+        windows_clipboard_paste_fallback_guarded(params, text, || {
+            windows_paste_target_allows(params.insert_at_current_cursor, target)
         })
     }
 }
@@ -6158,6 +6544,8 @@ impl openless_core::HostContextAdapter for TauriHostContextAdapter {
                 None => crate::coordinator::capture_frontmost_app(),
             };
 
+            // macOS text is read only through the structured frozen-owner
+            // method. Failure must not retry via a freshly focused element.
             #[cfg(target_os = "macos")]
             let cursor_context = { let _ = include_cursor; None };
             #[cfg(not(target_os = "macos"))]
@@ -6190,6 +6578,9 @@ impl openless_core::HostContextAdapter for TauriHostContextAdapter {
                     }
                 };
 
+                // Metadata only — never the document body (design doc §18/§19). Do not include
+                // the foreground window title here; Windows titles can contain document paths,
+                // URLs, subjects, customer names, or account identifiers.
                 match &window {
                     Some(window) => log::info!(
                         "[cursor-context] status=ok chars_before={} chars_after={} elapsed_ms={}",
@@ -6343,6 +6734,7 @@ mod tests {
         *slot.lock() = Some(Arc::downgrade(&backend));
         let progress = Arc::new(Progress(std::sync::atomic::AtomicUsize::new(0)));
         let sink: Arc<dyn RecordingProgressSink> = progress.clone();
+        // A native worker has no inherited Tokio runtime and must never block on cleanup.
         std::thread::spawn(move || {
             publish_archive_recording_fault(&slot, id, &sink, "disk write failed".into())
         })
@@ -6590,6 +6982,9 @@ mod tests {
 
     #[test]
     fn optional_recording_preparation_failure_keeps_microphone_options_usable() {
+        // Replace only the filesystem/output-mute boundaries here; don't start a real microphone
+        // or change system volume. Both 1.x preparations are allowed to fail, and their results
+        // must still be handed to Recorder::start.
         let mut options = Vec::new();
         for (archive_fails, mute_fails) in [(true, false), (false, true), (true, true)] {
             let archive_result = if archive_fails {
@@ -6629,6 +7024,7 @@ mod tests {
             });
         assert_eq!(archive, Some(path.clone()));
         assert_eq!(restored.load(Ordering::SeqCst), 0);
+        // A successful guard must be handed to the recording resources, not restore the volume early at the end of preparation.
         drop(mute);
         assert_eq!(restored.load(Ordering::SeqCst), 1);
         let (archive, mute) =
@@ -6650,11 +7046,16 @@ mod tests {
     fn native_callback_tasks_run_on_the_tauri_host_runtime() {
         use openless_core::TaskSpawner;
 
+        // The application executor is alive, but cpal callbacks and native
+        // destructors run on ordinary OS threads without Tokio's thread-local
+        // context. Test that boundary instead of calling spawn inside tokio::test.
         let _host_runtime = tauri::async_runtime::handle();
         let (completed, completion) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             assert!(tokio::runtime::Handle::try_current().is_err());
             TauriTaskSpawner.spawn(Box::pin(async move {
+                // A timer also proves the task has the host's runtime services,
+                // not merely a manually polled future on the callback thread.
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                 completed.send(()).unwrap();
             }));
@@ -6769,6 +7170,9 @@ mod tests {
             Arc::new(crate::asr::local::FoundryLocalRuntime::new()),
             Arc::new(crate::asr::local::SherpaOnnxRuntime::new()),
         ));
+        // This is the production adapter's real unprepared state; a standalone preload call must
+        // not fake success nor claim the whole Windows runtime Unsupported. The test does not
+        // download/load device models.
         for runtime in [LocalAsrRuntime::Foundry, LocalAsrRuntime::SherpaOnnx] {
             let target = LocalAsrTarget::parse(runtime, runtime.default_model()).unwrap();
             let error = adapter
@@ -7088,6 +7492,8 @@ mod tests {
             SelectionCapture, SelectionCaptureAuthorization, SelectionPhase,
             SelectionPolishOutputMode, SelectionPolishRequest, SelectionRuntimeAdapter,
         };
+        // Pause before the real adapter sees A. Pausing bridge.capture would
+        // already have reserved A and would miss the Core -> host admission gap.
         struct BeforeHost {
             runtime: Arc<TauriSelectionRuntime>,
             pause: Mutex<Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>>,
@@ -7170,6 +7576,8 @@ mod tests {
             }).await
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified()).await.unwrap();
+        // Core is accessible while an arbitrary adapter callback is blocked:
+        // no Core state lock is held across that callback.
         let snapshot_a = backend.services().selection.snapshot().await.unwrap();
         let a_id = snapshot_a.session_id.unwrap();
         assert_eq!(snapshot_a.phase, SelectionPhase::Capturing);
@@ -7188,6 +7596,7 @@ mod tests {
         }).await.unwrap();
         assert_ne!(a_id, b_id);
         assert!(runtime.targets.lock().get(&b_id).unwrap().ready.is_some());
+        // Only now let the cancelled A actually call the real host adapter.
         release.send(()).unwrap();
         assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2), a)
             .await.unwrap().unwrap().unwrap_err().code, BackendErrorCode::Cancelled);
@@ -7263,6 +7672,7 @@ mod tests {
         assert_eq!(bridge.capture_calls.load(Ordering::Acquire), 0);
         runtime.capture(missing, None).await.unwrap();
         let queued_copy = runtime.protect_original(missing, "cancelled".into());
+        // Invalidation cannot depend on polling the completion future.
         let unpolled_cancel = runtime.cancel(missing);
         assert_eq!(queued_copy.await.unwrap_err().code, BackendErrorCode::Cancelled);
         unpolled_cancel.await.unwrap();

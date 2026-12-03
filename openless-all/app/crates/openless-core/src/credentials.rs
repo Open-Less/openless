@@ -15,7 +15,8 @@ pub use crate::cloud_sync_e2ee_store::gate::{
     ChangeOrigin, ExclusivePermit, MutationPermit, SyncWriteGate,
 };
 
-/// Coherent snapshot of native vault credentials for encrypted sync export.
+/// A single coherent native vault capture. It deliberately has no serde support:
+/// only the explicit encrypted document exporter may serialize provider secrets.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SyncCredentials {
     pub channels: Vec<SyncChannel>,
@@ -40,7 +41,9 @@ impl fmt::Debug for SyncCredentials {
     }
 }
 
-/// Scoped key identifier for E2EE secrets in the system-secret adapter.
+/// Only two app-owned E2EE key namespaces may reach the system-secret adapter.
+/// The digest binds native service/account/vault/key/device context; callers can
+/// never use this interface to enumerate or read arbitrary Keychain accounts.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct SyncSecretAccount(String);
 
@@ -150,7 +153,8 @@ pub const OMNI_ENDPOINT_ACCOUNT: &str = "omni.endpoint";
 pub const OMNI_MODEL_ACCOUNT: &str = "omni.model";
 pub const OMNI_EXTRA_HEADERS_ACCOUNT: &str = "omni.extra_headers";
 pub const OMNI_TEMPERATURE_ACCOUNT: &str = "omni.temperature";
-/// Static bearer token key for a self-hosted `cloud_sync_e2ee` server.
+/// Static bearer token for a self-hosted `cloud_sync_e2ee` server, stored
+/// under `CredentialNamespace::Application` (an alternative to GitHub OAuth).
 pub const CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT: &str = "cloud_sync.custom_token";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -181,12 +185,22 @@ pub enum ProviderSlot {
     Omni,
 }
 
+pub fn is_retired_asr_provider(provider: &str, retired_types: &[&str]) -> bool {
+    retired_types.contains(&provider)
+}
+
+const RETIRED_MACOS_ASR_TYPES: &[&str] = &[
+    "local-qwen3",
+    "local-qwen3-mlx",
+    "local-qwen3-c",
+    "local-whisper",
+    "apple-whisper",
+];
+
 /// Legacy macOS engines retained only as disabled channel metadata.
+// Step 5: remove this wrapper after the macOS host migrates.
 pub fn is_retired_macos_asr_provider(provider: &str) -> bool {
-    matches!(
-        provider,
-        "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | "local-whisper" | "apple-whisper"
-    )
+    is_retired_asr_provider(provider, RETIRED_MACOS_ASR_TYPES)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -221,7 +235,8 @@ pub enum ChannelMutation {
     InvalidateTests {
         kind: ChannelKind,
     },
-    /// Enable and select a downloaded local model channel in one metadata revision.
+    /// Enable/select a downloaded local model's channel in one metadata revision.
+    /// This mutation never prepares or loads the runtime.
     ActivateLocalAsr {
         id: Option<String>,
         provider_type: String,
@@ -320,7 +335,10 @@ impl CredentialKey {
     }
 }
 
-/// Redacted secret wrapper with no `Debug` or serde serialization.
+/// Secret value with deliberately redacted diagnostics and no serde support.
+///
+/// Hosts may expose the value only from an explicitly authorised settings
+/// surface. Core snapshots, events and errors can never serialize this type.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretValue(String);
 
@@ -359,7 +377,9 @@ pub trait CredentialStore: Send + Sync {
         Ok(())
     }
 
-    /// Capture a coherent vault snapshot without holding the global restore gate.
+    /// Capture one coherent vault image without holding the global restore gate.
+    /// The caller must verify the shared capture epoch before and after reading
+    /// all repositories; this method only guarantees consistency within the vault.
     fn export_sync_credentials_readonly(
         &self,
     ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
@@ -451,7 +471,11 @@ pub trait CredentialStore: Send + Sync {
     }
 }
 
-/// Persistence seam for non-secret channel metadata.
+/// Persistence-only seam for non-secret channel metadata.
+///
+/// Implementations project their existing secure payload into
+/// [`CredentialMetadata`]; mutation, ordering and active-channel policy stay in
+/// [`CredentialDirectory`].
 pub trait CredentialMetadataStore: Send + Sync {
     fn load_metadata(&self) -> BoxFuture<'static, Result<CredentialMetadata, BackendError>>;
 
@@ -467,7 +491,8 @@ pub trait CredentialMetadataStore: Send + Sync {
     ) -> BoxFuture<'static, Result<bool, BackendError>>;
 }
 
-/// Core-owned channel directory managing mutations and metadata revisions.
+/// Core-owned channel directory. Hosts provide storage; this type owns every
+/// channel mutation and persists one metadata revision per successful change.
 #[derive(Clone)]
 pub struct CredentialDirectory {
     store: std::sync::Arc<dyn CredentialMetadataStore>,
@@ -497,6 +522,9 @@ impl CredentialDirectory {
         &self,
         mutation: ChannelMutation,
     ) -> Result<ChannelMutationResult, BackendError> {
+        // Vault load/save are separate asynchronous effects. Serialize the
+        // complete read-modify-write, including across cloned directories, so
+        // a delayed validation/reorder cannot overwrite a newly created channel.
         let _guard = self.mutation_gate.lock().await;
         let mut metadata = self.store.load_metadata().await?;
         let has_credentials = match &mutation {
@@ -529,7 +557,9 @@ impl CredentialDirectory {
     }
 }
 
-/// Non-secret provider/channel metadata persisted by the host.
+/// Non-secret provider/channel metadata that can be persisted by any host.
+/// Secret values remain in the platform credential vault and are represented
+/// here only through the `has_credentials` callback used for blank cleanup.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialMetadata {
@@ -564,18 +594,19 @@ impl CredentialMetadata {
         }
     }
 
-    /// macOS migration retiring legacy local ASR channels while preserving metadata.
-    pub fn retire_macos_local_asr(&mut self) -> bool {
+    /// Host-selected migration preserving channel identities/names while disabling
+    /// retired types and moving the active ASR selection to an enabled channel.
+    pub fn retire_asr_providers(&mut self, retired_types: &[&str]) -> bool {
         let active = self.active_provider(ProviderSlot::Asr);
         let channels = self.channels.entry(ChannelKind::Asr).or_default();
-        let retiring_active = is_retired_macos_asr_provider(&active)
+        let retiring_active = is_retired_asr_provider(&active, retired_types)
             || channels
                 .iter()
-                .any(|c| c.id == active && is_retired_macos_asr_provider(&c.provider_type));
+                .any(|c| c.id == active && is_retired_asr_provider(&c.provider_type, retired_types));
         let mut changed = false;
         for channel in channels
             .iter_mut()
-            .filter(|c| is_retired_macos_asr_provider(&c.provider_type))
+            .filter(|c| is_retired_asr_provider(&c.provider_type, retired_types))
         {
             changed |= channel.enabled || channel.last_test.is_some();
             channel.enabled = false;
@@ -597,12 +628,22 @@ impl CredentialMetadata {
         changed
     }
 
-    /// Project a retired macOS view while preserving the persisted metadata revision.
-    pub fn retired_macos_view(mut self) -> Self {
+    /// Read-only host projection after sync/import, keeping the persisted revision
+    /// so the next ordinary metadata transaction can still commit atomically.
+    pub fn retired_asr_view(mut self, retired_types: &[&str]) -> Self {
         let revision = self.revision;
-        self.retire_macos_local_asr();
+        self.retire_asr_providers(retired_types);
         self.revision = revision;
         self
+    }
+
+    // Step 5: remove these wrappers after the macOS host migrates.
+    pub fn retire_macos_local_asr(&mut self) -> bool {
+        self.retire_asr_providers(RETIRED_MACOS_ASR_TYPES)
+    }
+
+    pub fn retired_macos_view(self) -> Self {
+        self.retired_asr_view(RETIRED_MACOS_ASR_TYPES)
     }
 
     pub fn revision(&self) -> u64 {
@@ -622,7 +663,8 @@ impl CredentialMetadata {
             .unwrap_or_default()
     }
 
-    /// Return the selected provider ID from enabled channel order or legacy fallback.
+    /// Returns the channel selected by the enabled channel order. Stores without
+    /// channel configuration retain their legacy active provider value.
     pub fn selected_provider(&self, slot: ProviderSlot) -> String {
         let kind = match slot {
             ProviderSlot::Asr => Some(ChannelKind::Asr),
@@ -1007,7 +1049,8 @@ impl CredentialMetadata {
     }
 }
 
-/// Return the first enabled channel, using its ID for credentials and `provider_type` for routing.
+/// Shared selection rule for status, channel UI and new request contexts.
+/// Use the channel id for credentials and its provider_type for protocol routing.
 pub(crate) fn first_enabled_channel(channels: &[ChannelSummary]) -> Option<&ChannelSummary> {
     channels
         .iter()
@@ -1035,6 +1078,8 @@ pub struct InMemoryCredentialStore {
 
 #[cfg(test)]
 impl InMemoryCredentialStore {
+    /// Seed one secret synchronously for test fixtures (issue #1032 tests need a
+    /// configured LLM channel without an async write).
     pub fn with_secret(self, key: CredentialKey, value: SecretValue) -> Self {
         self.values
             .write()
@@ -1718,6 +1763,8 @@ mod tests {
                 let repository = self.0.clone();
                 Box::pin(async move {
                     let snapshot = repository.load_metadata().await?;
+                    // Match the real vault's async I/O boundary: two callers
+                    // can read the same revision before either one saves it.
                     tokio::task::yield_now().await;
                     Ok(snapshot)
                 })

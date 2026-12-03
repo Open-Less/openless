@@ -193,7 +193,7 @@ export function DebugToolsSection() {
                 background: 'var(--ol-surface-2)',
                 border: '0.5px solid var(--ol-line-strong)',
                 maxWidth: 420,
-                wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
               }}
             >
               <div>
@@ -234,7 +234,7 @@ export function DebugToolsSection() {
                 whiteSpace: mobile ? 'normal' : 'nowrap',
                 overflow: mobile ? 'visible' : 'hidden',
                 textOverflow: mobile ? 'clip' : 'ellipsis',
-                wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
                 maxWidth: mobile ? '100%' : 220,
               }}
               title={exportMessage}
@@ -249,7 +249,7 @@ export function DebugToolsSection() {
                 fontSize: 11,
                 color: 'var(--ol-err)',
                 lineHeight: 1.45,
-                wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
                 maxWidth: mobile ? '100%' : 280,
               }}
               title={exportMessage}

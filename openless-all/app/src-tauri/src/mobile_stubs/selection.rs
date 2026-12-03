@@ -46,6 +46,10 @@ pub(crate) fn selection_insertion_target_is_captured(_target: &SelectionInsertio
     false
 }
 
+pub(crate) fn selection_insertion_target_is_cancelled(_target: &SelectionInsertionTarget) -> bool {
+    false
+}
+
 pub fn capture_selection_with_status() -> SelectionCaptureOutcome {
     SelectionCaptureOutcome {
         selection: capture_selection(),

@@ -124,12 +124,22 @@ impl AppCatalog {
 pub(crate) struct AppCatalogStore {
     path: Option<PathBuf>,
     base_url: Option<reqwest::Url>,
+    enrich_linux: bool,
     current: RwLock<AppCatalog>,
     refresh_gate: tokio::sync::Mutex<()>,
 }
 
 impl AppCatalogStore {
+    #[cfg(test)]
     pub(crate) fn open(data_dir: &Path, base_url: Option<reqwest::Url>) -> Self {
+        Self::open_with_linux_enrichment(data_dir, base_url, false)
+    }
+
+    pub(crate) fn open_with_linux_enrichment(
+        data_dir: &Path,
+        base_url: Option<reqwest::Url>,
+        enrich_linux: bool,
+    ) -> Self {
         let path = data_dir.join("input-app-catalog-cache.json");
         let catalog = read_or_default::<AppCatalog>(&path)
             .ok()
@@ -138,15 +148,17 @@ impl AppCatalogStore {
         Self {
             path: Some(path),
             base_url,
+            enrich_linux,
             current: RwLock::new(catalog),
             refresh_gate: tokio::sync::Mutex::new(()),
         }
     }
 
-    pub(crate) fn in_memory() -> Self {
+    pub(crate) fn in_memory_with_linux_enrichment(enrich_linux: bool) -> Self {
         Self {
             path: None,
             base_url: None,
+            enrich_linux,
             current: RwLock::new(AppCatalog::default()),
             refresh_gate: tokio::sync::Mutex::new(()),
         }
@@ -154,7 +166,7 @@ impl AppCatalogStore {
 
     pub(crate) fn snapshot(&self) -> AppCatalog {
         let mut catalog = self.current.read().unwrap().clone();
-        if cfg!(target_os = "linux") { linux::enrich(&mut catalog); }
+        if self.enrich_linux { linux::enrich(&mut catalog); }
         catalog
     }
 

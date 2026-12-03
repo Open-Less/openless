@@ -506,6 +506,14 @@ fn local_asr_backend_with_credentials(
     credentials: Arc<dyn CredentialStore>,
     active_provider: Option<&str>,
 ) -> (PathBuf, Arc<RecordingLocalAsrRuntime>, OpenLessBackend) {
+    local_asr_backend_with_config(credentials, active_provider, BackendConfig::default())
+}
+
+fn local_asr_backend_with_config(
+    credentials: Arc<dyn CredentialStore>,
+    active_provider: Option<&str>,
+    config: BackendConfig,
+) -> (PathBuf, Arc<RecordingLocalAsrRuntime>, OpenLessBackend) {
     let data_dir = std::env::temp_dir().join(format!(
         "openless-core-local-asr-contract-{}",
         uuid::Uuid::new_v4()
@@ -524,12 +532,81 @@ fn local_asr_backend_with_credentials(
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..config
         },
         dependencies,
     )
     .unwrap();
     (data_dir, runtime, backend)
+}
+
+#[tokio::test]
+async fn opening_a_backend_uses_one_profile_for_capabilities_activity_and_asr_storage() {
+    use openless_core::{BackendRepositories, PlatformCapabilities, PlatformProfile};
+    assert_eq!(
+        BackendConfig::default().platform_capabilities(),
+        &PlatformCapabilities::default()
+    );
+    for (profile, filename, namespace) in [
+        (
+            PlatformProfile::windows(),
+            "activity-apps-v2.json",
+            "OpenLess",
+        ),
+        (
+            PlatformProfile::macos(false),
+            "activity-apps.json",
+            "OpenLess",
+        ),
+        (
+            PlatformProfile::macos(true),
+            "activity-apps.json",
+            "OpenLess Dev",
+        ),
+    ] {
+        let capabilities = PlatformCapabilities {
+            platform: "custom-host".into(),
+            ..profile.capabilities.clone()
+        };
+        let profile = profile.with_capabilities(capabilities.clone());
+        let (dir, _, backend) = local_asr_backend_with_config(
+            Arc::new(InMemoryCredentialStore::default()),
+            None,
+            BackendConfig::for_profile(profile),
+        );
+        assert_eq!(backend.platform_capabilities(), &capabilities);
+        assert!(std::ptr::eq(
+            backend.platform_capabilities(),
+            &backend.platform_profile().capabilities
+        ));
+        backend
+            .repositories()
+            .activity
+            .bump_app("2025-06-01", Some("Editor"))
+            .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(filename)).unwrap()).unwrap();
+        assert_eq!(saved["2025-06-01"]["Editor"], 1);
+        let reopened =
+            BackendRepositories::open_with_profile(&dir, backend.platform_profile()).unwrap();
+        assert_eq!(
+            reopened.activity.app_counts("2025-").unwrap(),
+            vec![("Editor".to_string(), 1)]
+        );
+        let volume = dir.join("external");
+        std::fs::create_dir(&volume).unwrap();
+        let storage = backend
+            .services()
+            .local_asr
+            .set_models_base_dir(Some(volume.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.models_root_dir,
+            volume.join(namespace).join("models")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -675,10 +752,13 @@ async fn sherpa_channel_test_uses_the_sherpa_runtime() {
     let _ = std::fs::remove_dir_all(data_dir);
 }
 
-#[cfg(target_os = "windows")]
 #[tokio::test]
 async fn cloud_route_switches_to_local_when_unconfigured_or_disabled() {
-    let (data_dir, _, backend) = local_asr_backend();
+    let (data_dir, _, backend) = local_asr_backend_with_config(
+        Arc::new(InMemoryCredentialStore::default()),
+        None,
+        BackendConfig::for_profile(openless_core::PlatformProfile::windows()),
+    );
     let target =
         LocalAsrTarget::parse(LocalAsrRuntime::SherpaOnnx, "sense-voice-small-zh").unwrap();
     install_fixture(&data_dir, &target);

@@ -1,15 +1,36 @@
-//! Immutable session configuration snapshot for one dictation.
+//! Immutable configuration captured for one dictation session.
+//!
+//! Hosts and provider adapters receive this snapshot instead of re-reading
+//! mutable preferences while recording, transcribing, polishing or inserting.
 
 use crate::audio::AudioProcessingConfig;
 use crate::shared_types::{
-    AndroidInsertStrategy, ChineseScriptPreference, MacosNewlineMode, OutputLanguagePreference,
-    PasteShortcut, PipelineMode, UserPreferences, WindowsInsertionMode,
-    WindowsSendInputNewlineMode,
+    ChineseScriptPreference, OutputLanguagePreference, PipelineMode, UserPreferences,
 };
 use crate::style_packs::{translation_effective, StylePack};
 use crate::types::{DictationSession, PolishMode};
+use crate::{InsertionSessionPolicy, PlatformProfile};
 
 pub const ASR_PROMPT_CHAR_BUDGET: usize = 240;
+
+pub(crate) struct DictationCapturePolicy<'a> {
+    pub profile: &'a PlatformProfile,
+    pub insertion: InsertionSessionPolicy,
+    pub insertion_preferences: &'a UserPreferences,
+}
+
+impl<'a> DictationCapturePolicy<'a> {
+    pub(crate) fn without_inserter(
+        profile: &'a PlatformProfile,
+        preferences: &'a UserPreferences,
+    ) -> Self {
+        Self {
+            profile,
+            insertion: InsertionSessionPolicy::default(),
+            insertion_preferences: preferences,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DictationAudioSource {
@@ -18,7 +39,11 @@ pub enum DictationAudioSource {
     External,
 }
 
-/// Output intent for the current capture, including Android's `Undecided` state.
+/// Output intent for the current capture.
+///
+/// Android starts a capture before the user has decided whether it is an
+/// ordinary dictation or a quick note. The terminal gesture resolves the
+/// `Undecided` value without losing the already captured audio.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DictationOutputTarget {
     #[default]
@@ -61,18 +86,31 @@ impl Default for DictationStartOptions {
     }
 }
 
-/// User intent resolved when stopping a recording (e.g. translate or raw-only gesture).
+/// User intent that is only known when a recording is stopped.
+///
+/// Android's overlay keeps the existing gesture contract where a left swipe
+/// while recording means "finish and translate". All mutable settings remain
+/// frozen at start; this option may only select between the already captured
+/// normal and translation polish paths. `raw_requested` follows the same
+/// contract for the IME keyboard's own swipe-up-on-mic gesture: `Some(true)`
+/// switches the already-captured context to PolishMode::Raw ("原文") instead
+/// of whatever style pack/mode the session actually started with.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DictationStopOptions {
     pub translation_requested: Option<bool>,
     pub raw_requested: Option<bool>,
-    /// `Some(true)` finishes as quick note, `Some(false)` as dictation, `None` preserves target.
+    /// `Some(true)` finishes the active capture as a quick note;
+    /// `Some(false)` explicitly finishes it as ordinary dictation.
+    /// `None` preserves the current target, resolving Android's undecided
+    /// capture to ordinary dictation.
     pub quick_note: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderInvocation {
-    /// Stable channel identifier for reading channel-scoped credentials.
+    /// Stable channel identifier used to read channel-scoped credentials.
+    /// This is deliberately distinct from `provider_type`: users may configure
+    /// multiple channels backed by the same provider protocol.
     pub provider_id: String,
     /// Protocol/implementation routing key such as `volcengine`, `deepseek`,
     /// or `openai-compatible`.
@@ -80,7 +118,8 @@ pub struct ProviderInvocation {
     pub model: Option<String>,
     pub language: Option<String>,
     pub prompt: Option<String>,
-    /// Optional native runtime selector frozen with the session (e.g. `auto`/`gpu`/`cpu`).
+    /// Optional native runtime selector frozen with the session (for example
+    /// Foundry `auto`/`gpu`/`cpu`). Cloud providers normally leave it empty.
     pub runtime: Option<String>,
     /// Native model retention policy captured at session start.
     pub keep_loaded_secs: Option<u32>,
@@ -115,19 +154,24 @@ pub struct DictationPolishContext {
     pub translation_target_language: String,
     pub translation_active: bool,
     pub edit_plan_input: bool,
+    /// Selected text uses its own prompt envelope, separate from voice transcripts.
     pub selection_input: bool,
     pub chinese_script_preference: ChineseScriptPreference,
     pub output_language_preference: OutputLanguagePreference,
     pub llm_thinking_enabled: bool,
     pub context_window_minutes: u32,
-    /// Character threshold at or below which transcripts skip polish (0 = off).
+    /// Transcripts with at most this many non-whitespace characters skip
+    /// polish (0 = off). See `DictationContext::skips_polish_for_short_text`.
     pub polish_skip_max_chars: u32,
+    /// User-defined post-ASR policy, captured when the session starts.
     pub polish_strategy: crate::polish_strategy::PolishStrategyConfig,
+    /// Request-only overrides selected by the strategy for this transcript.
     pub polish_request_overrides: Option<crate::polish_strategy::PolishRequestOverrides>,
     pub front_app: Option<String>,
     pub cursor_context: Option<String>,
     /// Newest-first turns captured when the session starts.
     pub prior_turns: Vec<PolishHistoryTurn>,
+    /// Structured request-only text; never persisted or used as the transcript.
     pub document_context: Option<crate::host_document::CursorContext>,
 }
 
@@ -137,41 +181,30 @@ pub struct PolishHistoryTurn {
     pub polished_text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DictationInsertionContext {
-    pub enabled: bool,
-    pub observe_edits: bool,
-    pub streaming: bool,
-    pub save_streamed_text_to_clipboard: bool,
-    /// Show the live transcript as an underlined composition in the target (Windows TSF).
-    pub composition_input: bool,
-    pub insert_at_current_cursor: bool,
-    pub restore_clipboard_after_paste: bool,
-    pub paste_shortcut: PasteShortcut,
-    pub windows_insertion_mode: WindowsInsertionMode,
-    pub windows_sendinput_newline_mode: WindowsSendInputNewlineMode,
-    pub macos_newline_mode: MacosNewlineMode,
-    pub allow_non_tsf_fallback: bool,
-    pub android_insert_strategy: AndroidInsertStrategy,
-}
+pub use crate::settings::DictationInsertionContext;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingPlan {
     pub microphone_device_name: Option<String>,
     /// AEC 的扬声器参考源：空字符串 = 自动选默认监听源，`"off"` = 不采集参考。
     pub aec_reference_device_name: String,
-    /// Physical hotkey generation owning a provisional native capture.
+    /// The physical hotkey generation that owns a provisional capture, when
+    /// this context is promoted from the native staging path.
     pub capture_generation: Option<u64>,
     pub mute_during_recording: bool,
     /// Buffer the whole recording and start ASR only after the recorder stops.
     pub transcribe_after_stop: bool,
-    /// Whether the host may persist an audio archive to disk.
+    /// Whether the Host may create an audio archive at all. QA/Selection Voice
+    /// keep PCM in memory; successful-recording retention is a separate policy.
     pub archive_enabled: bool,
     pub archive_successful_recording: bool,
-    /// 主档案（`<session>.wav`）写处理后的 PCM；调试开关均关时为 false。
+    /// 主档案（`<session>.wav`）写「处理后」的 PCM。调试录音两个开关都关时为
+    /// false；quick note / undecided 这类功能必需档案永远为 true。
     pub archive_processed: bool,
     /// 额外再写一份「处理前」的 `<session>.raw.wav` 供 A/B 对照。
     pub archive_raw: bool,
+    /// A quick-note or undecided Android capture must not silently continue
+    /// without a disk archive when its path cannot be created.
     pub archive_required: bool,
     pub retention_days: u32,
     pub max_entries: Option<u32>,
@@ -183,9 +216,12 @@ pub struct RecordingPlan {
 pub struct DictationContext {
     /// Frozen opt-in consumed only by desktop clipboard adapters.
     pub dictation_references_enabled: bool,
+    /// Owned start-time alternatives. Later preference, routing and pack edits
+    /// cannot change either side of the toggle or a submitted parallel segment.
     pub(crate) style_choices: DictationStyleChoices,
     pub(crate) document_permission: Option<crate::host_document::permission::DocumentPermit>,
     pub(crate) input_app: Option<crate::app_style_routing::InputApp>,
+    pub(crate) front_app: crate::shared_types::FrontApp,
     /// Annotated built-in Raw prompt, captured before any later prompt changes.
     pub(crate) raw_passthrough_prompt: Option<String>,
     /// Frozen guidance applied only to the final ordinary dictation mode.
@@ -199,12 +235,17 @@ pub struct DictationContext {
     /// Runtime-only commands, captured only for voice-started dictation.
     pub voice_activation: Option<crate::voice_activation::VoiceActivationTextPolicy>,
     pub asr: ProviderInvocation,
-    /// Local sherpa-onnx fallback invocation for a failed cloud ASR call.
+    /// Local model a failed cloud ASR call is retried with, frozen at session
+    /// start (see local_asr_fallback()); None when the fallback doesn't apply.
     pub asr_fallback: Option<ProviderInvocation>,
     pub llm: ProviderInvocation,
-    /// Deferred LLM resolution error preserved in case translation is requested at stop.
+    /// Raw may start without an LLM. If translation is requested at stop,
+    /// preserve the start-time resolution failure instead of using a disabled
+    /// channel or silently selecting a newly configured provider.
     pub deferred_llm_error: Option<crate::errors::BackendError>,
-    /// Original polish style preserved while unconfigured LLM temporarily falls back to Raw.
+    /// Preserve the selected polish style while plain dictation temporarily
+    /// uses Raw because its LLM channel is not configured. The capture can be
+    /// retargeted to a destination that still requires polish before stopping.
     pub(crate) unconfigured_llm_raw: Option<(PolishMode, String)>,
     pub omni: ProviderInvocation,
     pub polish: DictationPolishContext,
@@ -259,7 +300,7 @@ impl DictationContext {
                 bundle_id: app.macos_bundle_id().map(str::to_owned),
             };
         }
-        crate::shared_types::split_front_app_opt(self.polish.front_app.as_deref())
+        self.front_app.clone()
     }
 
     pub(crate) fn capture(
@@ -270,6 +311,34 @@ impl DictationContext {
         recent_history: Vec<DictationSession>,
         options: &DictationStartOptions,
     ) -> Self {
+        Self::capture_with_policy(
+            preferences,
+            style_pack,
+            providers,
+            hotwords,
+            recent_history,
+            options,
+            DictationCapturePolicy::without_inserter(
+                &PlatformProfile::current_host_transitional(),
+                preferences,
+            ),
+        )
+    }
+
+    pub(crate) fn capture_with_policy(
+        preferences: &UserPreferences,
+        style_pack: &StylePack,
+        providers: DictationProviderInvocations,
+        hotwords: Vec<String>,
+        recent_history: Vec<DictationSession>,
+        options: &DictationStartOptions,
+        policy: DictationCapturePolicy<'_>,
+    ) -> Self {
+        let DictationCapturePolicy {
+            profile,
+            insertion,
+            insertion_preferences,
+        } = policy;
         let DictationProviderInvocations {
             mut asr,
             mut llm,
@@ -324,11 +393,11 @@ impl DictationContext {
         }
         let prior_turns =
             eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
-        let asr_fallback = local_asr_fallback(
-            preferences,
-            &asr,
-            crate::shared_types::PlatformCapabilities::current().supports_local_asr,
-        );
+        let asr_fallback =
+            local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
+        // 老版本只有总开关 `recordAudioForDebug`，两个子开关是后加的。升级后这两个
+        // 字段都是 false，如果直接按「两个都没开就不落盘」处理，已经打开调试录音的
+        // 用户会突然一段都录不到。所以两个子开关都没开时按「保存处理后」算。
         let debug_both_off =
             !preferences.debug_archive_processed && !preferences.debug_archive_raw;
         let debug_keep_processed =
@@ -344,6 +413,10 @@ impl DictationContext {
                 selection: DictationStyleSelection::Automatic,
             },
             input_app: None,
+            front_app: crate::shared_types::split_front_app_opt_with_profile(
+                options.front_app.as_deref(),
+                profile,
+            ),
             audio_source: options.audio_source,
             output_target: options.output_target,
             dictation_references_enabled: preferences.dictation_references_enabled,
@@ -353,6 +426,8 @@ impl DictationContext {
                 aec_reference_device_name: preferences.aec_reference_device_name.clone(),
                 capture_generation: None,
                 mute_during_recording: preferences.mute_during_recording,
+                // TextStream is explicitly a live ASR module; do not let an old
+                // batch-mode preference silently buffer its entire recording.
                 transcribe_after_stop: preferences.stable_transcription_enabled
                     && asr.provider_type != "experimental-textstream",
                 archive_enabled: options.output_target != DictationOutputTarget::AskComposer,
@@ -361,6 +436,8 @@ impl DictationContext {
                     DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided
                 ) || debug_keep_processed
                     || debug_keep_raw,
+                // Functional scratch audio must match the canonical PCM sent to ASR.
+                // Explicit raw-debug retention keeps its independently chosen source.
                 archive_processed: matches!(
                     options.output_target,
                     DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided
@@ -372,6 +449,8 @@ impl DictationContext {
                     DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided
                 ),
                 retention_days: preferences.history_retention_days,
+                // Recordings and transcript history have independent caps in
+                // the UI; only the age limit is shared with history.
                 max_entries: preferences.audio_recording_max_entries,
                 silence_after_ms: (preferences.silence_auto_stop_enabled
                     && preferences.hotkey.mode == crate::shared_types::HotkeyMode::Toggle)
@@ -424,42 +503,12 @@ impl DictationContext {
                 cursor_context: options.cursor_context.clone().and_then(non_blank_owned),
                 prior_turns,
             },
-            insertion: DictationInsertionContext {
-                enabled: options.insert_text
-                    && !matches!(
-                        options.output_target,
-                        DictationOutputTarget::QuickNote
-                            | DictationOutputTarget::Qa
-                            | DictationOutputTarget::VoiceEdit
-                            | DictationOutputTarget::AskComposer
-                    ),
-                observe_edits: preferences.vocabulary_learning_enabled
-                    || preferences.expression_learning_enabled,
-                streaming: !matches!(
-                    options.output_target,
-                    DictationOutputTarget::Undecided
-                        | DictationOutputTarget::QuickNote
-                        | DictationOutputTarget::Qa
-                        | DictationOutputTarget::VoiceEdit
-                        | DictationOutputTarget::AskComposer
-                ) && preferences.streaming_insert,
-                save_streamed_text_to_clipboard: preferences.streaming_insert_save_clipboard,
-                composition_input: cfg!(target_os = "windows")
-                    && preferences.windows_composition_input
-                    && preferences.windows_insertion_mode == WindowsInsertionMode::Tsf
-                    && !preferences.insert_at_current_cursor,
-                insert_at_current_cursor: preferences.insert_at_current_cursor,
-                restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
-                paste_shortcut: preferences.paste_shortcut,
-                windows_insertion_mode: preferences.windows_insertion_mode,
-                windows_sendinput_newline_mode: preferences.windows_sendinput_newline_mode,
-                macos_newline_mode: crate::streaming_insert::resolve_macos_newline_mode(
-                    preferences.macos_newline_mode,
-                    options.front_app.as_deref(),
-                ),
-                allow_non_tsf_fallback: preferences.allow_non_tsf_insertion_fallback,
-                android_insert_strategy: preferences.android_insert_strategy,
-            },
+            insertion: DictationInsertionContext::from_preferences(
+                preferences,
+                insertion_preferences,
+                options,
+                insertion,
+            ),
         }
     }
 
@@ -487,6 +536,8 @@ impl DictationContext {
         updated.polish.style_pack_id = pack.id.clone();
         updated.polish.style_pack_name = pack.name.clone();
         updated.polish.style_system_prompt = crate::style_packs::dictation_style_prompt(pack);
+        // History turns belong to the original style. Never feed them into
+        // a newly selected style or re-read mutable history mid-recording.
         updated.polish.prior_turns = if pack.id == self.style_choices.automatic.id {
             self.style_choices.automatic_prior_turns.clone()
         } else { Vec::new() };
@@ -600,6 +651,7 @@ impl DictationContext {
                     self.polish.style_system_prompt = base.to_owned();
                 }
             } else if !unconfigured_raw
+                // Guidance may refine an existing polish task, never create one for canonical Raw.
                 && self.uses_llm_polisher()
                 && !self.polish.style_system_prompt.ends_with(instructions)
             {
@@ -675,11 +727,15 @@ impl DictationContext {
         system
     }
 
+    /// Build the exact system prompt captured for this session.
     pub fn effective_polish_system_prompt(&self) -> String {
         self.effective_polish_prompts("").0
     }
 
-    /// Return whether this session runs an LLM polisher (false for untouched Raw or Q&A).
+    /// Match the legacy dictation rule: the untouched built-in Raw style is a
+    /// true passthrough and must not require an LLM channel or open an LLM request.
+    /// A custom Raw prompt and every translation request still use the
+    /// polisher.
     pub fn uses_llm_polisher(&self) -> bool {
         self.output_target != DictationOutputTarget::Qa
             && (self.polish.translation_active
@@ -689,7 +745,9 @@ impl DictationContext {
                     && self.raw_passthrough_prompt.as_ref() != Some(&self.polish.style_system_prompt)))
     }
 
-    /// Return whether this session is plain dictation output (insert or save).
+    /// Plain dictation whose polished text is simply inserted or saved. Voice Edit
+    /// needs the LLM's draft, Cloud Note delivers polished output, and Q&A never
+    /// polishes; those keep their existing LLM semantics (issue #1032).
     pub(crate) fn is_plain_dictation_output(&self) -> bool {
         matches!(
             self.output_target,
@@ -700,7 +758,10 @@ impl DictationContext {
             && !self.polish.selection_input
     }
 
-    /// Return whether `transcript` skips polish under the short-text threshold (never skips translation).
+    /// Issue #1032: a short transcript (at most `polish_skip_max_chars`
+    /// non-whitespace characters) is inserted as raw ASR text without an LLM
+    /// call. Translation is never skipped because its output language differs
+    /// from the transcript. A threshold of 0 disables the rule.
     pub fn skips_polish_for_short_text(&self, transcript: &str) -> bool {
         if self.polish.polish_skip_max_chars == 0
             || self.polish.translation_active
@@ -723,7 +784,9 @@ impl DictationContext {
         updated
     }
 
-    /// Mark this session as Raw due to an unconfigured LLM while preserving the original style.
+    /// Mark this session as using Raw only because its LLM channel is not
+    /// configured. Keep the original style so a later destination change can
+    /// restore the polish path.
     pub(crate) fn with_unconfigured_llm_raw(&self) -> Self {
         let mut updated = self.clone();
         if updated.unconfigured_llm_raw.is_none() {
@@ -736,7 +799,12 @@ impl DictationContext {
         updated
     }
 
-    /// Switch this session to the built-in Raw style at stop time when `requested` is true.
+    /// Switches to the built-in Raw ("原文") style at stop time, the same
+    /// way with_translation_requested() switches translation on — matches
+    /// the exact mode+prompt pair uses_llm_polisher() checks for the
+    /// "untouched built-in Raw style" passthrough case, so this genuinely
+    /// skips the LLM polish step (not just prompts it to pass the text
+    /// through unchanged).
     pub(crate) fn with_raw_requested(&self, requested: bool) -> Self {
         if !requested {
             return self.clone();
@@ -789,7 +857,9 @@ pub fn build_asr_prompt(phrases: &[String]) -> Option<String> {
     Some(format!("{}.", included.join(", ")))
 }
 
-/// Filter recent successful turns from the same style pack in newest-first order.
+/// Keep only recent successful turns from the same style pack. The input and
+/// output are newest-first so providers can reverse them when building chat
+/// messages.
 pub fn eligible_polish_context_turns(
     sessions: Vec<DictationSession>,
     active_style_pack_id: &str,
@@ -818,7 +888,8 @@ pub fn eligible_polish_context_turns(
         .collect()
 }
 
-/// Return whether `provider` executes ASR locally on-device.
+/// Providers that recognize on this device: no network is involved, so a
+/// session on one of them treats polish as optional (see dictation_engine).
 pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
     matches!(
         provider,
@@ -836,15 +907,20 @@ pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
     ) || crate::experimental_asr::ExperimentalAsrModel::from_provider(provider).is_some()
 }
 
-/// Build the local sherpa-onnx fallback invocation for a cloud ASR session, if enabled and applicable.
+/// The sherpa-onnx model a failed cloud ASR call falls back to: only when the
+/// user enabled it, this host supports Sherpa, the session uses one of the
+/// shared cloud providers (a local provider has nothing to fall back to) and a
+/// model is selected. Built from the same preferences a manual switch to the
+/// local model would use; whether the model is actually installed is left to
+/// the native engine, which refuses to start without it.
 pub(crate) fn local_asr_fallback(
     preferences: &UserPreferences,
     asr: &ProviderInvocation,
-    local_asr_supported: bool,
+    supports_sherpa_fallback: bool,
 ) -> Option<ProviderInvocation> {
     if preferences.pipeline_mode == PipelineMode::Deepseek
         || !preferences.local_asr_fallback_enabled
-        || !local_asr_supported
+        || !supports_sherpa_fallback
         || !crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
             .contains(&asr.provider_type.as_str())
     {
@@ -949,7 +1025,42 @@ mod tests {
         assert_eq!(fallback.model.as_deref(), Some("sense-voice-small-zh"));
         assert_eq!(fallback.language.as_deref(), Some("zh"));
         assert_eq!(fallback.keep_loaded_secs, Some(300));
+        // Hotwords carry over from the session's ASR prompt.
         assert_eq!(fallback.prompt.as_deref(), Some("OpenLess."));
+    }
+
+    #[test]
+    fn mobile_cloud_standby_depends_on_sherpa_availability() {
+        let standalone = crate::PlatformCapabilities {
+            platform: "android".into(),
+            supports_in_app_dictation: true,
+            ..Default::default()
+        };
+        let prefs = fallback_preferences();
+        for (profile, advertised_local, sherpa) in [
+            (PlatformProfile::android(true).with_capabilities(standalone.clone()), false, true),
+            (PlatformProfile::android(false).with_capabilities(standalone), false, false),
+            (PlatformProfile::ios(), true, false),
+        ] {
+            assert_eq!(profile.capabilities.supports_local_asr, advertised_local);
+            let context = DictationContext::capture_with_policy(
+                &prefs,
+                &builtin_style_pack_for_mode(PolishMode::Raw),
+                DictationProviderInvocations::new(
+                    cloud_asr(),
+                    ProviderInvocation::for_provider("ark"),
+                    ProviderInvocation::for_provider("custom"),
+                ),
+                Vec::new(),
+                Vec::new(),
+                &DictationStartOptions::default(),
+                DictationCapturePolicy::without_inserter(&profile, &prefs),
+            );
+            assert_eq!(
+                context.asr_fallback.as_ref().map(|asr| asr.provider_type.as_str()),
+                sherpa.then_some("sherpa-onnx-local"),
+            );
+        }
     }
 
     #[test]
@@ -958,7 +1069,9 @@ mod tests {
         let mut off = preferences.clone();
         off.local_asr_fallback_enabled = false;
         assert_eq!(local_asr_fallback(&off, &cloud_asr(), true), None);
+        // Platforms without local ASR.
         assert_eq!(local_asr_fallback(&preferences, &cloud_asr(), false), None);
+        // A local (or unknown) provider has nothing to fall back to.
         let local = ProviderInvocation::for_provider("sherpa-onnx-local");
         assert_eq!(local_asr_fallback(&preferences, &local, true), None);
         let unknown = ProviderInvocation::for_provider("experimental-textstream");
@@ -1094,6 +1207,8 @@ mod tests {
         );
         assert_eq!(context.recording.audio_processing.dsp.noise_strength, 33);
         assert_eq!(context.asr.model.as_deref(), Some("qwen3-asr-1.7b"));
+        // Audio archives have their own user-visible limit. History retention
+        // may be much larger and must not silently override the recording cap.
         assert_eq!(context.recording.max_entries, Some(7));
         assert_eq!(
             context.insertion.windows_sendinput_newline_mode,
@@ -1118,6 +1233,13 @@ mod tests {
         assert!(prompt.chars().count() <= ASR_PROMPT_CHAR_BUDGET);
     }
 
+    // 调试录音的两个开关独立生效：
+    // - 总开关关 → 不落盘
+    // - 总开关开、子开关都关（老版本只有总开关的配置）→ 主档案存处理后
+    // - 只开处理后 → 主档案存处理后
+    // - 只开处理前 → 主档案存原始（功能不减），不额外多一份
+    // - 都开 → 主档案 + `<session>.raw.wav`
+    // quick note 这类功能必需档案不受开关影响。
     #[test]
     fn debug_archive_switches_decide_what_the_host_writes() {
         fn plan(processed: bool, raw: bool) -> (bool, bool, bool) {
@@ -1147,11 +1269,13 @@ mod tests {
             )
         }
 
+        // 老配置迁移：只有总开关，两个子开关都没开 → 仍然保存处理后。
         assert_eq!(plan(false, false), (true, true, false));
         assert_eq!(plan(true, false), (true, true, false));
         assert_eq!(plan(false, true), (true, false, true));
         assert_eq!(plan(true, true), (true, true, true));
 
+        // quick note 必须始终有处理后档案，否则播放与本地回退会失去 PCM。
         let preferences = UserPreferences {
             record_audio_for_debug: false,
             debug_archive_processed: false,
@@ -1293,17 +1417,22 @@ mod tests {
     fn short_text_polish_skip_respects_threshold_and_translation() {
         let mut context = DictationContext::default();
 
+        // 0 disables the rule entirely.
         context.polish.polish_skip_max_chars = 0;
         assert!(!context.skips_polish_for_short_text("确定"));
 
         context.polish.polish_skip_max_chars = 4;
+        // Whitespace is not counted: "a b c d" is 4 characters.
         assert!(context.skips_polish_for_short_text("a b c d"));
+        // Exactly at the limit skips; one over does not.
         assert!(context.skips_polish_for_short_text("确定重试"));
         assert!(!context.skips_polish_for_short_text("确定重试好"));
 
+        // Translation output differs from the transcript, so it is never skipped.
         context.polish.translation_active = true;
         assert!(!context.skips_polish_for_short_text("确定"));
 
+        // Voice Edit and Cloud Note depend on the LLM output; only plain dictation skips.
         context.polish.translation_active = false;
         context.output_target = DictationOutputTarget::VoiceEdit;
         assert!(!context.skips_polish_for_short_text("确定"));

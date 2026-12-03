@@ -93,7 +93,10 @@ mod tests {
     use super::*;
     fn test_host(dir: &std::path::Path) -> std::sync::Arc<crate::Host> {
         let backend = openless_core::OpenLessBackend::new(
-            openless_core::BackendConfig { data_dir: dir.to_owned(), ..Default::default() },
+            openless_core::BackendConfig {
+                data_dir: dir.to_owned(),
+                ..openless_core::BackendConfig::for_profile(openless_linux_host::default_linux_platform_profile())
+            },
             openless_core::BackendDependencies::unsupported(),
         ).unwrap();
         let (host_events, _) = tokio::sync::broadcast::channel(16);

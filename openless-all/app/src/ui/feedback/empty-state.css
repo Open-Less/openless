@@ -286,7 +286,7 @@
   line-height: 1.45;
   color: var(--ol-ink-3);
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   max-height: 120px;
   overflow-y: auto;
 }

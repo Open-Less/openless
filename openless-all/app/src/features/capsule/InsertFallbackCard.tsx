@@ -178,7 +178,7 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
             userSelect: 'text',
             cursor: 'text',
             whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
+            overflowWrap: 'anywhere',
             marginBottom: 10,
           }}
         >

@@ -4,7 +4,7 @@ export const experimentalAsrEn = {
   recommended: 'Recommended · Live streaming',
   textStreamLabel: 'TextStream (local · streaming)',
   textStreamDescription:
-    'About 1.9 GB of model files plus isolated runtime components · Apple Silicon, macOS 14+ · multilingual live Draft / Finalized transcription. Setup does not load inference.',
+    'About 1.9 GB of model files plus isolated runtime components · Apple Silicon, macOS 14+ · multilingual live Draft / Finalized transcription. Setup does not load inference.',
   streamHint:
     'While recording, local apps may subscribe to http://localhost:7890/stream. Drafts can change; only the completed transcript is saved to OpenLess history. The worker and endpoint stop with the recording.',
   appleSiliconMac14Required: 'Requires Apple Silicon and macOS 14 or later.',
@@ -16,9 +16,9 @@ export const experimentalAsrEn = {
   deleteHint:
     'Switching off cancels the task, releases inference and removes its automatic channel. Downloaded files are kept; delete them separately when no longer needed.',
   senseVoiceDescription:
-    'About 240 MB · Mandarin, Cantonese, English, Japanese and Korean · local CPU inference.',
+    'About 240 MB · Mandarin, Cantonese, English, Japanese and Korean · local CPU inference.',
   gemmaDescription:
-    'About 715 MB · English only · Apple Silicon, macOS 15+ · Core ML. This is speech-to-text, not a language model or a multimodal generation provider. Recognition is experimental; results may contain errors.',
+    'About 715 MB · English only · Apple Silicon, macOS 15+ · Core ML. This is speech-to-text, not a language model or a multimodal generation provider. Recognition is experimental; results may contain errors.',
   desktopRuntimeRequired: 'This local inference runtime is not available on this platform yet.',
   appleSiliconMac15Required: 'Requires Apple Silicon and macOS 15 or later.',
   downloadProgress: '{{name}} download progress',
@@ -56,7 +56,7 @@ export const experimentalAsrZhCN: typeof experimentalAsrEn = {
   recommended: '推荐 · 实时流式',
   textStreamLabel: 'TextStream（本地 · 流式）',
   textStreamDescription:
-    '模型文件约 1.9 GB，首次开启还需下载独立运行组件 · Apple Silicon、macOS 14 及以上 · 多语种实时草稿与确认文本。安装过程不加载推理。',
+    '模型文件约 1.9 GB，首次开启还需下载独立运行组件 · Apple Silicon、macOS 14 及以上 · 多语种实时草稿与确认文本。安装过程不加载推理。',
   streamHint:
     '录音期间，本机应用可订阅 http://localhost:7890/stream。草稿可能修订，整段确认后保存至 OpenLess 历史；结束录音即退出运行进程和接口。',
   appleSiliconMac14Required: '需要 Apple Silicon 芯片及 macOS 14 或更高版本。',
@@ -65,9 +65,9 @@ export const experimentalAsrZhCN: typeof experimentalAsrEn = {
   retiredHint: '该功能已下架，请去实验性与扩展里面',
   deleteHint:
     '关闭开关会取消任务、释放推理引擎并移除自动渠道，保留已下载文件；不再需要时可单独删除模型。',
-  senseVoiceDescription: '约 240 MB · 普通话、粤语、英语、日语、韩语 · 本地 CPU 推理。',
+  senseVoiceDescription: '约 240 MB · 普通话、粤语、英语、日语、韩语 · 本地 CPU 推理。',
   gemmaDescription:
-    '约 715 MB · 仅英语 · Apple Silicon、macOS 15 及以上 · Core ML 推理。这是语音转文字模型，不是语言模型或多模态生成服务。识别效果仍属实验性，可能出现错词。',
+    '约 715 MB · 仅英语 · Apple Silicon、macOS 15 及以上 · Core ML 推理。这是语音转文字模型，不是语言模型或多模态生成服务。识别效果仍属实验性，可能出现错词。',
   desktopRuntimeRequired: '此平台暂未接入该本地推理引擎。',
   appleSiliconMac15Required: '需要 Apple Silicon 芯片及 macOS 15 或更高版本。',
   downloadProgress: '{{name}} 下载进度',
@@ -103,7 +103,7 @@ export const experimentalAsrZhTW: typeof experimentalAsrEn = {
   recommended: '推薦 · 即時串流',
   textStreamLabel: 'TextStream（本機 · 串流）',
   textStreamDescription:
-    '模型約 1.9 GB，首次啟用另需下載獨立執行元件 · Apple Silicon、macOS 14 以上 · 多語言即時草稿與確認文字。安裝不載入推論。',
+    '模型約 1.9 GB，首次啟用另需下載獨立執行元件 · Apple Silicon、macOS 14 以上 · 多語言即時草稿與確認文字。安裝不載入推論。',
   streamHint:
     '錄音時本機應用可訂閱 http://localhost:7890/stream。草稿可修訂，整段確認後儲存至歷史；結束即退出執行程序與介面。',
   appleSiliconMac14Required: '需要 Apple Silicon 晶片及 macOS 14 或更新版本。',
@@ -112,9 +112,9 @@ export const experimentalAsrZhTW: typeof experimentalAsrEn = {
   retiredHint: '該功能已下架，請去實驗性與擴充裡面',
   deleteHint:
     '關閉會取消工作、釋放推論引擎並移除自動管道，保留已下載檔案；不再需要時可另行刪除模型。',
-  senseVoiceDescription: '約 240 MB · 國語、粵語、英語、日語、韓語 · 本機 CPU 推論。',
+  senseVoiceDescription: '約 240 MB · 國語、粵語、英語、日語、韓語 · 本機 CPU 推論。',
   gemmaDescription:
-    '約 715 MB · 僅英語 · Apple Silicon、macOS 15 以上 · Core ML 推論。這是語音轉文字模型，不是語言模型或多模態生成服務。辨識效果仍屬實驗性，可能出現錯詞。',
+    '約 715 MB · 僅英語 · Apple Silicon、macOS 15 以上 · Core ML 推論。這是語音轉文字模型，不是語言模型或多模態生成服務。辨識效果仍屬實驗性，可能出現錯詞。',
   desktopRuntimeRequired: '此平台尚未接入該本機推論引擎。',
   appleSiliconMac15Required: '需要 Apple Silicon 晶片及 macOS 15 或更新版本。',
   downloadProgress: '{{name}} 下載進度',

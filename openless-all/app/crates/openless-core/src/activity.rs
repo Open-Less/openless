@@ -4,15 +4,10 @@ use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::{atomic_write, persistence_error};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 const ACTIVITY_RETENTION_DAYS: usize = 731;
-const ACTIVITY_APPS_FILE: &str = if cfg!(target_os = "windows") {
-    "activity-apps-v2.json"
-} else {
-    "activity-apps.json"
-};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,16 +100,36 @@ struct ActivityState {
 }
 pub struct ActivityStore {
     path: Option<PathBuf>,
+    apps_file: String,
     cache: Mutex<ActivityState>,
     apps: Mutex<Option<BTreeMap<String, BTreeMap<String, u32>>>>,
 }
 impl ActivityStore {
     pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
-        Self::at_path(data_dir.as_ref().join("activity.json"))
+        Self::at_data_dir_with_apps_file(
+            data_dir,
+            crate::PlatformProfile::current_host_transitional().activity_apps_file,
+        )
+    }
+    pub fn at_data_dir_with_apps_file(
+        data_dir: impl AsRef<Path>,
+        apps_file: impl Into<String>,
+    ) -> Result<Self, BackendError> {
+        Self::at_path_with_apps_file(data_dir.as_ref().join("activity.json"), apps_file)
     }
     pub fn at_path(path: PathBuf) -> Result<Self, BackendError> {
+        Self::at_path_with_apps_file(
+            path,
+            crate::PlatformProfile::current_host_transitional().activity_apps_file,
+        )
+    }
+    pub fn at_path_with_apps_file(
+        path: PathBuf,
+        apps_file: impl Into<String>,
+    ) -> Result<Self, BackendError> {
+        let apps_file = apps_file.into();
+        let apps_path = resolve_apps_path(&path, &apps_file)?;
         let days = read_days(&path)?;
-        let apps_path = path.with_file_name(ACTIVITY_APPS_FILE);
         let apps = match std::fs::read(&apps_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
@@ -122,6 +137,7 @@ impl ActivityStore {
         };
         Ok(Self {
             path: Some(path),
+            apps_file,
             apps: Mutex::new(apps),
             cache: Mutex::new(ActivityState {
                 days,
@@ -132,6 +148,7 @@ impl ActivityStore {
     pub fn in_memory() -> Self {
         Self {
             path: None,
+            apps_file: crate::PlatformProfile::current_host_transitional().activity_apps_file,
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
                 days: BTreeMap::new(),
@@ -140,6 +157,7 @@ impl ActivityStore {
         }
     }
 
+    /// Application aggregates are local and independent of history retention and sync documents.
     pub fn bump_app(&self, date: &str, name: Option<&str>) -> Result<(), BackendError> {
         let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
             return Ok(());
@@ -169,7 +187,7 @@ impl ActivityStore {
         if let Some(path) = &self.path {
             let bytes = serde_json::to_vec_pretty(&next)
                 .map_err(|_| persistence_error("encode application activity"))?;
-            atomic_write(&path.with_file_name(ACTIVITY_APPS_FILE), &bytes)?;
+            atomic_write(&path.with_file_name(&self.apps_file), &bytes)?;
         }
         *state = Some(next);
         Ok(())
@@ -195,6 +213,7 @@ impl ActivityStore {
         Ok(result)
     }
 
+    /// Memory-only Host identity attachment; it never attributes imported totals to this device.
     pub(crate) fn bind_sync_device(&self, device: &str) -> Result<(), BackendError> {
         if device.is_empty() {
             return Err(persistence_error("missing activity source device"));
@@ -362,6 +381,7 @@ impl ActivityStore {
         for bucket in days.values_mut() {
             bucket.stats = totals(&bucket.source_contributions);
         }
+        // Restoration is complete, independent of the normal rolling retention policy.
         let bytes = serde_json::to_vec_pretty(&days)
             .map_err(|_| persistence_error("encode restored activity"))?;
         let mut state = self.lock_cache()?;
@@ -376,6 +396,33 @@ impl ActivityStore {
         })
     }
 }
+fn resolve_apps_path(activity_path: &Path, apps_file: &str) -> Result<PathBuf, BackendError> {
+    let mut components = Path::new(apps_file).components();
+    let single_normal =
+        matches!((components.next(), components.next()), (Some(Component::Normal(_)), None));
+    let safe_ascii = !apps_file.is_empty()
+        && apps_file
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    if !safe_ascii || !single_normal {
+        return Err(persistence_error("invalid application activity filename"));
+    }
+    let Some(activity_name) = activity_path.file_name() else {
+        return Err(persistence_error("invalid activity store path"));
+    };
+    let apps_path = activity_path.with_file_name(apps_file);
+    let collides = apps_path == activity_path
+        || activity_name
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(apps_file));
+    if collides {
+        return Err(persistence_error(
+            "application activity filename must differ from activity store filename",
+        ));
+    }
+    Ok(apps_path)
+}
+
 fn valid_date(date: &str) -> bool {
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .is_ok_and(|value| value.format("%Y-%m-%d").to_string() == date)
@@ -384,6 +431,76 @@ fn valid_date(date: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_apps_file_persists_independently_of_the_default_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-custom-app-activity-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let default_path = dir.join("activity-apps.json");
+        let default_bytes = br#"{"2026-01-01":{"Default":3}}"#;
+        std::fs::write(&default_path, default_bytes).unwrap();
+        let store = ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps-v2.json").unwrap();
+        assert!(store.app_counts("2026-").unwrap().is_empty());
+        store.bump_app("2026-01-01", Some("Custom")).unwrap();
+        drop(store);
+
+        let reopened =
+            ActivityStore::at_path_with_apps_file(dir.join("activity.json"), "activity-apps-v2.json")
+                .unwrap();
+        assert_eq!(
+            reopened.app_counts("2026-").unwrap(),
+            vec![("Custom".into(), 1)]
+        );
+        assert_eq!(std::fs::read(&default_path).unwrap(), default_bytes);
+        let default = ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps.json").unwrap();
+        assert_eq!(default.app_counts("2026-").unwrap(), vec![("Default".into(), 3)]);
+        default.bump_app("2026-01-01", Some("Default")).unwrap();
+        assert_eq!(
+            reopened.app_counts("2026-").unwrap(),
+            vec![("Custom".into(), 1)]
+        );
+        drop((default, reopened));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_colliding_or_path_like_apps_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-invalid-app-activity-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ActivityStore::at_data_dir(&dir).unwrap();
+        store.bump("2026-01-01", 4, 250).unwrap();
+        drop(store);
+
+        for invalid in [
+            "activity.json",
+            "ACTIVITY.JSON",
+            "",
+            ".",
+            "..",
+            "nested/activity-apps.json",
+            "nested\\activity-apps.json",
+            "/tmp/activity-apps.json",
+            "activite\u{0301}.json",
+        ] {
+            assert!(
+                ActivityStore::at_data_dir_with_apps_file(&dir, invalid).is_err(),
+                "expected invalid apps_file {invalid:?} to be rejected"
+            );
+        }
+
+        let reopened = ActivityStore::at_data_dir(&dir).unwrap();
+        let days = reopened.snapshot().unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].count, 1);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn app_counts_persist_by_year_without_history_or_content() {

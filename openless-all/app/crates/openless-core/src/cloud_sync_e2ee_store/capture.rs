@@ -70,12 +70,27 @@ impl CoreSyncStore {
                 )
                 .collect();
             for tombstone in &baseline.tombstones {
-                if present.insert((tombstone.kind, tombstone.id.clone())) {
+                if self.permits_sync_document(tombstone.kind, &tombstone.id)
+                    && present.insert((tombstone.kind, tombstone.id.clone()))
+                {
                     current.tombstones.push(tombstone.clone());
                 }
             }
+            let profile = self.inner.repositories.preferences.platform_profile();
             for old in &baseline.documents {
-                if present.insert((old.kind, old.id.clone())) {
+                if !self.permits_sync_document(old.kind, &old.id)
+                    || !present.insert((old.kind, old.id.clone()))
+                {
+                    continue;
+                }
+                if old.kind == DocumentKind::Preferences
+                    && registry::preference_field(&old.id).is_none()
+                    && profile.preference_extension(&old.id).is_none()
+                {
+                    // Losing a declaration leaves the receiver's disk value private. Only
+                    // the common ancestor can stand in for this unobserved preference.
+                    current.documents.push(old.clone());
+                } else {
                     current.tombstones.push(Tombstone {
                         id: old.id.clone(),
                         kind: old.kind,
@@ -193,6 +208,23 @@ impl CoreSyncStore {
         }
         .map_err(|error| capture_backend_error("credentials", error))?;
         validate_credential_set(&credentials.channels, &credentials.credentials)?;
+        let retained_documents = state
+            .retained_documents
+            .iter()
+            .filter(|doc| {
+                if doc.kind != DocumentKind::Preferences {
+                    return true;
+                }
+                repositories
+                    .preferences
+                    .platform_profile()
+                    .preference_extension(&doc.id)
+                    .is_none_or(|spec| {
+                        spec.permits_sync() && preferences.expose().get(&doc.id).is_none()
+                    })
+            })
+            .cloned()
+            .collect();
         Ok(ExportSnapshot {
             source_device: self.inner.device.clone(),
             exported_at: chrono::Utc::now().to_rfc3339(),
@@ -209,8 +241,13 @@ impl CoreSyncStore {
             history,
             activity,
             window_positions,
-            retained_documents: state.retained_documents.clone(),
-            tombstones: state.tombstones.clone(),
+            retained_documents,
+            tombstones: state
+                .tombstones
+                .iter()
+                .filter(|mark| self.permits_sync_document(mark.kind, &mark.id))
+                .cloned()
+                .collect(),
         })
     }
 

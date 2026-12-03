@@ -1,3 +1,5 @@
+//! One repository opening and one native provider/model/recorder dependency graph.
+//! Construction performs no recognition, microphone start or provider request.
 use crate::{asr, capture_host::CaptureHost};
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendRepositories, CredentialStore,
@@ -31,7 +33,10 @@ pub fn construct(
     credentials: Arc<dyn CredentialStore>,
     spawner: Arc<dyn TaskSpawner>,
 ) -> Result<NativeGraph, BackendError> {
-    let repositories = BackendRepositories::open(&config.data_dir)?;
+    // Core owns preference salvage, style synchronization and recovery fences.
+    // Reuse this exact store in Core.new rather than reopening/potentially writing
+    // a second PreferencesStore just to choose the model directory.
+    let repositories = BackendRepositories::open_with_profile(&config.data_dir, &config.platform_profile)?;
     let preferences = repositories.preferences.get();
     let ports = asr::build(
         credentials.clone(),
@@ -58,6 +63,8 @@ pub fn construct(
         ProviderService::new(credentials, spawner)
             .with_native_transcription(ports.transcription.clone()),
     );
+    // Platform feedback, insertion and other unported effects stay explicitly
+    // Unsupported. Attaching engines is not permission to enable a UI control.
     let backend = Arc::new(OpenLessBackend::new_with_repositories(
         config,
         deps,
@@ -94,6 +101,8 @@ mod tests {
             BackendConfig {
                 data_dir: root.clone(),
                 cache_dir: root.join("cache"),
+                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+                    .with_capabilities(Default::default()),
                 ..Default::default()
             },
             Arc::new(openless_core::credentials::InMemoryCredentialStore::default()),

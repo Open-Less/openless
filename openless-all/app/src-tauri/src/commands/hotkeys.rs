@@ -41,7 +41,7 @@ pub fn set_translation_hotkey(
     let binding = binding.unwrap_or_else(ShortcutBinding::unassigned);
     let mut prefs = coord.backend().get_preferences();
     prefs.translation_hotkey = binding;
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
@@ -52,7 +52,7 @@ pub fn set_skip_auto_style_hotkey(
 ) -> Result<(), String> {
     let mut prefs = coord.backend().get_preferences();
     prefs.skip_auto_style_hotkey = binding.unwrap_or_else(ShortcutBinding::unassigned);
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
@@ -68,7 +68,7 @@ pub fn set_switch_style_hotkey(
     }
     let mut prefs = coord.backend().get_preferences();
     prefs.switch_style_hotkey = binding;
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
@@ -84,7 +84,7 @@ pub fn set_open_app_hotkey(
     }
     let mut prefs = coord.backend().get_preferences();
     prefs.open_app_hotkey = binding;
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
@@ -100,7 +100,7 @@ pub fn set_quick_note_hotkey(
     }
     let mut prefs = coord.backend().get_preferences();
     prefs.quick_note_hotkey = binding;
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
@@ -118,7 +118,7 @@ pub fn set_selection_polish_hotkey(
     }
     let mut next = coord.backend().get_preferences();
     next.selection_polish_hotkey = binding;
-    reject_hotkey_collisions(&next)?;
+    openless_core::reject_hotkey_collisions_with_rules(&next, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, next)
 }
 
@@ -129,7 +129,9 @@ pub fn set_style_pack_hotkeys(
     hotkeys: Vec<StylePackHotkey>,
 ) -> Result<(), String> {
     let mut preferences = coord.backend().get_preferences();
-    reject_style_pack_hotkey_conflicts(&hotkeys, &preferences)?;
+    openless_core::reject_style_pack_hotkey_conflicts_with_rules(
+        &hotkeys, &preferences, coord.backend().platform_profile().shortcut_rules.as_ref(),
+    )?;
     preferences.style_pack_hotkeys = hotkeys;
     super::settings::persist_strict_settings(&coord, preferences)
 }

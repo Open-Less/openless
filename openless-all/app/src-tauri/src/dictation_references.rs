@@ -332,10 +332,11 @@ mod tests {
     use super::*;
     fn collection(dir: PathBuf) -> Collection { Collection { dir, started: Instant::now(), collector: Collector::default(), filter: ClipboardFilter::new(10), notice: None } }
     fn authorized_backend(root: &std::path::Path) -> (Arc<openless_core::OpenLessBackend>, Arc<openless_core::PreferencesStore>) {
-        let repositories = openless_core::BackendRepositories::open(root).unwrap();
+        let platform_profile = crate::build_identity::platform_profile().with_capabilities(Default::default());
+        let repositories = openless_core::BackendRepositories::open_with_profile(root, &platform_profile).unwrap();
         let preferences = repositories.preferences.clone();
         let mut value = preferences.get(); value.dictation_references_enabled = true; preferences.set(value).unwrap();
-        let backend = Arc::new(openless_core::OpenLessBackend::new_with_repositories(openless_core::BackendConfig { data_dir: root.into(), ..Default::default() }, openless_core::BackendDependencies::unsupported(), repositories).unwrap());
+        let backend = Arc::new(openless_core::OpenLessBackend::new_with_repositories(openless_core::BackendConfig { data_dir: root.into(), platform_profile, ..Default::default() }, openless_core::BackendDependencies::unsupported(), repositories).unwrap());
         (backend, preferences)
     }
     #[test]
@@ -401,10 +402,11 @@ mod tests {
     #[test]
     fn references_revoked_recording_never_flushes_a_new_clipboard_value() {
         let root = std::env::temp_dir().join(format!("references-revoked-{}", uuid::Uuid::new_v4()));
-        let repositories = openless_core::BackendRepositories::open(&root).unwrap();
+        let platform_profile = crate::build_identity::platform_profile().with_capabilities(Default::default());
+        let repositories = openless_core::BackendRepositories::open_with_profile(&root, &platform_profile).unwrap();
         let mut preferences = repositories.preferences.get(); preferences.dictation_references_enabled = false;
         repositories.preferences.set(preferences).unwrap();
-        let backend = Arc::new(openless_core::OpenLessBackend::new_with_repositories(openless_core::BackendConfig { data_dir: root.clone(), ..Default::default() }, openless_core::BackendDependencies::unsupported(), repositories).unwrap());
+        let backend = Arc::new(openless_core::OpenLessBackend::new_with_repositories(openless_core::BackendConfig { data_dir: root.clone(), platform_profile, ..Default::default() }, openless_core::BackendDependencies::unsupported(), repositories).unwrap());
         assert!(!backend.get_preferences().dictation_references_enabled);
         let id = SessionId::new();
         let s = Arc::new(Session { backend: Arc::downgrade(&backend), notice_clock: Mutex::new(NoticeTimer::default()), collecting: AtomicBool::new(true), feedback: Mutex::new((0, None)), data: Mutex::new(collection(PathBuf::new())) });

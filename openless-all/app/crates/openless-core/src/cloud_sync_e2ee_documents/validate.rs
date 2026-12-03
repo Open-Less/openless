@@ -18,6 +18,18 @@ use super::registry::{
 };
 use super::types::*;
 
+pub(super) fn excluded_preference_document(kind: DocumentKind, id: &str) -> bool {
+    match kind {
+        DocumentKind::Preferences => preference_field(id).map_or_else(
+            || excluded_extension_key(id),
+            |field| field.class != PreferenceClass::Portable,
+        ),
+        DocumentKind::UiPreferences => excluded_extension_key(id),
+        _ => false,
+    }
+}
+
+/// Input must come from the protocol's duplicate-key/UTF-8/depth checked AEAD decoder.
 pub fn validate_sync_documents(
     mut set: DocumentSet,
     observed_revision: Revision,
@@ -46,6 +58,9 @@ pub fn validate_sync_documents(
     }
     for tombstone in &set.tombstones {
         identifier(&tombstone.id)?;
+        if excluded_preference_document(tombstone.kind, &tombstone.id) {
+            return Err(DocumentError::ExcludedField);
+        }
         timestamp(&tombstone.deleted_at)?;
         if tombstone.base_revision > observed_revision {
             return Err(DocumentError::InvalidDocument);
@@ -111,6 +126,7 @@ fn normalize_capsule_display_mode(set: &mut DocumentSet) -> DocumentResult<()> {
         .iter_mut()
         .find(|doc| doc.kind == DocumentKind::Preferences && doc.id == "capsuleDisplayMode")
     {
+        // The old key is only a compatibility shadow, not an independent merge conflict.
         doc.value = serde_json::to_value(v2.legacy_sync_mode())
             .map_err(|_| DocumentError::InvalidDocument)?;
     }
@@ -395,7 +411,8 @@ fn validate_channel(channel: &ChannelRecord) -> DocumentResult<()> {
     Ok(())
 }
 
-/// Validates credential records against the native-vault batch contract.
+/// Common native-vault batch contract, including device-local ASR entries.
+/// Provider-specific headers/temperature/protocol representability is checked by the Host.
 pub fn validate_credential_set(
     channels: &[ChannelRecord],
     credentials: &[ProviderCredentialRecord],
@@ -688,6 +705,7 @@ fn validate_profile(doc: &LogicalDocument) -> DocumentResult<()> {
         .as_object()
         .ok_or(DocumentError::InvalidDocument)?
     {
+        // Ignore the retired screenshot shortcut in old encrypted profiles.
         if key == "dictationReferenceKey" { continue; }
         let field = preference_field(key).ok_or(DocumentError::Unsupported)?;
         if field.class != PreferenceClass::DeviceProfile {
@@ -773,6 +791,7 @@ fn validate_references(set: &DocumentSet) -> DocumentResult<()> {
     if credentials != channels.keys().cloned().collect() {
         return Err(DocumentError::InvalidReference);
     }
+    // A channel cannot be deleted while a separate credential half remains live.
     for tombstone in &set.tombstones {
         if tombstone.kind == DocumentKind::Channels && credentials.contains(&tombstone.id)
             || tombstone.kind == DocumentKind::ProviderCredentials
@@ -816,7 +835,13 @@ pub(crate) fn uuid_v4(value: &str) -> DocumentResult<()> {
     Ok(())
 }
 
-/// Derives device-independent collection sort rank from record metadata.
+/// Where a record belongs in its collection, derived from what the record says instead of
+/// from one device's list position — a position shifts on every device with each new row,
+/// so two devices in ordinary use could never agree on it.
+///
+/// Mirrors how the stores themselves insert: history and corrections newest first; the
+/// dictionary keeps manual entries (newest first) ahead of learned ones (oldest first).
+/// Rows without a usable `createdAt` sort last in their group.
 fn collection_rank(kind: DocumentKind, value: &Value) -> (bool, bool, i64) {
     let learned = kind == DocumentKind::Dictionary
         && value.get("note").and_then(Value::as_str)
@@ -833,12 +858,16 @@ fn collection_rank(kind: DocumentKind, value: &Value) -> (bool, bool, i64) {
     }
 }
 
+/// `sortIndex` stays on the wire as a dense index so older clients and the local stores keep
+/// their existing order. Merge results opt into [`collection_rank`] separately.
 fn normalize_collection_order(set: &mut DocumentSet) -> DocumentResult<()> {
     let merge_tie_order = BTreeMap::new();
     normalize_collection_order_with_ties(set, &merge_tie_order, false)
 }
 
-/// Normalizes merged collection order using shared-record order or ID tie-breaking.
+/// Normalize merged records with a device-independent tie-breaker. When shared records agree
+/// on order, ties retain both inputs' order, including one-sided inserts between shared records.
+/// Disagreement on shared order falls back to ID order for tied records.
 pub(crate) fn normalize_merged_collection_order(
     set: &mut DocumentSet,
     merge_tie_order: &BTreeMap<DocumentKind, Option<BTreeMap<String, usize>>>,
