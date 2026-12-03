@@ -1,17 +1,103 @@
 name: CI
 on:
   push:
-    branches: [perf/beta-six-platform-source]
+    branches: [perf/beta-six-platform-recovery]
+  workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+env:
+  SOURCE_COMMIT: 1b3009534e7f9e09af684a8b7fcdb305cf214bd6
+  ORIGIN_RUN: '47151211250'
 jobs:
-  build:
-    uses: ./.github/workflows/build.yml
-    with:
-      source_ref: ${{ github.sha }}
-      platform: all
-      mode: release
-      android_abis: all
-      harmony_channel: none
-      smoke: true
-      release_signing: true
+  intel:
+    name: Build original x86_64 source on the native Intel pool
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - name: Verify the original run, branch and checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGIN_RUN" --jq '[.head_sha,.head_branch,.event]|@tsv' | \
+            diff - <(printf '%s\t%s\t%s\n' "$SOURCE_COMMIT" perf/beta-six-platform-source push)
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.ORIGIN_RUN }}
+          name: build-frontend-dist-${{ env.SOURCE_COMMIT }}
+          path: openless-all/app/dist
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.ORIGIN_RUN }}
+          name: rehearsal-keys
+          path: .rehearsal-keys
+          digest-mismatch: error
+      - uses: ./.github/actions/setup-node-deps
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: x86_64-apple-darwin
+          cache-key: tauri-macos-x86_64-macos-15-intel-release
+          desktop-package: 'true'
+          profile: release
+          workspaces: |
+            openless-all/macos/src-tauri -> target
+            openless-all/macos/native-capsule -> target
+      - id: package
+        run: |
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat .rehearsal-keys/updater)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
+          node -e 'const fs=require("node:fs");const p="openless-all/macos/src-tauri/tauri.conf.json";const c=JSON.parse(fs.readFileSync(p));c.plugins.updater.pubkey=fs.readFileSync(".rehearsal-keys/updater.pub","utf8").trim(); fs.writeFileSync(p,JSON.stringify(c));'
+          export OPENLESS_BUILD_ID="$SOURCE_COMMIT"
+          node scripts/cicd/cli.mjs macos-x86_64 --mode release --smoke --prebuilt-dist openless-all/app/dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: openless-macos-x86_64
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            ${{ steps.package.outputs.bundle_dir }}/dmg/*.dmg
+            ${{ steps.package.outputs.bundle_dir }}/macos/*.app.tar.gz
+            ${{ steps.package.outputs.bundle_dir }}/macos/*.app.tar.gz.sig
+  verify:
+    name: Verify all ten original-source package archives and read back isolated mirror
+    needs: intel
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.ORIGIN_RUN }}
+          pattern: openless-*
+          path: ${{ runner.temp }}/raw
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          name: openless-macos-x86_64
+          path: ${{ runner.temp }}/raw/openless-macos-x86_64
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.ORIGIN_RUN }}
+          name: rehearsal-keys
+          path: .rehearsal-keys
+          digest-mismatch: error
+      - name: Verify release payloads and the resulting distribution
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends minisign rclone || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign rclone)
+          node --input-type=module -e 'import assert from "node:assert/strict";import {readdirSync} from "node:fs";import {candidatePackages} from "./scripts/cicd/lib/release/candidate.mjs";assert.deepEqual(readdirSync(process.env.RUNNER_TEMP+"/raw").sort(),candidatePackages("v2.0.4-Beta.1-tauri").sort());'
+          bash scripts/cicd/rehearsal-only.sh
+          date -u +'%Y-%m-%dT%H:%M:%S.%NZ verified readback of original-source six-platform run'
