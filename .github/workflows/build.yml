@@ -1,7 +1,7 @@
 name: Build
 on:
   push:
-    branches: [perf/beta-codegen-ab]
+    branches: [perf/beta-rustc-incremental-proof]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [incremental]
+        profile: [cargo-freshness, rustc-incremental]
     steps:
       - uses: actions/checkout@v6
         with:

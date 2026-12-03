@@ -13,10 +13,11 @@ output.mkdir(exist_ok=True)
 env = os.environ.copy()
 env.update(TAURI_SIGNING_PRIVATE_KEY=(temp / 'updater').read_text().strip(),
            TAURI_SIGNING_PRIVATE_KEY_PASSWORD='rehearsal')
-if env['TRIAL_PROFILE'] == 'incremental':
-    env.update(CARGO_PROFILE_RELEASE_LTO='off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16',
-               CARGO_PROFILE_RELEASE_INCREMENTAL='true')
-tip = os.environ['GITHUB_SHA']
+incremental = env['TRIAL_PROFILE'] == 'rustc-incremental'
+env.update(CARGO_PROFILE_RELEASE_LTO='off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16',
+           CARGO_INCREMENTAL='1' if incremental else '0')
+print('Effective CARGO_INCREMENTAL', env['CARGO_INCREMENTAL'], flush=True)
+tip = '9bc6964c'
 commits = subprocess.check_output(['git', 'rev-list', '--first-parent', '-4', tip], text=True).splitlines()[::-1]
 assert len(commits) == 4
 target = Path('openless-all/windows/src-tauri/target')
@@ -44,9 +45,12 @@ for commit, case in zip(commits, ['parent', 'windows', 'core', 'dependency'], st
     report = target / 'cargo-timings/cargo-timing.html'
     shutil.copy(report, output / f'{case}.html')
     units = json.JSONDecoder().raw_decode(report.read_text(encoding='utf-8').split('const UNIT_DATA = ', 1)[1])[0]
+    query_caches = list((target / 'release/incremental').glob('openless_windows_lib-*/s-*/query-cache.bin'))
+    assert bool(query_caches) == incremental, query_caches
     if case == 'dependency':
         assert any(x['name'] == 'serde_json' and 'arbitrary_precision' in x['features'] for x in units)
     row = dict(case=case, sha=commit, seconds=round(time.monotonic()-start, 3), units=len(units),
+               cargo_incremental=env['CARGO_INCREMENTAL'], host_query_caches=len(query_caches),
                exe_sha256=hashlib.sha256(blob).hexdigest(), exe_bytes=len(blob), installer_bytes=package.stat().st_size)
     assert all(r['exe_sha256'] != row['exe_sha256'] for r in rows)
     print('MEASUREMENT', json.dumps(row), flush=True)
