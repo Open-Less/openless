@@ -5,19 +5,9 @@ import OpenLessShared
 import UIKit
 import os
 
-/// Strict on-demand audio controller for Mode A (PiP keep-alive + main-app recording).
-///
-/// Key invariants:
-/// - **Standby (Idle)**: `AVAudioEngine` is STOPPED — the microphone hardware is 100% released
-///   (no orange indicator). When PiP keep-alive is armed, holds `.playback` with `.mixWithOthers`
-///   plus a zero-volume silent in-memory WAV loop so iOS keeps the process alive across app
-///   switches and lock/unlock without interrupting music or podcasts.
-/// - **Recording (On-Demand)**: Transitions `.playback` -> `.playAndRecord` (`[.mixWithOthers,
-///   .defaultToSpeaker, .allowBluetoothA2DP]`, `allowHapticsAndSystemSoundsDuringRecording = true`),
-///   starts `AVAudioEngine` with `format: nil` inside `OLCatchObjCException`, resamples off
-///   MainActor via `PCMWorker`, and delivers 16 kHz Int16 mono PCM directly to Core.
-/// - **Release**: The instant recording stops or cancels, stops `AVAudioEngine` and returns to
-///   `.playback` (`.mixWithOthers`), releasing the microphone immediately while keeping PiP warm.
+/// PiP playback and capture share a stable session category/mode. Stopping input I/O
+/// releases capture before conversion drains; it never pauses the PiP playback owner.
+/// Startup succeeds only after real converted PCM arrives, with one bounded engine rebuild.
 @MainActor
 final class OnDemandAudioController {
   var onMediaServicesReset: (() -> Void)?
@@ -36,10 +26,13 @@ final class OnDemandAudioController {
   }
 
   private var engine = AVAudioEngine()
+  private var inputTapInstalled = false
   private var silentPlayer: AVAudioPlayer?
   private let callObserver = CXCallObserver()
   private var keepStandbyArmed = false
   private var isStarting = false
+  private var isDraining = false
+  private var startRevision: UInt64 = 0
   private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
 
   // Thread-safe generation counter so stale audio tap callbacks never race after stop/rebuild
@@ -98,10 +91,10 @@ final class OnDemandAudioController {
   func setStandbyKeepAliveArmed(_ armed: Bool) {
     keepStandbyArmed = armed
     if armed {
-      if !isCapturing {
+      if !isCapturing, !isStarting, !isDraining {
         enterStandbyPlaybackSession()
       }
-    } else if !isCapturing {
+    } else if !isCapturing, !isStarting, !isDraining {
       stopStandbyPlaybackSession(deactivateAudioSession: true)
     }
   }
@@ -110,7 +103,7 @@ final class OnDemandAudioController {
     guard keepStandbyArmed, !isCapturing else { return }
     let session = AVAudioSession.sharedInstance()
     do {
-      try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+      try configureCompatibleSession(session)
       try session.setActive(true)
       startSilentLoopIfNeeded()
       isStandbyKeepAliveRunning = true
@@ -149,32 +142,46 @@ final class OnDemandAudioController {
   func startCapture(
     onPCM: @escaping @Sendable (Data) -> Void
   ) async throws {
-    guard !isCapturing, !isStarting else { throw ContractError.invalidTransition }
+    guard !isCapturing, !isStarting, !isDraining else { throw ContractError.invalidTransition }
 
     if isPhoneCallActive() {
       throw VoiceFailure.recognition("当前正在通话中，请挂断后再录音。")
     }
 
     isStarting = true
-    defer { isStarting = false }
+    startRevision &+= 1
+    let revision = startRevision
+    defer { if startRevision == revision { isStarting = false } }
 
     guard await Self.requestMicrophonePermissionIfNeeded() else {
       throw VoiceFailure.permission
     }
-    guard isStarting, !Task.isCancelled else {
+    guard isStarting, startRevision == revision, !Task.isCancelled, !isInterrupted, !isPhoneCallActive() else {
       throw VoiceFailure.cancelled
     }
+    try await PCMStartupRecovery.run(operation: {
+      try await self.startCaptureAttempt(onPCM: onPCM)
+      guard self.startRevision == revision, !Task.isCancelled else { throw VoiceFailure.cancelled }
+    }, cleanup: {
+      // Never stop a newer recording after an old permission/watchdog wait resumes.
+      if self.startRevision == revision { await self.cleanupFailedStart() }
+    }, rebuild: {
+      guard self.startRevision == revision, self.isStarting else { throw VoiceFailure.cancelled }
+      self.rebuildEngine()
+    })
+  }
 
-    // Pause silent standby player while transitioning to recording.
-    silentPlayer?.pause()
+  private func configureCompatibleSession(_ session: AVAudioSession) throws {
+    let options: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP]
+    if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
+      try session.setCategory(.playAndRecord, mode: .default, options: options)
+    }
+  }
 
+  private func startCaptureAttempt(onPCM: @escaping @Sendable (Data) -> Void) async throws {
     let session = AVAudioSession.sharedInstance()
     do {
-      try session.setCategory(
-        .playAndRecord,
-        mode: .measurement,
-        options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP]
-      )
+      try configureCompatibleSession(session)
       try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
       try session.setActive(true)
     } catch {
@@ -183,14 +190,9 @@ final class OnDemandAudioController {
       throw VoiceFailure.recognition("麦克风会话启动失败，请重试。")
     }
 
-    // Validate hardware input format; rebuild AVAudioEngine once if latched to dead 0 Hz format.
-    var inputNode = engine.inputNode
-    var hwFormat = inputNode.outputFormat(forBus: 0)
-    if hwFormat.sampleRate <= 0 || hwFormat.channelCount == 0 {
-      rebuildEngine()
-      inputNode = engine.inputNode
-      hwFormat = inputNode.outputFormat(forBus: 0)
-    }
+    // The outer startup policy rebuilds once for an invalid format or missing PCM.
+    let inputNode = engine.inputNode
+    let hwFormat = inputNode.outputFormat(forBus: 0)
     guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
       restorePostCaptureSession()
       throw VoiceFailure.format
@@ -204,11 +206,19 @@ final class OnDemandAudioController {
     }
     packetContinuation = continuationRef
 
+    var firstFrameContinuation: AsyncStream<Bool>.Continuation?
+    let firstFrames = AsyncStream<Bool>(bufferingPolicy: .bufferingNewest(1)) {
+      firstFrameContinuation = $0
+    }
+    let firstFrameSignal = firstFrameContinuation
+
     pcmQueueTask = Task.detached(priority: .userInitiated) {
       for await packet in stream {
         if Task.isCancelled { break }
         if let pcm = try? await worker.convert(packet), !pcm.isEmpty {
           onPCM(pcm)
+          firstFrameSignal?.yield(true)
+          firstFrameSignal?.finish()
         }
       }
       if !Task.isCancelled, let tail = try? await worker.finish() {
@@ -218,7 +228,7 @@ final class OnDemandAudioController {
       }
     }
 
-    inputNode.removeTap(onBus: 0)
+    if inputTapInstalled { inputNode.removeTap(onBus: 0); inputTapInstalled = false }
     let activeGen = captureGenerationLock.withLock { value -> UInt64 in
       value &+= 1
       return value
@@ -242,6 +252,7 @@ final class OnDemandAudioController {
       lastError = tapError?.localizedDescription
       throw VoiceFailure.recognition("无法挂载麦克风采集通道，请重试。")
     }
+    inputTapInstalled = true
 
     var startObjCError: NSError?
     var startSwiftError: Error?
@@ -263,20 +274,44 @@ final class OnDemandAudioController {
     isCapturing = true
     isInterrupted = false
     lastError = nil
+    defer { firstFrameSignal?.finish() }
+    let receivedPCM = await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        for await frame in firstFrames { return frame }
+        return false
+      }
+      group.addTask {
+        do { try await Task.sleep(for: .milliseconds(1200)) } catch { return false }
+        return false
+      }
+      let result = await group.next() ?? false
+      group.cancelAll()
+      return result
+    }
+    guard receivedPCM else {
+      throw VoiceFailure.recognition("麦克风未返回音频，已释放录音通道，请重试。")
+    }
   }
 
   /// Stops capture, drains trailing resampled PCM, and IMMEDIATELY releases the microphone
-  /// back to `.playback` (PiP standby) or inactive.
+  /// while preserving the compatible PiP playback session, or deactivating when unarmed.
   func stopCapture() async {
+    guard !isDraining else { return }
     isStarting = false
+    startRevision &+= 1
     guard isCapturing else {
       restorePostCaptureSession()
       return
     }
     isCapturing = false
+    isDraining = true
+    defer { isDraining = false }
     captureGenerationLock.withLock { $0 &+= 1 }
-    engine.inputNode.removeTap(onBus: 0)
+    if inputTapInstalled { engine.inputNode.removeTap(onBus: 0); inputTapInstalled = false }
     engine.stop()
+    // Drop the input node/engine before waiting for the resampler or Core.
+    engine = AVAudioEngine()
+    restorePostCaptureSession()
 
     packetContinuation?.finish()
     packetContinuation = nil
@@ -289,10 +324,12 @@ final class OnDemandAudioController {
 
   func cancelCapture() async {
     isStarting = false
+    startRevision &+= 1
     isCapturing = false
     captureGenerationLock.withLock { $0 &+= 1 }
-    engine.inputNode.removeTap(onBus: 0)
+    if inputTapInstalled { engine.inputNode.removeTap(onBus: 0); inputTapInstalled = false }
     engine.stop()
+    engine = AVAudioEngine()
 
     pcmQueueTask?.cancel()
     packetContinuation?.finish()
@@ -306,9 +343,11 @@ final class OnDemandAudioController {
   // MARK: - Internal Helpers
 
   private func cleanupFailedStart() async {
+    isCapturing = false
     captureGenerationLock.withLock { $0 &+= 1 }
-    engine.inputNode.removeTap(onBus: 0)
+    if inputTapInstalled { engine.inputNode.removeTap(onBus: 0); inputTapInstalled = false }
     engine.stop()
+    engine = AVAudioEngine()
     pcmQueueTask?.cancel()
     packetContinuation?.finish()
     packetContinuation = nil
@@ -328,7 +367,7 @@ final class OnDemandAudioController {
 
   private func rebuildEngine() {
     captureGenerationLock.withLock { $0 &+= 1 }
-    engine.inputNode.removeTap(onBus: 0)
+    if inputTapInstalled { engine.inputNode.removeTap(onBus: 0); inputTapInstalled = false }
     engine.stop()
     engine = AVAudioEngine()
   }
@@ -395,6 +434,7 @@ final class OnDemandAudioController {
   private func handleMediaServicesReset() async {
     let wasCapturing = isCapturing
     await cancelCapture()
+    isInterrupted = false
     rebuildEngine()
     silentPlayer = nil
     if keepStandbyArmed {

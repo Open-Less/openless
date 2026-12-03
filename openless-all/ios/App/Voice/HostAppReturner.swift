@@ -5,8 +5,8 @@ import UIKit
 /// Returns the user to the host app after a one-time Mode A cold-start launch.
 ///
 /// Strategy (modeled on `Dictus` & `VivaDicta`):
-/// 1. Waits until recording actually reaches `.recording` OR the 240 ms foreground ceiling
-///    expires (staying safely inside iOS's ~300 ms foreground `open()` window).
+/// 1. Waits for actual capture/processing readiness, including one first-PCM recovery.
+///    It never backgrounds a cold-started host merely because 240 ms elapsed.
 /// 2. First attempts public `UIApplication.shared.open(url)` via `KnownHostAppSchemes`
 ///    (which excludes state-losing hosts like Safari and Claude).
 /// 3. If no safe URL scheme exists, falls back to iOS's captured `OLSystemNavigationBackAction`
@@ -36,8 +36,10 @@ final class HostAppReturner {
     capturedSystemBack = systemBack
 
     pendingTask = Task { @MainActor [weak self] in
-      let ceilingMs = VoiceJumpPolicy.hostReturnRecordingCeilingMs
-      let stepMs = 20
+      // The 1.2 s first-frame watchdog may rebuild once. Keep the host foreground
+      // through that bounded recovery rather than suspending an unready audio graph.
+      let ceilingMs = max(VoiceJumpPolicy.hostReturnRecordingCeilingMs, 2800)
+      let stepMs = 50
       var waited = 0
       while waited < ceilingMs && !isRecordingReady() {
         do { try await Task.sleep(for: .milliseconds(stepMs)) } catch { return }
@@ -45,6 +47,11 @@ final class HostAppReturner {
       }
       guard let self, !Task.isCancelled, !self.hasAttemptedForCurrentHandoff else { return }
       self.hasAttemptedForCurrentHandoff = true
+      guard isRecordingReady() else {
+        self.capturedSystemBack = nil
+        onManualReturnNeeded()
+        return
+      }
       onBeforeBackground()
 
       if let resumeURL = KnownHostAppSchemes.returnURL(forHostBundleID: hostBundleID) {
