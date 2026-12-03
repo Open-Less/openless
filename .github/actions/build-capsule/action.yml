@@ -31,10 +31,7 @@ runs:
         esac
         echo "file=$file" >> "$GITHUB_OUTPUT"
         {
-          git ls-files -s -z -- "$base/native-capsule" "$base/.cargo" .cargo \
-            openless-all/app/crates/openless-capsule .github/actions/build-capsule \
-            .github/actions/setup-rust openless-all/macos/scripts/bundle-native-capsule.sh \
-            openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh
+          node .github/actions/build-capsule/inputs.mjs
           rustc -vV
           cargo -V
           if [ "$PLATFORM" = macos ]; then xcodebuild -version; xcrun --show-sdk-build-version; fi

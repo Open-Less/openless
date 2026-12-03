@@ -35,10 +35,25 @@ jobs:
             import { writeGithubOutput } from "./scripts/cicd/lib/context.mjs";
             writeGithubOutput({ version: readLinuxPackageVersion() });'
       - uses: ./.github/actions/build-frontend
+        if: hashFiles('.github/actions/build-frontend/inputs') != ''
         with:
           source-sha: ${{ inputs.source_sha }}
           artifact-name: linux-gtk-dist
           flavor: gtk
+
+      - uses: ./.github/actions/setup-node-deps
+        if: hashFiles('.github/actions/build-frontend/inputs') == ''
+      - name: Build GTK bundle from an older release checkout
+        if: hashFiles('.github/actions/build-frontend/inputs') == ''
+        run: node --input-type=module -e 'import { buildLinuxFrontend } from "./scripts/cicd/lib/platforms/linux.mjs"; buildLinuxFrontend()'
+      - uses: actions/upload-artifact@v6
+        if: hashFiles('.github/actions/build-frontend/inputs') == ''
+        with:
+          name: linux-gtk-dist
+          path: openless-all/linux/web/dist/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
 
   package:
     name: Build and verify ${{ matrix.format }}
