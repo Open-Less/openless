@@ -27,7 +27,15 @@ const execFileAsync = promisify(execFile);
 async function findLinuxPackage(repository, ref, env) {
   const branch = ref.replace(/^refs\/heads\//, '');
   const encoded = encodeURIComponent(branch);
-  const api = (path, filter) => execFileAsync('gh', ['api', `repos/${repository}/${path}`, '--jq', filter], { env, timeout: 15000 });
+  const api = async (path, filter) => {
+    const args = ['api', `repos/${repository}/${path}`, '--jq', filter];
+    try {
+      return await execFileAsync('gh', args, { env, timeout: 15000 });
+    } catch (error) {
+      if (/HTTP 404/.test(error.stderr ?? '')) throw error;
+      return execFileAsync('gh', args, { env, timeout: 30000 });
+    }
+  };
   // Fetch only metadata. A miss (including expired packages, lookup errors or
   // history outside these bounded pages) falls through to an ordinary build.
   const lookups = await Promise.allSettled([
@@ -37,7 +45,11 @@ async function findLinuxPackage(repository, ref, env) {
     api(`actions/artifacts?name=${LINUX_PACKAGE}&per_page=100`,
       `[.artifacts[] | select(.name == "${LINUX_PACKAGE}" and .expired == false and .size_in_bytes > 0) | .workflow_run.id]`),
   ]);
-  if (lookups.some(result => result.status === 'rejected')) return null;
+  const failure = lookups.find(result => result.status === 'rejected');
+  if (failure) {
+    process.stderr.write(`[cloud] Package lookup unavailable: ${failure.reason.message}\n`);
+    return null;
+  }
   const [sha, runs, artifactRuns] = lookups.map(result => result.value.stdout.trim());
   if (!/^[0-9a-f]{40}$/.test(sha)) return null;
   const available = new Set(JSON.parse(artifactRuns));
