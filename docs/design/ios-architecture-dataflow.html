@@ -371,9 +371,9 @@
           <span id="ticker-text">正在加载架构流…</span>
         </div>
         <div class="legend">
-          <span><i class="swatch" style="background:#f59e0b"></i>删旧重写（应用层 + 主 App UI）</span>
-          <span><i class="swatch" style="background:#22c55e"></i>完整保留（领域内核 + 健康适配）</span>
-          <span><i class="swatch" style="background:#06b6d4"></i>定点修复（音频端口 + CoreHost 策略）</span>
+          <span><i class="swatch" style="background:#f59e0b"></i>交互与应用编排层（UI / 用例）</span>
+          <span><i class="swatch" style="background:#22c55e"></i>领域与核心底座（内核 / 共享契约 / 基础设施）</span>
+          <span><i class="swatch" style="background:#06b6d4"></i>策略与硬件端口（音频采集 / 同步策略）</span>
         </div>
       </div>
     </section>
@@ -396,10 +396,10 @@
     // 1. Architecture Bands & Nodes (Clean 3-Layer Layout)
     // =========================================================================
     const BANDS = [
-      { id: 'in-adapter',  y: 16,  h: 112, label: '入站适配层 · 外部交互入口（UI / 键盘）', color: '#38bdf8' },
-      { id: 'app-layer',   y: 152, h: 126, label: '应用层 · 全新用例编排（整层删旧重写 · 可脱离硬件单测）', color: '#f59e0b' },
-      { id: 'domain-layer',y: 302, h: 126, label: '领域层 · 系统自有语言与规则（保留核心 · 清除互斥泄漏）', color: '#22c55e' },
-      { id: 'out-adapter', y: 452, h: 168, label: '出站适配层 · 外部硬件 / 进程存储 / 网络 ↔ 内部语言转换', color: '#a855f7' }
+      { id: 'in-adapter',  y: 16,  h: 112, label: '入站适配层 · 外部交互入口（主 App UI / 键盘扩展）', color: '#38bdf8' },
+      { id: 'app-layer',   y: 152, h: 126, label: '应用层 · 单一职责用例编排（通过端口解耦 · 可独立单测）', color: '#f59e0b' },
+      { id: 'domain-layer',y: 302, h: 126, label: '领域层 · 系统自有概念与核心规则', color: '#22c55e' },
+      { id: 'out-adapter', y: 452, h: 168, label: '出站适配层 · 硬件 / 存储 / 本地推理 / 云端服务', color: '#a855f7' }
     ];
 
     const NODES = [
@@ -408,69 +408,69 @@
         id: 'app-ui', x: 38, y: 48, w: 495, h: 66,
         title: '主 App 8 层骨架 UI（SwiftUI + 原生 UIKit 控件）',
         sub: '原生 TabBar / Menu · L3 刚体卡片 · 全视口暗遮 · 官方 SVG · DialogAPI',
-        status: 'rewrite', statusText: '删旧重写',
-        layer: '入站适配层（表现壳）',
-        detail: '严格按 8 层空间骨架重写：只渲染应用层快照并派发用户意图，不写持久化、录音状态机或定时器。'
+        status: 'rewrite', statusText: '8 层 UI 骨架',
+        layer: '入站适配层（主应用）',
+        detail: '按 8 层空间骨架实现：只渲染应用层输出的不可变快照并派发用户意图，不承载持久化、录音状态机或定时器。'
       },
       {
         id: 'kb-ui', x: 585, y: 48, w: 495, h: 66,
-        title: 'OpenLessKeyboard 系统键盘（DictusEngine + Rime）',
-        sub: '打字 / 剪贴板 / 语音键触发 · 接收最终文本准确上屏',
-        status: 'keep', statusText: '打字引擎保留',
+        title: 'OpenLessKeyboard 系统键盘（Dictus + Rime + SymSpell）',
+        sub: '打字 / 剪贴板 / 语音触发 · 事务校验接收最终文本上屏',
+        status: 'keep', statusText: '键盘扩展',
         layer: '入站适配层（键盘扩展）',
-        detail: '保留已稳定的 DictusEngine、Rime 全拼、剪贴板与 LexiconBridge（已修 XPC 闪退）；仅重接新版语音编排器与润色/翻译上屏。'
+        detail: '基于 Dictus iOS 键面架构、Rime 全拼与 SymSpell 离线词典；语音链路严控扩展内存并与主端通过事务化契约协同上屏。'
       },
 
-      // Band 2: Application Layer (ALL REWRITTEN CLEANLY)
+      // Band 2: Application Layer
       {
         id: 'use-content', x: 38, y: 186, w: 238, h: 76,
         title: '内容与风格用例',
-        sub: '历史删除 / 词典 / 风格 / 市场',
-        status: 'rewrite', statusText: '删旧重写',
+        sub: '历史 / 词典 / 风格 / 市场 / 翻译',
+        status: 'rewrite', statusText: '应用用例',
         layer: '应用层（单一职责用例）',
-        detail: '替代旧 ProductLibrary + StyleLibrary + VocabularyBridge 的耦合状态机，向 UI 输出不可变视图快照。'
+        detail: '分通道管理历史、词典、风格、风格市场与翻译状态，向 UI 输出不可变视图快照。'
       },
       {
         id: 'use-sync', x: 294, y: 186, w: 238, h: 76,
         title: '账户与云同步用例',
         sub: 'GitHub 授权 · 白名单 E2EE 调度',
-        status: 'rewrite', statusText: '删旧重写',
+        status: 'rewrite', statusText: '应用用例',
         layer: '应用层（单一职责用例）',
-        detail: '替代 990 行旧 AccountSettings，移除常驻轮询 Timer，按需驱动 GitHub 登录与加密云同步状态机。'
+        detail: '按需驱动 GitHub 设备码登录与端到端加密云同步流程，无空闲轮询定时器。'
       },
       {
         id: 'use-provider', x: 550, y: 186, w: 238, h: 76,
         title: '提供商与配置用例',
         sub: 'ASR / LLM / Omni 切换即生效',
-        status: 'rewrite', statusText: '删旧重写',
+        status: 'rewrite', statusText: '应用用例',
         layer: '应用层（单一职责用例）',
-        detail: '统一管理语音提供商与模型切换，修改后立即同步到 CoreHost 与共享能力快照，彻底解决更换提供商无效问题。'
+        detail: '统一管理语音与文本提供商切换，提交后即时同步至 CoreHost 与 App Group 能力快照。'
       },
       {
         id: 'use-voice', x: 806, y: 186, w: 274, h: 76,
         title: '语音自动互补编排器',
-        sub: '网页采集 ↔ 自动 PiP 协同 · 统一走后处理',
-        status: 'rewrite', statusText: '删旧重写',
-        layer: '应用层（核心语音编排）',
-        detail: '彻底取代旧 AppController 语音段 + 互斥双模 KeyboardVoiceController：网页采集与 PiP 自动互补，全路径统一送往当前提供商做识别、润色与翻译。'
+        sub: '网页采集 ↔ 自动 PiP 协同 · 统一后处理',
+        status: 'rewrite', statusText: '核心编排',
+        layer: '应用层（语音会话编排）',
+        detail: '统一调度网页采集与自动隐藏 PiP 互补通道，双路径均按所选提供商完成识别、润色与翻译。'
       },
 
-      // Band 3: Domain Layer (KEEP)
+      // Band 3: Domain Layer
       {
         id: 'domain-shared', x: 38, y: 336, w: 360, h: 76,
         title: 'OpenLessShared 领域模型与抽象端口',
         sub: 'VoicePhase · Intent · InputTarget · Insertion · AudioCapturePort',
-        status: 'keep', statusText: '保留主体 · 去互斥泄漏',
-        layer: '领域层（移动端自有概念）',
-        detail: '保留核心值对象与完整单测；清除把外部实现泄露成互斥枚举的 VoiceCaptureMode，抽象出 AudioCapturePort。'
+        status: 'keep', statusText: '领域契约',
+        layer: '领域层（移动端共享模型）',
+        detail: '定义语音状态机、输入锚点、事务化插入与统一 AudioCapturePort 音频端口。'
       },
       {
         id: 'domain-core', x: 426, y: 336, w: 654, h: 76,
         title: 'openless-core 跨端内核 + CoreHost 业务策略',
-        sub: 'ASR/LLM/Omni 管线 · 风格包/词典/历史/纠错 · E2EE 三方合并（白名单放行 / 拦截设置项）',
-        status: 'fix', statusText: '内核保留 · 修 2 处策略',
+        sub: 'ASR/LLM/Omni 管线 · 风格包/词典/历史/纠错 · E2EE 三方合并（8 类白名单 / 隔离本机设置）',
+        status: 'fix', statusText: '跨端内核 + 策略',
         layer: '领域层 + 跨端共享引擎',
-        detail: '保留与桌面端共用的 Rust 内核；仅定点修正 CoreHost：① 解除普通模式锁死本地 ASR 与拦截润色/翻译；② 锁定 E2EE 白名单（同步风格/词典/纠错/提供商密钥/历史，拦截并透传保留桌面端设置）。'
+        detail: '与桌面端共享 Rust 核心引擎：按用户所选提供商执行识别与润色/翻译，并按 8 类白名单执行 E2EE 双向同步（透传保留桌面端设置）。'
       },
 
       // Band 4: Outbound Adapters
@@ -478,33 +478,33 @@
         id: 'adp-ffi', x: 38, y: 486, w: 238, h: 112,
         title: 'CoreBridge + Mailbox',
         sub: 'C FFI · App Group SQLite WAL\nDarwin 跨进程通知 · Keychain',
-        status: 'keep', statusText: '完整保留',
+        status: 'keep', statusText: '存储与 IPC',
         layer: '出站适配层（存储与通信）',
-        detail: '把 C ABI、SQLite WAL、Darwin 通知与 iOS Keychain 翻译成内部异步调用与凭证端口，经过真机验证直接保留。'
+        detail: '封装 C FFI、App Group SQLite WAL 邮箱、Darwin 跨进程通知与 iOS Keychain 凭证存储。'
       },
       {
         id: 'adp-audio', x: 294, y: 486, w: 266, h: 112,
         title: 'AudioCapturePort 硬件适配',
-        sub: 'WebView 采集 + 自动隐藏 PiP\nAVAudioSession 无冲突切换',
-        status: 'fix', statusText: '收口端口 · 修冲突',
+        sub: 'WebView 采集 + 自动隐藏 PiP\nAVAudioSession 稳定切换',
+        status: 'fix', statusText: '音频硬件端口',
         layer: '出站适配层（音频与保活）',
-        detail: '把 WKWebView 采集与 PiP+AVAudioSession 各自封装为统一 PCM 输出端口；修复 PiP 隐藏失效、0:00 无音频流与后台被杀。'
+        detail: '将 WKWebView 采集与 PiP + AVAudioSession 封装为统一 16kHz PCM 输出端口，配备首帧看门狗与即时释放麦克风机制。'
       },
       {
         id: 'adp-speech', x: 578, y: 486, w: 234, h: 112,
         title: '本机离线语音引擎',
         sub: 'SenseVoice ONNX\nApple Speech · PCM 重采样',
-        status: 'keep', statusText: '完整保留',
+        status: 'keep', statusText: '离线推理',
         layer: '出站适配层（本地推理）',
-        detail: '离线语音引擎适配层（Packages/LocalSpeech + App/Speech），按所选提供商被核心管线按需调用。'
+        detail: '封装 SenseVoice ONNX 与 Apple Speech 离线语音推理能力，由核心管线按需调度。'
       },
       {
         id: 'adp-cloud', x: 830, y: 486, w: 250, h: 112,
         title: '云端服务 ↔ 桌面端互通',
         sub: '云端 ASR / LLM / Omni API\n风格市场 · E2EE 同步服务端',
-        status: 'keep', statusText: '与桌面端共享协议',
+        status: 'keep', statusText: '跨端共享协议',
         layer: '出站适配层（云端与跨端）',
-        detail: '复用 openless-core 云端传输与重试机制，实现网页/PiP 双路径云端识别润色翻译，以及手机与桌面端加密数据互通。'
+        detail: '复用 openless-core 云端传输与重试机制，支撑双路径云端识别润色翻译及手机/桌面加密数据互通。'
       }
     ];
 
@@ -542,7 +542,7 @@
           { wire: 'kb-voice', nodes: ['kb-ui', 'use-voice'], label: 'Intent: 润色/翻译', text: '1/4 键盘触发语音，向「语音自动互补编排器」派发带风格/翻译意图的会话请求' },
           { wire: 'voice-audio', nodes: ['use-voice', 'adp-audio'], label: '优先网页采集', text: '2/4 编排器通过统一 AudioCapturePort 启动无跳转 WebView 麦克风采集' },
           { wire: 'audio-core', nodes: ['adp-audio', 'domain-core'], label: 'PCM 16kHz 音频流', text: '3/4 音频流进入核心引擎，按用户已选提供商调用云端/本机识别 + LLM 润色或翻译' },
-          { wire: 'core-cloud', nodes: ['domain-core', 'adp-cloud'], label: '云端 ASR + LLM', text: '3b/4 网页采集同样直连云端 ASR / LLM 后处理（不再因主 App 休眠放弃润色）' },
+          { wire: 'core-cloud', nodes: ['domain-core', 'adp-cloud'], label: '云端 ASR + LLM', text: '3b/4 网页采集直连云端 ASR / LLM 后处理管线完成转写与润色' },
           { wire: 'core-kb', nodes: ['domain-core', 'kb-ui'], label: '润色结果上屏', text: '4/4 后处理最终文本回传键盘准确上屏，并同步写入历史记录' }
         ]
       },
@@ -566,7 +566,7 @@
         desc: '在设置/开发者模式切换 ASR、LLM 或 Omni 提供商后，Keychain 与 CoreHost 立即刷新能力快照，键盘与主端全链路即时生效。',
         steps: [
           { wire: 'ui-provider', nodes: ['app-ui', 'use-provider'], label: '切换提供商意图', text: '1/4 用户在主 App 更改语音/文字提供商或模型，UI 派发配置变更意图' },
-          { wire: 'provider-core', nodes: ['use-provider', 'domain-core'], label: '更新活跃通道', text: '2/4 提供商用例写入 CoreHost（不再被普通模式强行覆写回 ios-sensevoice）' },
+          { wire: 'provider-core', nodes: ['use-provider', 'domain-core'], label: '更新活跃通道', text: '2/4 提供商用例写入 CoreHost 并持久化当前活跃通道' },
           { wire: 'shared-ffi', nodes: ['domain-shared', 'adp-ffi'], label: 'Keychain + 能力快照', text: '3/4 凭证存入 Keychain，最新能力与提供商快照发布到 App Group Mailbox' },
           { wire: 'core-kb', nodes: ['domain-core', 'kb-ui'], label: '键盘即时生效', text: '4/4 键盘侧自动感知新能力快照，下一次录音（网页或 PiP）直接走新提供商' }
         ]
