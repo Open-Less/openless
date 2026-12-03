@@ -231,6 +231,9 @@ export function publishReleaseAssets({
   const tagInfo = parseReleaseTag(tag);
   const resolvedStage = resolve(stageDir);
   const resolvedUpdater = resolve(updaterDir);
+  if (env.OPENLESS_FULL_BETA === 'true' && env.LINUX_ACCEPTED_RELEASE_TAG !== tag) {
+    throw new Error(`Linux device acceptance is required to publish all platforms for ${tag}`);
+  }
   mkdirSync(resolvedStage, { recursive: true });
   mkdirSync(resolvedUpdater, { recursive: true });
 
