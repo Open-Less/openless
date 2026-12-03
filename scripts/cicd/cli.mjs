@@ -87,6 +87,7 @@ Common Options:
   --macos-runner <runner>       macOS ARM64 cloud runner override (macos-latest | xcode-27)
   --ref <branch|tag>            Git ref for --cloud builds (default: current branch)
   --wait                        Wait for --cloud run completion
+  --reuse                       Reuse available verified Linux cloud packages for the same branch and commit
   --download <dir>              Download artifacts after --cloud run finishes
   --dry-run                     Print resolved commands without executing them
 `);
@@ -103,6 +104,7 @@ async function handlePlatformBuild(platformArg, flags) {
       macosRunner: typeof flags['macos-runner'] === 'string' ? flags['macos-runner'] : '',
       smoke: asBool(flags.smoke),
       wait: asBool(flags.wait),
+      reuse: asBool(flags.reuse),
       downloadDir: typeof flags.download === 'string' ? flags.download : '',
       dryRun,
     });
@@ -474,7 +476,7 @@ async function main() {
       break;
     }
     case 'cloud':
-      triggerCloudBuild({
+      await triggerCloudBuild({
         platform: positionals[1] || flags.platform || 'macos',
         ref: typeof flags.ref === 'string' ? flags.ref : '',
         mode: typeof flags.mode === 'string' ? flags.mode : 'fast',
@@ -482,6 +484,7 @@ async function main() {
         macosRunner: typeof flags['macos-runner'] === 'string' ? flags['macos-runner'] : '',
         smoke: asBool(flags.smoke),
         wait: asBool(flags.wait),
+        reuse: asBool(flags.reuse),
         downloadDir: typeof flags.download === 'string' ? flags.download : '',
         dryRun: asBool(flags['dry-run']),
       });

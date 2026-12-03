@@ -234,6 +234,18 @@ mod tests {
     }
     #[test]
     fn live_old_backend_is_never_unlinked_or_ignored() {
+        // A different test forking while the listener is live inherits its fd
+        // until exec. Isolate the fixture so drop() really closes the last fd.
+        const CHILD: &str = "OPENLESS_TEST_LEGACY_LISTENER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "host::tests::live_old_backend_is_never_unlinked_or_ignored"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         let root =
             std::env::temp_dir().join(format!("openless-legacy-socket-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();

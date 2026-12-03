@@ -391,7 +391,7 @@ jobs:
 
       - uses: ./.github/actions/setup-linux-deps
         with:
-          profile: linux-host
+          profile: linux-checks
 
       - uses: ./.github/actions/setup-rust
         with:

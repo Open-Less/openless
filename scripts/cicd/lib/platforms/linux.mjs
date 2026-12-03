@@ -1,12 +1,13 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { APP_ROOT, LINUX_ROOT, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { readAllVersions, readPackageRevision } from '../version.mjs';
+import { readPackageRevision } from '../version.mjs';
 import { ensureNodeModules } from './frontend.mjs';
 
 export function readLinuxPackageVersion() {
-  return `${readAllVersions().packageJson.split('+')[0]}-${readPackageRevision()}`;
+  const { version } = JSON.parse(readFileSync(join(APP_ROOT, 'package.json'), 'utf8'));
+  return `${version.split('+')[0]}-${readPackageRevision()}`;
 }
 
 export function buildLinuxFrontend({ dryRun = false, env = process.env } = {}) {

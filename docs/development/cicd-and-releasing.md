@@ -92,6 +92,10 @@ flowchart TD
 ./build ios --cloud
 ./build harmony --cloud
 
+# 返回当前远端分支同一提交的 Linux 成品。加 --download DIR 可下载 DEB、RPM 和校验清单。
+# 找不到仍可下载的成功 Build 时自动发起新构建；--wait 等到包就绪。
+./build linux --cloud --ref beta --reuse --wait
+
 # 等价的 GitHub CLI 原生命令（仅需指定 platform）
 gh workflow run build.yml --ref beta -f platform=macos
 ```
@@ -138,7 +142,7 @@ CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前�
 
 `distribute.yml` 每 6 小时独立清理缓存（`17 */6 * * *`），按 8 GiB 预算优先保留 `main` / `beta` 每个缓存类别的最新一代。Android 验收仍使用固定构建号的模拟器和 API 35 系统镜像，每次由 runner 安装，腾出约 1.85 GiB 缓存配额。
 
-Linux CI 在测试和 Clippy 后也会构建发布包。Linux CI 和标签打包共享同一个 Cargo 缓存，成功打包后保存。发布包仍由 `linux --mode release` 构建。
+Linux CI 并行运行 Rust 测试与原生打包。CI 和 Build 调用 `linux-packages.yml`，只编译一次 GTK 前端，再分发给独立的 Ubuntu DEB 和 Fedora RPM 任务。Fedora 的构建容器和全新安装验收容器共用本轮下载的 RPM。两个发行版各自验收后，汇总任务逐包核对原始 SHA-256，再生成下载别名和总清单。Linux 检查和 Ubuntu 打包的 Cargo 缓存分别维护。
 
 ### 2026-12-02 至 12-03 云端耗时基线
 
