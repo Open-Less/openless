@@ -53,6 +53,18 @@ export function renderUpdatedCask(caskSource, { version, armSha256, intelSha256 
   return updated;
 }
 
+function isLatestRelease(tag, repository, env) {
+  const { stdout } = runCommand(
+    'gh',
+    ['api', `repos/${repository}/releases/latest`, '--jq', '.tag_name'],
+    { capture: true, env },
+  );
+  const latest = stdout.trim();
+  if (latest === tag) return true;
+  process.stdout.write(`[homebrew] skipping ${tag}: latest stable release is ${latest}.\n`);
+  return false;
+}
+
 export function syncHomebrewCask({
   tag,
   repository = resolveRepository(),
@@ -77,17 +89,11 @@ export function syncHomebrewCask({
     { capture: true, env },
   );
   const relMeta = JSON.parse(relRes.stdout);
-  const latestRes = runCommand(
-    'gh',
-    ['api', `repos/${repository}/releases/latest`, '--jq', '.tag_name'],
-    { capture: true, env },
-  );
-  const latestTag = latestRes.stdout.trim();
-
-  if (relMeta.isDraft || relMeta.isPrerelease || latestTag !== tag) {
-    process.stdout.write(
-      `[homebrew] skipping ${tag}: only the published latest Stable release updates Homebrew (latest=${latestTag}).\n`,
-    );
+  if (relMeta.isDraft || relMeta.isPrerelease) {
+    process.stdout.write(`[homebrew] skipping ${tag}: ${relMeta.isDraft ? 'draft' : 'prerelease'}.\n`);
+    return { skipped: true, reason: 'not-latest-stable' };
+  }
+  if (!isLatestRelease(tag, repository, env)) {
     return { skipped: true, reason: 'not-latest-stable' };
   }
 
@@ -124,16 +130,13 @@ export function syncHomebrewCask({
     return { updated: false, version };
   }
 
-  writeFileSync(caskPath, nextCask, 'utf8');
-  process.stdout.write(`[homebrew] updated Casks/openless.rb -> ${version}\n`);
+  // A newer release may have been published while the two DMGs were downloading.
+  if (commitAndPush && !isLatestRelease(tag, repository, env)) {
+    return { skipped: true, reason: 'not-latest-stable' };
+  }
 
+  writeFileSync(caskPath, nextCask, 'utf8');
   if (commitAndPush) {
-    if (!env.HOMEBREW_CASK_ADMIN_TOKEN) {
-      process.stdout.write(
-        '::notice title=Homebrew cask staged::HOMEBREW_CASK_ADMIN_TOKEN is not configured; Casks/openless.rb was updated in workspace without pushing directly to protected branch.\n',
-      );
-      return { updated: true, pushed: false, version, armSha256, intelSha256 };
-    }
     runCommand('git', ['config', 'user.name', 'github-actions[bot]'], { cwd: repoRoot, env });
     runCommand(
       'git',
@@ -143,12 +146,14 @@ export function syncHomebrewCask({
     runCommand('git', ['add', 'Casks/openless.rb'], { cwd: repoRoot, env });
     runCommand(
       'git',
-      ['commit', '-m', `[cask] openless ${version} (auto from release) [skip ci]`],
+      ['commit', '-m', `[cask] openless ${version} (auto from release) [skip ci]`, '--', 'Casks/openless.rb'],
       { cwd: repoRoot, env },
     );
     runCommand('git', ['push'], { cwd: repoRoot, env });
+    process.stdout.write(`[homebrew] pushed Casks/openless.rb -> ${version}\n`);
     return { updated: true, pushed: true, version, armSha256, intelSha256 };
   }
 
+  process.stdout.write(`[homebrew] updated Casks/openless.rb -> ${version}\n`);
   return { updated: true, pushed: false, version, armSha256, intelSha256 };
 }

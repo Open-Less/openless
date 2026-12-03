@@ -101,7 +101,6 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           submodules: false
-          token: ${{ secrets.HOMEBREW_CASK_ADMIN_TOKEN || secrets.GITHUB_TOKEN }}
 
       - uses: actions/setup-node@v6
         with:
@@ -110,7 +109,6 @@ jobs:
       - name: Update & push Casks/openless.rb
         env:
           GH_TOKEN: ${{ github.token }}
-          HOMEBREW_CASK_ADMIN_TOKEN: ${{ secrets.HOMEBREW_CASK_ADMIN_TOKEN }}
           TARGET_TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: node scripts/cicd/cli.mjs release homebrew "$TARGET_TAG" --push
 
