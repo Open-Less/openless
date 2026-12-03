@@ -555,6 +555,12 @@ jobs:
           RUN_LABEL: run-${{ github.run_number }}
         run: |
           set -euo pipefail
+          keytool -genkeypair -noprompt -storetype PKCS12 -storepass rehearsal -keypass rehearsal -alias rehearsal -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Benchmark' -keystore "$RUNNER_TEMP/android.p12"
+          export ANDROID_KEYSTORE_BASE64="$(base64 -w0 "$RUNNER_TEMP/android.p12")"
+          export ANDROID_KEYSTORE_PASSWORD=rehearsal ANDROID_KEY_PASSWORD=rehearsal ANDROID_KEY_ALIAS=rehearsal
+          export SIGN_MODE=release CARGO_LOG=cargo::core::compiler::fingerprint=info
+          node openless-all/app/node_modules/@tauri-apps/cli/tauri.js signer generate --ci -p rehearsal -w "$RUNNER_TEMP/updater" >/dev/null
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/updater")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
           if [ "$SIGN_MODE" = release ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           node scripts/cicd/cli.mjs android \
             --abi "$TARGET_ABI" \
