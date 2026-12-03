@@ -76,6 +76,10 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 
 隔离实验在 2026-12-03 16:29:23.353 UTC 记录时钟，随后创建提交 `1b300953`。提交修改了共享 Core 中会进入二进制的错误文案。GitHub 在 16:29:38 创建推送运行。共享前端完成时距起点约 68 秒。第一次运行中，Windows 任务执行 16 分 45 秒，四个 Android ABI 执行 11 分 45 秒至 15 分 18 秒，ARM Mac 执行 21 分 55 秒，iOS 执行 25 分 32 秒。Intel Mac 分片排队 15 分 02 秒后未取得机器，GitHub 在该任务留下了 macOS ARM64 池容量不足的注记。该次运行不能出具全平台通过记录。定向重试沿用原提交并保留之前的等待时间。[新源码提交](https://github.com/Open-Less/openless/commit/1b3009534e7f9e09af684a8b7fcdb305cf214bd6) · [首轮与重试](https://github.com/Open-Less/openless/actions/runs/47151211250) · [runner 注记](https://github.com/Open-Less/openless/actions/runs/47151211250/job/144413510471)
 
+第二次申请相同池也在约 15 分钟后被取消。改用原生 `macos-15-intel` 后，任务立即取得 runner，以原源码、原前端归档和原一次性更新密钥完成 Intel 包。最终核对六个平台的 10 份 Actions 归档、18 个发行文件、7 个更新目标和 14 份滚动清单，并完整读回隔离镜像。文件合计 **1,040,832,933 字节**，读回时间为 17:52:54.587 UTC。两端 UTC 时间戳之差为 **1 小时 23 分 31 秒**，包括提交、推送、调度、两次失败申请、重试操作间隔、编译、打包和隔离分发。从 GitHub 创建工作流事件到读回为 1 小时 23 分 17 秒。[Intel 补建及十份归档的最终验收](https://github.com/Open-Less/openless/actions/runs/47162221516)
+
+这一次给 macOS、Windows 和 Android 更新包使用了临时签名身份，Android APK 另有临时 keystore。iOS IPA 和 Harmony HAP 为 unsigned，镜像写入并读回 runner 本地存储。因此这一次形成的是完整平台集合的源码演练记录，公开发布目标仍没有成功样本。即使把此轮全部新文件只传一遍，要在 30 秒内传完也要求约 277.6 Mbit/s 的平均净带宽。
+
 固定机器上的 31.469 秒 Windows 样本，已经把全平台目标的 30 秒用完。这里还能改变编译边界、压缩策略和硬件。物理约束是通过一个带宽为 `R` bit/s 的共享出口传完 `B` 字节至少要 `8B/R` 秒；独立出口可以并行。要给每一次提交提供硬性的 30 秒上限，需要约束新内容的大小，并给 runner、签名服务和发布入口的响应时间设定可兑现的上界。现有数据能定位本项目在这些具体配置下的瓶颈，无法给所有可选架构推导同一个耗时下限。
 
 为区分日常调度和单次容量故障，还抽取了实验提交前最近 20 次已结束的 `beta` 分支 push CI，时间覆盖 12 月 1 日至 3 日。用工作流 `created_at` 到首次尝试中第一个实际取得 runner 的 job 的 `started_at`，最短 2 秒、中位数 3 秒、nearest-rank P95 为 511 秒、最大 625 秒。4/20 次单是进入执行阶段就超过 30 秒。该样本测的是常规 CI 的准入情况，尚未计入任一原生工具链或签名耗时。[最近一次](https://github.com/Open-Less/openless/actions/runs/47115462299) · [P95 样本](https://github.com/Open-Less/openless/actions/runs/46875555927) · [最早一次及最大值](https://github.com/Open-Less/openless/actions/runs/46624423329)
