@@ -13,8 +13,8 @@ const workflowFiles = readdirSync(workflowsDir)
   .sort();
 assert.deepEqual(
   workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'release.yml'],
-  'Workflow topology must stay consolidated into the 4 canonical workflows',
+  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'release.yml'],
+  'Workflow topology must include the dedicated iOS development delivery entry point',
 );
 
 const WRITE_ALLOWED_JOBS = new Set([

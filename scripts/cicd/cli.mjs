@@ -316,6 +316,7 @@ function handleImpact(flags) {
 
   const impact = computeImpact({
     baseRef: typeof flags.base === 'string' ? flags.base : '',
+    compareTrees: asBool(flags['compare-trees']),
     changedFiles: files,
     platformFilter: typeof flags.platform === 'string' ? flags.platform : 'auto',
     labels,

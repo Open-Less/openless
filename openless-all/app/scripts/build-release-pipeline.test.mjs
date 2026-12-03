@@ -122,6 +122,11 @@ try {
   );
   assert.equal(safePlan.toDelete.length, 0);
 
+  const sharedCache = { id: 10, ref: 'refs/heads/beta', key: 'v2-rust-macos-release', size_in_bytes: GB, created_at: '2026-12-01T01:00:00Z' };
+  const isolatedCache = { ...sharedCache, id: 11, ref: 'refs/tags/v2.0.4-tauri', created_at: '2026-12-02T01:00:00Z' };
+  const limitedPlan = planCachePruning([sharedCache, isolatedCache], { limitBytes: GB });
+  assert.deepEqual(limitedPlan.retained.map(({ id }) => id), [sharedCache.id]);
+
   // 4. Python syntax & behavioral verification of mirror-oss.py and windows-symbol-pair.py
   const py = resolvePythonCommand();
   const pyEnv = {
@@ -217,8 +222,6 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
     'Resources/Rime/build/pinyin_simp.table.bin',
     'Resources/Licenses/librime-LICENSE.txt',
     'Resources/Licenses/boost-LICENSE.txt',
-    'Resources/Licenses/KeyboardKit-LICENSE.txt',
-    '.vendor/KeyboardKit/Package.swift',
   ]) {
     const p = join(fakeIosRoot, rel);
     mkdirSync(join(p, '..'), { recursive: true });

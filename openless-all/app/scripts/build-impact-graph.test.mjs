@@ -70,7 +70,15 @@ assert.equal(capsuleChange.macos, true);
 assert.equal(capsuleChange.windows, true);
 assert.equal(capsuleChange.ios, false);
 
-// 4. Fail-open when baseRef is empty (push to main/beta) or unknown file
+// 4. Distinguish a known empty diff from an unavailable base.
+const noChange = computeImpact({ baseRef: 'HEAD', compareTrees: true });
+assert.equal(noChange.mode, 'incremental');
+assert.equal(noChange.macos, false);
+assert.equal(noChange.android, false);
+assert.equal(noChange.ios, false);
+
+assert.equal(computeImpact({ changedFiles: [], platformFilter: 'all' }).mode, 'full');
+
 const fullRun = computeImpact({ baseRef: '' });
 assert.equal(fullRun.mode, 'full');
 assert.equal(fullRun.macos, true);

@@ -1,0 +1,36 @@
+name: Cache Android Rime JNI and dictionaries
+description: Share the staged native library and dictionary data between Android CI and package builds.
+inputs:
+  abi:
+    description: Android Gradle ABI
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Set staged output cache path and key
+      id: cache
+      shell: bash
+      env:
+        ABI: ${{ inputs.abi }}
+        INPUTS_HASH: ${{ hashFiles('openless-all/app/scripts/build-mobile-rime.py', 'openless-all/app/mobile-ime/**', 'openless-all/app/third_party/rime-stroke/**') }}
+      run: |
+        set -euo pipefail
+        stage_cache="$RUNNER_TEMP/openless-cache/android-rime-stage"
+        ndk_revision="$(awk -F ' = ' '/^Pkg.Revision/ {print $2}' "$ANDROID_NDK_HOME/source.properties")"
+        test -n "$ndk_revision"
+        echo "OPENLESS_ANDROID_RIME_STAGE_CACHE=$stage_cache" >> "$GITHUB_ENV"
+        echo "path=$stage_cache/$ABI" >> "$GITHUB_OUTPUT"
+        family=rime-android-stage
+        echo "key=$family-v1-ubuntu24.04-$RUNNER_ARCH-ndk$ndk_revision-$ABI-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@v5
+      if: github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta')
+      with:
+        path: ${{ steps.cache.outputs.path }}
+        key: ${{ steps.cache.outputs.key }}
+
+    - uses: actions/cache@v5
+      if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+      with:
+        path: ${{ steps.cache.outputs.path }}
+        key: ${{ steps.cache.outputs.key }}

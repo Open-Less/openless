@@ -363,7 +363,7 @@ export function classifyFileImpact(rawFile, graph) {
   return reached;
 }
 
-export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
+export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT, compareTrees = false) {
   if (!baseRef) return null;
   if (baseRef === 'WORKTREE') {
     const status = runCommand('git', ['status', '--porcelain', '-z', '-uall'], {
@@ -378,7 +378,8 @@ export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
       .filter(Boolean);
     return entries.length > 0 ? [...new Set(entries)] : null;
   }
-  const diff = runCommand('git', ['diff', '--name-only', '-z', `${baseRef}...HEAD`], {
+  const revisions = compareTrees ? [baseRef, 'HEAD'] : [`${baseRef}...HEAD`];
+  const diff = runCommand('git', ['diff', '--name-only', '--no-renames', '-z', ...revisions, '--'], {
     cwd: repoRoot,
     capture: true,
     allowFailure: true,
@@ -388,12 +389,13 @@ export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
     .split('\0')
     .map((line) => line.trim())
     .filter(Boolean);
-  return files.length > 0 ? files : null;
+  return files;
 }
 
 export function computeImpact({
   repoRoot = REPO_ROOT,
   baseRef = '',
+  compareTrees = false,
   changedFiles = null,
   platformFilter = 'auto',
   labels = [],
@@ -432,7 +434,9 @@ export function computeImpact({
     };
   }
 
-  const files = changedFiles ?? (platformFilter === 'all' ? null : resolveChangedFiles(baseRef, repoRoot));
+  const files = platformFilter === 'all'
+    ? null
+    : changedFiles ?? resolveChangedFiles(baseRef, repoRoot, compareTrees);
   if (!files) {
     // Full run (push to main/beta, manual platform=all, or unreadable diff -> fail-open)
     return {
