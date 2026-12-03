@@ -575,6 +575,7 @@ fn user_content(text: &str) -> Value {
     json!({ "role": "user", "parts": [{ "text": text }] })
 }
 
+#[cfg(test)]
 fn model_content(text: &str) -> Value {
     json!({ "role": "model", "parts": [{ "text": text }] })
 }

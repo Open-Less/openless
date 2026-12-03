@@ -1805,7 +1805,7 @@ async fn routed_dictation_keeps_the_frozen_pack_and_restores_captured_app() {
         .await
         .unwrap();
     backend.stop_dictation().await.unwrap();
-    assert!(payloads.try_recv().unwrap()["messages"][0]["content"]
+    assert!(payloads.try_recv().unwrap()["messages"][1]["content"]
         .as_str()
         .unwrap()
         .contains("fixture coding context"));
