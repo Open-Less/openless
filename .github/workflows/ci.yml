@@ -1,10 +1,49 @@
 name: CI
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [linux, windows]
+        default: linux
 permissions:
   contents: read
 jobs:
   linux:
+    if: inputs.platform == 'linux'
     uses: ./.github/workflows/linux-packages.yml
     with:
       source_sha: ee7f333ef7530e6a835829ab64bcab8cd9417499
       remote_objects: true
+  windows:
+    if: inputs.platform == 'windows'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ee7f333ef7530e6a835829ab64bcab8cd9417499
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: persistent-beta-check
+          profile: beta
+          machine-image: hosted-test-${{ github.run_id }}
+          persistent-beta: 'true'
+      - shell: bash
+        run: |
+          set -euo pipefail
+          cd openless-all/app
+          cargo build -p openless-capsule --release --locked --timings
+          sha256sum target/release/libopenless_capsule.rlib > "$RUNNER_TEMP/capsule-hash"
+          rm target/release/libopenless_capsule.rlib
+          cargo build -p openless-capsule --release --locked --timings
+          sha256sum --check "$RUNNER_TEMP/capsule-hash"
+          python - <<'PY'
+          import os, json
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TOOL_CACHE']) / 'openless-beta' / os.environ['GITHUB_REPOSITORY_ID']
+          assert list(root.rglob('.fingerprint'))
+          html = Path('target/cargo-timings/cargo-timing.html').read_text(encoding='utf8')
+          assert json.JSONDecoder().raw_decode(html.split('const UNIT_DATA = ', 1)[1])[0] == []
+          print('Verified separate build storage and a byte-identical release output with zero recompiled units')
+          PY
