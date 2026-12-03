@@ -36,6 +36,9 @@ inputs:
     description: Allow saving partial Rust dependencies on a failed job
     required: false
     default: 'true'
+  persistent-beta:
+    description: Keep Cargo intermediates on a dedicated self-hosted Beta builder
+    default: 'false'
 
 outputs:
   cache-hit:
@@ -94,6 +97,7 @@ runs:
         fi
 
     - name: Restore & maintain Cargo dependency cache
+      if: inputs.persistent-beta != 'true'
       id: cargo-cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
@@ -102,6 +106,27 @@ runs:
         workspaces: ${{ inputs.workspaces }}
         cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
         save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+
+    - name: Retain intermediate compilation state across release commits
+      if: inputs.persistent-beta == 'true'
+      shell: bash
+      env:
+        MACHINE_IMAGE: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
+        REPOSITORY_ID: ${{ github.repository_id }}
+      run: |
+        set -euo pipefail
+        [[ "$MACHINE_IMAGE" =~ ^[a-zA-Z0-9._-]+$ ]]
+        [[ "$MACHINE_IMAGE" != . && "$MACHINE_IMAGE" != .. ]]
+        node -e '
+          const path = require("node:path");
+          const dir = path.join(process.env.RUNNER_TOOL_CACHE, "openless-beta", process.env.REPOSITORY_ID,
+            process.env.MACHINE_IMAGE, "{workspace-path-hash}");
+          console.log(`CARGO_BUILD_BUILD_DIR=${dir}`);' >> "$GITHUB_ENV"
+        {
+          echo 'CARGO_PROFILE_RELEASE_LTO=off'
+          echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16'
+          echo 'CARGO_PROFILE_RELEASE_INCREMENTAL=true'
+        } >> "$GITHUB_ENV"
 
     - name: Set desktop package compiler concurrency
       if: inputs.desktop-package == 'true'
