@@ -148,7 +148,8 @@ runs:
         set -euo pipefail
         [[ "$MACHINE_IMAGE" =~ ^[a-zA-Z0-9._-]+$ ]]
         [[ "$MACHINE_IMAGE" != . && "$MACHINE_IMAGE" != .. ]]
-        node -e '
+        echo "OPENLESS_BETA_TOOLCHAIN_ID=$MACHINE_IMAGE" >> "$GITHUB_ENV"
+          node -e '
           const path = require("node:path");
           const dir = path.join(process.env.RUNNER_TOOL_CACHE, "openless-beta", process.env.REPOSITORY_ID,
             process.env.MACHINE_IMAGE, "{workspace-path-hash}");

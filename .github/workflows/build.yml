@@ -312,7 +312,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ inputs.full_beta && vars.OPENLESS_MACOS_BETA_RUNNER != '' && fromJSON(format('["self-hosted","macOS","ARM64",{0}]', toJSON(vars.OPENLESS_MACOS_BETA_RUNNER))) || matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -338,6 +338,8 @@ jobs:
           cache-key: tauri-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ needs.plan.outputs.mode }}
           profile: ${{ needs.plan.outputs.mode }}
           desktop-package: 'true'
+          persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_MACOS_BETA_RUNNER != '' }}
+          machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
           workspaces: |
             openless-all/macos/src-tauri -> target
             openless-all/macos/native-capsule -> target
@@ -611,7 +613,7 @@ jobs:
     name: Build iOS ${{ inputs.full_beta && 'Signed' || 'Unsigned' }} IPA
     needs: [plan]
     if: needs.plan.outputs.build_ios == 'true'
-    runs-on: xcode-27
+    runs-on: ${{ inputs.full_beta && vars.OPENLESS_IOS_BETA_RUNNER != '' && fromJSON(format('["self-hosted","macOS","ARM64",{0}]', toJSON(vars.OPENLESS_IOS_BETA_RUNNER))) || 'xcode-27' }}
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
@@ -648,6 +650,8 @@ jobs:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
           profile: release
+          persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_IOS_BETA_RUNNER != '' }}
+          machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
           workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
 
       - uses: ./.github/actions/cache-ios-core

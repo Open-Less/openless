@@ -80,7 +80,7 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 
 完整 Beta 可由管理员在 `release.yml` 选择 `publish_beta=true`，或由受保护源码的 Beta 标签触发，仓库变量 `OPENLESS_AUTO_PUBLISH_BETA=true` 用于启用标签入口。该模式从本次标签构建所有目标，要求已有的 Linux 设备验收标签。iOS 使用发行 P12、可选 P12 口令、App 和键盘的分发描述文件，分别对应 `IOS_DISTRIBUTION_P12_BASE64`、`IOS_DISTRIBUTION_P12_PASSWORD`、`IOS_APP_PROFILE_BASE64` 和 `IOS_KEYBOARD_PROFILE_BASE64`。直装 IPA 要求两个描述文件允许同一设备。鸿蒙使用 release 凭据制作 HAP。发布者验签并比较 GitHub 草稿中每个附件的实际服务端摘要，写入 OSS 版本目录后公开 prerelease，再更新滚动清单。定时对账可以恢复已公开版本的镜像。
 
-配置专用 Windows Beta worker 时，`OPENLESS_WINDOWS_BETA_RUNNER` 选择已注册的 Windows x64 runner 标签，`OPENLESS_BETA_TOOLCHAIN_ID` 标识其 MSVC、SDK 及系统镜像。更换镜像时更新这个标识。独占可信 runner 上只跨提交保留 Cargo 中间目录，安装包在当次 checkout 输出。未指定该 runner 时仍可使用现有托管 Windows 构建。
+`OPENLESS_WINDOWS_BETA_RUNNER`、`OPENLESS_MACOS_BETA_RUNNER`、`OPENLESS_IOS_BETA_RUNNER` 可分别选择已注册的专用发布 runner 标签。桌面 Mac 池用 ARM64 原生或交叉编译，iOS 池需要对应的 Xcode 和设备 SDK。`OPENLESS_BETA_TOOLCHAIN_ID` 标识自托管工具链镜像，更换镜像时更新。独占可信 runner 上只跨提交保留 Cargo 中间目录，安装包在当次 checkout 输出。未配置这些标签时使用仓库已有的托管 runner。本次测量没有部署专属硬件。
 
 托管 Windows 校验作业在独立中间目录下重建丢失的最终库，Cargo 重编单元为零，重新得到的文件摘要一致。Ubuntu 的远程编译配置已经从正常打包入口实际走通 DEB 和 RPM 安装验收。Android 则从 Actions 下载本次单次编译的 x86_64 签名 APK，在 API 35 设备镜像上安装，并用桌面图标相同的 MAIN/LAUNCHER intent 打开界面，读取已渲染的 WebView。[Windows 中间状态](https://github.com/Open-Less/openless/actions/runs/47150380271) · [Linux 包](https://github.com/Open-Less/openless/actions/runs/47150152076) · [Android 启动](https://github.com/Open-Less/openless/actions/runs/47152394418)
 
