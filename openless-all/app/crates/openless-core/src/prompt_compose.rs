@@ -958,7 +958,7 @@ mod clean_slate_architecture_tests {
         // Plane 1 (`system`) is 100% KV-cache-stable across apps, scenes, cursor positions, and hotwords!
         assert_eq!(a.system, b.system);
         assert!(!a.system.contains("Notes") && !a.system.contains("document alpha"));
-        assert!(!a.system.contains("<before>") && !a.system.contains("OpenLess") && !a.system.contains("Magpie"));
+        assert!(!a.system.contains("</document>") && !a.system.contains("OpenLess") && !a.system.contains("Magpie"));
 
         // Plane 2 (`user`) carries per-turn <scene>, ranked <glossary>, <document>, and <speech>.
         assert!(a.user.contains("<scene>应用：Notes｜分类：写作与笔记</scene>"));

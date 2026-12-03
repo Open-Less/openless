@@ -4874,7 +4874,7 @@ mod tests {
     #[test]
     fn cursor_context_off_leaves_system_static_and_omits_document_envelope() {
         let (sys_off, user_off) = compose_with_cursor_context(None);
-        assert!(!sys_off.contains("<before>") && !sys_off.contains("<after>"));
+        assert!(!sys_off.contains("</document>") && !sys_off.contains("</before>"));
         assert!(!user_off.contains("<document>"));
         assert!(!sys_off.contains("Notes"));
         assert!(user_off.contains("<scene>应用：Notes (com.apple.Notes)</scene>"));

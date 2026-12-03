@@ -16418,7 +16418,7 @@ mod tests {
         let roundtrip = crate::host_document::CursorContext::from_request_input(&wire).unwrap();
         assert_eq!(roundtrip.selection, selection);
         let (system, user) = frozen.effective_polish_prompts("spoken-new-text");
-        assert!(!system.contains("<before>") && !system.contains("MIDDLE"));
+        assert!(!system.contains("</document>") && !system.contains("MIDDLE"));
         assert!(user.contains("<document>") && user.contains("<before>") && user.contains("<after>") && user.contains("<selection>"));
         assert!(user.contains("MIDDLE") && user.contains("FINAL"));
         assert_eq!(user.matches("</document>").count(), 1);

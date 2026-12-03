@@ -31,7 +31,7 @@ fn polish_prompt_uses_two_plane_static_system_and_dynamic_escaped_user_envelope(
     assert!(!system_prompt.contains("{{HOTWORDS}}"));
     assert!(!system_prompt.contains("Mail"));
     assert!(!system_prompt.contains("既有上文"));
-    assert!(!system_prompt.contains("<before>") && !system_prompt.contains("OpenLess"));
+    assert!(!system_prompt.contains("</document>") && !system_prompt.contains("OpenLess"));
     assert!(system_prompt.contains("最终输出语言偏好：简体中文。"));
     assert!(
         !system_prompt.contains("中文输出偏好：简体中文。"),
@@ -176,7 +176,7 @@ fn clean_slate_injection_timing_guards_seam_history_hotwords_and_modalities() {
         assert!(system.contains("不会被替换"));
         assert!(system.contains("绝不复述、改写、合并、续写"));
         assert!(system.contains("严格按原词逐字拼音/读音"));
-        assert!(!system.contains("<before>") && !system.contains("前面已经写完的段落"));
+        assert!(!system.contains("</document>") && !system.contains("前面已经写完的段落"));
         assert!(!system.contains("Cursor"));
         assert!(user.contains("<before>前面已经写完的段落。</before>"));
         assert!(user.contains("<insert_here/>"));
