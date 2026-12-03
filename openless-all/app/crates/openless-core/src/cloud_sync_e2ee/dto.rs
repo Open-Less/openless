@@ -96,6 +96,8 @@ pub struct EncryptedSyncStatus {
     pub service_origin: String,
     pub consent_version: Option<String>,
     pub backup_retention_days: Option<u32>,
+    #[serde(default)]
+    pub key_remembered: bool,
 }
 
 impl EncryptedSyncStatus {
@@ -121,6 +123,7 @@ impl EncryptedSyncStatus {
             service_origin: origin,
             consent_version: None,
             backup_retention_days: None,
+            key_remembered: false,
         }
     }
 }

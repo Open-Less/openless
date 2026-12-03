@@ -1641,6 +1641,9 @@ export const fr: typeof zhCN = {
       recognitionGroupTitle: 'Surveillance et signaux',
       feedbackGroupTitle: 'Surveillance et signaux',
       insertGroupTitle: 'Insertion et presse-papiers',
+      insertAtCurrentCursorLabel: 'Ignorer la vérification du champ d’origine',
+      insertAtCurrentCursorDesc:
+        'Lorsque activé, insère le texte directement à la position du curseur à la fin de l’enregistrement.',
       restoreClipboardLabel: 'Restaurer le presse-papiers après insertion',
       restoreClipboardDesc:
         'Restaure le contenu initial du presse-papiers après un collage réussi (Windows / Linux uniquement).',

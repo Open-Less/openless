@@ -196,7 +196,6 @@ function TransitionSurface({
     let cancelled = false;
     let settleTimer = 0;
     let animation: Animation | null = null;
-    let opacityAnimation: Animation | null = null;
     const tokens = getMotionTokens();
     const offset = reduced ? 0 : tokens.page.offset;
     const target = phase === 'exit' || phase === 'waiting' ? hidden : settled;
@@ -233,21 +232,25 @@ function TransitionSurface({
       return;
     }
     const leaving = phase === 'exit';
-    // 2j: Outgoing fades out over 120ms moving 8px away; incoming enters 8px from travel direction over 240ms (opacity 160ms).
+    // High-frequency navigation:
+    // - Outgoing surface blurs out rapidly (~35ms) on an accelerating curve.
+    // - Different pages (mode === 'page') snap in sharp (no blur) over ~35ms with subtle Q-spring curve.
+    // - Same-page crossfades (mode === 'crossfade') resolve from a light blur into focus (~50ms).
+    const crossfadeBlurEnter = !reduced && mode === 'crossfade';
     let from: { opacity: string; transform: string; filter: string };
     const freshEnter = phase === 'enter' && !interruptedPose.current && node.style.opacity === '0';
     if (interruptedPose.current) {
       from = {
         ...interruptedPose.current,
         transform: reduced ? 'none' : interruptedPose.current.transform,
-        filter: 'none',
+        filter: crossfadeBlurEnter ? interruptedPose.current.filter : 'none',
       };
       interruptedPose.current = null;
     } else if (freshEnter) {
       from = {
         opacity: '0',
-        transform: reduced ? 'none' : `translate3d(0, ${offset}px, 0)`,
-        filter: 'none',
+        transform: reduced ? 'none' : `translate3d(0, ${offset}px, 0) scale(0.992)`,
+        filter: crossfadeBlurEnter ? 'blur(4px)' : 'none',
       };
     } else if (leaving && node.style.opacity === '1') {
       from = { opacity: '1', transform: 'none', filter: 'none' };
@@ -256,48 +259,43 @@ function TransitionSurface({
       from = {
         opacity: current.opacity,
         transform: reduced ? 'none' : current.transform,
-        filter: 'none',
+        filter: reduced ? 'none' : current.filter === 'none' ? 'none' : current.filter,
       };
     }
     const to = leaving
       ? {
           opacity: '0',
-          transform: reduced ? 'none' : `translate3d(0, ${-offset}px, 0)`,
-          filter: 'none',
+          transform: reduced ? 'none' : `translate3d(0, ${-offset}px, 0) scale(0.992)`,
+          filter: reduced ? 'none' : mode === 'page' ? 'blur(6px)' : 'blur(5px)',
         }
       : { opacity: '1', transform: 'none', filter: 'none' };
-    node.style.willChange = reduced ? 'opacity' : 'opacity, transform';
+    node.style.willChange = reduced
+      ? 'opacity'
+      : leaving || crossfadeBlurEnter
+        ? 'opacity, transform, filter'
+        : 'opacity, transform';
     let done = false;
+    const enterBaseMs = mode === 'crossfade' ? Math.max(tokens.page.durationMs, 50) : tokens.page.durationMs;
     const duration = reduced
       ? motionDuration.reduced
       : leaving
         ? scaledDuration(tokens.page.exitMs, 'page', tokens)
-        : scaledDuration(tokens.page.durationMs, 'page', tokens);
-    const splitOpacity = !reduced && !leaving;
+        : scaledDuration(enterBaseMs, 'page', tokens);
+    const enterCurve = 'cubic-bezier(0.2, 1.32, 0.36, 1)';
+    const exitCurve = 'cubic-bezier(0.32, 0, 0.67, 0)';
     const anim = node.animate(
-      splitOpacity
-        ? [{ transform: from.transform }, { transform: to.transform }]
+      reduced
+        ? [{ opacity: from.opacity }, { opacity: to.opacity }]
         : [
-            { opacity: from.opacity, transform: from.transform },
-            { opacity: to.opacity, transform: to.transform },
+            { opacity: from.opacity, transform: from.transform, filter: from.filter },
+            { opacity: to.opacity, transform: to.transform, filter: to.filter },
           ],
       {
         duration,
-        easing: motionEasing(leaving ? 'in' : 'strong'),
+        easing: reduced ? motionEasing(leaving ? 'in' : 'out') : leaving ? exitCurve : enterCurve,
         fill: 'both',
       },
     );
-    if (splitOpacity) {
-      opacityAnimation = node.animate(
-        [{ opacity: from.opacity }, { opacity: to.opacity }],
-        {
-          duration: scaledDuration(tokens.page.opacityMs, 'page', tokens),
-          easing: 'ease-out',
-          fill: 'both',
-        },
-      );
-      opacityAnimation.id = `ol-page-${phase}-opacity`;
-    }
     animation = anim;
     anim.id = `ol-page-${phase}`;
     void anim.finished
@@ -306,7 +304,6 @@ function TransitionSurface({
         done = true;
         apply();
         anim.cancel();
-        opacityAnimation?.cancel();
         if (phase === 'enter' || phase === 'restore') {
           settleTimer = window.setTimeout(() => {
             if (!cancelled) completed.current();
@@ -328,7 +325,6 @@ function TransitionSurface({
       interruptedPose.current = pose;
       Object.assign(node.style, pose);
       animation?.cancel();
-      opacityAnimation?.cancel();
       node.style.willChange = '';
     };
   }, [phase, reduced, mode]);

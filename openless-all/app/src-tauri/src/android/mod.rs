@@ -10,6 +10,8 @@ pub mod jni;
 #[cfg(target_os = "android")]
 pub(crate) mod local_migration;
 pub mod native_bridge;
+#[cfg(any(target_os = "android", test))]
+mod notify_log;
 pub mod overlay;
 pub mod shizuku;
 #[cfg(any(target_os = "android", test))]

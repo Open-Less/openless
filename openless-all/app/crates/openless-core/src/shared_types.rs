@@ -517,6 +517,10 @@ pub struct UserPreferences {
     /// subprocesses ignore this switch.
     #[serde(default = "default_true")]
     pub use_system_proxy: bool,
+    /// Whether to skip original input-box/window target checks on finish and
+    /// insert wherever the cursor currently sits (desktop macOS / Windows).
+    #[serde(default)]
+    pub insert_at_current_cursor: bool,
     /// Whether to restore the user's original clipboard after a successful
     /// Windows/Linux paste. Default true matches historical behavior; when
     /// off, the dictated text stays on the clipboard so users can recover it
@@ -1039,7 +1043,6 @@ pub(crate) fn default_sherpa_onnx_model() -> String {
     crate::local_asr_catalog::SHERPA_DEFAULT_MODEL_ALIAS.into()
 }
 
-/// Initial action of the recording shortcut plus the Ask companion key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum QaShortcutBehavior {
@@ -1163,6 +1166,7 @@ impl UserPreferences {
             active_omni_provider: "custom".into(),
             llm_thinking_enabled: false,
             use_system_proxy: true,
+            insert_at_current_cursor: false,
             restore_clipboard_after_paste: true,
             paste_shortcut: PasteShortcut::default(),
             allow_non_tsf_insertion_fallback: true,

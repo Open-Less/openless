@@ -1624,6 +1624,9 @@ export const es: typeof zhCN = {
       recognitionGroupTitle: 'Supervisión y avisos',
       feedbackGroupTitle: 'Supervisión y avisos',
       insertGroupTitle: 'Inserción y portapapeles',
+      insertAtCurrentCursorLabel: 'No comprobar el campo de texto original',
+      insertAtCurrentCursorDesc:
+        'Al activarlo, el texto se inserta donde esté el cursor al terminar la grabación.',
       restoreClipboardLabel: 'Restaurar el portapapeles tras insertar',
       restoreClipboardDesc:
         'Restaura el contenido original del portapapeles después de pegar correctamente (solo Windows / Linux).',

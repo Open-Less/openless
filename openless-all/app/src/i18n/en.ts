@@ -1599,6 +1599,9 @@ export const en: typeof zhCN = {
       recognitionGroupTitle: 'Monitoring and cues',
       feedbackGroupTitle: 'Monitoring and cues',
       insertGroupTitle: 'Insertion & clipboard',
+      insertAtCurrentCursorLabel: 'Skip original input field check',
+      insertAtCurrentCursorDesc:
+        'When enabled, inserts text wherever the cursor is when recording stops.',
       restoreClipboardLabel: 'Restore clipboard after insert',
       restoreClipboardDesc:
         'Restore your original clipboard after a successful paste (Windows / Linux only).',

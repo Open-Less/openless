@@ -235,24 +235,24 @@ export function useOverlayMotion(
       duration = resolved.durationMs;
       easing = resolved.easing;
       opacityDuration = scaledDuration(tokens.preview.opacityMs, 'preview', tokens);
-      opacityEasing = 'ease-out';
+      opacityEasing = motionEasing('out');
     } else if (isCentredPanel) {
       const resolved = resolvePanelEasing(tokens);
       duration = resolved.durationMs;
       easing = resolved.easing;
       opacityDuration = scaledDuration(tokens.panel.opacityMs, 'panel', tokens);
-      opacityEasing = 'ease-out';
+      opacityEasing = motionEasing('out');
     } else if (variant === 'backdrop') {
       duration = settingsEntrance
-        ? scaledDuration(motionDuration.settingsEnter, 'page', tokens)
+        ? scaledDuration(motionDuration.settingsEnter, 'panel', tokens)
         : scaledDuration(tokens.panel.opacityMs * 2, 'panel', tokens);
       easing = motionEasing('strong');
     } else {
-      // 2j: sheet, drawer, side-panel slide from edge with no overshoot
-      duration = scaledDuration(tokens.page.durationMs, 'page', tokens);
+      // Sheet, drawer, side-panel slide from edge with deliberate curved deceleration.
+      duration = scaledDuration(motionDuration.md, 'panel', tokens);
       easing = motionEasing('strong');
-      opacityDuration = scaledDuration(tokens.page.opacityMs, 'page', tokens);
-      opacityEasing = 'ease-out';
+      opacityDuration = scaledDuration(Math.round(motionDuration.md * 0.65), 'panel', tokens);
+      opacityEasing = motionEasing('out');
     }
 
     // Rule 3: if element already carries a positioning transform (e.g. translate(-50%)), compose additively.

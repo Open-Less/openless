@@ -1549,6 +1549,8 @@ export const zhCN = {
       recognitionGroupTitle: '监听与提示',
       feedbackGroupTitle: '监听与提示',
       insertGroupTitle: '插入与剪贴板',
+      insertAtCurrentCursorLabel: '不检测之前所在的输入框',
+      insertAtCurrentCursorDesc: '开启后，结束录音时光标在哪里，文字就直接插入到哪里。',
       restoreClipboardLabel: '插入后恢复剪贴板',
       restoreClipboardDesc: '粘贴成功后恢复你原来的剪贴板内容（仅 Windows / Linux）。',
       pasteShortcutLabel: '模拟粘贴快捷键',

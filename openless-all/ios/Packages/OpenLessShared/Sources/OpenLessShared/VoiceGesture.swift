@@ -84,26 +84,3 @@ public struct TranscriptAccumulator: Sendable {
   }
   public var text: String { segments.map(\.text).joined() }
 }
-
-public struct KeepAliveEvidence: Codable, Equatable, Sendable {
-  public let systemBuild: String
-  public let deviceModel: String
-  public let backgroundRestartPassed: Bool
-  public let idleMicrophoneReleased: Bool
-  public let noVisibleSurface: Bool
-  public let evidenceID: String
-  public var accepted: Bool {
-    backgroundRestartPassed && idleMicrophoneReleased && noVisibleSurface && !evidenceID.isEmpty
-  }
-}
-public enum KeepAliveGate {
-  public static func allows(
-    systemBuild: String, deviceModel: String,
-    records: [KeepAliveEvidence], experimentEnabled: Bool
-  ) -> Bool {
-    experimentEnabled
-      && records.contains {
-        $0.systemBuild == systemBuild && $0.deviceModel == deviceModel && $0.accepted
-      }
-  }
-}

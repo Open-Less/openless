@@ -2,14 +2,14 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-本目录包含 OpenLess 的原生 Swift iPhone 应用、中英文自定义键盘扩展、录制小组件以及 `CoreHost` Rust 桥接层。终端用户下载与安装说明见官网：<https://openless.top/zh/docs/installation/>。
+本目录包含 OpenLess 的原生 Swift iPhone 应用、中英文一体语音键盘扩展以及 `CoreHost` Rust 桥接层。终端用户下载与安装说明见官网：<https://openless.top/zh/docs/installation/>。
 
 ## 平台与版本基线
 
-- **系统版本要求**：主应用与键盘扩展支持 **iOS 16.0+**；`RecordingWidget`（录制小组件 / 实时活动）需要 **iOS 18.0+**。
+- **系统版本要求**：主应用与键盘扩展统一支持 **iOS 16.0+**。
 - **架构与语言**：`arm64`，Swift 6.0（严格并发检查），C++17（用于 `RimeBridge`）。
 - **独立版本号**：iOS 端版本由 `Config/Version.xcconfig` 独立管理（被 `Config/Base.xcconfig` 引入）。
-- **默认标识**：Bundle ID 为 `app.openless.ios`，App Group 为 `group.app.openless.ios`（自定义签名时，主应用、键盘扩展与小组件三者必须共用同一个 App Group）。
+- **默认标识**：Bundle ID 为 `app.openless.ios`，App Group 为 `group.app.openless.ios`（自定义签名时，主应用与键盘扩展必须共用同一个 App Group）。
 
 ## 输入模式与运行时边界
 
@@ -95,8 +95,7 @@ IOS_SIMULATOR_ID=<dedicated-simulator-id> ./scripts/test.sh ui
 | 目录 | 内容 |
 | --- | --- |
 | `App/` | 原生 SwiftUI 主应用、设置页、语音链路、录音与 Core 桥接 |
-| `Keyboard/` | 键盘布局、候选词栏、长按空格语音手势与文本插入 |
-| `RecordingWidget/` | iOS 18+ 录制控制与实时活动界面 |
+| `Keyboard/` | 原生 UIKit 键盘画布、候选词栏、空格+麦克风双模免跳转语音与文本插入 |
 | `PlatformShared/` | 共享原生控件与 App Group 容器访问工具 |
 | `Packages/OpenLessShared/` | 版本化邮箱、偏好、手势与结果投递契约 |
 | `Packages/LocalSpeech/` | 本地 SenseVoice 语音推理适配 |

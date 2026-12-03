@@ -2,12 +2,20 @@ package com.openless.app
 
 import android.content.Context
 import android.os.Handler
+import android.os.Build
+import android.os.Trace
 import android.os.Looper
 import android.util.Log
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+
+// Perfetto sections carry no arguments, text, or key values. No per-key file log.
+private inline fun <T> imeStage(name: String, action: () -> T): T {
+    Trace.beginSection(name)
+    try { return action() } finally { Trace.endSection() }
+}
 
 /** The common Rime engine owns composition; the host owns target-editor writes. */
 internal class RimePinyinController(context: Context) {
@@ -45,7 +53,7 @@ internal class RimePinyinController(context: Context) {
         var accepted = false
         if (!main.post {
             if (!delivery.compareAndSet(0, 1)) { ready.countDown(); return@post }
-            try { if (epoch == generation) accepted = runCatching(action).getOrDefault(false) }
+            try { if (epoch == generation) accepted = imeStage("OL.ime.editor") { runCatching(action).getOrDefault(false) } }
             finally { delivery.set(2); ready.countDown() }
         }) return false
         if (!ready.await(5, TimeUnit.SECONDS)) {
@@ -64,7 +72,10 @@ internal class RimePinyinController(context: Context) {
                 if (epoch == generation && revision == requestId && !OpenLessRime.isReady) update(candidates)
             }
         }
+        val traceQueue = Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()
+        if (traceQueue) Trace.beginAsyncSection("OL.ime.queue", revision.toInt())
         worker.execute {
+            if (Build.VERSION.SDK_INT >= 29 && traceQueue) Trace.endAsyncSection("OL.ime.queue", revision.toInt())
             try {
                 if (epoch != generation) return@execute
                 OpenLessRime.initialize(context)
@@ -88,7 +99,7 @@ internal class RimePinyinController(context: Context) {
                 }
                 // Inspect the native composition on the worker, after all earlier keys.
                 // UI snapshots may lag behind fast typing or an in-flight commit.
-                var state = OpenLessRime.request("state", session)
+                var state = imeStage("OL.ime.state") { OpenLessRime.request("state", session) }
                 val composing = state.optString("input").isNotEmpty()
                 val nativeOperation = when (operation) {
                     "backspace", "space", "confirmFirst" -> if (composing) "key" else "state"
@@ -108,7 +119,7 @@ internal class RimePinyinController(context: Context) {
                     if (operation == "space") check(deliver(" ", epoch)) { "Editor write failed" }
                     else check(onEditor(epoch) { emptyAction?.invoke(); true }) { "Editor unavailable" }
                 } else {
-                    state = OpenLessRime.request(nativeOperation, session, nativeArgument)
+                    state = imeStage("OL.ime.operation") { OpenLessRime.request(nativeOperation, session, nativeArgument) }
                 }
                 if (operation == "literal" && nativeOperation == "confirm") pendingLiteral = argument
                 if (rawBeforeClear.isNotEmpty()) pendingLiteral = rawBeforeClear
@@ -122,7 +133,7 @@ internal class RimePinyinController(context: Context) {
                     pendingLiteral = ""
                 }
                 if (epoch != generation || revision != requestId) return@execute
-                state = OpenLessRime.request("candidates", session)
+                state = imeStage("OL.ime.candidates") { OpenLessRime.request("candidates", session) }
                 val input = state.optString("input")
                 val preedit = state.optString("preedit").ifEmpty { input }
                 val rows = state.optJSONArray("candidates")
@@ -138,7 +149,8 @@ internal class RimePinyinController(context: Context) {
                     statusHint = null
                     // Keep the native order for selection indices; only reorder the visible list.
                     encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
-                    candidateRevision = state.optLong("revision"); update(displayed)
+                    candidateRevision = state.optLong("revision")
+                    imeStage("OL.ime.renderCandidates") { update(displayed) }
                     scheduleCloud(input, displayed, epoch, revision, update)
                 }
             } catch (error: Throwable) {

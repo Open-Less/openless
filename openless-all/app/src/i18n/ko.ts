@@ -1574,6 +1574,9 @@ export const ko: typeof zhCN = {
       recognitionGroupTitle: '모니터링과 알림음',
       feedbackGroupTitle: '모니터링과 알림음',
       insertGroupTitle: '삽입 및 클립보드',
+      insertAtCurrentCursorLabel: '이전 입력란 확인 안 함',
+      insertAtCurrentCursorDesc:
+        '켜면 녹음이 끝날 때 커서가 있는 위치에 바로 텍스트를 삽입합니다.',
       restoreClipboardLabel: '입력 후 클립보드 복원',
       restoreClipboardDesc:
         '붙여넣기 성공 후 원래 클립보드 내용을 복원합니다 (Windows / Linux 만).',

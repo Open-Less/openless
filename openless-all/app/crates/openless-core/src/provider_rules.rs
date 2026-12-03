@@ -542,6 +542,8 @@ pub fn api_key_required(
         | AuthRequirement::EndpointModelOptionalApiKey
         | AuthRequirement::OAuth
         | AuthRequirement::Siwc
+        | AuthRequirement::Volcengine
+        | AuthRequirement::Xfyun
         | AuthRequirement::TencentCloud => false,
         AuthRequirement::ApiKeyUnlessCustomEndpoint => {
             let Some(endpoint) = configured_endpoint.filter(|value| !value.trim().is_empty())

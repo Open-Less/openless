@@ -1583,6 +1583,9 @@ export const ja: typeof zhCN = {
       recognitionGroupTitle: '監視と通知音',
       feedbackGroupTitle: '監視と通知音',
       insertGroupTitle: '挿入とクリップボード',
+      insertAtCurrentCursorLabel: '元の入力欄を確認しない',
+      insertAtCurrentCursorDesc:
+        'オンにすると、録音終了時にカーソルがある位置へそのまま文字を挿入します。',
       restoreClipboardLabel: '入力後にクリップボードを復元',
       restoreClipboardDesc:
         'ペースト成功後に元のクリップボード内容を復元（Windows / Linux のみ）。',

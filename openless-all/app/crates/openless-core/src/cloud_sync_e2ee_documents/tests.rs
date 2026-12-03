@@ -128,7 +128,7 @@ fn frozen_v1_registry_keeps_composition_classification_and_exact_device_profile_
     assert_eq!(registry::preference_field("windowsCompositionInput").unwrap().class, Portable);
     // Copied from the v1 registry at 79a0d54b; no profile/target-dependent list.
     let expected: std::collections::BTreeSet<_> = [
-        "hotkey", "dictationHotkey", "microphoneDeviceName", "useSystemProxy",
+        "hotkey", "dictationHotkey", "microphoneDeviceName", "useSystemProxy", "insertAtCurrentCursor",
         "restoreClipboardAfterPaste", "pasteShortcut", "allowNonTsfInsertionFallback",
         "windowsInsertionMode", "windowsSendInputNewlineMode", "macosNewlineMode",
         "windowsSendInputInsertionOnly", "windowsShowOpenlessInKeyboardList",

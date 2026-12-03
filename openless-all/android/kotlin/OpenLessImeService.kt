@@ -719,7 +719,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      */
     private fun toggleLatinInputMode() {
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         latinInputMode = latinInputMode.toggled()
@@ -1089,7 +1089,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         saveInputMode(selected)
         englishLayer = EnglishLayer.LETTERS
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
@@ -1799,6 +1799,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun englishSuggestionsEnabled(): Boolean =
         getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("english_suggestions_enabled", true)
 
+    private fun invalidateEnglishCandidates() {
+        englishCandidateQueryEpoch++
+        if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
+    }
+
     /**
      * Re-queries EnglishCandidateProvider for the current englishComposingWord
      * prefix (or clears the bar if suggestions are off / nothing is being
@@ -1808,14 +1813,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      */
     private fun updateEnglishCandidates() {
         val epoch = ++englishCandidateQueryEpoch
-        if (typingPanel == null) return
-        if (!personalizedLearningAllowed() || !englishSuggestionsEnabled()) {
-            renderEnglishCandidates(emptyList())
-            return
-        }
         val prefix = englishComposingWord.toString()
-        if (prefix.isEmpty()) {
-            renderEnglishCandidates(emptyList())
+        if (typingPanel == null || prefix.isEmpty() || !personalizedLearningAllowed() || !englishSuggestionsEnabled()) {
+            if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
+            if (typingPanel != null) renderEnglishCandidates(emptyList())
             return
         }
         englishCandidateProvider.queryTopN(prefix, ENGLISH_CANDIDATE_QUERY_LIMIT) { results ->
@@ -2003,7 +2004,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         autoShift = false
         clearEnglishAutoText()
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
@@ -2125,7 +2126,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         closeDraft()
         cancelImeSession()
         revokeProducerTarget()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         englishComposingWord.clear()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
@@ -2833,7 +2834,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun resetEditingStateForTargetChange() {
         clearEnglishAutoText()
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         clearPinyinComposingInEditor()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()

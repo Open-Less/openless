@@ -2402,6 +2402,7 @@ struct FrozenNativeInsertionParams {
     windows_insertion_mode: openless_core::shared_types::WindowsInsertionMode,
     windows_sendinput_newline_mode: openless_core::shared_types::WindowsSendInputNewlineMode,
     windows_composition_input: bool,
+    insert_at_current_cursor: bool,
     allow_non_tsf_fallback: bool,
     restore_clipboard_after_paste: bool,
     paste_shortcut: openless_core::shared_types::PasteShortcut,
@@ -2424,6 +2425,7 @@ impl FrozenNativeInsertionParams {
             windows_insertion_mode: preferences.windows_insertion_mode,
             windows_sendinput_newline_mode: preferences.windows_sendinput_newline_mode,
             windows_composition_input: preferences.windows_composition_input,
+            insert_at_current_cursor: preferences.insert_at_current_cursor,
             allow_non_tsf_fallback: preferences.allow_non_tsf_insertion_fallback,
             restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
             paste_shortcut: preferences.paste_shortcut,
@@ -2436,6 +2438,7 @@ impl FrozenNativeInsertionParams {
             windows_insertion_mode: context.insertion.windows_insertion_mode,
             windows_sendinput_newline_mode: context.insertion.windows_sendinput_newline_mode,
             windows_composition_input: context.insertion.composition_input,
+            insert_at_current_cursor: context.insertion.insert_at_current_cursor,
             allow_non_tsf_fallback: context.insertion.allow_non_tsf_fallback,
             restore_clipboard_after_paste: context.insertion.restore_clipboard_after_paste,
             paste_shortcut: context.insertion.paste_shortcut,
@@ -2962,6 +2965,7 @@ impl CoreTextInserter for TauriTextInserter {
                         crate::macos_streaming_input::MacStreamingInput::spawn(
                             insertion_target.clone(),
                             frozen_params.macos_newline_mode,
+                            frozen_params.insert_at_current_cursor,
                             Arc::clone(&cancel_requested),
                         )
                     },
@@ -3063,6 +3067,15 @@ impl TauriTextInsertionSession {
     }
 
     fn restore_insertion_target(&self) -> Result<(), BackendError> {
+        if self.frozen_params.insert_at_current_cursor {
+            if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "dictation was cancelled before text insertion",
+                ));
+            }
+            return Ok(());
+        }
         crate::selection::reactivate_dictation_insertion_target(&self.insertion_target)
             .then_some(())
             .ok_or_else(|| {
@@ -3109,6 +3122,7 @@ impl TauriTextInsertionSession {
                 let target = self.insertion_target.clone();
                 let restore = self.frozen_params.restore_clipboard_after_paste;
                 let shortcut = self.frozen_params.paste_shortcut;
+                let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
                 return tauri::async_runtime::spawn_blocking(move || {
                     if crate::selection::selection_insertion_target_is_cancelled(&target) {
                         return Err(BackendError::new(
@@ -3116,16 +3130,29 @@ impl TauriTextInsertionSession {
                             "dictation was cancelled before material delivery",
                         ));
                     }
-                    if !crate::selection::material_insertion_target_is_current(&target) {
+                    if !insert_at_current_cursor
+                        && !crate::selection::material_insertion_target_is_current(&target)
+                    {
                         return Err(BackendError::new(
                             BackendErrorCode::InvalidState,
                             "original material target changed",
                         )
                         .target_unavailable());
                     }
+                    let expected_position = if insert_at_current_cursor {
+                        None
+                    } else {
+                        crate::host_document::focused_input_position()
+                    };
                     let continuity = crate::insertion::material_delivery::TargetContinuity::new(
-                        crate::host_document::focused_input_position(),
-                        || crate::selection::material_insertion_target_is_current(&target),
+                        expected_position,
+                        || {
+                            if insert_at_current_cursor {
+                                !crate::selection::selection_insertion_target_is_cancelled(&target)
+                            } else {
+                                crate::selection::material_insertion_target_is_current(&target)
+                            }
+                        },
                         crate::host_document::focused_input_position,
                         openless_core::dictation_references::observed_input_epoch,
                     );

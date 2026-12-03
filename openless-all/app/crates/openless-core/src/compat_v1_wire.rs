@@ -93,6 +93,8 @@ struct UserPreferencesWire {
     llm_thinking_enabled: bool,
     #[serde(default = "default_true")]
     use_system_proxy: bool,
+    #[serde(default)]
+    insert_at_current_cursor: bool,
     #[serde(default = "default_true")]
     restore_clipboard_after_paste: bool,
     #[serde(default)]
@@ -581,6 +583,7 @@ impl UserPreferencesWire {
             active_omni_provider: wire.active_omni_provider,
             llm_thinking_enabled: wire.llm_thinking_enabled,
             use_system_proxy: wire.use_system_proxy,
+            insert_at_current_cursor: wire.insert_at_current_cursor,
             restore_clipboard_after_paste: wire.restore_clipboard_after_paste,
             paste_shortcut: wire.paste_shortcut,
             allow_non_tsf_insertion_fallback: wire.allow_non_tsf_insertion_fallback,

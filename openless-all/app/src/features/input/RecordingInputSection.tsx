@@ -310,6 +310,8 @@ export function RecordingInputSection({
     savePrefs({ ...prefs, lowLatencyDictationEnabled });
   const onMicrophoneDeviceChange = (microphoneDeviceName: string) =>
     savePrefs({ ...prefs, microphoneDeviceName });
+  const onInsertAtCurrentCursorChange = (insertAtCurrentCursor: boolean) =>
+    savePrefs({ ...prefs, insertAtCurrentCursor });
   const onRestoreClipboardChange = (restoreClipboardAfterPaste: boolean) =>
     savePrefs({ ...prefs, restoreClipboardAfterPaste });
   const onPasteShortcutChange = (pasteShortcut: PasteShortcut) =>
@@ -873,6 +875,15 @@ export function RecordingInputSection({
       {surface === 'text' && showDesktopInsert && (
         <Card>
           <SectionTitle>{t('settings.recording.insertGroupTitle')}</SectionTitle>
+          <SettingRow
+            label={t('settings.recording.insertAtCurrentCursorLabel')}
+            desc={t('settings.recording.insertAtCurrentCursorDesc')}
+          >
+            <Toggle
+              on={Boolean(prefs.insertAtCurrentCursor)}
+              onToggle={onInsertAtCurrentCursorChange}
+            />
+          </SettingRow>
           <SettingRow
             label={t('settings.recording.restoreClipboardLabel')}
             desc={t('settings.recording.restoreClipboardDesc')}

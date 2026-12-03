@@ -2,151 +2,733 @@ import Combine
 import SwiftUI
 import UIKit
 
-/// The parent owns Core/reloads and supplies all speech/control busy state.
-/// This consumer never opens Core, performs OAuth HTTP, or configures sync.
 struct AccountSettingsView: View {
-  let core: CoreBridge?
-  let isBusy: Bool
-  @Environment(\.scenePhase) private var scenePhase
-  @Environment(\.openURL) private var openURL
-  @StateObject private var account: AccountSettings
-  @State private var visible = false
-  @State private var confirmingSignOut = false
-  private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+  @ObservedObject var controller: AppController
+  @ObservedObject var accountSettings: AccountSettings
+  @ObservedObject var dialogAPI: DialogAPI
 
-  init(core: CoreBridge?, isBusy: Bool) {
-    self.core = core; self.isBusy = isBusy
-    _account = StateObject(wrappedValue: AccountSettings(core: core))
+  enum ActiveSheet: Identifiable {
+    case createVault(EnablePreparationResponse)
+    case unlock
+    case changePassword
+    case serverConfig
+    case restorePreview(RestorePreview)
+
+    var id: String {
+      switch self {
+      case .createVault: "createVault"
+      case .unlock: "unlock"
+      case .changePassword: "changePassword"
+      case .serverConfig: "serverConfig"
+      case .restorePreview(let p): "restore-\(p.previewId)"
+      }
+    }
   }
+
+  @State private var activeSheet: ActiveSheet?
+  @Environment(\.openURL) private var openURL
+  @Environment(\.scenePhase) private var scenePhase
+
+  private var pollTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
+
+  private var status: AccountStatus? { accountSettings.status }
+  private var e2ee: EncryptedSyncStatus? { accountSettings.e2ee }
+
   var body: some View {
-    List {
-      Section {
-        AccountProfileHeader(status: account.status)
-      }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-      if !account.ready {
-        Section { Text("账户暂时无法载入。")
-          .accessibilityIdentifier("accountUnavailable") }
-      }
-      Section("GitHub") {
-        authentication
-        if let code = account.userCode {
-          HStack {
-            Text(verbatim: code).font(.title2.monospaced().weight(.semibold))
-              .fixedSize(horizontal: false, vertical: true)
-              .textSelection(.enabled)
-              .accessibilityLabel("GitHub 登录代码：" + code)
-              .accessibilityIdentifier("accountUserCode")
-            Spacer()
-            Button { UIPasteboard.general.string = code } label: {
-              Image(systemName: "doc.on.doc")
-            }.accessibilityLabel("复制登录代码").accessibilityIdentifier("accountCopyCode")
-          }
-          Text("请在 GitHub 输入此代码；\(account.secondsRemaining) 秒后过期。")
-            .font(.subheadline).foregroundStyle(.secondary)
-          Button("打开 GitHub 授权网页") {
-            // Never navigate to a server-supplied URL, even if it is HTTPS.
-            if let url = URL(string: AccountAuthorization.trustedVerificationURL) { openURL(url) }
-          }.accessibilityIdentifier("accountOpenGitHub")
+    ScrollView {
+      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+        profileHeaderCard
+
+        if let err = accountSettings.error {
+          Text(err)
+            .font(.footnote)
+            .foregroundStyle(AppDesign.danger)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .flatCard(padding: 12)
         }
-        if account.hasFlow {
-          if account.pollingPaused {
-            Text("登录检查已暂停。")
-              .font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("accountPollingPaused")
-          }
-          if account.needsPollRetry {
-            Button("重试登录检查") { account.retryPolling() }
-              .disabled(account.blocked).accessibilityIdentifier("accountRetryPoll")
-          }
-          Button("取消登录", role: .cancel) { Task { await account.cancelSignIn() } }
-            .disabled(!account.canCancel).accessibilityIdentifier("accountCancelSignIn")
-        } else if account.status?.profileLogin == nil {
-          Button("登录 GitHub") { Task { await account.beginSignIn() } }
-            .disabled(account.blocked).accessibilityIdentifier("accountBeginSignIn")
+
+        if accountSettings.hasFlow {
+          deviceFlowCard
         }
-      }.buttonStyle(.borderless)
-      Section("同步") {
-        Label("同步暂不可用", systemImage: "icloud")
-          .foregroundStyle(.secondary)
-          .accessibilityIdentifier("accountSyncUnavailable")
-      }
-      if account.operation != nil || account.cancelRequested || account.signOutRequested || isBusy || account.error != nil || account.notice != nil {
-        Section {
-          if let operation = account.operation {
-            ProgressView(LocalizedStringKey(operationTitle(operation))).accessibilityIdentifier("accountWorking")
-          }
-          if isBusy { Text("当前任务完成后即可继续。").font(.subheadline).foregroundStyle(.secondary) }
-          if account.cancelRequested || account.signOutRequested {
-            Text("正在等待当前操作结束…").font(.subheadline).foregroundStyle(.secondary)
-          }
-          if account.error != nil {
-            Text("暂时未能完成，请稍后重试。")
-              .font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("accountError")
-          }
-          if let notice = account.notice {
-            Text(LocalizedStringKey(notice)).font(.subheadline).foregroundStyle(.secondary)
-              .accessibilityIdentifier("accountNotice")
-          }
+
+        if !accountSettings.isSignedInForSync && !accountSettings.hasFlow {
+          signInSection
+        }
+
+        if accountSettings.isSignedInForSync {
+          e2eeSyncSection
+        }
+
+        serverSection
+
+        if accountSettings.isSignedInForSync {
+          dangerZoneSection
         }
       }
-      if account.hasFlow || account.status?.authentication == .unverified || account.status?.profileLogin != nil {
-        Section {
-          Button("退出账户…", role: .destructive) { confirmingSignOut = true }
-            .disabled(!account.ready || account.activityBusy || account.signOutRequested)
-            .accessibilityIdentifier("accountSignOut")
-        } footer: {
-          Text("本地词典、历史和设置会保留。")
-        }
-      }
+      .padding(AppDesign.Space.page)
+      .padding(.bottom, 28)
     }
-    .listStyle(.insetGrouped).navigationTitle("我的主页").navigationBarTitleDisplayMode(.inline)
+    .softScrollEdges([.top, .bottom])
+    .navigationTitle("账户与云同步")
+    .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .navigationBarTrailing) {
-        Button { Task { await account.load() } } label: { Image(systemName: "arrow.clockwise") }
-          .disabled(account.blocked).accessibilityLabel("刷新账户状态").accessibilityIdentifier("accountRefresh")
+      ToolbarItem(placement: .topBarTrailing) {
+        if accountSettings.isCurrentOperationCancellable {
+          Button("取消") {
+            accountSettings.cancelCurrentOperation()
+          }
+        } else {
+          Button {
+            AppHaptics.selection()
+            Task { await accountSettings.load() }
+          } label: {
+            if accountSettings.operation == .loading {
+              ProgressView().controlSize(.small)
+            } else {
+              Image(systemName: "arrow.clockwise")
+            }
+          }
+          .disabled(accountSettings.blocked)
+          .accessibilityLabel("刷新状态")
+        }
       }
     }
-    .task(id: core.map(ObjectIdentifier.init)) {
-      account.connect(core); account.setActivityBusy(isBusy)
-      account.setLifecycle(visible: visible, foreground: scenePhase == .active)
-      await account.load() // Local status only: never automatic token verification.
+    .onAppear {
+      accountSettings.setLifecycle(visible: true, foreground: scenePhase == .active)
     }
-    .onAppear { visible = true; account.setLifecycle(visible: true, foreground: scenePhase == .active) }
-    .onDisappear { visible = false; account.setLifecycle(visible: false, foreground: false) }
-    .onChange(of: scenePhase) { account.setLifecycle(visible: visible, foreground: $0 == .active) }
-    .onChange(of: isBusy) { account.setActivityBusy($0) }
-    .onReceive(timer) { _ in
-      guard visible, scenePhase == .active else { return }
-      // Independent operation task: cancelling a view task cannot imply that a
-      // dispatched Core HTTP/persistence operation was cancelled.
-      Task { await account.tick() }
+    .onDisappear {
+      accountSettings.setLifecycle(visible: false, foreground: scenePhase == .active)
     }
-    .confirmationDialog("退出 GitHub 账户？", isPresented: $confirmingSignOut, titleVisibility: .visible) {
-      Button("退出账户，保留本地数据", role: .destructive) { Task { await account.confirmSignOut() } }
-      Button("取消", role: .cancel) {}
-    } message: { Text("本地词典、历史和设置会保留。") }
-  }
-  @ViewBuilder private var authentication: some View {
-    if let status = account.status {
-      switch status.authentication {
-      case .signedOut: Label("未登录", systemImage: "person.crop.circle").accessibilityIdentifier("accountSignedOut")
-      case .unverified:
-        Label("点击登录以继续", systemImage: "person.crop.circle.badge.questionmark")
-          .accessibilityIdentifier("accountUnverified")
-      case .verifiedLogin(let login):
-        Label { Text("已登录 · \(login)") } icon: { Image(systemName: "person.crop.circle.badge.checkmark") }
-          .accessibilityIdentifier("accountVerifiedLogin")
-      case .unsupported:
-        Label("账户暂时不可用", systemImage: "questionmark.circle").accessibilityIdentifier("accountUnsupported")
+    .onChange(of: scenePhase) { phase in
+      accountSettings.setLifecycle(visible: true, foreground: phase == .active)
+    }
+    .onReceive(pollTimer) { _ in
+      if accountSettings.hasFlow {
+        Task { await accountSettings.tick() }
       }
-    } else { Text("正在载入…").accessibilityIdentifier("accountNotLoaded") }
+    }
+    .onChange(of: accountSettings.notice) { msg in
+      if let msg, !msg.isEmpty {
+        dialogAPI.showToast(msg, tone: .success)
+      }
+    }
+    .sheet(item: $activeSheet) { sheet in
+      switch sheet {
+      case .createVault(let prep):
+        CreateVaultSheet(prep: prep, accountSettings: accountSettings)
+          .presentationDetents([.medium, .large])
+          .sheetCornerRadius(AppDesign.Radius.sheet)
+      case .unlock:
+        UnlockVaultSheet(accountSettings: accountSettings)
+          .presentationDetents([.medium])
+          .sheetCornerRadius(AppDesign.Radius.sheet)
+      case .changePassword:
+        ChangeSyncPasswordSheet(accountSettings: accountSettings)
+          .presentationDetents([.medium, .large])
+          .sheetCornerRadius(AppDesign.Radius.sheet)
+      case .serverConfig:
+        SyncServerConfigSheet(accountSettings: accountSettings)
+          .presentationDetents([.medium, .large])
+          .sheetCornerRadius(AppDesign.Radius.sheet)
+      case .restorePreview(let preview):
+        RestoreConflictSheet(preview: preview, accountSettings: accountSettings)
+          .presentationDetents([.medium, .large])
+          .sheetCornerRadius(AppDesign.Radius.sheet)
+      }
+    }
   }
-  private func operationTitle(_ operation: AccountSettings.Operation) -> String {
-    switch operation {
-    case .loading: "正在读取账户状态…"
-    case .starting: "正在准备 GitHub 登录…"
-    case .polling: "正在检查 GitHub 授权…"
-    case .cancelling: "正在取消登录…"
-    case .signingOut: "正在退出账户…"
+
+  private var profileHeaderCard: some View {
+    let login = status?.profileLogin
+    let badgeText: String = {
+      if status?.isOfflineCached == true { return "离线缓存" }
+      if accountSettings.isCustomSyncSignedIn { return "自建服务器" }
+      if login != nil { return "已验证" }
+      return "未登录"
+    }()
+    let badgeColor: Color = login != nil || accountSettings.isCustomSyncSignedIn ? AppDesign.success : AppDesign.inkSecondary
+
+    return HStack(spacing: 14) {
+      ZStack {
+        Circle()
+          .fill(AppDesign.accentSoft)
+          .frame(width: 56, height: 56)
+        Image(systemName: login != nil ? "person.crop.circle.fill" : "person.crop.circle")
+          .font(.system(size: 30))
+          .foregroundStyle(AppDesign.accent)
+      }
+
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 8) {
+          Text(login ?? (accountSettings.isCustomSyncSignedIn ? "自建同步账户" : "尚未登录"))
+            .font(.headline)
+            .foregroundStyle(AppDesign.ink)
+          Text(badgeText)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(badgeColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(badgeColor.opacity(0.14)))
+        }
+
+        Text(syncStatusSummaryText)
+          .font(.caption)
+          .foregroundStyle(AppDesign.inkSecondary)
+      }
+      Spacer()
+    }
+    .flatCard()
+  }
+
+  private var syncStatusSummaryText: String {
+    guard let e2ee else { return "登录 GitHub 或配置自建同步服务器后即可开启加密云同步" }
+    switch e2ee.summaryState {
+    case .disabled: return "端到端加密云同步未开启"
+    case .locked: return "云端存在加密备份，输入同步密码解锁"
+    case .unlocked:
+      if let at = e2ee.lastSyncedAt, !at.isEmpty {
+        return "已解锁 · 最近同步 \(at)"
+      }
+      return e2ee.enabled ? "已解锁 · 自动加密同步中" : "已解锁 · 自动同步已暂停"
+    case .syncing: return "正在与云端同步…"
+    case .conflict: return "检测到本地与云端冲突，请审阅合并"
+    case .error: return "同步状态异常，请刷新或检查网络"
+    }
+  }
+
+  private var signInSection: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "GitHub 登录")
+      FlatGroupContainer {
+        Button {
+          AppHaptics.selection()
+          Task { await accountSettings.beginSignIn() }
+        } label: {
+          HStack {
+            Image(systemName: "person.badge.key.fill")
+              .foregroundStyle(AppDesign.accent)
+            Text("使用 GitHub 登录")
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(AppDesign.accent)
+            Spacer()
+            if accountSettings.operation == .starting {
+              ProgressView().controlSize(.small)
+            } else {
+              Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppDesign.inkTertiary)
+            }
+          }
+          .padding(.horizontal, 16)
+          .frame(height: 52)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(accountSettings.blocked)
+      }
+    }
+  }
+
+  private var deviceFlowCard: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("GitHub 设备授权")
+        .font(.headline)
+        .foregroundStyle(AppDesign.ink)
+
+      if let code = accountSettings.userCode {
+        HStack {
+          Text(code)
+            .font(.system(.title2, design: .monospaced).weight(.bold))
+            .foregroundStyle(AppDesign.ink)
+            .textSelection(.enabled)
+          Spacer()
+          Button {
+            UIPasteboard.general.string = code
+            AppHaptics.selection()
+            dialogAPI.showToast("已复制授权码 \(code)", tone: .success)
+          } label: {
+            Label("复制", systemImage: "doc.on.doc")
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(AppDesign.accent)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 6)
+              .background(Capsule().fill(AppDesign.accentSoft))
+          }
+          .buttonStyle(.plain)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous).fill(AppDesign.surfaceSecondary))
+
+        Text("剩余 \(accountSettings.secondsRemaining) 秒 · 轮询间隔 \(accountSettings.pollingInterval) 秒")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(AppDesign.inkSecondary)
+
+        HStack(spacing: 10) {
+          Button {
+            if let url = URL(string: AccountAuthorization.trustedVerificationURL) {
+              openURL(url)
+            }
+          } label: {
+            Text("打开 GitHub 授权网页")
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(.white)
+              .frame(maxWidth: .infinity)
+              .frame(height: 44)
+              .background(RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous).fill(AppDesign.accent))
+          }
+          .buttonStyle(.plain)
+
+          Button {
+            Task { await accountSettings.cancelSignIn() }
+          } label: {
+            Text("取消")
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(AppDesign.inkSecondary)
+              .padding(.horizontal, 16)
+              .frame(height: 44)
+              .background(RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous).fill(AppDesign.surfaceSecondary))
+          }
+          .buttonStyle(.plain)
+          .disabled(!accountSettings.canCancel)
+        }
+
+        if accountSettings.needsPollRetry {
+          Button("重试轮询") {
+            accountSettings.retryPolling()
+          }
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(AppDesign.accent)
+        }
+      } else {
+        HStack(spacing: 10) {
+          ProgressView().controlSize(.small)
+          Text("正在向 GitHub 请求设备授权码…")
+            .font(.subheadline)
+            .foregroundStyle(AppDesign.inkSecondary)
+        }
+      }
+    }
+    .flatCard()
+  }
+
+  private var e2eeSyncSection: some View {
+    let summary = e2ee?.summaryState ?? .disabled
+    return VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "端到端加密云同步（E2EE）")
+      FlatGroupContainer {
+        switch summary {
+        case .disabled:
+          actionRow(title: "设置同步密码并开启", icon: "lock.badge.clock.fill", tint: AppDesign.accent) {
+            Task {
+              if let prep = await accountSettings.prepareEnable() {
+                activeSheet = .createVault(prep)
+              }
+            }
+          }
+
+        case .locked:
+          actionRow(title: "输入密码解锁云同步", icon: "lock.open.fill", tint: AppDesign.accent) {
+            activeSheet = .unlock
+          }
+
+        case .unlocked, .syncing, .conflict, .error:
+          Toggle(isOn: Binding(
+            get: { e2ee?.enabled ?? false },
+            set: { next in
+              Task { _ = await accountSettings.setEnabled(next) }
+            }
+          )) {
+            Text("自动加密同步")
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(AppDesign.ink)
+          }
+          .disabled(accountSettings.blocked)
+          .padding(.horizontal, 16)
+          .frame(height: 50)
+
+          FlatRowDivider()
+          actionRow(
+            title: accountSettings.operation == .syncing ? "正在同步…" : "立即同步",
+            icon: "arrow.triangle.2.circlepath",
+            tint: AppDesign.accent,
+            disabled: !accountSettings.canSyncNow
+          ) {
+            Task { _ = await accountSettings.syncNow() }
+          }
+
+          FlatRowDivider()
+          actionRow(title: "恢复与冲突合并", icon: "arrow.uturn.down.circle", tint: AppDesign.teal) {
+            Task {
+              if let preview = await accountSettings.previewRestore() {
+                activeSheet = .restorePreview(preview)
+              }
+            }
+          }
+
+          FlatRowDivider()
+          actionRow(title: "锁定同步密钥", icon: "lock.fill", tint: .orange) {
+            Task { _ = await accountSettings.lock() }
+          }
+
+          FlatRowDivider()
+          actionRow(title: "修改同步密码", icon: "key.fill", tint: AppDesign.inkSecondary) {
+            activeSheet = .changePassword
+          }
+        }
+      }
+    }
+  }
+
+  private var serverSection: some View {
+    let origin = status?.sync.customServerOrigin ?? status?.sync.serviceOrigin ?? "https://apic.openless.top:9443"
+    return VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "同步服务器")
+      FlatGroupContainer {
+        Button {
+          AppHaptics.selection()
+          activeSheet = .serverConfig
+        } label: {
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(status?.sync.isCustomServerConfigured == true ? "自建同步服务器" : "官方同步服务器")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(AppDesign.ink)
+              Text(origin)
+                .font(.caption)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .lineLimit(1)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(AppDesign.inkTertiary)
+          }
+          .padding(.horizontal, 16)
+          .frame(height: 58)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+  }
+
+  private var dangerZoneSection: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "数据与账户管理")
+      FlatGroupContainer {
+        if e2ee?.vaultId != nil {
+          actionRow(title: "删除云端加密备份", icon: "trash.fill", tint: AppDesign.danger) {
+            dialogAPI.confirm(
+              title: "删除云端加密备份",
+              message: "仅删除云端加密副本，您的本机词典、风格与历史记录会保留。",
+              confirmTitle: "删除云端备份",
+              destructive: true
+            ) {
+              Task { _ = await accountSettings.deleteRemote(confirmed: true) }
+            }
+          }
+          FlatRowDivider()
+        }
+
+        actionRow(title: "重置本地同步缓存", icon: "arrow.counterclockwise", tint: .orange) {
+          dialogAPI.confirm(
+            title: "重置本地同步缓存",
+            message: "仅清理本地加密同步日志并重载核心，本机词典、风格与历史记录不会丢失。",
+            confirmTitle: "重置并重载",
+            destructive: true
+          ) {
+            Task { await controller.resetLocalSyncStateAndReload() }
+          }
+        }
+
+        FlatRowDivider()
+
+        actionRow(title: accountSettings.isCustomSyncSignedIn ? "断开自建同步连接" : "退出账户", icon: "rectangle.portrait.and.arrow.right", tint: AppDesign.danger) {
+          dialogAPI.confirm(
+            title: accountSettings.isCustomSyncSignedIn ? "断开自建同步连接" : "退出 GitHub 账户",
+            message: "退出后将停止云同步，本机数据保持不变。",
+            confirmTitle: "退出",
+            destructive: true
+          ) {
+            Task {
+              if accountSettings.isCustomSyncSignedIn {
+                _ = await accountSettings.signOutCustomSync()
+              } else {
+                await accountSettings.confirmSignOut()
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func actionRow(
+    title: String,
+    icon: String,
+    tint: Color,
+    disabled: Bool = false,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button {
+      AppHaptics.selection()
+      action()
+    } label: {
+      HStack(spacing: 12) {
+        Image(systemName: icon)
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(disabled ? AppDesign.inkTertiary : tint)
+          .frame(width: 24)
+        Text(title)
+          .font(.subheadline.weight(.medium))
+          .foregroundStyle(disabled ? AppDesign.inkTertiary : (tint == AppDesign.danger ? AppDesign.danger : AppDesign.ink))
+        Spacer()
+        Image(systemName: "chevron.right")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(AppDesign.inkTertiary)
+      }
+      .padding(.horizontal, 16)
+      .frame(height: 50)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(disabled || accountSettings.blocked)
+  }
+}
+
+// MARK: - E2EE Sheets
+
+private struct CreateVaultSheet: View {
+  let prep: EnablePreparationResponse
+  @ObservedObject var accountSettings: AccountSettings
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var password = ""
+  @State private var confirm = ""
+  @State private var rememberKey = true
+
+  private var valid: Bool {
+    SyncPasswordPolicy.meetsBasicRequirements(password) && password == confirm && !accountSettings.blocked
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("同步密码（12–128 位，含大小写字母与数字）") {
+          SecureField("设置同步密码", text: $password)
+          SecureField("再次输入密码", text: $confirm)
+          Toggle("在本机钥匙串记住密钥", isOn: $rememberKey)
+        }
+        if !confirm.isEmpty && password != confirm {
+          Text("两次输入的密码不一致").font(.caption).foregroundStyle(AppDesign.danger)
+        }
+      }
+      .navigationTitle("开启加密云同步")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("创建并开启") {
+            Task {
+              let ok = await accountSettings.createVault(
+                password: password,
+                passwordConfirmation: confirm,
+                rememberKey: rememberKey,
+                consentVersion: prep.sync.consentVersion,
+                observedRevision: prep.sync.remoteRevision ?? ""
+              )
+              if ok { dismiss() }
+            }
+          }
+          .disabled(!valid)
+        }
+      }
+    }
+  }
+}
+
+private struct UnlockVaultSheet: View {
+  @ObservedObject var accountSettings: AccountSettings
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var password = ""
+  @State private var rememberKey = true
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("输入同步密码") {
+          SecureField("同步密码", text: $password)
+          Toggle("在本机钥匙串记住密钥", isOn: $rememberKey)
+        }
+        if let err = accountSettings.error {
+          Text(err).font(.caption).foregroundStyle(AppDesign.danger)
+        }
+      }
+      .navigationTitle("解锁云同步")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("解锁") {
+            Task {
+              if await accountSettings.unlock(password: password, rememberKey: rememberKey) {
+                dismiss()
+              }
+            }
+          }
+          .disabled(password.isEmpty || accountSettings.blocked)
+        }
+      }
+    }
+  }
+}
+
+private struct ChangeSyncPasswordSheet: View {
+  @ObservedObject var accountSettings: AccountSettings
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var current = ""
+  @State private var next = ""
+  @State private var confirm = ""
+  @State private var rememberKey = true
+
+  private var valid: Bool {
+    !current.isEmpty && SyncPasswordPolicy.meetsBasicRequirements(next) && next == confirm && !accountSettings.blocked
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          SecureField("当前同步密码", text: $current)
+          SecureField("新密码（至少 8 位）", text: $next)
+          SecureField("确认新密码", text: $confirm)
+          Toggle("记住新密钥", isOn: $rememberKey)
+        }
+      }
+      .navigationTitle("修改同步密码")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("保存") {
+            Task {
+              if await accountSettings.changePassword(currentPassword: current, newPassword: next, confirmation: confirm, rememberKey: rememberKey) {
+                dismiss()
+              }
+            }
+          }
+          .disabled(!valid)
+        }
+      }
+    }
+  }
+}
+
+private struct SyncServerConfigSheet: View {
+  @ObservedObject var accountSettings: AccountSettings
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var origin: String
+  @State private var token = ""
+
+  init(accountSettings: AccountSettings) {
+    self.accountSettings = accountSettings
+    _origin = State(initialValue: accountSettings.status?.sync.customServerOrigin ?? "")
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("服务器地址（留空恢复官方）") {
+          TextField("https://sync.example.com", text: $origin)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+          SecureField("访问 Token（自建服务器必填）", text: $token)
+        }
+        if accountSettings.status?.sync.isCustomServerConfigured == true && !accountSettings.isCustomSyncSignedIn {
+          Section {
+            Button("使用已保存 Token 连接") {
+              Task {
+                if await accountSettings.signInWithToken() { dismiss() }
+              }
+            }
+          }
+        }
+      }
+      .navigationTitle("同步服务器")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("保存") {
+            Task {
+              if await accountSettings.configureServer(origin: origin, token: token) {
+                dismiss()
+              }
+            }
+          }
+          .disabled(accountSettings.blocked)
+        }
+      }
+    }
+  }
+}
+
+private struct RestoreConflictSheet: View {
+  let preview: RestorePreview
+  @ObservedObject var accountSettings: AccountSettings
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var mode: RestoreApplyMode = .merge
+  @State private var choices: [String: String] = [:]
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("恢复模式") {
+          Picker("模式", selection: $mode) {
+            Text("合并本地与云端").tag(RestoreApplyMode.merge)
+            Text("云端覆盖本地").tag(RestoreApplyMode.replaceLocal)
+          }
+          .pickerStyle(.segmented)
+        }
+
+        if !preview.conflicts.isEmpty && mode == .merge {
+          Section("冲突项（\(preview.conflicts.count)）") {
+            ForEach(preview.conflicts) { item in
+              VStack(alignment: .leading, spacing: 6) {
+                Text("\(item.kind) · \(item.reason)").font(.subheadline.weight(.semibold))
+                Picker("保留", selection: Binding(
+                  get: { choices[item.id] ?? "remote" },
+                  set: { choices[item.id] = $0 }
+                )) {
+                  Text("保留云端").tag("remote")
+                  Text("保留本机").tag("local")
+                }
+                .pickerStyle(.segmented)
+              }
+            }
+          }
+        }
+      }
+      .navigationTitle("恢复与冲突合并")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("应用") {
+            let resolved = preview.conflicts.map { SyncConflictChoice(id: $0.id, side: choices[$0.id] ?? "remote") }
+            Task {
+              if await accountSettings.applyRestore(previewId: preview.previewId, mode: mode, conflictChoices: resolved) {
+                dismiss()
+              }
+            }
+          }
+          .disabled(accountSettings.blocked)
+        }
+      }
     }
   }
 }
