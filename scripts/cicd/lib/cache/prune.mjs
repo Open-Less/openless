@@ -18,7 +18,7 @@ export function extractCacheFamily(key) {
   if (k.startsWith('v0-rust-') || k.startsWith('v1-rust-') || k.startsWith('v2-rust-')) {
     return k.replace(/-[0-9a-f]{8}-[0-9a-f]{8}$/, '');
   }
-  if (k.startsWith('ios-native-') || k.startsWith('harmony-rime-') || k.startsWith('mobile-rime-') || k.startsWith('rime-android-stage-')) {
+  if (k.startsWith('ios-native-') || k.startsWith('ios-device-core-') || k.startsWith('harmony-rime-') || k.startsWith('mobile-rime-') || k.startsWith('rime-android-stage-')) {
     return k.replace(/-[0-9a-f]{16,64}$/, '');
   }
   return k;

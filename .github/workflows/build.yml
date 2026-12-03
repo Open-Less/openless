@@ -650,10 +650,15 @@ jobs:
           profile: release
           workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
 
+      - uses: ./.github/actions/cache-ios-core
+        id: ios_core
+        if: hashFiles('.github/actions/cache-ios-core/action.yml') != ''
+
       - name: Build and validate iOS device product
         id: ios_pkg
         env:
           OPENLESS_IOS_SOURCE_DIR: ${{ github.workspace }}/openless-all/ios
+          OPENLESS_IOS_CACHED_DEVICE_CORE: ${{ steps.ios_core.outputs.cache-hit }}
           FULL_VERSION: ${{ needs.plan.outputs.version }}
           FULL_BETA: ${{ inputs.full_beta }}
         run: |
@@ -704,6 +709,15 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/ios-ipa-out/*
+
+      - name: Save the validated unsigned device Core for later source commits
+        if: steps.ios_core.outputs.key != '' && steps.ios_core.outputs.cache-hit != 'true' && startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request'
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.ios_core.outputs.key }}
+          path: |
+            openless-all/ios/Frameworks/device/libOpenLessCore.a
+            openless-all/ios/Resources/Licenses/Rust
 
   harmony:
     name: Build HarmonyOS HAP
