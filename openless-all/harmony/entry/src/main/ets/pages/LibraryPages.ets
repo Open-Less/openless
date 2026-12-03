@@ -375,6 +375,8 @@ export struct VocabPage {
     // A delayed confirmation must never delete a newly selected word.
     if (id.length === 0 || id !== this.selectedId || this.busy) return;
     this.busy = true;
+    this.readGeneration++;
+    this.loading = false;
     try {
       await Api.removeVocabulary(id);
       if (!this.viewActive) return;
@@ -556,7 +558,7 @@ export struct VocabPage {
     }
     .width('100%').constraintSize({ minHeight: 48 }).padding({ left: Space.md, right: Space.xs })
     .backgroundColor(Palette.card()).borderRadius(22)
-    .margin({ bottom: Math.max(0, this.navBarBottomVp) })
+    .margin({ bottom: 0 })
   }
 
   @Builder
@@ -2120,7 +2122,7 @@ export struct StylePage {
           this.filterRow()
         }
         .width('100%')
-        .padding({ bottom: this.navBarBottomVp })
+        .padding({ bottom: 0 })
       }
       this.sheetHost()
     }

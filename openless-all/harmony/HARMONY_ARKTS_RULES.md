@@ -11,6 +11,14 @@
 - 未经必要性论证与专项回归，不修改 `PanelLayout.ets` / `KeyHoldGesture.ets` / `SymbolGesture.ets`。
 - 破坏性操作必须原生二次确认；取消、返回、外部点击不落盘。确认固定目标 ID，防过期选中项与重复提交；编辑校验须实时禁用提交并显示原因，提交入口仍需再次校验。
 
+## 沉浸式与动效约定
+
+- 主窗口使用 `setWindowLayoutFullScreen(true)` 与透明系统栏（API 9），`Index` 根背景通过 `expandSafeArea`（API 10）延伸到系统栏下方。`Index` 内容仅避让一次：顶部为系统 top inset，底部为 `max(systemBottomVp, navBarBottomVp)`，不能相加。
+- Dock / L2 搜索 / 词典选择栏不再另加底部系统 inset；键盘 RESIZE 生效时根内容不叠加底部手势区域，避免输入法上方多出空带。
+- 快捷图标从最终 HTML 的 `ic()` / `KUBAI_LINE.outline` 原样提取，运行 `node openless-all/harmony/scripts/extract-home-icons.mjs --check` 验证浅深资源，不手绘近似图标。
+- 列表删除必须先等待 Core 确认，再用 `UIContext.animateTo` 和 `TransitionEffect` 更新保留稳定 ID 的行。失败项保留，不以动画预先伪造成功；减少动效使用零时长。
+- 自定义确认框通过同一原生控制器管理开关与动画，Dock 仅动画选中指示，不将整页路由替换包进全局动画。卡片按压交给原生 `AttributeModifier`，避免手势抢权、取消后卡片停留在缩小态。
+
 ## 先查本地声明与文档，再写代码
 
 以下环境为本机已验证配置；换机器时调整路径，不提交个人签名材料：

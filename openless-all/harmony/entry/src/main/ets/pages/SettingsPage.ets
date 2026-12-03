@@ -971,7 +971,7 @@ export struct SettingsPage {
                   this.detailSearchBar()
                 }
                 .width('100%')
-                .padding({ bottom: Math.max(0, this.navBarBottomVp) })
+                .padding({ bottom: 0 })
               }
             }
             .width('100%').layoutWeight(1)
@@ -1054,7 +1054,7 @@ export struct SettingsPage {
         this.groups()
       }
       .width('100%')
-      .padding({ bottom: Space.lg + (this.isWide() ? Math.max(0, this.navBarBottomVp) : 0) })
+      .padding({ bottom: Space.lg })
       .alignItems(HorizontalAlign.Start)
     }
     .id('settings-detail-list')
@@ -1080,7 +1080,7 @@ export struct SettingsPage {
         }
       }
       .width('100%')
-      .padding({ bottom: Space.lg + Math.max(0, this.navBarBottomVp) })
+      .padding({ bottom: Space.lg })
       .alignItems(HorizontalAlign.Start)
     }
     .id('settings-category-index')

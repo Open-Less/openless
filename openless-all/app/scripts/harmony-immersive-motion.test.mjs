@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import ts from 'typescript';
+const read = (name) => readFileSync(new URL('../../harmony/entry/src/main/ets/' + name, import.meta.url), 'utf8');
+function compile(source, globals) {
+  const exports = {};
+  const js = ts.transpileModule(source.replace(/^import .*;\n/gm, ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  vm.runInNewContext(js, { exports, console: { warn() {}, info() {}, error() {} }, ...globals });
+  return exports;
+}
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test('fullscreen configuration uses transparent bars, real insets, and drops late stage results', async () => {
+  const state = new Map();
+  const { default: EntryAbility } = compile(read('entryability/EntryAbility.ets'), {
+    UIAbility: class {}, Boot: {}, Store: { put: (key, value) => state.set(key, value) },
+    window: { AvoidAreaType: { TYPE_SYSTEM: 0, TYPE_NAVIGATION_INDICATOR: 4 } },
+  });
+  const ability = new EntryAbility();
+  const bars = [];
+  const target = {
+    getUIContext: () => ({ px2vp: (value) => value / 2 }),
+    getWindowAvoidArea: (type) => type === 0 ? { topRect: { height: 60 }, bottomRect: { height: 24 } } : { bottomRect: { height: 40 } },
+    setWindowLayoutFullScreen: async (value) => { assert.equal(value, true); },
+    setWindowSystemBarProperties: async (options) => bars.push(options),
+  };
+  ability.navWindow = target;
+  await ability.configureImmersion(target);
+  assert.equal(state.get('immersiveLayout'), true);
+  assert.equal(state.get('systemTopVp'), 30);
+  assert.equal(state.get('systemBottomVp'), 12);
+  assert.equal(state.get('navBarBottomVp'), 20);
+  assert.equal(bars[0].statusBarColor, '#00000000');
+  assert.equal(bars[0].navigationBarColor, '#00000000');
+  let finish;
+  const late = { ...target, setWindowLayoutFullScreen: () => new Promise((resolve) => { finish = resolve; }) };
+  ability.navWindow = late;
+  const pending = ability.configureImmersion(late);
+  ability.navWindow = undefined;
+  state.set('immersiveLayout', false);
+  finish(); await pending;
+  assert.equal(state.get('immersiveLayout'), false);
+  const failed = { ...target, setWindowLayoutFullScreen: async () => { throw new Error('unsupported'); } };
+  ability.navWindow = failed;
+  await ability.configureImmersion(failed);
+  assert.equal(state.get('immersiveLayout'), false, 'fallback must not pad nonimmersive content');
+  const index = read('pages/Index.ets');
+  assert.match(index, /Math\.max\(this\.systemBottomVp, this\.navBarBottomVp\)/, 'overlapping bottom areas are maxed, never summed');
+  assert.match(index, /immersiveLayout && !this\.keyboardVisible/);
+  assert.match(index, /expandSafeArea\(\[SafeAreaType\.SYSTEM\], \[SafeAreaEdge\.TOP, SafeAreaEdge\.BOTTOM\]\)/);
+});
+
+test('all four static SVGs exactly match the mobile prototype, not approximate hand drawings', () => {
+  const script = new URL('../../harmony/scripts/extract-home-icons.mjs', import.meta.url);
+  const result = execFileSync(process.execPath, [script.pathname, '--check'], { encoding: 'utf8' });
+  assert.match(result, /four exact prototype paths/);
+});
+
+test('delete mutations animate only confirmed rows and reduced motion uses zero duration', async () => {
+  const source = read('pages/LibraryPages.ets');
+  const method = source.slice(source.indexOf('  private applyConfirmedRemoval('), source.indexOf('  private rowTransition('));
+  const frames = [];
+  const storage = new Map();
+  const { Page } = compile('export class Page { ' + method + ' }', {
+    Motion: { base: 340 }, Curve: { EaseInOut: 1 }, Store: { put: (key, value) => storage.set(key, value) },
+  });
+  const page = new Page();
+  page.entries = [{ id: 'a' }, { id: 'b' }]; page.selectedIds = ['a', 'b'];
+  page.getUIContext = () => ({ animateTo(options, action) { frames.push(options); action(); } });
+  page.applyConfirmedRemoval(['a']);
+  assert.deepEqual(Array.from(page.entries, (entry) => entry.id), ['b']);
+  assert.deepEqual(Array.from(page.selectedIds), ['b']);
+  assert.equal(frames[0].duration, 340);
+  page.reduceMotion = true;
+  page.applyConfirmedRemoval(['b']);
+  assert.equal(frames[1].duration, 0);
+  assert.equal(storage.get('vocabSelecting'), false);
+  assert.match(source, /await Api\.removeVocabulary\(id\)[\s\S]*this\.applyConfirmedRemoval\(\[id\]\)/);
+  assert.match(source, /\.transition\(this\.rowTransition\(\)\)/);
+  assert.match(source, /TransitionEffect\.asymmetric/);
+  assert.match(source, /openAnimation:.*reduceMotion.*\? 0/);
+  assert.match(source, /closeAnimation:.*reduceMotion.*\? 0/);
+  const dock = read('components/ProductNavigation.ets');
+  assert.match(dock, /animation\(\{ duration: this\.reduceMotion \? 0 : Motion\.dock/);
+  assert.match(read('components/ConfirmDialog.ets'), /TransitionEffect\.OPACITY/);
+  assert.match(read('components/Kit.ets'), /applyPressedAttribute/);
+  assert.match(read('components/Kit.ets'), /applyNormalAttribute/);
+  await tick();
+});

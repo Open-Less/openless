@@ -698,7 +698,7 @@ export struct HistoryPage {
         this.historySearch()
       }
       .width('100%')
-      .padding({ bottom: this.navBarBottomVp })
+      .padding({ bottom: 0 })
     }
   }
 

@@ -162,7 +162,7 @@ test('phone/tablet/PC reflow does not reset category or root state; PC controls 
   assert.match(root, /bottom: Layout\.dockClearance\(this\.navBarBottomVp, this\.bp\)/);
   const detail = settings.slice(settings.indexOf('  detailBody()'), settings.indexOf('  settingsIndex()'));
   assert.doesNotMatch(detail, /dockClearance/);
-  assert.match(settings, /bottom: Math\.max\(0, this\.navBarBottomVp\)/, 'compact L2 search clears the navigation bar');
+  assert.match(settings, /padding\(\{ bottom: 0 \}\)/, 'Index owns navigation inset once, not the L2 search');
 });
 
 test('a delayed microphone start is stopped after leaving its L2, including a leave-and-return race', async () => {

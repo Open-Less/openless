@@ -86,8 +86,8 @@ export struct AppShell {
         }
         .tabBar(this.floatingDock)
       }
-      // EntryAbility keeps native non-fullscreen avoidance enabled. The TabBar
-      // already ends above the gesture area; do not add its measured inset again.
+      // Index insets immersive content once. Native TabBar ends above that
+      // content boundary; never add its measured inset again here.
       .barOverlap(true)
       .barHeight(this.dockHidden() ? 0 : Layout.dockBarHeight(this.navBarBottomVp))
       .barWidth('100%')

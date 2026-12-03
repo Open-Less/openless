@@ -286,15 +286,14 @@ export class Layout {
   static readonly RAIL_WIDTH: number = 76;
 
   static dockBarHeight(navBarBottomVp: number = 0): number {
-    // The main window already excludes the system navigation safe area.
-    // navBarBottomVp is measured metadata, not another inset for the native TabBar.
+    // Index owns the fullscreen content inset exactly once. The TabBar never
+    // adds the measured navBarBottomVp a second time.
     return Layout.DOCK_HEIGHT;
   }
 
   /** Reserve the Dock plus a content gap, not another floating bottom offset. */
   static dockClearance(navBarBottomVp: number = 0, bp: string = Layout.SM): number {
-    return Layout.isWide(bp) ? Space.lg + Math.max(0, navBarBottomVp)
-      : Layout.DOCK_HEIGHT + Space.md;
+    return Layout.isWide(bp) ? Space.lg : Layout.DOCK_HEIGHT + Space.md;
   }
 
   /** Reading columns and multi-pane workspaces have separate width budgets. */

@@ -235,13 +235,13 @@ export struct OverviewPage {
   shortcutIcon(symbol: string) {
     Row() {
       if (symbol === 'mic') {
-        Image($r('app.media.home_shortcut_voice')).width(24).height(24).fillColor(Palette.text1())
+        Image($r('app.media.home_shortcut_voice')).width(24).height(24).objectFit(ImageFit.Contain)
       } else if (symbol === 'edit') {
-        Image($r('app.media.home_shortcut_typing')).width(24).height(24).fillColor(Palette.text1())
+        Image($r('app.media.home_shortcut_typing')).width(24).height(24).objectFit(ImageFit.Contain)
       } else if (symbol === 'add') {
-        Image($r('app.media.home_shortcut_install')).width(24).height(24).fillColor(Palette.text1())
+        Image($r('app.media.home_shortcut_install')).width(24).height(24).objectFit(ImageFit.Contain)
       } else {
-        Image($r('app.media.home_shortcut_keyboard')).width(24).height(24).fillColor(Palette.text1())
+        Image($r('app.media.home_shortcut_keyboard')).width(24).height(24).objectFit(ImageFit.Contain)
       }
     }
     .width(30).height(30).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)

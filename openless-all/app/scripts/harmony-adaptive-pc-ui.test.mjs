@@ -63,7 +63,7 @@ test('compact Dock sits directly above the navigation inset without extra bottom
     const { Shell } = load('export class Shell { bp: string; ' + method(shell, 'usesRail') + ' }', { Layout });
     const instance = new Shell(); instance.bp = bp;
     assert.equal(instance.usesRail(), ['lg', 'xl'].includes(bp));
-    assert.equal(Layout.dockClearance(18, bp), ['lg', 'xl'].includes(bp) ? 42 : 72);
+    assert.equal(Layout.dockClearance(18, bp), ['lg', 'xl'].includes(bp) ? 24 : 72);
   }
   assert.equal(shell.match(/Tabs\(\{/g).length, 1);
   assert.match(ets('components/ProductNavigation.ets'), /top: 0, bottom: 0/);

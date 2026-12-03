@@ -1,6 +1,15 @@
 # HarmonyOS mobile alignment — independent review handoff
 
-## Latest follow-up: seven portrait visual / interaction corrections
+## Current follow-up: phrase-only forms, canonical icons, immersive bars and motion
+
+- Both vocabulary forms now contain only the phrase input, counter, live validation and relevant actions. Removed the note input/display entirely; existing Core note/source data is not destroyed or rewritten.
+- Replaced approximate icons with the exact `KUBAI_LINE.outline` geometry selected by the final HTML `ic()` for `micOutline`, `keyboard`, `pencil`, `keyboardPlus`. `scripts/extract-home-icons.mjs` produces native light/dark SVG resources and its `--check` gate detects any divergence. Masks, relative sizes and optical centres are retained.
+- Supersedes the previous nonimmersive assumption: API 9 fullscreen layout and transparent system bars let the root background extend underneath the bottom navigation strip. Index expands the background using API 10 safe-area attributes, while content applies the actual top inset and **max**, not sum, of bottom system/navigation insets once. Dock and task/search bars do not reapply those insets. Keyboard RESIZE avoids another bottom pad above the IME; failed/stale fullscreen setup does not publish active immersive state.
+- Confirmed single/bulk deletions mutate stable-ID rows inside `UIContext.animateTo`; asymmetric opacity/translation/scale transitions animate row removal and sibling reflow. Stale pre-delete reads are invalidated. Backend refusal and partial failure keep unconfirmed rows, rather than animating fake success.
+- Native pressed-state modifiers provide cancel-safe card feedback. All Dock destinations use the same indicator animation; route replacement is not wrapped in a whole-page animation transaction. Native confirmation controller open/close animations and dialog transitions honour reduce-motion. Lightweight word sheets retain native platform presentation rather than adding stacked custom gesture timelines.
+- Validation: **98 Harmony tests passed**, official CLI lint **0 errors** (warnings reported separately), generated icon check, IPC audit and whitespace checks pass. Compile SDK matching remains staging-only; repository API 23 minimum and SDK pins are unchanged. No protected IME geometry/gesture/security files changed.
+
+## Previous follow-up: seven portrait visual / interaction corrections
 
 - Fixed the duplicate bottom-safe-area path: the non-fullscreen main window already ends above the system gesture area, so native TabBar/Dock height is now 56vp with zero extra bottom padding. The measured `navBarBottomVp` remains available for explicitly positioned controls, but is not added to the Dock again.
 - Home's four shortcut illustrations now use a single 24×24 SVG stroke system (1.85 stroke, round caps/joins) in equal 30vp canvases with the same semantic ink. Removed the estimate sentence beneath the statistics; no extra subtitle is rendered between statistics and shortcuts.
