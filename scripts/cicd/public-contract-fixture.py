@@ -81,7 +81,15 @@ with tempfile.TemporaryDirectory() as temporary:
     def copy(src, dest, policy, timeout):
         if dest.endswith('/beta'): assert not release['draft'] and 'must-revalidate' in policy
         shutil.copytree(src, store / dest.split('/')[-1], dirs_exist_ok=True)
+    visible = {'linux': tag}
     def read(url, **kw):
+        if url.endswith('latest-linux-x86_64-beta.json'):
+            raise beta.HTTPError(url, 404, 'Not found', {}, None)
+        if url.endswith('releases.atom'):
+            name = visible['linux']
+            text = f'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/123/{name}</id><link rel="alternate" href="https://github.com/Open-Less/openless/releases/tag/{name}"/></entry></feed>'
+            return io.BytesIO(text.encode())
+        if url.endswith('releases?per_page=30'): return io.BytesIO(json.dumps([release]).encode())
         if 'api.github.com' in url: return io.BytesIO(json.dumps({**release, 'assets': metadata()}).encode())
         path = gh if 'github.com' in url else store / ('beta' if '/updates/' in url else tag)
         return io.BytesIO((path / unquote(url.split('/')[-1])).read_bytes())
@@ -93,6 +101,9 @@ with tempfile.TemporaryDirectory() as temporary:
             else: raise AssertionError('Beta went public before both writers completed')
         beta.activate(stage, sha)
         beta.activate(stage, sha)
+        visible['linux'] = 'v2.0.4-tauri'
+        assert beta.linux_discovers(tag) is None
+        visible['linux'] = tag
         beta.observe(sha, time.monotonic()+5)
         (store / tag / 'OpenLess_harmony_arm64.hap').write_bytes(b'corrupt')
         try: beta.observe(sha, time.monotonic()+5)
